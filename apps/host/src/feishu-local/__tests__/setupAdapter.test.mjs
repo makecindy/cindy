@@ -10,13 +10,6 @@ function fakePort(overrides = {}) {
   };
 }
 
-// 测试价值
-// - 生产入口与可观察结果：真实 Host setup adapter 的两张确认卡都从注入的翻译函数取文案；登录卡把已验证 URL 交给可选中复制的授权交互面，非法 URL 不弹卡。
-// - Bug／规则依据：PR #11697 P1（授权链接不可打开/复制、Node Host 确认正文硬编码英文）；docs/dev-rules/engineering-conventions.md §5、DESIGN.md §4 Dialog & Modal。
-// - 现有覆盖缺口：旧用例只检查英文正文含关键词和 URL，未覆盖多语言 key、可选中标记及非法 URL 不弹卡。
-// - 最小失败输入：import/login 两段文案经 `t()` 返回本地化 key；修复前仍是硬编码英文，登录卡也没有 `contentSelectable`。
-// - tier：unit（注入确认桥与翻译函数，无真实窗口、浏览器或授权流程）。
-// - 实测耗时：1.64s（Host `node --test` 单独运行 `src/feishu-local/__tests__/setupAdapter.test.mjs`）。
 function setup(options = {}) {
   const bodies = [];
   const payloads = [];

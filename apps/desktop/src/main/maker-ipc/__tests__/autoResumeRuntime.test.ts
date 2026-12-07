@@ -1,11 +1,3 @@
-/**
- * The auto-resume runtime as register.ts and the Node Host assemble it (autoResumeRuntime.ts).
- *
- * Its settlement of an auto-resume item dropped before dispatch had no behavioural coverage while it
- * lived in register.ts: dropping the record settlement, the guard rollback, the held error, the
- * scheduler quota-wait or the provider-group settlement left every test green. Guard and bookkeeping
- * decisions keep their own tests; this file pins what the runtime wires between them and its ports.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -44,7 +36,6 @@ function queued(clientId: string, autoResumeInfo: Partial<AgentInputQueuedMessag
   } as AgentInputQueuedMessage;
 }
 
-/** An interruption the guard granted, with its error held and its retry item registered. */
 function grantedRetry(rt: ReturnType<typeof runtime>, clientId: string): number {
   const decision = rt.interruptedTurnAutoResumeGuard.onInterruptedTurn(SID, Date.now());
   if (decision.action !== 'resume') throw new Error('expected a granted resume');
@@ -70,12 +61,10 @@ describe('auto-resume runtime', () => {
     expect(rt.ports.restoreAutoResumeRecovery).toHaveBeenCalledWith(SID, 'retry', token);
     expect(rt.ports.bookkeeping.markOutcome).toHaveBeenCalledWith(SID, 'retry', 'failed');
     expect(rt.ports.bookkeeping.persistSuppressedError).toHaveBeenCalledWith(SID, { message: 'Stream ended' });
-    // The coordinator restored the recovery, so the held error is surfaced with its banner.
     expect(rt.ports.bookkeeping.surfaceSuppressedError).toHaveBeenCalledWith(SID, { message: 'Stream ended' });
     expect(rt.ports.bookkeeping.abandonTakeover).toHaveBeenCalledWith(SID, 'Stream ended', token, 'held-error-id');
     expect(rt.ports.bookkeeping.onAutoResumeFailed).toHaveBeenCalledWith(SID, token);
     expect(rt.ports.finishScheduledUsageLimitWait).not.toHaveBeenCalled();
-    // The pending resume is rolled back: the next interruption is decided again instead of skipped.
     expect(rt.interruptedTurnAutoResumeGuard.onInterruptedTurn(SID, Date.now()).action).toBe('resume');
   });
 

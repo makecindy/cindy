@@ -103,8 +103,6 @@ import { APP_SHORTCUT_DEFINITIONS, isAppShortcutAvailableOnPlatform } from '../.
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 
 describe('KeyboardShortcutsSection mutation ordering', () => {
-  // Unit contract regression (#8481): page-level IDs let unrelated shortcut rows
-  // pass discovery coverage. Resolve each real rendered action back to its catalog target.
   it('binds edit, delete and reset to each visible shortcut search entry', () => {
     const definitions = APP_SHORTCUT_DEFINITIONS.filter(def => !def.hiddenInSettings && isAppShortcutAvailableOnPlatform(def.id, 'darwin'));
     mocks.getOverrides.mockReturnValue(Object.fromEntries(definitions.map(def => [def.id, combo])));

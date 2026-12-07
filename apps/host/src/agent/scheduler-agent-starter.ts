@@ -41,7 +41,6 @@ export function createHostScheduleAgentStarter(deps: {
     getUserDataDir,
     media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal },
   });
-  // One poll and connection pool per authorized destination, shared by its scheduled sessions.
   const peers = new Map<string, ReturnType<typeof connect>>();
   function connect(deviceId: string, link: Link) {
     const assertAccess = link.captureRemoteAgentAccess(deviceId);

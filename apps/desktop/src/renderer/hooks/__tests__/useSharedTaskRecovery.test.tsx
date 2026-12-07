@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit: terminal shared-task failures need an actionable, cancellable prompt.
-// The prior banner only suggested retrying forever. Minimal input: one pinned
-// allocation failure. Exercise the real hook, dialog and choice/cancellation UI.
 import { StrictMode, useCallback, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,11 +28,7 @@ async function setup(active = true, sessionId = `history-${++sequence}`) {
 }
 
 describe('shared task terminal recovery', () => {
-  // Unit: a manual request belongs to one terminal episode, not the view
-  // instance reused while navigating between already-acknowledged tasks.
   it('does not carry a completed manual prompt across tasks or back to its original task', async () => {
-    // Observe requests as well as visibility: a queued dialog can still be
-    // hidden by the preceding dialog's closing animation at this instant.
     const useDialog = dialogProvider.useConfirmDialog;
     let prompts = 0;
     const observe = vi.spyOn(dialogProvider, 'useConfirmDialog').mockImplementation(function useObservedDialog() {
@@ -70,7 +63,6 @@ describe('shared task terminal recovery', () => {
       await screen.findByText(en.sharedTaskRecovery.title);
     } finally { cleanup(); observe.mockRestore(); }
   });
-  // Unit: route navigation unmounts the view, not the terminal failure.
   it('remembers a declined prompt after the task view unmounts, while retaining the manual exit', async () => {
     const first = await setup();
     await screen.findByText(en.sharedTaskRecovery.title);
@@ -82,7 +74,6 @@ describe('shared task terminal recovery', () => {
     await screen.findByText(en.sharedTaskRecovery.title);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.sharedTaskRecovery.cancel })); });
     reopened.unmount();
-    // A later terminal episode with the same text must still be offered.
     makerChatStore.__applyStreamEventForTest(first.initialProps.sessionId, {
       sessionId: first.initialProps.sessionId, type: 'error', source: 'codex',
       data: { message: first.initialProps.error },
@@ -137,8 +128,6 @@ describe('shared task terminal recovery', () => {
   });
 });
 
-// #10187, unit: raw guest-ownership rejection must reach the existing dialog
-// and model picker. Cancelling cannot trigger an automatic replay or route change.
 it.each([true, false])('offers shared resume recovery and respects acceptance=%s', async accepted => {
   const h = await setup(false);
   h.rerender({ ...h.initialProps, active: true,

@@ -12,7 +12,6 @@ export interface HostConfirmationPayload {
   confirmText: string | null;
   cancelText: string | null;
   danger: boolean;
-  /** Allow selecting the verified authorization URL in the transient dialog. */
   contentSelectable?: boolean;
 }
 
@@ -38,11 +37,6 @@ function setupUnavailable(): SetupResult {
   return { ok: false, reasonCode: 'SETUP_UNAVAILABLE', message: 'A native setup card is unavailable in this host.' };
 }
 
-/**
- * Node Host uses the existing owner-bound confirmation bridge. Both prompts are
- * localized; the verified URL is shown only in a selectable transient dialog.
- * Tool results and logs keep a stable reason code.
- */
 export function createFeishuLocalHostSetupAdapter(options: SetupAdapterOptions) {
   return async (input: FeishuLocalSetupInput): Promise<SetupResult> => {
     let scope: string;

@@ -5,8 +5,6 @@ import { botProfiles, botProfileVersions } from '../localDb/schema.js';
 import type { CompanionApi } from './types.js';
 
 export async function readCompanionActorProfile(botId: string) {
-  // Use one SQLite snapshot so a fallback avatar written by restoration never
-  // replaces the real one on the server.
   const [saved] = await getDbClient().drizzle.select({ profile: botProfiles, capabilitiesJson: botProfileVersions.capabilitiesJson })
     .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
       eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)).limit(1);

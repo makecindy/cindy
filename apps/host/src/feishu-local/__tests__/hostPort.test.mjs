@@ -33,20 +33,6 @@ function fakeSpawn() {
   };
 }
 
-// 测试价值
-// - 生产入口与可观察结果：createFeishuLocalHostPort 的 readAuth 在凭证库首次初始化失败后返回 SETUP_REQUIRED，OS 身份恢复后能读回账号且不重建已成功的凭证库。
-// - Bug／规则依据：PR #11697 P2（Linux keyring 恢复后失败 Promise 仍被缓存）；docs/dev-rules/architecture-invariants.md §5、docs/dev-rules/credentials-and-local-storage.md §通用存储要求。
-// - 现有覆盖缺口：setupAdapter 测试只覆盖 setup 卡，未覆盖 Host port 的凭证库生命周期；store 测试不覆盖缓存清理。
-// - 最小失败输入：createStore 第一次 reject、第二次返回可读档案；修复前第二次仍复用失败 Promise。
-// - tier：unit（注入凭证库和 CLI spawn，不接触真实 keyring、Electron 或用户目录）。
-// - 实测耗时：2.11s（Host `node --test` 单独运行 `src/feishu-local/__tests__/hostPort.test.mjs`）。
-// 测试价值
-// - 生产入口与可观察结果：createFeishuLocalHostPort 的 runCli 解析 npm 生成式 .cmd 后，通过 Node Host 的 process.execPath 启动 JS 入口，保留 argv 且 shell:false。
-// - Bug／规则依据：Windows npm shim 需要真正的 Node 运行时；architecture-invariants.md §5 要求两个启动器都接平台执行器端口。
-// - 现有覆盖缺口：原 Host port 测试只覆盖凭证库恢复，未覆盖 .cmd shim 的 Node launcher 接线。
-// - 最小失败输入：platform=win32 + "%dp0%\...\cli.js" shim + 注入 spawnFn；修复前 nodeLauncher 使用真实 process.execPath 绕过 fake 并执行 fixture 文本。
-// - tier：unit（注入凭证库与 CLI spawn，不接触真实 Windows 或真实 CLI）。
-// - 实测耗时：node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/feishu-local/__tests__/hostPort.test.mjs，1.05s。
 test('launches resolved Windows shim entrypoints with the Node Host runtime', async (t) => {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-host-shim-'));
   t.after(() => fs.rm(profileDir, { recursive: true, force: true }));
@@ -133,13 +119,6 @@ test('retries a transient credential store failure and reuses a successful store
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：createFeishuLocalHostPort 创建凭证库时把环境变量或显式配置的 CINDY keyring identity 去空白后透传给 createCredentialStore，与主 Host 凭证库使用同一 Linux Secret Service 身份；测试只依赖临时目录里的 managed CLI fixture。
-// - Bug／规则依据：凭证按账号隔离且 Desktop/Host 共用密文；Linux keyring application 不同会解密失败并把共享记录覆写成 Desktop 无法解密的密文。Codex P2（PR #11697 discussion_r4812016970）。
-// - 现有覆盖缺口：Host port 测试只覆盖凭证库失败恢复与 Windows shim，没有覆盖 Linux keyring identity 透传。
-// - 最小失败输入：CINDY_HOST_KEYRING_APPLICATION=' CindyDev '；修复前 createStore 收到 undefined。
-// - tier：unit（注入 createStore/spawn，不接触真实 Linux keyring）。
-// - 实测耗时：node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/feishu-local/__tests__/hostPort.test.mjs，1.1s。
 test('passes the configured Linux keyring identity to the Feishu store', async (t) => {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-host-keyring-'));
   t.after(() => fs.rm(profileDir, { recursive: true, force: true }));

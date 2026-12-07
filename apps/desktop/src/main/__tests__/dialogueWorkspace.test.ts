@@ -272,7 +272,6 @@ describe('dialogue workspace directory', () => {
     const { allocateDialogueRecoveryWorkspace, requiredDialogueRecoveryRoot } = await import('../maker-ipc/dialogueRecoveryWorkspace');
     const { createWorkingDirectoryRecovery } = await import('../maker-ipc/workingDirectoryRecovery');
     const recovery = createWorkingDirectoryRecovery({ ...fs.promises, requiredRoot: requiredDialogueRecoveryRoot }, allocateDialogueRecoveryWorkspace);
-    // A fresh recovery instance has never observed the old filesystem's device ID.
     expect(requiredDialogueRecoveryRoot(original)).toBe(custom);
     expect(await recovery.recover('old-task', original)).toBe(true);
     expect(fs.readdirSync(mount)).toEqual([]);

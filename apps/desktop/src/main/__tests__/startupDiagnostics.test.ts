@@ -1,16 +1,3 @@
-/**
- * startupDiagnostics.test.ts
- * ---------------------------------------------------------------------------
- * 覆盖 issue #758 退出尸检核心 RunMarkerStore 的状态机与分析分类:
- *   - begin / heartbeat / markShutdownBegin / markDisposed / markExited 落盘语义
- *   - analyzePreviousRuns 对 exited / shutdown-begin / running / 活进程 / 损坏
- *     标记的分类与清理
- *   - scanCrashDumps 的递归扫描、时间窗过滤与排序
- *   - issue #11838:标记的 startedAt 取进程启动时刻,退出报告与弹窗详情读出存活下界
- *
- * 全部走 os.tmpdir 下的临时目录，启动入口测试用 Electron stub 提供隔离路径。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +24,6 @@ vi.mock('../logger', () => ({
   }),
 }));
 
-// 弹窗详情只依赖标记字段;日志采集与 IPC 校验与本次计时无关,挡掉它们的依赖链。
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
@@ -91,7 +77,6 @@ function makeStore(
     pid: opts.pid ?? 111,
     version: '0.0.2',
     now,
-    // 进程启动时刻默认与 now 一致(=进程刚起就写标记);慢启动场景由用例显式注入。
     processStartedAtMs: opts.processStartedAtMs ?? (() => now().getTime()),
     isPidAlive: (pid) => (opts.alivePids ?? []).includes(pid),
     bootTimeMs: () => opts.bootTimeMs ?? null,
@@ -151,7 +136,7 @@ describe('RunMarkerStore state machine', () => {
     store.begin();
 
     store.markShutdownBegin('before-quit');
-    store.markShutdownBegin('uncaughtException'); // 后到的 reason 不覆盖
+    store.markShutdownBegin('uncaughtException');
     expect(readMarker(42).state).toBe('shutdown-begin');
     expect(readMarker(42).shutdownReason).toBe('before-quit');
 
@@ -173,15 +158,6 @@ describe('RunMarkerStore state machine', () => {
     expect(readMarker(42).state).toBe('exited');
   });
 
-  /*
-   * 测试价值（persist 落盘刷盘 + 错误安全）：
-   * - 生产入口与可观察结果：RunMarkerStore.begin() / heartbeat() 经 open → write → fsync → close → rename 落盘，
-   *   验证刷盘顺序、不支持 fsync 的文件系统降级可继续落盘，以及真实介质/空间故障时保留既有标记、清理 .tmp、不泄漏 fd 且不外泄路径。
-   * - Bug／规则依据：生产 Windows NTFS 断电零填充导致 found corrupt run marker；log-upload-and-redaction.md 隐私脱敏边界。
-   * - 现有覆盖缺口：旧测试只验证正常 JSON 内容，未验证 fsyncSync 刷盘顺序、句柄关闭与失败后既有文件保护。
-   * - 最小失败输入：fsyncSync 分别抛 EINVAL/ENOTSUP/EROFS/EPERM（应降级完成）与 EIO/ENOSPC（应中止并清理 .tmp）。
-   * - tier：unit（全部在 os.tmpdir 内隔离执行，无真实等待）。
-   */
   it('persist() calls fsyncSync before closeSync and renameSync, leaving no .tmp behind (win32)', () => {
     const order: string[] = [];
     const origOpen = fs.openSync;
@@ -458,17 +434,6 @@ describe('analyzePreviousRuns classification', () => {
     expect(fs.existsSync(file)).toBe(true);
   });
 
-  /*
-   * 测试价值（损坏原因细分 + 瞬态读锁区分 + stale .tmp 清理）：
-   * - 生产入口与可观察结果：RunMarkerStore.analyzePreviousRuns() 对空文件 / 全 \0 断电零填充 /
-   *   截断 JSON / 非法 schema 分别产出固定枚举 corruptReason 并清理坏文件；对 ENOENT 静默跳过；
-   *   对 EBUSY/EACCES/EPERM 短重试后若仍锁定则产出 unreadable 且保留文件；清理已死进程的残留 .tmp。
-   * - Bug／规则依据：Windows NTFS 断电零填充与杀软瞬态读锁混为一谈且误删/误报崩溃；
-   *   log-upload-and-redaction.md 禁止日志带出原始内容或本机路径。
-   * - 现有覆盖缺口：旧测试仅有一条截断 JSON 用例，未区分原因码、读锁、ENOENT 与残留 .tmp。
-   * - 最小失败输入：0B、128B 全 0x00、含敏感串截断 JSON、非法 schema、EBUSY/EACCES/EPERM/ENOENT、死/活 pid .tmp。
-   * - tier：unit（注入无等待 sleepSync，单文件耗时保持 <5s）。
-   */
   it.each([
     ['empty', Buffer.alloc(0), 'empty', 0],
     ['null-bytes (NTFS power-loss zero-fill)', Buffer.alloc(128, 0), 'null-bytes', 128],
@@ -627,14 +592,12 @@ describe('analyzePreviousRuns classification', () => {
   });
 
   it('own-pid marker and non-marker files are skipped', () => {
-    writeMarker({ pid: 111, state: 'running' }); // 自己的 pid
+    writeMarker({ pid: 111, state: 'running' });
     fs.writeFileSync(path.join(tmpDir, 'other.txt'), 'x');
     const reports = makeStore({ pid: 111 }).analyzePreviousRuns();
     expect(reports).toEqual([]);
   });
 
-  // issue #10071:Windows 更新在 Modern Standby 里直接重启,冻结的进程收不到 session-end,
-  // 标记停在 running,下次启动误报「上次意外退出」。
   it('suspend → system rebooted while still asleep → ended-asleep, not abnormal', () => {
     let t = new Date('2026-11-11T01:01:04.000Z');
     const prev = makeStore({ pid: 930, now: () => t });
@@ -675,8 +638,6 @@ describe('analyzePreviousRuns classification', () => {
   });
 });
 
-// 实测 Windows 用户日志:10-14 写下的标记 pid 被别的进程复用,连续 9 天每次启动都报
-// 「another instance appears to be running」,误导「旧进程残留」的排查,真实退出结论也丢了。
 describe('resolveReusedPids', () => {
   const markerStartedAt = '2026-07-07T10:00:00.000Z';
   const startTimesOf = (entries: Array<[number, number]>) => async () => new Map(entries);
@@ -732,8 +693,6 @@ describe('resolveReusedPids', () => {
   });
 });
 
-// issue #11838:标记在 crashReporter 初始化之后才写,慢启动时进程已经跑了几十秒。
-// startedAt 若取写标记时刻,退出报告会把存活时长报成「~0s alive」。
 describe('exit-diagnosis 存活计时(issue #11838)', () => {
   const processStartedAtMs = Date.parse('2026-07-07T12:00:00.000Z');
   const markerWrittenAtMs = processStartedAtMs + 21_000;
@@ -754,12 +713,8 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
 
   it.each([
     ['21 秒', 21_000],
-    // 21.8 秒的间隔只证明进程活了至少 21 个完整秒:存活下界必须向下取整,四舍五入会
-    // 报成 22 秒(维护者在 #11838 里明确要求向下取整)。
     ['21.8 秒(仍只报 21 秒)', 21_800],
   ])('重启读回「启动后第 %s 写标记、未等到首个周期心跳」的记录:主日志与弹窗详情都读出存活下界与心跳间隔', async (_label, gapMs) => {
-    // 上一实例:进程启动后才写标记,还没等到首个 30s 周期心跳就异常结束。
-    // 标记由生产写入口 RunMarkerStore.begin() 落盘,不是手写 JSON。
     const markerWrittenAtMs = processStartedAtMs + gapMs;
     const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
     fs.mkdirSync(markerDir, { recursive: true });
@@ -778,8 +733,6 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
     );
     error.mockClear();
     const exitListeners = new Set(process.listeners('exit'));
-    // 假计时器:initStartupDiagnostics() 会起 30s 心跳 interval,真跑会在用例结束后
-    // 继续写盘(afterEach 已删掉临时目录),下面 finally 清掉它。
     vi.useFakeTimers();
     try {
       // reset-modules: 模拟一次重启,重建幂等的诊断单例。
@@ -846,7 +799,6 @@ describe('startup crash dump diagnostics', () => {
       const dumpDir = path.join(tmpDir, 'Crashpad');
       const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
       fs.mkdirSync(markerDir, { recursive: true });
-      // 损坏的旧标记会触发同一 dump 扫描入口，无需探测真实进程。
       fs.writeFileSync(path.join(markerDir, 'run-123.json'), '{');
 
       if (scenario === 'unreadable') {
@@ -913,15 +865,6 @@ describe('startup crash dump diagnostics', () => {
     },
   );
 
-  /*
-   * 测试价值（启动日志脱敏与崩溃判定边界）：
-   * - 生产入口与可观察结果：initStartupDiagnostics() 对损坏标记只打 basename + 固定枚举 reason + size，
-   *   不泄露原始内容与完整目录路径；对读锁标记只打 basename + 系统错误码且不触发崩溃 dump 扫描或 crash-backfill。
-   * - Bug／规则依据：log-upload-and-redaction.md 隐私脱敏红线与 crashTriggers.ts 补传边界。
-   * - 现有覆盖缺口：相邻测试未验证 initStartupDiagnostics 日志行脱敏，也未验证 unreadable 不触发 hadAbnormal/backfill。
-   * - 最小失败输入：含敏感串的损坏 marker（run-904.json）与持续返回 EBUSY 的 marker（run-905.json）。
-   * - tier：unit（拦截 Atomics.wait 避免真实等待，单文件耗时保持 <5s）。
-   */
   it.each(['corrupt-with-secret', 'unreadable-ebusy'] as const)(
     'logs sanitized reason/code without leaking path or content and gates abnormal handling (%s)',
     async (scenario) => {

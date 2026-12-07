@@ -11,13 +11,6 @@ export const FEISHU_LOCAL_CAPABILITIES = [
   'connect',
 ] as const;
 
-/**
- * First-party trusted descriptor. The shape is deliberately the one a future
- * generic local-CLI framework can consume: publisher, version range, command
- * schemas, auth requirements and a signature slot. This first PR pins the
- * descriptor in built-in code; it does not discover binaries from PATH or
- * derive commands from `--help`.
- */
 export const FEISHU_LOCAL_CLI_MANIFEST = {
   id: 'lark-cli',
   publisher: 'larksuite',
@@ -178,9 +171,6 @@ function axisCovers(
   innerFirst: number | null,
   innerLast: number | null,
 ): boolean {
-  // A null boundary means the whole axis. An unbounded read covers any target,
-  // while an unbounded target still requires an unbounded read. Row and column
-  // ranges share this predicate so neither half can drift.
   if (innerFirst === null || innerLast === null) return outerFirst === null || outerLast === null;
   if (outerFirst === null || outerLast === null) return true;
   return outerFirst <= innerFirst && outerLast >= innerLast;
@@ -298,14 +288,67 @@ export function buildClearCellsArgs(input: {
   ];
 }
 
-export function parseCellValues(stdout: string): unknown[][] | null {
+function cellRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function isIncompleteCellReply(reply: Record<string, unknown>): boolean {
+  return reply.has_more === true || reply.truncated === true
+    || (typeof reply.warning_message === 'string' && reply.warning_message.trim() !== '');
+}
+
+function indexedAxisMatches(indices: readonly unknown[], first: number | null, last: number | null): boolean {
+  const start = first ?? 1;
+  return indices.length > 0 && (last === null || indices.length === last - start + 1)
+    && indices.every((index, offset) => Number.isSafeInteger(index) && index === start + offset);
+}
+
+function parseIndexedCells(range: unknown, requested: A1Bounds, required?: A1Bounds): unknown[][] | null {
+  const record = cellRecord(range);
+  if (!record || isIncompleteCellReply(record)) return null;
+  const { cells, row_indices: rows, col_indices: columns } = record;
+  if (!Array.isArray(rows) || !Array.isArray(columns) || !Array.isArray(cells)) return null;
+  const columnIndices = columns.map(column => typeof column === 'string' ? columnNumber(column) : null);
+  if (!indexedAxisMatches(rows, requested.firstRow, requested.lastRow) ||
+      !indexedAxisMatches(columnIndices, requested.firstColumn, requested.lastColumn) ||
+      cells.length !== rows.length ||
+      !cells.every(row => Array.isArray(row) && row.length === columns.length)) return null;
+
+  const returned = {
+    firstRow: requested.firstRow ?? 1,
+    lastRow: (requested.firstRow ?? 1) + rows.length - 1,
+    firstColumn: requested.firstColumn ?? 1,
+    lastColumn: (requested.firstColumn ?? 1) + columns.length - 1,
+  };
+  if (record.actual_range !== undefined) {
+    if (typeof record.actual_range !== 'string') return null;
+    const actual = parseA1Range(record.actual_range.slice(record.actual_range.lastIndexOf('!') + 1));
+    if (!actual || !a1RangeCovers(actual, returned) || !a1RangeCovers(returned, actual)) return null;
+  }
+  if (required && !a1RangeCovers(returned, required)) return null;
+  return cells;
+}
+
+export function parseCellValues(stdout: string, range: string, required?: A1Bounds): unknown[][] | null {
   const root = parseJsonObject(stdout);
-  if (!root) return null;
+  if (!root || root.ok === false || isIncompleteCellReply(root)) return null;
+  const data = cellRecord(root.data);
+  if (data && isIncompleteCellReply(data)) return null;
+  const indexed = data && 'ranges' in data ? data : root;
+  if ('ranges' in indexed) {
+    const requested = parseA1Range(range);
+    return requested && Array.isArray(indexed.ranges) && indexed.ranges.length === 1
+      ? parseIndexedCells(indexed.ranges[0], requested, required)
+      : null;
+  }
+
   const candidates: unknown[] = [
     root.values,
-    (root.data as Record<string, unknown> | undefined)?.values,
-    ((root.data as Record<string, unknown> | undefined)?.valueRange as Record<string, unknown> | undefined)?.values,
-    ((root.data as Record<string, unknown> | undefined)?.cell_ranges as unknown[] | undefined)?.[0],
+    data?.values,
+    cellRecord(data?.valueRange)?.values,
+    Array.isArray(data?.cell_ranges) ? data.cell_ranges[0] : undefined,
     root.cell_ranges,
   ];
   for (const candidate of candidates) {
@@ -328,8 +371,6 @@ function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
   if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return cell;
   if (depth > 4) return null;
   const record = cell as Record<string, unknown>;
-  // Style/formula projections wrap the same cell value in metadata. The row
-  // guard compares the value projection so include flags cannot invalidate it.
   if (Object.prototype.hasOwnProperty.call(record, 'value')) {
     return canonicalFingerprintCell(record.value, depth + 1);
   }

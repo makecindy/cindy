@@ -38,7 +38,6 @@ vi.mock('@/session/CompanionSheet', async () => {
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
-// 伙伴设置页按 iOS 重组后新增的依赖(与 CompanionProfileSheet.android.test 同口径)。
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/CompanionMemoryPage', () => ({ CompanionMemoryPage: () => null }));
 vi.mock('@/session/useCompanionMemory', () => ({ useCompanionMemory: () => ({ busy: false, dirty: false, flush: async () => true, back: async () => false }) }));
@@ -59,7 +58,6 @@ async function render(online = true) {
   await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online, onClose: h.close, onOpenSearch() {} } as any)));
 }
 async function openProfile() {
-  // 与 iOS 相同,个人资料从首页「个人资料」行进入。
   await act(async () => h.pressables['companionProfile.profile'].onPress());
 }
 function alertButton(label: string) {
@@ -86,7 +84,6 @@ it('asks to discard an offline draft on back instead of trapping the page', asyn
   await render(false);
   await act(async () => h.sheet.onBack());
   expect(h.alert).toHaveBeenCalledOnce(); expect(h.invoke).not.toHaveBeenCalled();
-  // Keep editing: the draft and page stay.
   alertButton('devices.common.cancel').onPress?.();
   expect(h.inputs.Name.value).toBe('Unsaved'); expect(h.sheet.onBack).toBeDefined();
   await act(async () => h.sheet.onBack());

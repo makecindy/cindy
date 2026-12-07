@@ -61,13 +61,6 @@ afterEach(async () => {
 });
 
 describe('Feishu local CLI credential archive', () => {
-  // 测试价值
-  // - 生产入口与可观察结果：connect({ mode: 'import-terminal' }) 重新归档终端 profile 时，子目录 readdir 注入 EACCES；验证失败会拒绝提交，不会用部分档案覆盖既有凭证。
-  // - Bug／规则依据：凭证档案必须完整；读目录失败静默跳过会丢文件并让只读授权检查破坏保存的凭证。Codex P2（PR #11697 discussion_r4812016948）。
-  // - 现有覆盖缺口：既有测试覆盖 new-login / stale profile 竞态，没有覆盖归档遍历中的局部 I/O 故障。
-  // - 最小失败输入：profile 下有两个文件，其中一个子目录读取抛 EACCES；修复前会提交只含顶层文件的部分档案。
-  // - tier：unit（真实临时文件 + fs.readdir 注入，不接触真实 CLI 或凭证库）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalCredentialArchive.test.ts，<1s。
   it('preserves the existing credential record when a profile subtree is unreadable', async () => {
     const original = archive('fixture-existing-credential');
     const { port, configDir, writes, getValue } = await createPort(original);

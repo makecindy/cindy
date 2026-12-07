@@ -1,19 +1,3 @@
-/**
- * composerDraftSameOwnerGenerationBump.test.ts — 同 owner 代际跳变后输入框仍可写
- * ---------------------------------------------------------------------------
- * main 侧每次 access-token 刷新触发 Ghost projection 同 owner 修复时,会把
- * ownerGeneration +1 但 dataOwnerId 不变(2026-08-10 起)。renderer 这边没有任何
- * 东西 remount:AuthContext 只 key 在 dataOwnerId 上,composerDraftStore 的
- * 命名空间也只按 owner id 分区。ChatInput 在编辑器就位时把当时的 generation 存进
- * editorDataOwnerRef,若之后所有守卫都拿它与「当前 generation」精确比对,一次
- * 同 owner 跳变之后:
- *   - 键击草稿保存被静默丢弃;
- *   - 外部草稿写入(选中文字「添加到对话」/ rewind 预填)的订阅回调直接 return,
- *     引用永远进不了编辑器 —— 用户看到的就是「点添加到对话没反应」。
- *
- * 契约:编辑器生命周期内的持久化守卫只按 owner id 判定;真正的账号切换仍会被
- * 拦下。仅需跨运行时拆除的在途异步(乐观发送清空/恢复)才继续用精确 generation。
- */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -63,7 +47,6 @@ describe('isDataOwnerIdCurrent', () => {
     expect(isDataOwnerGenerationCurrent(captured)).toBe(true);
     expect(isDataOwnerIdCurrent(captured)).toBe(true);
 
-    // Same owner re-committed (Ghost projection repair on token refresh).
     setDataOwnerGeneration('owner-a', 2);
     expect(isDataOwnerGenerationCurrent(captured)).toBe(false);
     expect(isDataOwnerIdCurrent(captured)).toBe(true);
@@ -81,13 +64,6 @@ describe('isDataOwnerIdCurrent', () => {
   });
 });
 
-/**
- * 行为层复刻(同 composerDraftMountRace.test.ts 的做法:不引入 React + Tiptap,
- * 只跑真实 composerDraftStore 数据流)。`ownerAtEditorReady` 对应 ChatInput 的
- * editorDataOwnerRef —— 编辑器就位时捕获一次,之后不再更新;三条持久化路径都
- * 拿它做守卫。守卫谓词作为参数注入,好把「修复前(精确 generation)」与
- * 「修复后(仅 owner id)」两种行为放在同一套序列下对比。
- */
 type OwnerGuard = (owner: DataOwnerGeneration) => boolean;
 
 function makeTextDoc(text: string): JSONContent {
@@ -105,7 +81,6 @@ function mountComposer(sessionId: string, guard: OwnerGuard) {
   let editorDoc: JSONContent | null = null;
   const editorSetContentCalls: JSONContent[] = [];
 
-  // ChatInput 的外部草稿写入订阅(选中文字「添加到对话」/ rewind 预填走这里)。
   const unsubscribe = subscribeDraft(sessionId, () => {
     if (!guard(ownerAtEditorReady)) return;
     const draft = getDraft(sessionId);
@@ -115,7 +90,6 @@ function mountComposer(sessionId: string, guard: OwnerGuard) {
   });
 
   return {
-    /** 用户在编辑器里敲字 → onUpdate 的 debounce 落盘。 */
     type(text: string): boolean {
       editorDoc = makeTextDoc(text);
       if (!guard(ownerAtEditorReady)) return false;
@@ -127,7 +101,6 @@ function mountComposer(sessionId: string, guard: OwnerGuard) {
       );
       return true;
     },
-    /** 卸载 / 切路由时的编辑器快照。 */
     unmount(): boolean {
       unsubscribe();
       if (!guard(ownerAtEditorReady)) return false;
@@ -169,13 +142,10 @@ describe('composer draft flow across a same-owner generation bump', () => {
     const composer = mountComposer(SESSION, isDataOwnerGenerationCurrent);
     expect(composer.type('hello')).toBe(true);
 
-    // Access-token refresh → Ghost projection same-owner repair → generation +1.
     setDataOwnerGeneration('owner-a', 2);
 
     appendQuoteToDraft(SESSION, { text: 'selected text' });
-    // The store did get the quote…
     expect(docHasQuote(getDraft(SESSION)?.text)).toBe(true);
-    // …but the mounted editor never did, and typing stopped persisting too.
     expect(composer.setContentCalls).toHaveLength(0);
     expect(docHasQuote(composer.editorDoc)).toBe(false);
     expect(composer.type('hello world')).toBe(false);
@@ -201,7 +171,6 @@ describe('composer draft flow across a same-owner generation bump', () => {
     const composer = mountComposer(SESSION, isDataOwnerIdCurrent);
     expect(composer.type('hello')).toBe(true);
 
-    // Sign-out boundary, then a different account signs in.
     setDataOwnerGeneration(null);
     expect(composer.type('leak?')).toBe(false);
     setDataOwnerGeneration('owner-b');
@@ -211,7 +180,6 @@ describe('composer draft flow across a same-owner generation bump', () => {
     expect(composer.setContentCalls).toHaveLength(0);
     expect(composer.type('leak?')).toBe(false);
     expect(composer.unmount()).toBe(false);
-    // owner-b's namespace only holds what owner-b wrote.
     expect(getDraft(SESSION)?.text).not.toEqual(makeTextDoc('leak?'));
     expect(docHasQuote(getDraft(SESSION)?.text)).toBe(true);
     clearDraft(SESSION);

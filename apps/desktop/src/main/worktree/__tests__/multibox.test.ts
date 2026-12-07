@@ -13,7 +13,9 @@ vi.mock('../gitExec', () => ({
 
 import {
   buildMultiboxGitEnv,
+  buildMultiboxRemoveArgs,
   invalidateMultiboxProbeCache,
+  normalizeMultiboxWarnings,
   parseMultiboxAddResult,
   parseMultiboxConfig,
   parseMultiboxProgressLine,
@@ -69,7 +71,6 @@ describe('multibox config parsing & zero-regression routing', () => {
     expect(await shouldUseMultibox(tmpRoot)).toBe(false);
     expect(gitExecMock).not.toHaveBeenCalled();
 
-    // Even with explicit [carry] and a Unity cache, enabled = false wins.
     await fs.mkdir(path.join(tmpRoot, 'Client', 'ProjectSettings'), { recursive: true });
     await fs.writeFile(path.join(tmpRoot, 'Client', 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 2022.3.1f1\n');
     await fs.mkdir(path.join(tmpRoot, 'Client', 'Library'), { recursive: true });
@@ -97,7 +98,6 @@ describe('multibox config parsing & zero-regression routing', () => {
       path.join(tmpRoot, 'Client', 'ProjectSettings', 'ProjectVersion.txt'),
       'm_EditorVersion: 6000.0.1f1\n',
     );
-    // Without Library/, not yet a Unity cache.
     expect(await shouldUseMultibox(tmpRoot)).toBe(false);
     expect(gitExecMock).not.toHaveBeenCalled();
 
@@ -110,7 +110,6 @@ describe('multibox config parsing & zero-regression routing', () => {
     await fs.writeFile(path.join(tmpRoot, '.multibox.toml'), 'enabled = true\n');
     await fs.writeFile(path.join(tmpRoot, 'Cargo.toml'), '[package]\nname = "demo"\n');
     await fs.mkdir(path.join(tmpRoot, 'target'), { recursive: true });
-    // Empty target dir without Cargo markers does not count.
     expect(await shouldUseMultibox(tmpRoot)).toBe(false);
 
     await fs.writeFile(path.join(tmpRoot, 'target', 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\n');
@@ -231,5 +230,32 @@ describe('multibox config parsing & zero-regression routing', () => {
       GIT_CONFIG_KEY_0: 'core.fsmonitor',
       GIT_CONFIG_VALUE_0: 'false',
     });
+  });
+
+  it('builds multibox remove args without --wait by default so background throttled purge applies', () => {
+    expect(buildMultiboxRemoveArgs('/repo/.cindy-worktrees/a')).toEqual([
+      '-c', 'core.longpaths=true', 'multibox', 'remove', '/repo/.cindy-worktrees/a',
+    ]);
+    expect(buildMultiboxRemoveArgs('/repo/.cindy-worktrees/a', { force: true })).toEqual([
+      '-c', 'core.longpaths=true', 'multibox', 'remove', '-f', '/repo/.cindy-worktrees/a',
+    ]);
+    expect(buildMultiboxRemoveArgs('/repo/.cindy-worktrees/a', { force: true, wait: true })).toEqual([
+      '-c', 'core.longpaths=true', 'multibox', 'remove', '--wait', '-f', '/repo/.cindy-worktrees/a',
+    ]);
+  });
+
+  it('normalizes, deduplicates, and bounds multibox warnings', () => {
+    expect(normalizeMultiboxWarnings(['', '   ', 42])).toBeUndefined();
+    const longMsg = 'x'.repeat(600);
+    const normalized = normalizeMultiboxWarnings([
+      '  Unity Client/Library/ left behind  ',
+      'Unity Client/Library/ left behind',
+      longMsg,
+      ...Array.from({ length: 12 }, (_, i) => `warn-${i}`),
+    ]);
+    expect(normalized).toHaveLength(10);
+    expect(normalized?.[0]).toBe('Unity Client/Library/ left behind');
+    expect(normalized?.[1]?.length).toBe(500);
+    expect(normalized?.[1]?.endsWith('…')).toBe(true);
   });
 });

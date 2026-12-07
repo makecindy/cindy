@@ -68,7 +68,7 @@ describe('Bot group lane transactions', () => {
         remote_host_id TEXT, agent_device_id TEXT, provider_id TEXT, source TEXT NOT NULL, created_at INTEGER,
         updated_at INTEGER NOT NULL
       );
-      CREATE TABLE messages (id TEXT PRIMARY KEY);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE);
       CREATE TABLE mcp_app_view_states (
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -130,8 +130,6 @@ describe('Bot group lane transactions', () => {
       .toEqual({ route_key: 'group:g1:plan:p1' });
   });
 
-  // bot-group-chat.md §7.5: a V2 teammate's group lane follows the group's project folder on this
-  // computer. Moving archives the old lane; a restart keeps the folder and fails if it is gone.
   it.each(['owner', 'tools'] as const)('moves a %s group lane into the shared project and restarts it there', async mode => {
     const routeKey = chatGroupLaneRouteKey('g1', { mode, revision: 1, ...(mode === 'tools' ? { maskOwnerId: 'authorized' } : {}) });
     tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session: laneSession('lane-1') } });
@@ -162,8 +160,6 @@ describe('Bot group lane transactions', () => {
     await mkdir(workingDir, { recursive: true });
     const workspaceKind = mode === 'chat' ? 'dialogue' : 'project';
     const session = { ...laneSession('server-step'), workingDir, workspaceKind };
-    // The real creation transaction persists the lane and its workspace, but no
-    // bot_group_plans row: plan state lives on the chat server.
     tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session } });
     const ensureWorkspaceDir = vi.fn(async () => '/private-bot-home');
     for (let start = 0; start < 2; start++) {
@@ -189,8 +185,6 @@ describe('Bot group lane transactions', () => {
     expect(ensureWorkspaceDir).not.toHaveBeenCalled();
   });
 
-  // bot-group-chat.md §7.0: a queue turn has no project folder. It starts where its group lane works:
-  // the teammate's own place, or the grant's isolated chat folder for chat-only access.
   it.each(['owner', 'tools', 'chat'] as const)('starts a %s queue lane where its group lane works', async mode => {
     const access = { mode, revision: 1, ...(mode === 'tools' ? { maskOwnerId: 'authorized' } : {}) };
     const routeKey = chatGroupTalkRouteKey('g1', access, 'queue-1');
@@ -213,7 +207,6 @@ describe('Bot group lane transactions', () => {
     db.prepare('INSERT INTO bot_group_plans VALUES (?, ?, ?)').run('server-plan', 'g1', projectDir);
     const session = { ...laneSession('chat-step'), workingDir, workspaceKind: 'dialogue' };
     tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session } });
-    // Recovery must not trust a prior startup's incorrect project projection.
     db.prepare('UPDATE sessions SET working_dir = ?, workspace_kind = ? WHERE id = ?').run(projectDir, 'project', session.id);
     await rm(workingDir, { recursive: true });
     const opts: MakerSessionCreateOpts = { id: session.id, agentKind: 'claude-code', model: session.model, workingDir: projectDir, workspaceKind: 'project' };
@@ -252,16 +245,50 @@ describe('Bot group lane transactions', () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE id LIKE 'lane-%'").get()).toEqual({ n: 0 });
   });
 
+  it.each([
+    { name: 'blank', userSendAt: null, withMessage: false, source: 'bot', status: 'deleted' },
+    { name: 'sent', userSendAt: 5, withMessage: false, source: 'desktop', status: 'archived' },
+    { name: 'messaged', userSendAt: null, withMessage: true, source: 'desktop', status: 'archived' },
+  ])('retains only canonical tasks with interaction when history is kept ($name)', ({
+    userSendAt, withMessage, source, status,
+  }) => {
+    if (userSendAt !== null) {
+      db.prepare("UPDATE sessions SET user_send_at = ? WHERE id = 'mimi-main'").run(userSendAt);
+    }
+    if (withMessage) {
+      db.prepare("INSERT INTO messages (id, session_id) VALUES ('main-message', 'mimi-main')").run();
+    }
+    db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
+    expect(tx(db, {
+      name: 'bots.deleteProfile',
+      args: { botId: 'mimi', sessionIds: ['mimi-main'], keepTaskHistory: true, at: 50 },
+    })).toEqual({
+      sessionIds: ['mimi-main'],
+      status: 'archived',
+      sessionStates: [{ id: 'mimi-main', status, source }],
+    });
+    expect(db.prepare("SELECT source, status FROM sessions WHERE id = 'mimi-main'").get())
+      .toEqual({ source, status });
+  });
+
   it('deletes group lanes instead of keeping them as task history when a Bot is deleted', () => {
     tx(db, {
       name: 'bots.createGroupLane',
       args: { botId: 'mimi', groupId: 'g1', routeKey: 'group:g1', session: laneSession('lane-1') },
     });
+    db.prepare("INSERT INTO messages (id, session_id) VALUES ('main-message', 'mimi-main')").run();
     db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
     expect(tx(db, {
       name: 'bots.deleteProfile',
       args: { botId: 'mimi', sessionIds: ['mimi-main', 'lane-1'], keepTaskHistory: true, at: 50 },
-    })).toEqual({ sessionIds: ['mimi-main', 'lane-1'], status: 'archived' });
+    })).toEqual({
+      sessionIds: ['mimi-main', 'lane-1'],
+      status: 'archived',
+      sessionStates: [
+        { id: 'mimi-main', status: 'archived', source: 'desktop' },
+        { id: 'lane-1', status: 'deleted', source: 'bot' },
+      ],
+    });
     expect(db.prepare('SELECT id, source, status FROM sessions ORDER BY id').all()).toEqual([
       { id: 'lane-1', source: 'bot', status: 'deleted' },
       { id: 'mimi-main', source: 'desktop', status: 'archived' },
@@ -274,12 +301,10 @@ describe('Bot group lane transactions', () => {
     const topicKey = 'im:telegram:777:g:-100123:t:9';
 
     it('creates one hidden channel lane per route key without a group-member check and reuses it', () => {
-      // abu is active but not a member of any local group.
       const args = { botId: 'abu', routeKey: groupKey, session: laneSession('im-lane-1') };
       expect(tx(db, { name: 'bots.createChannelLane', args })).toEqual({ sessionId: 'im-lane-1', created: true });
       expect(tx(db, { name: 'bots.createChannelLane', args: { ...args, session: laneSession('im-lane-2') } }))
         .toEqual({ sessionId: 'im-lane-1', created: false });
-      // A topic is its own lane.
       expect(tx(db, { name: 'bots.createChannelLane', args: { ...args, routeKey: topicKey, session: laneSession('im-topic') } }))
         .toEqual({ sessionId: 'im-topic', created: true });
       expect(db.prepare("SELECT bot_id, role, route_key, profile_version FROM bot_session_links WHERE session_id = 'im-lane-1'").get())
@@ -346,11 +371,19 @@ describe('Bot group lane transactions', () => {
 
     it('deletes channel lanes instead of keeping them as task history when a Bot is deleted', () => {
       tx(db, { name: 'bots.createChannelLane', args: { botId: 'mimi', routeKey: groupKey, session: laneSession('im-lane-1') } });
+      db.prepare("INSERT INTO messages (id, session_id) VALUES ('main-message', 'mimi-main')").run();
       db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
       expect(tx(db, {
         name: 'bots.deleteProfile',
         args: { botId: 'mimi', sessionIds: ['mimi-main', 'im-lane-1'], keepTaskHistory: true, at: 50 },
-      })).toEqual({ sessionIds: ['mimi-main', 'im-lane-1'], status: 'archived' });
+      })).toEqual({
+        sessionIds: ['mimi-main', 'im-lane-1'],
+        status: 'archived',
+        sessionStates: [
+          { id: 'mimi-main', status: 'archived', source: 'desktop' },
+          { id: 'im-lane-1', status: 'deleted', source: 'bot' },
+        ],
+      });
       expect(db.prepare('SELECT id, source, status FROM sessions ORDER BY id').all()).toEqual([
         { id: 'im-lane-1', source: 'bot', status: 'deleted' },
         { id: 'mimi-main', source: 'desktop', status: 'archived' },

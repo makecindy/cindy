@@ -1,10 +1,3 @@
-/**
- * sessionMenu —— 会话右上角「…」菜单的纯展示模型(SessionMenuSheet 消费)。
- *
- * 形态:一级 = 详情头部(标题 chip / 元信息 / 用量摘要)+ 操作列表(重命名 / 复制链接 /
- * 置顶 / 归档 / 删除)+「会话信息」二级入口;二级 = 用量 / 工作目录 / 附加引用目录 / 标识。
- * 全部为纯函数,不碰 IO;交互副作用(clipboard / Alert / 远端写)由组件层承担。
- */
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
@@ -16,13 +9,8 @@ import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import type { RemoteSession } from '@/session/types';
 import { formatRemoteMoney, resolveSessionTotalMoney } from '@/session/remoteMoney';
 
-/**
- * 菜单 sheet 的打开位置:一级操作菜单 / 二级会话信息 / 直接进入重命名编辑态
- * (双击任务标题的入口;确定或取消后直接收起菜单)。
- */
-export type SessionMenuView = 'menu' | 'info' | 'rename';
+export type SessionMenuView = 'menu' | 'info' | 'rename' | 'questions';
 
-/** 菜单里是否提供重命名:Host 托管、协同 Worker、共享任务访客都不提供。 */
 export function sessionMenuAllowsRename(
   session: Pick<RemoteSession, 'deviceLinkDeviceId' | 'orcaRole'>,
   messageOnly: boolean,
@@ -38,9 +26,7 @@ export interface SessionMenuChip {
 export interface SessionMenuHeaderModel {
   title: string;
   chips: SessionMenuChip[];
-  /** agent 名 + 工作目录 / worktree 名,如「Claude · xdt-maker」。 */
   metaLine: string;
-  /** 「¥2.31 · 上下文 45%」;两项都缺时为 null(隐藏用量行)。 */
   usageSummary: string | null;
 }
 
@@ -65,9 +51,6 @@ export function buildSessionMenuHeader(
   if (collabLabel) chips.push({ id: 'collab', label: collabLabel });
 
   return {
-    // 哨兵(尚未起名)直接给本地化兜底,**不回落 workspaceName** —— 回落会把目录名当标题,
-    // 与 desktop 的「未命名任务」不一致(PR #1031 review P1)。文案走 i18n:本模块四语言
-    // 都在用 i18n.t,不能塞硬编码中文(mobile 支持 en / ja / ko)。
     title: isDefaultDraftSessionTitle(session.title)
       ? i18n.t('session.menu.unnamedTitle')
       : session.title || workspaceName(session) || i18n.t('session.menu.titleFallback'),
@@ -123,7 +106,6 @@ export function buildSessionMenuActions(input: {
 }
 
 export interface SessionInfoWorkspaceModel {
-  /** worktree 会话显示「Worktree」,普通会话显示「工作目录」。 */
   label: string;
   name: string;
   path: string;
@@ -139,7 +121,6 @@ export function buildSessionInfoWorkspace(
   return { label: i18n.t('session.menu.workingDir'), name: lastPathPart(workingDir), path: workingDir };
 }
 
-/** 附加引用目录入口条件:cc / acp + project 会话且有工作目录(与桌面 CCAgentSessionView 一致)。 */
 export function sessionInfoShowsExtraDirs(
   session: Pick<RemoteSession, 'agentKind' | 'workspaceKind' | 'workingDir'>,
 ): boolean {
@@ -148,7 +129,6 @@ export function sessionInfoShowsExtraDirs(
     && !!session.workingDir;
 }
 
-/** 追加附加目录(normalize 去重);changed=false 表示目录已在列表里。 */
 export function addSessionExtraDir(
   current: readonly string[] | null | undefined,
   path: string,
@@ -158,7 +138,6 @@ export function addSessionExtraDir(
   return { dirs, changed: dirs.length !== base.length };
 }
 
-/** 移除附加目录(按 normalize 后的展示值精确匹配)。 */
 export function removeSessionExtraDir(
   current: readonly string[] | null | undefined,
   path: string,
@@ -166,25 +145,16 @@ export function removeSessionExtraDir(
   return normalizeExtraDirs(current ?? undefined).filter((dir) => dir !== path);
 }
 
-/** 会话深链(一级「复制链接」的复制值),冻结会话所在设备(可达优先,与打开会话同口径)。 */
 export function sessionMenuCopyLink(
   session: Pick<RemoteSession, 'id' | 'canonicalDeviceId' | 'deviceLinkDeviceId'>,
 ): string {
   return buildMobileSessionDeepLink(session.id, { session });
 }
 
-/** Android 返回键 / 关闭手势的两段式收敛:info 先回 menu,menu 才关 sheet。 */
 export function settleSessionMenuBack(view: SessionMenuView): { close: boolean } {
   return { close: view === 'menu' };
 }
 
-/**
- * 自动起名失败的「链路不通」错误码:对齐 device-link 的 DeviceLinkErrorCode 实际枚举
- * (packages/device-link/src/protocol.ts)——精确匹配真实错误码,不用宽泛的 OFFLINE /
- * TIMEOUT 子串,避免误吞其它全大写超时类错误码(review P2)。NOT_CONNECTED(手机本端
- * 尚未连上 relay,网络抖动 / 后台回收后最常见)同属离线分档;它也是
- * DEVICE_LINK_NOT_CONNECTED 的子串,顺带覆盖桌面侧同义码。
- */
 const AI_RENAME_OFFLINE_ERROR_CODES = [
   'DEVICE_OFFLINE',
   'LINK_NOT_OPEN',
@@ -198,11 +168,6 @@ const AI_RENAME_BUSINESS_ERROR_KEYS = {
   TITLE_PROVIDER_UNSUPPORTED: 'session.menu.aiRenameProviderUnsupported',
 } as const;
 
-/**
- * 自动起名失败的场景化提示(对齐桌面 SessionRenameInput 的错误码分档):
- * 无素材 / 供应商不支持 → 给出对应操作;老被控端没有该 channel / 版本不匹配 →
- * 提示升级;链路不通 → 提示离线;其余通用失败。
- */
 export function aiRenameFailureKey(error: unknown): string {
   const directCode = error instanceof Error ? readErrorCode(error) : '';
   const text = error instanceof Error ? `${directCode} ${error.message}` : String(error);

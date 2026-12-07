@@ -141,13 +141,6 @@ describe('Feishu local CLI Node port', () => {
     expect(result.stdout.length).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：probeBinary()/runCli() 解析 npm cmd-shim 实际生成的 %dp0% .cmd 后，通过注入的平台 Node launcher 启动 JS 入口；argv 保持数组，shell 始终为 false。无法解析 shim 或缺少 launcher 时不启动并返回 CLI_FAILED。
-  // - Bug／规则依据：cmd-shim@7 使用 "%dp0%\...\cli.js"；Node DEP0190 警告 shell:true 参数未转义只拼接；engineering-conventions.md §4 要求区分 .cmd / .exe 与 shell 差异；Desktop 正式包 process.execPath 是 Electron，不能当 Node 启动器。
-  // - 现有覆盖缺口：既有 .cmd 测试手写 %~dp0 且使用 process.execPath，未覆盖真实 npm 格式、平台 Node launcher 注入、缺少 launcher 时 fail-closed，以及 additionalBinaryPaths 的对称路径。
-  // - 最小失败输入：platform=win32 的 npm 生成式 .cmd shim + `A&B & calc.exe` argv；或只有 `@echo off` 的 .cmd 文件；或不注入 nodeLauncher。
-  // - tier：unit（进程内 fs fake、spawn fake 与 launcher fake，不依赖真实 Windows 或真实 CLI）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，365ms。
   describe('Windows .cmd shim boundaries', () => {
     async function writeNpmShim(homeDir: string, shim: string) {
       const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
@@ -200,13 +193,6 @@ describe('Feishu local CLI Node port', () => {
       expect(spawnFn).not.toHaveBeenCalled();
     });
 
-    // 测试价值
-    // - 生产入口与可观察结果：在 Windows npm .cmd shim 的异步 fs.access 上切换 owner，验证解析完 shim 后、启动 Node launcher 之前会重新核对发起 owner，不会用 A 的凭证执行 B 账号下的写命令。
-    // - Bug／规则依据：owner 绑定必须覆盖单次 CLI 调用内部的每个 await；spawnBoundCli 只在启动前后断言，漏掉 shim 文件 I/O 窗口。Codex P1（PR #11697 discussion_r4811860427）。
-    // - 现有覆盖缺口：既有 Windows shim 测试只覆盖解析格式、argv 边界与缺少 launcher，没有覆盖 owner 在 shim 解析期间切换。
-    // - 最小失败输入：platform=win32 + npm 生成式 .cmd + shim 目标 fs.access gate 上 A→B 切换；修复前 launcher 会启动并返回成功。
-    // - tier：unit（fs.access、spawn 与 Node launcher 均为进程内桩，显式 Promise gate，不依赖真实 Windows 或 CLI）。
-    // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
     it('rechecks the owner after resolving the Windows shim before launching', async () => {
       const nodeLauncher = fakeNodeLauncher((_entrypoint, _argv, child) => {
         setImmediate(() => child.emit('close', 0));
@@ -297,13 +283,6 @@ describe('Feishu local CLI Node port', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：用共享 Node 端口的 probeBinary() 在 Linux/macOS 的固定 pnpm 10 全局 bin 目录放入可执行文件，验证无需 managedBinaryPath 或 additionalBinaryPaths 也能识别并启动。
-  // - Bug／规则依据：pnpm 10 的全局可执行目录不含 `bin` 子层；固定候选漏掉这两个平台路径会让两端都报 LOCAL_CLI_NOT_INSTALLED。Codex P2（PR #11697 discussion_r4811310641）。
-  // - 现有覆盖缺口：既有 Windows .cmd 测试覆盖 Windows 固定候选，没有覆盖 POSIX pnpm 全局目录的对称路径。
-  // - 最小失败输入：platform=linux/darwin、managedBinaryPath=null、无任何 additionalBinaryPaths，仅在 pnpm bin 根目录放 lark-cli。
-  // - tier：unit（真实临时文件 + 进程内 spawn 桩，不扫描 PATH、不启动真实 CLI）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
   describe('POSIX pnpm global install candidates', () => {
     const cases = [
       { platform: 'linux', segments: ['.local', 'share', 'pnpm', 'lark-cli'] },
@@ -501,13 +480,6 @@ describe('Feishu local CLI Node port', () => {
     expect(tempHomes).toHaveLength(0);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：从 readAuth / runCli / connect 分别发起，在 resolveBinary 的固定 await 点切换数据 owner；再让 CLI 运行中切换 owner，验证旧任务既不会启动新命令，也不会返回或写回新 owner 的凭证。
-  // - Bug／规则依据：凭证按账号隔离；owner 绑定必须在任何 await（尤其 fs.access 探测 CLI）之前捕获并贯穿执行，迟到的 A 结果不能绑定 B。Codex P1（PR #11697 discussion_r4810960741）。
-  // - 现有覆盖缺口：既有测试只覆盖提交前 owner 变化，没有覆盖 resolveBinary / CLI 运行中间的账号切换，也没有覆盖 readAuth 与 connect 的对称路径。
-  // - 最小失败输入：owner A 发起调用，在 fs.access 或 spawn 的显式 Promise gate 上切到 owner B；修复前会启动 CLI 或返回旧 owner 结果。
-  // - tier：unit（fs.access / spawn 均为进程内桩，显式 Promise gate，不依赖真实 CLI 或等待）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
   describe('owner binding lifecycle', () => {
     type TestPort = Awaited<ReturnType<typeof createPort>>['port'];
     type OwnerSwitchCase = {
@@ -599,13 +571,6 @@ describe('Feishu local CLI Node port', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：从真实共享 Node 端口发起 CLI 与 resolveImage，检查 Windows 大小写混写的 LARKSUITE_CLI_* 覆盖不会进入子进程；并让 owner 在 fs.copyFile 的显式 gate 上切换，验证临时过户目录在失败返回前被清理。
-  // - Bug／规则依据：Windows env key 大小写不敏感；owner 绑定变化时迟到的私有图片不得留在 profileDir。Codex P1/P2（PR #11697 discussion_r4811701456 / r4811701462）。
-  // - 现有覆盖缺口：既有 env 测试只覆盖精确大写前缀；既有 owner 测试只覆盖凭证/CLI，不覆盖临时图片文件的生命周期。
-  // - 最小失败输入：win32 + `larksuite_cli_home` / `Larksuite_Cli_Profile`；或 owner 在 copyFile 期间切换。
-  // - tier：unit（进程内 env、fs.copyFile 与 owner binding 桩，显式 Promise gate，不启动真实 CLI）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
   describe('owner-scoped environment and image lifecycle', () => {
     it('strips LARKSUITE_CLI overrides case-insensitively on Windows', async () => {
       vi.stubEnv('larksuite_cli_home', 'parent-lower');
@@ -674,13 +639,6 @@ describe('Feishu local CLI Node port', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：runCli() 在超时后对直接 spawn 与 Windows shim 的 Node launcher 子进程都先发 SIGTERM，再在有限宽限期内 SIGKILL 并直接完成；忽略终止信号的 CLI 不会让 Promise 永久挂起，SIGTERM 后及时 close 的路径不会额外 SIGKILL。
-  // - Bug／规则依据：凭证物化目录只在 spawnCli() 结算后清理；CLI 捕获/忽略 SIGTERM 且不发出 close/error 会拖住 readAuth 与写操作。Codex P2（PR #11697 discussion_r4812363780）；engineering-conventions.md 要求用假时钟覆盖竞态/生命周期。
-  // - 现有覆盖缺口：既有测试只覆盖正常 close、输出截断与 shim 解析，没有覆盖「超时后无终端事件」及直接 spawn / 平台 launcher 两条对称路径。
-  // - 最小失败输入：fake timers + 子进程吞掉 SIGTERM 且不发 close/error；修复前 runCli() 永不结算、kill 只有 SIGTERM。
-  // - tier：unit（进程内 fake child、临时 shim 与假时钟，不启动真实 CLI、不等待真实时间）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
   describe('CLI termination boundaries', () => {
     it('force-kills and settles a direct CLI that ignores SIGTERM', async () => {
       let child!: FakeChild;

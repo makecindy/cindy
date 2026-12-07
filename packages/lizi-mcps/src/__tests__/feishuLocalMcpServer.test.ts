@@ -38,7 +38,11 @@ function okJson(payload: unknown) {
   };
 }
 
-function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
+function indexedCells(rows: number[], columns: string[], cells: unknown[][], hasMore = false) {
+  return { ok: true, data: { ranges: [{ row_indices: rows, col_indices: columns, cells }], has_more: hasMore } };
+}
+
+function makeFakePort(readPayload?: (range: string, include: string) => unknown): { port: FeishuLocalHostPort; state: FakeState } {
   const state: FakeState = {
     probe: { installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true },
     auth: { state: 'ready', identity_alias: 'Fixture User', scopes: [...FEISHU_LOCAL_REQUIRED_SCOPES] },
@@ -77,6 +81,7 @@ function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
         const range = index >= 0 ? argv[index + 1] : '';
         const includeIndex = argv.indexOf('--include');
         const include = includeIndex >= 0 ? argv[includeIndex + 1] ?? '' : '';
+        if (readPayload) return okJson(readPayload(range, include));
         if (state.styleProjection && include.includes('style')) {
           return okJson({ values: [[{ value: 'identity', style: { bold: true } }]] });
         }
@@ -128,7 +133,6 @@ async function callTool(
   }
 }
 
-/** Keep one runner alive so a sequence of tool calls exercises its real lifecycle state. */
 async function createToolSession(
   port: FeishuLocalHostPort,
   getSessionId: () => string | undefined = () => 'session-fixture',
@@ -206,6 +210,86 @@ describe('cindy_feishu_local MCP server', () => {
     noRawOutput(result);
   });
 
+  describe('lark-cli 1.0.57 indexed cell replies', () => {
+    const sheet = { spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' } };
+    const rowRange = 'H92:I92';
+    const target = 'I92';
+    const imageRef = 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png';
+
+    it('uses the same row fingerprint for a styled read and a verified image write', async () => {
+      const style = { bold: true };
+      const image = { type: 'embed-image', file_token: 'fixture-image-token' };
+      const { port } = makeFakePort((range, include) => {
+        if (range === target) return indexedCells([92], ['I'], [[{ value: image }]]);
+        return indexedCells([92], ['H', 'I'], [[{ value: 'identity', ...(include ? { style } : {}) }, { value: null }]]);
+      });
+      const read = await callTool(port, 'read_cells', { ...sheet, range: rowRange, include: ['style'] });
+      expect(read.values).toEqual([[{ value: 'identity', style }, { value: null }]]);
+      expect(read.row_hash).toBe(rowHash([['identity', null]]));
+
+      const args = { ...sheet, cell: target, row_range: rowRange, expected_row_hash: read.row_hash, image_ref: imageRef };
+      const preview = await callTool(port, 'set_cell_image', args);
+      expect(preview.ok).toBe(true);
+      const written = await callTool(port, 'set_cell_image', {
+        ...args, dry_run: false, confirmation_token: preview.confirmation_token,
+      });
+      expect(written).toMatchObject({ ok: true, verified: true });
+    });
+
+    it.each([
+      ['content', { value: '', style: { bold: true } }],
+      ['formats', { value: 'kept text', style: {} }],
+      ['all', { value: '', style: {} }],
+    ] as const)('verifies a %s clear without confusing values and styles', async (scope, clearedCell) => {
+      const { port, state } = makeFakePort(range => range === target
+        ? indexedCells([92], ['I'], [[clearedCell]])
+        : indexedCells([92], ['H', 'I'], [[{ value: 'identity' }, { value: 'original' }]]));
+      const read = await callTool(port, 'read_cells', { ...sheet, range: rowRange });
+      expect(read.ok).toBe(true);
+
+      const args = { ...sheet, range: target, row_range: rowRange, expected_row_hash: read.row_hash, scope };
+      const preview = await callTool(port, 'clear_cells', args);
+      expect(preview).toMatchObject({ ok: true, preview: { scope } });
+      const cleared = await callTool(port, 'clear_cells', {
+        ...args, dry_run: false, confirm: true, confirmation_token: preview.confirmation_token,
+      });
+      expect(cleared).toMatchObject({ ok: true, verified: true });
+      const verifyArgs = state.calls.at(-1)?.argv;
+      expect(verifyArgs?.includes('--include')).toBe(scope !== 'content');
+    });
+
+    it.each([
+      ['clipped before the target', indexedCells([92], ['H'], [[{ value: 'identity' }]])],
+      ['shifted to another row', indexedCells([93], ['H', 'I'], [[{ value: 'identity' }, null]])],
+      ['missing indexed data', indexedCells([92], ['H', 'I'], [[{ value: 'identity' }]])],
+      ['marked partial', indexedCells([92], ['H', 'I'], [[{ value: 'identity' }, null]], true)],
+      ['marked truncated', { ranges: [{ row_indices: [92], col_indices: ['H', 'I'],
+        cells: [[{ value: 'identity' }, null]], truncated: true }] }],
+      ['inconsistent with actual_range', { ranges: [{ actual_range: 'Sheet1!H92', row_indices: [92],
+        col_indices: ['H', 'I'], cells: [[{ value: 'identity' }, null]] }] }],
+    ])('stops both write previews when the row is %s', async (_reason, payload) => {
+      const { port, state } = makeFakePort(() => payload);
+      const args = { ...sheet, row_range: rowRange, expected_row_hash: rowHash([['identity', null]]) };
+      const image = await callTool(port, 'set_cell_image', { ...args, cell: target, image_ref: imageRef });
+      const clear = await callTool(port, 'clear_cells', { ...args, range: target });
+      expect(image.reason_code).toBe('CLI_FAILED');
+      expect(clear.reason_code).toBe('CLI_FAILED');
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get']);
+    });
+
+    it('does not treat a clipped whole-axis read as covering a target outside its returned bounds', async () => {
+      const { port, state } = makeFakePort(() => indexedCells([92], ['A'], [[{ value: 'identity' }]]));
+      const args = { ...sheet, row_range: '92:92', expected_row_hash: rowHash([['identity']]) };
+      const read = await callTool(port, 'read_cells', { ...sheet, range: args.row_range });
+      expect(read.ok).toBe(true);
+      const image = await callTool(port, 'set_cell_image', { ...args, cell: target, image_ref: imageRef });
+      const clear = await callTool(port, 'clear_cells', { ...args, range: target });
+      expect(image.reason_code).toBe('CLI_FAILED');
+      expect(clear.reason_code).toBe('CLI_FAILED');
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get', '+cells-get']);
+    });
+  });
+
   it('requires a dry-run token, uses a relative managed image, and verifies the embedded image', async () => {
     const { port, state } = makeFakePort();
     const base = {
@@ -238,13 +322,6 @@ describe('cindy_feishu_local MCP server', () => {
     noRawOutput(write);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经真实 MCP server 完成 dry-run，再把工具自己签发的超长 confirmation_token 原样回传；写入成功且无原始 CLI 输出。
-  // - Bug／规则依据：输入 schema 允许长表名、显示名表格名；token 是 payload 的 UTF-8/base64url 编码，2048 字符上限会拒绝工具刚签发的 token。
-  // - 现有覆盖缺口：既有 token 回归只用短 fixture 参数，覆盖不了超出 2048 字符的签发结果，也未覆盖 clear_cells 的对称写入路径。
-  // - 最小失败输入：sheet_name/spreadsheet/display_name 取接近上限的中文字符，令 token > 2048；dry_run=false 原样回传 token。
-  // - tier：unit（真实 MCP handler + 进程内 fake port，无真实 CLI、网络或飞书写入）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，441ms。
   it.each([
     {
       name: 'set_cell_image',
@@ -337,13 +414,6 @@ describe('cindy_feishu_local MCP server', () => {
     expect(write.reason_code).toBe('VERIFY_FAILED');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 MCP set_cell_image 写后回读只接受结构化图片单元格及有效 token；token 类普通文本返回 VERIFY_FAILED，结构化 image_token / file_token 和嵌套单元格才返回 verified:true。
-  // - Bug／规则依据：PR #11697 P2（JSON 文本子串被当作图片证据）及「写后验证必须依赖结构」不变量。
-  // - 现有覆盖缺口：旧用例只回读 `[['text']]`，未覆盖 `image_token`、`file_token`、`embed-image` 等关键词文本，也未覆盖有效 token 字段与嵌套单元格。
-  // - 最小失败输入：回读 `[['image_token']]`；修复前写入回执为 verified:true。
-  // - tier：unit（MCP 内存传输 + 注入 Host port，无真实 CLI 或飞书写入）。
-  // - 实测耗时：4.61s（`@cindy/mcps` Vitest 单独运行 `src/__tests__/feishuLocalMcpServer.test.ts`，38 条用例）。
   it.each([
     ['plain image_token text', [['image_token']]],
     ['plain file_token text', [['file_token']]],
@@ -452,13 +522,6 @@ describe('cindy_feishu_local MCP server', () => {
     expect(state.calls).toHaveLength(0);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：MCP set_cell_image / clear_cells 的 dry_run 与 a1RangeCovers 对整行、整列范围给出正确的确认令牌或拒绝语义。
-  // - Bug／规则依据：PR #11697 P2（无界轴被误判为不覆盖具体单元格）及「对称半边」收敛要求。
-  // - 现有覆盖缺口：只覆盖有界 A92:K92 与明确不覆盖的 A85:K85，未覆盖 `92:92` / `I:K`。
-  // - 最小失败输入：row_range=`92:92` 或 `I:K`、目标 `I92`；修复前返回 INVALID_ARGS 且不调用 CLI。
-  // - tier：unit（MCP 内存传输 + 纯 A1 解析，无真实进程或网络）。
-  // - 实测耗时：4.61s（`@cindy/mcps` Vitest 单独运行 `src/__tests__/feishuLocalMcpServer.test.ts`，38 条用例）。
   it.each([
     ['set_cell_image', '92:92', {
       spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
@@ -577,13 +640,6 @@ describe('cindy_feishu_local MCP server', () => {
     expect(refreshed.reason_code).toBe('OK');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：同一个 MCP server / runner 上，让连接前发起的 status 与连接中发起的 read_cells 都卡在旧授权结果；设置完成后再放行，验证紧接着的 read_cells 不返回 NOT_AUTHORIZED。
-  // - Bug／规则依据：授权状态缓存被连接前／中的迟到结果重新写满，会让 setup 成功后仍保留 60 秒的旧失败态。Codex P2（PR #11697 discussion_r4810960748）；按收敛规则删除非必要的状态缓存，而不是再加一层并发栅栏。
-  // - 现有覆盖缺口：既有 SETUP_REQUIRED 测试覆盖失败态本身不缓存，没有覆盖成功 setup 与两条并发旧状态加载交错的情形。
-  // - 最小失败输入：旧 auth 卡在显式 Promise gate，connect 完成并切到 ready 后同时放行两个旧结果；修复前最后一次 read_cells 命中旧缓存。
-  // - tier：unit（内存 MCP transport、显式 Promise gate，不依赖真实时间、CLI 或网络）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<2s。
   it('does not let status loads from before or during setup restore stale authorization', async () => {
     const { port, state } = makeFakePort();
     const staleAuth: FeishuLocalAuthState = {
@@ -649,13 +705,6 @@ describe('cindy_feishu_local MCP server', () => {
     noRawOutput(result);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：同一 MCP server 的工具调用在 resolveImage / readAuth / 行读取等显式 gate 上切换 owner，验证多步写不会在后续 CLI 调用重新绑定新 owner，也不会签发跨 owner 可用的确认令牌。
-  // - Bug／规则依据：凭证绑定必须覆盖整次工具操作的每个 await、CLI 调用与结果投递；媒体过户也必须按发起 owner 的账本授权。Codex P1（PR #11697 discussion_r4811466202 / r4811466205）。
-  // - 现有覆盖缺口：既有回归只覆盖单次 port 调用内部的 owner 切换，没有覆盖跨 resolveImage、行读、写入、回读，以及 dry-run token 到正式写的代次边界。
-  // - 最小失败输入：A 发起 dry-run 并在正式写期间切到 B；修复前 B 的 profile/CLI 会执行写并返回 verified:true。
-  // - tier：unit（注入 fake port 与显式同步切换，不启动真实 CLI 或媒体账本）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<1s。
   describe('one owner binding per tool operation', () => {
     const imageRef = 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png';
     const setImageBase = {
@@ -755,13 +804,6 @@ describe('cindy_feishu_local MCP server', () => {
       expect(state.calls).toHaveLength(0);
     });
 
-    // 测试价值
-    // - 生产入口与可观察结果：set_cell_image 的 owner 在 resolveImage 返回后、post-await 断言前切换时，仍返回 SETUP_REQUIRED 并调用临时图片 handoff 的 cleanup；不会把私有图片留在共享 profile。
-    // - Bug／规则依据：资源交接后所有退出路径都必须释放；guarded() 的后置断言若发生在 handoff 赋值前，finally 看不到资源。Codex P2（PR #11697 discussion_r4812578196）。
-    // - 现有覆盖缺口：既有 owner 切换测试覆盖 CLI 不继续执行，但没有断言临时图片资源在所有 owner-changed 出口都释放。
-    // - 最小失败输入：resolveImage 返回 handoff 前把 A 切到 B；修复前 cleanup 调用数为 0。
-    // - tier：unit（fake port + cleanup spy，不创建真实文件、不启动 CLI）。
-    // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<1s。
     it('cleans up the image handoff when the owner changes before the post-await check', async () => {
       const { port, state } = makeFakePort();
       const originalResolve = port.resolveImage;
@@ -778,13 +820,6 @@ describe('cindy_feishu_local MCP server', () => {
       expect(state.calls.some(call => call.argv.includes('+cells-set-image'))).toBe(false);
     });
 
-    // 测试价值
-    // - 生产入口与可观察结果：read_cells 请求 style projection 时返回的 row_hash 仍能直接用于 set_cell_image 与 clear_cells 的 dry-run；两条写路径都不会因同一行不同投影误报 ROW_CHANGED。
-    // - Bug／规则依据：row fingerprint 必须哈希单元格值的规范投影，而不是把 include 带来的样式/公式元数据一起序列化。Codex P2（PR #11697 discussion_r4812771492）。
-    // - 现有覆盖缺口：既有测试只用默认 value projection 计算 rowHash，没有覆盖 style-inclusive read → write guard 的对称路径。
-    // - 最小失败输入：read_cells 返回 `[{ value:'identity', style:{bold:true} }]`，写守卫默认读取 `[['identity']]`；修复前 hash 不同并返回 ROW_CHANGED。
-    // - tier：unit（fake port + 真实 MCP 入口，不启动 CLI 或写入真实表格）。
-    // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<1s。
     it('accepts a style-inclusive row fingerprint for both write guards', async () => {
       const { port, state } = makeFakePort();
       state.styleProjection = true;

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// W1-W3 regression: main-only badge mounting formerly also owned all list/outbox effects.
-// Execute the production lifecycle boundary in both full-app windows, not a source-text check.
 import { useEffect } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -48,8 +46,6 @@ afterEach(() => {
   window.history.replaceState(null, '', '/#/cc-agent');
 });
 
-// 2026-11-10 startup regression, unit/jsdom: auth precedes the slow DB gate.
-// Existing tests only delayed auth, so badge's two session queries ran too early.
 it('waits for the owner database before mounting list consumers and resumes once ready', () => {
   state.dbStatus = 'pending';
   const view = render(<AppWindowSync />);
@@ -68,7 +64,6 @@ it('waits for the owner database before mounting list consumers and resumes once
 it('starts list/read/outbox mirrors in each full window but publishes system attention and menu bar device icons only in main', () => {
   const main = render(<AppWindowSync />);
   expect(main.queryByTestId('system-attention')).not.toBeNull();
-  // Main accepts device icon pushes from the main window only (menubar/deviceIconsIpc.ts).
   expect(main.queryByTestId('menubar-device-icons')).not.toBeNull();
   expect(state.events).toEqual(['read:start', 'local:start', 'remote:start', 'outbox:start']);
   window.history.replaceState(null, '', '/?secondaryWindow=1&bootSession=s1#/cc-agent/boot');
@@ -77,15 +72,11 @@ it('starts list/read/outbox mirrors in each full window but publishes system att
   expect(secondary.container.querySelector('[data-testid="menubar-device-icons"]')).toBeNull();
   expect(state.events.filter(event => event === 'outbox:start')).toHaveLength(2);
   main.unmount();
-  // Closing main tears down only its effects: the other full window still owns its worker.
   expect(state.events.filter(event => event === 'outbox:stop')).toHaveLength(1);
   secondary.unmount();
   expect(state.events.filter(event => event === 'outbox:stop')).toHaveLength(2);
 });
 
-// 2026-12-02 prewarmed spare regression, unit/jsdom: unassigned spare secondary windows are
-// intentionally excluded from Main's secondaryWindows registry (botWindowAccess fail-closed).
-// Production entry: AppWindowSync + real secondaryWindow assignment store.
 it('defers full-window sync while a prewarmed spare secondary window awaits assignment, then starts on hot assignment', () => {
   window.history.replaceState(null, '', '/?secondaryWindow=1&spare=1#/cc-agent/boot');
   const view = render(<AppWindowSync />);

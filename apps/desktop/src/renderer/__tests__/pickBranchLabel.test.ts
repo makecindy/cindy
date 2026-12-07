@@ -1,9 +1,3 @@
-/**
- * pickBranchLabel 单测 — 分支 chip 的来源优先级。
- * 重点回归:branchSource='workingDir' 且会话有 PR 引用时,PR 分支还没加载出来
- * (no-token / 加载中 / fetch 失败,prBranch=null)绝不能退回共享 working_dir 分支。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { pickBranchLabel } from '../features/cc-agent/gitContextPrVisuals';

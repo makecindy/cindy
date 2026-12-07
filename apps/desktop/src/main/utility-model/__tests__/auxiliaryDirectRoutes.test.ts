@@ -17,6 +17,42 @@ function go(agents: AgentKind[] = ['claude-code', 'codex', 'pi'], enabled?: bool
 }
 
 describe('auxiliary direct HTTP admission', () => {
+  it.each(['model', 'runtime'] as const)('does not bridge Google metadata with an explicit %s request path', (source) => {
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'google-gemini-api')!;
+    const provider = buildUserProvider({ id: 'google-api', name: 'Google API', runtimes: {
+      pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [{ id: 'gemini-2.5-flash', name: 'Gemini', api: 'google-generative-ai' }] },
+    } }, { presets: BUNDLED_CATALOG.presets });
+    const model = provider.models.pi![0];
+    if (source === 'model') model.route = {
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta', wireProtocol: 'google-generative-ai',
+      requestPath: '/models/gemini-2.5-flash:generateContent',
+    };
+    else provider.routing.pi!.requestPath = '/models/gemini-2.5-flash:generateContent';
+    const before = structuredClone(provider);
+    expect(resolveDirectTextRoute(provider, 'pi', model)).toBeNull();
+    expect(buildTextOneshotPinOptions({ ...BUNDLED_CATALOG, providers: [provider] }, undefined, undefined, () => true, 'auxiliary')).toEqual([]);
+    expect(provider).toEqual(before);
+  });
+
+  it.each(['api', 'piApi', 'route'] as const)(
+    'offers the Google Chat preset despite native catalog metadata (%s)', (field) => {
+      const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'google-gemini-api')!;
+      const provider = buildUserProvider({ id: 'google-api', name: 'Google API', runtimes: {
+        pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [{ id: 'gemini-2.5-flash', name: 'Gemini' }] },
+      } }, { presets: BUNDLED_CATALOG.presets });
+      const model = provider.models.pi![0];
+      if (field === 'route') model.route = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', wireProtocol: 'google-generative-ai' };
+      else model[field] = 'google-generative-ai';
+      const before = structuredClone(provider);
+      expect(buildTextOneshotPinOptions({ ...BUNDLED_CATALOG, providers: [provider] }, undefined, undefined, () => true, 'auxiliary'))
+        .toEqual([expect.objectContaining({ providerId: provider.id, modelId: model.id })]);
+      expect(resolveDirectTextRoute(provider, 'pi', model)).toMatchObject({
+        upstream: 'https://generativelanguage.googleapis.com/v1beta/openai', wireProtocol: 'openai-chat',
+      });
+      expect(provider).toEqual(before);
+    },
+  );
+
   it.each([['pi'], ['claude-code', 'codex', 'pi']] as AgentKind[][])(
     'offers Go Flash without enabling chat compatibility (%j)', (...agents) => {
       const provider = go(agents);
@@ -58,6 +94,19 @@ describe('auxiliary direct HTTP admission', () => {
       expect(buildTextOneshotPinOptions({ ...BUNDLED_CATALOG, providers: [provider] }, undefined, undefined, () => true, 'auxiliary')).toEqual([]);
     },
   );
+
+  it.each([
+    ['https://generativelanguage.googleapis.com/v1beta', undefined],
+    ['https://generativelanguage.googleapis.com.example/v1beta/openai', undefined],
+    ['https://generativelanguage.googleapis.com/v1beta/openai', 'https://proxy.example/v1beta'],
+  ])('does not rewrite native Google or third-party endpoints (%s, %s)', (upstream, modelBase) => {
+    const provider = go(['pi']);
+    provider.routing.pi!.upstream = upstream;
+    const model = provider.models.pi![0];
+    model.api = 'google-generative-ai';
+    model.route = { wireProtocol: 'google-generative-ai', baseUrl: modelBase ?? upstream };
+    expect(resolveDirectTextRoute(provider, 'pi', model)).toBeNull();
+  });
 
   it('pairs model protocol, address and path without inheriting the connection path', () => {
     const provider = go(['codex']);

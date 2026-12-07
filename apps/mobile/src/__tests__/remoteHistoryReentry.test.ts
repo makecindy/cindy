@@ -80,7 +80,6 @@ describe('history reentry', () => {
     const release = mount(entry, source);
     await entry.view.refresh();
     expect(String(entry.view.getSnapshot().error)).toContain('UNSUPPORTED_CAPABILITY');
-    // Within one entry the raw fallback stays put.
     await entry.view.refresh();
     expect(source.readHistoryView).toHaveBeenCalledTimes(1);
     release();
@@ -110,8 +109,6 @@ describe('history reentry', () => {
     expect(reopened.view.getSnapshot()).toMatchObject({ ready: true, loading: false });
     expect(next.readHistoryView).not.toHaveBeenCalled();
     expect(reopened.view.getSnapshot().items).toBe(items);
-    // Resume belongs to the session sync coordinator, which starts one read
-    // after its subscription grace period instead of activation starting another.
     const sync = reopened.view.refresh(false, true);
     resolve(page());
     await sync;

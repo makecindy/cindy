@@ -90,9 +90,6 @@ import {
 } from '../accountCurrencyStore';
 
 let tempUserDataDir: string | null = null;
-// 目录整份没声明 currency 时的回落值。不再按构建区域推断 —— 服务端漏发 currency 时
-// 按区域猜会把 USD 口径的报价数值盖上 CNY 戳,产生 6.7 倍量级的错账。回落链是
-// 「上次已知 → USD」(见 usage/ledgerCurrency),测试从干净状态起跑,所以是 USD。
 const EXPECTED_GATEWAY_CURRENCY = 'USD';
 
 function userDataPath(...segments: string[]): string {
@@ -182,7 +179,6 @@ describe('media settlement currency', () => {
     __resetAccountCurrencyStoreForTesting();
     __resetActiveLedgerCurrencyForTesting();
     expect(await getGatewayMediaBillingCurrency()).toBeNull();
-    // A newly written no-currency snapshot explicitly rules out a conflict.
     replaceGatewayModelPricing([{ id: 'image' }]);
     expect(await getGatewayMediaBillingCurrency()).toBe('CNY');
   });
@@ -220,7 +216,6 @@ describe('gateway model pricing projection', () => {
           cacheReadPerMtok: 0.3,
           cacheCreatePerMtok: 3.75,
           costDiscount: 0.4,
-          // 这批 model 都没声明 currency,回落值是本地推断的 —— 下游据此把金额标成估算。
           currencyInferred: true,
         },
         'codex/gpt-5.5': {
@@ -360,9 +355,6 @@ describe('pricing cache lifecycle', () => {
     await vi.waitFor(async () => {
       const raw = JSON.parse(await readFile(userDataPath('cache', 'model-pricing.json'), 'utf8'));
       expect(raw).toMatchObject({
-        // 币种回落不再按构建区域猜之后升到 9:v8 快照里那些按区域兜底写入的
-        // accountCurrency 与 quote 没有 currencyInferred 标记，复用会让猜出来的币种
-        // 重新冒充精确报价。改缓存结构或币种语义时同步这里。
         version: 9,
         scope: expectedScope(),
         pricing,
@@ -376,7 +368,6 @@ describe('pricing cache lifecycle', () => {
   });
 
   it('restores the active ledger currency when only the disk cache is hydrated', async () => {
-    // 模型即使没有可计价 quote，也可能明确声明账号结算币种；两者必须同快照恢复。
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     replaceGatewayModelPricing([
@@ -393,9 +384,6 @@ describe('pricing cache lifecycle', () => {
       });
     });
 
-    // 模拟重启:清掉内存缓存与账本币种，只留磁盘缓存。重置后回退链落在最后一档
-    // USD(不按构建区域猜,见 usage/ledgerCurrency),下面从磁盘恢复出 USD 才是
-    // 「快照真的把币种带回来了」的证据。
     __resetModelPricingCacheForTesting();
     __resetActiveLedgerCurrencyForTesting();
     expect(currentLedgerCurrency()).toBe(LEDGER_CURRENCY_FALLBACK);
@@ -462,10 +450,6 @@ describe('pricing cache lifecycle', () => {
   });
 
   it('discards a v8 snapshot whose currency was guessed by build region', async () => {
-    // 回归护栏。v8 快照里的 accountCurrency 与 quote 币种可能是旧版本按构建区域兜底
-    // 写进去的，而那一版还没有 currencyInferred 字段 —— 无从分辨「服务端声明的」与
-    // 「本地猜的」。若继续复用，离线或 /models 失败时猜出来的币种会重新冒充精确报价，
-    // 正好绕过本次修复。只能靠版本号整份作废。
     await mkdir(userDataPath('cache'), { recursive: true });
     await writeFile(
       userDataPath('cache', 'model-pricing.json'),
@@ -494,7 +478,6 @@ describe('pricing cache lifecycle', () => {
     __resetActiveLedgerCurrencyForTesting();
     const hydrated = await getGatewayModelPricing();
     expect(hydrated).toBeNull();
-    // 账本币种也不能被它带偏，回退链重新从「上次已知 → USD」起算。
     expect(currentLedgerCurrency()).toBe('USD');
   });
 
@@ -574,7 +557,6 @@ describe('pricing cache lifecycle', () => {
     ]);
     vi.useFakeTimers();
     try {
-      // 永不 settle 的同步:黑洞网络下 /models fetch 没有超时。
       trackGatewayModelPricingSync(new Promise(() => {}));
       let settled = false;
       const lookup = getGatewayModelPricingForModel().then((value) => {
@@ -634,8 +616,6 @@ describe('reference pricing helpers', () => {
       modelId: 'chatgpt/gpt-5.5',
       source: 'subscription-reference',
     });
-    // Pi SuperGrok 目录 id 是裸 grok-*,报价户口是 xai/grok-*。两条都要能取到参考价,
-    // 否则消息 tooltip 会落到「本轮费用暂不可用」。
     expect(getSubscriptionDirectValuePrice('grok-4.6')).toMatchObject({
       providerId: 'xai',
       modelId: 'grok-4.6',
@@ -737,7 +717,6 @@ describe('reference pricing helpers', () => {
     );
     expect(currentReference).toBeDefined();
     try {
-      // 只覆盖输入价:其余字段保持跟随参考价,形成稀疏 override。
       setModelPriceOverride(
         target,
         {
@@ -760,7 +739,6 @@ describe('reference pricing helpers', () => {
         source: 'user-override',
         inputPerMtok: 2.5,
       });
-      // 批量路径:传入一次性快照时结果一致,不逐行重读覆盖文件。
       const snapshot = readModelPriceOverridesSnapshot();
       expect(
         getCodexSubscriptionValuePrice('gpt-5.6-sol', pricing, '2026-08-20', snapshot),

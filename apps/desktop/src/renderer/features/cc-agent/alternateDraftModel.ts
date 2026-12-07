@@ -12,15 +12,9 @@ export interface AlternateDraftModel {
   fast: boolean | 'ultrafast';
   favoriteUid: string | null;
   agentDevice?: { deviceId: string; name: string } | null;
-  /** 此次临时替代选择若来自合并供应商路由，显式保留该路由；否则为 null/undefined（按具体来源钉选）。 */
   modelGroup?: ModelGroupSelection | null;
 }
 
-/**
- * Overlay a one-task built-in model override onto the saved draft without mutating it.
- * Clear alternate routing modes (plugin model, stale saved model group, plugin engine) for this task
- * while preserving an explicit merged route attached to this alternate selection.
- */
 export function applyAlternateDraftModel(
   savedDraft: NewMakerDraft,
   alternate: AlternateDraftModel | null,
@@ -43,11 +37,7 @@ export function applyAlternateDraftModel(
   };
 }
 
-// One window's unfinished drafts survive page navigation, without changing saved defaults.
 const drafts = new Map<string, AlternateDraftModel>();
-// 保存的默认暂时用不了时选的另一台电脑 / 分享来的模型(2026-11-26 用户裁决)：与正常选远程模型
-// 一样在本次运行内沿用到之后的新建任务，保存的默认不变，重启后不恢复。发送完成、另起新建只清掉
-// 这份草稿自己的那一条；用户明确改选别的模型时由 forgetRemoteAlternateDraftModel 清掉。
 let lastRemoteAlternate: AlternateDraftModel | null = null;
 
 export function alternateDraftModelFor(key: string, ownerGeneration: number, isLocalDraft: boolean): AlternateDraftModel | null {
@@ -66,11 +56,9 @@ export function setAlternateDraftModel(key: string, value: AlternateDraftModel |
     drafts.delete(key);
   }
 }
-/** 用户明确改选了别的模型(插件模型 / 插件引擎 / 模型组 / 正常模型)：之后的新建不再沿用远程替代。 */
 export function forgetRemoteAlternateDraftModel(key: string, isLocalDraft: boolean): void {
   if (isLocalDraft && key === NEW_MAKER_DRAFT_KEY) lastRemoteAlternate = null;
 }
-/** 将合并供应商路由挂接到当前临时替代模型上(不改 savedDraft)；无同代临时替代时返回 null。 */
 export function attachAlternateDraftModelGroup(
   key: string,
   ownerGeneration: number,
