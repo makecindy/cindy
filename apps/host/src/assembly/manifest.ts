@@ -15,9 +15,13 @@ import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
+import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { providerCustomFamily } from './provider-custom.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [gitGithubFamily, imBindingsAssembly, providerCustomFamily];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
+  gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerProviderAuthFamily, providerCustomFamily,
+];
 
 /** Reply scopes of families still wired inline in main.ts, one line each. */
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [

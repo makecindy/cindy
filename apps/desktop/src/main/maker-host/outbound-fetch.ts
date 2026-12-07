@@ -910,6 +910,7 @@ async function followRedirectsThroughProxy(
   initialDispatcher: Dispatcher,
   signal: AbortSignal | undefined,
   beforeDispatch?: () => void,
+  wrapDispatcher?: (dispatcher: Dispatcher) => Dispatcher,
 ): Promise<unknown> {
   let url = request.url;
   let method = String(request.init.method ?? 'GET');
@@ -925,7 +926,7 @@ async function followRedirectsThroughProxy(
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
-      dispatcher,
+      dispatcher: wrapDispatcher ? wrapDispatcher(dispatcher) : dispatcher,
     } as never)) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
@@ -1041,6 +1042,48 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
 };
 
 /**
+ * `outboundUndiciFetch` for a caller whose permission to send can end while the request is prepared
+ * (the Node Host's auxiliary-model one-shot requests, which a profile hold or an owner switch stops).
+ * `admit` throws to refuse. It runs in the same synchronous step as each send: right before each undici
+ * call, after the transport for that hop is chosen (every redirect hop is chosen and checked again),
+ * and once more when the dispatcher takes the request. A refused send sends nothing; the fetch
+ * rejects. Redirects are followed hop by hop on every path, as on the proxy path.
+ */
+function admittedOutboundUndiciFetch(admit: () => void): typeof undiciFetch {
+  const admitted = (dispatcher: Dispatcher): Dispatcher =>
+    dispatcher.compose(dispatch => (options, handler) => {
+      admit();
+      return dispatch(options, handler);
+    });
+  return (async (input, init) => {
+    const target =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : ((input as { url?: string }).url ?? '');
+    const signal = signalOf(
+      input as Parameters<typeof globalThis.fetch>[0],
+      init as Parameters<typeof globalThis.fetch>[1],
+    );
+    const dispatcher = (await resolveOutboundDispatcher(target, { signal }))
+      ?? (init?.dispatcher as Dispatcher | undefined)
+      ?? getDirectAgent();
+    const request = await normalizeForUndici(
+      input as Parameters<typeof globalThis.fetch>[0],
+      init as Parameters<typeof globalThis.fetch>[1],
+    );
+    if (request.init.redirect !== 'follow') {
+      admit();
+      return undiciFetch(request.url, { ...request.init, dispatcher: admitted(dispatcher) } as never);
+    }
+    return (await followRedirectsThroughProxy(request, dispatcher, signal, admit, admitted)) as Awaited<
+      ReturnType<typeof undiciFetch>
+    >;
+  }) as typeof undiciFetch;
+}
+
+/**
  * 给 node http 栈(主要是 `ws`:`new WebSocket(url, { agent })`)取代理 agent。
  * 直连 → undefined(调用方原样不传 agent,行为与改造前一致)。
  *
@@ -1088,5 +1131,5 @@ function resetOutboundFetchStateForTest(): void {
   }
 }
 
-return { resolveConnectOptions, rewritePinnedProxyDispatchOptions, createPinnedProxyDispatcher, guardedOutboundFetch, resolveOutboundDispatcher, outboundFetch, outboundUndiciFetch, createOutboundHttpAgent, resetOutboundFetchStateForTest };
+return { resolveConnectOptions, rewritePinnedProxyDispatchOptions, createPinnedProxyDispatcher, guardedOutboundFetch, resolveOutboundDispatcher, outboundFetch, outboundUndiciFetch, admittedOutboundUndiciFetch, createOutboundHttpAgent, resetOutboundFetchStateForTest };
 }
