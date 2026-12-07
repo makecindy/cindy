@@ -726,6 +726,7 @@ import {
 } from './ghostFirstPartyFacts.js';
 import {
   authorizeGhostTokenBroker,
+  byokModelRelayOrganization,
   captureLegacyFirstPartyEligibility,
   isTrustedMivoSecretAlias,
   isTrustedPublicMarketPackage,
@@ -4315,6 +4316,11 @@ export function loadGhostFirstPartyFactsForGhost(
   );
 }
 
+
+export function readByokModelRelayOrganization(ghostId: string): string | null {
+  const loaded = loadGhostFirstPartyFactsForGhost(ghostId, 'runtime');
+  return loaded.kind === 'ready' ? byokModelRelayOrganization(loaded.facts) : null;
+}
 
 function isGhostTokenBrokerAuthorized(
   ghostId: string,
@@ -9539,6 +9545,7 @@ export function registerGhostIpc(
   });
   configurePluginHarnessRegistry({
     listGhosts: availableGhosts,
+    canRelayByokModels: (ghostId) => readByokModelRelayOrganization(ghostId) !== null,
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
     uiLocale: () => currentGhostAppContext().context.uiLocale,
@@ -10041,6 +10048,7 @@ export function registerGhostIpc(
             'scheduler.prTrigger': true,
             'models.remoteRoutes': true,
             [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: Boolean(getActiveCatalog().modelRegistry),
+            'models.byokPluginRelay': true,
             'tasks.hiddenTasks': true,
             'tasks.pluginDefaultModel': true,
             'card.liveSlots': true,

@@ -1797,6 +1797,7 @@ describe('provider group relay for shared users', () => {
       await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
       await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
       await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
     } finally { await member.dispose(); }
   });
 
