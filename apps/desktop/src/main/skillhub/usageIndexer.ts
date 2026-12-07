@@ -106,7 +106,6 @@ const MAX_DISCOVERED_TRANSCRIPT_FILES = 100_000;
 const TRANSCRIPT_STAT_CONCURRENCY = 32;
 const ANALYZER_VERSION_META_KEY = 'skill_usage_analyzer_version';
 const MIN_BACKGROUND_REFRESH_INTERVAL_MS = 15_000;
-// 解析规则变化时递增。新版完整构建完成前，UI 继续读取旧 active 版本。
 const ANALYZER_VERSION = '6';
 interface SkillUsageRefreshState {
   promise: Promise<void> | null;
@@ -236,8 +235,6 @@ function getRefreshState(database: SkillUsageDatabase): SkillUsageRefreshState {
   return state;
 }
 
-// Only reads may detach on cancellation. An entered SQLite write must settle
-// before the refresh promise releases the next generation.
 async function readWhileRefreshing<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return read();
   signal.throwIfAborted();
@@ -260,17 +257,12 @@ async function runLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase,
   options: SkillUsageRefreshOptions = {},
 ): Promise<boolean> {
-  // In-process DbClient resolves getRawDb() dynamically. Keep the refresh tied
-  // to the owner/epoch it started with so an account switch cannot redirect a
-  // later write, cleanup, or promotion into the next owner's database.
   const snapshot = captureRefreshSnapshot(database);
   const { signal } = options;
   const canWrite = () => !signal?.aborted && isRefreshDatabaseStable(snapshot) && (options.canWrite?.() ?? true);
   if (!canWrite()) return false;
   const activeBeforeRefresh = await readWhileRefreshing(() => readActiveAnalyzerVersion(database), signal);
   if (!canWrite()) return false;
-  // Pin the active version before publishing the first row, without touching
-  // SQLite during discovery or while a cancellable transcript read is pending.
   let versionInitialized = false;
   async function initializeVersion() {
     if (versionInitialized || !canWrite()) return;
@@ -548,15 +540,12 @@ function resolveTranscriptDiscoveryContext(options: TranscriptDiscoveryOptions):
   };
 }
 
-// 生产调用链 options 为空时会落到这里(不经 app.getPath),目录名必须与
-// Electron userData 实际目录一致——从 brand-identity 派生,改名时自动跟随。
 function defaultXdtUserDataDir(
   platform: NodeJS.Platform,
   homeDir: string,
   appDataDir: string,
   env: NodeJS.ProcessEnv,
 ): string {
-  // 按现有区域目录映射取值(global=CindyGlobal,cn=Cindy，同机双装分库)。
   const dirName = brandUserDataDirName(CURRENT_CINDY_REGION);
   if (platform === 'darwin') return path.join(homeDir, 'Library', 'Application Support', dirName);
   if (platform === 'win32') return path.join(appDataDir, dirName);

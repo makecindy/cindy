@@ -36,7 +36,6 @@ describe('tool result compaction marker', () => {
     expect(formatToolResultCompactionBytes(1024 * 1024 - 1)).toBe('1.0 MB');
     expect(formatToolResultCompactionBytes(1023)).toBe('1023 B');
     expect(formatToolResultCompactionBytes(1024 * 1023)).toBe('1023 KB');
-    // 各档原有精度不变:MB/GB 始终一位小数,只有取整后真的达到 1024 才升档。
     expect(formatToolResultCompactionBytes(12.4 * 1024 * 1024)).toBe('12.4 MB');
     expect(formatToolResultCompactionBytes(10.5 * 1024 * 1024)).toBe('10.5 MB');
     expect(formatToolResultCompactionBytes(50.49 * 1024 * 1024)).toBe('50.5 MB');
@@ -45,10 +44,7 @@ describe('tool result compaction marker', () => {
 });
 
 
-// CU-008: preserve observed uncertainty without retaining private payloads or guessing from prose.
 describe('tool result diagnostics', () => {
-  // Unit: an automation deletes its history before the task is archived. Keep
-  // only the host's bounded closure facts; do not retain arbitrary receipt text.
   it('preserves an automation closure receipt through archive compaction', () => {
     const previousFailure = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', firedAt: 100, laterRunSucceeded: true };
     const diagnostics = extractToolResultDiagnostics({ content: [{ type: 'text', text: JSON.stringify({
@@ -68,8 +64,6 @@ describe('tool result diagnostics', () => {
       verificationStatus: 'unsatisfied', deliveryMode: 'background', observationOk: true });
   });
 
-  // #7985 review: type_text returns explicit assertions inside postcheck, while
-  // the existing fixture only covered a standalone verify_state result (unit).
   it.each(['satisfied', 'unsatisfied', 'unknown', 'PRIVATE_STATUS'])(
     'retains only an explicit allowlisted postcheck status: %s', status => {
       const diagnostics = extractToolResultDiagnostics({
@@ -82,8 +76,6 @@ describe('tool result diagnostics', () => {
     },
   );
 
-  // #7985: ownership cancellation emits YIELDED, not BUSY. Preserve the stable
-  // reason through both extraction and the shared archive reader (unit).
   it.each(['DESKTOP_INPUT_BUSY', 'DESKTOP_INPUT_YIELDED'])(
     'retains the explicit input ownership reason: %s', errorCode => {
       const diagnostics = extractToolResultDiagnostics({
@@ -95,8 +87,6 @@ describe('tool result diagnostics', () => {
     },
   );
 
-  // CU-008 weekly audit: real fixed codes were reduced to {ok:false} on archive.
-  // Unit: exercise extraction and persisted-marker reads, including a second pass.
   it.each([
     'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',
     'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',

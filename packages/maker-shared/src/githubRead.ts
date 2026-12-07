@@ -1,4 +1,3 @@
-/** Public GitHub identities never depend on the caller's current task or directory. */
 export type GithubPrSelector =
   { url: string } | { repo: string; number: number };
 export type GithubDetailKind =
@@ -82,7 +81,6 @@ export function parseGithubPr(value: unknown): {
   };
 }
 
-/** Shared by UI, MCP, remote IPC and script broker; transport schemas add discovery descriptions. */
 export function parseGithubReadArgs(value: unknown): GithubReadArgs {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("INVALID_ARGS");

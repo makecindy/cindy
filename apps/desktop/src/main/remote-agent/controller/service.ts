@@ -1,16 +1,6 @@
 import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
-/**
- * 远程 Agent 的控制端接线：Maker 遇到「Agent 在另一台电脑上运行」的任务时调用这里。
- *
- * 本机为任务准备：
- *  - 本机 Cindy 工具：与本机 Pi 任务同一套 MCP 桥身份登记(按任务、按实例)，对方的工具请求经
- *    隧道转发到这里；外部 HTTP MCP 也从本机发出；
- *  - 执行器：文件与命令在本机执行，写入前交给「每轮改动对比」抓取改前内容；
- *  - 项目说明快照与记忆索引快照(记忆在本机，对方不读它自己的记忆库)；
- *  - 插件花名册快照(插件工具在本机，对方不看它自己装了什么)。
- */
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -78,12 +68,9 @@ export interface DeviceAgentServiceDeps {
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
-  /** Re-open the authenticated share link after a successful lease renewal. */
   renewSharedProviderLink?(peer: string): Promise<unknown>;
   rgPath(): string;
-  /** 本机 codex 程序(给对方的 Codex 提供 exec-server 执行环境)。 */
   codexPath?(): string | undefined;
-  /** 本机 Cindy 工具(与本机 Pi 任务同一组 provider)。 */
   mcpProviders(): McpProvider[];
   prepareMcpBridge(
     providers: McpProvider[],
@@ -92,78 +79,48 @@ export interface DeviceAgentServiceDeps {
   ): Promise<PiExtraSpawnConfig | null>;
   makerMemory(): MakerMemoryManager | undefined;
   canInheritProjectMemory?(sessionId: string): Promise<boolean>;
-  /** 本机按真实工作目录生成的插件花名册段(与本机任务同一份 formatter 与过滤)。 */
   ghostRosterPrompt?(workingDir: string): string;
-  /** 本机的 Cindy 托管 Skill(内置与插件带的，与本机任务同一来源)：对方 Agent 用它们，不用对方自己的。 */
   managedSkills?(sessionId?: string): ReturnType<NonNullable<AgentDeps['getManagedSkills']>>;
-  /** 本机停用的 Skill(与本机任务同一份偏好)。 */
   disabledSkillPaths?(kind: EngineKind): readonly string[] | Promise<readonly string[]>;
   captureKnownFileBefore(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string; targetPath: string }): Promise<void>;
   noteOpaqueTurnChange(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string }): void;
-  /** 改写来自对方的事件(如 Claude Code 的 Cindy 工具名换回自带工具名)。 */
   mapEvent?: (kind: AgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
-  /** Read 读 PDF 时取文字。 */
   extractPdfText?: PdfTextExtractor;
-  /** 这个任务由供应商组分配(本机的组或另一台电脑上的组)：打开时告诉那台不要再进入它自己的组。 */
   isGroupAssigned?(sessionId: string): boolean;
-  /**
-   * 供应商组「需要换一台」(分享的人，docs/product-rules/provider-groups.md §6.1)：打开任务时声明支持并带回交接后
-   * 要用的凭证，对方发来的新凭证交回这里。
-   */
   groupSwitch?: {
     takeForOpen(sessionId: string): string | undefined;
     release?(sessionId: string): void;
     offer(sessionId: string, token: string): void;
-    /** 用户亲自接手后的这次发送开始新的一轮(取走即用掉)。 */
     takeNewRound?(sessionId: string): boolean;
   };
-  /** 任务的「Agent 所在电脑」是不是分享来的供应商(受邀者任务)。 */
   isSharedProviderDevice?(deviceId: string): boolean;
-  /** 受邀者在设置里把这个分享切成了「信任 {分享者}」(每次操作前问一遍)。 */
   skipSharedProviderCredentialConsent?(deviceId: string): boolean;
-  /** 受邀者任务在本机抓取网页的出站通道(WebFetch)。 */
   webFetch?: GuardedFetch;
-  /** 受邀者任务里凭证类操作确认卡上的说明(按界面语言)。 */
   sharedProviderCredentialNotice?(): string;
-  /** 远程执行器访问本机工作树前等待后台 worktree 完整检出就绪。 */
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
-  /** 远程执行器（cindy_exec）工作类后台命令自然退出时的自动续跑通道（动态读取，兼容延迟注册）。 */
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
-  /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
-  /** 远程插件引擎(ACP)连接释放远端运行实例时清空旧进程遗留的后台活动态。 */
   onRemotePluginEngineReset?(sessionId: string): void;
   logger: Logger;
 }
 
-/** 没有提供界面语言的说明时用的英文说明。 */
 const SHARED_PROVIDER_CREDENTIAL_NOTICE =
   "This task uses a shared provider, so what the agent reads passes through the sharer's computer or another computer they arrange. "
   + 'This may involve credentials, so it needs your confirmation. '
   + 'Always allow for this session skips further shared-provider credential confirmations in this task. '
   + 'Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.';
 
-/**
- * 每台电脑一个拉取器：那台上的全部任务共用一个 poll，不挤占设备互联的其它请求。本机作为控制端的任务
- * 与供应商组替受邀者中转的任务(remote-agent/host 的 groupRelay)共用同一份，同一台电脑只占一个长等待。
- * 空闲的拉取器不发任何请求，同账号电脑数量有限，留着复用。
- */
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
 
-// A live direct handle may capture its failed turn's existing authorization for
-// group recovery. Runtime drain may then close it; the original grant still fences
-// recovery. Identity prevents old cleanup from clearing a replacement handle.
 export interface DirectGuestRecovery {
   ownerRoute: string;
   isCurrent(): boolean;
   requestSwitch(): Promise<string | undefined>;
-  /** Retire an unstarted run's grant after recovery settles or is abandoned. */
   dispose?(): void;
 }
 
 interface DirectGuestSession {
   ownerRoute: string;
-  /** Pinned scoped executor peer (`ps:<shareId>:<executorDeviceId>`) when known. */
   target?: string;
   requestSwitch(): Promise<string | undefined>;
   captureRecovery?(): DirectGuestRecovery | null;
@@ -177,7 +134,6 @@ const liveDirectGuestSessions = new Map<string, DirectGuestSession & {
 const DIRECT_GRANT_ID = /^[0-9a-f-]{36}$/;
 const RENEWAL_TICK_MS = 60_000;
 
-/** Only M's explicit pre-process/confirmed-exit evidence permits another runtime. */
 function confirmedStoppedStartup(error: unknown): error is RemoteAgentRemoteError {
   return error instanceof RemoteAgentRemoteError && error.phase === 'start'
     && (error.info.name === 'AgentStartupStoppedError' || error.info.name === 'AgentNotAuthenticatedError');
@@ -199,9 +155,6 @@ export function remoteAgentPollerFor(
   }
   let poller = byDevice.get(deviceId);
   if (!poller) {
-    // Only scoped direct-share executor routes (`ps:<share>:<device>`) can lose an
-    // in-memory per-task grant on restart and have O reinstall it. Same-account
-    // devices must never exempt explicit `ACCESS_REVOKED` via restart grace.
     const canReauthorizeSharedPeerAfterRestart = isProviderSharePeer(deviceId);
     poller = new RemoteAgentPoller(
       remoteAgentInvoker(deviceId, remoteInvoke),
@@ -218,16 +171,12 @@ export function remoteAgentPollerFor(
   return poller;
 }
 
-/** Maker 的 startDeviceAgentSession 实现。 */
 export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
   const log = deps.logger.child('remote-agent');
   const registerStatusBatch = createDirectStatusBatcher((owner, batch, beforeDispatch) =>
     remoteAgentInvoker(owner, deps.remoteInvoke)([batch], { beforeDispatch }));
-  // Agent 统一流有突发限流；启动阶段日志必须完整落在 main 流，才能解释慢启动。
   const startupLog = createLogger('remote-agent:startup');
   const pollerFor = (deviceId: string): RemoteAgentPoller => remoteAgentPollerFor(deviceId, deps.remoteInvoke, log);
-  // 每台运行 Agent 的电脑一个连接池：对方按这台设备计名额，池里算的是本机在那台上开着的连接；
-  // 闲置多久可以让出按那台用户设置的闲置收回时长(打开前与主动让出前从 caps 读)。
   const pools = new Map<string, RemoteConnectionPool>();
   const directTasks = new Map<string, { target: string; agentKind: AgentKind; model: string; reused?: boolean;
     availability?: boolean; standby?: boolean; directStatusBatch?: boolean; linkedShareExecutor?: boolean; linkedShareExecutorRequested?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
@@ -250,14 +199,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     return pool;
   };
-  /** `acp` = a plugin engine of that computer (`options.providerId` names it). */
   type StartInput = { agentKind: EngineKind; deviceId: string; options: StartSessionOptions };
   const startAttempt = async (input: StartInput, skipDirect: boolean,
     attempt: ReturnType<typeof registerPendingRemoteStart>, recoverLostHistoryGrant = true,
     reissuedHistory = false): Promise<AgentSessionHandle> => {
     const initialShareId = parseProviderShareAgentDeviceId(input.deviceId);
     const pluginEngine = input.agentKind === 'acp';
-    // 下面的分享组分配、直连与备用记录只认内置引擎；插件引擎走分享者本机直连，这里给内置分支一个兜底种类。
     const agentKind: AgentKind = input.agentKind === 'acp' ? 'pi' : input.agentKind;
     const ownerScope = activeOwnerScopeKey();
     const initialEndpoint = getClientEndpoint('deviceLinkApiBaseUrl');
@@ -285,8 +232,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     };
     requireCurrent();
     const opts: StartSessionOptions = { ...input.options };
-    // Main-process creation and relocation may omit the switch. Only an ordinary
-    // project on our own device route inherits the task computer's setting.
     if (opts.makerMemoryEnabled === undefined && opts.sessionId && !initialShareId && !isScopedPeer(input.deviceId)
       && !opts[LOCAL_AGENT_CLIENT] && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned
       && !opts.makerMemoryScopeKey && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
@@ -297,9 +242,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       requireCurrent();
     }
     await prepareRemoteMemorySnapshot(opts, deps.makerMemory, requireCurrent, log);
-    // 插件工具同样经隧道回到本机：花名册也按本机真实工作目录现算一次(会话内恒定)。
-    // 与本机引擎同一判断：隔离运行的伙伴另有发现规则，带空花名册(不带时对方会回退到它自己的插件)；
-    // V2 伙伴在自己项目里的对话按普通任务，照常带。外部应用只开放它自己的工具，不带。
     const isolatedBot = isolatedBotProfile(opts.botRuntimeProfile);
     if (opts.ghostRosterSnapshot === undefined && isolatedBot) {
       opts.ghostRosterSnapshot = '';
@@ -312,15 +254,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     requireCurrent();
     const sessionId = opts.sessionId;
-    // 受邀者任务(分享来的供应商)：可直连组内执行电脑；不可达时由分享者的电脑中转。
-    //  - Agent 自带的 WebFetch 在分享者电脑上已关闭，改由本机抓取；
-    //  - 凭证类文件不随启动同步，任务中读写凭证类文件、执行读取凭证的命令不论权限档都要本机确认。
-    // 同账号任务都不提供。
     const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
     const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
-    // 插件引擎不参与供应商组分配与组内换机：打开自有电脑的插件引擎时不携带 groupAssigned / groupSwitch，
-    // 避免被远端宿主按协议拒绝；直连分享的插件引擎仍不携带 groupAssigned，但保留 groupSwitch 以便对方
-    // 账号移除/变更导致旧会话无法恢复时，受控交接上下文并重开新会话。
     const groupSwitch = (!pluginEngine || !!shareId) && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
     const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
     if (switchToken && sessionId) {
@@ -340,8 +275,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const abandonPreparedAdmission = async (placement: AgentNetStandbyPlacement) => {
       if (!sessionId || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending()) return;
       forgetSharedTaskAuthorization(input.deviceId, sessionId, placement.admissionId);
-      // Finish the exact local reservation before the caller can retry placement.
-      // The unused remote reservation can also expire if M is unreachable.
       void remoteAgentInvoker(placement.target, deps.remoteInvoke)([{
         op: 'direct-release', sessionId, generation: placement.admissionId,
       }], { beforeDispatch: assertSameOwner }).catch(() => undefined);
@@ -352,7 +285,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (!sessionId || !generation) return;
       forgetSharedTaskAuthorization(input.deviceId, sessionId, generation);
       if (selectedDirectRoute?.standby) return;
-      // A late failure from an old open must never revoke a newer allocation.
       if (shareId && (selectedDirectRoute?.availability || cloudAllocation)) {
         await reportShareAvailabilityStatus(shareId, sessionId, generation, false).catch(() => undefined);
         return;
@@ -493,8 +425,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (cached && !shouldUpgradeCached && cached.accessEpoch === providerShareAccessEpoch(shareId) && cached.until > Date.now()
         && cached.wallDeadline > Date.now() && cached.leaseDeadline > performance.now() && cached.agentKind === agentKind && cached.model === opts.model) {
         try {
-          // M's grant is memory-only. A process restart can invalidate it even
-          // while G's cached route still has time left.
           await RemoteAgentRunClient.caps(remoteAgentInvoker(cached.target, deps.remoteInvoke));
           requireCurrent();
           if (cached.leaseDeadline <= performance.now()) throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task authorization has expired');
@@ -507,8 +437,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       }
       if (target === input.deviceId) {
         directTasks.delete(taskKey);
-        // An unavailable lookup cannot prove that this task has no pinned executor.
-        // Keep it outside the legacy owner fallback, including owner-link failures.
         const pinned = await lookupShareAvailability(shareId, sessionId);
         requireCurrent();
         const liveOwner = findReceivedShare(shareId);
@@ -542,7 +470,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               }], { beforeDispatch: current });
             } catch (error) {
               current();
-              // A confirmed refusal did not grant an execution slot; another prepared computer can answer.
               const { code } = remoteAgentErrorFrom(error, 'UNKNOWN');
               if (code === 'REMOTE_AGENT_BUSY') full = error;
               if (code === 'ACCESS_REVOKED' || code === 'FORBIDDEN') {
@@ -564,8 +491,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               if (generation !== admissionId || leaseDeadline <= performance.now() || wallDeadline <= Date.now()) {
                 throw new Error('[REMOTE_AGENT_UNAVAILABLE] Shared standby authorization is unavailable');
               }
-              // Persist before sending an open. A failed acknowledgement must
-              // never permit the next attempt to start on a different machine.
               await rememberAgentNetStandbyPlacement(placement, sessionId, current);
               current();
             } catch (error) {
@@ -587,7 +512,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               renewAt: wall + (leaseDeadline - mono) * 2 / 3,
               accessEpoch: epoch, generation: admissionId };
             directTasks.set(taskKey, selectedDirectRoute);
-            // Keep the confirmed finite grant available if the open reply is lost.
             rememberSharedTaskAuthorization(input.deviceId, sessionId, agentKind, opts.model,
               { ...selectedDirectRoute, direct: true });
             return true;
@@ -610,9 +534,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           try { await deps.renewSharedProviderLink?.(ownerPeer); }
           catch (error) {
             requireCurrent();
-            // No allocate/open has been sent: a failed owner handshake can use
-            // the existing server-authorized standby route without replaying a write.
-            // Explicit close/denial must not be mistaken for a transport outage.
             if (!isTemporaryProviderMetadataFailure(error)) throw error;
             if (owner.standbyOnline !== undefined) cloudAllocation = true;
             else {
@@ -693,7 +614,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             let proposed: string;
             const generation = typeof row.generation === 'string' && DIRECT_GRANT_ID.test(row.generation)
               ? row.generation : undefined;
-            // Validate before publishing any route; the handshake also consumes this lease.
             let leaseDeadline: number;
             try {
               if (typeof row.deviceId !== 'string') throw new Error('[REMOTE_AGENT_INVALID] invalid shared executor');
@@ -703,8 +623,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 noteLinkedProviderShareExecutor(shareId, row.deviceId,
                   allocationStartedAt + Math.max(0, leaseDeadline - allocationStartedMonotonic));
               }
-              // A fresh task grant does not refresh G's cached transport state.
-              // Confirm only this executor, using the share's existing relay.
               const releaseProbe = trackActiveSharedTaskProbe(proposed);
               let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
               try {
@@ -778,7 +696,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       }
     };
     const openingDirectGeneration = selectedDirectRoute?.generation;
-    // Keep this attempt's grant even if another start replaces the task's route cache.
     const openingDirectRoute = selectedDirectRoute;
     const startupAuthorization = opts.resumeSessionId && sessionId && openingDirectRoute
       ? captureSharedTaskAuthorizationCheck(input.deviceId, sessionId, agentKind, opts.model, target) : null;
@@ -812,8 +729,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     let cancelPreparedHandle: (() => void) | undefined;
     let preparedCleanup: Promise<void> | undefined;
     let restartedHistory = false;
-    // The executor can stall before confirming startup. Feed changes into the
-    // existing attempt cancellation so close/release/local cleanup do not wait for it.
     const recheckStartup = () => {
       try { requireCurrent(); }
       catch (error) { attempt.abort(error instanceof Error ? error : new Error(String(error))); }
@@ -880,7 +795,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         ? {
             credentialConsent: {
               description: deps.sharedProviderCredentialNotice?.() ?? SHARED_PROVIDER_CREDENTIAL_NOTICE,
-              // 受邀者在设置里对这个分享选了「信任 {分享者}」：实时读，运行中切换下一步就生效。
               skip: () => deps.skipSharedProviderCredentialConsent?.(input.deviceId) === true,
               ...(sessionId ? { grant: credentialGrantFor(sessionId, input.deviceId) } : {}),
             },
@@ -899,7 +813,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           workingDir: startOpts.workingDir,
           ...(startOpts.makerMemoryScopeKey ? { memoryScopeKey: startOpts.makerMemoryScopeKey } : {}),
           memoryEnabled: startOpts.makerMemoryEnabled === true,
-          // V2 teammates (projectContext) use the ordinary task's MCP surface; their policy is a snapshot only.
           ...(isolatedBotProfile(startOpts.botRuntimeProfile)?.mcpPolicy ? { botMcpPolicy: isolatedBotProfile(startOpts.botRuntimeProfile)!.mcpPolicy } : {}),
           vendorOptions,
           mcpCallerKind: 'root',
@@ -915,7 +828,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       },
       capture: ({ kind, opts: startOpts }): ExecutorCaptureHooks | undefined => {
         if (startOpts[LOCAL_AGENT_CLIENT]) return undefined;
-        // Codex 自己报告每轮改动；Claude Code、Pi 与插件引擎(acp)的写入由执行器在写之前抓取。
         if (kind === 'codex' || !startOpts.sessionId) return undefined;
         const sessionId = startOpts.sessionId;
         const provider = kind;
@@ -925,15 +837,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         };
       },
       collectProjectFiles: (workingDir) => collectProjectInstructionFiles(workingDir, collect),
-      // Codex 经执行环境在本机直接读取项目与上级目录的说明，不必同步。
       collectAncestorFiles: agentKind === 'codex'
         ? undefined
         : (workingDir) => collectAncestorInstructionFiles(workingDir, collect),
-      // Codex 建线程时沿上级目录逐级查找 .git 与插件清单：先把有没有报过去，对方不再逐个经设备互联来问。
       ...(agentKind === 'codex' ? { collectAncestorMarkers } : {}),
       collectPersonal: async (kind, projectFiles, agent) => {
-        // 与本机引擎同一规则：隔离运行的伙伴按授权挑托管 Skill；V2 伙伴在自己项目里的对话按普通任务，
-        // 不套伙伴授权。停用的都不带；个人 Skill 只按停用过滤。
         const disabledSkillPaths = [...(await deps.disabledSkillPaths?.(kind) ?? [])];
         let managedSkills: LocalManagedSkill[] | undefined;
         if (deps.managedSkills) {
@@ -945,7 +853,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               disabledSkillPaths,
             ).flatMap((skill) => skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []);
           } catch (error) {
-            // 列不出来时不声明，对方沿用它自己的托管 Skill。
             log.warn('remote agent: managed skills unavailable; the agent computer keeps its own', { error: String(error) });
           }
         }
@@ -980,7 +887,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       offStartupLink?.();
       offStandbyOwner?.();
     }).then(async handle => {
-      // Keep cancellation attached until the service finishes its optional early renewal.
       const closePrepared = () => preparedCleanup ??= handle.close({ reason: 'account-boundary' });
       cancelPreparedHandle = () => { void closePrepared().catch(() => undefined); };
       attempt.signal.addEventListener('abort', cancelPreparedHandle, { once: true });
@@ -1001,8 +907,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (original?.role === 'host') {
             requireCurrent();
             clearDirectIdentity();
-            // M restarted and lost its memory-only grant. Reissue only for the
-            // original M through O; never send native history to another peer.
             let reauthorized: Awaited<ReturnType<typeof authorizeSharedTaskExecutor>>;
             try {
               reauthorized = await authorizeSharedTaskExecutor(input.deviceId, sessionId,
@@ -1022,17 +926,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         const taskKey = `${shareId}:${sessionId}`;
         const failed = directTasks.get(taskKey);
-        // A confirmed M startup failure has not dispatched the user's input. Keep
-        // its exact grant available to the same input-recovery path used by a
-        // running task. O must issue the switch token before this route retires;
-        // the native ID still belongs only to M and never goes through fallback.
         if (opts.resumeSessionId && groupSwitch && ownsDirectIdentity && openingDirectRoute && openingDirectGeneration
           && !openingDirectRoute.availability && !cloudAllocation && !startupAbort.signal.aborted
           && confirmedStoppedStartup(error)
           && decideProviderGroupFailure({ ...error.info, message: error.message }, 'start').action === 'switch') {
           requireCurrent();
-          // Capture before startup, never recreate it after failure: explicit
-          // link close or an owner change during M's startup must stay terminal.
           const authorized = startupAuthorization;
           if (authorized?.()) {
             const pending = registerPendingRemoteStart(sessionId);
@@ -1063,8 +961,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 if (!isCurrent()) return undefined;
                 const reply = result && typeof result === 'object'
                   ? result as { token?: unknown; generation?: unknown } : null;
-                // Older O ignores the request generation. It cannot prove that
-                // the token belongs to this failure rather than another open.
                 return reply?.generation === openingDirectGeneration && typeof reply.token === 'string' ? reply.token : undefined;
               },
             };
@@ -1090,11 +986,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (preparedAdmission && !retainStandby) {
           await abandonPreparedAdmission(preparedAdmission);
         }
-        // A native resume ID belongs only to M, including failure after caps.
         if (opts.resumeSessionId || startupAbort.signal.aborted
           || (error instanceof Error && error.message.startsWith('[REMOTE_AGENT_EXPIRED]'))) throw error;
-        // M can disappear after caps succeeds. O's established relay path may
-        // still reach another group member, so retry that same share route once.
         requireCurrent();
         if (selectedDirectRoute?.availability || selectedDirectRoute?.standby || cloudAllocation) throw error;
         const fallback = await startAttempt(input, true, attempt);
@@ -1116,8 +1009,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       await (preparedCleanup ?? handle.close({ reason: 'account-boundary' }));
       throw attempt.signal.reason;
     }
-    // The recursive attempt already owns its lease and lifecycle. Wrapping it
-    // again would install a second set of status/renewal timers from this attempt.
     if (restartedHistory) return handle;
     if (shareId && sessionId && target !== input.deviceId) {
       const taskKey = `${shareId}:${sessionId}`;
@@ -1162,9 +1053,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         : findReceivedShare(shareId, { existingLease: true }))?.status === 'active'
         && providerShareAccessEpoch(shareId) === authorizedAccessEpoch && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
       let offPermissionChange = () => {};
-      // The same monotonic budget has been active throughout local preparation and M startup.
       let nextRenewAt = openingDirectRoute?.renewAt ?? Date.now();
-      // The proxy's model snapshot can lag behind a successful setModel RPC.
       let authorizedModel = handle.model;
       let changingModel = false;
       let renewing = false;
@@ -1248,8 +1137,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         nextRenewAt = directTasks.get(taskKey)!.renewAt;
         if (permissionCurrent()) reusedHistory = false;
       };
-      // Poll recovery can run while send is waiting for its RPC result. Serialize
-      // grants separately from sends, or renewal would stall behind that request.
       let grantTurn = Promise.resolve();
       const serializeGrant = (work: () => Promise<void>): Promise<void> => {
         const result = grantTurn.then(work);
@@ -1265,8 +1152,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           || liveDirectGuestSessions.get(sessionId)?.identity !== directIdentity) {
           throw new Error('[REMOTE_AGENT_UNAVAILABLE] original shared executor authorization is no longer retained');
         }
-        // Restoring a live history handle has the same original window as
-        // reopening it. Only an explicit renewal/model change may replace it.
         const restored = await authorizeSharedTaskExecutor(input.deviceId, sessionId,
           agentKind, authorizedModel, targetDeviceId, false, attempt.signal, { ...previous, direct: true });
         if (stopped || !isCurrent() || directTasks.get(taskKey) !== previous
@@ -1282,16 +1167,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         nextRenewAt = Math.min(nextRenewAt, restored.renewAt ?? nextRenewAt);
         armLeaseExpiry();
       });
-      // setModel already owns the grant for its new model until its RPC settles.
-      // An outage callback must not replace that grant with the previous model.
       const confirmExistingExecutor = async (isCurrent: () => boolean, force = false): Promise<void> => {
         assertLeaseAlive();
         if (stopped || !isCurrent() || Date.now() >= authorizedUntil || performance.now() >= leaseDeadline) {
           throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task authorization has expired');
         }
-        // caps is a generic capability read and never proves this task's grant
-        // still exists. Do not turn an unrelated caps failure into a fresh
-        // 30-minute authorization. A task-scoped open denial asks for force.
         if (force) {
           if (reusedHistory) await restoreHistoricalExecutor(isCurrent);
           else await authorizeCurrentExecutor(authorizedModel, isCurrent);
@@ -1333,8 +1213,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           const reportedCode = remoteAgentErrorFrom(error).code;
           const accessRevoked = code === 'ACCESS_REVOKED' || reportedCode === 'ACCESS_REVOKED';
           if (accessRevoked && canRecoverAuthorization?.() && wasPeerRecentlyRestarted(target)) {
-            // Delegated executor M drops its in-memory grant across restart and rejects
-            // `caps` with ACCESS_REVOKED until O reissues the task grant for M.
             try {
               await confirmExistingExecutor(isCurrent, true);
               return stopped || !isCurrent() ? 'unavailable' : 'ok';
@@ -1355,10 +1233,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       const renew = () => {
         if (!grantRenewable || !canRenew() || changingModel || renewing || Date.now() < nextRenewAt) return;
         renewing = true;
-        // A send can remain pending through prompt preparation/compaction. It
-        // must not hold renewal behind the send queue until the lease expires.
-        // Use the existing grant queue, checking the model transition again when
-        // our turn arrives so an in-flight setModel keeps its new model grant.
         void serializeGrant(async () => {
           if (stopped || changingModel || !grantRenewable || !canRenew() || Date.now() < nextRenewAt) return;
           await applyAuthorization(authorizedModel);
@@ -1366,7 +1240,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           log.warn('shared provider direct authorization renewal failed', { error: String(error) });
         }).finally(() => {
           renewing = false;
-          // After a failed renewal, retry while the existing 30-minute lease is still alive.
           if (nextRenewAt <= Date.now()) nextRenewAt = Date.now() + RENEWAL_TICK_MS;
         });
       };
@@ -1392,8 +1265,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (awaitingTurnEnd || handle.isTurnRunning?.() === true || handle.isPreparingUserTurn?.() === true) {
             throw new Error('[REMOTE_AGENT_UNAVAILABLE] wait for the shared task turn to finish before changing models');
           }
-          // The executor's lease pins one model. Reauthorize the same M before
-          // asking its live Agent to switch, then restore the old model on failure.
           changingModel = true;
           try {
             await authorizeCurrentExecutor(model);
@@ -1401,8 +1272,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             authorizedModel = model;
           } catch (error) {
             if (stopped) throw error;
-            // The allocate response can be lost after O has already changed M's
-            // lease. Reconfirm A even when B's outcome is ambiguous.
             try {
               await withoutScheduledModelDispatch(async () => {
                 await authorizeCurrentExecutor(previousModel);
@@ -1435,8 +1304,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       handle.send = (message, options) => serializeAuthorization(async () => {
         if (stopped) throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task authorization has ended');
         assertLeaseAlive();
-        // A failed background renewal must become a visible error before a
-        // later turn uses an expired grant on the old executor.
         if (!reusedHistory && Date.now() >= authorizedUntil) await authorizeCurrentExecutor(authorizedModel);
         report(true);
         awaitingTurnEnd = true;
@@ -1463,7 +1330,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           directTasks.delete(taskKey); forgetSharedTaskAuthorization(input.deviceId, sessionId);
         }
         stop();
-        // Local teardown does not wait for the expired remote route to accept close.
         void close({ reason: 'account-boundary' }).catch((error: unknown) => {
           log.warn('shared provider expired task close notification failed', { error: String(error) });
         });
@@ -1485,8 +1351,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         const detach = handle.detach.bind(handle);
         handle.detach = async (options) => { stop(); await detach(options); };
       }
-      // Opening a resumed task can take longer than the early-renewal window.
-      // Refresh before handing it back if that window has already passed.
       if (!reusedHistory && nextRenewAt <= Date.now()) {
         try { await serializeAuthorization(() => authorizeCurrentExecutor(authorizedModel)); }
         catch (error) {
@@ -1494,8 +1358,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             nextRenewAt = Date.now() + 60_000;
           } else {
             stop();
-            // Renewal can fail with a new "closed" error after cancellation.
-            // Preserve the prepared handle's actual cleanup proof, including failure.
             if (attempt.signal.aborted && preparedCleanup) {
               await preparedCleanup;
               throw new AgentStartupResourcesReleasedError(attempt.signal.reason);
@@ -1506,8 +1368,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
       }
     }
-    // Keep the switch intent across a failed open. O binds the token to this
-    // guest and task; release it only after a usable session is returned.
     try {
       if (switchToken && sessionId) {
         if (handoffPlacement) {
@@ -1546,16 +1406,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         return handle;
       }, error => {
-        // Before the remote starter (or after awaited handle teardown), the
-        // attempt's own abort reason carries no remaining local resources.
         if (attempt.signal.aborted && error === attempt.signal.reason) throw new AgentStartupResourcesReleasedError(error);
         throw error;
       });
       return await Promise.race([startup, cancelled]);
     } catch (error) {
-      // M proved that it never started a process or has stopped it, and
-      // startRemote has finished G's local cleanup. Preserve that evidence as
-      // a local class so Maker releases this attempt's guards before reopening.
       if (confirmedStoppedStartup(error) || error instanceof ProviderGroupUsageLimitError) {
         throw new AgentStartupStoppedError(error);
       }

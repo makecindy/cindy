@@ -1,8 +1,3 @@
-// #11429: exercise the complete production card and host on real AppKit views.
-// TS host tests cover IPC, not AppKit's parent-coordinate hitTest contract.
-// Minimal failure: the icon at the left of a card offset by (68, 12) is missed.
-// Tier: explicit macOS native integration; no visible windows, TCC or OS input.
-// Run: node apps/desktop/native/computer-permission-guide/test.mjs
 private enum PermissionGuideHitTests {
     static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)

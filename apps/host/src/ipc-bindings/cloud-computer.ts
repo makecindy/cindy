@@ -32,7 +32,6 @@ export interface CloudComputerDeps {
   };
 }
 
-/** Forward only the entry fields consumed by the window's Console link parser. */
 function projectEntry(raw: unknown): CloudComputerEntry {
   if (!raw || typeof raw !== 'object') return { enabled: false };
   const { enabled, membershipId, organizationId, url, canAdd, computer } = raw as Partial<CloudComputerEntry>;
@@ -89,8 +88,6 @@ export function cloudComputerIpcBindings({ cloudComputer: deps }: CloudComputerD
     try {
       return await action();
     } catch (error) {
-      // A lost receipt can follow a successful remote action. Preserve known
-      // rejections, and let the operator reconcile the state before retrying.
       if ((error instanceof ServerApiError && (error.statusCode === 0
         || (error.statusCode >= 200 && error.statusCode < 300) || error.statusCode >= 500))
         || (isIpcError(error) && error.code === 'INTERNAL')) {

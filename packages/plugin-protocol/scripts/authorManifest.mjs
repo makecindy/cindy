@@ -4,16 +4,23 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.0.0';
+const revision = 'v3.1.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
-const program = ts.createProgram(['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))), {
+const publishedDeclaration = fileURLToPath(new URL('../author/v3.0.0/ghost.d.ts', import.meta.url));
+const program = ts.createProgram([
+  ...['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))),
+  publishedDeclaration,
+], {
   module: ts.ModuleKind.Node16,
   strict: true,
   target: ts.ScriptTarget.ES2022,
   types: [],
 });
 const checker = program.getTypeChecker();
+const publishedModule = checker.getSymbolAtLocation(program.getSourceFile(publishedDeclaration));
+const publishedTypes = new Map(checker.getExportsOfModule(publishedModule)
+  .map(symbol => [symbol.name, checker.getDeclaredTypeOfSymbol(symbol)]));
 const source = file => program.getSourceFile(fileURLToPath(new URL(file, src)));
 const exported = (file, name) => checker.getExportsOfModule(checker.getSymbolAtLocation(source(file)))
   .find(symbol => symbol.name === name);
@@ -36,17 +43,16 @@ const regexp = (file, name) => {
   return literal.slice(1, literal.lastIndexOf('/'));
 };
 
-// Read the public shape once. Named definitions are emitted to both formats.
 const definitions = new Map();
 function reference(name, type) {
   if (!definitions.has(name)) {
     definitions.set(name, undefined);
-    definitions.set(name, shape(type, false));
+    definitions.set(name, shape(type, false, publishedTypes.get(name)));
   }
   return { ref: name };
 }
 
-function shape(type, useName = true) {
+function shape(type, useName = true, publishedType) {
   const flags = type.flags;
   if (flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any)) return { type: 'unknown' };
   if (flags & ts.TypeFlags.Never) return { type: 'never' };
@@ -57,29 +63,36 @@ function shape(type, useName = true) {
   if (flags & ts.TypeFlags.Number) return { type: 'number' };
   if (flags & ts.TypeFlags.Boolean) return { type: 'boolean' };
   if (type.isUnion()) {
-    const variants = type.types.filter(member => !(member.flags & ts.TypeFlags.Undefined)).map(member => shape(member));
+    const variants = type.types.filter(member => !(member.flags & ts.TypeFlags.Undefined)).map(member => shape(member, true, publishedType));
     return variants.length === 1 ? variants[0] : { variants };
   }
-  if (checker.isArrayType(type)) return { items: shape(checker.getTypeArguments(type)[0]) };
+  if (checker.isArrayType(type)) return {
+    items: shape(checker.getTypeArguments(type)[0], true,
+      publishedType && checker.isArrayType(publishedType) ? checker.getTypeArguments(publishedType)[0] : undefined),
+  };
   if (type.isIntersection() || flags & ts.TypeFlags.Object) {
     const name = (type.aliasSymbol ?? type.symbol)?.name;
     if (useName && name?.startsWith('Ghost')) return reference(name, type);
     return {
-      fields: Object.fromEntries(checker.getPropertiesOfType(type).map(property => [property.name, {
-        shape: shape(checker.getTypeOfSymbol(property)),
-        optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
-        description: ts.displayPartsToString(property.getDocumentationComment(checker)),
-      }])),
+      fields: Object.fromEntries(checker.getPropertiesOfType(type).map(property => {
+        const publishedProperty = publishedType && checker.getPropertyOfType(publishedType, property.name);
+        const propertyType = checker.getTypeOfSymbol(property);
+        const previousType = publishedProperty && checker.getNonNullableType(checker.getTypeOfSymbol(publishedProperty));
+        return [property.name, {
+          shape: shape(propertyType, true, previousType),
+          optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
+          description: ts.displayPartsToString(property.getDocumentationComment(checker))
+            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : ''),
+        }];
+      })),
       index: type.getStringIndexType() ? shape(type.getStringIndexType()) : undefined,
     };
   }
   throw new Error(`Unsupported public manifest type: ${checker.typeToString(type)}`);
 }
 
-const manifest = shape(declared('manifest.ts', 'GhostManifest'), false);
+const manifest = shape(declared('manifest.ts', 'GhostManifest'), false, publishedTypes.get('GhostManifest'));
 const authorField = (fieldShape, optional = true, description = '') => ({ shape: fieldShape, optional, description });
-// The source interface is the normalized value. Project the v3 JSON input:
-// kind defaults to chip, slots is reserved, and future subscriptions are data.
 manifest.fields.schemaVersion = authorField({ value: number('manifest.ts', 'GHOST_MANIFEST_SCHEMA_VERSION') }, false);
 manifest.fields.minCindyVersion.optional = false;
 manifest.fields.minCindyVersion.description = 'Minimum Cindy version, in SemVer format. Required for new v3 packages.';
@@ -159,7 +172,6 @@ const schema = {
   definitions: Object.fromEntries([...definitions].map(([name, value]) => [name, jsonSchema(value)])),
 };
 
-// Supplement the TypeScript shapes with portable JSON-only parser constraints.
 const nonblank = maxLength => ({ type: 'string', pattern: '\\S', maxLength });
 const windowsName = regexp('manifest.ts', 'WINDOWS_RESERVED_NAME_RE').slice(1, -1)
   .replace(/[a-z]/g, value => `[${value}${value.toUpperCase()}]`);
@@ -194,6 +206,7 @@ for (const field of Object.values(schema.definitions.GhostCindyNeeds.properties)
 for (const name of ['GhostPanelDecl', 'GhostMainViewDecl', 'GhostTaskViewDecl']) {
   Object.assign(schema.definitions[name].properties.html, path);
 }
+schema.definitions.GhostHarnessDecl.properties.byokModelRelay.additionalProperties = false;
 const locales = schema.definitions.GhostManifestLocales;
 locales.additionalProperties = false;
 for (const [field, suffix] of [['locales', '[jJ][sS][oO][nN]'], ['readme', '[mM][dD]']]) {

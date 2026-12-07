@@ -1,14 +1,3 @@
-/**
- * Claude Code 来源适配器（原生续做）。
- *
- * - 历史：`<CLAUDE_CONFIG_DIR 或 ~/.claude>/projects/<目录转码>/<会话编号>.jsonl`；
- *   子 Agent 与大输出放在同名旁挂目录 `<会话编号>/`（subagents/、tool-results/）；
- * - 识别：以文件名为会话编号（Claude Code 自己按文件名恢复）；
- * - 复制：Cindy 的 Claude Code 也写在同一个 ~/.claude 下，所以副本必须换一个新编号，
- *   旁挂目录一并复制并改写编号，原文件不动；
- * - Cindy 自己的内部复核会话（review channel）只计数。
- */
-
 import { createReadStream, promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,13 +25,6 @@ import { firstNonEmpty, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle
 const HEAD_MAX_BYTES = 384 * 1024;
 const HEAD_MAX_LINES = 400;
 const SESSION_ID = /^[0-9a-fA-F-]{20,}$/;
-/**
- * Claude Code 写入的非交互 / 后台自动化入口标记（与 Claude Code 原生 /resume 过滤对齐）：
- * - `sdk-cli`: `claude -p` 非交互打印模式
- * - `sdk-py`: Python Agent SDK 无头调用
- * 刻意不把 `sdk-ts` 判为 internal：Cindy 自身通过 Claude Agent SDK (`sdk-ts`) 运行，
- * 这类记录走 `ranByCindy`（hidden: 'cindy'）以便跨安装或沙箱恢复。
- */
 const INTERNAL_CLAUDE_ENTRYPOINTS = new Set(['sdk-cli', 'sdk-py']);
 const INTERNAL_CLAUDE_SESSION_KINDS = new Set(['daemon', 'daemon-worker']);
 
@@ -50,7 +32,6 @@ interface ClaudeLocator {
   file: string;
 }
 
-/** Claude Code 的 projects 根目录（尊重 CLAUDE_CONFIG_DIR，与 Cindy 运行 Claude Code 时一致）。 */
 export function resolveClaudeProjectsRoot(): string {
   return path.join(claudeConfigDir(), 'projects');
 }
@@ -66,7 +47,6 @@ function isSyntheticUserText(content: string): boolean {
     || t.startsWith('<task-notification>');
 }
 
-/** 用户消息里的原始文字（不做任何清理），用于识别 Cindy 附加的说明。 */
 function rawUserText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -91,7 +71,6 @@ export function claudeUserText(content: unknown): string {
   return stripSystemReminders(stripCindyInjection(parts.join('\n\n')));
 }
 
-/** Cindy 自己的本地复核会话（review channel），不是用户的任务。 */
 function isInternalReviewText(text: string): boolean {
   const tag = text.trimStart().match(/^<channel\b[^>]*>/i)?.[0];
   if (!tag) return false;
@@ -151,7 +130,6 @@ function recordMeta(obj: Record<string, unknown>, fallbackSessionId: string): Re
   const meta: Record<string, unknown> = {};
   const isAssistant = str(obj.type) === 'assistant';
   const sourceToolAssistantUuid = str(obj.sourceToolAssistantUUID);
-  // transcript 父链与工具/子 Agent 归属是两张不同的图，分开记录（与 live 落库同口径）。
   const transcriptParentUuid = firstNonEmpty(
     obj.parentUuid, obj.parent_uuid, obj.logicalParentUuid, obj.logical_parent_uuid,
     !isAssistant ? sourceToolAssistantUuid : '',
@@ -189,7 +167,6 @@ function assistantMeta(obj: Record<string, unknown>, fallbackSessionId: string):
   return meta;
 }
 
-/** 一行 Claude Code 记录 → Cindy 消息。行键 `<行号>-<序号>` 与旧导入（claude-import:）一致。 */
 export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sdkSessionId: string): NormalizedMessage[] {
   if (obj.isSidechain === true) return [];
   const type = str(obj.type);
@@ -236,7 +213,6 @@ export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sd
   return out;
 }
 
-/** 头部有界读取：标题、工作目录；内部复核会话返回 internal。 */
 async function headSummary(file: string): Promise<{ title: string; cwd: string; internal: boolean; ok: boolean; cindy: boolean }> {
   let firstText = '';
   let aiTitle = '';
@@ -258,7 +234,6 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
     const lineCwd = str(obj.cwd);
     if (lineCwd) cwd = lineCwd;
     const type = str(obj.type);
-    // Claude Code 自己记录的标题：用户改过的优先，其次是它生成的（取最后一条）。
     if (type === 'custom-title') { customTitle = str(obj.customTitle) || customTitle; continue; }
     if (type === 'ai-title') { aiTitle = str(obj.aiTitle) || aiTitle; continue; }
     if (type === 'last-prompt') {
@@ -266,11 +241,9 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
       continue;
     }
     if (type !== 'user' && type !== 'assistant') continue;
-    // 只有本地命令回显（/model、/exit 等）的记录不算对话，不列出。
     if (!saw && parseClaudeLine(obj, lines, '').length > 0) saw = true;
     if (type === 'user' && !cindy && isRecord(obj.message) && hasCindyInjection(rawUserText(obj.message.content))) cindy = true;
     if (type === 'assistant' && !cindy && isRecord(obj.message) && hasCindyToolCall(obj.message.content)) cindy = true;
-    // Claude Code 压缩上下文后把摘要写成一条用户消息（isCompactSummary），不是用户的提问。
     if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true) {
       const text = claudeUserText(obj.message.content).trim();
       if (text && isInternalReviewText(text)) return { title: '', cwd, internal: true, ok: true, cindy };
@@ -327,16 +300,11 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
     lineNo += 1;
     const obj = parseJsonLine(line);
     if (!obj) continue;
-    // 原生副本换了新编号：消息元数据里的会话编号同步改成新编号，与副本一致。
     if (ctx.nativeSessionId && str(obj.sessionId) === session.sourceSessionId) obj.sessionId = ctx.nativeSessionId;
     yield* parseClaudeLine(obj, lineNo, ctx.nativeSessionId ?? session.sourceSessionId);
   }
 }
 
-/**
- * 导入副本的编号按账号 + 目标任务 + 原编号生成：同一次导入中断重试得到同一个编号；
- * 另一个账号或删除后重新导入得到新编号，不会覆盖已经续做过的副本。
- */
 function importContext(sourceSessionId: string, ctx: ReadContext) {
   return migrationNativeContext(
     `session-import:claude:${ctx.ownerId ?? ''}:${ctx.cindySessionId}:${sourceSessionId}`,
@@ -353,7 +321,6 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const targetDir = path.join(resolveClaudeProjectsRoot(), sanitizeClaudeProjectKey(cwd));
   const target = path.join(targetDir, `${newId}.jsonl`);
   await writeMigratedTranscript(createReadStream(file), target, { context, agent: 'cc' });
-  // 旁挂目录：子 Agent 记录同样改写编号，其它文件原样复制。
   const sidecar = path.join(path.dirname(file), oldId);
   for (const f of await walkFiles(sidecar, () => true, { maxDepth: 3 })) {
     const rel = path.relative(sidecar, f.file);

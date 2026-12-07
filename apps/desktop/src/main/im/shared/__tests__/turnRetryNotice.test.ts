@@ -1,32 +1,26 @@
-/**
- * 渠道侧「正在自动重试 / 重试耗尽」文案映射。
- *
- * 断言的是判定边界: 只有过载类非终止 error 才出提示, 其它非终止 error 保持既有
- * 静默(它们的 message 是内部英文串, 外发等于把裸英文推给渠道用户)。
- */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../autoReviewUnavailablePrompt';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import {
+  extractRemoteAgentErrorCode,
   isQuotaExhaustionFailure,
+  isRemoteAgentFailure,
   openAiSubscriptionReconnectNotice,
   overloadFailureNotice,
   overloadRetryNotice,
   countsAsInTurnOverloadRetry,
   quotaFailureNoticePrefix,
+  remoteAgentFailureLogReason,
   subscriptionAccountErrorNotice,
   terminalErrorText,
   turnRetryNotice,
 } from '../turnRetryNotice';
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
-// #10854: the stable legacy reason includes non-budget failures, so IM must not
-// turn a first empty response plus failed dispatch into repeated empty responses.
 it.each([undefined, 'budget', 'rate-limit', 'session-breaker', 'dispatch-not-accepted', 'dispatch-error'])(
   'uses neutral silent-stop IM copy for cause %s', silentStopFailureCause => {
     expect(terminalErrorText({ reason: 'silent-stop-exhausted', silentStopFailureCause }))
@@ -34,7 +28,6 @@ it.each([undefined, 'budget', 'rate-limit', 'session-breaker', 'dispatch-not-acc
   },
 );
 
-// Telegram regression (unit): a provider rejection arrived as a serialized response body.
 it('explains unsupported audio input without hiding other unsupported parameters', () => {
   const unsupported = 'Audio input is not supported for this request.';
   const failure = (message: string, code: string | null = 'unsupported_parameter') => ({
@@ -52,15 +45,12 @@ it('explains unsupported audio input without hiding other unsupported parameters
 });
 
 describe('turnRetryNotice', () => {
-  // #10385, unit: both channel styles must expose recovery, never the provider's raw details.
   it.each(['telegram', 'wechat'])('localizes missing review models for %s without widening permissions', (channel) => {
     const text = turnRetryNotice({ message: '[AUTO_REVIEW_NO_AVAILABLE_MODEL] PRIVATE_EXCEPTION' }, { channel });
     expect(text).toContain('模型供应商');
     expect(text).toContain('辅助模型');
     expect(text).not.toMatch(/PRIVATE_EXCEPTION|完全访问/);
   });
-  // Unit, model-groups §4.6: a confirmed retry can have no recognizable error
-  // text. Publishing its first update must not shorten the channel's retry budget.
   it('localizes confirmed retries and preserves the outer overload budget', () => {
     const retry = { message: 'Private provider detail', willRetry: true, isTerminal: false };
     expect(turnRetryNotice(retry)).toBe('正在自动重试');
@@ -137,7 +127,6 @@ describe('overloadRetryNotice', () => {
   });
 
   it('非过载的非终止 error 保持静默', () => {
-    // #790 的 Codex 网络重连提示走同一条非终止 error 通道, 但渠道侧没有对应文案。
     expect(overloadRetryNotice({ message: 'stream disconnected (Reconnecting 1/3)' })).toBeNull();
     expect(overloadRetryNotice({ message: 'rate limit exceeded', errorStatus: 429 })).toBeNull();
     expect(overloadRetryNotice({ message: '缓存 capacity 已满' })).toBeNull();
@@ -152,15 +141,12 @@ describe('overloadRetryNotice', () => {
   });
 
   it('结构化 codexErrorInfo 命中时不依赖文案措辞', () => {
-    // codex 改了过载文案后, 只认文案会让整段退避窗口在渠道侧一个字都不动 —— 也就是
-    // 本文件开头描述的那个"卡死了"观感复发。
     expect(
       overloadRetryNotice({
         message: 'The upstream declined this request. (auto-retry 2/4)',
         codexErrorInfo: 'serverOverloaded',
       }),
     ).toBe('模型服务繁忙，正在自动重试（2/4）…');
-    // 只有 tag、没有 message 时也要出提示(空 payload 守卫不能把它挡掉)。
     expect(overloadRetryNotice({ codexErrorInfo: 'serverOverloaded' })).toBe(
       '模型服务繁忙，正在自动重试…',
     );
@@ -180,20 +166,15 @@ describe('overloadFailureNotice', () => {
       'Selected model is at capacity. Please try a different model.',
     );
     expect(notice).not.toBeNull();
-    // 关键承诺: 桌面端点重试起的是新 turn, 结果不回流到这条渠道消息。
     expect(notice).toContain('在这里重发这条消息');
     expect(notice).toContain('不会回到这条消息里');
   });
 
   it('不声称重试过: 终态也可能来自"已有产出所以不重投"', () => {
-    // maker-core 的产出守卫会在 turn 已有 text / reasoning / tool 产出时**拒绝**自动
-    // 重投并立刻透终态, 那时一次重试都没发生过; 接管条件不满足时同理
-    // (review #844 codex P1)。渠道文案不得替它编造"重试多次"。
     const notice = overloadFailureNotice(
       'Selected model is at capacity. Please try a different model.',
     );
     expect(notice).not.toMatch(/重试多次|多次重试|重试.*仍未成功/);
-    // 仍然要说清"现在是什么状况", 否则用户只看到一句无信息的失败。
     expect(notice).toContain('上游暂时没有可用容量');
   });
 
@@ -203,7 +184,6 @@ describe('overloadFailureNotice', () => {
   });
 
   it('结构化 codexErrorInfo 命中时不依赖文案措辞', () => {
-    // 只认文案时, codex 改措辞会让这条终态说明退回裸英文原文推给渠道用户。
     const notice = overloadFailureNotice(
       'The upstream declined this request.',
       undefined,
@@ -226,9 +206,6 @@ describe('terminalErrorText', () => {
   });
 
   it('Codex 容量终态 → 本地化说明(定时转播卡与用户 turn 共用同一映射)', () => {
-    // 三条渠道终态路径(handleTurnErrorAsync / finalizeTranspond / hook session-runner)
-    // 必须口径一致: 之前转播路径自己 extractErrMessage 取原文, 重试耗尽时卡片会从
-    // 「正在自动重试（N/M）」突然跳回英文原文(review #844 codex P1)。
     const text = terminalErrorText({
       message: 'Selected model is at capacity. Please try a different model.',
     });
@@ -237,7 +214,6 @@ describe('terminalErrorText', () => {
   });
 
   it('nested 529 presentation reason is localized across terminal paths without signaling a retry', () => {
-    // handleTurnErrorAsync, finalizeTranspond, and the official hook all consume this shared mapping.
     const data = {
       message: 'stream disconnected before completion',
       reason: 'UPSTREAM_OVERLOADED',
@@ -246,12 +222,10 @@ describe('terminalErrorText', () => {
     expect(text).toContain('模型服务繁忙');
     expect(text).toContain('在这里重发这条消息');
     expect(text).not.toContain('stream disconnected before completion');
-    // The classification is presentation-only; it does not become an automatic retry signal.
     expect(turnRetryNotice(data)).toBeNull();
   });
 
   it('只有状态码带 529 时也命中(errorStatus 不能在取文案时被丢掉)', () => {
-    // Anthropic 的 529 有时只体现在状态码上, message 里不含 529 字样。
     expect(terminalErrorText({ message: 'SDK API request failed', errorStatus: 529 })).toContain(
       '模型服务繁忙',
     );
@@ -306,10 +280,6 @@ describe('terminalErrorText', () => {
     expect(text).not.toContain('secret_internal_kind');
   });
 
-  /**
-   * Auto 档审阅器故障同样走非终止 error。渠道侧原来对这类一律静默 —— Slack /
-   * Telegram 上的用户只看到工具接连被拒、没有原因(codex P1 of #1574)。
-   */
   it('Auto 档审阅器不可用 → 渠道侧说明 + 可执行动作', () => {
     const notice = turnRetryNotice({
       message: '[AUTO_REVIEW_UNAVAILABLE] Auto-review could not reach a decision (network or '
@@ -317,13 +287,10 @@ describe('terminalErrorText', () => {
       isTerminal: false,
     });
     expect(notice).toContain('自动审批暂时无法给出判断');
-    // 必须说清操作的去向 —— 现在是转交用户确认,不再是静默拒绝。
     expect(notice).toContain('由你确认');
-    // 少打断只指向完全访问。默认权限在三条 Harness 上都不等于少确认。
     expect(notice).toContain('完全访问');
     expect(notice).toContain('风险更高');
     expect(notice).not.toContain('默认权限');
-    // 不得把 [CODE] 前缀或英文原文推给渠道用户。
     expect(notice).not.toContain('AUTO_REVIEW_UNAVAILABLE');
     expect(notice).not.toContain('Auto-review could not');
   });
@@ -351,18 +318,14 @@ describe('terminalErrorText', () => {
   });
 
   it('其它带 bracket code 的非终止 error 仍保持静默', () => {
-    // 只放开有明确渠道文案的那一条,不是所有 [CODE] 都外发。
     expect(turnRetryNotice({
       message: '[REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED] Local attachments are not accessible.',
     })).toBeNull();
   });
 
   it('message 为 undefined / null 时不得把字面量 "undefined" 给用户看', () => {
-    // 判 key 是否存在('message' in record)会让 message: undefined 也走进去, String() 出
-    // 字面量 "undefined"; 过载文案映射也会跟着取决于这个意外字符串(copilot 低置信提示)。
     expect(terminalErrorText({ message: undefined })).toBe('[object Object]');
     expect(terminalErrorText({ message: null })).toBe('[object Object]');
-    // 值存在就照常取值(含非字符串)。
     expect(terminalErrorText({ message: 0 })).toBe('0');
     expect(terminalErrorText({ message: 'boom' })).toBe('boom');
   });
@@ -448,7 +411,6 @@ describe('额度类终态错误', () => {
     expect(text).not.toContain('sk-abcdefghijklmnop');
   });
 
-  // Plugin-engine usage limits must produce periodic usage-limit notices (not billing/balance) and never leak raw upstream text.
   it('explains plugin-engine usage limits and overload in IM notices', () => {
     const raw = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
     const quotaText = terminalErrorText(
@@ -526,8 +488,6 @@ describe('控制文案跟随界面语言', () => {
   });
 });
 
-// #8706 unit: IM notice and confirmation are separate real consumers. Neither may leak
-// English/provider text or replace the cause with generic Full access guidance.
 it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fallback once', channel => {
   const text = turnRetryNotice({ message: '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_BODY' }, { channel });
   expect(text).toContain('配额已耗尽');
@@ -539,9 +499,6 @@ it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fall
   expect(permissionPromptDescription(request)).toBe('Source');
 });
 
-// #16251 invariant: structured subscription quota errors localize with reset time for IM surfaces,
-// never leak secrets, and keep raw structured messages untouched when terminalErrorText runs without
-// IM options (scheduler run persistence needs the machine-readable code & resetAtMs).
 describe('subscriptionAccountErrorNotice (#16251)', () => {
   it('localizes SUBSCRIPTION_ACCOUNT_LIMITED with future resetAtMs and redacts arbitrary trailing text', () => {
     const resetAtMs = Date.now() + 7_200_000;
@@ -555,7 +512,6 @@ describe('subscriptionAccountErrorNotice (#16251)', () => {
     expect(localized).not.toContain('tok-12345');
     expect(localized).not.toContain(String(resetAtMs));
 
-    // IM terminalErrorText with options returns localized guidance; scheduler persistence without options preserves raw code.
     expect(terminalErrorText({ message: err.message }, { surface: 'personal' })).toBe(localized);
     expect(terminalErrorText({ message: err.message })).toBe(err.message);
   });
@@ -572,4 +528,98 @@ it('keeps unrelated providers, status codes and generic 401s out of subscription
   expect(openAiSubscriptionReconnectNotice(data, 'custom-openai')).toBeNull();
   expect(openAiSubscriptionReconnectNotice({ ...data, errorStatus: 403 }, 'openai')).toBeNull();
   expect(openAiSubscriptionReconnectNotice({ ...data, message: 'invalid API key' }, 'openai')).toBeNull();
+});
+
+describe('远端电脑与设备互联终态错误本地化', () => {
+  const OFFLINE_RAW =
+    '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1';
+
+  it('official Feishu offline error names the cached device, suggests Cindy or /new, and strips raw diagnostics', () => {
+    expect(isRemoteAgentFailure(OFFLINE_RAW)).toBe(true);
+    expect(extractRemoteAgentErrorCode(`LAZY_CREATE_FAILED: ${OFFLINE_RAW}`)).toBe('REMOTE_AGENT_OFFLINE');
+    expect(remoteAgentFailureLogReason(OFFLINE_RAW)).toBe('remote_agent_offline');
+
+    const text = terminalErrorText(new Error(OFFLINE_RAW), {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Cindy’s Mac mini',
+      botLabel: '飞书',
+      modelLabel: 'Claude Opus 4.6',
+      taskLabel: 'Cindy（285484a6）',
+    });
+    expect(text).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+    expect(text).toContain('来源：飞书 · 模型：Claude Opus 4.6');
+    expect(text).toContain('任务：Cindy（285484a6）');
+    expect(text).toContain('发 /new 开启新任务');
+    expect(text).not.toContain('REMOTE_AGENT_OFFLINE');
+    expect(text).not.toContain('requestedTarget=');
+    expect(text).not.toContain('maker:remote-agent:v1');
+
+    setMainLocale('en');
+    const enText = terminalErrorText(new Error(OFFLINE_RAW), {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Cindy’s Mac mini',
+      botLabel: 'Feishu',
+      modelLabel: 'Claude Opus 4.6',
+      taskLabel: 'Cindy (285484a6)',
+    });
+    expect(enText).toContain('“Cindy’s Mac mini”');
+    expect(enText).toContain('send /new to start a new task');
+    expect(enText).not.toContain('REMOTE_AGENT_OFFLINE');
+  });
+
+  it('tailors recovery hints by surface (personal /model vs official without /new) and covers named access-denied/unresponsive', () => {
+    const personal = terminalErrorText(OFFLINE_RAW, {
+      surface: 'personal',
+      supportsModelCommand: true,
+      deviceLabel: 'Mac Studio',
+    });
+    expect(personal).toContain('「Mac Studio」');
+    expect(personal).toContain('/model');
+    expect(personal).not.toContain('/new');
+
+    const officialNoNew = terminalErrorText(OFFLINE_RAW, {
+      surface: 'official',
+      supportsNewCommand: false,
+    });
+    expect(officialNoNew).toContain('运行 Agent 的电脑当前离线');
+    expect(officialNoNew).toContain('在 Cindy 里打开这个任务更换模型');
+    expect(officialNoNew).not.toContain('/new');
+    expect(officialNoNew).not.toContain('/model');
+
+    const denied = terminalErrorText('[REMOTE_AGENT_ACCESS_DENIED] denied', {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Office Mac',
+    });
+    expect(denied).toContain('未获准远程访问电脑「Office Mac」');
+
+    const unresponsive = terminalErrorText('[REMOTE_AGENT_UNRESPONSIVE] paused', {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Office Mac',
+    });
+    expect(unresponsive).toContain('运行 Agent 的电脑「Office Mac」多次未响应');
+  });
+
+  it('localizes share, limit and timeout codes while never exposing raw i18n keys for unknown codes', () => {
+    expect(terminalErrorText('[REMOTE_AGENT_SHARE_PAUSED] owner paused')).toContain('对方已暂停对你的分享');
+    expect(terminalErrorText('[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] too many')).toContain('远程任务数已达上限');
+    expect(remoteAgentFailureLogReason('[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] too many')).toBe('remote_agent_device_limit');
+
+    const timeout = terminalErrorText('[REMOTE_AGENT_TIMEOUT] timed out', {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Office Mac',
+    });
+    expect(timeout).toContain('运行 Agent 的电脑还没回复');
+    expect(timeout).not.toContain('/new');
+
+    const unknown = '[REMOTE_AGENT_FUTURE_UNRECOGNIZED] raw detail';
+    expect(isRemoteAgentFailure(unknown)).toBe(false);
+    expect(remoteAgentFailureLogReason(unknown)).toBeNull();
+    expect(terminalErrorText(unknown)).toBe(unknown);
+    expect(terminalErrorText(unknown)).not.toContain('chat.remoteError.');
+  });
 });

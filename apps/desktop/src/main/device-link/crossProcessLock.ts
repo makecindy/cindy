@@ -9,21 +9,6 @@ import { promisify } from 'node:util';
 import { createLogger } from '../logger';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
-/**
- * Cross-process locking has two intentionally separate policies.
- *
- * `withCrossProcessLock` is the ordinary/advisory tier: it provides real
- * mutual exclusion, while the caller decides whether `busy` / `unavailable`
- * means fail, defer, skip an optimization, or take a separately safe fallback.
- * "Advisory" describes the ownership-proof and recovery policy; it does not
- * mean callers may ignore a failed acquisition.
- *
- * `withSecurityBoundaryLock` is reserved for transitions where accepting the
- * wrong owner would cross an authorization boundary. Its stronger identity and
- * durable recovery rules are fixed by the API. Do not merge the tiers into one
- * option-driven lock: that makes a security invariant removable at call sites
- * and pushes the strict Windows failure surface back onto ordinary writes.
- */
 const log = createLogger('device-link:cross-process-lock');
 
 const LOCK_STALE_MS = 10_000;
@@ -54,11 +39,6 @@ export type LockStatus = { held: true } | { held: false; reason: 'busy' | 'unava
 export interface FileLockOptions {
   label: string;
   waitMs?: number;
-  /**
-   * Optional guard invoked before every filesystem lock recovery, publication,
-   * takeover attempt, and again before entering the critical section (inside the
-   * release scope so a just-published lock is never leaked on refusal).
-   */
   beforeAttempt?: () => void;
 }
 
@@ -120,13 +100,10 @@ type ReclaimGate = {
 
 let currentProcessIdentityPromise: Promise<ProcessIdentity | null> | null = null;
 let processIdentityProbeOverride: ProcessIdentityProbeOverride | null = null;
-// A release gate whose final rename/fsync failed may still be ours. Keep its
-// nonce so the same process can recover it before treating the gate as busy.
 const pendingOwnRecordRecovery = new Map<string, string>();
 const pendingAdvisoryRecovery = new Map<string, string>();
 const pendingOwnGateCleanup = new Set<string>();
 
-/** Sentinel wrapper so admission refusals inside publish helpers are never swallowed by retry catches. */
 class AdmissionDeniedError extends Error {
   readonly original: unknown;
 
@@ -149,19 +126,6 @@ function gateReleaseMarkerPath(gatePath: string): string {
   return `${gatePath}.released`;
 }
 
-/**
- * Lightweight cross-process advisory lock for caches and ordinary durable stores.
- *
- * Callers retain ownership of the degradation policy through `LockStatus`. This
- * path keeps the legacy canonical file shape, adding a nonce-bound owner record
- * and rename isolation for safe release/takeover. It deliberately avoids the
- * strict tier's process-identity commands and hard-link/fsync publication on
- * the ordinary hot path. A nonce-bound release marker is only a Windows cleanup
- * fallback when a gate file outlives bounded deletion retries. Plugin approval
- * boundaries require the stronger protocol on every transition, but imposing
- * its full state machine on every cache/settings write enlarged the Windows
- * failure surface.
- */
 export async function withCrossProcessLock<T>(
   lockPath: string,
   opts: FileLockOptions,
@@ -193,9 +157,6 @@ export async function withCrossProcessLock<T>(
     } catch (error) {
       if (error instanceof AdmissionDeniedError) throw error.original;
       const code = (error as NodeJS.ErrnoException)?.code;
-      // Windows may transiently report these while a recently removed path is
-      // still being released by the filesystem. Keep them inside the bounded
-      // retry loop instead of disabling the caller immediately.
       if (code !== 'EEXIST' && code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
         reason = 'unavailable';
         break;
@@ -247,8 +208,6 @@ export async function withCrossProcessLock<T>(
   heartbeat?.unref?.();
 
   try {
-    // Cancellation can race the final acquisition or timeout. Check inside the
-    // release scope so a just-published lock is never abandoned on cancellation.
     signal?.throwIfAborted();
     opts.beforeAttempt?.();
     return await task(held ? { held: true } : { held: false, reason });
@@ -258,14 +217,6 @@ export async function withCrossProcessLock<T>(
   }
 }
 
-/**
- * Strict lock for plugin approval and skill-projection security boundaries.
- *
- * The policy is intentionally fixed: exact process identity, nonce-bound
- * publication/release, no takeover of malformed records, and recoverable
- * reclaim gates. Keeping this as a separate API prevents ordinary callers from
- * accidentally inheriting security-boundary lifecycle complexity.
- */
 export async function withSecurityBoundaryLock<T>(
   lockPath: string,
   opts: FileLockOptions,
@@ -278,8 +229,6 @@ export async function withSecurityBoundaryLock<T>(
   let publishingAfterTakeover = false;
   opts.beforeAttempt?.();
   const processIdentity = await getProcessIdentity(process.pid);
-  // Do not charge the first process-identity probe against the caller's wait
-  // budget. On Windows the initial CIM/WMIC lookup can take several seconds.
   const deadline = Date.now() + (opts.waitMs ?? LOCK_WAIT_MS);
   if (!processIdentity) {
     opts.beforeAttempt?.();
@@ -307,11 +256,7 @@ export async function withSecurityBoundaryLock<T>(
     } catch (err) {
       if (err instanceof AdmissionDeniedError) throw err.original;
       const code = (err as NodeJS.ErrnoException)?.code;
-      // EEXIST = 锁被别人持着(正常竞争)。
-      // EBUSY / EPERM / EACCES 在 Windows 上可能是文件刚被删除但 FS 还没完全释放,
-      // 和 EEXIST 一样走重试而不是立刻判 unavailable;有 deadline 兜底不会无限等。
       if (code !== 'EEXIST' && code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
-        // 锁**建不出来**(EMFILE / 目录不存在…):无从判断有没有别人在临界区。
         reason = 'unavailable';
         break;
       }
@@ -326,8 +271,6 @@ export async function withSecurityBoundaryLock<T>(
         && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')
         && Date.now() < deadline
       ) {
-        // Windows can keep a just-quarantined path busy for a tick. The final
-        // takeover already spent its reclaim budget; retry publication only.
         reason = 'busy';
         await sleep(LOCK_RETRY_MS);
         continue;
@@ -355,11 +298,6 @@ export async function withSecurityBoundaryLock<T>(
           );
           if (takeover === 'taken') {
             takeovers += 1;
-            // A slow but successful stale-owner check may consume waitMs. Give
-            // the caller one immediate publication attempt, then enforce the
-            // deadline before considering another takeover. The final
-            // takeover still gets this publication attempt if the path is now
-            // empty, but a competing record cannot trigger a fourth takeover.
             publishingAfterTakeover = true;
             continue;
           }
@@ -451,11 +389,6 @@ async function inspectStaleLock(
       ? { kind: 'malformed', identity: malformedLockIdentity(stat) }
       : null;
   }
-  // Reference time for "when was the lock created": prefer birthtime, but
-  // fall back to mtime when birthtime is unavailable or 0 (several Linux
-  // filesystems and containers report 0). A null reference previously made the
-  // legacy PID-reuse check fail open (owner assumed active), which broke stale
-  // takeover on those platforms.
   const createdAtMs = Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
     ? stat.birthtimeMs
     : (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : null);
@@ -464,7 +397,6 @@ async function inspectStaleLock(
     : { kind: 'record', record };
 }
 
-/** Only a stale record whose owner is definitely gone may be reclaimed. */
 async function inspectStaleAdvisoryLock(
   lockPath: string,
 ): Promise<AdvisoryStaleCandidate | null> {
@@ -505,8 +437,6 @@ async function publishAdvisoryLock(
   let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
   let created = false;
   try {
-    // The canonical path must remain a directly-created regular file: released
-    // clients and older Cindy versions already coordinate through this shape.
     handle = await fsp.open(lockPath, 'wx');
     created = true;
     checkAdmission(beforeAttempt);
@@ -548,7 +478,6 @@ async function readAdvisoryLockRecord(
       }
     }
   } catch {
-    // Legacy advisory locks treated readable malformed stale data as residue.
   }
   return null;
 }
@@ -569,9 +498,6 @@ async function quarantineAdvisoryLock(
   beforeAttempt?: () => void,
 ): Promise<'taken' | 'changed' | 'busy' | 'failed'> {
   beforeAttempt?.();
-  // Only crash recovery pays for the reclaim gate. Cooperating acquisitions
-  // check it both before and after publication, so a successor cannot enter
-  // its task while the stale canonical path is being isolated.
   const gate = await acquireAdvisoryReclaimGate(lockPath, 0, beforeAttempt);
   if (!gate) return 'busy';
   const quarantinePath = `${lockPath}.stale-${process.pid}-${crypto.randomUUID()}`;
@@ -630,9 +556,6 @@ async function releaseAdvisoryLock(
   const releasePath = `${lockPath}.release-${process.pid}-${crypto.randomUUID()}`;
   try {
     const current = await readAdvisoryLockRecord(lockPath);
-    // The nonce, not the PID, is the ownership token. The same long-lived
-    // process may already have acquired a successor after an earlier release
-    // failure, and the predecessor must never remove that successor.
     if (current === 'unreadable' || current === null || current.nonce !== lock.nonce) {
       log.warn(`${label} lock was taken over; leaving it to its new owner`);
       return;
@@ -676,7 +599,6 @@ async function ordinaryReclaimInProgress(
   return reclaimInProgress(lockPath, true, beforeAttempt);
 }
 
-/** Absorb bounded path churn while the previous owner removes the shared gate directory. */
 async function waitForReclaimGatePathRetry(error: unknown, deadline: number): Promise<boolean> {
   const code = (error as NodeJS.ErrnoException)?.code;
   if (
@@ -723,10 +645,6 @@ async function acquireAdvisoryReclaimGate(
     let created = false;
     try {
       checkAdmission(beforeAttempt);
-      // Keep the shared `gate-*` name and complete LockRecord shape so strict
-      // and older contenders observe this lightweight recovery gate. The
-      // estimated self identity avoids CIM/WMIC on the advisory path; freshness
-      // and the nonce-bound file name protect the short reclaim transaction.
       handle = await fsp.open(filePath, 'wx');
       created = true;
       checkAdmission(beforeAttempt);
@@ -780,10 +698,6 @@ async function releaseAdvisoryReclaimGate(gate: AdvisoryReclaimGate): Promise<vo
   const current = await readLockRecord(gate.filePath, true);
   if (typeof current !== 'string' && current.nonce === gate.nonce) {
     await removePathWithRetry(gate.filePath);
-    // A Windows filesystem filter can keep the gate file undeletable beyond
-    // our bounded retry window. Publish the same nonce-bound release proof as
-    // the strict tier so the next contender can distinguish this dead gate
-    // from a live owner and finish the cleanup without weakening ownership.
     if (await pathExists(gate.filePath)) {
       await publishGateReleaseMarker(gate.filePath, gate.nonce).catch((error) => {
         log.warn('advisory reclaim gate release marker could not be published', error);
@@ -805,9 +719,6 @@ async function readLockRecord(
   const lockDir = path.dirname(lockPath);
   let lockRealDir: string;
   try {
-    // Keep the root and file on the same realpath implementation. On Windows,
-    // Node's sync and async variants can preserve different component casing;
-    // mixing their spellings makes a valid lock record fail containment.
     lockRealDir = await fsp.realpath(lockDir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
@@ -920,8 +831,6 @@ async function publishLockRecord(
     await handle.sync();
     checkAdmission(beforeAttempt);
     try {
-      // A hard link publishes the already-flushed inode atomically and refuses
-      // to replace an existing target on every supported desktop platform.
       await fsp.link(candidatePath, targetPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
@@ -1025,7 +934,6 @@ async function legacyReclaimInProgress(
       result = false;
     }
   } finally {
-    // A mismatched file is never removed here: it may be a live successor.
     if (
       await pathExists(quarantinePath)
       && await pathMatchesStaleCandidate(quarantinePath, expected)
@@ -1075,16 +983,10 @@ async function findActiveReclaimGate(
     }
     const record = await readLockRecord(filePath, requireProcessIdentity);
     if (record === 'missing') continue;
-    // A leftover .released sidecar from a previous gate instance shares the
-    // same locked file name — its nonce must match the current gate record's
-    // nonce, else it belongs to a different instance and must be ignored.
     const expectedNonce = typeof record !== 'string' ? (record.nonce ?? undefined) : undefined;
     if (await hasValidGateReleaseMarker(filePath, expectedNonce)) {
       beforeAttempt?.();
       await removePathWithRetry(filePath);
-      // Keep the release proof while Windows still retains the gate path. If
-      // the marker were removed first, the next contender would reinterpret
-      // the same fresh file as a live owner and block until it became stale.
       if (!(await pathExists(filePath))) {
         await removePathWithRetry(gateReleaseMarkerPath(filePath));
       }
@@ -1113,8 +1015,6 @@ async function findActiveReclaimGate(
     if (fresh || await isRecordOwnerActive(record, createdAtMs)) {
       active.push({ filePath, record });
     } else {
-      // Gate paths contain a never-reused nonce, so deleting a dead contender
-      // cannot remove a successor that later acquired the same logical gate.
       beforeAttempt?.();
       await removePathWithRetry(filePath);
     }
@@ -1296,9 +1196,6 @@ async function isRecordOwnerActive(
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ESRCH') return false;
     if (code === 'EPERM' || code === 'EACCES') return true;
-    // Some Windows runtimes report EINVAL for signal 0. Let the process-start
-    // identity query decide when possible; if it also fails, the caller below
-    // remains fail-closed.
   }
   const identityProbe = processIdentityProbeOverride
     ? await processIdentityProbeOverride(record.pid)
@@ -1306,27 +1203,10 @@ async function isRecordOwnerActive(
   if (identityProbe.status === 'missing') return false;
   if (identityProbe.status === 'unavailable') return true;
   const currentIdentity = identityProbe.identity;
-  // Exact process identity is the strongest signal and must be checked before
-  // the self-pid shortcut: after a crash + PID reuse the OS may hand our pid to
-  // this process while the lock still records the dead instance's identity, so
-  // a mismatching identity on our own pid is a reused-pid takeover target (and
-  // skipping the comparison would leave strict callers permanently busy).
   if (record.processStartIdentity) {
     return processIdentitiesMatch(record.processStartIdentity, currentIdentity);
   }
-  // No recorded identity: the current process is always the live holder of a
-  // lock it wrote — its start time cannot be compared against the lock's
-  // creation time reliably (a long-lived worker can predate the lock while a
-  // short-lived one starts after it), so a record naming our own pid is never
-  // a PID-reuse takeover target without an identity to disprove it.
   if (record.pid === process.pid) return true;
-  // Legacy record without a processStartIdentity: kill(pid, 0) succeeded, so
-  // the pid is alive. We cannot distinguish a still-running original holder
-  // from a reused pid, and a live holder must never be squeezed out of its lock
-  // (it may be mid-drain/cleanup with an old mtime). Treat a live non-self pid
-  // as the active holder (fail closed). A PID-reuse takeover is only sound when
-  // the exact process identity was recorded in the lock, so this is the
-  // platform-independent, timing-independent safe answer.
   return true;
 }
 
@@ -1368,9 +1248,6 @@ async function probeProcessIdentity(
       },
     );
     const value = stdout.trim().replace(/\s+/g, ' ');
-    // A successful command with no parseable identity is not affirmative
-    // proof that the process is gone. `process.kill(pid, 0)` already handles
-    // the OS-level missing case; keep ambiguous `ps` output fail-closed.
     if (!value) return { status: 'unavailable' };
     const parsed = Date.parse(`${value} UTC`);
     const identity = processIdentityFromStartMs(parsed, value);
@@ -1492,9 +1369,6 @@ async function markReleased(lock: PublishedLock): Promise<void> {
     await lock.handle.sync();
     lock.record = released;
   } catch (error) {
-    // A partial write must never be left as the canonical lock record. Restore
-    // the held record when possible; if that also fails, callers remain
-    // fail-closed and retain the nonce for the next safe recovery attempt.
     try {
       await writeAllAt(lock.handle, originalText);
       await lock.handle.truncate(Buffer.byteLength(originalText));
@@ -1541,9 +1415,6 @@ async function cleanupPublishedLock(
     const current = await readLockRecord(lockPath);
     if (typeof current === 'string') {
       if (current !== 'missing') {
-        // The path may still contain our held record. Do not mutate an
-        // unverified path, but retain our nonce so a later acquisition can
-        // recover it under the reclaim gate once reads become available.
         pendingOwnRecordRecovery.set(lockPath, lock.nonce);
       }
       await lock.handle.close().catch(() => undefined);
@@ -1560,9 +1431,6 @@ async function cleanupPublishedLock(
     } catch (error) {
       pendingOwnRecordRecovery.set(lockPath, lock.nonce);
       log.warn(`${label} lock could not be flushed before release`, error);
-      // Keep the canonical record held until a later nonce-checked recovery.
-      // Moving an uncertain record would allow another process to acquire the
-      // lock without knowing whether the release state reached durable storage.
       await lock.handle.close().catch(() => undefined);
       return;
     }
@@ -1629,8 +1497,6 @@ async function hasValidGateReleaseMarker(gatePath: string, expectedNonce?: strin
   const gateDir = path.dirname(gatePath);
   let gateRealDir: string;
   try {
-    // This record is read asynchronously below, so anchor the root with the
-    // same async realpath representation (see readLockRecord above).
     gateRealDir = await fsp.realpath(gateDir);
   } catch {
     return false;
@@ -1713,7 +1579,6 @@ async function pathExists(file: string): Promise<boolean> {
   }
 }
 
-/** Restore a moved record without replacing a successor that won the path. */
 async function restoreMovedPathSafely(from: string, to: string): Promise<void> {
   try {
     await fsp.link(from, to);
@@ -1736,7 +1601,6 @@ async function removePathWithRetry(file: string): Promise<void> {
   }
 }
 
-/** Retry only empty-directory removal; never delete a contender recursively. */
 async function removeEmptyDirectoryWithRetry(dir: string): Promise<void> {
   for (let attempt = 0; attempt < EMPTY_DIR_REMOVE_RETRY_ATTEMPTS; attempt += 1) {
     try {

@@ -1,12 +1,3 @@
-/**
- * Cloud Computer (云主机) client-side shared types & runtime validators.
- *
- * Matches the `cindy-server` endpoints under
- * `/api/model-access/personal/cloud-computer/*` (requests, computers/:id/power,
- * computers/:id/reconnect, computers/:id/host-update). A server without host-update
- * answers 404, which reads as "not supported".
- */
-
 export type CloudComputerPowerAction = 'start' | 'stop' | 'reboot';
 
 export type CloudComputerRuntime = 'desktop' | 'host';
@@ -53,7 +44,6 @@ export interface CloudComputerLocation {
 }
 
 export interface CloudComputerReconnect {
-  /** ISO timestamp while an active reconnect window is open, or null when idle. */
   expiresAt: string | null;
 }
 
@@ -75,7 +65,6 @@ export interface CloudComputerMachine {
   power?: CloudComputerPower;
   billing?: CloudComputerBilling;
   reinstallActions?: string[];
-  /** Present only when this computer is eligible for owner-initiated reconnect. */
   reconnect?: CloudComputerReconnect;
 }
 
@@ -102,10 +91,6 @@ export interface CloudComputerReconnectResult {
   expiresAt: string;
 }
 
-/**
- * Where an owner-requested Host update stands. The delivery service runs the reviewed
- * update script on the Host and reports one of these; queued / running are still in progress.
- */
 export type CloudHostUpdateStatus =
   | 'queued'
   | 'running'
@@ -117,7 +102,6 @@ export type CloudHostUpdateStatus =
   | 'failed'
   | 'unreachable';
 
-/** Why the service cannot update this Host now (null while it can). */
 export type CloudHostUpdateReason =
   | 'disabled'
   | 'not_host'
@@ -125,7 +109,6 @@ export type CloudHostUpdateReason =
   | 'unsupported_provider'
   | 'release_unavailable'
   | 'not_delivered'
-  /** The computer is past its paid term or in retention. */
   | 'expired';
 
 export interface CloudHostUpdateOperation {
@@ -138,10 +121,6 @@ export interface CloudHostUpdateOperation {
   finishedAt: string | null;
 }
 
-/**
- * `supported: false` when the service has no Host update (older servers answer 404); the
- * update dialog then keeps its usual Host behaviour.
- */
 export interface CloudHostUpdateStatusResult {
   supported: boolean;
   available: boolean;
@@ -153,7 +132,6 @@ export interface CloudHostUpdateStatusResult {
 export interface CloudHostUpdateRequest {
   computerId: string;
   operationId: string;
-  /** Stop the Host even while it runs a task. */
   force: boolean;
 }
 
@@ -438,7 +416,6 @@ function parseHostUpdateOperation(raw: unknown): CloudHostUpdateOperation | null
   };
 }
 
-/** Unknown reasons read as "not available" without a reason; a malformed body is null. */
 export function parseCloudHostUpdateStatusResponse(raw: unknown): CloudHostUpdateStatusResult | null {
   const root = asRecord(raw);
   if (!root || typeof root.available !== 'boolean') return null;
@@ -462,7 +439,6 @@ export function parseCloudHostUpdateResponse(raw: unknown): CloudHostUpdateResul
   return { id, status: status as CloudHostUpdateStatus };
 }
 
-/** queued / running: the service is still working on it. */
 export function isCloudHostUpdateInProgress(status: CloudHostUpdateStatus | null | undefined): boolean {
   return status === 'queued' || status === 'running';
 }
@@ -485,11 +461,6 @@ export function isCloudComputerTransitioning(
   return false;
 }
 
-/**
- * Heuristic for likely lost-auth on a Tencent desktop Cloud Computer:
- * server reports `status === 'linked'` and `power.state === 'running'`,
- * Device Link reports offline, and the computer supports reconnect.
- */
 export function isLikelyLostAuth(
   machine: Pick<CloudComputerMachine, 'status' | 'power' | 'reconnect'>,
   deviceOnline: boolean,

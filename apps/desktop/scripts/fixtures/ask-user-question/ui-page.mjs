@@ -6,8 +6,6 @@ export default {
   viewport: { width: 800, height: 600 },
   real: 'AskUserQuestionPrompt, voice choice draft/confirmation, CompanionVoiceToolbar, question references, prompt shell and themes',
   notCovered: 'Actual microphone/ASR/TTS, task execution, host file contents, browser navigation and remote connectivity',
-  // Keep the real dictation hook/state UI; microphone capture and its worklet
-  // are outside this fixture, so only the microphone and host are fake.
   stubs: {
     'src/renderer/voice-input/workletUrl': 'export function getVoiceInputWorkletUrl() { return "/fixture-worklet.js"; }',
     'src/renderer/voice-input/captureSession': `export async function startVoiceInputCaptureSession(options) {
@@ -79,10 +77,6 @@ export default {
       await checkSingleLine();
       await page.locator('textarea').fill('已重新登录，另补充一个现象。\n这里应该有充足的文字输入空间。');
       await checkComposer();
-      // Regression #10732 / review r4580889358: expanding at two rows used to
-      // leave plan feedback overflow hidden when later input exceeded its cap.
-      // Exercise the real fields in the browser; the old geometry-only checks
-      // never crossed the scroll threshold. UI/e2e tier, two rows -> twelve -> two.
       const field = page.locator('textarea');
       await field.fill(Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 行反馈`).join('\n'));
       await checkComposer();
@@ -180,15 +174,12 @@ export default {
       const scrollBox = await page.getByTestId('interaction-prompt-scroll-region').boundingBox();
       const pinnedBox = await page.getByTestId('interaction-prompt-pinned').boundingBox();
       const questionBox = await page.getByText('关于「PR 维护及合并」', { exact: false }).boundingBox();
-      // Every unlabeled step pill is a uniform 28x28 circle regardless of check icon vs digit.
       assert.ok(Math.abs(step0.width - step0.height) <= 0.5, `answered step circle ${step0.width}x${step0.height}`);
       assert.ok(Math.abs(step2.width - step2.height) <= 0.5, `active step circle ${step2.width}x${step2.height}`);
       assert.ok(Math.abs(step0.width - step2.width) <= 0.5 && Math.abs(step0.height - step3.height) <= 0.5, 'step pills share identical geometry');
-      // Step pills sit in the top header bar aligned with Minimize and separated from the question below.
       assert.ok(Math.abs(step0.y - minimize.y) <= 2, `steps share top row with minimize (${step0.y} vs ${minimize.y})`);
       assert.ok(step0.y + step0.height <= scrollBox.y + 1, 'steps stay pinned outside the scroll region');
       assert.ok(questionBox.y - (step0.y + step0.height) >= 10, `clear vertical gap above question (${questionBox.y - (step0.y + step0.height)}px)`);
-      // Right edges of Minimize, pinned composer, and option list stay flush.
       const optRight = await page.getByRole('button', { name: /严格对齐 XDial/ }).evaluate((n) => n.getBoundingClientRect().right);
       assert.ok(Math.abs(pinnedBox.x + pinnedBox.width - (minimize.x + minimize.width)) <= 1, 'pinned row right edge aligns with minimize');
       assert.ok(Math.abs(optRight - (minimize.x + minimize.width)) <= 1.5, `option right edge aligns with minimize (${optRight} vs ${minimize.x + minimize.width})`);
@@ -236,7 +227,6 @@ export default {
       const firstCard = page.getByTestId('ask-user-history-bubble').first();
       const firstQuestion = await firstCard.getByText('是否保留当前草稿', { exact: false }).boundingBox();
       const firstToggle = await firstCard.getByTestId('ask-user-followup-toggle').boundingBox();
-      // Without header badges, Follow-up button shares the first question row instead of creating a blank top bar.
       assert.ok(Math.abs(firstToggle.y - firstQuestion.y) <= 6, `inline toggle shares first row (${firstToggle.y} vs ${firstQuestion.y})`);
       await firstCard.getByTestId('ask-user-followup-toggle').click();
       await firstCard.getByTestId('ask-user-followup-editor-0').waitFor();
@@ -287,7 +277,6 @@ export default {
     const voiceFrame = await readVoiceFrame();
     assert.equal(voiceFrame.width, voiceFrame.height);
     assert.ok(voiceFrame.radius >= voiceFrame.height / 2);
-    // The free-text badge stays in the option badges' column; the mic sits before it.
     const optionBadgeRight = await page.getByRole('button', { name: /可以，按这版实现/ })
       .evaluate((node) => node.lastElementChild.getBoundingClientRect().right);
     const customBadge = await page.getByTestId('ask-user-custom-badge').evaluate((node) => {

@@ -23,7 +23,6 @@ export function registerSharedTaskProgressTool(registry: XdtHelperToolRegistry, 
       const context = deps.getSessionContext();
       const scope = await resolveHistoryScope(deps.history, () => context, null);
       if (!scope.ok) return errorPayload(scope.errorCode, scope.message);
-      // Restricted history grants name local sessions, never another account's shared task.
       if (scope.sessionIds !== null) return errorPayload('HISTORY_SCOPE_DENIED', '当前任务无权读取这条共享任务链接。');
       const result = await read(args, context);
       return result.ok ? okPayload(result) : errorPayload(result.errorCode, result.message);
@@ -39,7 +38,6 @@ export type SharedTaskToolCallback = (
   context: LiziMcpSessionContext, action: 'state' | 'invite',
 ) => Promise<SharedTaskToolResult>;
 
-/** Sharing is bound to the calling task, including a phone controlling its host. */
 export function registerSharedTaskTools(
   registry: XdtHelperToolRegistry,
   getContext: () => LiziMcpSessionContext,

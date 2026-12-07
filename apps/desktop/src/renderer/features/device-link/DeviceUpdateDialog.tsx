@@ -72,13 +72,6 @@ function resolveVersionText(entry: PeerUpdateEntry | undefined, fallback?: strin
   return trimmed ? trimmed : null;
 }
 
-/**
- * 跨设备更新弹窗（全设备通用：Mac / Windows / Linux 桌面 / 自建 Host / 云主机）。
- *
- * - 打开时按需向对端查一次状态（`device-link:peer-app-update:v1`），不后台轮询。
- * - 支持读写对端的「空闲时自动更新」开关与「更新时段」（与本机「关于」页同款控件）。
- * - 触发远程立即更新前仍走二次确认，并在重启期间交给 peerUpdateStore 持续观察。
- */
 export function DeviceUpdateDialog({
   open,
   target,

@@ -1,14 +1,3 @@
-/**
- * guestSwipeNavigation —— RSB 内置浏览器 `<webview>` 的双指左右滑与侧键前进/后退。
- *
- * 运行在 browserCommentPreload 的隔离 preload 世界（contextIsolation=true, sandbox=true）：
- *  - 默认零 DOM 修改、零样式注入、不向网页 window 暴露任何对象。
- *  - 监听被动 `wheel` 与 main 推来的滚动生命周期，驱动共享 `createHorizontalSwipeGesture`；
- *    直接在本页真实 DOM 上同步做横向滚动容器避让（代码块、宽表格、横向画布等）。
- *  - 监听鼠标侧键（button 3/4，覆盖 macOS 外接鼠标与跨平台兜底）与 `BrowserBack`/`BrowserForward`
- *    硬件键，阻止 Chromium 绕过宿主自行双跳，经 `ipcRenderer.sendToHost` 交由宿主执行网页前进/后退。
- */
-
 import { ipcRenderer } from 'electron';
 
 import {
@@ -24,9 +13,7 @@ import {
 } from '../shared/navigationGestures';
 
 export interface InstallGuestSwipeNavigationOptions {
-  /** 返回 true 时暂停手势（例如页面评论框选模式开启期间）。 */
   isDisabled?: () => boolean;
-  /** 可选平台覆写（默认 process.platform，供单测验证跨平台行为）。 */
   platform?: string;
   navigatePopupHistory?: (direction: NavigationGestureDirection) => void;
 }
@@ -41,7 +28,6 @@ export function installGuestSwipeNavigation(
     try {
       ipcRenderer.sendToHost(RSB_BROWSER_SWIPE_HOST_CHANNEL, message);
     } catch {
-      // Guest tearing down; ignore.
     }
   };
 
@@ -50,8 +36,6 @@ export function installGuestSwipeNavigation(
   let lastEmittedDirection: 'back' | 'forward' | null = null;
 
   const gesture = createHorizontalSwipeGesture({
-    // Guest 网页内的 `<webview>` 不能直接查 canGoBack/canGoForward，
-    // 由宿主 BrowserTabBody 按真实历史状态决定是否展示指示器与执行导航。
     canNavigate: () => true,
     isBlockedTarget: (target, direction) =>
       isHorizontalSwipeBlockedByTarget(target, direction, { excludeDialogs: false }),
@@ -138,9 +122,6 @@ export function installGuestSwipeNavigation(
     const direction = mouseButtonToNavigationDirection(event.button);
     if (!direction || options.isDisabled?.()) return;
     event.preventDefault();
-    // Windows / Linux 的鼠标侧键由主进程 BrowserWindow 'app-command' 统一路由到当前
-    // 聚焦的 guest webContents，避免在此再发一次导致双跳；macOS 无 app-command，
-    // 由 guest preload 主动通知宿主执行网页前进/后退。
     if (platform === 'darwin') {
       post({ type: 'navigate', direction, source: 'mouse' });
     }
@@ -161,7 +142,6 @@ export function installGuestSwipeNavigation(
   };
 
   ipcRenderer.on(GUEST_SCROLL_LIFECYCLE_CHANNEL, onLifecycle);
-  // 冒泡阶段被动监听：既不阻塞页面滚动，又能看到网页自己是否对 wheel 调了 preventDefault。
   window.addEventListener('wheel', onWheel, { passive: true });
   if (!navigatePopupHistory) {
     window.addEventListener('mousedown', onMouseDownOrAuxClick, true);

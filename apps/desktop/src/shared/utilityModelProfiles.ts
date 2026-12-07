@@ -25,9 +25,6 @@ export type UtilityModelProfile = {
 export const DEFAULT_UTILITY_MODEL_PROVIDER_KIND = 'codex-gpt-5.4-mini';
 export const DEFAULT_UTILITY_MODEL = 'gpt-5.4-mini';
 
-// Default lightweight-model candidate pool, highest priority first when no
-// runtime-specific policy is applied. Voice input refinement may reorder this
-// built-in pool after credential readiness is known.
 export const DEFAULT_UTILITY_MODEL_PROVIDER_CHAIN = [
   'codex-gpt-5.4-mini',
   'litellm-gpt-5.4-mini',
@@ -131,9 +128,6 @@ export function getUtilityModelProfiles(): UtilityModelProfile[] {
 }
 
 export function isUtilityModelProviderKind(value: string): value is UtilityModelProviderKind {
-  // 不能用 `in`:继承键('toString'/'constructor')会被当成真实档位放行——该判断
-  // 是钉档写入白名单的判据之一,IPC 入参是 unknown,继承键入库后消费侧拿到
-  // undefined profile,该意识的快问快答会持续 NO_CANDIDATE 直到清钉。
   return Object.prototype.hasOwnProperty.call(UTILITY_MODEL_PROFILES, value);
 }
 
@@ -164,8 +158,6 @@ const UTILITY_MODEL_PROVIDER_ALIASES: Record<string, UtilityModelProviderKind> =
 
 export function resolveUtilityModelProviderKindAlias(value: string): UtilityModelProviderKind | null {
   const normalized = value.trim().toLowerCase();
-  // 同上:括号取索引会走原型链('constructor' 取出 Object 构造函数,truthy 被当
-  // 合法别名),必须先验自有键。
   if (Object.prototype.hasOwnProperty.call(UTILITY_MODEL_PROVIDER_ALIASES, normalized)) {
     return UTILITY_MODEL_PROVIDER_ALIASES[normalized];
   }
@@ -193,14 +185,6 @@ function normalizeTokenCount(value: number | undefined): number {
   return Number.isFinite(value) && value && value > 0 ? value : 0;
 }
 
-/**
- * 快问快答(插件 cindy.text.oneshot)可钉的后端清单。
- *
- * 与图像/视频的"钉后端"同一口径:每一项就是一组**供应商 × 模型**。这里带上
- * 传输通道当后缀——`gpt-5.4-mini` 同时经 Codex 订阅和网关提供,只写模型名会
- * 出现两行同名项、用户选不中(PluginTaskPrefs 踩过同一个坑)。后缀用中立的
- * 通道名而非中文,避免在 shared 层塞 UI 文案。
- */
 export function utilityModelPinOptions(): Array<{ id: string; label: string }> {
   return Object.values(UTILITY_MODEL_PROFILES).map((profile) => ({
     id: profile.id,

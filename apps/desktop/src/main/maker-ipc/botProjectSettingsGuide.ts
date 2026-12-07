@@ -1,4 +1,3 @@
-// Installed in the project so all engines can discover settings on demand.
 export const PROJECT_SETTINGS_PATH = '.cindy/settings/README.md';
 
 export function isStandardProjectSkill(slug: string): boolean {

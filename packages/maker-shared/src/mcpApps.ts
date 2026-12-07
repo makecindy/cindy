@@ -1,7 +1,5 @@
-/** Data-only, additive MCP Apps contract shared by Desktop and Mobile. */
 export const MCP_APPS_INVOKE = 'maker:mcp-apps:v1';
 export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
-/** Local renderer-only event for a page resource added to the task composer. */
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
   sessionId: string;
@@ -25,7 +23,6 @@ export type McpAppComposerAttachment = {
     mimeType: string;
   };
 }
-/** Public task-list metadata. The resource binding stays on the providing host. */
 export interface PluginSessionSource {
   instanceId: string;
   name: string;
@@ -60,7 +57,6 @@ export function matchesPluginSessionSource(
 
 export const MCP_APP_CARD = 'mcp-app';
 export const MCP_APP_LINK_GRANT_MS = 30_000;
-/** Public Host-owned display provenance; never a permission or publisher identity. */
 export type PluginInstallationSource = {
   kind: 'official' | 'organization' | 'market' | 'third-party' | 'local' | 'unknown';
   namespace?: string;
@@ -73,15 +69,12 @@ export function parsePluginInstallationSource(value: unknown): PluginInstallatio
     ? { kind: 'organization', namespace: source.namespace } : { kind: 'unknown' };
   return { kind: source.kind as PluginInstallationSource['kind'] };
 }
-/** Public card provenance contains no organization identifier. This parser is
- * separate from installation-fact validation, where namespace remains required. */
 export function parseMcpAppSource(value: unknown): Pick<PluginInstallationSource, 'kind'> {
   if (value && typeof value === 'object' && !Array.isArray(value) &&
       (value as Record<string, unknown>).kind === 'organization') return { kind: 'organization' };
   return { kind: parsePluginInstallationSource(value).kind };
 }
 
-/** Accept the early boolean projection and malformed/missing optional names. */
 export function parseMcpAppCustomMcp(value: unknown): true | { name: string } | undefined {
   if (value === true) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
@@ -103,7 +96,6 @@ export function pluginSourceTooltip(name: string, source: unknown, label: (key: 
   return (page ? `${page} — ` : '') + name + (warning ? ` · ${label(warning)}` : '');
 }
 
-/** An entry identity, not an arbitrary resource or a page-supplied permission. */
 export interface PluginUiSource {
   instanceId: string;
   viewId: string;
@@ -112,7 +104,6 @@ export interface McpAppLinkAuthorization {
   authorized: true;
   validForMs: number;
 }
-/** Count the whole round trip against the Host's reservation; no clock sync is required. */
 export function isMcpAppLinkAuthorizationCurrent(value: unknown, elapsedMs: number): boolean {
   if (!value || typeof value !== 'object') return false;
   const grant = value as Partial<McpAppLinkAuthorization>;
@@ -120,8 +111,6 @@ export function isMcpAppLinkAuthorizationCurrent(value: unknown, elapsedMs: numb
     Number.isFinite(grant.validForMs) && grant.validForMs > 0 &&
     grant.validForMs <= MCP_APP_LINK_GRANT_MS && elapsedMs >= 0 && elapsedMs < grant.validForMs;
 }
-/** Host-to-controller actions never enter the App's standard JSON-RPC transport. */
-/** Current Hosts always set generation; absent means a legacy Host without document fencing. */
 export type McpAppHostEvent<T> = { generation?: number } & (
   | { seq: number; message: T; openLink?: never }
   | { seq: number; openLink: { id: string; url: string }; message?: never });
@@ -150,11 +139,8 @@ export interface McpAppRecord {
 export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
-  /** Original provider's bound Session view declaration; absence means SDK readiness. */
   readyWhen?: 'document-load';
-  /** Optional hash reference, only in response to advertised SDK bytes. */
   sdkRef?: string;
-  /** Executor-owned SDK bytes for this View; absent on older hosts. Never persisted in cards. */
   sdk?: { source: string; addons?: {
     'cindy/view-state'?: { source: string; reactSource: string };
     'cindy/composer-attachment'?: { source: string };
@@ -172,12 +158,10 @@ export interface McpAppDocument {
   };
 }
 
-/** A same-origin module supplied by the execution computer, not the viewing device. */
 export const HOST_APP_SDK_PATH = '/__cindy/sdk/ext-apps/app.js';
 export const CINDY_VIEW_STATE_SDK_PATH = '/__cindy/sdk/cindy/view-state.js';
 export const CINDY_VIEW_STATE_REACT_SDK_PATH = '/__cindy/sdk/cindy/view-state-react.js';
 export const CINDY_COMPOSER_ATTACHMENT_SDK_PATH = '/__cindy/sdk/cindy/composer-attachment.js';
-/** Desktop UI metadata only; credential-backed App content stays in Main. */
 export interface McpAppSandboxView {
   viewId: string;
   transport: 'sandbox';
@@ -205,7 +189,6 @@ export function parseMcpAppRecord(content: unknown): McpAppRecord | undefined {
     : undefined;
 }
 
-/** Read-only history uses public text blocks, never View-only metadata or embedded resources. */
 export function mcpAppHistoryText(record: McpAppRecord): string {
   return (record.result?.content ?? [])
     .flatMap((block) => {
@@ -216,7 +199,6 @@ export function mcpAppHistoryText(record: McpAppRecord): string {
     .join('\n\n');
 }
 
-/** Public history has no server identity, tool inputs, schema or View-only result. */
 export interface McpAppHistory {
   initialHeight?: number;
   plugin?: { name: string; source?: Pick<PluginInstallationSource, 'kind'> };
@@ -236,7 +218,6 @@ function parseHistoryPlugin(value: unknown): McpAppHistory['plugin'] {
   return { name: plugin.name, ...(plugin.source !== undefined ? { source: parseMcpAppSource(plugin.source) } : {}) };
 }
 
-/** Display persisted records and public summaries without minting a View grant. */
 export function parseMcpAppHistory(content: unknown): McpAppHistory | undefined {
   const record = parseMcpAppRecord(content);
   if (record) {
@@ -259,29 +240,22 @@ export function parseMcpAppHistory(content: unknown): McpAppHistory | undefined 
   }
 }
 
-/** Only public history may leave Main outside an authorized sandboxed View. */
 export function projectMcpAppContent(content: unknown, marked = false): unknown {
-  // Only Main's marker identifies App rows; ordinary structured data may use
-  // these property names too and must retain its original content.
   if (!marked) return content;
   let value = content;
   if (typeof value === 'string') {
     try { value = JSON.parse(value); } catch { value = undefined; }
   }
-  // Unknown/malformed cards must not fall back to sending the private original.
   const history = parseMcpAppHistory(value);
   return { mcpAppHistory: { version: 1, title: history?.title ?? '', text: history?.text ?? '',
     ...(history?.initialHeight !== undefined ? { initialHeight: history.initialHeight } : {}),
     ...(history?.plugin ? { plugin: history.plugin } : {}), ...(history?.customMcp ? { customMcp: history.customMcp } : {}) } };
 }
 
-// A served document can finish loading without an App SDK handshake. The
-// resource's load event distinguishes it from an iframe's browser error page.
 export const MCP_APP_RESOURCE_PRESENTED_SCRIPT = `<script data-cindy-resource-presented>
 window.addEventListener('load', () => parent.postMessage({type:'cindy:resource-presented'}, '*'), {once:true});
 </script>`;
 
-/** Trusted proxy. No privileged host API; relay only the actual inner window. */
 export const MCP_APP_SANDBOX_SCRIPT = `
 const frame=document.createElement('iframe');
 frame.setAttribute('sandbox','allow-scripts allow-forms');
@@ -328,15 +302,12 @@ post({jsonrpc:'2.0',method:'ui/notifications/sandbox-proxy-ready',params:{}});
 export function mcpAppSandboxDocument(nativeBridgeKey = '', resourceUrl?: string): string {
   const key = JSON.stringify(nativeBridgeKey).replace(/</g, '\\u003c');
   const resource = JSON.stringify(resourceUrl ?? null).replace(/</g, '\\u003c');
-  // The top-level WebView owns the layout viewport; the App iframe cannot set it.
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}</style></head><body><script>const bridgeKey=${key};const expectedResourceUrl=${resource};${MCP_APP_SANDBOX_SCRIPT}</script></body></html>`;
 }
-/** Legacy inline wrapper; served native Views receive CSP headers from their resource server. */
 export function mcpAppNativeResource(html: string, csp: string): string {
   const escaped = csp.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escaped}">${html}`;
 }
-/** Native frame navigation needs its own gate; document CSP does not cover location. */
 export function mcpAppFrameUrlAllowed(value: string, domains: readonly string[] = []): boolean {
   if (value === 'about:blank' || value === 'about:srcdoc') return true;
   try {

@@ -1,11 +1,3 @@
-/**
- * Read/write the Desktop's existing safeStorage records without forking them.
- *
- * Files live in `<userData>/safe-storage/<key>.enc`, base64 text, mode 0600 for
- * newly written records. Replacement is atomic (write a sibling, then rename) so
- * a crash cannot truncate a live session.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -28,6 +20,7 @@ export class SafeStorageUnavailableError extends Error {
  * @property {(value: string) => string} encrypt
  * @property {(value: string) => string} decrypt
  * @property {(key: string) => string | null} read
+ * @property {(key: string) => string | null} revision
  * @property {(key: string, value: string, assertCommit?: () => void) => void} write
  * @property {(key: string, assertCommit?: () => void) => void} remove
  */
@@ -63,6 +56,10 @@ export async function createCredentialStore(options) {
   return {
     encrypt: value => codec.encrypt(value),
     decrypt: value => codec.decrypt(value),
+    revision(recordKey) {
+      const stat = fs.statSync(recordPath(recordKey), { bigint: true, throwIfNoEntry: false });
+      return stat ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : null;
+    },
     read(recordKey) {
       const file = recordPath(recordKey);
       try {
@@ -98,5 +95,4 @@ export async function createCredentialStore(options) {
   };
 }
 
-// Compatibility for the Linux codec tests and existing callers.
 export const createPreparedLinuxCredentialStore = options => createCredentialStore({ ...options, platform: 'linux' });

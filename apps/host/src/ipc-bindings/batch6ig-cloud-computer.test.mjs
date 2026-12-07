@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产链路：Desktop IPC proxy → 回环 Host HTTP → 云电脑绑定 → Host API client →
- *   回环 Model Access。嵌入端共用的请求核心作同形对照。
- * - 依据与缺口：委托登录的 Desktop 没有本地 bearer，旧路径四条请求均返回 401。
- *   既有客户端单测没有经过 Host 鉴权，也没有覆盖派发前的 hold 与账号边界。
- * - 最小失败输入：仅 Host 持有令牌，或在出站解析与派发之间触发 hold / 切号；
- *   上游 401 或断开 POST 应答。Host 更新（2026-12-07）：读状态 403/404 视为不支持，
- *   请求更新与其他写入一样受 hold、409 与回执丢失约束。
- * - tier：进程内联调，临时 profile、回环 HTTP，无真实服务、Electron 或凭据。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -97,6 +86,7 @@ test('cloud computers use the Host bearer and keep each action within the curren
 
   let token = 'synthetic-host-bearer';
   let status = 200;
+  let hostUpdateStatus = HOST_UPDATE_STATUS;
   let upstreamError = 'UNAUTHORIZED';
   let dropReply = false;
   let beforeReply;
@@ -118,7 +108,7 @@ test('cloud computers use the Host bearer and keep each action within the curren
       },
       [PREFIX + '/computers/' + COMPUTER_ID + '/power']: { id: OPERATION_ID, status: 'accepted' },
       [PREFIX + '/computers/' + COMPUTER_ID + '/reconnect']: { reconnect: { expiresAt: EXPIRES_AT } },
-      [HOST_UPDATE_URL]: request.method === 'POST' ? { id: OPERATION_ID, status: 'queued' } : HOST_UPDATE_STATUS,
+      [HOST_UPDATE_URL]: request.method === 'POST' ? { id: OPERATION_ID, status: 'queued' } : hostUpdateStatus,
     }[request.url];
     reply.writeHead(denied ? 401 : payload ? status : 404, { 'content-type': 'application/json' });
     reply.end(JSON.stringify(status === 200 && !denied && payload ? payload : {
@@ -164,8 +154,6 @@ test('cloud computers use the Host bearer and keep each action within the curren
   const invoke = (action, ...args) => proxy.invoke(findHostIpcEntry('device-link:cloud-computer-' + action), args);
   const snapshot = fingerprint(profile);
 
-  // This is the original delegated-Desktop condition: neither its token nor the
-  // separate local-IPC token can authorize a Model Access request.
   assert.equal((await fetch(baseUrl + PREFIX + '/requests')).status, 401);
   assert.equal(calls.pop().auth, undefined);
   const embedded = createCloudComputerApi(request, () => baseUrl);
@@ -187,6 +175,10 @@ test('cloud computers use the Host bearer and keep each action within the curren
   ]);
   assert.deepEqual(await invoke('host-update-status', { computerId: COMPUTER_ID }),
     { supported: true, ...HOST_UPDATE_STATUS });
+  hostUpdateStatus = { ...HOST_UPDATE_STATUS, reason: 'expired', latest: null };
+  assert.deepEqual(await invoke('host-update-status', { computerId: COMPUTER_ID }),
+    { supported: true, ...hostUpdateStatus });
+  hostUpdateStatus = HOST_UPDATE_STATUS;
   assert.deepEqual(await invoke('host-update', HOST_UPDATE), { id: OPERATION_ID, status: 'queued' });
   assert.deepEqual(calls.at(-1), { method: 'POST', url: HOST_UPDATE_URL, auth: 'Bearer synthetic-host-bearer',
     body: { operationId: OPERATION_ID, force: true } });
@@ -210,7 +202,6 @@ test('cloud computers use the Host bearer and keep each action within the curren
   await assert.rejects(invoke('power', POWER), { code: 'PERMISSION_DENIED' });
   assert.deepEqual(await invoke('host-update-status', { computerId: COMPUTER_ID }), HOST_UPDATE_UNSUPPORTED);
   await assert.rejects(invoke('host-update', HOST_UPDATE), { code: 'PERMISSION_DENIED' });
-  // An older server has no host-update route.
   status = 404;
   assert.deepEqual(await invoke('host-update-status', { computerId: COMPUTER_ID }), HOST_UPDATE_UNSUPPORTED);
   status = 409;
@@ -230,8 +221,6 @@ test('cloud computers use the Host bearer and keep each action within the curren
   assert.equal(calls.length - beforeLostReceipt, 2);
   dropReply = false;
 
-  // Pause only the outbound dispatch port. The real network adapter still
-  // resolves its dispatcher and invokes the real final admission.
   const outboundFetch = hostOutbound.outboundFetch;
   let beforeDispatch;
   const mock = context.mock.method(hostOutbound, 'outboundFetch', async (url, options, admit) => {
@@ -253,7 +242,6 @@ test('cloud computers use the Host bearer and keep each action within the curren
   assert.equal(invalidations, 0);
   status = 200;
 
-  // A response already sent by the upstream must not cross the owner boundary.
   beforeReply = () => commitVolatileAppSession('cloud', 'owner-b');
   await assert.rejects(invoke('list'), { code: 'OWNER_CHANGED' });
   beforeReply = undefined;
