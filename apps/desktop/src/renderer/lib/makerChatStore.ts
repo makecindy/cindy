@@ -18438,11 +18438,20 @@ function stopSession(
     pauseQueue?: boolean;
     expectedClearBoundaryMs?: number | null;
   },
+  pinnedDeviceId?: string,
 ): void {
   if (!sessionId) return;
+  const knownDeviceId = getStickySessionDeviceId(sessionId);
+  if (pinnedDeviceId && knownDeviceId !== pinnedDeviceId) {
+    if (!knownDeviceId) {
+      void makerApiForDevice(pinnedDeviceId).input.stop(sessionId, opts)
+        .catch((err) => log.warn('maker.input.stop failed:', err));
+    }
+    return;
+  }
   // 用户主动 Stop：这个会话是他在盯的，行要留全（MEM-OPT-3 不按后台会话压它）。
   _locallyEngagedSessions.add(sessionId);
-  const remoteDeviceId = getStickySessionDeviceId(sessionId);
+  const remoteDeviceId = pinnedDeviceId ?? knownDeviceId;
   // Stop 的乐观终态必须立即作废此前同源查询与旧操作；不能等响应回来，
   // 否则旧结果会在 abort 往返期间把刚清掉的 owner 重新写回。先推进再捕获，
   // 让 Stop 自己的权威响应仍属于新代际。

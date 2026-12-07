@@ -1106,9 +1106,8 @@ export function subscribeOrcaWorkerChanged(
   leadSessionId: string,
   cb: () => void,
   isWorkerSession?: (sessionId: string) => boolean,
+  deviceId = getStickySessionDeviceId(leadSessionId),
 ): () => void {
-  // Keep the same sticky origin for the Worker list and its session patches.
-  const deviceId = getStickySessionDeviceId(leadSessionId);
   const matchesRuntimePatch = (payload: unknown) => {
     const value = payload as { sessionId?: string; patch?: Record<string, unknown> } | undefined;
     return !!value?.sessionId && !!value.patch && !!isWorkerSession?.(value.sessionId)

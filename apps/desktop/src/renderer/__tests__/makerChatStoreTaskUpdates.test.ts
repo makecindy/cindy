@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const stopInput = vi.hoisted(() => ({
+  local: vi.fn(async () => ({ queue: [], paused: false })),
+  onDevice: vi.fn<(deviceId: string, sessionId: string, options: unknown) => Promise<{ queue: never[]; paused: boolean }>>()
+    .mockResolvedValue({ queue: [], paused: true }),
+}));
+
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
@@ -63,10 +69,13 @@ vi.mock('@/lib/composerDraftStore', () => ({
 vi.mock('@/lib/makerTransport', () => ({
   makerApiFor: () => ({
     input: {
-      stop: vi.fn(async () => ({ queue: [], paused: false })),
+      stop: stopInput.local,
       clearSession: vi.fn(async () => ({ queue: [], paused: false })),
     },
     closeSession: vi.fn(async () => undefined),
+  }),
+  makerApiForDevice: (deviceId: string) => ({
+    input: { stop: (sessionId: string, options: unknown) => stopInput.onDevice(deviceId, sessionId, options) },
   }),
   getSessionFor: vi.fn(async () => ({})),
   listMessagesFor: vi.fn(async () => []),
@@ -90,6 +99,14 @@ import { setDataOwnerGeneration, __testing as dataOwnerGenerationTesting } from 
 import { parseUserContent } from '@/lib/imageRef';
 import { resolveUserDisplayText } from '@/components/chat/userMessageDisplayText';
 import { buildPluginMessage } from '../../shared/pluginMessage';
+
+it('stops a Worker on its pinned host before it has entered the remote task mirror', () => {
+  const options = { keepQueue: true, pauseQueue: true };
+  stopInput.local.mockClear();
+  makerChatStore.stopSession('unmirrored-worker', options, 'source-computer');
+  expect(stopInput.onDevice).toHaveBeenCalledExactlyOnceWith('source-computer', 'unmirrored-worker', options);
+  expect(stopInput.local).not.toHaveBeenCalled();
+});
 
 describe('makerChatStore IM source projection', () => {
   // Unit, dispatch attribution/privacy contract: real history projection keeps
