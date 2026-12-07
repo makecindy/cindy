@@ -56,11 +56,6 @@ export default {
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';
     const english = 'English paragraph: API 123 and https://example.com/docs.';
     if (ui.case === 'slash-pill-wrap') {
-      // #14314: real ChatInput/Tiptap and Chromium layout. jsdom cannot see
-      // an inline pill's fragments wrap onto different lines. The minimal
-      // regression is a fitting /help after prose when only its first fragment
-      // fits on the current line. Pi and CJK exercise other decoration splits.
-      // Tier: UI integration; layout needs the actual browser and styles.
       const editor = page.locator('.ProseMirror');
       await editor.waitFor();
       for (const { name, token, list, buddyLabel } of [
@@ -97,7 +92,6 @@ export default {
             - Math.min(...initialRects.map(rect => rect.left));
           const paragraph = root.querySelector('p');
           const overhead = root.getBoundingClientRect().width - paragraph.getBoundingClientRect().width;
-          // The pill fits in a fresh line, but not after the short prose prefix.
           root.style.width = `${Math.ceil(pillWidth + overhead + 20)}px`;
           instance.commands.setContent(makeDoc(`hello ${token}`));
           const rects = pillFragments().flatMap(element => [...element.childNodes]
@@ -122,8 +116,6 @@ export default {
           `${token} split across lines even though it fits: ${JSON.stringify(result)}`);
         assert.equal(result.copied, `${list ? '- ' : ''}hello ${token}`, `${token}: copy must preserve the text without visual joiners`);
       }
-      // Chromium resolves logical edges; jsdom cannot, so check the CJK and
-      // Pi fragment joins here with the production editor and stylesheet.
       const cjkPills = await editor.evaluate((root) => {
         const instance = root.editor;
         instance.commands.setContent({ type: 'doc', content: [{ type: 'paragraph',
@@ -142,8 +134,6 @@ export default {
       });
       assert.deepEqual(cjkPills.starts, ['/', '/', '/']);
       assert.deepEqual(cjkPills.ends, [')', ')', ')']);
-      // Pure RTL commands must join their decoration fragments at the inner
-      // edges. Real Chromium geometry catches the reversed physical borders.
       const rtlPill = await editor.evaluate((root) => {
         const instance = root.editor;
         instance.commands.setContent({ type: 'doc', content: [{ type: 'paragraph',
@@ -164,8 +154,6 @@ export default {
       assert.ok(start.borderRight > 0 && start.radiusRight > 0 && start.borderLeft === 0 &&
         end.borderLeft > 0 && end.radiusLeft > 0 && end.borderRight === 0 &&
         Math.abs(start.left - end.right) < 1, `RTL pill edges must join: ${JSON.stringify(rtlPill)}`);
-      // A pill longer than the available line may wrap, but its text must not
-      // be hidden outside the composer. This catches nowrap-based fixes.
       const oversized = await editor.evaluate((root) => {
         const name = 'averylongskillnamethatmustremainvisibleinsideanarrowinput';
         const instance = root.editor;

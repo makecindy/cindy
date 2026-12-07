@@ -68,8 +68,6 @@ it('retains an explicit window collision selection until the leading token is ed
 });
 
 describe('SlashCommandDecoration', () => {
-  // Regression: after editing an identified skill, selecting another must replace
-  // the old suffix but never consume adjacent prose (unit: real editor transactions).
   it('tracks an edited skill through multiple edits and forgets it on a cross-boundary edit', () => {
     const plugin = createSlashCommandPlugin();
     let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans prose'))), plugins: [plugin] });

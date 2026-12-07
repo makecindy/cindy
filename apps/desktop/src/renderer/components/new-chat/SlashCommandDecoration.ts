@@ -119,7 +119,6 @@ function slashPillAttrs(command: SlashCommandRosterItem): Record<string, string>
   };
 }
 
-// Keep separators and joined emoji sequences together without changing the draft.
 const SLASH_PILL_SEPARATORS = /[\s\p{P}\p{S}][\p{M}\p{Emoji_Modifier}]*(?:\u200d[\p{S}][\p{M}\p{Emoji_Modifier}]*)*/gu;
 
 function buildDecorations(doc: PMNode, commands: SlashCommandRoster): DecorationSet {
@@ -165,8 +164,6 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
       }
     }
     decorations.push(Decoration.inline(match.from, match.to, slashPillAttrs(command)));
-    // Other inline decorations can split one command into multiple DOM spans.
-    // Mark its first character so CSS can join only fragments of this instance.
     decorations.push(Decoration.inline(match.from, match.from + 1, { class: 'slash-cmd-start' }));
     for (const separator of token.matchAll(SLASH_PILL_SEPARATORS)) {
       const index = separator.index;

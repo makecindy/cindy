@@ -965,7 +965,6 @@ html:lang(ko) {
   margin-inline: 0 var(--space-1);
   color: var(--chat-input-text);
   font: inherit;
-  /* 保留胶囊上下边框的行高；超长命令仍可由输入框紧急断行。 */
   line-height: calc(1lh + 7px);
   word-break: keep-all;
   overflow-wrap: anywhere;
@@ -983,7 +982,6 @@ html:lang(ko) {
   margin-inline-end: 0;
   padding-inline-end: 0;
 }
-/* 只连接同一命令的相邻片段，生成字符不进入草稿或复制文本。 */
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start))::after,
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix)::after,
 .ProseMirror .slash-cmd-join-separator::before,
