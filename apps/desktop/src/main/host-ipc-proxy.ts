@@ -51,6 +51,7 @@ export interface HostIpcProxyDeps {
 interface CallerScope {
   readonly id?: string;
   readonly signal: AbortSignal;
+  readonly focusRelease?: number;
   readonly focus?: {
     generation: number;
     documentSignal: AbortSignal;
@@ -376,6 +377,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       return interpret(entry, reply, instance);
     };
+    if (document?.focusRelease !== undefined) {
+      return focusConfirmation ? send(document, String(document.focusRelease)) : undefined;
+    }
     const focus = document?.focus;
     if (!focus) return send(document);
     if (!focusConfirmation) return focus.withLegacyOrder(() => send(document));
@@ -482,6 +486,7 @@ export function registerHostIpcProxies(input: {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
+  const focusEntry = entries.find(entry => entry.channel === HOST_IPC_FOCUS_CHANNEL);
   const outboxCommand = entries.find(entry => entry.channel === 'maker:bot-group:outbox-command');
   type Document = { id: string; abort: AbortController; outboxOwner?: unknown;
     focusGeneration: number; latestFocus?: AbortController; focusCommit?: Promise<unknown> };
@@ -496,6 +501,12 @@ export function registerHostIpcProxies(input: {
       const closing = documents.get(sender);
       if (!closing || closing.abort.signal.aborted) return;
       closing.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+      if (focusEntry && closing.focusGeneration > 0) {
+        const release = input.proxy.captureEvent(focusEntry, [null], {
+          id: closing.id, signal: new AbortController().signal, focusRelease: closing.focusGeneration + 1,
+        });
+        void release().catch(() => undefined);
+      }
       if (outboxCommand && closing.outboxOwner) {
         void input.proxy.invoke(outboxCommand, [{ action: 'release', owner: closing.outboxOwner }],
           { id: closing.id, signal: new AbortController().signal }).catch(() => undefined);

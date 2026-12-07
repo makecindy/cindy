@@ -146,18 +146,30 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     prepared?: { ticket: string; sessionId: string | null; commit(signal: AbortSignal): Promise<boolean> };
   };
   const focus = new Map<string, WindowFocus>();
+  const legacyFocus = new Map<string, WindowFocus>();
+  const clearedFocus = new Map<string, number>();
+  const maxRememberedDocuments = 128;
+
+  function rememberBounded<Value>(documents: Map<string, Value>, document: string, value: Value): void {
+    documents.delete(document);
+    if (documents.size >= maxRememberedDocuments) documents.delete(documents.keys().next().value!);
+    documents.set(document, value);
+  }
 
   function resetFocusTracker(): void {
     focus.clear();
+    legacyFocus.clear();
+    clearedFocus.clear();
   }
 
-  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp, document: string): WindowFocus {
-    const existing = focus.get(document);
+  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp, document: string,
+    trackers: Map<string, WindowFocus>): WindowFocus {
+    const existing = trackers.get(document);
     if (existing?.runtime === runtime && existing.current()) return existing;
     const assertRunEpoch = runtime.captureManagementMutation();
     const database = getCurrentDbClientSnapshot();
     const current = (): boolean => {
-      if (focus.get(document)?.current !== current || getCurrentDbClientSnapshot() !== database
+      if (trackers.get(document)?.current !== current || getCurrentDbClientSnapshot() !== database
         || !database || database.userId !== owner.dataOwnerId) return false;
       try {
         assertMutationStillValid(runtime, owner);
@@ -203,9 +215,9 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         });
       },
     );
-    const state = { runtime, current, tracker, generation: 0 };
-    if (!existing && focus.size >= 128) focus.delete(focus.keys().next().value!);
-    focus.set(document, state);
+    const state = { runtime, current, tracker, generation: existing?.generation ?? 0 };
+    if (trackers === legacyFocus) rememberBounded(trackers, document, state);
+    else trackers.set(document, state);
     return state;
   }
 
@@ -632,16 +644,26 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           ? sessionId.trim()
           : null;
       signal.throwIfAborted();
-      const state = ensureFocusTracker(runtime, owner, document);
       if (request?.ticket) {
-        const prepared = state.prepared;
-        if (request.generation !== state.generation || prepared?.ticket !== request.ticket
+        const state = focus.get(document);
+        const prepared = state?.prepared;
+        if (!state?.current() || request.generation !== state.generation || prepared?.ticket !== request.ticket
           || prepared.sessionId !== normalized) return;
         state.prepared = undefined;
         await prepared.commit(signal);
         return;
       }
-      if (request && request.generation <= state.generation) return;
+      if (request) {
+        const generation = focus.get(document)?.generation ?? clearedFocus.get(document) ?? 0;
+        if (request.generation <= generation) return;
+        if (normalized === null) {
+          focus.delete(document);
+          rememberBounded(clearedFocus, document, request.generation);
+          return;
+        }
+        clearedFocus.delete(document);
+      }
+      const state = ensureFocusTracker(runtime, owner, document, request ? focus : legacyFocus);
       const generation = state.generation = request?.generation ?? state.generation + 1;
       state.prepared = undefined;
       let ticket: string | undefined;
