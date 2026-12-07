@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SHARED_REMOTE_CONTROL_FIXTURE } from '@cindy/maker-shared/fixtures';
 import type { OrcaBoundSessionRef } from '@cindy/maker-shared/orca-team';
 import { collectOrcaLeadsWithRunningWorkers } from '@/session/orcaLeadRunning';
 import type { RemoteSession } from '@/session/types';
@@ -74,5 +75,11 @@ describe('collectOrcaLeadsWithRunningWorkers', () => {
   it('does not borrow a same-id Lead team from another computer', () => {
     const winWorker = session({ id: 'w9', orcaRole: 'worker', orcaLeadSessionId: 'lead', deviceLinkDeviceId: 'win' });
     expect(collectOrcaLeadsWithRunningWorkers([lead, worker, winWorker], runningOn(['win', 'w9']))).toEqual(new Set());
+  });
+
+  it('links the shared mock Worker to its Lead like a real desktop session list does', () => {
+    const { orcaLead, orcaWorker } = SHARED_REMOTE_CONTROL_FIXTURE.sessions;
+    const sessions = [orcaLead, orcaWorker].map((fixture) => session({ ...fixture, deviceLinkDeviceId: 'mac' }));
+    expect(collectOrcaLeadsWithRunningWorkers(sessions, runningOn(['mac', orcaWorker.id]))).toEqual(new Set([orcaLead.id]));
   });
 });
