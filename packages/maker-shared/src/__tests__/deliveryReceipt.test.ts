@@ -181,6 +181,12 @@ describe('buildDeliveryReceipt', () => {
     expect(judgeCommandOutcome({
       text: 'auto-resume exit 1: keeps the running turn',
     })).toBeUndefined();
+    expect(judgeCommandOutcome({
+      text: 'renders AssertionError as plain text',
+    })).toBeUndefined();
+    expect(judgeCommandOutcome({
+      text: 'not ok\nAssertionError: expected 1 to equal 2',
+    })).toBe('tests failed');
     expect(judgeCommandOutcome({ text: 'ok\nProcess exited with code 1' })).toBe('exit 1');
   });
 

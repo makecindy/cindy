@@ -202,7 +202,10 @@ export function judgeCommandOutcome(input: {
   const countedFailures = text.match(/\b(\d+)\s+tests?\s+failed\b/i);
   if (countedFailures) {
     if (countedFailures[1] !== '0') return 'tests failed';
-  } else if (/\b(tests? failed|failing tests|assertionerror)\b/i.test(text)) {
+  } else if (
+    /\b(tests? failed|failing tests)\b/i.test(text)
+    || /(?:^|\n)\s*AssertionError\b/.test(text)
+  ) {
     return 'tests failed';
   }
   if (input.isError === false) return 'ok';
