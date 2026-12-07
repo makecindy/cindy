@@ -1,5 +1,7 @@
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
+import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
+import type { HostModelGroupResult } from './hostModelGroups';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
@@ -18,6 +20,33 @@ export interface DurableUpload {
 }
 
 export type OutboxHistoryConfirmation = 'unconfirmed' | 'requested';
+
+/** Terminal failure category for in-place recovery actions on the session screen. */
+export type OutboxCreationFailureKind = 'auth' | 'model' | 'worktree' | 'workspace' | 'other';
+
+export interface DurableCreationModelRouteIntent {
+  routeId: string;
+  isSourceRoute: boolean;
+  taskEffort?: string;
+  keptModelName: string;
+  resolved?: boolean;
+  resolvedResult?: HostModelGroupResult;
+  applied?: boolean;
+}
+
+export interface DurableCreationWorktreeIntent {
+  workingDir: string;
+  baseRepo?: string;
+  sourceBranch?: string;
+  recoveryKey: string;
+  worktreeAccountId: string;
+  createdPath?: string;
+  createdAt?: number;
+  /** Set before worktree:create so recovery can discard uncertain work before retry. */
+  createStarted?: boolean;
+  /** User chose in-place fallback to project folder after a git/worktree conflict. */
+  fallbackToBaseDir?: boolean;
+}
 
 /** Host-persisted ordering anchor of a confirmed user message; survives restart and raw-window eviction. */
 export interface DurableHistoryAnchor {
@@ -63,6 +92,8 @@ export interface DurableOutboxRecord {
   storageSessionId?: string;
   item: MobileOutboxItem;
   createdAt: number;
+  /** Monotonic per-store local sequence assigned on add(); prevents same-ms or clock-skew reordering. */
+  localSeq?: number;
   state: "queued" | "sending" | "confirming" | "host-owned" | "failed";
   uploads: DurableUpload[];
   prepared?: QueuedRemoteMessage;
@@ -96,6 +127,7 @@ export interface DurableOutboxRecord {
     needsHostCreation?: true;
     /** Host task creation was confirmed by outbox recovery before the first input was prepared. */
     hostCreated?: true;
+    hostCreateStarted?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     /** Creation was handed back to the editor; restore its entry after restart. */
@@ -107,6 +139,11 @@ export interface DurableOutboxRecord {
     deviceName: string;
     planModeArm: boolean;
     restorePermissionMode: string | null;
+    failureKind?: OutboxCreationFailureKind;
+    modelRoute?: DurableCreationModelRouteIntent;
+    worktree?: DurableCreationWorktreeIntent;
+    orcaEnable?: MobileOrcaEnableOptions;
+    collabApplied?: boolean;
   };
 }
 
@@ -137,6 +174,36 @@ export function hasUncreatedHostSession(record: DurableOutboxRecord): boolean {
     && !isDurableOutboxSettled(record);
 }
 
+export function canDiscardUncreatedSession(record: DurableOutboxRecord): boolean {
+  return hasUncreatedHostSession(record)
+    && !record.creation?.hostCreateStarted
+    && !record.creation?.worktree?.createStarted && !record.creation?.worktree?.createdPath;
+}
+
+export function isReturningOutboxCreationToEdit(record: DurableOutboxRecord): boolean {
+  return record.suspended === true && record.creation?.needsHostCreation === true
+    && hasUncreatedHostSession(record) && !isDurableCreationDraft(record) && !record.cancelRequested;
+}
+
+/**
+ * True while the durable outbox still owns worktree lifecycle for this (deviceId, sessionId),
+ * including pending project-folder fallbacks (which run non-cancelling discard before creating)
+ * and reconciled cancellations (which probe/delete or cancel on the host).
+ */
+export function shouldDeferPrecreatedWorktreeRecovery(
+  records: readonly DurableOutboxRecord[],
+  target: { deviceId: string; sessionId: string },
+): boolean {
+  return records.some((entry) =>
+    entry.deviceId === target.deviceId
+    && entry.item.sessionId === target.sessionId
+    && hasUncreatedHostSession(entry)
+    && !entry.creation?.cancelled
+    && !isDurableOutboxSettled(entry)
+    && (entry.creation?.needsHostCreation === true || entry.cancelRequested === true),
+  );
+}
+
 function isUnconfirmedOrdinaryCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   return !!creation && hasUncreatedHostSession(record) && isDurableOutboxUnsent(record)
@@ -156,10 +223,13 @@ export function isUnclaimedFailedCreation(record: DurableOutboxRecord): boolean 
   return record.state === 'failed' && isUnconfirmedOrdinaryCreation(record);
 }
 
-/** True while a submitted dialogue creation record still has no confirmed host task (queued or failed). */
-export function isPendingHostDialogueCreation(record: DurableOutboxRecord): boolean {
+/** True while a submitted creation record still has no confirmed host task (queued or failed). */
+export function isPendingHostCreation(record: DurableOutboxRecord): boolean {
   return record.creation?.needsHostCreation === true && hasUncreatedHostSession(record);
 }
+
+/** @deprecated Alias kept for callers predating unified durable creation. */
+export const isPendingHostDialogueCreation = isPendingHostCreation;
 
 /**
  * 已移交被控端的记录:持久投递已收下(或已落定)。会话 FIFO 只派发第一条未移交的记录,
@@ -180,13 +250,37 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
 
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
-  return creation?.needsHostCreation === true && !creation.hostCreated && creation.draft?.workspaceKind === 'dialogue'
-    && !creation.draft.pluginEngine && !creation.draft.agentDeviceId && !creation.draft.modelGroup && !creation.originalWorkingDir
-    && !record.chat && !record.resourceRef && !record.uploads.length && !record.item.attachmentSlots.length
+  return creation?.needsHostCreation === true && !creation.hostCreated
+    && (!creation.draft?.modelGroup || creation.modelRoute?.routeId === creation.draft.modelGroup.id)
+    && !record.chat && !record.resourceRef
     && record.state === 'queued'
-    && !record.suspended && !record.creation!.cancelled && !record.creation!.editReady
+    && !record.suspended && !creation.cancelled && !creation.editReady
     && !record.cancelRequested && !record.template && !record.prepared
     && !isDurableOutboxSettled(record) && isDurableOutboxUnsent(record);
+}
+
+/** True after host creation succeeded, while deferred model-group binding or Orca startup still needs to complete. */
+export function needsPostHostCreation(record: DurableOutboxRecord): boolean {
+  const creation = record.creation;
+  if (!creation?.hostCreated || record.chat || record.resourceRef) return false;
+  if (record.state !== 'queued' || record.suspended || creation.cancelled || creation.editReady) return false;
+  if (record.cancelRequested || record.template || record.prepared) return false;
+  if (isDurableOutboxSettled(record) || !isDurableOutboxUnsent(record)) return false;
+  return Boolean(
+    (creation.modelRoute?.resolvedResult && !creation.modelRoute.applied)
+    || (creation.orcaEnable && !creation.collabApplied),
+  );
+}
+
+function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): number {
+  const aSeq = typeof a.localSeq === 'number' && Number.isFinite(a.localSeq) ? a.localSeq : null;
+  const bSeq = typeof b.localSeq === 'number' && Number.isFinite(b.localSeq) ? b.localSeq : null;
+  if (aSeq !== null || bSeq !== null) {
+    if (aSeq === null) return -1;
+    if (bSeq === null) return 1;
+    if (aSeq !== bSeq) return aSeq - bSeq;
+  }
+  return a.createdAt - b.createdAt;
 }
 
 export const DURABLE_OUTBOX_PREFIX = "cindy.mobile.outbox.v1.";
@@ -210,6 +304,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   let writes: Promise<unknown> = Promise.resolve();
   let ready: Promise<void> = Promise.resolve();
   let activationFailed = false;
+  let lastSequence = 0;
   const listeners = new Set<() => void>();
   const emit = () => {
     for (const listener of listeners) listener();
@@ -241,7 +336,8 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       if (editing ? (!current || current.item.sessionId !== record.item.sessionId || !isDurableCreationDraft(current))
         : adding ? current !== undefined : current !== record)
         throw new Error("OUTBOX_STALE_WRITE");
-      const next = editing ? change(current!) : change;
+      const next = editing ? change(current!)
+        : adding && change ? Object.assign(change, { localSeq: ++lastSequence }) : change;
       if (expectedRecords.some((expected) => !records.includes(expected)))
         throw new Error("OUTBOX_STALE_WRITE");
       if (next && keyFor(next) !== keyFor(record)) throw new Error("OUTBOX_IDENTITY_CHANGED");
@@ -255,11 +351,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       // Report success to the old caller so it does not delete files now owned by that ledger.
       if (record.accountId !== accountId || epoch !== generation) return next;
       if (!next) records = records.filter(r => r !== current);
-      else if (adding) records = [...records, next].sort((a, b) => a.createdAt - b.createdAt);
+      else if (adding) records = [...records, next].sort(compareOutboxRecords);
       // Keep FIFO for messages queued in the same millisecond across send/retry writes.
       else {
         const updated = records.map(r => r === current ? next : r);
-        records = next.createdAt === current?.createdAt ? updated : updated.sort((a, b) => a.createdAt - b.createdAt);
+        records = next.createdAt === current?.createdAt && next.localSeq === current?.localSeq
+          ? updated
+          : updated.sort(compareOutboxRecords);
       }
       emit();
       return next;
@@ -330,7 +428,8 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
               ? { ...record, historyConfirmation: 'unconfirmed' } : record);
         }
         assertOwner(owner, epoch);
-        records = loaded.sort((a, b) => a.createdAt - b.createdAt);
+        records = loaded.sort(compareOutboxRecords);
+        lastSequence = loaded.reduce((max, record) => Math.max(max, record.localSeq ?? 0), 0);
         emit();
       }).catch((error: unknown) => {
         if (owner === accountId && epoch === generation) activationFailed = true;
@@ -404,6 +503,9 @@ export function isLoadableOutboxRecord(
       || row.cleanupOutcome === 'cancelled')
     && ["queued", "sending", "confirming", "host-owned", "failed"].includes(row.state)
     && Number.isFinite(row.createdAt)
+    && (row.localSeq === undefined || (typeof row.localSeq === 'number' && Number.isFinite(row.localSeq)))
+    && (row.creation?.failureKind === undefined
+      || ['auth', 'model', 'worktree', 'workspace', 'other'].includes(row.creation.failureKind))
     && Array.isArray(row.item.attachmentSlots);
 }
 

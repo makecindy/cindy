@@ -300,7 +300,7 @@ function backupTimestamp(): string {
 
 /**
  * 为会话 jsonl 创建 `.bak.<timestamp>` 备份(写不进就换个后缀重试)。
- * fork 修复保留按时间命名的快照。
+ * fork 修复保留每次操作的时间戳备份。
  */
 export async function createClaudeJsonlBackup(
   filePath: string,

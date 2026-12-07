@@ -1,98 +1,107 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
 
-async function inspectBackup(candidate: string, original: Buffer, mode: number) {
-  try {
-    const stat = await fs.lstat(candidate);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== original.length || (stat.mode & 0o777) !== mode) {
-      return 'different';
-    }
-    const handle = await fs.open(candidate, 'r');
-    try {
-      const chunk = Buffer.allocUnsafe(Math.min(65536, original.length));
-      for (let offset = 0; offset < original.length;) {
-        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, original.length - offset));
-        if (!bytesRead || !chunk.subarray(0, bytesRead).equals(original.subarray(offset, offset + bytesRead))) {
-          return 'different';
-        }
-        offset += bytesRead;
-      }
-      return 'match';
-    } finally {
-      await handle.close();
-    }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return 'missing';
-    if (code === 'EACCES' || code === 'EPERM') return 'different';
-    throw error;
-  }
+const legacyTimestamp = /^\d{8}-\d{9}(?:-\d+)?$/;
+const stageId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+interface Snapshot {
+  digest: string;
+  size: number;
+  mode: number;
 }
 
-export async function backupClaudeResumeJsonl(filePath: string, original: Buffer, mode: number): Promise<string> {
-  const prefix = `${filePath}.bak.`;
-  // Keep both new suffixes within the original 23-character timestamp budget.
-  // The compact key only selects a candidate; inspectBackup verifies its exact contents and mode.
-  const key = createHash('sha256').update(String(mode) + ':').update(original).digest('base64url').slice(0, 18);
-  const preferred = `${prefix}${key}`;
-  const first = await inspectBackup(preferred, original, mode);
-  if (first === 'match') return preferred;
-
-  // An interrupted run from before the upgrade may already have a complete timestamped backup.
-  const directory = path.dirname(filePath);
-  const namePrefix = path.basename(prefix);
-  const entries = await fs.readdir(directory, { withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.startsWith(namePrefix)) continue;
-    if (!/^(?:\d{8}-\d{9}|[a-f0-9]{64}-[0-7]{1,3})(?:-\d+)?$/.test(entry.name.slice(namePrefix.length))) continue;
-    const legacy = path.join(directory, entry.name);
-    if (await inspectBackup(legacy, original, mode) === 'match') return legacy;
-  }
-
-  // Leave an incomplete or mismatching candidate intact. Concurrent writers of
-  // the same snapshot publish complete, identical bytes to the same destination.
-  let destination = preferred;
-  let state = first;
-  for (let suffix = 1; state !== 'missing'; suffix++) {
-    const ending = `-${suffix}`;
-    destination = prefix + key.slice(0, key.length - ending.length) + ending;
-    const existing = await inspectBackup(destination, original, mode);
-    if (existing === 'match') return destination;
-    state = existing;
-  }
-  // Also finish publication if the previous process exited after writing the
-  // stage. A partial stage never becomes the recovery copy.
-  const stagePrefix = `${path.basename(filePath)}.backup-`;
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.startsWith(stagePrefix)) continue;
-    if (!/^(?:[\w-]{11}|[a-f0-9]{64}-[0-7]{1,3}-[a-f0-9-]{36})\.tmp$/.test(entry.name.slice(stagePrefix.length))) continue;
-    const stage = path.join(directory, entry.name);
-    if (await inspectBackup(stage, original, mode) !== 'match') continue;
-    await publishBackup(stage, destination, original, mode);
-    return destination;
-  }
-  const pending = path.join(directory, `${stagePrefix}${randomBytes(8).toString('base64url')}.tmp`);
-  const handle = await fs.open(pending, 'wx', mode);
+// A name or size match alone cannot distinguish a complete backup from a failed write.
+async function matchesBackup(file: string, snapshot: Snapshot): Promise<boolean> {
+  const eligible = (s: Stats) =>
+    s.isFile() && s.nlink === 1 && s.size === snapshot.size && (s.mode & 0o777) === snapshot.mode;
+  if (!eligible(await fs.lstat(file))) return false;
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const handle = await fs.open(file, flags);
   try {
-    try {
-      await handle.writeFile(original);
-      await handle.chmod(mode);
-    } finally {
-      await handle.close();
+    if (!eligible(await handle.stat())) return false;
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      hash.update(chunk);
     }
-    await publishBackup(pending, destination, original, mode);
-    return destination;
+    return hash.digest('hex') === snapshot.digest;
   } finally {
-    await fs.rm(pending, { force: true });
+    await handle.close();
   }
 }
 
-async function publishBackup(stage: string, destination: string, original: Buffer, mode: number) {
+/** Reuse a restorable snapshot of these exact bytes before replacing the transcript. */
+export async function ensureResumeJsonlBackup(file: string, source: string | Buffer, mode: number): Promise<string> {
+  const prefix = path.basename(file) + '.bak.';
+  const dir = path.dirname(file);
+  const snapshot = { digest: createHash('sha256').update(source).digest('hex'), size: Buffer.byteLength(source), mode };
+  const version = snapshot.digest + '-' + mode.toString(8);
+  // Bound both suffixes to the old timestamp budget. The compact key selects
+  // a candidate; matchesBackup still checks the full digest and file mode.
+  const key = createHash('sha256').update(version).digest('base64url').slice(0, 18);
+  const base = file + '.bak.' + key;
+  // Preserve conflicting or damaged files. All concurrent writers of a free slot
+  // have the same bytes and mode, including on filesystems without hard links.
+  let target = base;
+  for (let slot = 0; ; slot++) {
+    const suffix = slot ? '-' + slot : '';
+    target = file + '.bak.' + key.slice(0, key.length - suffix.length) + suffix;
+    try {
+      if (await matchesBackup(target, snapshot)) return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') break;
+      throw err;
+    }
+  }
+
+  const oldPendingPrefix = version + '.pending-';
+  const stagePrefix = path.basename(file) + '.backup-';
+  let pending: string | undefined;
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+    // A write/search-only directory can still hold a new backup.
+    if (err.code === 'EACCES' || err.code === 'EPERM') return [];
+    throw err;
+  });
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const name = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : '';
+    const legacy = legacyTimestamp.test(name) || name === version ||
+      (name.startsWith(version + '-') && /^\d+$/.test(name.slice(version.length + 1)));
+    const stagedBackup = (name.startsWith(oldPendingPrefix) && stageId.test(name.slice(oldPendingPrefix.length))) ||
+      (entry.name.startsWith(stagePrefix) && /^[\w-]{11}\.tmp$/.test(entry.name.slice(stagePrefix.length)));
+    if (!legacy && !stagedBackup) continue;
+    const candidate = path.join(dir, entry.name);
+    try {
+      if (!await matchesBackup(candidate, snapshot)) continue;
+      if (legacy) return candidate;
+      pending = candidate;
+      break;
+    } catch (err) {
+      // A concurrent publisher may already have moved this candidate.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'EACCES' && code !== 'EPERM') throw err;
+    }
+  }
+
+  const staged = pending ?? path.join(dir, stagePrefix + randomBytes(8).toString('base64url') + '.tmp');
+  const writer = pending ? undefined : await fs.open(staged, 'wx', mode);
   try {
-    await fs.rename(stage, destination);
-  } catch (error) {
-    // Another process may already have published this snapshot (or this stage).
-    if (await inspectBackup(destination, original, mode) !== 'match') throw error;
+    if (writer) {
+      try {
+        await writer.writeFile(source);
+        await writer.chmod(mode);
+      } finally {
+        await writer.close();
+      }
+    }
+    try {
+      await fs.rename(staged, target);
+    } catch (err) {
+      // Windows may refuse replacement, or another caller may have published our stage.
+      if (!await matchesBackup(target, snapshot).catch(() => false)) throw err;
+    }
+    return target;
+  } finally {
+    if (writer) await fs.rm(staged, { force: true }).catch(() => undefined);
   }
 }

@@ -30,10 +30,11 @@
  * 写入走 tmp+rename 原子替换(见 normalizeClaudeSessionJsonlToolIds)。
  */
 
+import { isUtf8 } from 'node:buffer';
 import { promises as fs } from 'node:fs';
 
 import { isRecord } from './fork-jsonl-repair.js';
-import { backupClaudeResumeJsonl } from './resume-jsonl-backup.js';
+import { ensureResumeJsonlBackup } from './resume-jsonl-backup.js';
 
 type JsonObject = Record<string, unknown>;
 
@@ -625,14 +626,16 @@ export interface NormalizeClaudeSessionJsonlToolIdsResult
 }
 
 /**
- * 文件级归一化:有改动时先确保原始字节已备份,再 tmp+rename 原子替换;
+ * 文件级归一化:有改动时先保留当前原件的完整备份，再 tmp+rename 原子替换;
  * 无改动 / 预扫跳过时不触碰文件(连备份也不留)。
  */
 export async function normalizeClaudeSessionJsonlToolIds(
   filePath: string,
 ): Promise<NormalizeClaudeSessionJsonlToolIdsResult> {
-  const original = await fs.readFile(filePath);
-  const { text, ...normalized } = normalizeClaudeJsonlToolIdsText(original.toString('utf8'));
+  // Keep raw bytes only for a torn UTF-8 transcript. The usual parse need only
+  // retain the decoded input, and its UTF-8 encoding reproduces the exact backup.
+  const original = await fs.readFile(filePath).then(bytes => isUtf8(bytes) ? bytes.toString('utf8') : bytes);
+  const { text, ...normalized } = normalizeClaudeJsonlToolIdsText(original.toString());
   let backupPath: string | undefined;
   // rename 降级失败时从 .bak 备份恢复成功 → 归一化未生效但转录仍在(见下)。
   let recoveredFromBackup = false;
@@ -640,12 +643,12 @@ export async function normalizeClaudeSessionJsonlToolIds(
     // 保留原文件权限:转录可能含用户敏感内容,若原文件是 0600,重写后(tmp 默认
     // 0666 & umask)会把提示词/工具输出/粘贴的密钥暴露给同机其它用户
     // (codex-connector review: Preserve transcript file permissions)。stat 拿到
-    // 原 mode 应用到 tmp 和可复用的 .bak。
+    // 原 mode 应用到 tmp 和备份。
     // writeFile 的 mode 受进程 umask 影响,创建后必须再 chmod 一次才能真正
     // 还原权限(codex-connector review: Apply chmod after creating transcript
     // copies —— 否则更严格的 umask 会让重写文件比原文件更严格)。
     const originalMode = (await fs.stat(filePath)).mode & 0o777;
-    backupPath = await backupClaudeResumeJsonl(filePath, original, originalMode);
+    backupPath = await ensureResumeJsonlBackup(filePath, original, originalMode);
     // tmp+rename 原子替换:写一半崩溃不会留下半截转录(备份仍在,tmp 残留无害)。
     // Windows 上 rename 覆盖已存在目标的行为依文件系统而异(exFAT 等个别系统抛
     // EEXIST/EPERM,仓内 blobStore.ts:130 有同源注释);若 rename 失败,降级为
@@ -683,7 +686,7 @@ export async function normalizeClaudeSessionJsonlToolIds(
           }
           if (!recoveredFromBackup) {
             await fs
-              .writeFile(filePath, original, { encoding: 'utf8', mode: originalMode })
+              .writeFile(filePath, original, { mode: originalMode })
               .catch(() => undefined);
             await fs.chmod(filePath, originalMode).catch(() => undefined);
             throw fallbackErr;
