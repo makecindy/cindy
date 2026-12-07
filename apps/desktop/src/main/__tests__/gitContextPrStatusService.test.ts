@@ -2645,6 +2645,45 @@ describe('PR follow watch', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：`PrStatusService.revalidateGithubBatch` 的凭证批读；账号/设置在
+  //   读凭证期间换掉时，这一批必须在发网络请求之前作废，而不是拿上一个代次的 token 去查。
+  // - Bug／规则依据：#12767 审查 P2：单条读有代次围栏，但先读完的那份 token 会留在
+  //   `reads` 里，`Promise.all` 之后仍会发请求；由此拿到的 401 还会经 `mapFetchError`
+  //   把刚重置的凭证源标成失败。
+  // - 现有覆盖缺口：既有用例只覆盖单条读期间的 invalidate，没有「同一批里另一仓库还在读」。
+  // - 最小失败输入：两个仓库的批量读，第二个仓库的 `readToken` 挂起，期间 `svc.invalidate()`。
+  // - tier：unit（纯内存替身，零网络）。
+  it('aborts a batch that read credentials before an account reset', async () => {
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })));
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        if (q.repo === 'other') await secondGate;
+        return { ok: true, token: `ghp_${q.repo}` };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+
+    const pending = svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 85 },
+      { owner: 'makecindy', repo: 'other', prNumber: 86 },
+    ]);
+    // 第一个仓库的凭证已经读到，第二个还挂着——此时换账号（ipc changed 回调会 invalidate）。
+    await vi.waitFor(() => expect(batchSpy).not.toHaveBeenCalled());
+    svc.invalidate();
+    releaseSecond();
+
+    expect(await pending).toEqual([
+      expect.objectContaining({ ok: false, reason: 'no-token' }),
+      expect.objectContaining({ ok: false, reason: 'no-token' }),
+    ]);
+    expect(batchSpy).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：`refreshGithubPrEvents` 的批量分支；一个仓库取不到凭证时,
   //   同批里另一个仓库的 PR 仍要读到（不能整批降级成 no-token）。
   // - Bug／规则依据：#12767 审查 P2：按仓库取 token 后,单个仓库的 `gh auth token` 超时

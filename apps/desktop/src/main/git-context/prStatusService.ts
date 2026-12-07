@@ -711,6 +711,13 @@ export class PrStatusService {
           );
           return;
         }
+        // 凭证批量读的这段时间里可能已经换过账号/设置（ipc 的 changed 回调会 invalidate）。
+        // 已经读到的 token 属于上一个代次，带着它去发请求会拿到 401，还会经 mapFetchError
+        // 反过来把刚重置的凭证源标成失败（审查 P2）。整批在网络之前就作废，交给变更通知重取。
+        if (generation !== this.generation) {
+          resolveAll(items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason: 'no-token' })));
+          return;
+        }
         const byToken = new Map<string, number[]>();
         /** Only the entries whose own repository had no readable credential. */
         const unreadable = new Map<number, PrStatusFailureReason>();
