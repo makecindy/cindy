@@ -4940,7 +4940,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           right: embedded ? 0 : edgePadding.paddingRight,
         }, nativeHomeHeader && { top: nativeHeaderHeight }, headerFrosted && !nativeHomeHeader && styles.homeChromeFrosted]}
       >
-        <HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted}>
+        <HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>
         <View style={{ paddingTop: nativeHomeHeader ? 0 : embedded ? spacing.lg : edgePadding.paddingTop }}>
         {nativeHomeHeader ? null : (
         <View onLayout={(e) => setHomeHeaderWidth(e.nativeEvent.layout.width)} style={styles.homeHeader}>

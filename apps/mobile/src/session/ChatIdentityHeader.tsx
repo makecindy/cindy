@@ -1,3 +1,5 @@
+import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { useWallpaper } from '@/theme/wallpaper';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useMemo, type ReactNode } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
@@ -56,6 +58,7 @@ export function ChatIdentityHeader({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const readingSurface = useWallpaperNavigationSurface(useWallpaper());
   const systemRail = useSystemNavigationBack();
   const rail = systemRail && showBack;
   const settings = !!onOpenSettings;
@@ -85,10 +88,10 @@ export function ChatIdentityHeader({
       <Stack.Toolbar.Button icon="slider.horizontal.3" accessibilityLabel={settingsLabel ?? ''}
         disabled={!controlsReady} onPress={open} />
     </Stack.Toolbar> : null}
-    <View style={styles.header} testID={`${testIDPrefix}.header`}>{identity}{accessory}</View>
+    <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>{identity}{accessory}</View>
   </>;
   if (nativeHeader) return <NativeChatHeader identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory)} />;
-  return <View style={styles.header} testID={`${testIDPrefix}.header`}>
+  return <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>
     {back}{identity}{actions}
   </View>;
 }

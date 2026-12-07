@@ -330,7 +330,7 @@ describe('mobile home desktop-first surface', () => {
     expect(systemBack).not.toContain('<Stack.Toolbar.View');
     expect(systemBack).not.toContain('<NativeChromeButton');
     expect(headerGlass).not.toContain('expo-glass-effect');
-    expect(source).toContain('<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted}>');
+    expect(source).toContain("<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>");
     expect(source).toContain('</HomeChromeFrost>');
     expect(source).toContain('<HomeNativeStackHeader');
     expect(source).toContain('onProjectDragStart={displayedProjectOrder === \'custom\'');

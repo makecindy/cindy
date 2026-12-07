@@ -184,7 +184,9 @@ export const CompanionWallpaperActionsContext = createContext<CompanionWallpaper
   clearCompanion: noopAsync,
 });
 
-export const useWallpaper = () => useContext(WallpaperContext);
+export type WallpaperScope = 'app' | 'effective';
+export const useWallpaper = (scope: WallpaperScope = 'effective') =>
+  useContext(scope === 'app' ? AppWallpaperContext : WallpaperContext);
 export const useAppWallpaper = () => useContext(AppWallpaperContext);
 
 /** Summary for Buddy Settings home row (safe to call outside WallpaperProvider). */
