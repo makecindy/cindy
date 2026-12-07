@@ -60,23 +60,55 @@ export interface HostProjectAliasesSnapshot {
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
 
-/** Names, muted project keys, and their comparison platform for cold cache hydration. */
-export type CachedProjectAliases = Pick<HostProjectAliasesSnapshot, 'aliases' | 'platform' | 'mutedProjects'>;
+/** Names, icons, settingsVersion, muted project keys, and their comparison platform for cold cache hydration. */
+export type CachedProjectAliases = Pick<
+  HostProjectAliasesSnapshot,
+  'aliases' | 'platform' | 'mutedProjects' | 'icons' | 'settingsVersion'
+>;
 
 export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undefined {
   if (!raw || typeof raw !== 'object' || !('aliases' in raw) || !('platform' in raw)) return undefined;
-  const mutedProjects = 'mutedProjects' in raw ? (raw as { mutedProjects?: unknown }).mutedProjects : undefined;
+  const record = raw as {
+    aliases: unknown;
+    platform: unknown;
+    mutedProjects?: unknown;
+    icons?: unknown;
+    settingsVersion?: unknown;
+  };
   const snapshot = parseHostProjectAliasesSnapshot({
-    aliases: (raw as { aliases: unknown }).aliases,
-    platform: (raw as { platform: unknown }).platform,
-    ...(mutedProjects !== undefined ? { mutedProjects } : {}),
+    aliases: record.aliases,
+    platform: record.platform,
+    ...(record.mutedProjects !== undefined ? { mutedProjects: record.mutedProjects } : {}),
   });
   if (!snapshot) return undefined;
-  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length) return undefined;
+  const icons: Record<string, string> = {};
+  const seenIconKeys = new Set<string>();
+  if (record.icons && typeof record.icons === 'object' && !Array.isArray(record.icons)) {
+    for (const [key, icon] of Object.entries(record.icons)) {
+      const comparison = projectAliasComparisonKey(key, snapshot.platform);
+      if (!comparison || seenIconKeys.has(comparison) || !validProjectIcon(icon)) continue;
+      seenIconKeys.add(comparison);
+      icons[key] = icon;
+      if (seenIconKeys.size >= 512) break;
+    }
+  }
+  const hasIcons = Object.keys(icons).length > 0;
+  const settingsVersion =
+    typeof record.settingsVersion === 'number' &&
+    Number.isInteger(record.settingsVersion) &&
+    record.settingsVersion >= 1 &&
+    record.settingsVersion <= 10_000
+      ? record.settingsVersion
+      : undefined;
+  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length && !hasIcons && settingsVersion === undefined) {
+    return undefined;
+  }
   return {
     aliases: snapshot.aliases,
     platform: snapshot.platform,
     ...(snapshot.mutedProjects?.length ? { mutedProjects: snapshot.mutedProjects } : {}),
+    ...(hasIcons ? { icons } : {}),
+    ...(settingsVersion !== undefined ? { settingsVersion } : {}),
   };
 }
 
@@ -93,30 +125,51 @@ export interface ProjectAliasSessionLike {
   deviceLinkDeviceId?: string | null;
 }
 
-/** Limit each device shard to names and DND flags referenced by its session rows. */
+/** Limit each device shard to names, icons, settingsVersion and DND flags referenced by its session rows. */
 export function projectAliasesForSessionList(
   snapshot: HostProjectAliasesSnapshot | undefined,
   sessions: readonly ProjectAliasSessionLike[],
 ): CachedProjectAliases | undefined {
-  if (!snapshot || (!snapshot.aliases.length && !snapshot.mutedProjects?.length)) return undefined;
+  if (!snapshot) return undefined;
+  const hasAnyIcons = !!snapshot.icons && Object.keys(snapshot.icons).length > 0;
+  const settingsVersion =
+    typeof snapshot.settingsVersion === 'number' &&
+    Number.isInteger(snapshot.settingsVersion) &&
+    snapshot.settingsVersion >= 1 &&
+    snapshot.settingsVersion <= 10_000
+      ? snapshot.settingsVersion
+      : undefined;
+  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length && !hasAnyIcons && settingsVersion === undefined) {
+    return undefined;
+  }
   const aliases = new Map<string, string>();
+  const icons = new Map<string, string>();
   const mutedProjects = new Set<string>();
   const index = aliasIndex(snapshot);
+  const iconMap = iconIndex(snapshot);
   const muted = mutedProjectIndex(snapshot);
+  let hasProjectSession = false;
   for (const session of sessions) {
     const dir = sessionTaskProjectDirectory(session);
     if (!dir) continue;
+    hasProjectSession = true;
     const projectKey = session.remoteHostId ? `remote:${encodeURIComponent(session.remoteHostId)}:${dir}` : `local:${dir}`;
     const key = projectAliasComparisonKey(projectKey, snapshot.platform);
-    const name = key && index.get(key);
-    if (key && name) aliases.set(key, name);
-    if (key && muted.has(key)) mutedProjects.add(key);
+    if (!key) continue;
+    const name = index.get(key);
+    if (name) aliases.set(key, name);
+    const icon = iconMap.get(key);
+    if (icon) icons.set(key, icon);
+    if (muted.has(key)) mutedProjects.add(key);
   }
-  if (!aliases.size && !mutedProjects.size) return undefined;
+  const keepSettingsVersion = hasProjectSession ? settingsVersion : undefined;
+  if (!aliases.size && !icons.size && !mutedProjects.size && keepSettingsVersion === undefined) return undefined;
   return {
     platform: snapshot.platform,
     aliases: Array.from(aliases, ([projectKey, alias]) => ({ projectKey, alias })),
+    ...(icons.size ? { icons: Object.fromEntries(icons) } : {}),
     ...(mutedProjects.size ? { mutedProjects: Array.from(mutedProjects) } : {}),
+    ...(keepSettingsVersion !== undefined ? { settingsVersion: keepSettingsVersion } : {}),
   };
 }
 
@@ -223,11 +276,27 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
   };
 }
 
+const iconIndexes = new WeakMap<Pick<HostProjectAliasesSnapshot, 'icons' | 'platform'>, ReadonlyMap<string, string>>();
+
+function iconIndex(snapshot: Pick<HostProjectAliasesSnapshot, 'icons' | 'platform'>): ReadonlyMap<string, string> {
+  const existing = iconIndexes.get(snapshot);
+  if (existing) return existing;
+  const next = new Map<string, string>();
+  if (snapshot.icons) {
+    for (const [candidate, icon] of Object.entries(snapshot.icons)) {
+      const key = projectAliasComparisonKey(candidate, snapshot.platform);
+      if (key && !next.has(key)) next.set(key, icon);
+    }
+  }
+  iconIndexes.set(snapshot, next);
+  return next;
+}
+
 export function resolveProjectIcon(snapshot: HostProjectAliasesSnapshot | undefined, projectKey: string): string | null {
   if (!snapshot?.icons) return null;
   const key = projectAliasComparisonKey(projectKey, snapshot.platform);
   if (!key) return null;
-  return Object.entries(snapshot.icons).find(([candidate]) => projectAliasComparisonKey(candidate, snapshot.platform) === key)?.[1] ?? null;
+  return iconIndex(snapshot).get(key) ?? null;
 }
 
 const mutedIndexes = new WeakMap<Pick<HostProjectAliasesSnapshot, 'mutedProjects' | 'platform'>, ReadonlySet<string>>();
