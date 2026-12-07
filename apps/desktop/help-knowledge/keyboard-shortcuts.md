@@ -55,8 +55,8 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 **Customizing shortcuts & Terminal compatibility:**
 
-- Click any shortcut badge directly to record a new combination, or click the trash button to clear it (showing **Click to set**).
-- For **Show main window**, clearing the shortcut keeps it off across restarts. Use **Restore default** on that row to return to the platform default. If another app holds the key, Cindy shows a warning in the row. You can choose a different combination there.
+- Click a shortcut to record a new combination. To clear a binding, hover over its row or focus its keycap, then select **Clear shortcut**.
+- For **Show main window**, clearing the shortcut keeps it off across restarts. Select **Reset to default** on that row to restore the platform default. If another app holds the key, Cindy shows a warning in the row. You can choose a different combination there.
 - If a new key conflicts with another rebindable Cindy shortcut, an inline bar lets you **Replace binding**, **Record again**, or **Cancel** in one click.
 - Existing custom bindings and voice input shortcuts always take priority; newly added default shortcuts automatically yield rather than overwriting your setup.
 - Under **Terminal & Related Input**, **Let built-in terminal receive Ctrl shortcuts first** is on by default so Shell, Vim, and Tmux keys (Ctrl+B/C/E/K/N/F/R) stay inside the terminal while `Ctrl+`` still toggles the terminal panel.

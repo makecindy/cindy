@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import type { AgentKind } from '@cindy/maker-core';
 import {
+  currentOperationBudget,
   OperationBudget,
   operationCheckpoint,
   operationWait,
@@ -19,6 +20,7 @@ import { GitExecError } from '../worktree/gitExec';
 
 import { deterministicLabel } from './gitSnapshotLabeler';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { SnapshotGitIsolationError } from './isolatedGitExec';
 import { SnapshotCaptureBudgetExceededError } from './snapshotFileFilter';
 import type {
   CreateShadowMarkerInput,
@@ -155,6 +157,9 @@ function isSnapshotTimeoutError(err: unknown): boolean {
     !(err instanceof SnapshotDispatchIntentDeadlineError)
   ) {
     return true;
+  }
+  if (err instanceof SnapshotGitIsolationError) {
+    return isSnapshotTimeoutError((err as Error & { cause?: unknown }).cause);
   }
   return false;
 }
@@ -599,6 +604,7 @@ export class GitSnapshotCoordinator {
     metadata: TurnStartMetadata,
   ): Promise<boolean> {
     operationCheckpoint();
+    const deadlineAtMs = currentOperationBudget()?.deadlineAtMs;
     const commit = await operationWait(this.deps.createShadowMarker(repoRoot, {
       sessionId,
       label,
@@ -606,6 +612,7 @@ export class GitSnapshotCoordinator {
         kind: 'rewind-blocked',
         ...(metadata.anchor ? { anchor: metadata.anchor } : {}),
       },
+      ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
     }));
     if (!commit) {
       // Marker tree could not be built (git fully unavailable); the failure

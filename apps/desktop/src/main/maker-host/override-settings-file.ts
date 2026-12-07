@@ -24,6 +24,7 @@ type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, ov
 
 export interface OverrideSettingsCommitOptions {
   expectedRevision?: string;
+  compactIfOversized?: boolean;
   /** Bound growth from the current file size, including legacy files above the inspection default. */
   maxGrowthBytes?: number;
   /** Recheck authorization/owner after acquiring the actual file lock. */
@@ -354,7 +355,7 @@ export function createOverrideSettingsFile<T>(options: {
         commitOptions.assertCurrent?.();
         const undo = change.prepareWrite?.();
         try {
-          writeOverrides(overrides, prepared, maxBytes);
+          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
         } catch (error) {
           undo?.();
           throw error;
@@ -504,19 +505,24 @@ export function createOverrideSettingsFile<T>(options: {
     };
   }
 
-  function writeOverrides(overrides: Record<string, unknown>, prepared = prepareState(overrides), maxBytes = options.maxBytes): void {
+  function writeOverrides(
+    overrides: Record<string, unknown>,
+    prepared = prepareState(overrides),
+    maxBytes = options.maxBytes,
+    compactIfOversized = false,
+  ): void {
     if (Object.keys(overrides).length === 0) {
       reset();
       return;
     }
     const file = options.filePath();
     const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
-    const serialized = JSON.stringify(overrides, null, 2);
-    if (
-      maxBytes !== undefined &&
-      Buffer.byteLength(serialized, 'utf-8') > maxBytes
-    ) {
-      throw new Error(`file exceeds ${maxBytes} byte limit`);
+    let serialized = JSON.stringify(overrides, null, 2);
+    if (maxBytes !== undefined && Buffer.byteLength(serialized, 'utf-8') > maxBytes) {
+      if (compactIfOversized) serialized = JSON.stringify(overrides);
+      if (!compactIfOversized || Buffer.byteLength(serialized, 'utf-8') > maxBytes) {
+        throw new Error(`file exceeds ${maxBytes} byte limit`);
+      }
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
     const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL

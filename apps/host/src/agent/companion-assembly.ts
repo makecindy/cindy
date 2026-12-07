@@ -65,6 +65,7 @@ export function createHostCompanionAssembly(ports: {
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
   changed(): void;
+  accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
@@ -174,6 +175,7 @@ export function createHostCompanionAssembly(ports: {
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
+        accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
         async removeRetired(botId, assertRetired) {
           await local.removeRetired(botId, assertRetired);
           if (!current()) return;

@@ -9,7 +9,7 @@ export default {
   stubs: { 'src/renderer/features/bots/botStore': './companion-roster.ts' },
   cases: {
     companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' },
-    default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} },
+    default: { about: 'Round-trip a binding on an initially unbound row and restore a neighboring default', data: {} },
     'show-main-window': { about: 'Find the platform default, rebind it, handle a conflict, clear it and restore the default' },
     'show-main-window-voice': { about: 'Keep an existing voice shortcut when it matches the new main-window default' },
   },
@@ -22,7 +22,7 @@ export default {
       const edit = row.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
       const remove = row.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name }) });
       if (ui.case === 'show-main-window-voice') {
-        assert.ok(await remove.isDisabled());
+        await remove.waitFor({ state: 'detached' });
         if (ui.platform !== 'linux') {
           const yielded = row.getByText(await ui.t('settings.shortcuts.yielded.voice'));
           await yielded.waitFor();
@@ -33,29 +33,35 @@ export default {
         }
         return;
       }
-      const defaultLabel = {
-        win32: 'Ctrl+Alt+C',
-        darwin: '⌥⌘C',
-        linux: await ui.t('settings.shortcuts.clickToSet'),
-      }[ui.platform];
-      assert.equal(await edit.innerText(), defaultLabel);
-      assert.equal(await remove.isEnabled(), ui.platform !== 'linux');
+      const defaultKeys = { win32: ['Ctrl', 'Alt', 'C'], darwin: ['⌥', '⌘', 'C'], linux: [] }[ui.platform];
+      const assertDefault = async () => {
+        await edit.waitFor();
+        assert.deepEqual(await edit.locator('kbd').allTextContents(), defaultKeys);
+        if (defaultKeys.length) await remove.waitFor();
+        else {
+          assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
+          await remove.waitFor({ state: 'detached' });
+        }
+      };
+      await assertDefault();
       for (const key of ['J', 'K']) {
         await edit.click();
+        await row.getByRole('status').waitFor();
         await page.keyboard.press(`Control+Alt+Shift+${key}`);
-        assert.match(await edit.innerText(), new RegExp(`${key}$`));
+        assert.equal(await edit.locator('kbd').last().textContent(), key);
       }
       await page.mouse.move(0, 0);
       await ui.capture('configured');
       await edit.click();
+      await row.getByRole('status').waitFor();
       await page.keyboard.press('Control+Alt+Shift+Y');
       await row.getByText(await ui.t('settings.shortcuts.errors.globalOccupied')).waitFor();
-      assert.match(await edit.innerText(), /K$/);
+      assert.equal(await edit.locator('kbd').last().textContent(), 'K');
       await remove.click();
-      assert.ok(await remove.isDisabled());
+      await remove.waitFor({ state: 'detached' });
       assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
       await row.getByRole('button', { name: await ui.t('settings.shortcuts.reset') }).click();
-      assert.equal(await edit.innerText(), defaultLabel);
+      await assertDefault();
       await page.mouse.move(0, 0);
       return;
     }
@@ -64,6 +70,7 @@ export default {
       const record = async (name, combo) => {
         const button = page.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
         await button.click();
+        await page.getByRole('status').filter({ hasText: await ui.t('settings.shortcuts.recording') }).waitFor();
         await page.keyboard.press(combo);
         return button;
       };
@@ -71,8 +78,8 @@ export default {
       const b = await record('Fern', 'Control+Alt+L');
       await record('Fern', ui.platform === 'darwin' ? 'Meta+1' : 'Control+1');
       await page.getByRole('button', { name: await ui.t('settings.shortcuts.cancel'), exact: true }).click();
-      assert.match(await a.innerText(), /J$/);
-      assert.match(await b.innerText(), /L$/);
+      assert.equal(await a.locator('kbd').last().textContent(), 'J');
+      assert.equal(await b.locator('kbd').last().textContent(), 'L');
       await page.getByRole('radio', { name: await ui.t('settings.shortcuts.filter.customizedWithCount', { count: 3 }) }).click();
       const removed = await ui.t('settings.imBot.replyTarget.missingCompanion');
       const clear = page.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name: removed }), exact: true });
@@ -80,8 +87,8 @@ export default {
       await ui.capture('unavailable-buddy-binding');
       await clear.click();
       await clear.waitFor({ state: 'detached' });
-      assert.match(await a.innerText(), /J$/);
-      assert.match(await b.innerText(), /L$/);
+      assert.equal(await a.locator('kbd').last().textContent(), 'J');
+      assert.equal(await b.locator('kbd').last().textContent(), 'L');
       await ui.capture('buddy-bindings');
       return;
     }
@@ -93,37 +100,25 @@ export default {
     const edit = await action(empty, 'copy-session-link', 'edit');
     const remove = await action(empty, 'copy-session-link', 'delete');
     if (ui.role === 'before') return;
-    assert.ok(await remove.isDisabled());
-    for (const [kind, button] of [['edit', edit], ['delete', remove]]) {
-      const neighbor = await action(bound, 'toggle-sidebar', kind);
-      const rightEdge = async (control) => {
-        const { x, width } = await control.boundingBox();
-        return x + width;
-      };
-      // Keycaps can grow with their label; align the edge next to the delete control.
-      assert.equal(await rightEdge(button), await rightEdge(neighbor));
-    }
-    const checkEmptyTip = async () => {
-      await remove.scrollIntoViewIfNeeded();
-      const box = await remove.boundingBox();
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.getByRole('tooltip', { name: await ui.t('settings.shortcuts.none') }).waitFor();
-    };
-    await checkEmptyTip();
+    await page.locator('#settings-shortcuts-group-task button[aria-expanded="false"]').click();
+    await edit.waitFor();
+    await remove.waitFor({ state: 'detached' });
+    assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
     await edit.click();
+    await empty.getByRole('status').waitFor();
     await page.keyboard.press('Control+Alt+Shift+J');
     assert.ok(await remove.isEnabled());
     await remove.click();
-    assert.ok(await remove.isDisabled());
+    await remove.waitFor({ state: 'detached' });
     await page.mouse.move(0, 0);
-    await checkEmptyTip();
+    assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
     const boundRemove = await action(bound, 'toggle-sidebar', 'delete');
     await boundRemove.click();
-    assert.ok(await boundRemove.isDisabled());
+    await boundRemove.waitFor({ state: 'detached' });
     await bound.getByRole('button', { name: await ui.t('settings.shortcuts.reset') }).click();
     assert.ok(await boundRemove.isEnabled());
     await empty.getByRole('button', { name: await ui.t('settings.shortcuts.reset') }).click();
-    assert.ok(await remove.isDisabled());
+    await remove.waitFor({ state: 'detached' });
     await page.mouse.move(0, 0);
   },
 };
