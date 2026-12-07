@@ -174,3 +174,57 @@ it('seeds a new renderer from the persisted revision so a rolled-back clock stay
     vi.unstubAllGlobals();
   }
 });
+
+// #14774 Codex follow-up（"Replay non-durable revisions to new renderers"）
+// / unit：值写入成功、revision 写入配额失败时，快照握手必须把缺失的 revision
+// 基线补给晚开窗口——它从共享存储播种到的是旧 durable revision。最小失败输入
+// = 回拨到在场窗口 revision 之前，晚开窗口做首次选择：不补基线时写出更旧的
+// revision，其他窗口按门禁拒绝而它已覆盖共享存储。
+it('replays a non-durable revision to renderers that open later', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  localStorage.setItem('usageChip.collapsed', 'false');
+  localStorage.setItem('usageChip.collapsed.rev', '5000-cafe0-1'); // 旧 durable revision
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(9000);
+    // reset-modules: 模拟值落盘但 revision 配额失败的在场窗口，通道须注册进本测试总线。
+    vi.resetModules();
+    const mod1 = await import('./useUsageChipCollapsed');
+    mod1.__resetUsageChipCollapsedForTests();
+    const view1 = renderHook(() => mod1.useUsageChipCollapsed());
+    const originalSetItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'usageChip.collapsed.rev') {
+        throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+      }
+      return originalSetItem.call(this, key, value);
+    });
+    act(() => view1.result.current.setCollapsed(true)); // 值落盘、revision 失败
+    spy.mockRestore();
+    expect(view1.result.current.collapsed).toBe(true);
+    // 在场窗口的握手回发携带其最新选择（值与共享存储一致，语义为真）。
+    expect(mod1.__snapshotReplyForTests()).toEqual({
+      type: 'persisted',
+      revision: { t: 9000, w: expect.any(String), c: expect.any(Number) },
+    });
+
+    // 晚开窗口：握手补上 9000 基线，回拨中的首次选择仍严格更新。
+    // reset-modules: 模拟晚开的独立渲染进程，验证握手补基线后回拨仍单调。
+    vi.resetModules();
+    const mod2 = await import('./useUsageChipCollapsed');
+    const view2 = renderHook(() => mod2.useUsageChipCollapsed());
+    expect(view2.result.current.collapsed).toBe(true);
+    vi.setSystemTime(8500); // OS 时钟回拨到在场窗口 revision 之前
+    act(() => view2.result.current.setCollapsed(false));
+    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    expect(Number(parts[0])).toBeGreaterThan(9000);
+    view2.unmount();
+    view1.unmount();
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    vi.unstubAllGlobals();
+  }
+});

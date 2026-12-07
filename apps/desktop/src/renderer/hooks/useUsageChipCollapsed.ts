@@ -19,6 +19,9 @@ const WINDOW_ID = Math.random().toString(36).slice(2);
 let memoryPreference: boolean | null = null;
 let canPersistPreference = true;
 let revCounter = 0;
+// 最近一次本地写入的 revision 是否落盘（值可成功而 revision 配额失败）：
+// 未落盘时快照握手要把它补给晚开窗口。
+let revDurable = true;
 // 本窗口已做出或已采纳的最新选择的序；晚于它的外部信号才被采纳。
 let latestChoice: PreferenceRevision | null = null;
 
@@ -92,6 +95,7 @@ export function __resetUsageChipCollapsedForTests(): void {
   memoryPreference = null;
   canPersistPreference = true;
   latestChoice = null;
+  revDurable = true;
 }
 
 /**
@@ -107,12 +111,25 @@ function adoptExternalPreferenceWrite(): void {
 }
 
 /**
- * 本窗口的失败写入回退快照：只有真的持有失败写入选择时才回发。晚开的渲染
- * 进程收不到历史广播（BroadcastChannel 不回放），靠它对齐仍在用的旧窗口。
+ * 本窗口的失败写入快照回发：晚开的渲染进程收不到历史广播（BroadcastChannel
+ * 不回放），靠它对齐仍在用的旧窗口。两种非持久态都要回发——值+选择都在内存
+ * （写入失败）回 memory；值已落盘、revision 写入失败时回 persisted（共享存储
+ * 的值已是新值，语义为真），让晚开窗口经同一门禁补上缺失的 revision 基线，
+ * 否则时钟回拨后它的首写会落到比在场窗口更旧的序、被拒绝的同时已覆盖共享
+ * 存储（#14774 Codex follow-up）。
  */
-function buildMemorySnapshotReply(): { type: 'memory'; value: boolean; revision: PreferenceRevision } | null {
-  if (canPersistPreference || memoryPreference === null || latestChoice === null) return null;
-  return { type: 'memory', value: memoryPreference, revision: latestChoice };
+type MemorySnapshotReply =
+  | { type: 'memory'; value: boolean; revision: PreferenceRevision }
+  | { type: 'persisted'; revision: PreferenceRevision };
+
+function buildMemorySnapshotReply(): MemorySnapshotReply | null {
+  if (latestChoice === null) return null;
+  if (!canPersistPreference) {
+    if (memoryPreference === null) return null;
+    return { type: 'memory', value: memoryPreference, revision: latestChoice };
+  }
+  if (!revDurable) return { type: 'persisted', revision: latestChoice };
+  return null;
 }
 
 /**
@@ -234,7 +251,7 @@ export function __receiveExternalPreferenceSignalForTests(data: unknown): void {
 }
 
 /** Test-only: 暴露快照回发内容，验证请求-应答握手构造的信号。 */
-export function __snapshotReplyForTests(): { type: 'memory'; value: boolean; revision: PreferenceRevision } | null {
+export function __snapshotReplyForTests(): MemorySnapshotReply | null {
   return buildMemorySnapshotReply();
 }
 
@@ -261,7 +278,9 @@ export function useUsageChipCollapsed() {
     if (canPersistPreference) {
       try {
         localStorage.setItem(STORAGE_REV_KEY, encodeRevision(revision));
+        revDurable = true;
       } catch {
+        revDurable = false;
         // BroadcastChannel below does not require storage allocation.
       }
       try {
