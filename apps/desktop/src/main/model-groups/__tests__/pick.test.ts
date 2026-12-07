@@ -298,15 +298,23 @@ describe('createModelGroupResolver', () => {
       reported: undefined,
       expectedAcceptsImage: false,
       expectedTurnAction: 'switch' as const,
-      expectedImageExceptionProvider: 'anthropic',
+      expectedImageExceptionProvider: 'vision-gateway',
+    },
+    {
+      label: 'text-only GPT OSS effort variant yields to the vision source on first and later image turns',
+      modelId: 'gpt-oss-120b-medium',
+      reported: undefined,
+      expectedAcceptsImage: false,
+      expectedTurnAction: 'switch' as const,
+      expectedImageExceptionProvider: 'vision-gateway',
     },
     {
       label: 'unknown model without live details is unknown (not forced off on image turn, yields to vision exception)',
-      modelId: 'custom-acp-model',
+      modelId: 'e2e-fast',
       reported: undefined,
       expectedAcceptsImage: undefined,
       expectedTurnAction: 'keep' as const,
-      expectedImageExceptionProvider: 'anthropic',
+      expectedImageExceptionProvider: 'vision-gateway',
     },
     {
       label: 'live reported imageInput=false overrides known vision model name',
@@ -314,12 +322,12 @@ describe('createModelGroupResolver', () => {
       reported: [{ modelId: 'gemini-4-neon', imageInput: false }],
       expectedAcceptsImage: false,
       expectedTurnAction: 'switch' as const,
-      expectedImageExceptionProvider: 'anthropic',
+      expectedImageExceptionProvider: 'vision-gateway',
     },
     {
       label: 'live reported imageInput=true overrides unknown model name',
-      modelId: 'custom-acp-model',
-      reported: [{ modelId: 'custom-acp-model', imageInput: true }],
+      modelId: 'e2e-fast',
+      reported: [{ modelId: 'e2e-fast', imageInput: true }],
       expectedAcceptsImage: true,
       expectedTurnAction: 'keep' as const,
       expectedImageExceptionProvider: 'acp-plugin:agy-acp:agy',
@@ -334,7 +342,7 @@ describe('createModelGroupResolver', () => {
         strategy: 'order',
         candidates: [
           { agentKind: 'acp', providerId: AGY, model: modelId },
-          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+          { agentKind: 'cc', providerId: 'vision-gateway', model: 'gemini-3.5-flash' },
         ],
         exceptions: [{ when: { type: 'image' }, use: 'vision' }],
       };
@@ -343,12 +351,12 @@ describe('createModelGroupResolver', () => {
         config: () => groups,
         views: async () => [
           {
-            id: 'anthropic',
-            name: 'Anthropic',
+            id: 'vision-gateway',
+            name: 'Vision gateway',
             connected: true,
             agents: ['claude-code'],
             routing: { 'claude-code': { enabled: true } },
-            models: { 'claude-code': [{ id: 'claude-opus-5-5', name: 'Opus 5.5', supportsImageInput: true }] },
+            models: { 'claude-code': [{ id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', supportsImageInput: true }] },
           } as unknown as ProviderView,
         ],
         agents: () => ['claude-code'],
@@ -375,6 +383,9 @@ describe('createModelGroupResolver', () => {
       const facts = await resolver.candidateFacts(expertRoute);
       expect(facts[0]?.acceptsImage).toBe(expectedAcceptsImage);
 
+      const textOnly = await resolver.resolve({ selection: { type: 'route', id: 'expert' } });
+      expect(textOnly).toMatchObject({ outcome: 'routed', route: { providerId: AGY, model: modelId } });
+
       const resolvedWithImage = await resolver.resolve({
         selection: { type: 'route', id: 'expert' },
         context: { hasImages: true },
@@ -398,7 +409,7 @@ describe('createModelGroupResolver', () => {
       );
       expect(turnDecision.action).toBe(expectedTurnAction);
       if (expectedTurnAction === 'switch') {
-        expect(turnDecision).toMatchObject({ cause: 'image-input', target: { providerId: 'anthropic', model: 'claude-opus-5-5' } });
+        expect(turnDecision).toMatchObject({ cause: 'image-input', target: { providerId: 'vision-gateway', model: 'gemini-3.5-flash' } });
       }
     },
   );

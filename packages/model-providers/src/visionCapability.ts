@@ -23,8 +23,6 @@ export type VisionCapability = 'vision' | 'no-vision' | 'unknown';
 const VISION_ID_PREFIXES: readonly string[] = [
   'anthropic/claude-',
   'claude-',
-  'openai/gpt-',
-  'gpt-',
   'google/gemini-',
   'gemini-',
   'xai/grok-',
@@ -84,12 +82,24 @@ const VISION_MODEL_IDS = new Set([
   'deepseek/deepseek-v4.1-flash',
 ]);
 
+// A GPT prefix alone says nothing about image input. ACP can append an effort
+// suffix to text-only GPT OSS IDs, even before it has reported capabilities.
+const TEXT_ONLY_GPT4_IDS = new Set([
+  'gpt-4', 'gpt-4-0314', 'gpt-4-0613',
+  'gpt-4-32k', 'gpt-4-32k-0314', 'gpt-4-32k-0613',
+  'gpt-4-0125-preview', 'gpt-4-1106-preview', 'gpt-4-turbo-preview',
+]);
+
 /** 判定一个模型 id 的视觉能力（三态）。 */
 export function classifyVisionCapability(model: string): VisionCapability {
   const id = normalizeVisionModelId(model);
   // 显式标记优先于家族级结论 —— 家族说「纯文本」，型号名说「我是视觉变体」时，后者更具体。
   if (EXPLICIT_VISION_MARKER.test(id)) return 'vision';
   if (VISION_MODEL_IDS.has(id.toLowerCase())) return 'vision';
+  // Catalog routing suffixes select the same model with automatic or batch dispatch.
+  const gptId = id.toLowerCase().replace(/^openai\//, '').replace(/:(?:auto|batch)$/, '');
+  if (/^gpt-(?:oss|3\.5)(?:-|$)/.test(gptId) || TEXT_ONLY_GPT4_IDS.has(gptId)) return 'no-vision';
+  if (/^gpt-(?:4o|4\.1|4\.5|4-turbo|[56](?:\.\d+)?)(?:-|$)/.test(gptId)) return 'vision';
   if (NO_VISION_ID_PREFIXES.some((p) => id.startsWith(p))) return 'no-vision';
   if (VISION_ID_PREFIXES.some((p) => id.startsWith(p))) return 'vision';
   return 'unknown';
