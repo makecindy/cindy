@@ -7,6 +7,13 @@ import type { MakerGoalDeps } from '../ipc-bindings/maker-goal.js';
 import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
 import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
 import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
+import type { AgentResourceSettingsIpcDeps } from '../ipc-bindings/agent-resource-settings.js';
+import type { HostAgentBinariesAssemblyPorts } from './maker-agent-binaries.js';
+import type { HostSubscriptionPoolQuotaAssemblyPorts } from './maker-subscription-pool.js';
+import type { HostPluginAuthorAssemblyPorts } from './plugin-author.js';
+import type { HostProviderCatalogAssemblyPorts } from './provider-catalog.js';
+
+export type HostOwnerIngressPorts = AgentResourceSettingsIpcDeps['agentResourceSettings'];
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -27,6 +34,12 @@ export interface HostAssemblyContext {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly profileHoldGeneration: () => number;
+  readonly ownerIngress: HostOwnerIngressPorts;
+  readonly providerCatalog: HostProviderCatalogAssemblyPorts;
+  readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
+  readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
+  readonly agentBinaries: HostAgentBinariesAssemblyPorts;
 }
 
 export interface HostAssemblySources {
@@ -43,6 +56,12 @@ export interface HostAssemblySources {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly profileHoldGeneration: () => number;
+  readonly ownerIngress: HostOwnerIngressPorts;
+  readonly providerCatalog: HostProviderCatalogAssemblyPorts;
+  readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
+  readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
+  readonly agentBinaries: HostAgentBinariesAssemblyPorts;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -56,6 +75,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
+    profileHoldGeneration: () => sources.profileHoldGeneration(),
     publish: (event) => {
       sources.eventHub.publish(event);
     },
@@ -67,6 +87,21 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     },
     get claudeOAuth() {
       return sources.claudeOAuth;
+    },
+    get ownerIngress() {
+      return sources.ownerIngress;
+    },
+    get providerCatalog() {
+      return sources.providerCatalog;
+    },
+    get subscriptionPoolQuota() {
+      return sources.subscriptionPoolQuota;
+    },
+    get pluginAuthor() {
+      return sources.pluginAuthor;
+    },
+    get agentBinaries() {
+      return sources.agentBinaries;
     },
   };
 }

@@ -2903,6 +2903,36 @@ const hostAssemblyContext = createHostAssemblyContext({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
   }),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  ownerIngress: {
+    isOwnerCurrent: ingress => {
+      if (isAppSessionBoundaryPending()) return false;
+      const now = getActiveDataOwnerPushStamp();
+      return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+    },
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  },
+  subscriptionPoolQuota: { readUsage: readDefaultSubscriptionPoolUsage },
+  pluginAuthor: {
+    fetch: serverApi,
+    pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
+    authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
+    clientVersion: () => layout.version,
+    ownerKey: () => {
+      if (isAppSessionBoundaryPending()) return null;
+      const user = account.authenticated ? accountUser : null;
+      if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
+      return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
+    },
+  },
+  providerCatalog: {
+    listPresets: () => getActiveCatalog().presets ?? [],
+    getModelRegistry: () => getActiveCatalog().modelRegistry,
+    scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profileDir)),
+    getPendingClaudeStartupProbe: () => !inputQueue.isHeldForDesktop() && claudeStartupProbe?.owner === activeOwnerScopeKey()
+      ? claudeStartupProbe.done : undefined,
+  },
+  agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -3018,65 +3048,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
     getUserDataDir: () => profileDir,
-    agentResourceSettings: {
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    subscriptionPoolQuota: {
-      readUsage: readDefaultSubscriptionPoolUsage,
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    pluginAuthor: {
-      fetch: serverApi,
-      pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
-      authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
-      clientVersion: () => layout.version,
-      ownerKey: () => {
-        if (isAppSessionBoundaryPending()) return null;
-        const user = account.authenticated ? accountUser : null;
-        if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
-        return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
-      },
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    providerCatalog: {
-      listPresets: () => getActiveCatalog().presets ?? [],
-      getModelRegistry: () => getActiveCatalog().modelRegistry,
-      scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profileDir)),
-      getPendingClaudeStartupProbe: () => !inputQueue.isHeldForDesktop() && claudeStartupProbe?.owner === activeOwnerScopeKey()
-        ? claudeStartupProbe.done : undefined,
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    agentBinaries: {
-      piKernel: () => agentGraph?.piKernel ?? null,
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-      assertWritable: assertHostIpcWritable,
-      profileHoldGeneration: inputQueue.profileHoldGeneration,
-    },
     getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
     getCurrentUserId: () => runtime.owner ?? null,
     resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),

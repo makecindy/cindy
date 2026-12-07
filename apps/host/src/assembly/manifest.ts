@@ -5,16 +5,22 @@ import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
+import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
+import { pluginAuthorFamily } from './plugin-author.js';
+import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
-  gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily,
-  ownerLocationResetAssembly, providerCustomFamily, remoteSshAssembly,
+  gitGithubFamily, imBindingsAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
+  makerGoalAssembly, makerProviderAuthFamily, makerSubscriptionPoolFamily, ownerLocationResetAssembly, pluginAuthorFamily,
+  providerCatalogFamily, providerCustomFamily, remoteSshAssembly,
 ];
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
