@@ -163,7 +163,11 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', compiledToolAdapter)(() => collab);
+  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', compiledToolAdapter)(
+    () => collab,
+    // No task in this harness moved to another computer.
+    () => null,
+  );
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
     sendToSession,

@@ -5,6 +5,7 @@
  * `tint` 给任务列表等状态图标用：非运行时把插件图标按透明度画成灰色剪影(与 Desktop 侧栏一致)；
  * 运行中(保留原色呼吸)以及模型选择器、输入框胶囊不传，保留图标原色。
  */
+import { memo } from 'react';
 import {
   ANTIGRAVITY_MARK_DATA_URL,
   ANTIGRAVITY_MARK_PATH,
@@ -35,7 +36,7 @@ export interface PluginEngineMarkProps {
   testID?: string;
 }
 
-export function PluginEngineMark({ iconDataUrl, size = iconSize.sm, tint, glyphColor, routed, remote, testID }: PluginEngineMarkProps) {
+export const PluginEngineMark = memo(function PluginEngineMark({ iconDataUrl, size = iconSize.sm, tint, glyphColor, routed, remote, testID }: PluginEngineMarkProps) {
   const { colors } = useTheme();
   const ink = tint ?? glyphColor ?? colors.textSecondary;
   const glyph = iconDataUrl === GOOGLE_GEMINI_MARK_DATA_URL ? (
@@ -76,4 +77,4 @@ export function PluginEngineMark({ iconDataUrl, size = iconSize.sm, tint, glyphC
       {glyph}
     </RemoteSourceMark>
   );
-}
+});

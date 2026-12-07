@@ -12,6 +12,7 @@ export default {
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
     devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
     'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
+    routing: { about: 'Aggregated provider tubes with glass stack echoes, ×N badges, drill-down breadcrumbs, and All models tab', viewport: { width: 368, height: 700 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -21,6 +22,7 @@ export default {
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     if (ui.case === 'devices') return checkDevices(page, ui);
     if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
+    if (ui.case === 'routing') return checkRouting(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -365,4 +367,32 @@ async function checkDevices(page, ui) {
   await button.waitFor();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (await page.locator('.devices').count()) throw new Error('The devices page reopened when the list came back');
+}
+
+async function checkRouting(page, ui) {
+  const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
+  await page.setViewportSize({ width: 368, height: Math.max(520, Math.ceil(natural)) });
+  await page.locator('.quota-scope-tabs').waitFor();
+  if (await page.locator('.source').count() !== 4) {
+    throw new Error(`Expected 4 aggregated top-level provider tubes, got ${await page.locator('.source').count()}`);
+  }
+  if (await page.locator('.tube-stage[data-stack="2"]').count() < 2) {
+    throw new Error('Expected 2-layer glass stack echoes for 3+ account providers');
+  }
+  if (await page.locator('.tube-stage[data-stack="1"]').count() !== 1) {
+    throw new Error('Expected 1-layer glass stack echo for 2-account provider');
+  }
+  await ui.capture('routing-providers');
+
+  // Drill down into Anthropic and verify branch rail + breadcrumb.
+  await page.locator('.source').filter({ hasText: 'Anthropic' }).click();
+  await page.locator('.branch-rail').waitFor();
+  await page.locator('.quota-breadcrumb').waitFor();
+  await ui.capture('routing-drill');
+
+  // Return to Providers via breadcrumb and switch to All models tab.
+  await page.locator('.quota-crumb-btn').first().click();
+  await page.locator('.quota-scope-tabs button').last().click();
+  await page.locator('.all-models').waitFor();
+  await ui.capture('routing-all-models');
 }

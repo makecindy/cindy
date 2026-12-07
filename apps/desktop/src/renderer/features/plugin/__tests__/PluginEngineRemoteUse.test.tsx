@@ -154,6 +154,18 @@ describe('remote use of a plugin’s task engines', () => {
     expect(screen.queryByRole('switch')).toBeNull();
   });
 
+  // 纯宿主路由 Harness 只在本机搭配 Cindy 供应商使用，不展示独立插件供应商的远程调用开关。tier: unit。
+  it('omits remote-use cards for pure host-routed harnesses while keeping standalone engines', async () => {
+    await renderCards({
+      ghostId: 'grok-acp',
+      engines: [{
+        ...engine('grok-acp:grok', 'Grok Harness', { supported: true, enabled: false, shareSupported: true }),
+        hostModelRoutingDeclared: true,
+      }],
+    });
+    expect(screen.queryByRole('switch')).toBeNull();
+  });
+
   it('shows the Remote & sharing button only when shareSupported is true and routes clicks to onManageShare', async () => {
     const onManageShare = vi.fn();
     await renderCards({

@@ -2,6 +2,7 @@
 // Unit: review #10636, duplicate manual-image downloads and stale account/device results.
 // Existing host tests do not mount icon consumers. Two simultaneous icons and one owner switch
 // are the minimal regression; only transport and native presentation are replaced.
+import { createHash } from "node:crypto";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -26,7 +27,8 @@ vi.mock("@/theme", () => ({
 vi.mock("@/device-link/DeviceLinkContext", () => ({
   useDeviceLink: () => ({ invoke: h.read }),
 }));
-vi.mock("@/auth/authOwnerGeneration", () => ({
+vi.mock("@/auth/authOwnerGeneration", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/auth/authOwnerGeneration")>(),
   getMobileAuthOwner: () => h.owner,
   isMobileAuthOwnerCurrent: (owner: unknown) => owner === h.owner,
 }));
@@ -35,8 +37,10 @@ it("shares image downloads and never displays bytes belonging to the previous ow
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const element = document.createElement("div");
   const root = createRoot(element);
-  const icon = `cindy-media://blobs/${"a".repeat(64)}.png`;
-  const image = "data:image/png;base64,YQ==";
+  const base64 = "iVBORw0KGgo=";
+  const hash = createHash("sha256").update(Buffer.from(base64, "base64")).digest("hex");
+  const icon = `cindy-media://blobs/${hash}.png`;
+  const image = `data:image/png;base64,${base64}`;
   const props = {
     value: icon,
     projectKey: "local:/repo",

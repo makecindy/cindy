@@ -445,8 +445,11 @@ export function refreshProviderShareCatalogs(
   return request;
 }
 
+const evictedShareVersions = new Map<string, number>();
+
 /** 被控设备下线 / 撤权时驱逐(只清该设备,并作废在途回写)。 */
 export function evictProviderShareCatalogs(deviceId: string): void {
+  evictedShareVersions.delete(deviceId);
   clearDeviceRetention(deviceId);
   pendingNotifications.delete(deviceId);
   for (const key of [...observedAt.keys()]) if (JSON.parse(key)[0] === deviceId) observedAt.delete(key);
@@ -462,9 +465,21 @@ export function evictProviderShareCatalogs(deviceId: string): void {
   for (const listener of listeners.get(deviceId) ?? []) listener([]);
 }
 
-/** 登出 / 切号时清空全部,防止下一个账号看到上一个账号收到的分享。 */
+/**
+ * Deduplicate version-triggered evictions across multiple mounted hook instances for the same
+ * controlled device so instance #2 does not wipe instance #1's in-flight refresh promise.
+ */
+export function evictProviderShareCatalogsForVersion(deviceId: string, version: number): boolean {
+  if (evictedShareVersions.get(deviceId) === version) return false;
+  evictProviderShareCatalogs(deviceId);
+  evictedShareVersions.set(deviceId, version);
+  return true;
+}
+
+/** 登出 / 切号 / 切中转时清空全部,防止下一个账号或中转看到上一个账号收到的分享。 */
 export function clearAllProviderShareCatalogs(): void {
-  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys()]);
+  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys(), ...listeners.keys()]);
+  evictedShareVersions.clear();
   cache.clear();
   completeness.clear();
   clearAllRetention();
@@ -474,4 +489,7 @@ export function clearAllProviderShareCatalogs(): void {
   expiry.clear(); expiryKeys.clear();
   inflight.clear();
   for (const id of ids) generations.set(id, generationOf(id) + 1);
+  for (const bucket of [...listeners.values()]) {
+    for (const listener of [...bucket]) listener([]);
+  }
 }

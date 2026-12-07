@@ -423,16 +423,24 @@ export type MobileNewMakerDraftPref =
       markModelChoice: boolean;
       effort?: string;
       fast?: boolean | 'ultrafast';
+      /** 显式选内置模型时一并清除本机自定义路由；null = 清除。 */
+      modelGroup?: { type: 'route'; id: string } | null;
+    }
+  | {
+      active: true;
+      /** 单独同步本机自定义路由新建默认；null = 清除当前自定义路由。 */
+      modelGroup: { type: 'route'; id: string } | null;
     };
 
 /**
  * 工作端 maker:get-new-maker-defaults 回包的手机端消费子集。完整形状是被控端
- * RemoteNewMakerDefaults(model/effort 等手机另有 capabilities / 会话推断读源,暂不消费);
- * 手机当前只取 vendor 无关的 worktreeEnabled 播种新建页 worktree 开关。
- * 旧被控端不回该字段 → undefined → 调用方按未勾选兜底。
+ * RemoteNewMakerDefaults(含 vendor 无关的 worktreeEnabled 与 selectedModelGroup 等);
+ * 旧被控端不回某字段 → undefined → 调用方按旧端降级兜底。
  */
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
+  /** 本机自定义路由新建默认（null = 新主机当前未选中；undefined = 旧主机不支持该字段）。 */
+  selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
 
@@ -504,7 +512,7 @@ export interface MobileMakerTransport {
     turnGen: number;
     completionRevision: number;
     cacheOnly?: boolean;
-  }): Promise<{ prompt: string | null }>;
+  }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   /**

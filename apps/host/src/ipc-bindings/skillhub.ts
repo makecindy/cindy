@@ -1,5 +1,7 @@
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
-import { createSkillhubIpcService } from '../skills/skillhub-ipc-service.js';
+import { createSkillhubIpcService, type NativeUninstallInput } from '../skills/skillhub-ipc-service.js';
+import { createSkillhubPublication, type SkillhubPublicationPorts } from '../skills/skillhub-publication.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { computeFolderHashDetailed } from '../../../desktop/src/main/skillhub/folderHash.js';
 import { parseAndValidateFrontmatter, type MdKind } from '../../../desktop/src/main/skillhub/frontmatterValidation.js';
@@ -15,6 +17,7 @@ import type { SkillhubPublishComparisonParams } from '../../../desktop/src/share
 export interface SkillhubIpcDeps {
   skillhub: Parameters<typeof createSkillhubIpcService>[0] & {
     fetch(ctx: HostIpcHandlerContext): SkillhubMarketFetcher;
+    publication?: SkillhubPublicationPorts;
   };
 }
 
@@ -23,6 +26,20 @@ type Usage = { name: string; mdPath?: string };
 
 export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<string, HostIpcBinding> {
   const service = createSkillhubIpcService(skillhub);
+  const publication = skillhub.publication && createSkillhubPublication(service, skillhub.publication, skillhub.fetch);
+  function publishing() {
+    if (!publication) throwIpcError('UNSUPPORTED_CAPABILITY', 'SkillHub publication is unavailable');
+    return publication;
+  }
+  type Publication = NonNullable<typeof publication>;
+  async function marketWrite(ctx: HostIpcHandlerContext, run: () => Promise<unknown>) {
+    try { return await run(); }
+    catch (err) {
+      service.assertCurrent(ctx);
+      if (err instanceof ServerApiError) return skillhubIpcError(err);
+      throw err;
+    }
+  }
   const market = (ctx: HostIpcHandlerContext) => new SkillhubMarketService({ fetch: skillhub.fetch(ctx) });
   const fail = (err: unknown) => ({ success: false, error: err instanceof Error ? err.message : String(err) });
   const isReadGuardError = (err: unknown) => err instanceof Error && 'code' in err
@@ -53,6 +70,40 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     return access;
   }
   return {
+    'skillhub:cancel-install': ([input], ctx) => service.installation.cancel(ctx, (input as { name: string }).name),
+    'skillhub:import-local': ([input], ctx) => service.installation.importLocal(ctx, input as Parameters<typeof service.installation.importLocal>[1]),
+    'skillhub:install': ([input], ctx) => {
+      const { catalogScope, ...params } = input as Parameters<typeof service.installation.market>[1];
+      return service.installation.market(ctx, { ...params, ...(isSkillhubCatalogScope(catalogScope) ? { catalogScope } : {}) }, skillhub.fetch(ctx));
+    },
+    'skillhub:pick-destination': ([input], ctx) => service.installation.pickDestination(ctx, input as Parameters<typeof service.installation.pickDestination>[1]),
+    'skillhub:pick-local': ([input], ctx) => service.installation.pick(ctx, (input as { filePath: string }).filePath),
+    'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
+    'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
+    'skillhub:cancel-publish': (_, ctx) => { publishing().cancel(ctx); return { success: true }; },
+    'skillhub:delete-published': ([input], ctx) => {
+      if (ctx.callerDocument) throwIpcError('UNSUPPORTED_CAPABILITY', 'Client mode does not support deleting published Skills yet');
+      return marketWrite(ctx, () => publishing().remove(ctx, (input as Published).name));
+    },
+    'skillhub:publish': ([input], ctx) => publishing().publish(ctx, input as Parameters<Publication['publish']>[1]),
+    'skillhub:set-published-visibility': ([input], ctx) => {
+      if (ctx.callerDocument) throwIpcError('UNSUPPORTED_CAPABILITY', 'Client mode does not support changing Skill visibility yet');
+      const { previousCatalogScope, ...fields } = input as Parameters<Publication['visibility']>[1];
+      return marketWrite(ctx, () => publishing().visibility(ctx, {
+        ...fields, ...(isSkillhubCatalogScope(previousCatalogScope) && { previousCatalogScope }),
+      }));
+    },
+    'skillhub:start-scan-poll': ([input], ctx) => {
+      const { slug, version } = input as { slug: string; version: string };
+      publishing().start(ctx, slug, version);
+      return { success: true };
+    },
+    'skillhub:stop-scan-poll': (_, ctx) => { publishing().stop(ctx); return { success: true }; },
+    'skillhub:unpublish-published': ([input], ctx) => marketWrite(ctx, () => publishing().unpublish(ctx, (input as Published).name)),
+    'skillhub:update-published': ([input], ctx) => {
+      const { name, fields } = input as { name: string; fields: Parameters<Publication['update']>[2] };
+      return marketWrite(ctx, () => publishing().update(ctx, name, fields));
+    },
     'skillhub:rename-local': ([input], ctx) => service.renameSkill(ctx, input as Parameters<typeof service.renameSkill>[1]),
     'skillhub:write-file': ([input], ctx) => service.writeFile(ctx, input as Parameters<typeof service.writeFile>[1]),
     'skillhub:sync': read((input: Parameters<SkillhubMarketService['sync']>[0], ctx) =>
@@ -100,13 +151,13 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
       if (record.skill.kind !== 'skill' || (record.skill.registrySkillName ?? record.skill.name) !== name) {
         throw new Error('Snapshot does not belong to this Skill');
       }
-      const result = await computeSnapshotDiff(record.skill.absolutePath, name);
+      const result = await computeSnapshotDiff(record.skill.absolutePath, name, ctx.owner.dataOwnerId);
       await service.requireSameSkill(ctx, before);
       return { success: true, ...result };
     }),
     'skillhub:get-usage-diagnosis-context': read((input: Usage, ctx) => service.usage(ctx, input, true)),
     'skillhub:get-usage-summary': read((input: Usage, ctx) => service.usage(ctx, input, false)),
-    'skillhub:has-snapshot': read(({ name }: { name: string }) => ({ success: true, exists: snapshotExists(name) })),
+    'skillhub:has-snapshot': read(({ name }: { name: string }, ctx) => ({ success: true, exists: snapshotExists(name, ctx.owner.dataOwnerId) })),
     'skillhub:info': published(({ name, catalogScope }, ctx) => market(ctx).info(name, catalogScope),
       err => err instanceof ServerApiError && err.statusCode === 404 ? { success: true, deleted: true } : skillhubIpcError(err)),
     'skillhub:list-categories': read((input: { scope?: SkillhubCatalogScope; includeEmpty?: boolean } | undefined, ctx) =>
@@ -124,7 +175,13 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     'skillhub:read-sibling-file': read(async ({ filePath }: { filePath: string }, ctx) => readSkillSiblingFile({ filePath, ...await attested(ctx, filePath) })),
     'skillhub:read-skill': read(async ({ mdPath }: { mdPath: string }, ctx) => readSkillContent({ mdPath, ...await attested(ctx, mdPath) })),
     'skillhub:registry:get-by-name': read(async ({ name }: { name: string }) => ({ success: true, manifest: await registryService.readManifest(name, { readOnly: true }) })),
-    'skillhub:scan': read((input: Parameters<typeof service.scan>[1], ctx) => service.scan(ctx, input)),
+    'skillhub:scan': read(async (input: Parameters<typeof service.scan>[1], ctx) => {
+      // Remote publication proof is bounded in the foreground. A slow Hub must
+      // never consume the scan's IPC budget, while the same per-owner recovery
+      // flight continues and will publish the snapshot on a later scan.
+      await publication?.recover(ctx, 100);
+      return service.scan(ctx, input);
+    }),
     'skillhub:set-enabled': ([input], ctx) => service.setEnabled(ctx, input as Parameters<typeof service.setEnabled>[1]),
     'skillhub:validate-frontmatter': read(({ content, kind }: { content: string; kind: MdKind }) => ({
       success: true, ...parseAndValidateFrontmatter(content, kind),
@@ -132,7 +189,18 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
   };
 }
 
+const marketWriteFields = { 'result': { success: 'required', error: 'optional', errorCode: 'optional', result: 'optional' } } as const;
+const controlFields = { 'result': { success: 'required', error: 'optional' } } as const;
+
 export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = {
+  'skillhub:cancel-publish': controlFields,
+  'skillhub:delete-published': marketWriteFields,
+  'skillhub:publish': { ...marketWriteFields, 'result.result': { name: 'required', version: 'required' } },
+  'skillhub:set-published-visibility': marketWriteFields,
+  'skillhub:start-scan-poll': controlFields,
+  'skillhub:stop-scan-poll': controlFields,
+  'skillhub:unpublish-published': marketWriteFields,
+  'skillhub:update-published': marketWriteFields,
   'skillhub:compare-published': {
     'result': {'status': 'required', 'reason': 'optional', 'version': 'optional', 'pending': 'optional', 'localChanges': 'optional', 'changes': 'optional'},
     'result.changes[]': {'path': 'required', 'kind': 'required', 'isBinary': 'required', 'oldContent': 'required', 'newContent': 'required', 'oldSize': 'required', 'newSize': 'required'},
@@ -241,6 +309,17 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   'skillhub:set-enabled': {
     'result': {'cindyEnabled': 'required'},
   },
+  'skillhub:cancel-install': { result: { success: 'required', error: 'optional' } },
+  'skillhub:install': { result: { success: 'required', error: 'optional', name: 'optional', version: 'optional',
+    absolutePath: 'optional', replacedBackupPath: 'optional', errorCode: 'optional', message: 'optional', description: 'optional' } },
+  'skillhub:import-local': { result: { success: 'required', error: 'optional', name: 'optional', version: 'optional',
+    absolutePath: 'optional', replacedBackupPath: 'optional', errorCode: 'optional', message: 'optional', description: 'optional' } },
+  'skillhub:pick-destination': { result: { success: 'required', error: 'optional', installPath: 'required', destinationGrantToken: 'required' } },
+  'skillhub:pick-local': { result: { success: 'required', error: 'optional', canceled: 'optional', grantToken: 'optional',
+    name: 'optional', description: 'optional', version: 'optional', errorCode: 'optional', message: 'optional' } },
+  'skillhub:uninstall': { result: { success: 'required', error: 'optional', token: 'optional', path: 'optional',
+    identity: 'optional', parentIdentity: 'optional', stageIdentity: 'optional', expiresAt: 'optional', cleanupToken: 'optional' } },
+  'skillhub:retry-uninstall-cleanup': { result: { complete: 'required', source: 'optional' } },
   'skillhub:validate-frontmatter': {
     'result': {'success': 'required', 'error': 'optional', 'issues': 'optional'},
     'result.issues[]': {'field': 'required', 'message': 'required'},

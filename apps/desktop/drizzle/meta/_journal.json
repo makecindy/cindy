@@ -1240,13 +1240,6 @@
       "when": 1796530609598,
       "tag": "0176_schedule_group_delivery",
       "breakpoints": true
-    },
-    {
-      "idx": 177,
-      "version": "6",
-      "when": 1796551102060,
-      "tag": "0177_classy_the_renegades",
-      "breakpoints": true
     }
   ]
 }

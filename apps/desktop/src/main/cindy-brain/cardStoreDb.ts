@@ -148,7 +148,11 @@ export async function updateGhostCardHeight(
   height: number,
   db: GhostCardDb = defaultDb(),
 ): Promise<void> {
-  await db.update(ghostCards).set({ height }).where(eq(ghostCards.callId, callId));
+  await prepareGhostCardHeightUpdate(callId, height, db);
+}
+
+export function prepareGhostCardHeightUpdate(callId: string, height: number, db: GhostCardDb) {
+  return db.update(ghostCards).set({ height }).where(eq(ghostCards.callId, callId));
 }
 
 /**

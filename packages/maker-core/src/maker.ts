@@ -1786,11 +1786,18 @@ export class Maker {
    * 不建本机 Session 与持久化记录(任务、消息与状态都在对方电脑上)；opts.deviceHosted 必填。
    */
   async startHostedAgentSession(kind: EngineKind, opts: StartSessionOptions): Promise<AgentSessionHandle> {
-    if (this.shutdownStarted) throw new Error('Maker is shutting down; refusing to start a hosted session');
-    if (!opts.deviceHosted) throw new Error('hosted sessions require deviceHosted');
-    if (opts.remoteHostId) throw new Error('hosted sessions cannot target an SSH host');
-    if (opts.fastModePolicy && !(opts.fastModePolicy.isRequestAllowed?.() ?? opts.fastModePolicy.isAllowed())) opts.fastMode = false;
-    return withFastModePolicy(await this.requireAgent(kind).startSession(opts), opts.fastModePolicy);
+    let agent: BaseAgent;
+    try {
+      if (this.shutdownStarted) throw new Error('Maker is shutting down; refusing to start a hosted session');
+      if (!opts.deviceHosted) throw new Error('hosted sessions require deviceHosted');
+      if (opts.remoteHostId) throw new Error('hosted sessions cannot target an SSH host');
+      if (opts.fastModePolicy && !(opts.fastModePolicy.isRequestAllowed?.() ?? opts.fastModePolicy.isAllowed())) opts.fastMode = false;
+      agent = this.requireAgent(kind);
+    } catch (error) {
+      // The adapter has not been invoked, so this attempt cannot own a native runtime.
+      throw new AgentStartupStoppedError(error);
+    }
+    return withFastModePolicy(await agent.startSession(opts), opts.fastModePolicy);
   }
 
   /** A local application owns the transcript; supplier execution stays in Maker. */

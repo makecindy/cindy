@@ -88,6 +88,7 @@ import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, s
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { useProvidersPageApi } from './providersPageApi';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -145,6 +146,7 @@ function mayHaveAccounts(provider: Pick<Provider, 'subscriptionAccountPool' | 's
 
 /** 读一个供应商的账号池(有几个账号、现在按什么选法分)：只读；`providerId` 为 null 时不读。账号变了重读一次。 */
 function useAccountPool(providerId: string | null): SubscriptionPoolView | null {
+  const pageApi = useProvidersPageApi();
   const [view, setView] = useState<SubscriptionPoolView | null>(null);
   // 正在读时再来的变化合成读完后补读一次：账号池连发变化(额度刷新、几个账号依次更新)时不堆起并发读取。
   const reading = useRef<{ providerId: string; again: boolean } | null>(null);
@@ -160,7 +162,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
         reading.current.again = false;
         let next: SubscriptionPoolView | null;
         try {
-          next = await window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId });
+          next = await pageApi.subscriptionAccounts.command({ action: 'read', providerId });
         } catch {
           // 读不到就不写这一句；供应商页里仍能看到账号和原因。
           next = null;
@@ -179,7 +181,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
     }
     void read();
     // 只响应这个供应商的账号变化：页上每个供应商各有一行，别的连接变了不重读。
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
     return () => {
       off();
       reading.current = null;
@@ -275,6 +277,7 @@ const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
 export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { providers, loading, loadFailed, error } = useProviders();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
@@ -309,7 +312,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     .join('\n'), [providers, localPluginEngines]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
-    const api = window.electronAPI?.subscriptionAccounts;
+    const api = pageApi.subscriptionAccounts;
     const ids = poolProviderKey ? poolProviderKey.split('\n') : [];
     if (!api || ids.length === 0) {
       setPoolViews({});

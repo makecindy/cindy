@@ -19,6 +19,7 @@ import { homeNavigationOwner } from '@/session/useHomeMode';
 import type { RemoteSession } from '@/session/types';
 import type { AgentActivityNative, ActivityPushRegistration } from '@/widgets/agentActivityPush';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { resetLiveActivityPreferenceForTests, saveLiveActivityPreference } from '@/widgets/liveActivityPreference';
 
 const mock = vi.hoisted(() => ({
   storage: new Map<string, string>(),
@@ -71,6 +72,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mock.storage.clear();
+  resetLiveActivityPreferenceForTests();
   mock.appState.currentState = "active";
   mock.t = key => key;
   mock.appStateListeners.clear();
@@ -921,56 +923,52 @@ it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)'
   }
 });
 
-// The Home snapshot is the input used by the real bridge. Neither ordinary
-// source='desktop' nor reconnecting can bypass explicit automation visibility.
-it.each(['modern', 'legacy'] as const)('applies Home automation hiding to a %s host', async host => {
+// Home automation hiding applies to true automation-generated tasks in the Live Activity
+// while keeping manual tasks with auto follow-up visible (including across offline retention).
+it('hides automation-generated tasks from Live Activity while keeping manual follow-up tasks visible', async () => {
   setMobileAuthOwner('account-a', 'global');
-  const row: RemoteSession = {
-    id: 'automation-follow-up', userId: '', title: 'PR follow-up',
+  const followUpRow: RemoteSession = {
+    id: 'manual-follow-up', userId: '', title: 'PR follow-up',
     source: 'desktop', workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
     permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
     createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
   };
-  const publish = (ran: boolean) => publishHomeTaskFilterMetadata(getMobileAuthOwner(), 'home', true, {
-    ownedSharedSessions: new Set(),
-    scheduleIndex: ran ? new Map([[row.id, { hasActiveFollowUp: true, latestRunAt: 1 }]]) : new Map(),
-  });
-  const setRow = (lastUserTurnFromAutomation?: boolean) => {
-    remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [{ ...row, lastUserTurnFromAutomation }]);
+  const scheduledRow: RemoteSession = {
+    ...followUpRow,
+    id: 'scheduled-daily',
+    title: 'Daily digest',
+    source: 'scheduler',
   };
   await saveHomeViewPreferences({ hideAutomations: true }, 'tasks');
   try {
-    setRow();
+    remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [scheduledRow]);
     remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
-      sessionId: row.id, phase: 'running', attention: false,
+      sessionId: scheduledRow.id, phase: 'running', attention: false,
     });
     await act(() => root.render(createElement(AgentActivityBridge)));
-    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
-
-    await act(() => {
-      if (host === 'modern') setRow(true);
-      else {
-        mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
-        mock.link.presenceVersion++;
-        remoteSessionStore.markDevicesOffline(['mac-a']);
-        root.render(createElement(AgentActivityBridge));
-      }
-    });
-    if (host === 'legacy') await act(() => publish(true));
     expect(mock.native.setState).toHaveBeenLastCalledWith(null);
 
-    mock.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
-    mock.link.presenceVersion++;
     await act(async () => {
-      publish(true);
-      setRow(false); // A real user turn wins over a still-active follow-up.
+      remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [scheduledRow, followUpRow]);
       remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
-        sessionId: row.id, phase: 'running', attention: false,
+        sessionId: followUpRow.id, phase: 'running', attention: false,
       });
-      root.render(createElement(AgentActivityBridge));
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+    expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state).toMatchObject({
+      title: followUpRow.title,
+      count: 1,
+    });
+
+    // Offline retention keeps the manual follow-up task live rather than clearing it.
+    mock.native.setState.mockClear();
+    await act(() => {
+      mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+      mock.link.presenceVersion++;
+      remoteSessionStore.markDevicesOffline(['mac-a']);
+      root.render(createElement(AgentActivityBridge));
+    });
+    expect(mock.native.setState).not.toHaveBeenCalled();
   } finally {
     setMobileAuthOwner(null);
   }
@@ -991,7 +989,6 @@ it('applies the shared project exception only to the confirmed host and session'
     createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
   };
   const publish = (hostDeviceId?: string) => publishHomeTaskFilterMetadata(getMobileAuthOwner(), 'home', true, {
-    scheduleIndex: new Map(),
     ownedSharedSessions: indexOwnedSharedHomeSessions(hostDeviceId ? [{ sessionId: row.id, hostDeviceId }] : []),
   });
   await saveHomeViewPreferences({
@@ -1036,10 +1033,9 @@ it('keeps filter metadata with the current account and active Home surface', () 
   setMobileAuthOwner('account-a', 'global');
   const owner = getMobileAuthOwner();
   const confirmed = {
-    scheduleIndex: new Map(),
     ownedSharedSessions: indexOwnedSharedHomeSessions([{ sessionId: 's', hostDeviceId: 'mac-a' }]),
   };
-  const empty = { scheduleIndex: new Map(), ownedSharedSessions: new Set<string>() };
+  const empty = { ownedSharedSessions: new Set<string>() };
   try {
     publishHomeTaskFilterMetadata(owner, 'root', true, confirmed);
     publishHomeTaskFilterMetadata(owner, 'prewarmed', false, empty);
@@ -1098,4 +1094,64 @@ it.each(['startup', 'after save'] as const)('keeps unfiltered cloud updates off 
 
   await act(() => saveHomeViewPreferences({ hideAutomations: false }, 'tasks'));
   expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'PUT']);
+});
+
+// Unit (real bridge + preference store): Settings > Notifications turns the Lock Screen /
+// Dynamic Island activity off on this phone. It stays separate from notifications: the
+// service is told to stop (DELETE), nothing is mirrored locally, and any shown activity ends.
+function liveActivityFixture() {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('__DEV__', true);
+  const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', fetchMock);
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: null,
+    activityId: null, dismissed: false, supportsInputPushToken: true,
+  }));
+  const row: RemoteSession = {
+    id: 'host-task', userId: '', title: 'Host task', workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('desktop', 'Example Mac', [row]);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  return fetchMock;
+}
+
+it('keeps the task activity off when this phone has turned it off', async () => {
+  mock.storage.set('cindy.mobile.live-activity.v1', '0');
+  const fetchMock = liveActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  await act(() => vi.advanceTimersByTime(1000));
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE']);
+  expect(mock.native.setState.mock.calls.length).toBeGreaterThan(0);
+  expect(mock.native.setState.mock.calls.every(([json]) => json === null)).toBe(true);
+});
+
+it('ends the shown activity and unregisters as soon as it is turned off, then resumes when turned on', async () => {
+  const fetchMock = liveActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+  // A start token alone does not prove the service created one; the phone mirrors locally.
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('running');
+
+  await act(() => saveLiveActivityPreference(false));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  expect(mock.storage.get('cindy.mobile.live-activity.v1')).toBe('0');
+  mock.native.setState.mockClear();
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: 'host-task', phase: 'needs-interaction', attention: true,
+  });
+  await act(() => vi.advanceTimersByTime(61_000));
+  expect(mock.native.setState.mock.calls.every(([json]) => json === null)).toBe(true);
+
+  await act(() => saveLiveActivityPreference(true));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('attention');
 });

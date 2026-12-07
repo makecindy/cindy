@@ -6,6 +6,17 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import * as schema from '../../localDb/schema.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { writeMessageRow } from '../../localDb/messageWrite.js';
+import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
+import { createOrcaLifecycleService, type OrcaLifecycleDeps } from '../orcaLifecycleService.js';
+import { initialTaskState } from '../../../../../../packages/lizi-mcps/src/xdt-helper/create_worker.js';
+
 import type { AgentInputQueuedMessage, AgentInputMakerMessage } from '../../../shared/agentInputQueue.js';
 import {
   createOrcaInterAgentDispatcher,
@@ -131,6 +142,83 @@ function firstQueuedItem(items: AgentInputQueuedMessage[]): AgentInputQueuedMess
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+// #16188: exercise the automatic retry across the durable write and engine
+// handoff reader. Ordinary dispatcher mocks do not retain an accepted input.
+describe('batch first task delivery', () => {
+  function createFirstTask(h: ReturnType<typeof createHarness>, images?: string[]) {
+    const lifecycle: Partial<OrcaLifecycleDeps> = {
+      getActiveTeamByLead: async () => ({ id: 'team', leadSessionId: 'lead', workerPermissionMode: 'auto' }),
+      getWorkerPermissionMode: () => 'auto',
+      createWorkerInTeam: async () => ({ ok: true, teamId: 'team', workerId: 'worker', workerSessionId: 'target-session',
+        workingDir: '/fixture', resolved: { agent: 'codex', model: 'fixture', effort: null, fastMode: false,
+          providerId: null, role: 'developer', label: 'worker' } }),
+      broadcastSessionCreated: () => {}, broadcastOrcaWorkerChanged: () => {},
+      dispatchWorkerTask: async ({ targetSessionId, message, initialTaskClientId, imagePaths, dispatchMeta }) => {
+        const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          targetSessionId, rawContent: message, source: 'lead', senderLabel: 'Lead', initialTaskClientId, imagePaths, meta: dispatchMeta,
+        });
+        if (!result.ok) return { dispatched: false, dispatchOutcome: result.dispatchOutcome };
+        return { dispatched: true, dispatchOutcome: result.dispatchOutcome, agentKind: 'codex', wakeKind: 'resumed',
+          targetTitle: null, targetLastUserSendAt: null };
+      },
+    };
+    return createOrcaLifecycleService(lifecycle as OrcaLifecycleDeps).createWorker({
+      leadSessionId: 'lead', label: 'worker', agent: 'codex', role: 'developer',
+      initialTask: 'Review changes', initialTaskImages: images, retryRejectedInitialTask: true,
+    });
+  }
+
+  it('keeps one durable input for engine replay after a persisted first send is rejected and retried', async () => {
+    const sqlite = new Database(':memory:');
+    for (const table of [schema.sessions, schema.messages]) {
+      const config = getTableConfig(table);
+      sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+        `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+    }
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    setCurrentDbClient(client, 'fixture');
+    try {
+      const writes: boolean[] = [];
+      const h = createHarness({
+        createId: () => crypto.randomUUID(),
+        createDbMessage: async (id, body) => { writes.push((await writeMessageRow(client, id, body)).created); },
+      });
+      h.liveSession.send.mockImplementationOnce(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        expect(writes).toEqual([true]);
+        return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+      });
+      expect(await createFirstTask(h)).toMatchObject({ ok: true, dispatched: true });
+      expect(writes).toEqual([true, false]);
+      expect(h.liveSession.send).toHaveBeenCalledTimes(2);
+      const replay = await listMessagesForAgentHandoff('target-session', null, undefined, 'replay');
+      expect(replay).toMatchObject([{ role: 'user', content: { orcaSource: 'lead', content: 'Review changes' } }]);
+    } finally {
+      clearCurrentDbClient(client);
+      await client.dispose();
+      sqlite.close();
+    }
+  });
+
+  it.each(['unreadable', 'SSH', 'lost receipt'])('preserves the first-task receipt for %s', async mode => {
+    const h = createHarness({
+      validateImageAttachments: async () => ({ ok: false, message: 'image not found or unreadable' }),
+      getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null, remoteHostId: mode === 'SSH' ? 'remote' : null }),
+    });
+    h.liveSession.send.mockRejectedValue(new Error('adapter reply lost'));
+    const result = await createFirstTask(h, mode === 'lost receipt' ? undefined : ['/fixture.png']);
+    if (!result.ok) throw new Error(result.message);
+    expect(initialTaskState(true, result)).toBe(mode === 'lost receipt' ? 'unknown' : 'not_delivered');
+    expect(h.liveSession.send).toHaveBeenCalledTimes(mode === 'lost receipt' ? 1 : 0);
+    if (mode !== 'lost receipt') {
+      expect(result.dispatchOutcome).toMatchObject({ code: 'SEND_FAILED',
+        message: expect.stringContaining(mode === 'SSH' ? 'SSH remote targets' : 'image not found or unreadable') });
+      expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+      expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe('sender-chosen steering into an active turn', () => {

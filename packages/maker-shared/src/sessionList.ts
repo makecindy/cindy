@@ -72,11 +72,6 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
    * 旧主机缺省时由 getImSidebarSessionChannel 从 source / companion.role==='channel' 兜底。
    */
   imChannel?: string | null;
-  /**
-   * 最近一条有效 user 消息是否由自动化任务发出（不含复用 scheduler 形态的官方 IM hook）。
-   * 宿主持久化读模型投影；旧主机缺省时由隐藏筛选结合 scheduleInfo 兜底。
-   */
-  lastUserTurnFromAutomation?: boolean;
   status: 'active' | 'archived' | 'deleted' | string;
   title: string;
   updatedAt: string;
@@ -777,6 +772,7 @@ export function buildSessionScheduleIndex(
       }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
+        ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
         ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
@@ -1025,23 +1021,14 @@ export function isAutomationSidebarSession(session: RemoteSessionListItem['sessi
 }
 
 /**
- * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱与灵动岛共用）：
- *   1. 自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、伙伴例行任务）；
- *   2. 最近一条有效 user 消息由自动化发出（如 PR 跟进等绑定了定时的普通任务，详情显示「由自动化任务发送」）；
- *   3. 旧主机未下发 `lastUserTurnFromAutomation` 时，按当前存在启用中的自动跟进且已运行过兜底（排除伙伴主对话）。
+ * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱、任务胶囊与 Live Activity 共用）：
+ * 仅覆盖自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、兼容旧库的伙伴例行任务），
+ * 不包含用户手动发起、只是绑定了自动跟进的普通任务。
  */
 export function isAutomationHiddenSidebarSession(
-  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion' | 'lastUserTurnFromAutomation'>,
-  scheduleInfo?: Pick<RemoteSessionScheduleInfo, 'hasActiveFollowUp' | 'latestRunAt'> | null,
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion'>,
 ): boolean {
-  if (isAutomationSidebarSession(session as RemoteSessionListItem['session'])) return true;
-  if (session.lastUserTurnFromAutomation === true) return true;
-  if (session.lastUserTurnFromAutomation === false) return false;
-  return Boolean(
-    scheduleInfo?.hasActiveFollowUp === true
-    && scheduleInfo.latestRunAt > 0
-    && session.companion?.role !== 'canonical',
-  );
+  return isAutomationSidebarSession(session as RemoteSessionListItem['session']);
 }
 
 /** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */

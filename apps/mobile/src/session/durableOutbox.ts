@@ -19,6 +19,21 @@ export interface DurableUpload {
 
 export type OutboxHistoryConfirmation = 'unconfirmed' | 'requested';
 
+/** Host-persisted ordering anchor of a confirmed user message; survives restart and raw-window eviction. */
+export interface DurableHistoryAnchor {
+  createdAt: string;
+  rowid: number;
+}
+
+export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryAnchor {
+  if (!value || typeof value !== 'object') return false;
+  const anchor = value as Partial<DurableHistoryAnchor>;
+  return typeof anchor.createdAt === 'string'
+    && Number.isFinite(Date.parse(anchor.createdAt))
+    && typeof anchor.rowid === 'number'
+    && Number.isFinite(anchor.rowid);
+}
+
 export interface DurableOutboxRecord {
   version: 1;
   /** Canonical realm-qualified auth accountKey; unqualified pre-release rows are never claimed. */
@@ -59,6 +74,8 @@ export interface DurableOutboxRecord {
   retrySafe?: boolean;
   /** A persisted host user row was observed; only local history caching remains. */
   historyConfirmed?: boolean;
+  /** Host (createdAt, rowid) of the confirmed user row so aged-out rows settle after restart. */
+  historyAnchor?: DurableHistoryAnchor;
   /** A legacy peer could not confirm this send. Only a read may release it. */
   historyConfirmation?: OutboxHistoryConfirmation;
   /** Failed awaits a Retry tap; queued must verify absence before one retry; sending is an uncertain retry. */
@@ -164,7 +181,7 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   return creation?.needsHostCreation === true && !creation.hostCreated && creation.draft?.workspaceKind === 'dialogue'
-    && !creation.draft.pluginEngine && !creation.draft.agentDeviceId && !creation.originalWorkingDir
+    && !creation.draft.pluginEngine && !creation.draft.agentDeviceId && !creation.draft.modelGroup && !creation.originalWorkingDir
     && !record.chat && !record.resourceRef && !record.uploads.length && !record.item.attachmentSlots.length
     && record.state === 'queued'
     && !record.suspended && !record.creation!.cancelled && !record.creation!.editReady
@@ -377,6 +394,7 @@ export function isLoadableOutboxRecord(
     && keyFor(row) === key
     && Array.isArray(row.uploads)
     && (row.historyConfirmed === undefined || typeof row.historyConfirmed === 'boolean')
+    && (row.historyAnchor === undefined || isDurableHistoryAnchor(row.historyAnchor))
     && (row.historyConfirmation === undefined
       || row.historyConfirmation === 'unconfirmed'
       || row.historyConfirmation === 'requested')
