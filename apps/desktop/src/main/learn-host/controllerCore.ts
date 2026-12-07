@@ -580,7 +580,6 @@ export class LearnController {
     let baselineStarted = false;
     try {
       const pendingHandoff = await this.deps.peekPendingHandoff?.(session.id) ?? null;
-      // Stop can clear this turn while the lookup waits, before Session.send has anything to abort.
       if (this.disposed || this.active?.runId !== runId) return;
 
       const outgoingMessage = pendingHandoff
