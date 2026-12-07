@@ -148,6 +148,11 @@ export function useBrowserWebview(
 
   useEffect(() => {
     if (!enabled) return;
+    const retryAdmission = () => {
+      if (visibleRef.current && !browserWebviewPool.peek(tabId) && browserWebviewPool.canAcquire()) setEntryEpoch((e) => e + 1);
+    };
+    const unsubRetention = browserWebviewPool.onRetentionChange(retryAdmission);
+    const unsubPin = browserWebviewPool.onPinChange(retryAdmission);
     const unsubRelease = browserWebviewPool.onRelease((releasedTabId) => {
       if (releasedTabId !== tabId) {
         if (visibleRef.current && !browserWebviewPool.peek(tabId)) setEntryEpoch((e) => e + 1);
@@ -169,6 +174,8 @@ export function useBrowserWebview(
       setEntryEpoch((e) => e + 1);
     });
     return () => {
+      unsubRetention();
+      unsubPin();
       unsubRelease();
       unsubEntryCreated();
     };
