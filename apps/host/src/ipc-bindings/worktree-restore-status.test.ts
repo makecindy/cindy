@@ -156,6 +156,8 @@ async function fixture(context: TestContext) {
 
 test('desktop-local Host recovery preserves a blocked snapshot and restores draft bytes on retry', async t => {
   const f = await fixture(t);
+  // This fixture asserts exact LF bytes regardless of the runner's Git configuration.
+  f.git('config', '--local', 'core.autocrlf', 'false');
   const tracked = path.join(f.live, 'tracked.txt');
   fs.writeFileSync(tracked, 'staged version\n');
   f.git('-C', f.live, 'add', 'tracked.txt');

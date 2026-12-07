@@ -1,21 +1,31 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-
-const helperFault = vi.hoisted(() => ({ scriptPrefix: '' }));
+const helperFault = vi.hoisted(() => ({ scriptPrefix: '', occupiedPid: 0 }));
+const clientIdentity = vi.hoisted(() => ({ startedAtMs: 10_000, executablePath: process.execPath }));
+vi.mock('../desktopProcessIdentity.js', () => ({ readDesktopProcessIdentity: async () => clientIdentity }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   return {
     ...actual,
-    spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) =>
-      actual.spawn(
+    spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) => {
+      if (helperFault.occupiedPid) {
+        // Stand in for the Win32 probe on non-Windows CI; keep the real process and pipe lifecycle.
+        return actual.spawn(process.execPath, ['-e', `
+          process.stdout.write(JSON.stringify({ status: 'occupied', pid: ${helperFault.occupiedPid} }) + '\\n');
+          if (process.env.CINDY_SINGLETON_CHECK_CLIENT === '1') process.stdin.resume();
+        `], options);
+      }
+      return actual.spawn(
         command,
         helperFault.scriptPrefix
           ? [...args.slice(0, -1), `${helperFault.scriptPrefix}\n${args.at(-1)}`]
           : args,
         options,
-      ),
+      );
+    },
   };
 });
 
@@ -95,6 +105,45 @@ describe('windowsPackagedInstanceBarrier', () => {
     expect(finished).toBe(true);
   });
 
+  it('only admits a verified client window when the caller opts in', async () => {
+    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-barrier-client-'));
+    try {
+      const pid = process.pid;
+      const processIdentity = clientIdentity;
+      const options = { userDataDir, programName: 'CindyBarrierClientTest' };
+      const occupied = `legacy packaged instance ${pid} is using shared userData`;
+      const optedIn = { ...options, allowRegisteredClient: true as const };
+      const registry = path.join(userDataDir, '.dev-instances');
+      await fs.mkdir(registry);
+      const file = path.join(registry, `${pid}.json`);
+      helperFault.occupiedPid = pid;
+      await expect(acquireWindowsPackagedInstanceBarrier(optedIn)).rejects.toThrow(occupied);
+      const record = { schemaVersion: 1, pid, userDataDir, runtime: 'client', state: 'starting', processIdentity };
+      for (const invalid of [
+        { runtime: 'embedded' },
+        { state: 'failed' },
+        { userDataDir: path.dirname(userDataDir) },
+        { processIdentity: undefined },
+        { processIdentity: { ...processIdentity, startedAtMs: processIdentity.startedAtMs - 1 } },
+      ]) {
+        await fs.writeFile(file, JSON.stringify({ ...record, ...invalid }));
+        await expect(acquireWindowsPackagedInstanceBarrier(optedIn)).rejects.toThrow(occupied);
+      }
+      await fs.writeFile(file, JSON.stringify(record));
+      await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(occupied);
+      const lease = await acquireWindowsPackagedInstanceBarrier(optedIn);
+      try {
+        expect(lease.isHeld()).toBe(true);
+      } finally {
+        await lease.release();
+      }
+      expect(lease.isHeld()).toBe(false);
+    } finally {
+      helperFault.occupiedPid = 0;
+      await fs.rm(userDataDir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it.runIf(process.platform === 'win32')(
     'holds the packaged startup mutex until release and allows a later retry',
     async () => {
@@ -141,14 +190,15 @@ describe('windowsPackagedInstanceBarrier', () => {
   );
 
   it.runIf(process.platform === 'win32')(
-    'rejects an occupied Unicode message-only window and only exempts its actual owner',
+    'holds the native mutex while exempting a verified client message window',
     async () => {
       // The absent-window smoke cannot detect broken Unicode/handle/PID
       // marshalling. This fixture creates an actual, invisible legacy singleton
       // window; all observations below go through the production acquire API.
       // It compiles only the fixture, once, outside the production helper.
       const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
-      const programName = `CindyBarrierWindow${process.pid}`;
+      const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), `CindyBarrierWindow${process.pid}-`));
+      const programName = path.basename(fixtureDir);
       const userDataDir = path.join(os.tmpdir(), programName, '\u6d4b\u8bd5');
       const fixture = spawn(
         `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
@@ -248,14 +298,31 @@ public static class CindyBarrierWindowFixture {
         } finally {
           await ownWindow.release();
         }
-        await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
+        const clientOptions = { ...options, allowRegisteredClient: true as const };
+        await expect(acquireWindowsPackagedInstanceBarrier(clientOptions)).rejects.toThrow(
           `legacy packaged instance ${ownerPid} is using shared userData`,
         );
+        const registry = path.join(userDataDir, '.dev-instances');
+        await fs.mkdir(registry, { recursive: true });
+        await fs.writeFile(path.join(registry, `${ownerPid}.json`), JSON.stringify({
+          schemaVersion: 1, pid: ownerPid, userDataDir, runtime: 'client', state: 'starting',
+          processIdentity: clientIdentity,
+        }));
+        const clientWindow = await acquireWindowsPackagedInstanceBarrier(clientOptions);
+        try {
+          expect(clientWindow.isHeld()).toBe(true);
+          await expect(acquireWindowsPackagedInstanceBarrier({ ...options, timeoutMs: 50 })).rejects.toThrow(
+            'startup barrier is busy',
+          );
+        } finally {
+          await clientWindow.release();
+        }
       } finally {
         helperFault.scriptPrefix = '';
         stopWaitingForSetup();
         if (!fixture.stdin.destroyed) fixture.stdin.end('\n');
         await __testing.waitForExit(fixture);
+        await fs.rm(fixtureDir, { recursive: true, force: true });
       }
       expect(fixture.exitCode).toBe(0);
       const afterExit = await acquireWindowsPackagedInstanceBarrier({ userDataDir, programName });

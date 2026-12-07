@@ -110,7 +110,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
         const directory = status.worktreePath;
         return await withWorktreeResourceLock(directory, async () => {
           const lease = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier({
-            userDataDir: profileDir, programName: BRAND_IDENTITY.executableName,
+            userDataDir: profileDir, programName: BRAND_IDENTITY.executableName, allowRegisteredClient: true,
           }) : undefined;
           const held = () => {
             assertWritable();
