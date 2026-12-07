@@ -1655,6 +1655,7 @@ export function isAskUserDecisionCancelled(decision: Record<string, unknown>): b
 export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
+  if (question && !question.multiSelect && !question.options?.length) return [answer];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
