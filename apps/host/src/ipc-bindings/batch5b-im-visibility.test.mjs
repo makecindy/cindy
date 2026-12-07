@@ -59,6 +59,7 @@ test('the IM runtime projects and resolves defaults with the same account visibi
     readRemoteProviderViews: async () => [],
     readRemoteProviderRoute: async () => null,
     readRemotePluginEngines: async () => [],
+    resolveDeviceName: () => null,
     readGatewayKey: () => null,
     interruptedTurnsResume: () => false,
     pendingHandoff: { peek: () => undefined, consume() {} },

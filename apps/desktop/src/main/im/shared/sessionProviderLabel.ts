@@ -2,13 +2,14 @@
  * 失败时按任务实际路由读取定位信息；目录不可读也保留任务名和模型 ID。
  */
 
-import { listImProviders } from './runtimePorts.js';
+import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { imText } from './imText';
 import { eq } from 'drizzle-orm';
 import { actualSourceIdForModel } from '@cindy/model-providers';
 
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { getDbClient } from '../../localDb/client/current';
 import { sessions } from '../../localDb/schema';
 import { getSessionProvider, hasSessionProvider } from '../../maker-host/session-provider-store';
@@ -18,6 +19,7 @@ export async function resolveSessionErrorContext(sessionId: string): Promise<{
   providerLabel?: string;
   modelLabel?: string;
   taskLabel?: string;
+  deviceLabel?: string;
 }> {
   try {
     const [row] = await getDbClient()
@@ -25,18 +27,29 @@ export async function resolveSessionErrorContext(sessionId: string): Promise<{
         agentKind: sessions.agentKind,
         model: sessions.model,
         providerId: sessions.providerId,
+        agentDeviceId: sessions.agentDeviceId,
         title: sessions.title,
       })
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
     if (!row) return {};
+    let deviceLabel: string | undefined;
+    if (row.agentDeviceId && !isProviderShareAgentDeviceId(row.agentDeviceId)) {
+      try {
+        const resolvedName = readImRuntimePorts().resolveDeviceName(row.agentDeviceId);
+        if (resolvedName) deviceLabel = resolvedName;
+      } catch {
+        /* Isolated unit tests may omit full IM runtime port binding. */
+      }
+    }
     const context = {
       taskLabel: imText('imBot.text.shared.quota.taskLabel', {
         title: row.title || imText('imBot.text.shared.quota.untitledTask'),
         id: sessionId.slice(0, 8),
       }),
       ...(row.model ? { modelLabel: row.model } : {}),
+      ...(deviceLabel ? { deviceLabel } : {}),
     };
     if (!row.model) return context;
     const engineKind = dbToMakerEngineKind(row.agentKind);

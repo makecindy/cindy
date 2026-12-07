@@ -63,24 +63,24 @@ describe('getCollaborationStartErrorMessage', () => {
 describe('executionDeviceErrorMessage', () => {
   it('explains why a Worker could not be created on another computer', () => {
     expect(
-      executionDeviceErrorMessage(new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] x'), t, 'Mac mini', false),
+      executionDeviceErrorMessage(new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] x'), t, 'Mac mini', undefined),
     ).toBe('orca.createWorker.errors.deviceUnreachable');
     expect(
-      executionDeviceErrorMessage(new Error('[UNSUPPORTED_CAPABILITY] x'), t, 'Mac mini', false),
+      executionDeviceErrorMessage(new Error('[UNSUPPORTED_CAPABILITY] x'), t, 'Mac mini', undefined),
     ).toBe('orca.createWorker.errors.deviceOutdated');
     expect(
-      executionDeviceErrorMessage(new Error('[INVALID_PARAMS] x'), t, 'Mac mini', true),
+      executionDeviceErrorMessage(new Error('[INVALID_PARAMS] working_dir must be an absolute directory on the execution device'), t, 'Mac mini', '/project'),
     ).toBe('orca.createWorker.errors.dirRejected');
   });
 
   it('falls back to the generic collaboration message for anything else', () => {
-    expect(executionDeviceErrorMessage(new Error('[INVALID_PARAMS] x'), t, 'Mac mini', false)).toBeNull();
-    expect(executionDeviceErrorMessage(new Error('[INTERNAL] x'), t, undefined, true)).toBeNull();
+    expect(executionDeviceErrorMessage(new Error('[INVALID_PARAMS] x'), t, 'Mac mini', undefined)).toBeNull();
+    expect(executionDeviceErrorMessage(new Error('[INTERNAL] x'), t, undefined, '/project')).toBeNull();
   });
 
   it.each(['REMOTE_WORKDIR_NOT_FOUND', 'REMOTE_WORKDIR_NOT_DIRECTORY', 'REMOTE_WORKDIR_INVALID', 'REMOTE_WORKDIR_UNAVAILABLE'])(
     'shows an actionable directory error for %s instead of generic startup failure', (code) => {
-      expect(executionDeviceErrorMessage(new Error(`[${code}] unavailable`), t, 'Mac mini', true))
+      expect(executionDeviceErrorMessage(new Error(`[${code}] unavailable`), t, 'Mac mini', '/project'))
         .toBe(code === 'REMOTE_WORKDIR_UNAVAILABLE' ? 'orca.createWorker.errors.dirUnavailable' : 'orca.createWorker.errors.dirRejected');
     },
   );
@@ -112,11 +112,24 @@ describe('first and subsequent Worker creation errors', () => {
     }, remote)).toBe('orca.createWorker.errors.dirRejected:Work PC');
   });
 
-  it('leaves model errors without an execution directory on the existing generic path', () => {
-    expect(getWorkerCreationErrorMessage(new Error('[INVALID_PARAMS] model unavailable'), t, {
+  it.each([false, true])('keeps model failures distinct from directory rejection even with a selected directory (remote Lead: %s)', remote => {
+    const error = new Error('[INVALID_PARAMS] model unavailable');
+    const expected = remote ? 'newChat.collaboration.errors.INVALID_PARAMS_REMOTE' : 'newChat.collaboration.errors.INVALID_PARAMS';
+    expect(getWorkerCreationErrorMessage(error, t, {
+      executionDeviceId: 'work-pc', executionDeviceName: 'Work PC', workingDir: '/project',
+    }, remote)).toBe(expected);
+    expect(getWorkerCreationErrorMessage(error, t, {
       executionDeviceId: 'work-pc', executionDeviceName: 'Work PC',
-    }, false)).toBe('newChat.collaboration.errors.INVALID_PARAMS');
-    expect(getWorkerCreationErrorMessage(new Error('[INVALID_PARAMS] model unavailable'), t, {}, false))
-      .toBe('newChat.collaboration.errors.INVALID_PARAMS');
+    }, remote)).toBe(expected);
+    expect(getWorkerCreationErrorMessage(error, t, {}, remote)).toBe(expected);
+  });
+
+  it.each([
+    'working_dir must be an absolute directory on the execution device',
+    'Work PC 上找不到这个目录或不允许使用：/project。Worker 没有创建。',
+  ])('retains the known legacy INVALID_PARAMS directory rejection: %s', message => {
+    expect(getWorkerCreationErrorMessage(new Error(`[INVALID_PARAMS] ${message}`), t, {
+      executionDeviceId: 'work-pc', executionDeviceName: 'Work PC', workingDir: '/project',
+    }, false)).toBe('orca.createWorker.errors.dirRejected');
   });
 });

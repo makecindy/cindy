@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",
       "analyticsLabel": "사용 통계",
-      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용하여 재방문 현황과 모델 사용량 합계를 파악하고 제품을 개선하는 데 활용합니다. 대화, 파일, 프롬프트는 통계에 포함되지 않으며 비공개 모델명, 채널명, 서비스 주소도 업로드되지 않습니다.",
+      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용하여 재방문 현황과 모델 사용량 합계를 파악하고 제품을 개선하는 데 활용합니다. 플러그인 설치 출처, 제거, 비활성화, 활성화된 플러그인, 사용 현황 및 호출 실패도 집계하며, 중복 집계를 줄이기 위해 단기간만 계정 가명을 사용합니다. 이 통계를 위해 대화, 파일, 프롬프트, 검색어, 오류 세부 정보, 비공개 모델명, 채널명 또는 서비스 주소를 업로드하지 않습니다.",
       "analyticsEnabledToast": "사용 통계를 켰습니다",
       "analyticsDisabledToast": "사용 통계를 껐습니다",
       "analyticsSaveFailed": "사용 통계 설정을 저장하지 못했습니다",
@@ -15711,6 +15711,14 @@
           "recoveryOpenTask": "Cindy에서 이 작업을 열어 제공자나 모델을 바꾼 뒤, 여기로 돌아와 이 메시지를 다시 보내세요.",
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "작업"
+        },
+        "remoteAgent": {
+          "offlineNamed": "Agent를 실행하는 컴퓨터 ‘{{device}}’이(가) 오프라인이라 이 작업을 잠시 계속할 수 없습니다.",
+          "accessDeniedNamed": "컴퓨터 ‘{{device}}’에 대한 원격 접근이 거부되어 이 작업을 잠시 계속할 수 없습니다.",
+          "unresponsiveNamed": "Agent를 실행하는 컴퓨터 ‘{{device}}’이(가) 반복해서 응답하지 않아 호출을 일시 중지했습니다.",
+          "recoveryModelCommand": "/model을 보내 이 작업의 모델을 바꾼 뒤 이 메시지를 다시 보내세요.",
+          "recoveryOpenTaskOrNew": "Cindy에서 이 작업을 열어 모델을 바꾸거나, /new를 보내 새 작업을 시작하세요.",
+          "recoveryOpenTask": "Cindy에서 이 작업을 열어 모델을 바꾼 뒤, 여기로 돌아와 이 메시지를 다시 보내세요."
         },
         "outputLimit": {
           "usage": "이번 모델 요청은 토큰 {{outputTokens}}개를 출력했습니다.",

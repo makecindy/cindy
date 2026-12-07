@@ -143,6 +143,7 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
     (data.communityPublication !== undefined && data.communityPublication !== true) ||
     (data.localShares !== undefined && data.localShares !== true) ||
     (data.installFile !== undefined && typeof data.installFile !== 'boolean') ||
+    (data.installSource !== undefined && data.installSource !== true) ||
     (data.uiCapabilityApproval !== undefined && data.uiCapabilityApproval !== true) ||
     !data.ghosts.every(
       (g) =>

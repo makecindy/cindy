@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
-import { botGroupExecutionFailureBatches, chatGroupOwnerName } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName } from '@cindy/maker-shared/botGroupPresentation';
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
@@ -425,6 +425,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const taskCards = createGroupTaskCards({
     current, store: ports.taskCardStore, deviceId: () => ports.selfDeviceId,
     post: (roomId, actorId, body) => api<{ id?: string; revision?: number }>(`/conversations/${roomId}/messages`, 'POST', body, actorId),
+    competingMentionLabels: async (roomId, requesterId) => {
+      const members = await api<Member[]>(`/conversations/${roomId}/members`);
+      return members.filter(m => m.state === 'joined' && m.id !== requesterId).flatMap(m =>
+        isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
+          chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
+    },
     edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
     refusal: error => error instanceof ChatResponseError
       ? { final: !retryableResponse(error), retryAt: error.retryAt, gone: [403, 404, 409, 410].includes(error.status) } : { final: false, gone: false },
