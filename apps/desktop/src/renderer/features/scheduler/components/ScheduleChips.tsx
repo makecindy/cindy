@@ -134,6 +134,7 @@ export function ProjectChip({
   projectOptions,
   disabled,
   onChangeDestination,
+  allowDialogue = true,
 }: {
   value: string;
   workspaceKind: 'project' | 'dialogue';
@@ -142,6 +143,8 @@ export function ProjectChip({
   projectOptions: readonly FolderPickerOption[];
   disabled?: boolean;
   onChangeDestination?: (v: Destination) => void;
+  /** false → 不提供「对话工作区」入口（常驻脚本必须有目录当 cwd）。 */
+  allowDialogue?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -169,6 +172,7 @@ export function ProjectChip({
       onOpenChange={(v) => !disabled && setOpen(v)}
       onSelect={handleSelect}
       projectOptions={projectOptions}
+      allowDialogue={allowDialogue}
       align="start"
       sideOffset={6}
       collisionPadding={16}

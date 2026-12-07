@@ -21203,8 +21203,25 @@
         "agent": "AI task",
         "script": "Script only"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Resident scripts run inside a project folder. Pick a project workspace first.",
+        "label": "Lifecycle",
+        "oneshot": "One-off run",
+        "resident": "Resident",
+        "residentTitle": "Keep the script running and watch its heartbeat",
+        "residentRequiresScript": "Available for script automations only (first release)",
+        "oneshotHint": "A one-off run starts when triggered and ends when it finishes.",
+        "residentHint": "Resident keeps the script running and restarts it when the heartbeat stops.",
+        "heartbeatHint": "Empty fields use the defaults (10 s interval, 60 s timeout). The timeout must be longer than the interval.",
+        "heartbeatInterval": "Heartbeat interval (s)",
+        "heartbeatTimeout": "No-response timeout (s)",
+        "triggerCollapsed": "Triggers only wake a stopped resident script. Keep the placeholder schedule if you never need a wake-up.",
+        "scriptOnly": "Resident mode supports scripts only.",
+        "heartbeatTimeoutTooSmall": "The no-response timeout must be longer than the heartbeat interval."
+      },
       "script": {
         "protocolSummary": "stdout must emit one complete cindy-script/1 JSON object per line (JSONL); type must be call or complete. Write regular logs to stderr, and always finish with a complete frame.",
+        "residentProtocolSummary": "A resident script starts once and stays alive: send a ready frame with lifecycle resident, answer every event frame with event_result, and exit only after the host sends stop and you return complete. Regular logs go to stderr.",
         "protocolCapabilities": "When using granted capabilities, the script must also read the host's start and call_result JSONL frames from stdin, then wait for each call result before continuing or emitting complete.",
         "protocolExample": "View minimal Python example without capabilities",
         "command": "Script command",

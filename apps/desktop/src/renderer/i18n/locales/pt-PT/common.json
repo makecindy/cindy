@@ -21448,8 +21448,25 @@
         "agent": "Tarefa de IA",
         "script": "Apenas script"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Scripts em execução contínua correm dentro de uma pasta de projeto. Escolha primeiro um espaço de trabalho de projeto.",
+        "label": "Ciclo de vida",
+        "oneshot": "Execução única",
+        "resident": "Permanente",
+        "residentTitle": "Manter o script em execução e vigiar o batimento",
+        "residentRequiresScript": "Apenas para automatizações de script (primeira versão)",
+        "oneshotHint": "A execução única arranca ao ser acionada e termina quando conclui.",
+        "residentHint": "O modo permanente mantém o script em execução e reinicia-o quando o batimento pára.",
+        "heartbeatHint": "Campos vazios usam os valores predefinidos (intervalo de 10 s, limite de 60 s). O limite tem de ser maior que o intervalo.",
+        "heartbeatInterval": "Intervalo do batimento (s)",
+        "heartbeatTimeout": "Limite sem resposta (s)",
+        "triggerCollapsed": "Os acionadores apenas acordam um script permanente parado. Se nunca precisar de o acordar, mantenha o horário provisório.",
+        "scriptOnly": "O modo permanente só suporta scripts.",
+        "heartbeatTimeoutTooSmall": "O limite sem resposta tem de ser maior que o intervalo do batimento."
+      },
       "script": {
         "protocolSummary": "stdout tem de emitir um objeto JSON cindy-script/1 completo por linha (JSONL); type tem de ser call ou complete. Escreva os registos normais em stderr e termine sempre com uma frame complete.",
+        "residentProtocolSummary": "Um script em execução contínua inicia uma vez e permanece ativo: envie um frame ready com lifecycle resident, responda a cada frame event com event_result e termine só depois de o anfitrião enviar stop e devolver complete. Os registos comuns vão para stderr.",
         "protocolCapabilities": "Ao utilizar capacidades concedidas, o script também tem de ler as frames JSONL start e call_result do anfitrião a partir de stdin e, depois, aguardar cada resultado de chamada antes de continuar ou emitir complete.",
         "protocolExample": "Ver exemplo mínimo em Python sem capacidades",
         "command": "Comando do script",

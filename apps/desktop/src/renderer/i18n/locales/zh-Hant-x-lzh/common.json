@@ -21077,8 +21077,25 @@
         "agent": "AI 差事",
         "script": "唯行指令碼"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "常駐之腳本須居專案之目，請先擇專案工作區。",
+        "label": "久暫",
+        "oneshot": "一過",
+        "resident": "常駐",
+        "residentTitle": "令腳本常駐，以心跳察其存亡",
+        "residentRequiresScript": "首期唯腳本可為",
+        "oneshotHint": "一過者，觸而發，畢即止。",
+        "residentHint": "常駐者，腳本不歇，心跳絕則自啟。",
+        "heartbeatHint": "空則用默（間十秒、限六十秒）。限必大於間。",
+        "heartbeatInterval": "心跳之間（秒）",
+        "heartbeatTimeout": "無應之限（秒）",
+        "triggerCollapsed": "觸唯以醒已止之常駐腳本；不需醒則存虛值可也。",
+        "scriptOnly": "常駐唯腳本是與。",
+        "heartbeatTimeoutTooSmall": "無應之限必大於心跳之間。"
+      },
       "script": {
         "protocolSummary": "stdout 須逐行輸出 cindy-script/1 之完整 JSON 物件（JSONL）；type 唯 call 或 complete。常日誌請寫入 stderr，且指令碼終須輸出一 complete 幀。",
+        "residentProtocolSummary": "常駐腳本唯啟一次：先發 ready 一幀（lifecycle 為 resident），其後每 event 幀皆以 event_result 應之；宿主發 stop 幀、腳本回 complete 乃退。常日誌請入 stderr。",
         "protocolCapabilities": "若需呼已授之能，指令碼尚須逐行讀 stdin 中 host 所遣之 start 與 call_result JSONL 幀，候其呼叫結果至，方可續行或輸出 complete。",
         "protocolExample": "觀不呼能之最簡 Python 範例",
         "command": "指令碼之令",

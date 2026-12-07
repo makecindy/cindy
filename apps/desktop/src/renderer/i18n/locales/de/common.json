@@ -21205,8 +21205,25 @@
         "agent": "KI-Aufgabe",
         "script": "Nur Skript"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Dauerhaft laufende Skripte brauchen einen Projektordner. Wähle zuerst einen Projekt-Arbeitsbereich.",
+        "label": "Lebenszyklus",
+        "oneshot": "Einmalig",
+        "resident": "Dauerhaft",
+        "residentTitle": "Skript dauerhaft laufen lassen und per Heartbeat überwachen",
+        "residentRequiresScript": "In der ersten Version nur für Skript-Automatisierungen",
+        "oneshotHint": "Einmalig startet beim Auslösen und endet, sobald der Lauf fertig ist.",
+        "residentHint": "Dauerhaft hält das Skript am Laufen und startet es neu, wenn der Heartbeat ausbleibt.",
+        "heartbeatHint": "Leere Felder nutzen die Standardwerte (10 s Intervall, 60 s Timeout). Der Timeout muss länger als das Intervall sein.",
+        "heartbeatInterval": "Heartbeat-Intervall (s)",
+        "heartbeatTimeout": "Timeout ohne Antwort (s)",
+        "triggerCollapsed": "Auslöser wecken nur ein gestopptes dauerhaftes Skript. Ohne Wecken bleibt der Platzhalter-Plan bestehen.",
+        "scriptOnly": "Dauerhafter Betrieb unterstützt nur Skripte.",
+        "heartbeatTimeoutTooSmall": "Der Timeout ohne Antwort muss länger als das Heartbeat-Intervall sein."
+      },
       "script": {
         "protocolSummary": "stdout muss pro Zeile ein vollständiges cindy-script/1-JSON-Objekt ausgeben (JSONL); type muss call oder complete sein. Schreibe normale Logs nach stderr und schließe immer mit einem complete-Frame ab.",
+        "residentProtocolSummary": "Ein dauerhaft laufendes Skript startet einmal und bleibt aktiv: sende ein ready-Frame mit lifecycle resident, beantworte jedes event-Frame mit event_result und beende dich erst, nachdem der Host stop sendet und du complete zurückgibst. Reguläre Logs gehen nach stderr.",
         "protocolCapabilities": "Wenn das Skript freigegebene Funktionen nutzt, muss es auch die start- und call_result-JSONL-Frames des Hosts aus stdin lesen und dann auf jedes Aufrufergebnis warten, bevor es fortfährt oder complete ausgibt.",
         "protocolExample": "Minimales Python-Beispiel ohne Funktionen ansehen",
         "command": "Skriptbefehl",

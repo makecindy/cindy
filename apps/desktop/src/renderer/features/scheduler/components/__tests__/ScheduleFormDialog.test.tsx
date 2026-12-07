@@ -1140,3 +1140,78 @@ it('does not offer buddy inheritance for a lookalike project outside the active 
   expect(screen.queryByRole('button', { name: 'scheduler.chips.model.followTeammate' })).toBeNull();
   expect(readFile).not.toHaveBeenCalled();
 });
+
+// 运行方式是「执行方式」之外的第三个独立轴(openspec resident-ui D1)。AI 任务选不了；
+// 切成脚本后可选，选中即收起触发配置、换常驻协议摘要，保存时带上生命周期与心跳阈值。
+// Tier: unit/jsdom; entry: the real dialog's SegmentedControls and Save.
+it('offers resident only for script automations and saves its thresholds', async () => {
+  const h = mount(schedule({ workingDir: '/tmp/proj', preRunHook: { command: 'node pre.mjs' } }));
+  const resident = () =>
+    screen.getByRole('radio', { name: 'scheduler.editor.lifecycle.resident' }) as HTMLButtonElement;
+  expect(resident().disabled).toBe(true);
+  expect(screen.queryByText('scheduler.editor.script.residentProtocolSummary')).toBeNull();
+  expect(screen.getByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder')).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
+  expect(resident().disabled).toBe(false);
+  fireEvent.click(resident());
+  // 触发区收起：常驻脚本只把触发当作叫醒来源，屏幕上换成一句说明。
+  expect(screen.queryByRole('radiogroup', { name: 'scheduler.editor.trigger.label' })).toBeNull();
+  expect(screen.getByText('scheduler.editor.lifecycle.triggerCollapsed')).toBeTruthy();
+  // 协议摘要与示例一起换成常驻样板，用户照抄的就不是一次性 run 结尾的写法。
+  expect(screen.getByText('scheduler.editor.script.residentProtocolSummary')).toBeTruthy();
+  expect(screen.getByText(/event_result/)).toBeTruthy();
+  // 前置检查只属于一次性运行：切过来后连输入框都不出现。
+  expect(screen.queryByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder')).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
+    target: { value: 'node app.mjs' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatInterval'), {
+    target: { value: '5' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '30' },
+  });
+  h.save();
+  await waitFor(() =>
+    expect(h.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lifecycle: 'resident',
+        residentConfig: { heartbeatIntervalMs: 5000, heartbeatTimeoutMs: 30000 },
+        workspaceKind: 'project',
+      }),
+      true,
+    ),
+  );
+  // 旧的前置检查不能跟着保存进去，否则引擎会对一条没有该区域的常驻脚本先跑检查。
+  expect((h.onSubmit.mock.calls[0][0] as { preRunHook?: unknown }).preRunHook).toBeUndefined();
+});
+
+// 心跳间隔比无响应超时还长 = 下一拍没到就被判无响应。这里走真实表单提交，
+// 确认拦在保存前而不是交给引擎拒收。
+it('refuses a heartbeat timeout shorter than its interval', async () => {
+  const h = mount(schedule({ workingDir: '/tmp/proj' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.lifecycle.resident' }));
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
+    target: { value: 'node app.mjs' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatInterval'), {
+    target: { value: '30' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '20' },
+  });
+  h.save();
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.lifecycle.heartbeatTimeoutTooSmall');
+  expect(h.onSubmit).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '45' },
+  });
+  h.save();
+  await waitFor(() =>
+    expect(h.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ residentConfig: { heartbeatIntervalMs: 30000, heartbeatTimeoutMs: 45000 } }),
+      true,
+    ),
+  );
+});

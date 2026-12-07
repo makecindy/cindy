@@ -57,6 +57,9 @@ const DEFAULT_FORM: ScheduleFormState = {
   name: '',
   prompt: '',
   executionMode: 'agent',
+  lifecycle: 'oneshot',
+  residentHeartbeatSec: '',
+  residentHeartbeatTimeoutSec: '',
   scriptCommand: '',
   scriptTimeoutSec: '',
   scriptCapabilities: [],
@@ -296,6 +299,15 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     name: s.name,
     prompt: s.prompt,
     executionMode: s.executionMode ?? 'agent',
+    lifecycle: s.lifecycle === 'resident' ? 'resident' : 'oneshot',
+    residentHeartbeatSec: s.residentConfig?.heartbeatIntervalMs
+      ? String(Math.round(s.residentConfig.heartbeatIntervalMs / 1000))
+      : '',
+    residentHeartbeatTimeoutSec: s.residentConfig?.heartbeatTimeoutMs
+      ? String(Math.round(s.residentConfig.heartbeatTimeoutMs / 1000))
+      : '',
+    // 界面只改两项心跳阀值，其余项保存时原样带回（见 buildResidentConfig）。
+    residentConfigBase: s.residentConfig,
     scriptCommand: s.scriptConfig?.command ?? '',
     scriptTimeoutSec: s.scriptConfig?.timeoutMs
       ? String(Math.round(s.scriptConfig.timeoutMs / 1000))
@@ -554,6 +566,21 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
     }
     if (current.executionMode === 'script' && !current.scriptCommand?.trim()) {
       return { key: 'scheduler.editor.validation.scriptCommandRequired' };
+    }
+    if (current.lifecycle === 'resident') {
+      // 持续运行第一期只支持脚本：表单里这个轴对 AI 任务不可选，绕过界面也拦下。
+      if (current.executionMode !== 'script') return { key: 'scheduler.editor.lifecycle.scriptOnly' };
+      // 常驻脚本挂在项目目录上：对话工作区没有目录可给脚本当 cwd。
+      if (current.workspaceKind !== 'project' || !current.workingDir.trim()) {
+        return { key: 'scheduler.editor.lifecycle.projectWorkspaceRequired' };
+      }
+      // 心跳超时小于心跳间隔 = 下一拍还没到就被判无响应，保存时就直接拦下。
+      // 留空的两项按引擎默认值算，不参与比较。
+      const heartbeatSec = Number(current.residentHeartbeatSec?.trim() || NaN);
+      const heartbeatTimeoutSec = Number(current.residentHeartbeatTimeoutSec?.trim() || NaN);
+      if (Number.isFinite(heartbeatSec) && Number.isFinite(heartbeatTimeoutSec) && heartbeatTimeoutSec < heartbeatSec) {
+        return { key: 'scheduler.editor.lifecycle.heartbeatTimeoutTooSmall' };
+      }
     }
     if (!current.cronExpr.trim()) return { key: 'scheduler.editor.validation.scheduleRequired' };
     if (!current.timezone.trim()) return { key: 'scheduler.editor.validation.timezoneRequired' };

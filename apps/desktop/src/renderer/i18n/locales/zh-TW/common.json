@@ -21077,8 +21077,25 @@
         "agent": "AI 任務",
         "script": "僅執行指令碼"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "常駐腳本要跑在專案目錄裡，請先選擇專案工作區。",
+        "label": "持續性",
+        "oneshot": "一次性執行",
+        "resident": "持續執行",
+        "residentTitle": "讓腳本常駐，並依心跳判斷是否存活",
+        "residentRequiresScript": "首批僅支援腳本自動化",
+        "oneshotHint": "一次性執行在觸發時啟動，跑完即結束。",
+        "residentHint": "持續執行保持腳本常駐，心跳中斷時自動重啟。",
+        "heartbeatHint": "留空使用預設值（間隔 10 秒、逾時 60 秒）。逾時必須大於間隔。",
+        "heartbeatInterval": "心跳間隔（秒）",
+        "heartbeatTimeout": "無回應逾時（秒）",
+        "triggerCollapsed": "觸發只用於叫醒已停止的常駐腳本；不需要叫醒可保留預留值。",
+        "scriptOnly": "持續執行只支援腳本。",
+        "heartbeatTimeoutTooSmall": "無回應逾時必須大於心跳間隔。"
+      },
       "script": {
         "protocolSummary": "stdout 必須逐行輸出 cindy-script/1 的完整 JSON 物件（JSONL）；type 只能是 call 或 complete。普通日誌請寫入 stderr，並且指令碼必須最終輸出一個 complete 幀。",
+        "residentProtocolSummary": "常駐腳本只啟動一次：先送一條 ready 幀（lifecycle 為 resident），之後每個事件幀都用 event_result 應答；宿主送 stop 幀、腳本回 complete 後結束。一般日誌請寫入 stderr。",
         "protocolCapabilities": "如需呼叫已授權能力，指令碼還必須逐行讀取 stdin 中 host 傳送的 start 和 call_result JSONL 幀，並等待對應呼叫結果後再繼續或輸出 complete。",
         "protocolExample": "檢視不呼叫能力的最小 Python 示例",
         "command": "指令碼命令",
