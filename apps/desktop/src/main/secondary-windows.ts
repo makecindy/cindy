@@ -114,9 +114,8 @@ export {
 // 副窗相对主窗右下错开的像素,让用户一眼看出弹出了新窗(而非严丝合缝盖住主窗)。
 const OFFSET_PX = 30;
 
-// 副窗默认折叠侧栏，定位是并排盯任务/群聊的窄窗；最小尺寸低于主窗(800×600)一半宽度，
-// 对齐 sidebar-tab-window 的 360×420 下限（DESIGN.md §8）。
-export const SECONDARY_WINDOW_MIN_WIDTH = 360;
+// macOS 主窗和独立会话窗共用窄窗宽度，独立会话窗还允许更小的高度。
+export const NARROW_CHAT_WINDOW_MIN_WIDTH = 360;
 export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
 
 let quittingFlag = false;
@@ -278,7 +277,7 @@ function createSecondaryBrowserWindow(
   const { winBackdropConfig } = ctx;
   const win = new BrowserWindow({
     ...bounds,
-    minWidth: SECONDARY_WINDOW_MIN_WIDTH,
+    minWidth: NARROW_CHAT_WINDOW_MIN_WIDTH,
     minHeight: SECONDARY_WINDOW_MIN_HEIGHT,
     title: BRAND_NAME,
     icon: app.isPackaged
@@ -350,7 +349,7 @@ function createSecondaryBrowserWindow(
   installMacFullscreenDesyncRecovery(win, {
     windowLabel: 'secondary',
     trafficLightPosition: { x: 12, y: 16 },
-    minSize: { width: SECONDARY_WINDOW_MIN_WIDTH, height: SECONDARY_WINDOW_MIN_HEIGHT },
+    minSize: { width: NARROW_CHAT_WINDOW_MIN_WIDTH, height: SECONDARY_WINDOW_MIN_HEIGHT },
     shouldShowWindowButtons: () => {
       const regions = readPluginUiRegions(win);
       return regions.workspace && regions.windowControls;

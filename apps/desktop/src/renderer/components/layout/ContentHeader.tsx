@@ -123,6 +123,12 @@ export function ContentHeader({
         )
       : 0;
 
+  // The docked sidebar can be narrower than its saved width. Keep the title
+  // and the draggable region clear of the floating navigation buttons.
+  const expandedChromeWidth = isMac && !isFullscreen && sidebarVisible
+    ? `max(${chromeActionsHitHole}px, calc(${CHROME_ACTIONS_MAC_RIGHT_EDGE}px - var(--docked-sidebar-max-width, 100vw)))`
+    : 0;
+
   // 设置页：Sidebar 隐藏且无折叠按钮占位 → header 退化为"隐形 chrome"
   // （仅拖拽区 + Windows 窗口控制），不画下边框。
   const isInvisibleChrome = !sidebarVisible && !showCollapsedActions;
@@ -194,7 +200,7 @@ export function ContentHeader({
           {
             WebkitAppRegion: 'no-drag',
             width: CHROME_ACTIONS_GEOMETRY.clusterWidth + 8,
-            maxWidth: showCollapsedActions ? CHROME_ACTIONS_GEOMETRY.clusterWidth + 8 : 0,
+            maxWidth: showCollapsedActions ? CHROME_ACTIONS_GEOMETRY.clusterWidth + 8 : expandedChromeWidth,
           } as React.CSSProperties
         }
       />

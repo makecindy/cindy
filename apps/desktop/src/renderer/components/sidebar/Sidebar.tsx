@@ -164,6 +164,7 @@ export function Sidebar({
         ? RAIL_WIDTH
         : (width ?? 260);
 
+  const maxWidth = isPeek && peekState !== 'pinning' ? '100vw' : 'var(--docked-sidebar-max-width)';
   return (
     <aside
       ref={sidebarRef}
@@ -195,7 +196,7 @@ export function Sidebar({
                 'transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0',
             ),
       )}
-      style={{ width: visualWidth }}
+      style={{ width: visualWidth, maxWidth }}
     >
       {/* 底色与边框由同一层绘制，background 默认铺到 border-box。
           边框放在透明 aside 上会漏出 1px 未染色的原生材质，即使主区不透明也会发亮。 */}
@@ -219,7 +220,7 @@ export function Sidebar({
           'transition-[opacity,visibility] duration-[200ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:duration-0',
           isCollapsed && !isPeek ? 'invisible opacity-0' : 'visible opacity-100',
         )}
-        style={{ width: contentWidth }}
+        style={{ width: contentWidth, maxWidth }}
       >
         {/* Top chrome 行: Sidebar 通顶后窗口左上角的空白 chrome 行（Codex 风格）。
           - mac 非全屏：红绿灯悬浮在本行左侧。

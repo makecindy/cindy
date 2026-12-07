@@ -317,7 +317,7 @@ function SidebarPinSpacer({ width }: { width: number }) {
     <div
       aria-hidden
       className="h-full shrink-0 transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0"
-      style={{ width: animatedWidth }}
+      style={{ width: animatedWidth, maxWidth: 'var(--docked-sidebar-max-width)' }}
     />
   );
 }
@@ -2374,6 +2374,11 @@ export function MainLayout() {
       <div
         ref={rowRef}
         data-plugin-ui-element="workspace"
+        // Keep 320px for chat when possible. In the narrowest Mac windows the
+        // task list can use 40% so both columns remain usable.
+        style={isMac && !isSettingsRoute ? {
+          '--docked-sidebar-max-width': 'max(40vw, calc(100vw - 320px))',
+        } as React.CSSProperties : undefined}
         className={cn(
           'relative flex h-screen bg-content-area text-foreground',
           isDragging && 'select-none cursor-col-resize',
