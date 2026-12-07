@@ -12,6 +12,10 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { HOST_IPC_FAMILIES, findHostIpcEntry, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.ts';
+import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
@@ -19,6 +23,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { captureGhostsReplyScope } from '../assembly/ghosts.ts';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { createHostGhostManager } from '../plugins-installed.ts';
 import { createHostServer } from '../server.mjs';
 import { createHostGhostsIpcService, type HostGhostsIpcServiceDeps } from '../plugins/ghosts-ipc-service.ts';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
@@ -41,7 +46,7 @@ function latch(t: TestContext) {
   };
 }
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   const t = lifoCleanup(context);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4b6-'));
   t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
@@ -75,7 +80,7 @@ async function fixture(context: TestContext) {
       return () => { if (generation !== admitted) throw holdError('Fixture hold changed'); };
     },
     appContext: () => ({ ok: true, context: { locale: 'en' } }),
-    availableGhostsReadOnly: () => [{
+    availableGhostsReadOnly: () => roster?.() ?? [{
       enabled: true,
       approval: { state: 'approved', revision: 1, sha256: 'a'.repeat(64) },
       approvedControlPoints: ['will-start-task'],
@@ -87,7 +92,10 @@ async function fixture(context: TestContext) {
           tools: { ping: { resourceUri: 'ui://helper/main' } } } },
       },
     }],
-    readPublishedModels: () => ({ models: [{ id: 'owner-model', name: 'Owner model', target: { type: 'route' } }] }),
+    readPublishedModels: (id: string) => roster
+      ? createGhostKvStore({ getRootDir: () => ownerScopedUserDataPath('ghost-published-models'),
+        log: { warn() {} } }).read(id)
+      : { models: [{ id: 'owner-model', name: 'Owner model', target: { type: 'route' } }] },
     taskPlugins: {
       async isGhostEligibleSession() { return { outcome: 'eligible' as const }; },
       getGhostSubscriptionGateway: () => ({
@@ -121,7 +129,7 @@ async function fixture(context: TestContext) {
     instanceId: 'fixture-host', entries: HOST_IPC_FAMILIES.ghosts,
     bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).ghosts!,
     readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
-    captureReplyScope: channel => captureGhostsReplyScope(channel, () => generation),
+    captureReplyScope: captureGhostsReplyScope,
   });
   const token = 'fixture-bearer';
   const server = createHostServer({
@@ -179,6 +187,7 @@ async function fixture(context: TestContext) {
     },
     hold(value: boolean) { held = value; generation++; },
     switchOwner() { configureHostOwner({ userDataDir: profileDir, ownerId: 'different-fixture-owner' }); },
+    refreshOwnerGeneration() { configureHostOwner({ userDataDir: profileDir, ownerId }); },
     replaceDb() { setCurrentDbClient(client, ownerId); },
   };
 }
@@ -222,7 +231,7 @@ for (const boundary of ['hold', 'db', 'owner'] as const) test('focus discovery d
     gate.release();
     await result;
     assert.deepEqual(f.published, []);
-    if (boundary !== 'db') assert.deepEqual(f.statuses.at(-1), { status: 409, code: 'owner_scope_changed' });
+    if (boundary === 'owner') assert.deepEqual(f.statuses.at(-1), { status: 409, code: 'owner_scope_changed' });
   });
 
 for (const channel of [prompts, models, focus]) test(channel + ' rechecks current owner immediately before HTTP write',
@@ -237,6 +246,19 @@ for (const channel of [prompts, models, focus]) test(channel + ' rechecks curren
     assert.deepEqual(f.statuses.at(-1), { status: 409, code: 'owner_scope_changed' });
   });
 
+test('entering hold after focus delivery preserves the committed acknowledgement', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.pauseReply();
+  const outcome = f.invoke(focus, ['task']).then(() => 'ok', (error: { code: string }) => error.code);
+  await gate.started;
+  assert.deepEqual(f.published, ['task']);
+  f.hold(true);
+  gate.release();
+  assert.equal(await outcome, 'ok');
+  assert.equal(f.statuses.at(-1)?.status, 200);
+  assert.deepEqual(f.published, ['task']);
+});
+
 test('held prompt and model reads preserve the unreadable preference file', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const file = ownerScopedUserDataPath('plugin-ui-prompts.json');
@@ -249,4 +271,56 @@ test('held prompt and model reads preserve the unreadable preference file', { ti
   await assert.rejects(f.invoke(focus, ['task']), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.readFileSync(file, 'utf8'), '{"fixture":');
   assert.deepEqual(f.published, []);
+});
+
+
+test('owner generation change after the handler still rejects a prompt reply', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.pauseReply();
+  const result = assert.rejects(f.invoke(prompts), { code: 'OWNER_CHANGED' });
+  await gate.started;
+  f.refreshOwnerGeneration();
+  gate.release();
+  await result;
+  assert.deepEqual(f.statuses.at(-1), { status: 409, code: 'owner_scope_changed' });
+});
+
+test('a cold read preserves an installed approved plugin and its projections', { timeout: 10_000 }, async t => {
+  let readRoster: () => InstalledGhost[];
+  const f = await fixture(t, () => readRoster());
+  const installer = createHostGhostManager({ userDataDir: f.profileDir, ownerId });
+  t.after(() => installer.disposeNotificationIndex());
+  const archive = await writeTestCindyPackage(path.join(f.profileDir, 'helper.cindy'), {
+    schemaVersion: 3, id: 'helper', name: 'Helper', version: '1.2.3', kind: 'chip', entry: 'main.js',
+    minCindyVersion: '0.1.122-beta', tools: [{ name: 'ping', description: 'Ping' }],
+    subscribe: { hooks: ['will-start-task'] }, models: { types: ['route'] },
+    mcpApps: { ui: { resources: [{ uri: 'ui://helper/main', file: 'ui.html' }],
+      tools: { ping: { resourceUri: 'ui://helper/main' } } } },
+  }, { 'main.js': '// fixture', 'ui.html': '<p>Fixture</p>' });
+  const installed = await installer.install(archive, { namespace: null, approvedControlPoints: ['will-start-task'] });
+  assert.ok('ghost' in installed, JSON.stringify(installed));
+  assert.equal(installed.ghost.approval.state, 'approved');
+  assert.equal(installed.ghost.enabled, true);
+  const id = installedGhostStoragePart(installed.ghost);
+  const modelStore = createGhostKvStore({
+    getRootDir: () => ownerScopedUserDataPath('ghost-published-models'), log: { warn() {} },
+  });
+  modelStore.write(id, { models: [{ id: 'owner-model', name: 'Owner model', target: { type: 'route' } }] });
+
+  const cold = createHostGhostManager({ userDataDir: f.profileDir, ownerId });
+  t.after(() => cold.disposeNotificationIndex());
+  readRoster = () => cold.listReadOnly();
+  const snapshot = () => Object.fromEntries(fs.readdirSync(f.profileDir, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => {
+      const file = path.join(entry.parentPath, entry.name);
+      return [path.relative(f.profileDir, file), fs.readFileSync(file)];
+    }));
+  const before = snapshot();
+  assert.deepEqual(await f.invoke(prompts), [{ id, name: 'Helper', version: '1.2.3' }]);
+  assert.deepEqual((await f.invoke(models) as Array<{ id: string }>).map(model => model.id), ['owner-model']);
+  const [reopened] = readRoster();
+  assert.equal(reopened?.enabled, true);
+  assert.deepEqual(reopened?.approval, installed.ghost.approval);
+  assert.deepEqual(snapshot(), before);
 });

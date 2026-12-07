@@ -7,9 +7,11 @@ export const ghostsFamily: HostFamilyAssembly = {
   bind: ctx => ghostsIpcBindings(ctx),
 };
 
-/** The route also checks the authoritative owner and generation immediately before sending. */
-export function captureGhostsReplyScope(channel: string, profileHoldGeneration: () => number) {
+/**
+ * Opt these results into the route's owner check at HTTP write time. Hold is
+ * checked before focus delivery and does not invalidate a committed reply.
+ */
+export function captureGhostsReplyScope(channel: string) {
   if (channel !== 'ghosts:session-focused' && channel !== 'ghosts:ui-prompts' && channel !== 'ghosts:models:list') return undefined;
-  const generation = profileHoldGeneration();
-  return () => generation === profileHoldGeneration();
+  return () => true;
 }
