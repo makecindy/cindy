@@ -66,6 +66,22 @@ test('nested image label remains inside its enclosing Markdown link label', () =
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+test('Markdown links in interpolated templates do not exempt executable style expressions', () => {
+  const source = "const label = `[${render({ color: '#fff' })}](help.md)`;";
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const findings = inspect(`${renderer}components/Example.tsx`, source).filter(f => f.rule === 'bare-color');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].value, '#fff');
+  assert.equal(findings[0].disposition, 'block');
+});
+
+test('quotes inside a RegExp literal do not consume Markdown labels on following lines', () => {
+  const source = String.raw`const pattern = /['"]/g;
+const label = "[#4022](pr.md)";`;
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
@@ -678,3 +694,4 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   // The hyphenated form inside prose / embedded CSS strings stays a report.
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
 });
+

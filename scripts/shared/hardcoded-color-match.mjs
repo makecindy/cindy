@@ -20,6 +20,33 @@ function closeParen(source, open) {
   return -1;
 }
 
+/** A slash begins a RegExp literal only where JavaScript can start an expression. */
+function startsRegexLiteral(source, index) {
+  const before = source.slice(0, index).trimEnd();
+  if (!before) return true;
+  const previous = before.at(-1);
+  return /[({[,:;=!?&|+*%^~<>-]/.test(previous)
+    || /(?:^|[^\w$])(?:return|throw|case|delete|void|typeof|instanceof|in|of|yield|await|else|do)\s*$/.test(before);
+}
+
+/** Skip a JavaScript RegExp literal, including escaped slashes and character classes. */
+function skipRegexLiteral(source, start) {
+  let inCharacterClass = false;
+  for (let i = start + 1; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '\n' || ch === '\r') return i;
+    if (ch === '[') inCharacterClass = true;
+    else if (ch === ']') inCharacterClass = false;
+    else if (ch === '/' && !inCharacterClass) {
+      i++;
+      while (/[a-z]/i.test(source[i] ?? '')) i++;
+      return i;
+    }
+  }
+  return start + 1;
+}
+
 /** Colour-word segments of the HEX declaration vocabulary. Compared per segment
  * (camelCase / dash / SCREAMING_SNAKE delimited) so `borderColor` and
  * `chat-input-border-focus` match while `fulfillment` or `label` do not. */
@@ -51,6 +78,10 @@ function markdownLinkLabels(source) {
   let i = 0;
 
   while (i < source.length) {
+    if (source[i] === '/' && startsRegexLiteral(source, i)) {
+      i = skipRegexLiteral(source, i);
+      continue;
+    }
     const quote = source[i];
     if (quote !== '"' && quote !== "'" && quote !== '`') {
       i++;
@@ -74,9 +105,14 @@ function markdownLinkLabels(source) {
       contentEnd++;
     }
 
+    // Interpolated template literals mix user-facing prose with executable
+    // JavaScript. Without parsing interpolation syntax, treating the whole
+    // literal as a Markdown label could exempt style code such as `{ color:
+    // '#fff' }`. Fail closed for label exemptions in that template.
+    const interpolatedTemplate = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
     const opens = [];
     let cursor = contentStart;
-    while (cursor < contentEnd) {
+    while (!interpolatedTemplate && cursor < contentEnd) {
       const ch = source[cursor];
       if (ch === '\\') {
         cursor += 2;
@@ -244,3 +280,4 @@ export function findBareColors(text) {
 export function matchBareColors(text) {
   return findBareColors(text).map((hit) => hit.value);
 }
+
