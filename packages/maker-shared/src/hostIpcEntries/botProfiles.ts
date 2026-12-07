@@ -44,7 +44,6 @@ const PROFILE: HostIpcSchema = {
     sessions: { type: 'array', items: { type: 'object', properties: {
       id: text, title: text, kind: text, updatedAt: number, status: text, role: text,
       groupId: optionalText, profileVersion: number,
-      threadLinkArchived: { ...flag, literal: true, optional: true },
       threadRoot: { type: 'object', optional: true, properties: { rootSessionId: text, rootClientId: text } },
       runtimeSnapshot: { type: 'object', optional: true, properties: {
         profileVersion: number, agentKind: text, status: text, preparedAt: number,

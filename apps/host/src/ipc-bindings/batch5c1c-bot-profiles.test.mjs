@@ -174,7 +174,8 @@ test('directory IPC preserves valid private-chat topic roots and omits other roo
   const [profile] = await h.invoke(LIST);
   const byId = new Map(profile.sessions.map(session => [session.id, session]));
   assert.deepEqual(byId.get('private-topic').threadRoot, root);
-  assert.equal(byId.get('archived-topic').threadLinkArchived, true);
+  assert.deepEqual(byId.get('archived-topic').threadRoot, { ...root, rootClientId: 'older' });
+  assert.equal(Object.hasOwn(byId.get('archived-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get('private-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
   assert.equal(Object.hasOwn(byId.get('topic-without-root'), 'threadRoot'), false);

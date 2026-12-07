@@ -26,7 +26,7 @@ import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews
 import { isBotDmThreadUnread, useBotDmThreadList } from './botDmThreads';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
-import { useBotProfiles } from './botStore';
+import { useBotProfiles, type BotProfile } from './botStore';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { ThreadPanel } from './ThreadPanel';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
@@ -171,12 +171,30 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   // topic, once its root is known. Each link value is followed once, so closing the panel (which
   // drops the parameter a render later) sticks; once the parameter is gone the same link works again.
   const linked = searchParams.get(BOT_DM_THREAD_PARAM);
+  const needsDetail = enabled && (indexOpen || Boolean(linked && !topicProjections.some(row => row.id === linked)));
+  const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
+  useEffect(() => {
+    let current = true;
+    const owner = getDataOwnerGeneration();
+    setDetail(undefined);
+    if (needsDetail) {
+      void window.electronAPI.localDb.bots.get(bot.id).then((value: unknown) => {
+        const result = value as BotProfile | null;
+        if (current && isDataOwnerGenerationCurrent(owner)) {
+          setDetail(result?.id === bot.id && Array.isArray(result.sessions) ? result : null);
+        }
+      }).catch(() => {
+        if (current && isDataOwnerGenerationCurrent(owner)) setDetail(null);
+      });
+    }
+    return () => { current = false; };
+  }, [bot.id, needsDetail, profile?.sessions]);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;
   useEffect(() => {
     if (!linked) { handledLink.current = null; return; }
     if (!enabled || handledLink.current === linked) return;
     const projection = topicProjections.find(session => session.id === linked)
-      ?? profile?.sessions.find(session => session.id === linked && session.role === 'thread' && session.status === 'active' && !session.threadLinkArchived);
+      ?? detail?.sessions.find(session => session.id === linked && session.role === 'thread' && session.status === 'active' && !session.threadLinkArchived);
     if (!projection?.threadRoot) return;
     const origin = projection.threadRoot.rootSessionId;
     handledLink.current = linked;
@@ -197,7 +215,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       attempt.current += 1;
       showExisting(origin, projection.threadRoot.rootClientId, linked);
     }
-  }, [enabled, ensure, linked, openNativeThread, openSessionId, profile?.sessions, rootSessionId, setSearchParams, showExisting, topicProjections, useNativeSidebar]);
+  }, [enabled, ensure, linked, openNativeThread, openSessionId, detail, rootSessionId, setSearchParams, showExisting, topicProjections, useNativeSidebar]);
 
   const inlineOpenRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {
@@ -222,11 +240,11 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
 
   const indexRows = useMemo(() => {
     if (!indexOpen) return [];
-    return (profile?.sessions ?? []).flatMap(session => {
+    return (detail?.sessions ?? []).flatMap(session => {
       if (session.role !== 'thread' || session.status !== 'active' || session.threadLinkArchived || !session.threadRoot) return [];
       return [{ sessionId: session.id, title: session.title, updatedAt: session.updatedAt, ...session.threadRoot }];
     }).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [indexOpen, profile?.sessions]);
+  }, [indexOpen, detail]);
   const openThread = open?.rootSessionId === rootSessionId ? threads.get(open.rootClientId) : undefined;
   return (
     <BotDmThreadsProvider value={value}>
@@ -252,7 +270,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
                 </button>
               ))}
               {indexRows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
-                {t('bots.groupChat.server.thread.indexEmptySearch')}
+                {detail === undefined ? t('bots.groupChat.server.thread.syncingHistory')
+                  : detail === null ? t('bots.dmThread.openFailed') : t('bots.groupChat.server.thread.indexEmptySearch')}
               </p>}
             </div>
           </ThreadPanel>

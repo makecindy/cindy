@@ -20,6 +20,7 @@ import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  getProfile: vi.fn(),
   profiles: [] as import('../botStore').BotProfile[],
   openTab: vi.fn(),
   ensure: vi.fn(),
@@ -92,6 +93,7 @@ let restoreGeometry: (() => void) | undefined;
 beforeEach(() => {
   h.params = new URLSearchParams();
   h.profiles = [];
+  h.getProfile.mockReset().mockImplementation(async id => h.profiles.find(profile => profile.id === id));
   h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
   h.around.mockReset().mockResolvedValue([]);
@@ -99,7 +101,7 @@ beforeEach(() => {
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: {
-      bots: { dmThread: { ensure: h.ensure, list: h.list } },
+      bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
       messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string }) => void) => {
         h.pushListeners.add(listener);
         return () => h.pushListeners.delete(listener);
@@ -148,6 +150,9 @@ describe('private topic panel resize', () => {
         { ...topic('Unlinked', 'previous'), threadLinkArchived: true }] },
       { id: 'other-bot', sessions: [topic('Other companion', 'chat')] },
     ] as unknown as typeof h.profiles;
+    h.getProfile.mockResolvedValue(h.profiles[0]);
+    // The long-lived Host roster omits the local detail reader's archive marker.
+    h.profiles = h.profiles.map(profile => ({ ...profile, sessions: profile.sessions.map(({ threadLinkArchived: _marker, ...row }) => row) }));
     function HeaderAction() {
       const topics = useBotDmThreads();
       return <button onClick={topics?.toggleIndex}>Topics</button>;
@@ -157,7 +162,7 @@ describe('private topic panel resize', () => {
       <HeaderAction />
     </BotDmThreadHost></RightSidebarHostProvider>);
     fireEvent.click(screen.getByText('Topics'));
-    expect(screen.getByText('Current topic')).toBeTruthy();
+    expect(await screen.findByText('Current topic')).toBeTruthy();
     expect(screen.queryByText('Archived')).toBeNull();
     expect(screen.queryByText('Unlinked')).toBeNull();
     expect(screen.queryByText('Other companion')).toBeNull();
