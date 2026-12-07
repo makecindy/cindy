@@ -4,6 +4,9 @@ export type CompanionApi = <T>(route: string, method?: string, data?: unknown, a
 export const companionAutomationRestoreIssues = ['agent-location', 'bound-model-selection', 'configuration'] as const;
 export type CompanionAutomationRestoreIssue = typeof companionAutomationRestoreIssues[number];
 
+// Intentional retirement is not a configuration error reported by the Host.
+export type CompanionAutomationRestoreResult = CompanionAutomationRestoreIssue | 'retired-review';
+
 export interface CompanionLog {
   warn: (message: string, meta?: Record<string, unknown>) => void;
   info?: (message: string, meta?: Record<string, unknown>) => void;

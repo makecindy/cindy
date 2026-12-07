@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -21,6 +22,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { botProjectMemoryReview } from '../../desktop/src/main/maker-ipc/botProjectMode.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
@@ -150,6 +152,10 @@ export async function exerciseHostCompanion(t, ready) {
   const unavailable = { config: { ...automation, id: 'remote-route', name: 'Unsupported route',
     agentDeviceId: 'other-device', model: 'fixture-model' }, paused: false };
   preferences.set(unavailableKey, { key: unavailableKey, value: unavailable, revision: 1 });
+  const retired = botProjectMemoryReview({ botId: actor.externalId, displayName: actor.name,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, title: '{{name}} · Review memory' });
+  const retiredKey = `companion.automation.v1:${retired.id}`;
+  preferences.set(retiredKey, { key: retiredKey, value: { config: retired, paused: false }, revision: 1 });
   preferences.set('companion.project-rules.v1', {
     key: 'companion.project-rules.v1', value: { content: 'Project fixture rules\n' }, revision: 1,
   });
@@ -597,6 +603,13 @@ export async function exerciseHostCompanion(t, ready) {
   // P3-3 / integration: a real take-over rejects a remote model route but keeps the
   // source definition. Read the resulting reason and Host limitation through the
   // same authenticated resource detail call as Desktop buddy settings.
+  const ledgerFile = createHash('sha256').update(`${endpoint}\nfixture-owner`).digest('hex') + '.json';
+  const ledger = createCompanionCloudState({ filePath: ownerScopedUserDataPath('companion-cloud', ledgerFile) });
+  assert.deepEqual(ledger.bot(actor.externalId)?.automationRestoreIssues, {
+    [unavailableKey]: 'agent-location', [retiredKey]: 'retired-review',
+  });
+  assert.deepEqual(runtime.projectAutomationRestoreIssues(actor.externalId), { [unavailableKey]: 'agent-location' },
+    'the Host settings snapshot excludes the internal retirement result before counting and labeling issues');
   const settings = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{
     ref: { collectionId: 'teammates', kind: 'bot', id: actor.externalId },
     client: { protocolVersion: 1, primitives: ['markdown'], locale: 'zh-CN' },
