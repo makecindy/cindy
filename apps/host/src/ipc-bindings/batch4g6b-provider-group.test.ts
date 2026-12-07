@@ -65,10 +65,10 @@ function identity(file: string) {
 }
 
 /** 另一个进程(桌面)写文件的方式：同目录临时文件再 rename，换 inode。 */
-function replaceAtomically(file: string, value: unknown, mode?: number) {
+function replaceAtomically(file: string, value: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.desktop-tmp';
-  fs.writeFileSync(tmp, typeof value === 'string' ? value : JSON.stringify(value), mode === undefined ? undefined : { mode });
+  fs.writeFileSync(tmp, typeof value === 'string' ? value : JSON.stringify(value));
   fs.renameSync(tmp, file);
 }
 
@@ -177,7 +177,12 @@ async function fixture(context: TestContext) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.close(); server.closeAllConnections(); });
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  });
   const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const statuses: number[] = [];
   let windowOwner = auth();
@@ -194,9 +199,9 @@ async function fixture(context: TestContext) {
   return {
     files, writes, statuses, snapshot, listProviderViews,
     /** 桌面进程的写入：不算 Host 的写。 */
-    desktopReplace(file: string, value: unknown, mode?: number) {
+    desktopReplace(file: string, value: unknown) {
       desktopWriting = true;
-      try { replaceAtomically(file, value, mode); } finally { desktopWriting = false; }
+      try { replaceAtomically(file, value); } finally { desktopWriting = false; }
     },
     command: (command: Record<string, unknown>) => proxy.invoke(PROVIDER_GROUP_COMMAND_IPC, [command]),
     release: () => { held = false; },
@@ -259,13 +264,23 @@ test('a corrupt group or binding file reads as nothing and stays on disk', async
 test('a warmed remote binding file replaced by a temporarily unreadable copy stays on disk and reads back', async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
-  const json = fs.readFileSync(f.files.remoteBindings, 'utf8');
-  f.desktopReplace(f.files.remoteBindings, json, 0o000);
-  t.after(() => { if (fs.existsSync(f.files.remoteBindings)) fs.chmodSync(f.files.remoteBindings, 0o600); });
-  assert.equal(await f.command({ action: 'session-group', sessionId: 's-remote' }), null);
-  assert.equal(fs.existsSync(f.files.remoteBindings), true);
-  fs.chmodSync(f.files.remoteBindings, 0o600);
-  assert.equal(fs.readFileSync(f.files.remoteBindings, 'utf8'), json);
+  const file = f.files.remoteBindings;
+  const json = fs.readFileSync(file, 'utf8');
+  f.desktopReplace(file, json);
+  const originalRead = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === file) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+    return originalRead(...args);
+  });
+  try {
+    assert.equal(await f.command({ action: 'session-group', sessionId: 's-remote' }), null);
+    assert.equal(fs.existsSync(file), true);
+  } finally {
+    read.mock.restore();
+  }
+  const stat = fs.statSync(file);
+  fs.utimesSync(file, stat.atime, new Date(stat.mtimeMs + 2000));
+  assert.equal(fs.readFileSync(file, 'utf8'), json);
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
   assert.deepEqual(f.writes, []);
 });

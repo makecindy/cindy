@@ -668,12 +668,22 @@ describe('provider group bindings', () => {
     expect(bindings.readProviderGroupBinding('keep-a')?.groupDeviceId).toBe('mini');
     const json = fs.readFileSync(file, 'utf8');
     try {
-      fs.writeFileSync(`${file}.next`, json, { mode: 0o000 });
+      fs.writeFileSync(`${file}.next`, json);
       fs.renameSync(`${file}.next`, file);
-      expect(bindings.readProviderGroupBinding('keep-a')).toBeNull();
-      expect(bindings.listRemoteProviderGroupBindings()).toEqual({});
-      expect(fs.existsSync(file)).toBe(true);
-      fs.chmodSync(file, 0o600);
+      const originalRead = fs.readFileSync;
+      const read = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+        if (args[0] === file) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+        return originalRead(...args);
+      });
+      try {
+        expect(bindings.readProviderGroupBinding('keep-a')).toBeNull();
+        expect(bindings.listRemoteProviderGroupBindings()).toEqual({});
+        expect(fs.existsSync(file)).toBe(true);
+      } finally {
+        read.mockRestore();
+      }
+      const stat = fs.statSync(file);
+      fs.utimesSync(file, stat.atime, new Date(stat.mtimeMs + 2000));
       expect(bindings.readProviderGroupBinding('keep-a')?.at).toBe(11);
       expect(Object.keys(bindings.listRemoteProviderGroupBindings()).sort()).toEqual(['keep-a', 'keep-b']);
       fs.writeFileSync(`${file}.next`, '{damaged');
@@ -681,8 +691,7 @@ describe('provider group bindings', () => {
       expect(bindings.listRemoteProviderGroupBindings()).toEqual({});
       expect(fs.readFileSync(file, 'utf8')).toBe('{damaged');
     } finally {
-      fs.writeFileSync(file, json, { mode: 0o600 });
-      fs.chmodSync(file, 0o600);
+      fs.writeFileSync(file, json);
     }
     expect(bindings.readProviderGroupBinding('keep-b')?.at).toBe(12);
     await bindings.writeProviderGroupBinding('keep-a', null);
