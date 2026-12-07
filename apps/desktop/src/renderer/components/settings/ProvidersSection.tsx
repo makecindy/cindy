@@ -801,6 +801,8 @@ function DetailHeader({
     : isSubscriptionProvider(provider.id) ? provider.id
       : provider.subscriptionAccountPool ?? provider.subscriptionPool ?? null;
   const subscriptionPool = subscriptionKind && provider ? provider.id : null;
+  // A source without the account list (another device's page) keeps the provider's own usage card.
+  const accountList = Boolean(subscriptionPool && subscriptionKind && can('subscriptionAccounts'));
   const openAiGroupKind = can('accountGroups') && provider && !provider.subscriptionPoolAlias ? openAiAccountGroupKind(provider) : undefined;
   const openAiGroup = pageHooks.useOpenAiAccountGroup(openAiGroupKind ? provider?.id : undefined);
   const dashboard =
@@ -816,7 +818,7 @@ function DetailHeader({
           }
         : null;
   // The usage page is the provider's, not the default account's: pooled accounts show it once in their header.
-  const cardDashboard = subscriptionPool ? null : dashboard;
+  const cardDashboard = accountList ? null : dashboard;
   const usageCard = subscription ? (
     <QuotaHoverCard
       key={JSON.stringify([
@@ -996,7 +998,7 @@ function DetailHeader({
         {detail && <div className="px-5 pb-4">{detail}</div>}
         {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} /></div>}
         {/* Pooled subscription accounts show the provider card in the default account's row. */}
-        {subscriptionPool && subscriptionKind && can('subscriptionAccounts') && (
+        {accountList && subscriptionPool && subscriptionKind && (
           <SubscriptionAccountsSection
             key={subscriptionPool}
             providerId={subscriptionPool}
@@ -1015,7 +1017,7 @@ function DetailHeader({
               providerName={provider.name} openAiAccounts={openAiGroup.accounts} onDone={openAiGroup.refresh} /> : undefined} />
         )}
         {assetModule ??
-          (subscriptionPool ? null : usageCard ? (
+          (accountList ? null : usageCard ? (
             <div
               data-testid="provider-usage-module"
               className="border-t px-1 py-2"
@@ -1050,7 +1052,10 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   const [busy, setBusy] = useState(false);
   const login = useRef<string | null>(null);
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  // Without the account list (another device's page) the catalog's connection stands as read.
+  const readsAccounts = can('subscriptionAccounts');
   useEffect(() => {
+    if (!readsAccounts) return;
     let revision = 0;
     const refresh = async () => {
       const request = ++revision;
@@ -1078,7 +1083,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       onPoolConnectionChange?.(null);
       if (login.current) void pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
     };
-  }, [providerId, onPoolConnectionChange]);
+  }, [providerId, onPoolConnectionChange, readsAccounts]);
   // The catalog already identifies saved pools. Match that layout while refreshing its accounts.
   const pooled = pool?.configured ?? (provider?.subscriptionAccountPool === providerId);
   if (!pooled) return providerId === 'anthropic'
@@ -1125,7 +1130,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     title={provider?.name ?? (providerId === 'anthropic' ? 'Anthropic' : 'OpenAI')}
     subtitle={t('subscriptionAccounts.title')}
     status={{ kind: connected ? 'connected' : 'neutral', label: t(busy ? 'settings.providers.pill.connecting'
-      : poolUnknown ? 'subscriptionAccounts.unavailable' : pool ? 'settings.providers.pill.disconnected' : 'subscriptionAccounts.signIn.checking') }}
+      : poolUnknown ? 'subscriptionAccounts.unavailable' : pool || !readsAccounts ? 'settings.providers.pill.disconnected' : 'subscriptionAccounts.signIn.checking') }}
     primaryAction={actionLabel ? { label: t(actionLabel), onClick: () => void act(), disabled: busy && !login.current } : undefined} />;
 }
 
@@ -1137,13 +1142,15 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
 function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
   provider: ProviderView; kind: SubscriptionProvider; onChanged: () => void; children?: ReactNode;
 }) {
-  const { api: pageApi } = useProvidersPageSource();
+  const { api: pageApi, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [connected, setConnected] = useState(provider.connected);
   const [unknown, setUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
+  const readsAccounts = can('subscriptionAccounts');
   useEffect(() => {
+    if (!readsAccounts) return;
     let current = true;
     const refresh = () => void pageApi.subscriptionAccounts.command({ action: 'read', providerId: provider.id })
       .then((view) => {
@@ -1155,7 +1162,7 @@ function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
     refresh();
     const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) refresh(); });
     return () => { current = false; off(); };
-  }, [provider.id, kind]);
+  }, [provider.id, kind, readsAccounts]);
   const remove = async () => {
     if (!(await confirm({
       title: t('subscriptionAccounts.placement.deleteTitle', { name: provider.name }),

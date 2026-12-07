@@ -41,7 +41,7 @@ export function RemoteProvidersPage({ management = true, ...props }: Props) {
       </div>
     );
   // An older instance keeps the previous page, exactly as it shows today.
-  if (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps))
+  if (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps, catalog.shareActions))
     return <CloudProvidersSettings {...props} management={management} />;
   if (catalog.status === 'unavailable')
     return (

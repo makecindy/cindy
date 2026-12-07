@@ -27,8 +27,8 @@ type ShareCommand = Extract<CloudProviderSettingsRequest, { op: 'share' }>['comm
 type AccountUsageReader = NonNullable<ProvidersPageSourceApi['accountUsage']>;
 
 /**
- * Reads the page needs from the instance beyond its list. An instance missing any of them keeps
- * the previous providers page, so an older computer looks as it did.
+ * Reads the page needs from the instance beyond its list, and the share's usage. An instance
+ * missing any of them keeps the previous providers page, so an older computer looks as it did.
  */
 export const REMOTE_PROVIDERS_PAGE_READS = [
   'xd',
@@ -38,8 +38,8 @@ export const REMOTE_PROVIDERS_PAGE_READS = [
   'share',
 ] as const satisfies readonly CloudProviderSettingsOp[];
 
-export function remoteProvidersPageReadable(supportedOps: readonly string[]): boolean {
-  return REMOTE_PROVIDERS_PAGE_READS.every((op) => supportedOps.includes(op));
+export function remoteProvidersPageReadable(supportedOps: readonly string[], shareActions: readonly string[]): boolean {
+  return REMOTE_PROVIDERS_PAGE_READS.every((op) => supportedOps.includes(op)) && shareActions.includes('insights');
 }
 
 /** The parts this read-only page shows, each only when the instance answers its read. */
@@ -356,9 +356,8 @@ function readOnlyShareSource(catalog: { current: Catalog }, received: ReceivedSn
     received,
     readOnly: true,
     command: (async (command: ShareCommand) => {
-      const reads: string[] = ['get-credential-consent'];
-      if (catalog.current.shareActions.includes('insights')) reads.push('insights');
-      if (!reads.includes(command.action)) throw new Error('[UNSUPPORTED] read-only providers page of another device');
+      if (command.action !== 'get-credential-consent' && command.action !== 'insights')
+        throw new Error('[UNSUPPORTED] read-only providers page of another device');
       return (await catalog.current.send({ op: 'share', command })).value;
     }) as ProviderShareSource['command'],
   };

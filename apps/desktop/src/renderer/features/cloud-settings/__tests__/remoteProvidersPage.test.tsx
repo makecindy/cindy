@@ -62,6 +62,7 @@ vi.mock('@/hooks/useXdAssetPrimaryAction', spyModule(['useXdAssetPrimaryAction']
 vi.mock('@/hooks/useControllableDevices', spyModule(['useControllableDevices']));
 vi.mock('@/hooks/useDevicesProviders', spyModule(['useDevicesProviders']));
 vi.mock('@/components/settings/SubscriptionPlacement', spyModule(['useSubscriptionPlacementTargets']));
+vi.mock('@/components/settings/useProviderSubscriptionCard', spyModule(['useDeviceProviderSubscriptionCard']));
 
 import { RemoteProvidersPage } from '../RemoteProvidersPage';
 import {
@@ -99,6 +100,7 @@ import * as xdAssetPrimaryActionModule from '@/hooks/useXdAssetPrimaryAction';
 import * as controllableDevicesModule from '@/hooks/useControllableDevices';
 import * as devicesProvidersModule from '@/hooks/useDevicesProviders';
 import * as subscriptionPlacementModule from '@/components/settings/SubscriptionPlacement';
+import * as subscriptionCardModule from '@/components/settings/useProviderSubscriptionCard';
 import { CLOUD_PROVIDER_SETTINGS_CHANNEL, CLOUD_PROVIDER_SETTINGS_OPS } from '../../../../shared/cloudProviderSettings';
 
 const DEVICE = 'cloud-device-1';
@@ -337,9 +339,12 @@ describe('remote providers page source', () => {
   });
 
   it('keeps the previous page for an instance missing a read the page needs', () => {
-    expect(remoteProvidersPageReadable(allOps)).toBe(true);
+    const shareActions = ['received', 'get-credential-consent', 'insights'];
+    expect(remoteProvidersPageReadable(allOps, shareActions)).toBe(true);
     for (const op of REMOTE_PROVIDERS_PAGE_READS)
-      expect(remoteProvidersPageReadable(allOps.filter((item) => item !== op)), op).toBe(false);
+      expect(remoteProvidersPageReadable(allOps.filter((item) => item !== op), shareActions), op).toBe(false);
+    // The share's usage: the previous page reads it on this computer for an instance without it.
+    expect(remoteProvidersPageReadable(allOps, ['received', 'get-credential-consent'])).toBe(false);
   });
 });
 
@@ -430,6 +435,25 @@ describe('remote providers page', () => {
         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
       }
     });
+  });
+
+  it("keeps a subscription's usage card without its account list", async () => {
+    const card = vi.mocked(subscriptionCardModule.useDeviceProviderSubscriptionCard);
+    card.mockImplementation((provider) => (provider?.id === 'openai' ? { windows: [], emptyText: 'Usage on Cloud' } : null));
+    try {
+      // Signed out of every account and kept in the list.
+      const pooled = { ...openai, connected: false, removed: false, subscriptionAccountPool: 'openai' } as ProviderView;
+      renderPage([xd, pooled], 'openai');
+      await screen.findByTestId('provider-detail-scroll');
+      await settle();
+      expect(within(screen.getByTestId('provider-usage-module')).getByText('Usage on Cloud')).toBeTruthy();
+      // The account list is not read here: the header shows the list's connection, with no retry.
+      expect(screen.getByText('settings.providers.pill.disconnected')).toBeTruthy();
+      expect(screen.queryByText('subscriptionAccounts.unavailable')).toBeNull();
+      expect(screen.queryByText('subscriptionAccounts.signIn.retry')).toBeNull();
+    } finally {
+      card.mockReset();
+    }
   });
 
   it('shows the instance list and Cindy AI state', async () => {
