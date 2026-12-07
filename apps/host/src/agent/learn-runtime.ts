@@ -238,6 +238,11 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     recover() {
       if (!deps.isReady() || deps.isOwnerBoundaryPending()) return;
       const owner = deps.readOwnerStamp();
+      for (const [ownerId, previous] of retiring) {
+        if (ownerId === owner.dataOwnerId) continue;
+        const retry = previous.draining?.catch(() => drain(previous)) ?? drain(previous);
+        void retry.catch(() => deps.log.warn('Previous Learn owner retirement is pending'));
+      }
       return writer(owner).then(() => undefined, error => {
         if (matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp()) && !isIpcError(error)) {
           deps.log.warn('Learn recovery is pending');

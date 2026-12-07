@@ -30,6 +30,12 @@ interface LearnInput {
 export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () => void): LearnTurnDriver {
   return {
     revisionActive: (session, event) => input.learnRevisionActive(session, event),
+    async retireRevision(session) {
+      if (!('close' in session) || typeof session.close !== 'function') {
+        throwIpcError('PRECONDITION_FAILED', 'Learn revision session closure cannot be confirmed');
+      }
+      await session.close();
+    },
     discardRevision: (session, discard, assertAuthorized) => input.discardLearnRevision(session, () => {
       assertWritable();
       assertAuthorized?.();
