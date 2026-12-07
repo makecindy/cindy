@@ -387,6 +387,32 @@ it.each([undefined, 'controlled-host'])('saves and reopens a model offered by th
   expect(picker().active).toEqual({ providerId: engine.providerId, modelId: 'sample-model', effort: 'high' });
 });
 
+// A merged provider pick emits the concrete ACP model and attaches its route in the same click.
+it('retains the merged plugin route when saving a companion model', () => {
+  const engine = {
+    key: 'sample:engine', providerId: 'acp-plugin:sample:engine', ghostId: 'sample', harnessId: 'engine',
+    name: 'Sample', availability: { state: 'available' }, models: [{ id: 'sample-model', displayName: 'Sample Model' }],
+  };
+  pluginEngineState.local = [engine];
+  const onChange = vi.fn();
+  const view = render(<BotModelChainEditor value={[]} onChange={onChange} />);
+  const picker = modelSelectorProps.mock.lastCall![0];
+  const selection = { providerId: engine.providerId, modelId: 'sample-model', effort: 'high' };
+
+  picker.pluginEngines.onSelect(selection);
+  picker.modelGroups.onAttach({ type: 'route', id: 'plugin-source' }, selection.effort);
+
+  const concreteModel = {
+    harness: 'acp', providerId: engine.providerId, model: 'sample-model', effort: 'high', fastMode: false,
+  };
+  const saved = onChange.mock.lastCall![0];
+  expect(saved).toEqual([{ ...concreteModel, modelGroup: 'plugin-source' }]);
+  view.rerender(<BotModelChainEditor value={saved} onChange={onChange} />);
+
+  modelSelectorProps.mock.lastCall![0].pluginEngines.onSelect({ ...selection, effort: 'medium' });
+  expect(onChange).toHaveBeenLastCalledWith([{ ...concreteModel, effort: 'medium' }]);
+});
+
 // 依据：伙伴模型列表与会话模型列表一致，本机未安装对应插件时也能列出、选择并回显同账号远程电脑和好友分享的插件供应商。
 // 覆盖缺口：BotModelChainEditor 此前只读本机 usePluginEngines，且选中插件引擎时清空 agentDeviceId。
 // 最小失败输入：本机无插件，仅存在一条 share:friend 插件分享与一台在线同账号电脑；tier：unit。
