@@ -157,7 +157,6 @@ export function localizeAgentStatus(status: string, t: TFunction): string {
     return t('ccAgent.agentStatus.runningTool', { tool: runningTool[1] });
   }
 
-  // Pi prefixes the verb (`Running bash…`), unlike Claude Code / Codex which suffix it.
   const prefixedRunningTool = trimmedStatus.match(/^running (.+?)(?:\.{3}|…)$/i);
   if (prefixedRunningTool) {
     return t('ccAgent.agentStatus.runningTool', { tool: prefixedRunningTool[1] });

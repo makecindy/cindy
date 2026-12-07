@@ -161,26 +161,11 @@ export interface PiTranslateContext {
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
   lastRunningStatus: string;
-  /**
-   * send 入口推的 turn-start 昵称短语是否还占着状态条。
-   *
-   * 该短语负责覆盖「按下发送 → pi 首个事件」的空白期; 首个真正的阶段事件(思考/生成/工具)
-   * 才换掉它, `agent_start` 这类仅表示运行开始的帧不该把昵称杀掉。
-   */
   turnStartPhraseActive: boolean;
-  /** 上一次进行中推送的墙钟时刻, 用于阶段最短驻留。 */
   lastStatusPushAt: number;
-  /**
-   * 当前 assistant 消息已推过的阶段。
-   *
-   * 流式 delta 每帧都会进来, 靠它保证同一阶段只推一次; 工具开始时重置, 下一条消息
-   * 重新判定思考/正文。
-   */
   streamPhase: 'thinking' | 'generating' | null;
-  /** 驻留窗内被推迟的阶段文案; 窗口结束后补发。 */
   deferredStatusText: string | null;
   deferredStatusTimer: ReturnType<typeof setTimeout> | null;
-  /** 进行中工具各自占用的状态文案: 结束后才能判断它是否还能再出现。 */
   activeToolStatusById: Map<string, string>;
   generationDurationMs: number;
   generationOpenAt: number;
@@ -224,13 +209,6 @@ export function setPiTranslateModel(
 
 export const PI_DEFAULT_RUNNING_STATUS = 'Working…';
 
-/**
- * 分阶段进行中文案 —— 与 Claude Code / Codex 完全同一套措辞。
- *
- * 桌面文案层 (localizeAgentStatus 的 STATUS_KEYS)、状态动画、移动端与通知都只认这套词;
- * pi 以前无论思考、生成还是改文件都只推 `Working…`, 于是 pi 用户整轮只看得到泛化的
- * 「正在工作…」。这里补齐词汇表, 让三套 harness 的状态条读起来一致。
- */
 const PI_STATUS_THINKING = 'Thinking...';
 const PI_STATUS_GENERATING = 'Generating...';
 const PI_STATUS_EDITING_FILES = 'Editing files...';
@@ -239,19 +217,12 @@ const PI_STATUS_GENERATING_IMAGE = 'Generating image...';
 const PI_STATUS_SPAWNING_AGENT = 'Spawning agent...';
 const PI_STATUS_COMPACTING = 'Compacting...';
 
-/**
- * 阶段最短驻留: 思考→正文的切换常在几十毫秒内发生, 不加下限会让文案在动画浮现到一半
- * 时被改写, 看起来是闪烁。低于下限的切换不推送, 下一个流式 delta 会自然补上。
- */
 const PI_STATUS_MIN_DWELL_MS = 300;
 
-/** 归入「正在编辑文件」的工具名(pi 内置工具全是小写)。 */
 const PI_EDIT_FILE_TOOLS = new Set(['write', 'edit', 'multiedit', 'multi_edit', 'apply_patch', 'applypatch']);
 
-/** 归入「正在搜索网页」的工具名。本地 grep/glob 不算联网检索, 不在名单里。 */
 const PI_WEB_TOOLS = new Set(['web_fetch', 'web_search', 'webfetch', 'websearch', 'fetch', 'search']);
 
-/** 归入「正在生成图片」的工具名。 */
 const PI_IMAGE_TOOLS = new Set(['generate_image', 'image_generation', 'imagegen', 'generateimage']);
 
 export function createPiTranslateContext(
@@ -406,9 +377,6 @@ function settlePiRun(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
   clearDeferredPhaseStatus(ctx);
   ctx.activeToolStatusById.clear();
-  // 本轮锁存的文案不能带进下一轮: 自动、定时与派单入口不会经过 send() 推送昵称短语,
-  // 残留的 latch 会让下一轮首个阶段跳过驻留窗, message_start 还会把上一轮的短语
-  // 当成当前状态重新推出去。
   ctx.turnStartPhraseActive = false;
   ctx.streamPhase = null;
   ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
@@ -500,13 +468,6 @@ export function pushPiTurnStartReset(
   pushStatus(queue, ctx, 'Done', false);
 }
 
-/**
- * 推一个阶段文案(思考中 / 生成中 / 具体工具)。
- *
- * 两道防抖缺一不可: 同名文案重复推会把状态条刷成洪水, 阶段切换无下限则会在动画
- * 浮现到一半时被改写, 看起来像闪烁。
- */
-/** 丢掉排队中的阶段文案: 阶段已被新文案顶替, 或整轮结束, 它都不该再出现。 */
 function clearDeferredPhaseStatus(ctx: PiTranslateContext): void {
   if (ctx.deferredStatusTimer) {
     clearTimeout(ctx.deferredStatusTimer);
@@ -545,13 +506,9 @@ function pushPiPhaseStatus(
     clearDeferredPhaseStatus(ctx);
     return;
   }
-  // turn-start 昵称短语不被驻留下限拦: 它本来就只该占住空白期。
   if (!ctx.turnStartPhraseActive) {
     const elapsed = Date.now() - ctx.lastStatusPushAt;
     if (elapsed < PI_STATUS_MIN_DWELL_MS) {
-      // 被驻留窗拦下的切换不能直接丢: 调用方已经把阶段状态机推进了, 同一阶段的后续
-      // delta 不会再触发推送, 丢掉就等于整段停在旧文案上(例如思考一闪而过之后, 十秒
-      // 的正文仍在显示「正在思考…」)。推迟到窗口结束再补发。
       scheduleDeferredPhaseStatus(queue, ctx, text, PI_STATUS_MIN_DWELL_MS - elapsed);
       return;
     }
@@ -562,7 +519,6 @@ function pushPiPhaseStatus(
   pushStatus(queue, ctx, text, true);
 }
 
-/** 把 pi 的工具名翻成阶段文案(与 Claude Code / Codex 同一套措辞); 无法归类时保留工具名。 */
 function piToolStatusText(toolName: string): string {
   const name = toolName.toLowerCase();
   if (PI_EDIT_FILE_TOOLS.has(name)) return PI_STATUS_EDITING_FILES;
@@ -585,7 +541,6 @@ function pushStatus(
   },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
-  // 整轮已收口, 排队中的阶段文案不得在结束后把状态条重新点亮。
   else clearDeferredPhaseStatus(ctx);
   queue.push({
     type: 'status',
@@ -995,10 +950,6 @@ function translatePiEventInternal(
       ctx.workerDispatched = false;
       ctx.streamStopTokenByIndex.clear();
       ctx.streamPhase = null;
-      // 不在这里推 'Working…': send() 入口的 turn-start 短语负责这段空白期,
-      // agent_start 只表示运行开始, 没有任何可展示的阶段信息。
-      // 但自动续跑 / 定时触发等不经 send 的路径没有短语, 此时给一个阶段文案,
-      // 否则状态条会停在上一轮的 'Done' 直到首个 delta 到达。
       if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
       return;
     }
@@ -1023,15 +974,8 @@ function translatePiEventInternal(
       const bridgedPriceVariant = priceVariantFromServiceTier(message?.usage?.service_tier);
       ctx.pendingPriceVariants.push(bridgedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard');
       startPiGenerationHeartbeat(ctx);
-      // The speed clock runs from the first streamed block, not from here: the wait for
-      // the first byte is not generation.
-      // Activity may advance before usage; the rate retains the last completed sample.
       ctx.streamPhase = null;
-      // 新请求开始: 上一请求挂着的阶段补发已过期。留着它会在等首字节时
-      // 把状态条闪回一个早已结束的旧阶段 (例如刚跑完的工具)。
       clearDeferredPhaseStatus(ctx);
-      // 文案不变 (保留 turn-start 短语或上一阶段), 但要把 generationActive 推给 UI:
-      // 分级计时 / 采样都靠这条 status 判断“这一轮模型请求已开始”。
       pushStatus(queue, ctx, ctx.lastRunningStatus, true);
       return;
     }
@@ -1041,8 +985,6 @@ function translatePiEventInternal(
       if (!delta || typeof delta.type !== 'string') return;
       if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
       observePiTokenSpeed(delta, queue, ctx);
-      // 首个思考/正文 delta 才推阶段: message_start 时还分不出是哪种, 提前猜会让
-      // 不思考的模型先闪一下'Thinking…'。
       if (delta.type === 'thinking_delta' && ctx.streamPhase !== 'thinking') {
         ctx.streamPhase = 'thinking';
         pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
@@ -1147,10 +1089,6 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      // 结算用量必须随一次 status 出去: 本消息之后再没有它的用量帧, 不推的话后面
-      // 只跑工具、不生成正文的阶段会一直显示这条消息之前的 token 数。
-      // 结算文案取当前真实阶段: 驻留窗拦下的新阶段已经发生, 回落到旧文案会让
-      // 整条消息的结算停在上一个阶段(快速回包时停在「正在思考…」)。
       const settledStatusText = ctx.deferredStatusText ?? ctx.lastRunningStatus;
       clearDeferredPhaseStatus(ctx);
       pushStatus(queue, ctx, settledStatusText, true);
@@ -1257,14 +1195,9 @@ function translatePiEventInternal(
 
     case 'tool_execution_end': {
       const toolUseId = String(event.toolCallId ?? '');
-      // 工具已结束, 它的运行文案不能再出现: 驻留窗里挂着的补发要撤销, 让下一次请求
-      // 重推的 lastRunningStatus 也不能还停在这句「正在运行 X…」上。
       const finishedToolStatus = toolUseId ? ctx.activeToolStatusById.get(toolUseId) : undefined;
       if (toolUseId) ctx.activeToolStatusById.delete(toolUseId);
       if (finishedToolStatus && ![...ctx.activeToolStatusById.values()].includes(finishedToolStatus)) {
-        // 工具在驻留窗内开始又结束: 补发被撤销后 lastRunningStatus 还停在上一个阶段
-        // (例如「正在生成…」), 下一轮 message_start 会把它重新推出来, 慢请求看起来还在生成。
-        // 工具阶段被撤销后回到等待模型的阶段文案。
         const cancelledDeferred = ctx.deferredStatusText === finishedToolStatus;
         if (cancelledDeferred) clearDeferredPhaseStatus(ctx);
         if (cancelledDeferred || ctx.lastRunningStatus === finishedToolStatus) {
@@ -1534,8 +1467,6 @@ function translatePiEventInternal(
     case 'compaction_end': {
       const compact = ctx.activeCompaction;
       ctx.activeCompaction = null;
-      // 压缩收尾必须把文案切走: 之后的 message_start 只重推 lastRunningStatus, 若它仍是
-      // Compacting..., 整个等待期都会停在「正在压缩…」。失败/取消同样要切。
       if (ctx.lastRunningStatus === PI_STATUS_COMPACTING) ctx.lastRunningStatus = PI_STATUS_THINKING;
       const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
       const background = !belongsToCurrentTurn || (compact?.background ?? !ctx.isStreaming);
@@ -1641,8 +1572,6 @@ function translatePiEventInternal(
       if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
       } else if (hasCurrentSnapshot && appendToTurn) {
-        // A compaction is not a turn terminal. Publish the lower watermark now,
-        // using the applied runtime window and keeping subsequent tools alive.
         pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
       }
       return;

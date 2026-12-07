@@ -2123,7 +2123,6 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '你好' } }), queue, ctx);
       vi.advanceTimersByTime(500);
       translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'e-1', toolName: 'edit', args: {} }), queue, ctx);
-      // heartbeat 采样会把当前阶段重推几次，阶段序列按去重后的顺序断言。
       expect(statuses()[0]).toBe('Thinking...');
       expect(statuses().filter((s) => s !== 'Thinking...')).toEqual(['Generating...', 'Editing files...']);
       expect(statuses()).not.toContain(PI_DEFAULT_RUNNING_STATUS);
@@ -2142,12 +2141,9 @@ describe('pi translator', () => {
         .map((e) => (e.data as { status: string }).status);
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
-      // 思考阶段刚推过 100ms 就开始出正文: 驻留窗把切换拦下。
       vi.advanceTimersByTime(100);
       translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '正文' } }), queue, ctx);
       expect(statuses()).not.toContain('Generating...');
-      // 窗口结束必须补发: 该阶段的后续 delta 不会再触发推送, 丢掉就等于整段正文
-      // 都停在「正在思考…」。
       vi.advanceTimersByTime(200);
       expect(statuses().at(-1)).toBe('Generating...');
     } finally {
@@ -2184,8 +2180,6 @@ describe('pi translator', () => {
         queue,
         ctx,
       );
-      // 压缩收尾若把 lastRunningStatus 留在 Compacting..., 下一个请求开始时会把
-      // 「正在压缩…」重新点亮, 整个等待期都停在压缩文案上。
       expect(ctx.lastRunningStatus).toBe('Thinking...');
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
@@ -2207,18 +2201,13 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
       translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '先说一句话' } }), queue, ctx);
-      // 驻留窗过了才落到正文阶段文案上。
       vi.advanceTimersByTime(300);
       expect(statuses().at(-1)).toBe('Generating...');
-      // 20ms 后就开始并结束一个短工具: 它的运行文案被驻留窗排进了补发队列。
       vi.advanceTimersByTime(20);
       translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-short', toolName: 'bash', args: {} }), queue, ctx);
       translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-short', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
-      // 补发到点后不能把已经结束的工具点亮成「正在运行 bash…」。
       vi.advanceTimersByTime(500);
       expect(statuses().filter((s) => s.includes('bash'))).toEqual([]);
-      // 工具阶段被撤销后, 下一次请求开始时不能再推上一阶段(「正在生成…」),
-      // 否则模型等首个 token 的整段时间会看起来还在生成。
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
       expect(statuses().at(-1)).toBe('Thinking...');
@@ -2241,8 +2230,6 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-long', toolName: 'bash', args: {} }), queue, ctx);
       expect(statuses().at(-1)).toContain('bash');
       translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-long', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
-      // 工具跑完后的下一轮请求只重推 lastRunningStatus: 它若还停在工具文案,
-      // 等首字节的十几秒就会一直显示「正在运行 bash…」。
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
       expect(statuses().at(-1)).not.toContain('bash');
@@ -2259,7 +2246,6 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
       expect(ctx.turnStartPhraseActive).toBe(false);
-      // 自动、定时与派单入口不经过 send(), 下一轮直接从 agent_start 开始。
       events.length = 0;
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start' }), queue, ctx);
