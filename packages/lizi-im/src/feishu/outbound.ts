@@ -582,6 +582,10 @@ function thrownBusinessCode(err: unknown): number | undefined {
   return typeof nested === 'number' ? nested : undefined;
 }
 
+class UnsentMessageReceipt extends Error {
+  constructor() { super('[feishu/outbound] receipt preparation failed before message POST'); }
+}
+
 class RejectedMessagePost extends Error {
   constructor(readonly code: number, message = '[feishu/outbound] message rejected: ' + code) { super(message); }
 }
@@ -622,24 +626,29 @@ async function createMessage(
     const legacyKey = topicKey ? createHash("sha256").update(JSON.stringify([replyFileIdentity(), topicKey])).digest("hex") : undefined;
     const receiptKey = legacyKey ? createHash("sha256").update(JSON.stringify([legacyKey, digest])).digest("hex") : undefined;
     if (topicReceipts && receiptKey && target.expectedThread) {
-      const legacy = topicReceipts.get(legacyKey!);
-      const previous = topicReceipts.get(receiptKey) ?? (legacy?.digest === legacyDigest ? legacy : undefined);
-      if (previous) {
-        if (!previous.messageId) throw new Error('[feishu/outbound] topic delivery requires reconciliation; no message receipt, no automatic resend');
-        try {
-          const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
-          ensureClient();
-          const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
-          if ((read.code && read.code !== 0) || message?.chat_id !== target.expectedThread.chatId ||
-              message.thread_id !== target.expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
-          topicReceipts.remove(previous.key);
-          if (previous.digest === digest || previous.digest === legacyDigest) return { messageId: previous.messageId };
-        } catch {
-          ensureClient();
-          throw new UnverifiedMessageReceipt(previous.messageId);
+      try {
+        const legacy = topicReceipts.get(legacyKey!);
+        const previous = topicReceipts.get(receiptKey) ?? (legacy?.digest === legacyDigest ? legacy : undefined);
+        if (previous) {
+          if (!previous.messageId) throw new UnverifiedMessageReceipt('');
+          try {
+            const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
+            ensureClient();
+            const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
+            if ((read.code && read.code !== 0) || message?.chat_id !== target.expectedThread.chatId ||
+                message.thread_id !== target.expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
+            topicReceipts.remove(previous.key);
+            if (previous.digest === digest || previous.digest === legacyDigest) return { messageId: previous.messageId };
+          } catch {
+            ensureClient();
+            throw new UnverifiedMessageReceipt(previous.messageId);
+          }
         }
+        topicReceipts.put({ key: receiptKey, digest });
+      } catch (err) {
+        if (err instanceof UnverifiedMessageReceipt) throw err;
+        throw new UnsentMessageReceipt();
       }
-      topicReceipts.put({ key: receiptKey, digest });
     }
     const inThread = target.replyInThread === true;
     let res: { code?: number; data?: { message_id?: string; thread_id?: string; chat_id?: string } };
@@ -1814,7 +1823,7 @@ async function sendFileSourceToTarget(
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendFile SEND_FAIL: ${msg}`);
     const rejected = rejectedMessagePost(err);
-    return { ok: false, reason: rejected ? `SEND_REJECTED:${rejected.code}` : 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
+    return { ok: false, reason: err instanceof UnsentMessageReceipt ? 'UPLOAD_FAIL' : rejected ? `SEND_REJECTED:${rejected.code}` : 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }
 
@@ -2234,6 +2243,6 @@ async function sendImageMessage(
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendImageMessage failed: ${msg}`);
     const rejected = rejectedMessagePost(err);
-    return { ok: false, reason: rejected ? `SEND_REJECTED:${rejected.code}` : posting ? 'SEND_FAIL' : 'UPLOAD_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
+    return { ok: false, reason: err instanceof UnsentMessageReceipt ? 'UPLOAD_FAIL' : rejected ? `SEND_REJECTED:${rejected.code}` : posting ? 'SEND_FAIL' : 'UPLOAD_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }

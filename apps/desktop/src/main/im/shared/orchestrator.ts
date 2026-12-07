@@ -68,6 +68,9 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     }
     return;
   }
+  if ((source === 'other-task' || source === 'scheduled-followup') && request) {
+    for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
+  }
   const generation = captureImAccountGeneration();
   if (generation === null || ![...registry.values()].some((o) => o.adapter.im.getStatus().kind === 'connected')) return;
   const [row] = await getDbClient().drizzle.select().from(sessionsTable)
@@ -77,7 +80,6 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     const input = await readFeishuReplyInput(request.sessionId, request.clientId);
     if (!isImAccountGenerationCurrent(generation)) return;
     if (input?.feishuReply) {
-      for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
       for (const { adapter, turnRunner } of registry.values()) {
         if (adapter.im.getStatus().kind !== 'connected' || !adapter.resolveReplyInput) continue;
         const route = await adapter.resolveReplyInput(session.id, input);

@@ -118,6 +118,18 @@ describe('background output route recovery', () => {
     }), source);
   });
 
+  it.each(['other-task', 'scheduled-followup'].flatMap(source => ['connecting', 'disconnected', 'no-account', 'missing-row', 'changed-generation'].map(earlyReturn => ({ source, earlyReturn }))))('suppresses cached routes before an input-bound early return (%j)', async ({ source, earlyReturn }) => {
+    const request = { sessionId: session.id, clientId: 'topic-A' };
+    if (earlyReturn === 'connecting' || earlyReturn === 'disconnected') mocks.status.mockReturnValue({ kind: earlyReturn });
+    if (earlyReturn === 'no-account') mocks.capture.mockReturnValue(null);
+    if (earlyReturn === 'missing-row') mocks.limit.mockResolvedValue([]);
+    if (earlyReturn === 'changed-generation') mocks.current.mockReturnValue(false);
+    await withChannelTurnSource(session.id, source as 'other-task' | 'scheduled-followup', () => publishChannelTurn(session, 'starting'), request);
+    expect(mocks.attach).not.toHaveBeenCalled();
+    expect(mocks.note.mock.calls.length).toBeGreaterThan(1);
+    expect(mocks.note.mock.calls.every(call => call[0] === session && call[1] === 'local-only')).toBe(true);
+  });
+
   it('preserves the inbound private-topic route on an unmarked start', async () => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, feishuOpenId: 'feishu-topic:om_root:omt_topic:oc_private', imUserId: 'ou_owner' }]);
     mocks.attach.mockImplementationOnce(() => { throw new Error('reply address cannot be rebound'); });
