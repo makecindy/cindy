@@ -360,8 +360,8 @@ describe('OrcaWorkerPanel worker on another computer', () => {
   });
 
   // PR #6787: the work computer no longer depends on the Lead's Agent location.
-  // Exercise the real panel's dialog contract, retaining SSH/controlled limits.
-  it('offers execution devices for a confirmed local Lead independently of its Agent location', () => {
+  // Exercise the real panel's dialog contract, retaining SSH/shared/unresolved limits.
+  it('offers execution devices for a confirmed local or controlled Lead independently of its Agent location', () => {
     const { rerender } = render(
       <OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId={null} viewVisible />,
     );
@@ -369,6 +369,10 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId={null} sshRemote viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId={null} viewVisible />);
+    expect(mocks.createProps.executionDevicesEnabled).toBe(true);
+    rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId={null} sshRemote viewVisible />);
+    expect(mocks.createProps.executionDevicesEnabled).toBe(false);
+    rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={sharedTaskHostPeer('st-1', 'dev-1')} viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId="agent-pc" viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(true);

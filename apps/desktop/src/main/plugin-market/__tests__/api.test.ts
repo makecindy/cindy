@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { createDesktopPluginMarketApi } from '../api.desktop';
+import sceneFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/scene-wire.v3.json';
 
 const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
 
@@ -189,6 +190,40 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
 function httpError(status: number) {
   return Object.assign(new Error(`请求失败 (${status})`), { code: status === 0 ? 'NETWORK_ERROR' : `HTTP_${status}`, statusCode: status });
 }
+
+describe('task scene index transport', () => {
+  // Unit, D6: pages are sparse (including an empty intermediate page). A read accepts no matching inputs.
+  it('sends only the fixed index route and opaque pagination parameters', async () => {
+    const fetcher = vi.fn();
+    for (const page of sceneFixture.ranking.pages) fetcher.mockResolvedValueOnce(page);
+    const api = new PluginMarketApi(fetcher, () => '2.0.0');
+    expect(await api.sceneIndex(() => {})).toEqual(sceneFixture.ranking.pages.map(page => page.plugins).flat());
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      '/api/plugins/catalog/scene-index?limit=50',
+      '/api/plugins/catalog/scene-index?limit=50&cursor=opaque-page-two',
+      '/api/plugins/catalog/scene-index?limit=50&cursor=opaque-page-three',
+    ]);
+    for (const [, options] of fetcher.mock.calls) {
+      expect(options.body).toBeUndefined();
+      expect(options.headers['x-cindy-version']).toBe('2.0.0');
+    }
+  });
+
+  it('memoizes a missing route without requesting the legacy catalog', async () => {
+    const fetcher = vi.fn().mockRejectedValue(httpError(404));
+    const api = new PluginMarketApi(fetcher);
+    expect(await api.sceneIndex(() => {})).toEqual([]);
+    expect(await api.sceneIndex(() => {})).toEqual([]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a partial index when the task-device account changes', async () => {
+    const fetcher = vi.fn().mockResolvedValue(sceneFixture.ranking.pages[0]);
+    const guard = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('scope changed'); });
+    await expect(new PluginMarketApi(fetcher).sceneIndex(guard)).rejects.toThrow('scope changed');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
 
 /** 模拟尚未部署 v7.5 读取接口的旧 plugin-server。 */
 function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (path) => {

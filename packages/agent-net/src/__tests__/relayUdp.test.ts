@@ -557,11 +557,13 @@ it('gates relay UDP admission on full-size probe, never blames hop 1 when probe 
   expect(path.send('member', new Uint8Array(100))).toBe(true);
 
   // Now hop 1 actually breaks (VPN enabled mid-session): anomaly triggers probe, probe fails -> switches to WS immediately.
+  // Less than STALL_WINDOW_MS (60s) of sustained bidirectional progress passed since the previous suspension,
+  // so the probe ACK must NOT have wiped the backoff tier — cooldown escalates to tier 1 (30s).
   answerProbes = false;
   step(4_000);
   path.noteStall(); path.noteStall();
   step(3_000);
-  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[0] });
+  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[1] });
   expect(path.send('member', new Uint8Array(100))).toBe(false);
 
   // Turning VPN off (networkChanged) immediately clears suspension and re-probes back to UDP within 1s.
@@ -1084,4 +1086,334 @@ it('compares direct round trips only on the direct address a switch would use', 
   expect(directProbes).toEqual([[0, '192.0.2.10']]);
   expect(preferRelay).toEqual([[30, true]]);
   router.stop();
+});
+
+/** 测试价值（弱网优化 PR-5：中转 UDP 震荡退避与多窗持续健康复位）
+ * - 生产入口与可观察结果：`RelayUdpPath` 在支持 `udp-relay-probe-v1` 的中继下，单次探针成功仅恢复试跑不清零退避档位；
+ *   反复短暂恢复后再次失败时，冷却必须沿 `RELAY_UDP_PROBE_COOLDOWNS_MS`（15s→30s→60s→120s→300s）逐级拉长；
+ *   只有持续跨过 60 秒且至少 3 个互不重叠健康窗口的双向确认，或显式 `networkChanged()`，才允许清零退避档位。
+ * - Bug／规则依据：2026-12-07 航班弱网日志实测 Mac Studio 3 小时内切换中转 UDP 47 次、46 次因 unacked-sends 退回 WS，
+ *   周期 ~30s；根因是 `acknowledgeProbe()` 立刻清零 `suspensions = 0` 且 `observeSendWindow()` 在高重传窗口落入健康推进分支。
+ * - 现有覆盖缺口：已有用例仅测旧中继（无探针）下的 60s 恢复，未覆盖带探针中继的连续阶梯拉长、高重传窗口打断、
+ *   以及孤立单次突发不误重置。
+ * - 最小失败输入：1) 带探针中继反复 probe-ack 后 <60s 再次探针失败；2) 60s 内 3 个独立 5s 双向健康窗口；3) 最高档下调 `networkChanged()`。
+ * - tier：unit（假计时器）。
+ */
+it('escalates probe-supported relay UDP backoff across short flaps, resets only after sustained multi-window progress or networkChanged', async () => {
+  fakeTimers();
+  const credentials: UdpRelayCredentials = { session: new Uint8Array(8).fill(31), key: new Uint8Array(32).fill(32), probe: true };
+  const memberHash = udpRelayPeerHash('member');
+  let answerProbes = false;
+  const counters = { retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const { path, sent, registrations } = open(credentials, { relayedSendCounters: () => ({ ...counters }) });
+  let cursor = 0;
+  const pump = () => {
+    const batch = sent.slice(cursor);
+    cursor = sent.length;
+    for (const packet of batch) {
+      const reg = verifyUdpRegister(packet, credentials.key);
+      if (reg) {
+        const proven = !!reg.cookie && Buffer.from(reg.cookie).equals(COOKIE);
+        path.intercept(encodeUdpRegisterAck(credentials, reg.counter, proven, COOKIE));
+        continue;
+      }
+      const probe = verifyUdpProbe(packet, credentials.key);
+      if (probe && answerProbes) {
+        path.intercept(encodeUdpProbeAck(credentials, probe.counter, probe.size));
+      }
+    }
+  };
+  const step = (ms: number) => { for (let t = 0; t < ms; t += 250) { vi.advanceTimersByTime(250); pump(); } };
+  const reply = () => path.intercept(encodeUdpDown(credentials.key, memberHash, Uint8Array.of(9)));
+
+  await vi.waitFor(() => expect(registrations().length).toBeGreaterThanOrEqual(1));
+  pump(); pump();
+
+  // Repeated brief probe recoveries followed by quick failure must escalate through every tier up to 300s.
+  for (let tier = 0; tier < RELAY_UDP_PROBE_COOLDOWNS_MS.length; tier++) {
+    answerProbes = false;
+    if (tier > 0) {
+      step(4_000);
+      path.noteStall(); path.noteStall();
+    }
+    step(3_000);
+    expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[tier] });
+
+    // Recover via probe at cooldown expiry, send a short 10s healthy burst (< 60s), then fail again on next loop.
+    answerProbes = true;
+    step(RELAY_UDP_PROBE_COOLDOWNS_MS[tier] + 1_000);
+    expect(path.suspension).toBeNull();
+    expect(path.send('member', new Uint8Array(1_200))).toBe(true);
+    for (let s = 0; s < 10; s++) {
+      step(1_000);
+      path.send('member', new Uint8Array(1_200));
+      counters.sent += 2;
+      counters.acknowledgedBytes += 2_400;
+      reply();
+    }
+  }
+
+  // While at max tier (300s), sustained bidirectional progress across >= 3 distinct 5s windows spanning >= 60s resets to tier 0.
+  for (let s = 0; s < 65; s++) {
+    step(1_000);
+    path.send('member', new Uint8Array(1_200));
+    counters.sent += 2;
+    counters.acknowledgedBytes += 2_400;
+    reply();
+  }
+  answerProbes = false;
+  step(4_000);
+  path.noteStall(); path.noteStall();
+  step(3_000);
+  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[0] });
+
+  // Escalate to tier 1 (30s), then verify networkChanged() immediately clears suspension and resets backoff to tier 0.
+  answerProbes = true;
+  step(RELAY_UDP_PROBE_COOLDOWNS_MS[0] + 1_000);
+  answerProbes = false;
+  step(4_000);
+  path.noteStall(); path.noteStall();
+  step(3_000);
+  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[1] });
+
+  path.networkChanged();
+  expect(path.suspension).toBeNull();
+  pump(); pump();
+  step(3_000);
+  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[0] });
+});
+
+/** 测试价值（弱网优化 PR-5：劣化高重传窗口与孤立单次突发不得清零退避）
+ * - 生产入口与可观察结果：`RelayUdpPath.observeSendWindow` 遇到 `highRetransmit && acked > 0` 的劣化窗口时必须清零
+ *   健康恢复累计并直接返回，且 1 秒 tick 对同一 5 秒滑窗的重复采样不得凑齐多个健康窗口。
+ * - Bug／规则依据：修复前 `observeSendWindow` 在首轮 `highRetransmit && acked > 0` 分支未 `return` 且未清健康计时，
+ *   劣化窗口可直接推进 `healthyProgressWindows` 并在触发 `unacked-sends` 前一刻把 `suspensions` 归零。
+ * - 现有覆盖缺口：已有测试未覆盖「单次短突发 + 55s 空闲 + 1 笔确认」与「健康累计中途穿插 highRetransmit && acked > 0」。
+ * - 最小失败输入：1) 首次暂停后在 t=5s 与 t=65s 各 1 笔确认（仅 2 个独立窗口 < 3）；2) 2 个健康窗口后穿插 1 个高重传劣化窗。
+ * - tier：unit（假计时器）。
+ */
+it('refuses to reset relay UDP backoff on degraded high-retransmit windows or fewer than 3 distinct healthy windows', async () => {
+  const counters = { retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const { path, step, reply } = await upWithAckingRelay(33, { relayedSendCounters: () => ({ ...counters }) });
+  const tripUnacked = () => {
+    for (let i = 0; i < 6; i++) {
+      step(1_000);
+      reply();
+      path.send('member', new Uint8Array(1_200));
+      counters.sent += 4;
+      counters.retransmitted += 2;
+    }
+  };
+  const healthyBurst = (seconds: number) => {
+    for (let i = 0; i < seconds; i++) {
+      step(1_000);
+      reply();
+      path.send('member', new Uint8Array(1_200));
+      counters.sent += 4;
+      counters.acknowledgedBytes += 4_800;
+    }
+  };
+
+  // First outage -> tier 0 (30s).
+  tripUnacked();
+  expect(path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+
+  // Recover, send ONE short 2s burst + 58s idle + ONE 1s burst (only 2 distinct 5s windows < 3) -> must NOT reset backoff.
+  step(RELAY_UDP_DATA_COOLDOWNS_MS[0]);
+  expect(path.send('member', new Uint8Array(100))).toBe(true);
+  healthyBurst(6); // establishes baseline + window #1 (ticks within <5s must not double-count into multiple windows).
+  step(58_000);
+  healthyBurst(2); // window #2 across >=60s span, still < 3 distinct windows.
+  tripUnacked();
+  expect(path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[1] });
+
+  // Recover at tier 1 (5m), build 2 distinct healthy windows, then hit a degraded highRetransmit window WITH acked > 0.
+  // That degraded window MUST clear healthy progress instead of falling through and resetting backoff.
+  step(RELAY_UDP_DATA_COOLDOWNS_MS[1]);
+  expect(path.send('member', new Uint8Array(100))).toBe(true);
+  healthyBurst(11); // window #1 and #2.
+  step(50_000);
+  // Single degraded window with acked > 0 (retransmitted = 6, sent = 12 => 50% share, acked = 600 > 0).
+  step(1_000);
+  reply();
+  path.send('member', new Uint8Array(1_200));
+  counters.sent += 12;
+  counters.retransmitted += 6;
+  counters.acknowledgedBytes += 600;
+  // Next healthy burst starts a fresh timer (span 0s < 60s), so an outage immediately escalates to tier 2 (30m).
+  healthyBurst(6);
+  tripUnacked();
+  expect(path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[2] });
+});
+
+it('keeps the probe retry and deadline fixed when a faster registration ACK arrives mid-probe', async () => {
+  fakeTimers();
+  const credentials: UdpRelayCredentials = { session: new Uint8Array(8).fill(39), key: new Uint8Array(32).fill(40), probe: true };
+  const { path, sent, registrations } = open(credentials);
+  const probes = () => sent.map(packet => verifyUdpProbe(packet, credentials.key)).filter(probe => probe !== null);
+
+  await vi.waitFor(() => expect(registrations()).toHaveLength(1));
+  vi.advanceTimersByTime(2_100);
+  const slow = registrations()[0]!;
+  const fast = registrations().at(-1)!;
+  expect(fast.counter).toBeGreaterThan(slow.counter);
+  path.intercept(encodeUdpRegisterAck(credentials, slow.counter, true, COOKIE));
+  expect(probes()).toHaveLength(1);
+  expect(path.rttMs).toBeNull();
+  expect(path.recentRttMs).toBeGreaterThanOrEqual(1_000);
+
+  path.intercept(encodeUdpRegisterAck(credentials, fast.counter, true, COOKIE));
+  const fastRtt = path.recentRttMs;
+  expect(fastRtt).toBeLessThan(500);
+  vi.advanceTimersByTime(2_100);
+  expect(probes()).toHaveLength(1);
+  vi.advanceTimersByTime(1_100);
+  expect(path.suspension).toBeNull();
+  expect(probes().length).toBeGreaterThan(1);
+
+  const probe = probes()[0]!;
+  path.intercept(encodeUdpProbeAck(credentials, probe.counter, probe.size));
+  expect(path.up).toBe(true);
+  expect(path.rttMs).toBe(fastRtt);
+  expect(path.recentRttMs).toBe(fastRtt);
+  path.networkChanged();
+  expect(path.recentRttMs).toBeNull();
+});
+
+it('keeps the newer probe RTT when an older registration ACK arrives after it', async () => {
+  fakeTimers();
+  const credentials: UdpRelayCredentials = { session: new Uint8Array(8).fill(41), key: new Uint8Array(32).fill(42), probe: true };
+  const { path, sent, registrations } = open(credentials);
+
+  await vi.waitFor(() => expect(registrations()).toHaveLength(1));
+  vi.advanceTimersByTime(2_100);
+  const first = registrations()[0]!;
+  const pending = registrations().at(-1)!;
+  expect(pending.counter).toBeGreaterThan(first.counter);
+  path.intercept(encodeUdpRegisterAck(credentials, first.counter, true, COOKIE));
+  const probe = verifyUdpProbe(sent.at(-1)!, credentials.key)!;
+  vi.advanceTimersByTime(100);
+  path.intercept(encodeUdpProbeAck(credentials, probe.counter, probe.size));
+  expect(path.rttMs).toBe(100);
+
+  vi.advanceTimersByTime(700);
+  expect(performance.now() - pending.at).toBeGreaterThan(500);
+  path.intercept(encodeUdpRegisterAck(credentials, pending.counter, true, COOKIE));
+  expect(path.verifiedAt).toBe(performance.now());
+  expect(path.rttMs).toBe(100);
+  expect(path.recentRttMs).toBe(100);
+
+  const fresh = registrations().at(-1)!;
+  expect(fresh.counter).toBeGreaterThan(pending.counter);
+  path.intercept(encodeUdpRegisterAck(credentials, fresh.counter, true, COOKIE));
+  expect(path.recentRttMs).toBe(Math.round(performance.now() - fresh.at));
+  expect(path.recentRttMs).toBeGreaterThan(500);
+});
+
+/** 测试价值（弱网优化 PR-5：高 RTT ~1000ms 机载/卫星链路探针超时与单窗零确认宽容）
+ * - 生产入口与可观察结果：`RelayUdpPath` 在实测 RTT >= 500ms（如 1000ms 航班 Wi-Fi）时，满尺寸探针超时自动放宽至 ~4.5s
+ *   （不在固定 2.5s 误杀重试中的探针），且单个 5 秒零确认抖动窗口不立刻熔断，连续两个窗口（10 秒）仍恶化才熔断。
+ * - Bug／规则依据：2026-12-07 航班弱网 ~1000ms RTT 实测下，固定 1s 重试 + 2.5s 超时与 5s 单窗零确认门槛过于激进。
+ * - 现有覆盖缺口：已有测试均使用 0ms~37ms 瞬时应答，未覆盖 ~1000ms 高 RTT 链路行为。
+ * - 最小失败输入：1) 登记 ACK 延迟 1000ms 后发 1350B 探针、3200ms 后收到探针 ACK；2) 1000ms RTT 下单个 5s 零确认窗后恢复与连续两窗失败。
+ * - tier：unit（假计时器）。
+ */
+it('adapts probe timeout and requires two degraded windows before suspending on ~1000ms high-RTT links', async () => {
+  fakeTimers();
+  const credentials: UdpRelayCredentials = { session: new Uint8Array(8).fill(35), key: new Uint8Array(32).fill(36), probe: true };
+  const memberHash = udpRelayPeerHash('member');
+  const counters = { retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const { path, sent, registrations } = open(credentials, { relayedSendCounters: () => ({ ...counters }) });
+  let cursor = 0;
+  const delayedReplies: Array<{ at: number; packet: Uint8Array }> = [];
+  let probeDelayMs = 3_200; // Exceeds legacy fixed 2500ms PROBE_TIMEOUT_MS, fits within 1000ms-RTT adapted 4500ms timeout.
+  let answerProbes = true;
+  const pump = () => {
+    const now = performance.now();
+    const batch = sent.slice(cursor);
+    cursor = sent.length;
+    for (const packet of batch) {
+      const reg = verifyUdpRegister(packet, credentials.key);
+      if (reg) {
+        const proven = !!reg.cookie && Buffer.from(reg.cookie).equals(COOKIE);
+        delayedReplies.push({ at: now + 1_000, packet: encodeUdpRegisterAck(credentials, reg.counter, proven, COOKIE) });
+        continue;
+      }
+      const probe = verifyUdpProbe(packet, credentials.key);
+      if (probe && answerProbes) {
+        delayedReplies.push({ at: now + probeDelayMs, packet: encodeUdpProbeAck(credentials, probe.counter, probe.size) });
+      }
+    }
+    for (let i = delayedReplies.length - 1; i >= 0; i--) {
+      if (delayedReplies[i]!.at <= now) {
+        const due = delayedReplies.splice(i, 1)[0]!;
+        path.intercept(due.packet);
+      }
+    }
+  };
+  const step = (ms: number) => { for (let t = 0; t < ms; t += 250) { vi.advanceTimersByTime(250); pump(); } };
+
+  await vi.waitFor(() => expect(registrations().length).toBeGreaterThanOrEqual(1));
+  pump();
+  // First reg ACK arrives at +1000ms (rtt=1000ms), second proven reg ACK at +2000ms starts full-size probe.
+  step(2_500);
+  // At 2750ms after probe start (past old 2500ms timeout), probe must STILL be pending, not suspended!
+  step(2_750);
+  expect(path.suspension).toBeNull();
+  // Probe ACK lands at +3200ms -> UDP comes up with measured high RTT.
+  step(1_000);
+  expect(path.suspension).toBeNull();
+  expect(path.send('member', new Uint8Array(1_200))).toBe(true);
+  expect(path.rttMs).toBeGreaterThanOrEqual(1_000);
+
+  // Under high RTT (~1000ms), a single 5s unacked high-retransmit window must NOT immediately suspend;
+  // recovering ACKs in the next window keeps UDP alive.
+  const legacyCreds: UdpRelayCredentials = { session: new Uint8Array(8).fill(37), key: new Uint8Array(32).fill(38) };
+  const highRttCounters = { retransmitted: 0, sent: 0, acknowledgedBytes: 0 };
+  const legacy = open(legacyCreds, { relayedSendCounters: () => ({ ...highRttCounters }) });
+  let legacyCursor = 0;
+  const legacyReplies: Array<{ at: number; packet: Uint8Array }> = [];
+  const pumpLegacy = () => {
+    const now = performance.now();
+    const batch = legacy.sent.slice(legacyCursor);
+    legacyCursor = legacy.sent.length;
+    for (const packet of batch) {
+      const reg = verifyUdpRegister(packet, legacyCreds.key);
+      if (reg) {
+        const proven = !!reg.cookie && Buffer.from(reg.cookie).equals(COOKIE);
+        legacyReplies.push({ at: now + 1_000, packet: encodeUdpRegisterAck(legacyCreds, reg.counter, proven, COOKIE) });
+      }
+    }
+    for (let i = legacyReplies.length - 1; i >= 0; i--) {
+      if (legacyReplies[i]!.at <= now) {
+        const due = legacyReplies.splice(i, 1)[0]!;
+        legacy.path.intercept(due.packet);
+      }
+    }
+  };
+  const stepLegacy = (ms: number) => { for (let t = 0; t < ms; t += 250) { vi.advanceTimersByTime(250); pumpLegacy(); } };
+  await vi.waitFor(() => expect(legacy.registrations().length).toBeGreaterThanOrEqual(1));
+  pumpLegacy();
+  stepLegacy(2_250);
+  expect(legacy.path.send('member', new Uint8Array(100))).toBe(true);
+  expect(legacy.path.rttMs).toBeGreaterThanOrEqual(1_000);
+
+  // One 5s zero-ack fade -> must tolerate (not suspend after 1st window).
+  for (let i = 0; i < 6; i++) {
+    stepLegacy(1_000);
+    legacy.path.intercept(encodeUdpDown(legacyCreds.key, memberHash, Uint8Array.of(1)));
+    legacy.path.send('member', new Uint8Array(1_200));
+    highRttCounters.sent += 3;
+    highRttCounters.retransmitted += 2;
+  }
+  expect(legacy.path.suspension).toBeNull();
+  // Sustained second consecutive degraded window (10s total) -> suspends cleanly!
+  for (let i = 0; i < 6; i++) {
+    stepLegacy(1_000);
+    legacy.path.intercept(encodeUdpDown(legacyCreds.key, memberHash, Uint8Array.of(1)));
+    legacy.path.send('member', new Uint8Array(1_200));
+    highRttCounters.sent += 3;
+    highRttCounters.retransmitted += 2;
+  }
+  expect(legacy.path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
 });

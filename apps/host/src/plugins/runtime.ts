@@ -49,6 +49,7 @@ import { createPluginFileAccessCore } from '../../../desktop/src/main/mcp-apps/p
 import { GhostMutationCoordinator } from '../../../desktop/src/main/cindy-brain/ghostMutationCoordinator.js';
 import { ghostDeclaresBadge, isGhostUnreadProjectable, selectRevokedGhostUnreadIds } from '../../../desktop/src/main/cindy-brain/ghostUnreadProjection.js';
 import { PostUninstallSupersededError, runPostUninstallSteps, type PostUninstallStep } from './post-uninstall-cleanup.js';
+import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from '../../../desktop/src/main/cindy-brain/agentPluginUninstall.js';
 import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoffStore.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
@@ -1220,6 +1221,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     }));
   }
+  const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
+    () => {
+      assertPluginAvailable();
+      return availableGhostsIn(() => options.manager, { readOnly: true });
+    },
+    ghost => {
+      const checkOwner = captureManagementMutation();
+      return bindAgentPluginUninstall(ghost, id => findGhostForInstanceIdIn(identityLookup, id),
+        (id, approval, assertCurrent) => uninstall(id, approval, () => { checkOwner(); assertCurrent(); }));
+    },
+  );
   function assertLocalPackageUpdate(ghost: InstalledGhost, inspected: InspectedPackage) {
     const pendingUninstall = options.manager.startupUninstallRejection(installedGhostPhysicalRelId(ghost));
     if (pendingUninstall) throwHostPluginInstallError(pendingUninstall);
@@ -1428,7 +1440,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return sandbox.openPage(ghost, file);
     },
     pauseForDesktop, resumeAfterDesktop,
-    setEnabled, uninstall, captureManagementMutation, assertLocalPackageUpdate, updateLocalPackage,
+    setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, assertLocalPackageUpdate, updateLocalPackage,
     close() { return closing ??= dispose(); },
   };
 }

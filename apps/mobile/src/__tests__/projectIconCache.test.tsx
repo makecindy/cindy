@@ -116,7 +116,7 @@ describe('ProjectIcon persistent disk & memory caching', () => {
 
   it('persists resolved automatic icons to disk across restarts for 24h, uses SWR after expiry, and isolates accounts', async () => {
     const icon: AutomaticProjectIcon = {
-      image: 'data:image/png;base64,AAAA',
+      image: 'data:image/webp;base64,UklGRg==',
       source: 'local',
       kind: 'local',
       candidate: false,
@@ -126,9 +126,11 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     const first = mountHook();
     await first.render();
     expect(invokeMock).toHaveBeenCalledTimes(1);
-    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [{ projectKey: 'local:/repo/cindy' }]);
+    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [
+      { projectKey: 'local:/repo/cindy', format: 'webp', maxSize: 96 },
+    ]);
     const savedFileUri = first.latest()?.result?.image;
-    expect(savedFileUri).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.png$/);
+    expect(savedFileUri).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.webp$/);
     await first.unmount();
 
     // Simulate full app restart (wipe memory cache) 6 hours later: hits disk with ZERO RPCs.

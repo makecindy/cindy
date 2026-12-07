@@ -2295,3 +2295,127 @@ it.each(['active-drop-redial-fails', 'replaced-draining-drop'] as const)(
     }
   },
 );
+
+/** 测试价值（弱网优化 PR-5：networkChanged 探测活跃中转、高 RTT/重试拨号放宽超时及中转连接诊断回调）
+ * - 生产入口与可观察结果：`AgentNetSocket.openWithBindings`、`networkChanged()`、`replaceRelayConnection()` 与 `dial()`。
+ *   验证：1) `networkChanged()` 在 `uplink` 仍挂载时主动调 `uplink.probeRelay()` 排查半开；
+ *   2) `replaceRelayConnection()` 复位累积的 15s 退避至 500ms；
+ *   3) 中转拨号在重试阶梯或中转 RTT >= 500ms 时逐级传入 `timeoutMs: 6000 / 10000`（正常首拨保持省略）；
+ *   4) `onRelayConnectFailed` / `onRelayConnected` 准确上报脱敏错误码、尝试次数与下次退避时长。
+ * - Bug／规则依据：2026-12-07 航班弱网中转连接失败全程无日志、高 RTT 拨号撞死 3s 超时且 `networkChanged()` 对假活 `uplink` 无操作。
+ * - 现有覆盖缺口：原有 `networkChanged` 与 `dial` 用例未覆盖活跃 `uplink.probeRelay()`、高 RTT 拨号超时阶梯与连接诊断回调。
+ * - 最小失败输入：1) 活跃 `uplink` 调 `networkChanged()`；2) 2 次中转建连超时后成功；3) `relayRoute().rttMs = 950` 下首拨与重试。
+ * - tier：unit（纯假时钟）。
+ */
+it('probes active uplink on networkChanged, adapts relayed dial timeout on retries/high RTT, and reports relay connect lifecycle', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('a-phone'), remote = generateIdentity('z-mac');
+  const { root, bootstrap } = createPrivateNetwork('Weak net socket', local);
+  const remoteCert = issueCertificate(root, {
+    networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+  });
+  const devices = [
+    { certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] },
+    { certificate: remoteCert, name: 'Mac', online: true, remoteControlEnabled: true, capabilities: [] },
+  ];
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices,
+    delegations: [],
+    probeRelay: vi.fn(),
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let connectAttempt = 0;
+  let activeUplink = makeUplink();
+  const connectRelay = vi.fn(async () => {
+    connectAttempt += 1;
+    if (connectAttempt <= 2) throw new Error('AGENT_NET_HANDSHAKE_TIMEOUT');
+    activeUplink = makeUplink();
+    return activeUplink;
+  });
+  let relayRttMs: number | null = null;
+  let recentUdpRttMs: number | null = null;
+  const dialCalls: Array<{ relayId?: string; timeoutMs?: number }> = [];
+  const connectPeer = vi.fn(async (entry: { dial: unknown }) => {
+    dialCalls.push(entry.dial as { relayId?: string; timeoutMs?: number });
+    throw new Error('handshake timed out');
+  });
+  const failedEvents: Array<{ reason: string; attempt: number; retryMs: number }> = [];
+  const connectedAttempts: number[] = [];
+
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: connectRelay,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    cachedDirectory: devices,
+    directoryExpiresAt: Date.now() + 60_000,
+    onRelayConnectFailed: (reason, attempt, retryMs) => failedEvents.push({ reason, attempt, retryMs }),
+    onRelayConnected: (attempt) => connectedAttempts.push(attempt),
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: connectPeer,
+        relayRoute: () => (relayRttMs === null ? { via: 'websocket', rttMs: null } : { via: 'udp', rttMs: relayRttMs }),
+        relayUdpRttMs: () => recentUdpRttMs,
+        close: async () => undefined,
+      }),
+    },
+  });
+  try {
+    // Attempt 1 failed during openWithBindings with retryMs=500 -> attempt 2 fails at +500ms with retryMs=1000 -> attempt 3 succeeds at +1000ms.
+    expect(failedEvents).toEqual([{ reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(failedEvents).toEqual([
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 2, retryMs: 1_000 },
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(connectedAttempts).toEqual([3]);
+
+    // With an active uplink, networkChanged() proactively probes the relay WS to catch half-open sockets.
+    socket.networkChanged();
+    expect(activeUplink.probeRelay).toHaveBeenCalledOnce();
+
+    // Relayed dial attempt 0 on normal RTT omits timeoutMs (3s transport default); redials widen to 6s then 10s.
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[0]).toEqual({ relayId: remote.deviceId });
+
+    // High relay RTT (>= 500ms) immediately bumps even step 0 to 6s.
+    relayRttMs = 950;
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[1]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    relayRttMs = null;
+    recentUdpRttMs = 950;
+    expect(socket.relayRoute()).toEqual({ via: 'websocket', rttMs: null });
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[2]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    // Advance hello so scheduleRedial tracks redial steps -> step 1 with high RTT widens to 10s cap.
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
+      deviceId: local.deviceId, deviceName: 'Phone', platform: 'ios', appVersion: '1.0.0', remoteControlEnabled: false, busy: false,
+    } }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(dialCalls.slice(3).some((d) => d.timeoutMs === 10_000)).toBe(true);
+
+    // replaceRelayConnection() resets stale backoff to 500ms when the replacement attempt fails.
+    connectRelay.mockRejectedValueOnce(new Error('AGENT_NET_SOCKET_ERROR'));
+    failedEvents.length = 0;
+    socket.replaceRelayConnection();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failedEvents).toEqual([{ reason: 'AGENT_NET_SOCKET_ERROR', attempt: 1, retryMs: 500 }]);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});

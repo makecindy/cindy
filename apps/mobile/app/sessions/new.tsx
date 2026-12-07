@@ -1,5 +1,7 @@
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
@@ -130,7 +132,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronsUpDown,
   Folder,
   FolderPlus,
   GitBranch,
@@ -583,9 +584,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const paneLayout = useSessionPaneLayout();
-  const { selected: wallpaper } = useWallpaper();
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
   const headerHeight = useOptionalHeaderHeight();
-  const wallpaperUnderHeader = Platform.OS === 'ios' && !paneLayout.persistent && wallpaper !== 'none';
+  const wallpaperUnderHeader = Platform.OS === 'ios' && !paneLayout.persistent && wallpaper.selected !== 'none';
   const systemBack = useSystemNavigationBack();
   const paneHeader = Platform.OS === 'ios' && paneLayout.persistent && !systemBack;
   // Dev-only:把构建信息从全局浮层挪到这里的顶部展示(试 Fast Refresh)。
@@ -7101,15 +7103,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 <ScreenBackButton
               hitSlop={12}
               onPress={handleBack}
-              style={styles.backButton}
+              style={[styles.backButton, readingSurface]}
               testID="newSession.backButton"
             />
               ) : null}
             {buildLabel ? (
-              <Text numberOfLines={1} style={styles.buildLabel}>{buildLabel}</Text>
+              <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
             {creating ? (
-                <ActivityIndicator color={colors.textSecondary} />
+                <ActivityIndicator color={colors.textSecondary} style={readingSurface} />
               ) : null}
           </View>
           ) : null}
@@ -7120,7 +7122,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.selectorStack}>
               <View style={styles.deviceSelectorWrap}>
-              <Pressable
+              <NewSessionSelector
                 accessibilityLabel={t('session.new.selectControlledDevice')}
                 accessibilityRole="button"
                 accessibilityState={{
@@ -7134,15 +7136,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   setAgentPickerOpen(false);
                   setDevicePickerOpen((value) => !value);
                 }}
-                style={({ pressed }) => [styles.selectorRow, pressed && styles.pressed]}
                 testID="newSession.deviceSelector"
-              >
-                <Laptop color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-                <Text style={styles.selectorText} numberOfLines={1}>{selectedDeviceLabel}</Text>
-                {deviceHasChoices ? (
-                  <ChevronsUpDown color={colors.borderStrong} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                ) : null}
-              </Pressable>
+                label={selectedDeviceLabel}
+                disclosure={deviceHasChoices}
+              />
               {!nativeSelectionSheet && devicePickerOpen && deviceHasChoices ? (
                 <View style={styles.devicePickerPanel} testID="newSession.devicePickerPanel">
                   {deviceOptions.map((option) => {
@@ -7175,7 +7172,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               </View>
               {deviceProviders.unsupported ? (
               <View style={styles.agentSelectorWrap}>
-                <Pressable
+                <NewSessionSelector
                   accessibilityLabel={t('session.new.selectAgent')}
                   accessibilityRole="button"
                   accessibilityState={{ expanded: agentPickerOpen || undefined }}
@@ -7186,13 +7183,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     setModelSheetOpen(false);
                     setAgentPickerOpen((value) => !value);
                   }}
-                  style={({ pressed }) => [styles.selectorRow, pressed && styles.pressed]}
                   testID="newSession.agentSelector"
-                >
-                  <MobileVendorIcon vendor={mobileAgentVendor(draft.agentKind)} size={iconSize.lg} />
-                  <Text style={styles.selectorText} numberOfLines={1}>{agentLabel}</Text>
-                  <ChevronsUpDown color={colors.borderStrong} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                </Pressable>
+                  label={agentLabel}
+                  icon={
+                    <MobileVendorIcon vendor={mobileAgentVendor(draft.agentKind)} size={iconSize.lg} />
+                  }
+                />
                 {agentPickerOpen ? (
                   <View style={styles.agentPickerPanel} testID="newSession.agentPickerPanel">
                     {availableNewSessionAgentOptions(availableAgentKinds).map((option) => {
@@ -7224,7 +7220,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               </View>
               ) : null}
               <View ref={workspacePickerAnchorRef} collapsable={false} onLayout={measureWorkspacePicker} style={styles.workspaceSelectorWrap}>
-                <Pressable
+                <NewSessionSelector
                   accessibilityLabel={t('session.new.selectWorkspace')}
                   accessibilityRole="button"
                   accessibilityState={{ expanded: workspacePickerOpen || undefined }}
@@ -7235,13 +7231,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     setAgentPickerOpen(false);
                     setWorkspacePickerOpen((value) => !value);
                   }}
-                  style={({ pressed }) => [styles.selectorRow, pressed && styles.pressed]}
                   testID="newSession.workspaceSelector"
-                >
-                  {draft.workspaceKind === 'project' && draft.workingDir && selectedDeviceId ? <ProjectPickerIcon deviceId={selectedDeviceId} workingDir={draft.workingDir} title={workspaceLabel} size={iconSize.action} /> : <WorkspaceIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />}
-                  <Text style={styles.selectorText} numberOfLines={1}>{workspaceLabel}</Text>
-                  <ChevronsUpDown color={colors.borderStrong} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                </Pressable>
+                  label={workspaceLabel}
+                  icon={
+                    draft.workspaceKind === 'project' && draft.workingDir && selectedDeviceId
+                      ? <ProjectPickerIcon deviceId={selectedDeviceId} workingDir={draft.workingDir} title={workspaceLabel} size={iconSize.action} />
+                      : <WorkspaceIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+                  }
+                />
               </View>
               {worktreeRowVisible ? (
                 <View style={styles.worktreeToggleWrap}>
@@ -7327,20 +7324,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     </View>
                   </View>
                   {worktreeControlCaptionKey ? (
-                    <Text style={styles.worktreeCaption} testID="newSession.worktreeCaption">
+                    <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
                     </Text>
                   ) : null}
                   {!worktreeChecked && worktreeCheckout.errorMessage ? (
                     <Text
                       accessibilityLiveRegion="polite"
-                      style={styles.worktreeCheckoutErrorCaption}
+                      style={[styles.worktreeCheckoutErrorCaption, readingSurface]}
                       testID="newSession.checkoutErrorCaption"
                     >
                       {worktreeCheckout.errorMessage}
                     </Text>
                   ) : !worktreeChecked && worktreeCheckout.notice ? (
-                    <View style={styles.worktreeCheckoutNoticeCard} testID="newSession.checkoutNoticeRow">
+                    <View style={[styles.worktreeCheckoutNoticeCard, readingSurface]} testID="newSession.checkoutNoticeRow">
                       <View style={styles.worktreeCheckoutNoticeTop}>
                         <Text
                           accessibilityLiveRegion="polite"
@@ -7548,7 +7545,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             {/* 发送前鉴权提示:选中 agent 在被控端无已连接供应商时提前告知;
                 error 已展示(含被门禁拦截的同款文案)时不重复出现。 */}
             {!error && agentAuthVerdict === 'unauthenticated' ? (
-              <Text style={styles.errorText} testID="newSession.agentAuthGateHint">
+              <Text style={[styles.errorText, readingSurface]} testID="newSession.agentAuthGateHint">
                 {agentAuthGateHint(draft.agentKind)}
               </Text>
             ) : null}
@@ -8417,20 +8414,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   selectorStack: {
     gap: spacing.lg,
     paddingHorizontal: spacing.sm,
-  },
-  selectorRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.md,
-    minHeight: 42,
-  },
-  selectorText: {
-    color: colors.textSecondary,
-    flexShrink: 1,
-    fontSize: typeScale.body,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.body,
-    minWidth: 0,
   },
   deviceSelectorWrap: {
     position: 'relative',

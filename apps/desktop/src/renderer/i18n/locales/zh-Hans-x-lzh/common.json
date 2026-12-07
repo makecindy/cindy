@@ -4066,6 +4066,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "唯生图",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 件方行",
@@ -4957,6 +4958,13 @@
         "deviceOAuthDesc": "以一次性设备码，于供方验证页完成授权",
         "authorizeInBrowser": "于浏览器授权",
         "authorizeWithDeviceCode": "用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号之类",
+          "enterpriseDomain": "公司 GitHub Enterprise 之域",
+          "enterpriseDomainHint": "公司 GitHub 之址，如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请书 GitHub Enterprise 之域，如 company.ghe.com。",
+          "notEntitled": "此 GitHub 账号无 Copilot。请先订 Copilot，或请所属组织分席。"
+        },
         "preparingDeviceCode": "方生设备码…",
         "deviceCodePrompt": "请于验证页输下列一次性设备码：",
         "deviceCodeWaiting": "授权未竟之前，请勿阖此窗口。",
@@ -6025,6 +6033,7 @@
       },
       "emptySlot": "未择",
       "customHint": "轻简文字依所择之序试之；内置审核不可用时，亦充自动审核之备。所择供方将收审核上下文，含讯与引用内容、Agent 之公开文字（仅作参考）、差事与操作详情及拦截之录、身分与权柄、卷之路径及操作系统。",
+      "compatibilityHint": "此列兼容之文字模型。唯生图之来源及未支持之协议（含 Google 原生协议）不列。欲用 Gemini 文字模型，可添采用 OpenAI Chat 之 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅供内建 Claude Code 引擎之用。欲于此用 Claude 模型，请择已设 API 金钥之相容供方。API 用量与订阅分计。",
       "signInHint": "登门 Cindy 后方可用自荐；未登门时，请于自拟中择已设之他供方模型。",
       "chooseAgent": "择 Agent",
@@ -9511,6 +9520,18 @@
         "recommendedSection": "所荐",
         "allPlugins": "诸法器",
         "searchResults": "检索所获",
+        "categories": {
+          "label": "以类择器",
+          "all": "诸类",
+          "productivity": "文事",
+          "communication": "通信",
+          "creative": "创作",
+          "knowledge": "博闻",
+          "development": "工器",
+          "assistant": "智辅",
+          "lifestyle": "起居",
+          "other": "余类"
+        },
         "marketSort": {
           "label": "次第"
         },
@@ -14107,6 +14128,9 @@
           "indexEmptySearch": "无相合之话题",
           "viewAllThreads": "览全部话题",
           "syncingHistory": "方溯旧话…",
+          "loadMore": "载更多旧话",
+          "loadingMore": "方载旧话…",
+          "loadFailed": "载入未成，重试",
           "rootKind": {
             "task": "差事",
             "image": "图画",
@@ -18708,6 +18732,13 @@
       "locateProject": "定位其案",
       "shiftClick": "Shift+点"
     },
+    "pluginRecommendation": {
+      "title": "荐用法器",
+      "install": "置 {{name}}",
+      "mute": "勿复荐",
+      "muteNamed": "勿复荐 {{name}}",
+      "installed": "已置"
+    },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
       "legend": "高亮 = 法器注入(出自身份卡)· 余为系统定式",
@@ -20650,6 +20681,13 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "纲目",
+          "ariaLabel": "文稿纲目",
+          "toggleAria": "启闭文稿纲目",
+          "showTooltip": "展纲目",
+          "hideTooltip": "敛纲目"
         }
       },
       "sessionTabs": {
@@ -23172,6 +23210,7 @@
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",
+      "leadComputer": "Lead 所在之机",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "版旧须更",
       "executionDeviceHint": "唯列同名籍、在线且已启远程控制之机。",
