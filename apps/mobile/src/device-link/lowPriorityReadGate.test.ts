@@ -54,6 +54,12 @@ describe('lowPriorityReadGate', () => {
     }
   });
 
+  it('does not queue a remote-desktop screens read explicitly marked foreground', () => {
+    const args = [{ op: 'screens' }];
+    expect(isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, args, false)).toBe(false);
+    expect(isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, args, true)).toBe(true);
+  });
+
   it('never runs more than the limit, and starts the next read as one settles', async () => {
     const gate = createLowPriorityReadGate(2);
     const tasks = [deferred<number>(), deferred<number>(), deferred<number>()];

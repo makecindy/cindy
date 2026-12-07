@@ -544,6 +544,37 @@ describe("useTaskLiveScreens", () => {
     act(() => root.unmount());
   });
 
+  // An empty snapshot taken before backgrounding must not delay the resume read
+  // by the 30-second idle interval. Use the mounted hook and a deferred reply.
+  it("refreshes immediately after a pre-background screen request succeeds late", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const oldSnapshot = Promise.withResolvers<{ screens: unknown[] }>();
+    link.invoke
+      .mockResolvedValueOnce({ version: 1, enabled: true, liveScreens: true })
+      .mockReturnValueOnce(oldSnapshot.promise)
+      .mockResolvedValue({ screens: [screen] });
+    const ops = () => link.invoke.mock.calls.map((call) => call[2][0].op);
+    const element = document.createElement("div");
+    const root = createRoot(element);
+    const Probe = () => useTaskLiveScreens("computer", "task-1", true).map((entry) => entry.id).join(",");
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      expect(ops()).toEqual(["capabilities", "screens"]);
+      await act(async () => appState.emit("background"));
+      await act(async () => appState.emit("active"));
+      expect(ops()).toEqual(["capabilities", "screens"]);
+      await act(async () => oldSnapshot.resolve({ screens: [] }));
+      expect(ops()).toEqual(["capabilities", "screens", "screens"]);
+      expect(element.textContent).toBe(screen.id);
+      await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SCREEN_ACTIVE_REFRESH_MS - 1); });
+      expect(link.invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：任务无 live screens 时稳态轮询放宽至 30s，出现 live screens 后切回 15s；
   //   宿主明确声明不支持 liveScreens 时彻底停表，不再每 15s 空转唤醒定时器。
