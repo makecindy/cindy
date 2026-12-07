@@ -11,7 +11,8 @@ export const makerProviderAuthFamily: HostFamilyAssembly = {
   family: 'maker-provider-auth',
   resultFields: MAKER_PROVIDER_AUTH_RESULT_FIELDS,
   bind: ctx => makerProviderAuthIpcBindings({ claudeOAuth: ctx.claudeOAuth }),
-  // A reply is written only while the owner, its generation and the hold generation are unchanged.
+  // A reply is written only while the owner and its generation are unchanged (the route's own check); a hold
+  // alone does not refuse it.
   replyChannels: ['maker:claude-oauth:status'],
-  replyScope: ctx => captureReplyIdentity(ctx.profileHoldGeneration),
+  replyScope: () => captureReplyIdentity(),
 };

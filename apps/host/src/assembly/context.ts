@@ -46,8 +46,6 @@ export interface HostAssemblyContext {
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   /** The Claude subscription sign-in ports (assembly/maker-provider-auth.ts). */
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
-  /** The profile hold generation at call time (main.ts inputQueue.profileHoldGeneration). */
-  readonly profileHoldGeneration: () => number;
 }
 
 /** The main.ts state the context forwards to. */
@@ -61,8 +59,6 @@ export interface HostAssemblySources {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
-  /** main.ts inputQueue.profileHoldGeneration. */
-  readonly profileHoldGeneration: () => number;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -85,7 +81,6 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     get claudeOAuth() {
       return sources.claudeOAuth;
     },
-    profileHoldGeneration: () => sources.profileHoldGeneration(),
   };
 }
 

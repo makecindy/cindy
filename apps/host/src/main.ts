@@ -3102,7 +3102,6 @@ const hostAssemblyContext = createHostAssemblyContext({
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
-  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   auxiliaryModels: hostAuxiliaryModels.ipc,
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),

@@ -20,8 +20,10 @@
  *   r2 新增：已保存智能路由 + 绑定只剩 .bak 时 hold 中读设置/路由健康；路由试算读视图时进入 hold；
  *   请求开始的检查之后、选传输期间进入 hold 或切号；第一跳重定向时进入 hold；Maker 路径 awaited 检查与
  *   写入之间进入 hold；Claude 状态探测首次拉起前、两次拉起之间进入 hold。
- *   r4（复验 P1）：七条合同的回包在 HTTP 写出前按 owner、owner 代次与 hold 代次再核一次；路由已作答、
- *   服务器写出前换代次、切号或进入 hold，窗口拿到 409（OWNER_CHANGED），不拿旧 200。
+ *   r4（复验 P1）：七条合同的回包在 HTTP 写出前按 owner 与 owner 代次再核一次；路由已作答、
+ *   服务器写出前换代次或切号，窗口拿到 409（OWNER_CHANGED），不拿旧 200。
+ *   r5（复验 r4 P1）：同一 owner、只是在作答后进入 hold 时，回包照常送达：已提交的保存报成功，
+ *   设置文件是新值，模型探测只发一次；hold 前读完的结果照常返回。
  *   r4（复验 P2）：经回环正向代理先回 421 时，undici 在同一次 fetch 内重发，只有 dispatcher 层准入看得到；
  *   准入有效时 2 个 POST，首次响应后撤销准入时只有 1 个 POST（M22 可检出）。
  * - tier：integration（真实 loopback HTTP、真实临时 profile；Maker 只给 one-shot 用的最小替身；智能路由用例
@@ -228,7 +230,6 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   const families = [makerAuxiliaryModelsFamily, makerProviderAuthFamily];
   const assembly = testAssemblyContext({
     profileDir, assertWritable,
-    profileHoldGeneration: () => queue.profileHoldGeneration(),
     auxiliaryModels: aux.ipc,
     claudeOAuth: {
       isProfileHeld: () => queue.isHeldForDesktop(),
@@ -533,8 +534,8 @@ test('a hold that begins while a route pick reads the provider views keeps that 
   const saved = saveSmartRoute(h);
   h.views.read = Promise.withResolvers<void>();
   h.views.beforeRead = () => { h.views.beforeRead = null; h.hold(); };
-  // The hold began while the request was answered: its reply is refused rather than written (review r2 P1).
-  await assert.rejects(h.invoke('maker:auxiliary-model-route-health:get'), error => codeOf(error) === 'OWNER_CHANGED');
+  // Same owner: the answer read before the hold is still delivered (review r4 P1/P2).
+  await h.invoke('maker:auxiliary-model-route-health:get');
   await h.views.read.promise;
   assert.equal(h.views.reads, 1, 'the pick started before the hold');
   assert.equal(fs.existsSync(saved.binding), false, 'decided at the binding read: held, so read in place');
@@ -655,24 +656,26 @@ async function waitFor(condition: () => boolean): Promise<void> {
   assert.ok(condition(), 'condition met');
 }
 
-// Review r2 P1: the route answers, then the account or its generation changes, or a hold begins, before the
-// server writes the reply (server.mjs writes routed.finalizeReply?.() ?? routed). Each of the seven contracts
-// registers its reply scope on its assembly manifest entry (createHostReplyScopes); without it the old
-// 200 is written. Every channel is first called once without a change as the control.
+// Review r2 P1: the route answers, then the account or its generation changes before the server writes the
+// reply (server.mjs writes routed.finalizeReply?.() ?? routed). Each of the seven contracts registers its reply
+// scope on its assembly manifest entry (createHostReplyScopes); without it the old 200 is written. Every
+// channel is first called once without a change as the control. Review r4 P1: a hold alone (same owner, same
+// owner generation) does not refuse the reply; the next test covers it.
 const NEXT_OWNER = 'owner-batch4g5c2-next';
-for (const boundary of ['owner generation', 'owner switch', 'hold'] as const) {
-  test(`all seven contracts refuse a reply overtaken by ${boundary === 'hold' ? 'a hold' : `an ${boundary}`} before it is written`, { timeout: TEST_TIMEOUT_MS }, async t => {
+const sevenCalls = (first: unknown): Record<string, unknown[]> => ({
+  'maker:auxiliary-model-health:dismiss': ['task-1', 1],
+  'maker:auxiliary-model-health:get': [],
+  'maker:auxiliary-model-route-health:get': [],
+  'maker:auxiliary-model-settings:get': [],
+  'maker:auxiliary-model-settings:set': [{ models: [first] }],
+  'maker:auxiliary-model-settings:test': [{ models: [first] }],
+  'maker:claude-oauth:status': [],
+});
+for (const boundary of ['owner generation', 'owner switch'] as const) {
+  test(`all seven contracts refuse a reply overtaken by an ${boundary} before it is written`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const h = await createHarness(t);
     const [first] = await h.pins();
-    const calls: Record<string, unknown[]> = {
-      'maker:auxiliary-model-health:dismiss': ['task-1', 1],
-      'maker:auxiliary-model-health:get': [],
-      'maker:auxiliary-model-route-health:get': [],
-      'maker:auxiliary-model-settings:get': [],
-      'maker:auxiliary-model-settings:set': [{ models: [first] }],
-      'maker:auxiliary-model-settings:test': [{ models: [first] }],
-      'maker:claude-oauth:status': [],
-    };
+    const calls = sevenCalls(first);
     assert.deepEqual(Object.keys(calls).sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
     let owner = OWNER;
     for (const [channel, args] of Object.entries(calls)) {
@@ -681,19 +684,44 @@ for (const boundary of ['owner generation', 'owner switch', 'hold'] as const) {
       h.setAfterRoute(answered => {
         if (answered !== channel) return;
         changed += 1;
-        if (boundary === 'hold') h.hold();
-        else {
-          if (boundary === 'owner switch') owner = owner === OWNER ? NEXT_OWNER : OWNER;
-          configureHostOwner({ userDataDir: h.profileDir, ownerId: owner });
-        }
+        if (boundary === 'owner switch') owner = owner === OWNER ? NEXT_OWNER : OWNER;
+        configureHostOwner({ userDataDir: h.profileDir, ownerId: owner });
       });
       await assert.rejects(h.invoke(channel, ...args), error => codeOf(error) === 'OWNER_CHANGED', channel);
       h.setAfterRoute(null);
       assert.equal(changed, 1, channel);
-      if (boundary === 'hold') assert.equal(await h.queue.releaseDesktopHold(), true);
     }
   });
 }
+
+// Review r4 P1: a hold that begins after the route answered, with the same owner and owner generation, must not
+// turn a committed save into a failure (the window would show saveFailed and a retry would test the model
+// again). The hold is admitted before the work commits or dispatches; the answer is delivered as it was.
+test('a hold that begins after the answer, same owner, still delivers all seven replies; the save is reported once', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  const calls = sevenCalls(first);
+  for (const [channel, args] of Object.entries(calls)) {
+    const posts = h.gateway.requests.length;
+    let held = 0;
+    h.setAfterRoute(answered => {
+      if (answered !== channel) return;
+      held += 1;
+      h.hold();
+    });
+    const reply = await h.invoke<unknown>(channel, ...args);
+    h.setAfterRoute(null);
+    assert.equal(held, 1, channel);
+    assert.equal(h.queue.isHeldForDesktop(), true, channel);
+    if (channel === 'maker:auxiliary-model-settings:set') {
+      assert.deepEqual((reply as AuxiliaryModelSettingsState).models, [first], 'the window gets the saved settings');
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.settingsFile, 'utf8')).models, [first], 'and the file has them');
+      assert.equal(h.gateway.requests.length, posts + 1, 'the save tested the model once');
+    }
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+  }
+  assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
+});
 
 // Review r2 P2: after a 421 for a request with a replayable body, undici dispatches it again within the same
 // fetch (undici lib/web/fetch/index.js, the 421 retry); the per-hop check before each undici call does not

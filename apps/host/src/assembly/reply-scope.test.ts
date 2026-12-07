@@ -67,8 +67,7 @@ test('every git-github channel is registered with the GitHub family scope', () =
 const COMPLETE_REPLY_FAMILIES = ['maker-auxiliary-models', 'maker-provider-auth'];
 
 test('the auxiliary-model and Claude sign-in families claim every one of their channels; every declared channel is scoped', () => {
-  // The families' scope captures the hold generation port when a channel is admitted.
-  const scopes = createHostReplyScopes(testAssemblyContext({ profileHoldGeneration: () => 0 }));
+  const scopes = createHostReplyScopes(testAssemblyContext());
   for (const family of COMPLETE_REPLY_FAMILIES) {
     const entry = HOST_FAMILY_ASSEMBLY.find(item => item.family === family);
     assert.deepEqual([...entry?.replyChannels ?? []].sort(), HOST_IPC_FAMILIES[family].map(item => item.channel).sort(), family);

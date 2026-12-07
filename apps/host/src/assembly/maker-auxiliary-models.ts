@@ -15,10 +15,11 @@ export const makerAuxiliaryModelsFamily: HostFamilyAssembly = {
   family: 'maker-auxiliary-models',
   resultFields: MAKER_AUXILIARY_MODELS_RESULT_FIELDS,
   bind: ctx => makerAuxiliaryModelsIpcBindings({ auxiliaryModels: ctx.auxiliaryModels }),
-  // A reply is written only while the owner, its generation and the hold generation are unchanged.
+  // A reply is written only while the owner and its generation are unchanged (the route's own check); a hold
+  // alone does not refuse it.
   replyChannels: [
     'maker:auxiliary-model-health:dismiss', 'maker:auxiliary-model-health:get', 'maker:auxiliary-model-route-health:get',
     'maker:auxiliary-model-settings:get', 'maker:auxiliary-model-settings:set', 'maker:auxiliary-model-settings:test',
   ],
-  replyScope: ctx => captureReplyIdentity(ctx.profileHoldGeneration),
+  replyScope: () => captureReplyIdentity(),
 };

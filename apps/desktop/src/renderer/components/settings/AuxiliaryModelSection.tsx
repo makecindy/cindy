@@ -3,7 +3,7 @@ import { personalizationDetailsSettings } from './PersonalizationDetails.setting
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 /** Settings → Personalization: one ordered chain for short auxiliary text. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Select } from '@/components/ui/select';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -31,12 +31,15 @@ import type {
   AuxiliaryModelSettingsTestResult,
 } from '../../../shared/auxiliaryModelSettings';
 import { useAuxiliaryRouteHealth } from '@/hooks/useAuxiliaryRouteHealth';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { AuxiliaryModelHealthNotice } from './AuxiliaryModelHealthNotice';
 import { useAuxiliaryModelHealth } from '@/hooks/useAuxiliaryModelHealth';
 
 const log = createLogger('AuxiliaryModelSection');
+/** A failed settings read is retried this many times, after 0.5 s and then 1 s. */
+const SETTINGS_READ_RETRIES = 2;
+const SETTINGS_READ_RETRY_MS = 500;
 
 const SLOT_I18N = ['preferred', 'fallback1', 'fallback2'] as const;
 type AuxiliaryModelMode = 'automatic' | 'custom';
@@ -59,22 +62,33 @@ export function AuxiliaryModelSection() {
   const modelVisibilityVersion = useModelVisibilityVersion();
   const health = useAuxiliaryModelHealth();
 
+  // Read again when the account changes, and retry a failed read a bounded number of times: a read refused
+  // because the account changed while it was answered (OWNER_CHANGED) would otherwise leave the card empty.
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   useEffect(() => {
     let disposed = false;
-    void window.electronAPI.maker
-      .auxiliaryModelSettingsGet()
-      .then((next) => {
-        if (!disposed) {
-          setSettings(next);
-        }
-      })
-      .catch((error) => {
-        log.warn('auxiliaryModelSettingsGet failed', error);
-      });
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = (attempt: number) => {
+      void window.electronAPI.maker
+        .auxiliaryModelSettingsGet()
+        .then((next) => {
+          if (!disposed) {
+            setSettings(next);
+          }
+        })
+        .catch((error) => {
+          log.warn('auxiliaryModelSettingsGet failed', error);
+          if (!disposed && attempt < SETTINGS_READ_RETRIES) {
+            retry = setTimeout(() => load(attempt + 1), SETTINGS_READ_RETRY_MS * (attempt + 1));
+          }
+        });
+    };
+    load(0);
     return () => {
       disposed = true;
+      if (retry) clearTimeout(retry);
     };
-  }, [settingsRevision]);
+  }, [settingsRevision, dataOwner]);
 
   const persistModels = useCallback(
     async (models: string[]): Promise<AuxiliarySaveOutcome> => {
