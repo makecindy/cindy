@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
+import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
+import { throwOrcaServiceFailure } from '../orcaServiceFailure';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 
 import {
   buildNoProviderMessage,
@@ -1094,7 +1097,12 @@ describe('Orca worker working directory', () => {
 
   it.each(['', ' ', 'relative/project', './project', 'a\0b'])('rejects invalid directory %j before creating anything', async (workingDir) => {
     const { deps, service } = createDeps();
-    expect(await service.createWorker({ ...params, workingDir })).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected invalid directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
@@ -1103,8 +1111,13 @@ describe('Orca worker working directory', () => {
 
   it.each(['missing directory', 'not a directory', 'collaboration disabled'])('does not fall back when resolution fails: %s', async (reason) => {
     const { deps, service } = createDeps({ resolveWorkerWorkingDir: vi.fn(async () => { throw new Error(reason); }) });
-    expect(await service.createWorker({ ...params, workingDir: path.resolve('candidate') }))
-      .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const workingDir = path.resolve('candidate');
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected unavailable directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.dispatchWorkerTask).not.toHaveBeenCalled();
@@ -3664,7 +3677,7 @@ describe('local Worker worktree ownership', () => {
     expect(deps.createWorkerWorktree).not.toHaveBeenCalled();
   });
 
-  it.each(['Repository has no commits', 'Worktree source_branch must reference an existing commit'])('rejects an unavailable Git target before reservation: %s', async message => {
+  it.each(['Repository has no commits', ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing])('rejects an unavailable Git target before reservation: %s', async message => {
     const {deps, service} = createDeps({createWorkerWorktree: vi.fn(), discardWorkerWorktree: vi.fn(),
       resolveWorkerWorktreeSource: vi.fn(async () => {throw new Error(message);}),
     });
@@ -3695,7 +3708,7 @@ describe('local Worker worktree ownership', () => {
       expect(deps.discardWorkerWorktree).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ok: false, errorCode: 'INVALID_PARAMS',
-        message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started'});
+        message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable});
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
       expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
       expect(deps.discardWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID);

@@ -23451,7 +23451,10 @@
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Änderungen werden direkt in {{project}} bei {{branch}} vorgenommen",
-      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden."
+      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden.",
+      "remoteUnsupported": "Die Unterstützung für Worker-Projekte auf dem entfernten Computer konnte nicht bestätigt werden. Es wurde kein Worker erstellt.",
+      "fallbackDefault": "Der Worker kann weiterhin im Standardverzeichnis des Leads erstellt werden.",
+      "useDefault": "Standardverzeichnis des Leads verwenden"
     },
     "editWorker": {
       "title": "Worker bearbeiten",
