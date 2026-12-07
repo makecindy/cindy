@@ -76,7 +76,11 @@ function clearIntent(file: string): void {
 function confirmsPublishedTarget(intent: PublishIntent, entry: BigIntStats): boolean {
   if (!entry.isFile() || entry.size !== BigInt(intent.size)) return false;
   try { return matches(fingerprint(intent.target), intent); }
-  catch { return false; }
+  catch (error) {
+    const code = errno(error);
+    if (code === 'EACCES' || code === 'EPERM') return false;
+    throw error;
+  }
 }
 
 function recover(file: string, intent: PublishIntent, assertWritable: () => void): boolean {

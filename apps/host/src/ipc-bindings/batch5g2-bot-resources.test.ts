@@ -396,16 +396,20 @@ test('Host preserves an ambiguous interrupted workspace copy and a late external
   }
 });
 
-for (const interruption of ['missing', 'complete', 'created by user', 'edited by user', 'unreadable different size', 'unreadable same size'] as const) {
-  test('Host cold retry after interrupted publication: destination ' + interruption, { timeout: 60_000 }, async testContext => {
+for (const interruption of ['missing', 'complete', 'created by user', 'edited by user', 'unreadable different size', 'unreadable same size', 'mode 000', 'I/O error'] as const) {
+  const noReadMode = interruption === 'mode 000';
+  const skip = noReadMode && (process.platform === 'win32' ? 'Windows chmod does not enforce POSIX read permissions'
+    : process.getuid?.() === 0 ? 'root can read POSIX mode 000' : false);
+  test('Host cold retry after interrupted publication: destination ' + interruption, { timeout: 60_000, skip }, async testContext => {
     const host = await fixture(testContext);
     await host.addBot(bot);
     const source = path.join(teammateWorkspaceDir(host.profile, bot), 'notes.txt');
     const target = path.join(teammateWorkspaceDir(host.root, bot), 'notes.txt');
     const legacy = 'legacy contents';
-    const newer = interruption === 'unreadable same size' ? 'x'.repeat(legacy.length) : 'independent newer document';
+    let ioError = interruption === 'I/O error';
+    const newer = interruption === 'unreadable same size' || noReadMode || ioError ? 'x'.repeat(legacy.length) : 'independent newer document';
     const unreadable = interruption.startsWith('unreadable');
-    const conflict = interruption === 'created by user' || interruption === 'edited by user' || unreadable;
+    const conflict = interruption === 'created by user' || interruption === 'edited by user' || unreadable || noReadMode || ioError;
     const intentRoot = path.join(host.root, '.cindy-legacy-file-publication-v1');
     const receipt = path.join(botProfileDir(host.root, bot), '.cindy-home-migration-v1.json');
     await fsp.mkdir(path.dirname(source), { recursive: true });
@@ -426,9 +430,17 @@ for (const interruption of ['missing', 'complete', 'created by user', 'edited by
       throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
     });
     const openMock = testContext.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-      if (unreadable && args[0] === target) {
+      if (args[0] === target && (unreadable || ioError)) {
         rejectedReads++;
-        throw Object.assign(new Error('workspace document cannot be opened'), { code: 'EACCES' });
+        throw Object.assign(new Error('workspace document cannot be opened'), { code: ioError ? 'EIO' : 'EACCES' });
+      }
+      if (args[0] === target && noReadMode) {
+        try { return openSync(...args); }
+        catch (error) {
+          rejectedReads++;
+          assert.match(String((error as NodeJS.ErrnoException).code), /^(EACCES|EPERM)$/);
+          throw error;
+        }
       }
       return openSync(...args);
     });
@@ -439,7 +451,7 @@ for (const interruption of ['missing', 'complete', 'created by user', 'edited by
       assert.ok(intent);
       const publication = path.join(intentRoot, intent);
       const evidence = await fsp.readFile(publication, 'utf8');
-      if (interruption === 'created by user' || unreadable) {
+      if (interruption === 'created by user' || unreadable || noReadMode || ioError) {
         assert.equal(fs.existsSync(target), false);
         await fsp.writeFile(target, newer, { flag: 'wx' });
       }
@@ -447,26 +459,36 @@ for (const interruption of ['missing', 'complete', 'created by user', 'edited by
         assert.equal(await fsp.readFile(target, 'utf8'), 'partial');
         await fsp.writeFile(target, newer, { flag: 'r+' });
       }
+      if (noReadMode) await fsp.chmod(target, 0o000);
       const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
       await host.reopen();
+      if (ioError) {
+        await assert.rejects(host.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
+        assert.equal(fs.existsSync(receipt), false);
+        assert.equal(await fsp.readFile(publication, 'utf8'), evidence);
+        ioError = false;
+        await host.reopen();
+      }
       await host.migrate();
       assert.ok(fs.existsSync(receipt));
-      const expectedReads = Number(interruption === 'unreadable same size');
+      const expectedReads = Number(interruption === 'unreadable same size' || noReadMode || interruption === 'I/O error');
       assert.equal(rejectedReads, expectedReads);
       await host.reopen();
       await host.migrate();
       assert.equal(rejectedReads, expectedReads);
-      assert.equal(await fsp.readFile(target, 'utf8'), conflict ? newer : legacy);
-      assert.equal(await fsp.readFile(source, 'utf8'), legacy);
       if (before) {
         const after = await fsp.stat(target, { bigint: true });
         assert.equal(after.ino, before.ino);
         assert.equal(after.mode, before.mode);
         assert.equal(after.mtimeNs, before.mtimeNs);
       }
+      if (noReadMode) await fsp.chmod(target, 0o600);
+      assert.equal(await fsp.readFile(target, 'utf8'), conflict ? newer : legacy);
+      assert.equal(await fsp.readFile(source, 'utf8'), legacy);
       if (conflict) assert.equal(await fsp.readFile(publication, 'utf8'), evidence);
       else assert.deepEqual(await fsp.readdir(intentRoot), []);
     } finally {
+      if (noReadMode && fs.existsSync(target)) await fsp.chmod(target, 0o600);
       openMock.mock.restore();
       copyMock.mock.restore();
       linkMock.mock.restore();
