@@ -792,6 +792,22 @@ it('展开标签的分隔线与后随段同属一个不可拆分项', () => {
   });
 });
 
+// #14774 Codex follow-up（"Keep the collapse button in forward tab order"）
+// / unit：展开态收起按钮必须排在浮层宿主之后——Tab 从卡片向前接力按 DOM 顺序
+// 走（focusTraversal），按钮在卡前会被跳过，只能反向 Tab 或先关卡才能到。
+// 最小失败输入 = 展开芯片打开卡片后比较文档序（jsdom 不算布局，但 Tab 接力
+// 用的就是文档序）。
+it('展开态收起按钮排在浮层之后，Tab 从卡片前进可达', () => {
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const { trigger, card } = openCardFromHover();
+  const collapse = screen.getByTestId('task-usage-collapse');
+  // PRECEDING：卡片在收起按钮之前 ⇒ 前进 Tab 从卡片先到收起按钮。
+  expect(Boolean(collapse.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING)).toBe(true);
+  // 守住 chip 行内序：触发器仍在收起按钮之前。
+  expect(Boolean(trigger.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+});
+
 // #14774 Codex follow-up / unit: collapsed Claude status must retain the compact
 // 20px row contract; only the expanded wrapping label is allowed to grow to 28px.
 it('Claude 收起态保持紧凑行高', () => {

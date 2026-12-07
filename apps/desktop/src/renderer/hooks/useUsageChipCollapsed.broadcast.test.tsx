@@ -228,3 +228,63 @@ it('replays a non-durable revision to renderers that open later', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+// #14774 Codex follow-up（"Relay adopted non-durable revisions"）/ unit：A 采纳
+// B 经通道广播的非持久 revision 后，B 关闭、A 仍在——A 必须能在快照握手中把
+// 这个 revision 转发给晚开的 C（按共享 REV 键推导落盘状态），否则回拨后 C 的
+// 首写落到比 A 已知序更旧的位置，被 A 拒绝的同时已覆盖共享存储。
+it('relays an adopted non-durable revision after the originator closes', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  localStorage.setItem('usageChip.collapsed', 'false');
+  localStorage.setItem('usageChip.collapsed.rev', '5000-cafe0-1'); // 旧 durable revision
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(9000);
+    // reset-modules: 模拟在场存活窗口 A，通道须注册进本测试总线。
+    vi.resetModules();
+    const modA = await import('./useUsageChipCollapsed');
+    modA.__resetUsageChipCollapsedForTests();
+    const viewA = renderHook(() => modA.useUsageChipCollapsed());
+    // reset-modules: 模拟发起者 B——值落盘、revision 配额失败。
+    vi.resetModules();
+    const modB = await import('./useUsageChipCollapsed');
+    modB.__resetUsageChipCollapsedForTests();
+    const viewB = renderHook(() => modB.useUsageChipCollapsed());
+    const originalSetItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'usageChip.collapsed.rev') {
+        throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+      }
+      return originalSetItem.call(this, key, value);
+    });
+    act(() => viewB.result.current.setCollapsed(true)); // 广播 persisted 9000
+    spy.mockRestore();
+    expect(viewB.result.current.collapsed).toBe(true);
+    // A 采纳后按共享 REV 键推导：键仍持旧值 ⇒ latestChoice 非持久，必须可转发。
+    expect(modA.__snapshotReplyForTests()).toEqual({
+      type: 'persisted',
+      revision: { t: 9000, w: expect.any(String), c: expect.any(Number) },
+    });
+
+    // B 关闭：其通道退出总线，只有 A 能应答 C 的快照请求。
+    fakeChannels.splice(1, 1);
+    // reset-modules: 模拟晚开窗口 C，验证经 A 转发的基线让回拨中的首写保持更新。
+    vi.resetModules();
+    const modC = await import('./useUsageChipCollapsed');
+    const viewC = renderHook(() => modC.useUsageChipCollapsed());
+    expect(viewC.result.current.collapsed).toBe(true);
+    vi.setSystemTime(8500); // OS 时钟回拨到 B 的 revision 之前
+    act(() => viewC.result.current.setCollapsed(false));
+    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    expect(Number(parts[0])).toBeGreaterThan(9000);
+    viewC.unmount();
+    viewB.unmount();
+    viewA.unmount();
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    vi.unstubAllGlobals();
+  }
+});

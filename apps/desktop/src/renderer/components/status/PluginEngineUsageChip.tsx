@@ -693,8 +693,11 @@ export function PluginEngineUsageChip({
               summary={collapsedSummary} />
           </button>
         </PopoverTrigger>
-        {collapseControl}
+        {/* 收起按钮排在浮层宿主之后：Tab 从卡片向前接力按 DOM 顺序走，按钮在卡前
+            会被跳过（与 TodaySpendChip 同一修正）。宿主 display:contents、卡片浮动，
+            视觉顺序不变。 */}
         <div ref={setPopoverPortalHost} className="contents" />
+        {collapseControl}
         <PopoverContent
           ref={contentRef}
           portalContainer={popoverPortalHost}

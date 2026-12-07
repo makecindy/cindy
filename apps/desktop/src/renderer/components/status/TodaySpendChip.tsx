@@ -2218,6 +2218,11 @@ export function TodaySpendChip({
             <UsageChipLabel collapsed={!expanded} label={labelNode} summary={summaryNode} />
           </button>
         </PopoverTrigger>
+        {/* 浮层挂到触发器紧跟其后的宿主：DOM 顺序 = 视觉顺序；收起按钮必须排在
+            浮层宿主之后 —— Tab 从卡片向前接力按 DOM 顺序走（focusTraversal），
+            按钮在卡前会被跳过，只能反向 Tab 或先关卡才能到（#14774 Codex
+            follow-up）。宿主 display:contents、卡片浮动，视觉顺序不变。 */}
+        <div ref={setQuotaPopoverPortalHost} className="contents" />
         {!collapsed ? (
           <Tip text={t('quotaCard.collapseDetails')}>
             <Button type="button" variant="secondary" tone="quiet" size="sm"
@@ -2231,7 +2236,6 @@ export function TodaySpendChip({
             </Button>
           </Tip>
         ) : null}
-        <div ref={setQuotaPopoverPortalHost} className="contents" />
         <PopoverContent
           ref={quotaPopoverContentRef}
           portalContainer={quotaPopoverPortalHost}

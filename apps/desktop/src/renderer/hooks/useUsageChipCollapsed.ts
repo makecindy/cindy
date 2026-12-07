@@ -19,8 +19,9 @@ const WINDOW_ID = Math.random().toString(36).slice(2);
 let memoryPreference: boolean | null = null;
 let canPersistPreference = true;
 let revCounter = 0;
-// 最近一次本地写入的 revision 是否落盘（值可成功而 revision 配额失败）：
-// 未落盘时快照握手要把它补给晚开窗口。
+// latestChoice 是否已落盘于共享 REV 键：本地写入成功或采纳自共享存储的
+// revision 视为持久；经通道采纳的 revision 由共享 REV 键推导（发起者可能
+// 配额失败），未落盘时快照握手要把它转发给晚开窗口。
 let revDurable = true;
 // 本窗口已做出或已采纳的最新选择的序；晚于它的外部信号才被采纳。
 let latestChoice: PreferenceRevision | null = null;
@@ -76,6 +77,20 @@ function shouldAdoptExternal(revision: PreferenceRevision | null): boolean {
 function noteAdopted(revision: PreferenceRevision | null): void {
   if (revision !== null && (latestChoice === null || compareRevisions(revision, latestChoice) > 0)) {
     latestChoice = revision;
+  }
+}
+
+/**
+ * 采纳外部 revision 后同步其落盘状态：共享 REV 键已持有它才算持久（通道广播
+ * 的 revision 可能因发起者配额失败而未落盘——发起者关闭后，存活窗口要能在
+ * 快照握手中转发它，#14774 Codex follow-up）。
+ */
+function syncRevDurable(revision: PreferenceRevision): void {
+  try {
+    revDurable = localStorage.getItem(STORAGE_REV_KEY) === encodeRevision(revision);
+  } catch {
+    // 读不到存储时按未落盘处理：宁可多回发快照，也不让基线缺口静默丢失。
+    revDurable = false;
   }
 }
 
@@ -159,6 +174,7 @@ function handleExternalSignal(data: unknown): void {
   if (type === 'persisted') {
     if (!shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
+    syncRevDurable(revision);
     adoptExternalPreferenceWrite();
     window.dispatchEvent(new Event(CHANGE_EVENT));
     return;
@@ -166,6 +182,8 @@ function handleExternalSignal(data: unknown): void {
   if (type === 'memory' && typeof (data as { value?: unknown }).value === 'boolean') {
     if (!shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
+    // memory 广播来自失败写入回退：其 revision 从未落盘。
+    revDurable = false;
     canPersistPreference = false;
     memoryPreference = (data as { value: boolean }).value;
     window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: (data as { value: boolean }).value }));
@@ -194,6 +212,8 @@ function consumeExternalStorageEvent(event: StorageEvent): boolean {
       return false;
     }
     noteAdopted(revision);
+    // REV 事件的 newValue 来自共享存储本身，落盘无疑。
+    revDurable = true;
     adoptExternalPreferenceWrite();
     return true;
   }
@@ -219,7 +239,10 @@ if (typeof window !== 'undefined') {
   // 既有回拨逻辑保持单调。
   try {
     const seeded = parseRevision(localStorage.getItem(STORAGE_REV_KEY));
-    if (seeded !== null) latestChoice = seeded;
+    if (seeded !== null) {
+      latestChoice = seeded;
+      revDurable = true; // 播种自共享存储，落盘无疑。
+    }
   } catch {
     // Storage unavailable: start without a baseline, as before.
   }
