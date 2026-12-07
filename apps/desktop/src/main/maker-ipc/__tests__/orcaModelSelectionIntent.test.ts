@@ -246,8 +246,8 @@ describe('complete selection commit boundaries', () => {
   // - Tier: unit; in-memory scope and send-lock dependencies, no Electron or external process.
   // - Measured file runtime: 88.44s on Windows / Node 24.22.1; 87.12s was collection and test execution was 214ms.
   it.each([
-    { label: 'Agent runtime', fields: { runtimeSource: 'agent' as const, sameAgentSelection: true } },
-    { label: 'system configuration', fields: { configStaged: true, sameAgentSelection: true } },
+    { label: 'Agent runtime', fields: { runtimeSource: 'agent' as const, sameAgentSelection: true as const } },
+    { label: 'system configuration', fields: { configStaged: true as const, sameAgentSelection: true as const } },
   ])('consumes a $label route before a scheduled baseline can overwrite it', async ({ fields }) => {
     const sessionId = 'complete-route-with-scheduled-baseline';
     const pending = createPendingAgentSwitchRegistry();
@@ -263,6 +263,9 @@ describe('complete selection commit boundaries', () => {
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       isUserPendingAgentSwitchIntent, agentSwitchPending: pending,
     }) as (id: string) => boolean;
+    let liveProfile: ScheduledModelSelection = {
+      agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider', effort: null, fastMode: false,
+    };
     const restoreBaseline = vi.fn(async (_id: string, selection: ScheduledModelSelection) => {
       // A cross-Harness baseline restore commits through the normal switch path;
       // that path CAS-clears the pending registry entry it observed at start.
@@ -270,8 +273,12 @@ describe('complete selection commit boundaries', () => {
         getTarget: async () => ({ agentKind: 'pi', status: 'active' }),
         isBusy: () => false,
         resolveSelection: async value => value,
-        switchHarness: async () => { pending.clear(sessionId); return { engineReady: true }; },
-        applyModel: async () => {},
+        switchHarness: async () => {
+          liveProfile = selection;
+          pending.clear(sessionId);
+          return { engineReady: true };
+        },
+        applyModel: async () => { liveProfile = selection; },
       });
     });
     const scope = createScheduledModelScope({
@@ -282,16 +289,13 @@ describe('complete selection commit boundaries', () => {
       write: async (_id, next) => { baseline = next ? JSON.stringify(next) : null; return true; },
       apply: restoreBaseline,
     });
-    let liveProfile: ScheduledModelSelection = {
-      agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider', effort: null, fastMode: false,
-    };
     const updateScheduledPreference = vi.fn()
       .mockRejectedValueOnce(new Error('baseline cleanup failed'))
       .mockImplementation(async () => { baseline = null; return true; });
     const onAgentRouteSelectionLanded = compile(agentRouteSelectionLandedAdapter, {
       updateScheduledPreference, markImSessionManualRouteOverride: vi.fn(),
     }) as (id: string) => Promise<void>;
-    const selectSameAgentModel = vi.fn(async (id: string, selection: PendingAgentSwitchIntent) => {
+    const selectSameAgentModel = vi.fn(async (_id: string, selection: PendingAgentSwitchIntent) => {
       liveProfile = {
         ...liveProfile, agentKind: selection.targetAgentKind, model: selection.model!,
         providerId: selection.providerId ?? null,
