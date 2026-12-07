@@ -9511,6 +9511,18 @@
         "recommendedSection": "所薦",
         "allPlugins": "諸法器",
         "searchResults": "檢索所得",
+        "categories": {
+          "label": "以類擇器",
+          "all": "諸類",
+          "productivity": "文事",
+          "communication": "通信",
+          "creative": "創作",
+          "knowledge": "博聞",
+          "development": "工器",
+          "assistant": "智輔",
+          "lifestyle": "起居",
+          "other": "餘類"
+        },
         "marketSort": {
           "label": "次第"
         },

@@ -40,6 +40,7 @@ export interface PluginMarketItem {
   description: string | null;
   author: string | null;
   /** Display identity from verified public publishing; never grants runtime trust. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Main verified a public installation's market origin; attribution spans versions. */
   installedAuthor?: string | null;

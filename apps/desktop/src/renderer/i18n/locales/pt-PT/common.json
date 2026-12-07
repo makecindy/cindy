@@ -9668,6 +9668,18 @@
         "recommendedSection": "Recomendado",
         "allPlugins": "Todos os plugins",
         "searchResults": "Resultados da pesquisa",
+        "categories": {
+          "label": "Filtrar extensões por categoria",
+          "all": "Todas as categorias",
+          "productivity": "Produtividade",
+          "communication": "Comunicação",
+          "creative": "Criação",
+          "knowledge": "Pesquisa e conhecimento",
+          "development": "Desenvolvimento",
+          "assistant": "Assistentes de IA",
+          "lifestyle": "Estilo de vida",
+          "other": "Outras"
+        },
         "marketSort": {
           "label": "Ordenar"
         },

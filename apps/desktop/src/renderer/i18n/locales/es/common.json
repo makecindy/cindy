@@ -9668,6 +9668,18 @@
         "recommendedSection": "Recomendado",
         "allPlugins": "Todos los complementos",
         "searchResults": "Resultados de búsqueda",
+        "categories": {
+          "label": "Filtrar plugins por categoría",
+          "all": "Todas las categorías",
+          "productivity": "Productividad",
+          "communication": "Comunicación",
+          "creative": "Creatividad",
+          "knowledge": "Búsqueda y conocimiento",
+          "development": "Desarrollo",
+          "assistant": "Asistentes de IA",
+          "lifestyle": "Estilo de vida",
+          "other": "Otros"
+        },
         "marketSort": {
           "label": "Orden"
         },

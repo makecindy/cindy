@@ -9573,6 +9573,18 @@
         "recommendedSection": "Empfohlen",
         "allPlugins": "Alle Plugins",
         "searchResults": "Suchergebnisse",
+        "categories": {
+          "label": "Plugins nach Kategorie filtern",
+          "all": "Alle Kategorien",
+          "productivity": "Produktivität",
+          "communication": "Kommunikation",
+          "creative": "Kreativität",
+          "knowledge": "Suche & Wissen",
+          "development": "Entwicklung",
+          "assistant": "KI-Assistenten",
+          "lifestyle": "Freizeit",
+          "other": "Sonstige"
+        },
         "marketSort": {
           "label": "Sortierung"
         },

@@ -9511,6 +9511,18 @@
         "recommendedSection": "推荐",
         "allPlugins": "全部插件",
         "searchResults": "搜索结果",
+        "categories": {
+          "label": "按用途筛选插件",
+          "all": "全部分类",
+          "productivity": "办公效率",
+          "communication": "沟通交流",
+          "creative": "创作设计",
+          "knowledge": "搜索与知识",
+          "development": "开发工具",
+          "assistant": "AI 助手",
+          "lifestyle": "生活娱乐",
+          "other": "其他"
+        },
         "marketSort": {
           "label": "排序"
         },

@@ -87,7 +87,7 @@ function parseCounts(value: unknown): PluginMarketCounts | null {
   };
 }
 
-const ITEM_FIELDS = ["pluginId", "ghostId", "namespace", "name", "description", "author", "publisherKind", "scope",
+const ITEM_FIELDS = ["pluginId", "ghostId", "namespace", "name", "description", "author", "publisherKind", "marketCategory", "scope",
   "organizationId", "defaultInstall", "releaseId", "version", "publishedAt", "icon", "installState", "enabled",
   "sourceType", "sourceMarketName", "updateRequiresConsent", "sourceIdentity", "installedSourceId", "installedOperationId",
   "installedOperationAttribution"] as const;

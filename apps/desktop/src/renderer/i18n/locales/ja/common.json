@@ -9511,6 +9511,18 @@
         "recommendedSection": "おすすめ",
         "allPlugins": "すべてのプラグイン",
         "searchResults": "検索結果",
+        "categories": {
+          "label": "用途でプラグインを絞り込む",
+          "all": "すべてのカテゴリ",
+          "productivity": "仕事効率化",
+          "communication": "コミュニケーション",
+          "creative": "制作・デザイン",
+          "knowledge": "検索・知識",
+          "development": "開発ツール",
+          "assistant": "AI アシスタント",
+          "lifestyle": "暮らし・娯楽",
+          "other": "その他"
+        },
         "marketSort": {
           "label": "並べ替え"
         },
