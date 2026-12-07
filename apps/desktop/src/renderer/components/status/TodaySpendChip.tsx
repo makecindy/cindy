@@ -1251,6 +1251,7 @@ export function TodaySpendChip({
   const quotaPopoverFocusTakenRef = React.useRef(false);
   const quotaPopoverRestoringFocusRef = React.useRef(false);
   const quotaPopoverTriggerRef = React.useRef<HTMLElement>(null);
+  const collapseControlRef = React.useRef<HTMLButtonElement | null>(null);
   const quotaPopoverContentRef = React.useRef<HTMLDivElement>(null);
   const quotaPopoverDashboardButtonRef = React.useRef<HTMLButtonElement>(null);
   const statusCardHandleRef = React.useRef<StatusBarCardHandle | null>(null);
@@ -1878,7 +1879,7 @@ export function TodaySpendChip({
     ];
     summaryNode ??= collapsedAlertSegments.length > 0
       ? renderSegmentedLabel(collapsedAlertSegments)
-      : windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
+      : windowSegments[0] ?? deepSeekBalanceSegment ?? sessionSegment ?? apiKeyLabel ?? null;
     const codexQuotaTokenFallback =
       codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
     if (codexQuotaTokenFallback) {
@@ -2181,7 +2182,12 @@ export function TodaySpendChip({
     <div
       ref={chipRef}
       className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}
-      onMouseEnter={refreshCodexRateLimits}
+      onMouseEnter={(event) => {
+        // 从行外直接指到收起按钮只是要隐藏详情，不是查看额度：不开读取。
+        // 经触发器/标签进入行、以及触发器的键盘 focus 刷新路径保持不变。
+        if (collapseControlRef.current?.contains(event.target as Node)) return;
+        refreshCodexRateLimits();
+      }}
       onFocusCapture={(event) => {
         if (quotaPopoverRestoringFocusRef.current) return;
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();
@@ -2234,6 +2240,7 @@ export function TodaySpendChip({
         {!collapsed ? (
           <Tip text={t('quotaCard.collapseDetails')}>
             <Button type="button" variant="secondary" tone="quiet" size="sm"
+              ref={collapseControlRef}
               aria-label={t('quotaCard.collapseDetails')}
               data-testid="task-usage-collapse"
               onFocus={() => { collapseControlOwnedFocusRef.current = true; }}

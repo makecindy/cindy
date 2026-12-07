@@ -71,6 +71,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.claude.totalWeeklyLabel': '总周',
         'todaySpend.claude.temporarilyLimited': '暂时受限',
         'todaySpend.codex.openAiApiLabel': 'OpenAI API',
+        'menubar.detail.apiKey': 'API Key',
         'providerAccountUsage.copilot.shared': '组织共享配额',
         'providerAccountUsage.copilot.sharedExhausted': '组织共享配额不可用',
         'quotaCard.limitRejected': '已触发套餐限额',
@@ -884,6 +885,50 @@ it('收起时 Codex API 形态优先显示用量段而不是身份标签', () =>
   expect(trigger.textContent).not.toContain('OpenAI API');
 });
 
+// Codex review follow-up / unit: an API-key provider that also carries a provider
+// account-usage form (DeepSeek official route) ranks the identity label before the
+// task spend in the collapsed fallback: while the balance read is loading or
+// unavailable, a session with recorded spend showed only 「API Key」. Usage must win;
+// the identity segment is the last-resort fallback only.
+it('收起时账户形态加载中的 API-key 供应商优先显示任务金额而不是身份标签', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = null;
+  mocks.providers = [{
+    id: 'deepseek-codex', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: {
+      codex: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' },
+      'claude-code': { upstream: 'https://api.deepseek.com/v1' },
+    },
+    models: { codex: [{ id: 'deepseek-model', name: 'model', contextWindow: 128_000, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  // 余额读取悬而不决（加载中）→ 没有余额段可显示。
+  mocks.fetchProviderAccountUsage.mockReturnValue(new Promise(() => {}));
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: null,
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="deepseek-codex" modelId="deepseek-model" sessionId="deepseek-1" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('本任务');
+  expect(trigger.textContent).not.toContain('API Key');
+});
+
+// Codex review follow-up / unit: the chip row refreshes Codex quota on mouse enter,
+// but entering the row straight onto the collapse button only ever means "hide the
+// details" — that hover must not start a read. Hovering via the trigger keeps its
+// existing refresh.
+it('悬停收起按钮不开额度读取，经触发器悬停仍刷新', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  mocks.refreshCodexRateLimits.mockClear();
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-collapse'));
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
 // #14774 Codex follow-up / unit: the expanded label is a flex-wrap container; a
 // divider left as its own flex item can occupy a line alone when the status bar is
 // narrow. The divider must live inside the same atomic span as its following
@@ -1014,7 +1059,7 @@ it('summarizes the account balance instead of the API Key segment when collapsed
   expect(trigger.textContent).toContain('providerAccountUsage.deepSeek.chipBalance');
   expect(trigger.textContent).not.toContain('menubar.detail.apiKey');
   fireEvent.click(trigger);
-  expect(trigger.textContent).toContain('menubar.detail.apiKey');
+  expect(trigger.textContent).toContain('API Key');
 });
 
 // Unit regression for #14774: storage failure must not discard the in-memory
