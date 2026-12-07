@@ -49,7 +49,7 @@ const sampleDraft = (overrides = {}) => ({
   ...overrides,
 });
 
-function stubBrowser(t) {
+function stubBrowser(t, sendPayload) {
   t.mock.method(chromium, 'launch', async () => {
     const browser = {
       once() {},
@@ -81,7 +81,7 @@ function stubBrowser(t) {
                 return {
                   async evaluate(_deliver, envelope) {
                     if (envelope.type !== 'tool-call') return true;
-                    const result = await page.send('send', envelope.args.payload);
+                    const result = await sendPayload(envelope.args.payload, () => page.send('send', envelope.args.payload));
                     await page.send('send', { type: 'tool-result', callId: envelope.callId, ok: true, result });
                     return true;
                   },
@@ -121,7 +121,13 @@ async function installPlugin(manager, profile, { id, mail }) {
 
 test('Node Host wires mail-draft-update and mail-draft-read for mail-declared plugins and rejects undeclared plugins', async t => {
   const cleanup = lifoCleanup(t);
-  stubBrowser(t);
+  let holdDuringRead = false;
+  let profileHeld = false;
+  stubBrowser(t, async (payload, send) => {
+    holdDuringRead = payload.callId === 'mail-held-call';
+    try { return await send(); }
+    finally { profileHeld = false; }
+  });
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-mail-cards-'));
   cleanup.after(() => fs.rm(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
@@ -147,6 +153,14 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
     dispose: async () => opened.db.close(),
   });
   setCurrentDbClient(database, ownerId);
+  const select = database.drizzle.select.bind(database.drizzle);
+  t.mock.method(database.drizzle, 'select', (...args) => {
+    if (holdDuringRead) {
+      holdDuringRead = false;
+      profileHeld = true;
+    }
+    return select(...args);
+  });
   cleanup.after(async () => {
     clearCurrentDbClient(database);
     await database.dispose();
@@ -163,6 +177,7 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
     profileDir: profile,
     ownerId,
     manager,
+    isProfileHeld: () => profileHeld,
     assets: { bridgeSource: '', executablePath: null, nodeWorker: '', libraryWorker: '', close: async () => {} },
     log,
     credentials: { read: () => null, write() {}, remove() {} },
@@ -236,4 +251,17 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   });
   assert.equal(deniedRead.ok, true);
   assert.deepEqual(deniedRead.result, { ok: false });
+
+  runtime.cards.registerCall('mail-held-call', { ghostId: mailId, sessionId: 'sess-1', toolUseId: null });
+  const heldUpdate = await runtime.callTool({
+    ghostId: mailId,
+    tool: 'run',
+    args: { payload: { type: 'mail-draft-update', callId: 'mail-held-call', draft: sampleDraft() } },
+    timeoutMs: 2_500,
+  });
+  assert.equal(heldUpdate.ok, true);
+  assert.deepEqual(heldUpdate.result, { ok: false });
+  assert.equal(await getGhostCard('mail-held-call'), null);
+  assert.equal(pushes.some(push => push.payload.callId === 'mail-held-call'), false);
+  assert.equal(readMailCard((await getGhostCard('mail-call-2')).html)?.supersededBy, undefined);
 });

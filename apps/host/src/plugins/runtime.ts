@@ -558,7 +558,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
           return Promise.resolve({ ok: false });
         }
-        const isMailCurrent = () => !signal.aborted && isCurrent(ghost);
+        const isMailCurrent = () => !signal.aborted && canWritePluginProjection() && isCurrent(ghost);
         return track(
           request.type === 'mail-draft-read'
             ? mailCards.restore(id, payload, isMailCurrent)

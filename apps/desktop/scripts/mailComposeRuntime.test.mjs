@@ -256,8 +256,8 @@ function fixture({
         else current.editor[name] = value;
       }
     },
-    present: extra =>
-      flow.present({ callId: "card-call" }, account, { ...copy(current), ...extra }),
+    present: (extra, callId = 'card-call') =>
+      flow.present({ callId }, account, { ...copy(current), ...extra }),
     tool: (operation, extra = {}) =>
       flow.beforeTool({
         operation,
@@ -1455,7 +1455,7 @@ test('delayed mailCopy inside showMailDraft never overwrites a live send countdo
 
 // §3.2 unit/boundary regression: mailDraftCards previously grew unbounded inside
 // the 64 KiB plugin /kv store, causing PUT /kv 413 and silent draftCard: false.
-test('prunes settled and idle records before /kv hits the 64 KiB cap while preserving pending writes and live edits', async () => {
+test('prunes settled records before /kv hits the 64 KiB cap while preserving pending writes and live drafts', async () => {
   const prefilled = {
     accountNicknames: { gmail_account: { 'account-a': 'Work' } },
     mailDraftCards: {},
@@ -1504,6 +1504,22 @@ test('prunes settled and idle records before /kv hits the 64 KiB cap while prese
   assert.ok(typeof after.mailDraftCards[liveKey2].updatedAt === 'number');
 });
 
+test('pruning after restart preserves the routing record for unsynced card edits', async () => {
+  const mailDraftCards = Object.fromEntries(Array.from({ length: 59 }, (_, index) => [
+    '00000000-0000-4000-8000-' + String(index).padStart(12, '0'),
+    { account: 'account-a', draftId: 'other-' + index, callId: 'other-' + index, state: 'draft', updatedAt: 200000 },
+  ]));
+  const f = fixture({ initialKv: { mailDraftCards } });
+  assert.equal(await f.present(), true);
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Keep my typing' });
+  assert.equal(f.writes.length, 0);
+  f.restart();
+  assert.equal(await f.present({ draftId: 'new-draft' }, 'new-card-call'), true);
+  assert.ok(f.kv().mailDraftCards[key]);
+  assert.equal((await f.tool('get')).data.readBack.editor.body, 'Keep my typing');
+});
+
 test('restores unsynced edits when a full HTML baseline only fits after formatting', async () => {
   const f = fixture({ richText: true, shape: 'native' });
   const padding = 'x'.repeat(63850);
@@ -1531,4 +1547,27 @@ test('restores unsynced edits when a full HTML baseline only fits after formatti
   assert.equal(sent.fields.bodyHtml, edited.bodyHtml);
   assert.equal(sent.fields.cc, 'copy@example.test');
   assert.equal(unsynced.baseValues?.bodyHtml, values.bodyHtml);
+});
+
+test('a missing baseline preserves local content and blocks writes across repeated restarts', async () => {
+  const f = fixture({ richText: true });
+  const largeHtml = '<p>' + '"'.repeat(53000) + '</p>';
+  f.externalEdit({ bodyHtml: largeHtml, quote: 'Original quote', quoteHtml: largeHtml });
+  assert.equal(await f.present(), true);
+  const edited = { ...f.values(), subject: 'Local subject', body: 'Local body', bodyHtml: '<p>Local body</p>' };
+  await f.card('change', edited);
+  const draft = parseMailCard(f.cards.at(-1).draft);
+  assert.equal(draft?.state, 'draft');
+  assert.equal(draft.baseValues, undefined);
+  f.externalEdit({ subject: 'Remote subject' });
+
+  for (let restart = 0; restart < 2; restart++) {
+    f.restart();
+    assert.equal((await f.tool('send')).stale, true);
+    const read = await f.tool('get');
+    assert.equal(read.data.cardEdits.subject, edited.subject);
+    assert.equal(read.data.cardEdits.bodyHtml, edited.bodyHtml);
+    assert.equal(read.data.readBack.headers.subject, 'Remote subject');
+    assert.equal(f.writes.length, 0);
+  }
 });

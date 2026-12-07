@@ -292,37 +292,20 @@ var cindyMail = (function () {
       if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
         return;
       }
-      // Never evict uncertain (pending) writes, the record being written now,
-      // or any live unsent/undeleted draft held in this sandbox's memory.
-      const isProtected = (id, rec) =>
-        id === protectedKey ||
-        !rec ||
-        rec.state === "pending" ||
-        (mailEdits.has(id) && !mailEdits.get(id)?.sent && !mailEdits.get(id)?.deleting);
-      // Evict oldest settled (sent/deleted) records first, then oldest idle
-      // non-live drafts only if still above the entry cap or KV byte budget.
       const settled = [];
-      const idleDrafts = [];
-      for (let i = 0; i < keys.length; i++) {
-        const id = keys[i];
+      for (const id of keys) {
         const rec = records[id];
-        if (isProtected(id, rec)) continue;
+        if (id === protectedKey || (rec?.state !== "sent" && rec?.state !== "deleted")) continue;
         const ts = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
-        const entry = { id, ts, order: i };
-        if (rec.state === "sent" || rec.state === "deleted") settled.push(entry);
-        else idleDrafts.push(entry);
+        settled.push({ id, ts });
       }
-      const byAge = (a, b) => (a.ts - b.ts) || (a.order - b.order);
-      settled.sort(byAge);
-      idleDrafts.sort(byAge);
-      for (const bucket of [settled, idleDrafts]) {
-        for (const item of bucket) {
-          if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
-            return;
-          }
-          delete records[item.id];
-          count--;
+      settled.sort((older, newer) => older.ts - newer.ts);
+      for (const item of settled) {
+        if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
+          return;
         }
+        delete records[item.id];
+        count--;
       }
     }
     function validBaseValues(candidate) {
@@ -478,10 +461,7 @@ var cindyMail = (function () {
         if (!readBack || readBack.status !== 'read_back' || readBack.draftId !== record.draftId || !readBack.editor) throw new Error('Mail draft unavailable');
         const remote = draftValues(readBack);
         const local = { ...remote, ...Object.fromEntries(card.fields.map(f => [f.name, f.value])) };
-        // Legacy clean cards are their own last synchronized snapshot. A legacy
-        // error without a base can still converge when both contents are equal.
-        const base = card.baseValues || (card.state === 'draft' ? local :
-          ['syncing', 'sending'].includes(card.state) && readBack.fingerprint === record.fingerprint ? remote : undefined);
+        const base = card.baseValues;
         const merged = mergeFields(base, local, remote);
         const active = await mailRecords(records => {
           const current = records[key];
