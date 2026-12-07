@@ -525,6 +525,99 @@ describe('device-link 远程交互往返 — permission', () => {
     expect(host.resolved.map((item) => item.requestId)).toContain('rejected-dismissed-b');
   });
 
+  it('only the dismissed request can rearm an ordinary permission guard', async () => {
+    vi.useFakeTimers();
+    const s = openRemoteSession();
+    let resolveA!: (value: { accepted: boolean }) => void;
+    host.hostInteraction(s, {
+      kind: 'permission',
+      requestId: 'guard-owner-a',
+      toolName: 'Read',
+      input: { file_path: '/a.txt' },
+    });
+    host.hostInteraction(s, {
+      kind: 'permission',
+      requestId: 'guard-queued-c',
+      toolName: 'Read',
+      input: { file_path: '/c.txt' },
+    });
+    host.hostInteraction(s, {
+      kind: 'permission',
+      requestId: 'independent-app-b',
+      toolName: 'MCP App: save',
+      input: {},
+      metadata: {
+        mcpApp: { clientId: 'planner', serverId: 'custom', title: 'Planner', scope: 'once' },
+      },
+    });
+    await flush();
+
+    host.invoke.mockReturnValueOnce(new Promise((resolve) => { resolveA = resolve; }));
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+
+    // B is independent of the ordinary FIFO. Its dismissal must not start a
+    // timer that expires A's guard before A itself is dismissed.
+    host.hostDismiss(s, 'independent-app-b', 'resolved', { behavior: 'allow' });
+    await flush();
+    await vi.advanceTimersByTimeAsync(PERMISSION_GUARD_ADVANCE_MS);
+
+    host.hostDismiss(s, 'guard-owner-a', 'resolved', { behavior: 'allow' });
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingPermission?.requestId).toBe('guard-queued-c');
+
+    // A's dismissal owns a fresh 500ms window; duplicate input cannot approve C.
+    makerChatStore.respondToPermission(s, { behavior: 'deny', message: 'late A input' });
+    await flush();
+    expect(host.resolved.map((item) => item.requestId)).not.toContain('guard-queued-c');
+    expect(makerChatStore.getSnapshot(s).pendingPermission).toMatchObject({
+      requestId: 'guard-queued-c',
+      submitting: false,
+    });
+
+    await vi.advanceTimersByTimeAsync(PERMISSION_GUARD_ADVANCE_MS);
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+    expect(host.resolved.map((item) => item.requestId)).toContain('guard-queued-c');
+
+    // The original in-flight response can settle after C without disturbing C.
+    resolveA({ accepted: true });
+    await flush();
+  });
+
+  it('releases an in-flight permission guard when Stop clears the card without a dismissal window', async () => {
+    vi.useFakeTimers();
+    const s = openRemoteSession();
+    const request = {
+      kind: 'permission',
+      requestId: 'stop-cleared-guard',
+      toolName: 'Read',
+      input: { file_path: '/retry.txt' },
+    };
+    host.hostInteraction(s, request);
+    await flush();
+
+    let rejectReceipt!: (reason: Error) => void;
+    host.invoke.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectReceipt = reject; }));
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+
+    // Stop clears the local card but does not emit a permission dismissal.
+    makerChatStore.stopSession(s);
+    expect(makerChatStore.getSnapshot(s).pendingPermission).toBeNull();
+    rejectReceipt(new Error('link dropped before host received the decision'));
+    await flush();
+
+    // The host still has A pending. Reconnect reconciliation must restore it,
+    // and its retry must not be blocked by an unbounded reservation left by Stop.
+    host.seedPending(s, request);
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingPermission?.requestId).toBe('stop-cleared-guard');
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+    expect(host.resolved.map((item) => item.requestId)).toContain('stop-cleared-guard');
+  });
+
   it('permission deny 同样经隧道回传 behavior=deny', async () => {
     const s = openRemoteSession();
     host.hostInteraction(s, {
