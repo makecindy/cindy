@@ -258,11 +258,11 @@ export function markSessionTurnStarted(sessionId: string): void {
 }
 
 /** Host requires durable evidence before starting a provider; Desktop remains best effort. */
-export function markSessionTurnStartedDurable(sessionId: string): Promise<void> {
-  return queueSessionTurnStarted(sessionId, true);
+export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void): Promise<void> {
+  return queueSessionTurnStarted(sessionId, true, assertAdmission);
 }
 
-function queueSessionTurnStarted(sessionId: string, durable: boolean): Promise<void> {
+function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void): Promise<void> {
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
@@ -274,9 +274,15 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean): Promise<v
         if (durable) throw new Error('DbClient not ready');
         return;
       }
-      await db.update(sessions)
+      const update = db.update(sessions)
         .set({ activeTurnStartedAt: startedAt })
         .where(eq(sessions.id, sessionId));
+      if (assertAdmission) {
+        assertAdmission();
+        update.run();
+      } else {
+        await update;
+      }
     } catch (err) {
       log.warn('markSessionTurnStarted failed', {
         sessionId,
@@ -482,6 +488,18 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   );
 }
 
+/** The Host's Goal receipt requires a committed marker under the same turn's lease. */
+export function markGoalTurnEndedDurable(
+  sessionId: string, endedAt: number, assertAdmission: () => void,
+): Promise<void> {
+  assertAdmission();
+  if (isEndedWriteSuppressed()) throw new Error('Turn markers are frozen');
+  return enqueueEndedWrite(
+    sessionId, captureSessionTurnEnd(sessionId, endedAt), captureTurnEndedPersistedContext(),
+    captureMarkerDb(), true, assertAdmission,
+  );
+}
+
 /**
  * barrier 版收尾打标(register.ts 的 markTurnEndedAfterPersistDrain 用):
  * **freeze 判定与时间戳定格都在调用时刻**,barrier(persist queue 排空)完成后
@@ -576,12 +594,15 @@ export async function ackSessionTurnEndedIfUnchanged(
 /** Normal terminal duplicates preserve the first completion; explicit acknowledgements retain MAX semantics. */
 function enqueueEndedWrite(
   sessionId: string, endedAt: number, notifyContext: unknown, db = captureMarkerDb(),
-  preserveCompleted = false,
+  preserveCompleted = false, assertAdmission?: () => void,
 ): Promise<void> {
   return chainWrite(sessionId, async () => {
     try {
-      if (!db) return;
-      await db
+      if (!db) {
+        if (assertAdmission) throw new Error('DbClient not ready');
+        return;
+      }
+      const update = db
         .update(sessions)
         .set({ lastTurnEndedAt: preserveCompleted
           ? sql`CASE WHEN ${sessions.activeTurnStartedAt} IS NOT NULL
@@ -590,6 +611,12 @@ function enqueueEndedWrite(
             ELSE MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt}) END`
           : sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
         .where(eq(sessions.id, sessionId));
+      if (assertAdmission) {
+        assertAdmission();
+        if (update.run().changes !== 1) throw new Error('Goal turn marker is missing');
+      } else {
+        await update;
+      }
       if (_onTurnEndedPersisted) {
         // 读取同一快照中的两个时间戳。MAX 可能保留更新的结束时间，
         // 侧栏也需要实际的开始时间来判断缓存里的旧自动化失败是否已恢复。
@@ -604,8 +631,9 @@ function enqueueEndedWrite(
         sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
+      if (assertAdmission) throw err;
     }
-  });
+  }, Boolean(assertAdmission));
 }
 
 /**
@@ -639,7 +667,7 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean } = {},
+  options: { includeBotTasks?: boolean; sessionId?: string } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
   const db = getDbClient().drizzle;
   // 只统计桌面 sidebar 可见来源(含 feishu/slack 等 IM 渠道)——
@@ -668,12 +696,12 @@ export async function listInterruptedPendingRows(
     .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(
       and(
+        options.sessionId === undefined ? undefined : eq(sessions.id, options.sessionId),
         eq(sessions.status, 'active'),
+        isNull(sessions.hiddenAt),
         options.includeBotTasks
           ? or(listedSource, and(eq(sessions.source, 'bot'), visibleBotRole))
           : listedSource,
-        // 插件后台隐藏任务不在侧栏展示，红点无处展示也无法清除。
-        isNull(sessions.hiddenAt),
         gt(sessions.activeTurnStartedAt, sql`COALESCE(${sessions.lastTurnEndedAt}, 0)`),
         gt(sessions.activeTurnStartedAt, sql`COALESCE(${sessions.clearedAt}, 0)`),
         // 只认「开始于本进程启动之前」的 turn —— 排除正在跑的(见 _bootAtMs 注释)。

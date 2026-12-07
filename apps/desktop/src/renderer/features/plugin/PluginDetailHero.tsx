@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
-import { PluginAuthorUsageSection } from './PluginSharedUsage';
 import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import './plugin-detail-layout.css';
@@ -30,7 +29,6 @@ export interface PluginDetailHeroProps {
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
   onReviews?: MouseEventHandler<HTMLButtonElement>;
-  showAuthorUsage?: boolean;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   installationPending?: boolean;
@@ -56,7 +54,6 @@ export function PluginDetailHero({
   versionLabel = 'current',
   marketItem,
   onReviews,
-  showAuthorUsage,
   origin,
   publisherKind,
   installationPending,
@@ -161,7 +158,6 @@ export function PluginDetailHero({
   const detailFacts = (
     <>
       {factRows}
-      {showAuthorUsage && sharedMarketItem ? <PluginAuthorUsageSection pluginId={sharedMarketItem.pluginId} /> : null}
     </>
   );
   return (

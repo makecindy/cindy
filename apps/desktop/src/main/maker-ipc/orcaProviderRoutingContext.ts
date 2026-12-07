@@ -192,6 +192,29 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
   return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
 }
 
+/**
+ * Fast snapshot-only provider routing reader for hot session-opening admission.
+ * Never spawns CLI auth probes (`claude auth status`) or awaits network/pool
+ * refreshes; callers fall back to `readOrcaWorkerProviderRoutingContext` when
+ * the snapshot cannot admit the requested selection (e.g. cold first claim).
+ */
+export async function readOrcaWorkerProviderRoutingContextSnapshot(deps: {
+  providerService: ProviderService;
+  getCatalog: () => Catalog;
+}): Promise<OrcaWorkerProviderRoutingContext> {
+  let snapshotCatalog: Catalog | undefined;
+  const views = await deps.providerService.listProviders({
+    allowSideEffects: false,
+    snapshotOnly: true,
+    getCatalog: () => {
+      snapshotCatalog = deps.getCatalog();
+      return snapshotCatalog;
+    },
+  });
+  const catalog = snapshotCatalog ?? deps.getCatalog();
+  return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
+}
+
 /** Both launchers project admission from their current provider views identically. */
 export function buildLocalProviderRoutingContext(views: ProviderView[], modelRegistry?: Catalog['modelRegistry']): OrcaWorkerProviderRoutingContext {
 

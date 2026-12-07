@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { CatalogDeviceScope, type CatalogDeviceControl } from '@/features/plugin/useCatalogDevice';
 import { useSkillhubTarget } from './SkillhubTargetContext';
 /**
@@ -130,7 +131,9 @@ export function SkillhubHomeContent({
   const target = useSkillhubTarget();
   const navigate = useNavigate();
   const [initialSearch] = useSearchParams();
-  const { skills, projects, bootstrapped, syncResults } = useSkillhub();
+  const { skills, sources, error, loading, projects, bootstrapped, syncResults } = useSkillhub();
+  const scanErrors = (sources ?? []).flatMap((source) => source.status.state === 'error'
+    ? [`${source.projectRoot || source.path}\n${source.status.message}`.trim()] : []);
   const { catalogTab, query, setCatalogTab, setQuery } = useSkillhubHomeNavigation(navigationLocation);
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
@@ -348,6 +351,18 @@ export function SkillhubHomeContent({
                 {deviceControl && <CatalogTargetControls computer={deviceControl} />}
               </div>
               {notice}
+              {!target && catalogTab === 'local' && (error || scanErrors.length > 0) && (
+                <ErrorNotice
+                  role="alert"
+                  message={t(error ? 'skillhub.home.scanFailed' : 'skillhub.home.scanIncomplete')}
+                  details={error || scanErrors.join('\n\n')}
+                  actions={(
+                    <Button size="sm" variant="secondary" disabled={loading} onClick={() => void refreshSkillhub()}>
+                      {t('skillhub.unifiedDetail.retry')}
+                    </Button>
+                  )}
+                />
+              )}
             </header>
 
             <div className="flex min-w-0 flex-col gap-3" data-catalog-region="filters">
@@ -501,7 +516,7 @@ export function SkillhubHomeContent({
           subtitleKey="skillhub.home.importPickerSubtitle"
           successToastKey="skillhub.home.importSuccess"
           failedToastKey="skillhub.home.importFailed"
-          runAction={async ({ installPath, force }) => {
+          runAction={async ({ installPath, destinationGrantToken, force }) => {
             if (!importGrantToken) {
               return {
                 success: false,
@@ -512,6 +527,7 @@ export function SkillhubHomeContent({
             return window.electronAPI.skillhub.importLocal({
               grantToken: importGrantToken,
               installPath,
+              destinationGrantToken,
               force,
             });
           }}

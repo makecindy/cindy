@@ -100,7 +100,7 @@ vi.mock('@/lib/sessionService', () => ({
   create: vi.fn(),
 }));
 
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessions, useCCSessionsSummary } from '@/hooks/useCCSessions';
 import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
@@ -193,6 +193,29 @@ describe('sessionsStore account boundaries', () => {
     setDataOwnerGeneration('owner-b', 2);
     await act(async () => { freshRead.resolve([session('a-only', { status: 'active' })]); });
     expect(sessionsStore.findById('a-only')).toBeNull();
+  });
+
+  it.each(['resolve', 'reject'] as const)('ignores an old owner read that completes with %s while the new account loads', async (completion) => {
+    setDataOwnerGeneration('owner-a', 1);
+    const oldRead = deferred<Session[]>();
+    const newRead = deferred<Session[]>();
+    mocks.list.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+    const view = renderHook(() => [useCCSessions(), useCCSessionsSummary()] as const);
+    act(() => {
+      setDataOwnerGeneration('owner-b', 2);
+      sessionsStore.reset();
+    });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      if (completion === 'resolve') oldRead.resolve([session('a-only')]);
+      else oldRead.reject(new Error('[PRECONDITION_FAILED] Session owner changed'));
+    });
+    expect(view.result.current.map(({ isLoading, error }) => ({ isLoading, error })))
+      .toEqual([{ isLoading: true, error: null }, { isLoading: true, error: null }]);
+    const currentError = new Error('current owner read failed');
+    await act(async () => { newRead.reject(currentError); });
+    expect(view.result.current.map(({ isLoading, error }) => ({ isLoading, error })))
+      .toEqual([{ isLoading: false, error: currentError }, { isLoading: false, error: currentError }]);
   });
 
   // TD-2, unit: real bus / preload listener -> store -> useCCSessions. Existing

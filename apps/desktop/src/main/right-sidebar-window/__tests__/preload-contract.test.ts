@@ -45,6 +45,17 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
+// Unit, PR #15099: the detached topic list uses this preload and needs the existing read-only pagination IPC.
+it('reads indexed thread pages through the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const input = { groupId: 'group-1', scope: 'mine', before: '100', limit: 20 };
+  const page = { ok: true, threads: [], hasMore: false, nextBefore: null };
+  bridge.invoke.mockClear().mockResolvedValueOnce(page);
+  await expect(api.maker.chatServer.listThreads(input)).resolves.toBe(page);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:listThreads', input);
+});
+
 // Unit: the actual detached model picker preload admits a catalog retry and still rejects share mutations.
 it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {
   await import('../../../preload/sidebarWindowPreload');
@@ -246,7 +257,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',
       'deleteEntry', 'renameEntry', 'stat', 'startWatch', 'stopWatch', 'onEvent',
       'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatDownload',
-      'chatCancel', 'chatStat',
+      'chatCancel', 'chatStat', 'chatResolveHome',
     ]));
     expect(terminalKeys).toEqual(expect.arrayContaining([
       'create', 'write', 'resize', 'dispose', 'restart', 'onData', 'onExit',

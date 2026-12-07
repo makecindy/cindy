@@ -89,6 +89,7 @@ export * from "./pluginConnectionSubmission.js";
 export * from "./pluginDeviceAuthorization.js";
 export * from "./pluginOauthAuthentication.js";
 export * from "./inputHandoff.js";
+export * from "./phoneDiagnostics.js";
 export * from "./inputDelivery.js";
 export * from "./taskMigration.js";
 export * from "./setupSnapshot.js";
@@ -105,6 +106,7 @@ export * from "./deviceRemoteSettings.js";
 export * from "./wol.js";
 export * from "./pluginPages.js";
 export * from "./voiceCall.js";
+export * from "./remoteTerminal.js";
 export { remoteVoiceExitIntent } from "./voiceExitIntent.js";
 
 export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';

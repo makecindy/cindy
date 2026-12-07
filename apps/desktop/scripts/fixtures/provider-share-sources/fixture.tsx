@@ -1,4 +1,5 @@
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ProvidersSection } from '../../../src/renderer/components/settings/ProvidersSection';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { normalizeProviderGroupConfig, type ProviderGroupDisplayRead } from '../../../src/shared/providerGroup';
@@ -49,6 +50,7 @@ const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   } };
 };
 const subscriptionControl = { connected: false, commands: [] as { action?: string; providerId: string; loginKey?: string }[], cancel: (): void => {} };
+const notes: Record<string, string> = {};
 const received = [{
   shareId: 'fixture-received', memberId: 'fixture-member', providerId: 'anthropic',
   providerLabel: 'Anthropic', hostDeviceId: 'fixture-share-host', deviceName: 'Example computer',
@@ -87,6 +89,11 @@ Object.assign(window, { providerSourcesFixture: {
 mountPage({
   route: '/settings?tab=providers&connect=anthropic',
   host: ctx => {
+    if (ctx.case === 'received-note') {
+      setDataOwnerGeneration('fixture-invitee');
+      received.push({ ...received[0], shareId: 'fixture-second', memberId: 'second-member',
+        hostDeviceId: 'second-host', deviceName: 'Private second computer' });
+    }
     refreshControl.defer = ctx.case === 'wizard-reopen';
     if (ctx.case.startsWith('legacy-upgrade')) providers.push(...['one', 'two'].map(suffix => ({
       ...provider('openai'), id: `legacy-openai-${suffix}`, name: `Old login ${suffix}`,
@@ -145,9 +152,16 @@ mountPage({
       },
       deviceLink: { listDevices: async () => ({ devices: [] }), getState: async () => ({ remoteControlEnabled: true }) },
       providerShare: {
+        readReceivedNotes: async () => ({ ...notes }),
+        setReceivedNote: async (owner: unknown, shareId: string, note: string) => {
+          notes[shareId] = note;
+          (window as unknown as { __uiPage: { emit(name: string, value: unknown): void } }).__uiPage.emit('receivedNotesChanged', owner);
+        },
+        onReceivedNotesChanged: subscription('receivedNotesChanged'),
         command: async () => ({ ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
           : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] }),
         onOwnedChanged: subscription('ownedChanged'),
+        onReceivedChanged: subscription('receivedChanged'),
       },
       providerGroup: {
         command: async (command: { action: string; display?: ProviderGroupDisplayRead }) => command.action === 'list' ? {}

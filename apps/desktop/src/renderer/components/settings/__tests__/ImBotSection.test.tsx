@@ -3,7 +3,7 @@
  * 测试价值
  * - 生产入口与可观察结果: ImBotSection 主页每个聊天软件只出现一次; 点进去是这个软件的机器人列表(官方、自己的、
  *   伙伴专属各一行, 末尾「添加机器人」), 点一个机器人进它的设置页, 返回逐级退回; 设置搜索结果直接打开对应页面。
- * - 规则依据: 2026-11-24 用户选定方案 A(一个聊天软件一行, 点进去设置); 2026-11-30 主人定稿「一个平台一组机器人,
+ * - 规则依据: 2026-11-24 用户选定方案 A(一个聊天软件一行, 点进去设置); 2026-11-30 产品定稿「一个平台一组机器人,
  *   每个机器人同一套设置」; 设置搜索落点契约(settingsSearchCatalog.guard)。
  * - 现有覆盖为何不够: 旧用例断言的是 11 张折叠卡的分区布局, 结构已整体替换; 「服务器频道」搜索结果过去只滚到
  *   没展开的卡上(新结构改为直接打开那一页), 需要回归。
@@ -23,6 +23,7 @@ import imBotSearch from '../ImBotSection.settings-search';
 
 const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
+const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
 const registrationBegin = vi.hoisted(() =>
   vi.fn(async () => ({
@@ -63,7 +64,9 @@ vi.mock('../HookConnectionsSection', () => ({
 const offStatus = { configured: false, tone: 'off', labelKey: 'off' };
 vi.mock('../WechatBotSection', () => ({
   WechatBotSettings: () => <div data-testid="personal-wechat" />,
-  useWechatListStatus: () => ({ ...offStatus, companionBotId: null }),
+  useWechatListStatus: () => wechatState.configured
+    ? { configured: true, tone: 'connected', labelKey: 'settings.wechatBot.status.connected', companionBotId: 'fixture-companion' }
+    : { ...offStatus, companionBotId: null },
 }));
 vi.mock('../WecomBotSection', () => ({ WecomBotSettings: () => null, useWecomListStatus: () => offStatus }));
 vi.mock('../DingTalkBotSection', () => ({ DingTalkBotSettings: () => null, useDingTalkListStatus: () => offStatus }));
@@ -121,8 +124,20 @@ describe('ImBotSection', () => {
     authState.mode = 'cloud';
     officialShows.length = 0;
     telegramState.configured = true;
+    wechatState.configured = false;
     registrationBegin.mockClear();
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  });
+
+  it('keeps the personal connection and reply target alongside the client takeover restriction', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    wechatState.configured = true;
+    renderWithSearch();
+
+    const row = document.querySelector('[data-im-bot-app="wechat"]')!;
+    expect(row.textContent).toContain('settings.wechatBot.status.connected');
+    expect(row.textContent).toContain('settings.imBot.replyTarget.summary');
+    expect(row.textContent).toContain('newChat.takeoverMask.desktopOnly');
   });
 
   it('lists every chat app once, connected ones first; an app page lists its bots and each bot opens its own page', () => {

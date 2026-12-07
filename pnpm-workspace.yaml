@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - '!apps/docs'
   - packages/*
 nodeLinker: hoisted
 frozenLockfile: true
@@ -44,6 +45,7 @@ patchedDependencies:
   "@terrazzo/parser@2.7.1": dependency-patches/@terrazzo__parser@2.7.1.patch
   expo-image@58.0.18: dependency-patches/expo-image@58.0.18.patch
   '@expo/ui@58.0.27': dependency-patches/@expo__ui@58.0.27.patch
+  react-native@0.88.1: dependency-patches/react-native@0.88.1.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true

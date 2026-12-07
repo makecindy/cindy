@@ -243,12 +243,14 @@ describe('AuxiliaryModelSection', () => {
     render(<AuxiliaryModelSection />);
 
     expect(await screen.findByText('settings.auxiliaryModels.health.configTitle')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.health.loopReviewUnavailable')).toBeTruthy();
     expect(screen.getByText('settings.auxiliaryModels.health.candidate')).toBeTruthy();
     expect(screen.getByText('settings.auxiliaryModels.health.fallback')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.health.openProviders' }));
     expect(h.navigate).toHaveBeenCalledWith('/settings?tab=providers');
     fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.health.customize' }));
     expect(await screen.findByText('settings.auxiliaryModels.preferred.label')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.compatibilityHint')).toBeTruthy();
     // Already customizing: the customize action is gone, the explanation stays.
     expect(screen.queryByRole('button', { name: 'settings.auxiliaryModels.health.customize' })).toBeNull();
     expect(h.set).not.toHaveBeenCalled();

@@ -96,7 +96,18 @@ export type FilterProjectOrder = 'activity' | 'custom';
  * 任务行右侧信息项（复选）。存储数组的顺序 = 用户勾选先后(nextTaskInfoAfterToggle
  * 按序追加),列表行据此渲染(2026-08-12 用户裁决);菜单里选项的排列另有固定顺序。
  */
-export type TaskInfoField = 'time' | 'pr' | 'worktree' | 'tokens' | 'cost' | 'harness' | 'project' | 'teammate';
+export type TaskInfoField =
+  | 'time'
+  | 'pr'
+  | 'worktree'
+  | 'tokens'
+  | 'cost'
+  | 'harness'
+  | 'project'
+  | 'projectName'
+  | 'automation'
+  | 'teammate'
+  | 'remote';
 export type ManualProjectDropPosition = 'before' | 'after';
 
 const STATUS_VALUES: ReadonlySet<string> = new Set<FilterStatus>(['active', 'archived', 'all']);
@@ -595,7 +606,7 @@ export function persistGroupPlugin(groupPlugin: boolean): void {
   }
 }
 
-const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
+export const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideAutomations',
   inbox: 'cc-agent.sidebar.filter.inbox.hideAutomations',
 };
@@ -614,7 +625,7 @@ export function persistHideAutomations(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-const HIDE_IM_KEYS: Record<TaskListMode, string> = {
+export const HIDE_IM_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideIm',
   inbox: 'cc-agent.sidebar.filter.inbox.hideIm',
 };
@@ -633,7 +644,7 @@ export function persistHideIm(hide: boolean, mode: TaskListMode): void {
   }
 }
 
-const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
+export const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideTaskCreated',
   inbox: 'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 };
@@ -966,8 +977,23 @@ export function migrateLegacyManualSort(): void {
 
 /* ============================== taskInfo load/persist ============================== */
 
-// These identifiers were always visible before version 2 of the preference.
-const ROW_IDENTITY_FIELDS = ['harness', 'project', 'teammate'] as const;
+// Version 4 defaults: only activity time is enabled. The project icon became opt-in because rows
+// under the same project all repeated one icon and stopped helping users tell tasks apart.
+const ROW_IDENTITY_FIELDS = [
+  'project',
+  'projectName',
+  'harness',
+  'automation',
+  'teammate',
+  'remote',
+] as const;
+const LEGACY_V2_DEFAULT_SET: ReadonlySet<string> = new Set([
+  'time',
+  'harness',
+  'project',
+  'teammate',
+]);
+const LEGACY_V3_DEFAULT_SET: ReadonlySet<string> = new Set(['time', 'project']);
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'time',
   'pr',
@@ -976,12 +1002,19 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-/** 默认显示最近活动时间与行身份标识。任务标签不属于可选信息项，始终跟在标题后显示。 */
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', ...ROW_IDENTITY_FIELDS];
+/** 默认仅显示最近活动时间；项目图标改为可选。任务标签不属于可选信息项，始终跟在标题后显示。 */
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time'];
+
+function matchesFieldSet(fields: readonly TaskInfoField[], expected: ReadonlySet<string>): boolean {
+  return fields.length === expected.size && fields.every((field) => expected.has(field));
+}
 
 /**
  * 兼容旧 string[] 与带版本号的字段列表，保留字段及顺序（全不选合法）。
  * 旧版本存下的 'tags' 已不是信息项，按未知值静默丢弃。
+ * 未改动过的旧默认组合迁至当前默认：v2（time + harness + project + teammate）与
+ * v3（time + project，与顺序无关）；用户显式定制过的选择保持原样。
+ * legacy / v1 时代项目图标不是可选项，存量值里没有 'project' 不代表用户选择过它，按当前默认不再补入。
  */
 export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[] {
   const storage = safeStorage();
@@ -997,7 +1030,10 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
   try {
     const parsed = JSON.parse(raw);
     const legacy = Array.isArray(parsed);
-    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2) return [...DEFAULT_TASK_INFO_FIELDS];
+    const version = legacy ? 0 : parsed?.version;
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
+      return [...DEFAULT_TASK_INFO_FIELDS];
+    }
     const values = legacy ? parsed : parsed.fields;
     if (!Array.isArray(values)) return [...DEFAULT_TASK_INFO_FIELDS];
     const seen = new Set<string>();
@@ -1007,10 +1043,11 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
       seen.add(value);
       cleaned.push(value as TaskInfoField);
     }
-    if (legacy || parsed.version === 1) {
-      for (const field of ROW_IDENTITY_FIELDS) {
-        if (!seen.has(field)) cleaned.push(field);
-      }
+    if (
+      (version === 2 && matchesFieldSet(cleaned, LEGACY_V2_DEFAULT_SET)) ||
+      (version === 3 && matchesFieldSet(cleaned, LEGACY_V3_DEFAULT_SET))
+    ) {
+      return [...DEFAULT_TASK_INFO_FIELDS];
     }
     return cleaned;
   } catch (err) {
@@ -1023,7 +1060,7 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 2, fields }));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 4, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }

@@ -32,6 +32,8 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/device-link/**",
 	"apps/mobile/src/session/coldStartProjection.ts",
 	"apps/mobile/src/session/mobileColdStartCache.ts",
+	"apps/mobile/src/session/backgroundCacheFlushRegistry.ts",
+	"apps/mobile/src/session/sessionRightStatus.ts",
 	"apps/mobile/src/session/utf8ByteLength.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",
@@ -75,6 +77,7 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/device-link/historyViewCapability.ts",
 	"apps/mobile/src/device-link/piSubagentControl.ts",
 	"apps/mobile/src/device-link/remoteRetry.ts",
+	"apps/mobile/src/session/cancelledCreationDraft.ts",
 	"apps/mobile/src/session/durableOutbox.ts",
 	"apps/mobile/src/session/durableOutboxDelivery.ts",
 	"apps/mobile/src/session/outboxHistoryConfirmation.ts",
@@ -93,13 +96,16 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 // Renderer paths referenced directly by apps/host or transitively through
 // apps/desktop/src/main/** (enforced by dev-docs-contract.test.mjs).
 export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
+	"apps/desktop/src/renderer/contexts/dataOwnerGeneration.ts",
 	"apps/desktop/src/renderer/vite-env.d.ts",
 	"apps/desktop/src/renderer/lib/ccAgent.types.ts",
+	"apps/desktop/src/renderer/lib/memorySettingsStore.ts",
 	"apps/desktop/src/renderer/lib/userPreferences.types.ts",
 	"apps/desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
 	"apps/desktop/src/renderer/i18n/locales/**",
+	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
 	"apps/desktop/src/renderer/assets/splash/**",
 ]);
@@ -255,6 +261,7 @@ export function docsOnlyCiChanges() {
 
 function isStaticOnlyPath(file) {
 	return (
+		file.startsWith("apps/docs/") ||
 		/^docs\/.+\.md$/.test(file) ||
 		/^(?:README|CONTRIBUTING|CHANGELOG)(?:\.[^/]+)?\.md$/.test(file) ||
 		/^(?:AGENTS|CONTRIBUTORS|REVIEW|SECURITY)\.md$/.test(file) ||

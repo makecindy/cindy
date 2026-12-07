@@ -56,6 +56,7 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;
@@ -114,6 +115,7 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
@@ -196,6 +198,7 @@ export interface RemoteSessionScheduleInfo {
   /** An active PR follow-up currently targets this task, including between runs. */
   hasActiveFollowUp?: boolean;
   unreadRunIds: string[];
+  unreadFailedRunIds?: readonly string[];
   hasUnreadFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
@@ -761,11 +764,15 @@ export function buildSessionScheduleIndex(
       // A recovered failure remains in history, but no longer represents an
       // unread task result. Use the same recovery set as the in-task notice.
       const isUnreadFailure = activeFailures.has(run.id) && isUnreadFailedScheduleRun(run);
+      const unreadFailedRunIds = isUnreadFailure
+        ? [...(existing?.unreadFailedRunIds ?? []), run.id]
+        : existing?.unreadFailedRunIds;
       if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
         unreadRunIds.push(run.id);
       }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
+        ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
         ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
@@ -786,7 +793,8 @@ export function buildSessionScheduleIndex(
         unreadRunIds,
         unreadCount: unreadRunIds.length,
         latestFailedRun,
-        hasUnreadFailedRun: existing?.hasUnreadFailedRun === true || isUnreadFailure,
+        unreadFailedRunIds,
+        hasUnreadFailedRun: !!unreadFailedRunIds?.length,
         running,
         latestRunAt: Math.max(existing?.latestRunAt ?? 0, firedAt),
       });
@@ -1012,6 +1020,17 @@ export function isAutomationSidebarSession(session: RemoteSessionListItem['sessi
   return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
 }
 
+/**
+ * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱、任务胶囊与 Live Activity 共用）：
+ * 仅覆盖自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、兼容旧库的伙伴例行任务），
+ * 不包含用户手动发起、只是绑定了自动跟进的普通任务。
+ */
+export function isAutomationHiddenSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion'>,
+): boolean {
+  return isAutomationSidebarSession(session as RemoteSessionListItem['session']);
+}
+
 /** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */
 export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'feishu',
@@ -1052,6 +1071,15 @@ export function isImSidebarSession(
   session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
 ): boolean {
   return getImSidebarSessionChannel(session) !== null;
+}
+
+/** A personal WeCom task with a selected project stays in that project's visible group. */
+export function belongsInImSidebarGroup(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion' | 'workspaceKind'>,
+  inProjectGroup: boolean,
+): boolean {
+  if (inProjectGroup && session.source === 'wecom' && session.workspaceKind === 'project') return false;
+  return isImSidebarSession(session);
 }
 
 /**
@@ -1158,11 +1186,15 @@ function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessi
   const base = primary.scheduleInfo;
   if (!base) return null;
   const unreadRunIds = Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadRunIds ?? [])));
+  const unreadFailedRunIds = group.every((item) => !item.scheduleInfo?.hasUnreadFailedRun || item.scheduleInfo.unreadFailedRunIds)
+    ? Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadFailedRunIds ?? [])))
+    : undefined;
   return {
     ...base,
     hasActiveFollowUp: group.some((item) => item.scheduleInfo?.hasActiveFollowUp === true),
     allSchedulesStopped: group.every((item) => item.scheduleInfo?.allSchedulesStopped === true),
     unreadRunIds,
+    unreadFailedRunIds,
     unreadCount: unreadRunIds.length,
     hasUnreadFailedRun: group.some((item) => item.scheduleInfo?.hasUnreadFailedRun === true),
     running: group.some((item) => item.scheduleInfo?.running),

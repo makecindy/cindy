@@ -1,12 +1,15 @@
 import { useEffect, useState, type CSSProperties } from 'react';
+import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { cn } from '@/lib/utils';
 import {
+  classifyScheduleFailureReason,
+  localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
   scheduleFailureDetails,
@@ -14,6 +17,7 @@ import {
 } from '@cindy/maker-shared/schedule-model';
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { usePluginInPlace } from '@/features/plugin/lib/pluginInPlace';
+import { openAutomationAiResolve } from '@/features/scheduler/lib/automationAiResolve';
 import {
   compareFailedScheduleRuns,
   dismissScheduleFailure,
@@ -28,6 +32,7 @@ interface BannerProps {
   latestFailedRun: FailedScheduleRunSnapshot;
   /** Remote tasks run on another computer; the plugin pages here would act on this one. */
   remote?: boolean;
+  allowAiResolve?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   className?: string;
   style?: CSSProperties;
@@ -48,11 +53,14 @@ function FailedScheduleNotice({
   sessionId,
   latestFailedRun,
   remote,
+  allowAiResolve,
   onDiagnose,
   className,
   style,
 }: BannerProps) {
   const { t, i18n } = useTranslation();
+  const inRouter = useInRouterContext();
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
   // 关闭是本机 UI 偏好，不修改运行记录或已读回执。
   const prefix = dataOwnerId ? failedScheduleDismissalPrefix(dataOwnerId, sessionId) : null;
   const [dismissedRun, setDismissedRun] = useState(() =>
@@ -95,8 +103,12 @@ function FailedScheduleNotice({
   const missingPlugin = latestFailedRun.failureKind === 'precheck' ? latestFailedRun.missingPlugin : undefined;
   const key = scheduleFailureMessageKey(latestFailedRun);
   const messageKey = key === 'precheck' && latestFailedRun.preRunBlocked === true ? 'preRunBlocked' : key;
-  const message = t(`chat.unreadFailedScheduleBanner.${messageKey}`,
-    scheduleFailureMessageParams(latestFailedRun, i18n?.resolvedLanguage));
+  const subscriptionMessage = localizeScheduleSubscriptionError(latestFailedRun, t, locale);
+  const message = subscriptionMessage ?? t(`chat.unreadFailedScheduleBanner.${messageKey}`,
+    scheduleFailureMessageParams(latestFailedRun, locale));
+
+  const canResolveWithAi =
+    allowAiResolve && inRouter && !remote && !missingPlugin && Boolean(latestFailedRun.errorMsg || latestFailedRun.scheduleId);
 
   return (
     <ErrorNotice
@@ -105,7 +117,13 @@ function FailedScheduleNotice({
       data-testid="unread-failed-schedule-banner"
       data-banner-kind="unread-failed-schedule"
       message={message}
-      actions={missingPlugin && !remote ? <MissingPluginAction plugin={missingPlugin} onReady={dismiss} /> : undefined}
+      actions={
+        missingPlugin && !remote ? (
+          <MissingPluginAction plugin={missingPlugin} onReady={dismiss} />
+        ) : canResolveWithAi ? (
+          <ResolveWithAiAction sessionId={sessionId} latestFailedRun={latestFailedRun} locale={locale} />
+        ) : undefined
+      }
       details={latestFailedRun.errorMsg}
       onDiagnose={onDiagnose && latestFailedRun.errorMsg ? () => onDiagnose({
         message,
@@ -114,6 +132,56 @@ function FailedScheduleNotice({
       onDismiss={dismiss}
       dismissLabel={t('chat.unreadFailedScheduleBanner.dismissTitle')}
     />
+  );
+}
+
+function ResolveWithAiAction({
+  sessionId,
+  latestFailedRun,
+  locale,
+}: {
+  sessionId: string;
+  latestFailedRun: FailedScheduleRunSnapshot;
+  locale?: string;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+
+  const handleResolveWithAi = () => {
+    const reason = classifyScheduleFailureReason(latestFailedRun);
+    openAutomationAiResolve({
+      failures: [
+        {
+          scheduleId: latestFailedRun.scheduleId,
+          runId: latestFailedRun.runId,
+          firedAt: latestFailedRun.firedAt,
+          finishedAt: latestFailedRun.finishedAt,
+          sessionId,
+          failureKind: latestFailedRun.failureKind,
+          preRunBlocked: latestFailedRun.preRunBlocked,
+          errorMsg: latestFailedRun.errorMsg,
+          missingPlugin: latestFailedRun.missingPlugin,
+          prCheckDiagnosis: latestFailedRun.prCheckDiagnosis,
+          reasonCategory: reason.category,
+          ...(reason.resetAtMs !== undefined ? { resetAtMs: reason.resetAtMs } : {}),
+        },
+      ],
+      t,
+      locale,
+      navigate,
+    });
+  };
+
+  return (
+    <Button
+      size="sm"
+      compact
+      type="button"
+      onClick={handleResolveWithAi}
+    >
+      <Sparkles size={12} aria-hidden />
+      {t('ccAgent.sidebar.inbox.health.actions.resolveWithAi')}
+    </Button>
   );
 }
 

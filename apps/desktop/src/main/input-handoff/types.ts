@@ -99,7 +99,8 @@ export type NativeActResult =
  */
 export type ControlBinding =
   | { kind: 'press'; ref: string; fp: string }
-  | { kind: 'text'; ref: string; fp: string; identity: string; secure: boolean; nativeSecure?: boolean; frameOrigin?: string; segments?: Array<{ ref: string; fp: string; identity: string; secure: boolean; length: number }> };
+  /** `names`: every name the field goes by (its label, title, description, placeholder, nearby text), so a field plan written from a browser's own view of the page can find it. */
+  | { kind: 'text'; ref: string; fp: string; identity: string; secure: boolean; nativeSecure?: boolean; frameOrigin?: string; names?: string[]; segments?: Array<{ ref: string; fp: string; identity: string; secure: boolean; length: number }> };
 
 /** One step photographed for the owner. In memory only; never written to disk. */
 export interface WindowCapture {

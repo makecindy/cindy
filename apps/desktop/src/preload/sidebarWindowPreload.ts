@@ -300,6 +300,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chatDownload: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:download', params),
     chatCancel: (requestId: string): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:cancel', requestId),
     chatStat: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:stat', params),
+    chatResolveHome: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
   terminal: {
     create: (params: unknown): Promise<unknown> => ipcRenderer.invoke('terminal:create', params),
@@ -818,6 +819,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:get-workflow-progress', sessionId, taskId),
     listSessionBackgroundTasks: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
+    // 后台任务面板的命令详情:输出尾部只读,路径由主进程按 (会话, 任务) 解析。
+    readBackgroundTaskOutputTail: (sessionId: string, taskId: string): Promise<unknown> =>
+      ipcRenderer.invoke('maker:background-task:output-tail', sessionId, taskId),
     stopAgentTask: (sessionId: string, taskId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-task:stop', sessionId, taskId),
     controlPiSubagent: (input: unknown): Promise<unknown> =>
@@ -844,6 +848,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
       shareToMain: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:shareToMain', input),
@@ -942,6 +947,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Only read operations required by the model selector; sharing/group management stays in the main UI.
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    onReceivedNotesChanged: (cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => onPayload(PROVIDER_SHARE_IPC.NOTES_CHANGED, cb),
     command: (command: ProviderShareCommand) => {
       if (!['received', 'received-snapshot', 'retry-model-catalog', 'quota-account'].includes(command.action) &&
           !(command.action === 'insights' && command.includeUsage === false))

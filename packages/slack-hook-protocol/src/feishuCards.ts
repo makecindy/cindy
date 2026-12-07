@@ -1,6 +1,9 @@
 // Application-owned Feishu cards. Never feed a submission into interaction.decision.
 export const HOOK_FEATURE_FEISHU_CARDS = 'feishu-cards-v1';
 
+export const HOOK_FEATURE_FEISHU_BOUND_CARD = 'feishu-bound-card-v1';
+export const FEISHU_CREATE_BOUND_CARD = 'feishu.create_bound_card';
+
 export type CardText = string | { text: string; i18n: Record<string, string> };
 export type CardFieldType = 'input' | 'select' | 'multiSelect' | 'person' | 'people' | 'date' | 'time' | 'datetime' | 'checkbox';
 export interface FeishuCardField {
@@ -27,7 +30,7 @@ export interface FeishuCard {
 export type FeishuCardAudience = { kind: 'respondent' | 'chat' } | { kind: 'members'; openIds: string[] };
 export type FeishuCardFields = Record<string, string | boolean | string[]>;
 export interface FeishuCardRef {
-  /** Originating dispatch, never a session id or an agent-supplied destination. */
+  /** Inbound dispatch or the logical bound:<UUID> creation; never a caller-selected recipient. */
   requestId: string;
   cardId: string;
   revision: number;
@@ -50,6 +53,22 @@ export type FeishuCardReceipt = FeishuCardRef & { submissionId: string } & (
   | { status: 'accepted'; reason?: never }
   | { status: 'rejected'; reason: 'expired' | 'revoked' | 'invalid' | 'target-gone' }
 );
+
+export type BoundCardTarget = { bindingId: string; externalKey: string };
+export type BoundCardCreate = Extract<FeishuCardRequest, { op: 'create' }>;
+
+export function parseBoundCardCreate(args: Record<string, unknown>): { target: BoundCardTarget; request: BoundCardCreate } | null {
+  const { bindingId, externalKey, ...fields } = args;
+  if (!short(bindingId) || !short(externalKey) || typeof fields.requestId !== 'string' ||
+      !/^bound:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(fields.requestId) || !fields.requestId.startsWith('bound:')) return null;
+  const allowed = ['requestId', 'operationId', 'cardId', 'revision', 'expiresAt', 'card', 'audience', 'streaming'];
+  if (Object.keys(fields).some(key => !allowed.includes(key))) return null;
+  // Bound the whole tool payload, including nested extension fields, before fingerprinting or persistence.
+  if (new TextEncoder().encode(JSON.stringify(args)).byteLength > 64 * 1024) return null;
+  const request = { ...fields, op: 'create' as const };
+  if (validateFeishuCardFrame('feishu.card.request', request)) return null;
+  return { target: { bindingId, externalKey }, request: request as BoundCardCreate };
+}
 
 type Obj = Record<string, unknown>;
 const object = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);

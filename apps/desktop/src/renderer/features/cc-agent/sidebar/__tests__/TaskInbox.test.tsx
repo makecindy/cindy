@@ -12,7 +12,9 @@ vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
 }));
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import { remoteProjectsStore, useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
 const following = vi.hoisted(() => new Set<Session>());
 const mockNavigate = vi.hoisted(() => vi.fn());
@@ -33,6 +35,7 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxA
   onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
 const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
+import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import {
   markNextSessionDoneSilenced,
@@ -100,6 +103,7 @@ it('retains the dismissed worktree group until a successful snapshot changes it 
 afterEach(() => {
   cleanup();
   clearRemoteSessionActivity();
+  remoteProjectAliases.clear();
   remoteProjectsStore.clear();
   resetSilencedSessionDoneStoreForTests();
 });
@@ -147,6 +151,42 @@ it('moves only the waiting or finished device’s task to Pending without a list
   expect(rows(pending)).toEqual(['studio', null]);
   push('studio', 'running');
   expect(rows(pending)).toEqual([null]);
+});
+
+// 2026-11-22 user report: a running task showing "waiting for your reply" sat in Working. The
+// local waiting dot is raised once per request and cleared once the task is viewed, but an
+// unanswered question is still the user's turn. Remote cases above use the host's live phase;
+// nothing covered a local pending request without the dot. Minimal input: running local task
+// with a pending question and no waiting dot. Unit: real ranks, chat status snapshot stubbed.
+it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
+  let statuses = new Map<string, SessionStatusInfo>();
+  const listeners = new Set<() => void>();
+  const snapshot = vi.spyOn(makerChatStore, 'getRunningSnapshot').mockImplementation(() => statuses);
+  const subscribe = vi.spyOn(makerChatStore, 'subscribeAll').mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  });
+  const setAsking = (hasPendingAskUser: boolean) => act(() => {
+    statuses = new Map([['asking', { isRunning: true, hasError: false, hasPendingAskUser, hasPendingPermission: false,
+      hasPendingPlanReview: false, hasPendingPluginSetup: false }]]);
+    for (const listener of listeners) listener();
+  });
+  try {
+    const task = { id: 'asking', title: 'Asking', status: 'active' } as Session;
+    const running = new Set([task.id]);
+    const view = render(<TaskInbox sessions={[task]} priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
+      activeSessionId={task.id} runningSessionIds={running} attachedSessionIds={new Set()} notifications={new Set()}
+      onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+    const [pending, working] = view.container.querySelectorAll('section');
+    expect(working.contains(screen.getByTestId('row'))).toBe(true);
+    setAsking(true);
+    expect(pending.contains(screen.getByTestId('row'))).toBe(true);
+    setAsking(false);
+    expect(working.contains(screen.getByTestId('row'))).toBe(true);
+  } finally {
+    snapshot.mockRestore();
+    subscribe.mockRestore();
+  }
 });
 
 it('moves a remote task to Working immediately after sending, before its first host push', () => {
@@ -545,6 +585,60 @@ it('renders EnvironmentHealthStrip only when alerts exist, supports expand, acti
   expect(onDismiss).toHaveBeenCalledWith('provider-auth:openai');
 });
 
+// Unit: verifies EnvironmentHealthStrip renders primary AI-resolve + secondary navigate actions
+// and invokes both callbacks cleanly.
+it('renders primary Resolve with AI and secondary View automations actions on stalled automation alerts', () => {
+  const onAction = vi.fn();
+  const alert = {
+    id: 'automation-stalled',
+    kind: 'automation-stalled' as const,
+    severity: 'warning' as const,
+    fingerprint: 'automation-stalled:s1:r1,s2:r2',
+    titleKey: 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedTitle',
+    titleParams: { count: 2 },
+    descriptionKey: 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedUntilDesc',
+    descriptionParams: { names: 'Drift Check、PR #9838', resetAt: 'Dec 4, 2026, 7:00 AM' },
+    actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+    action: {
+      type: 'resolve-automations-with-ai' as const,
+      failures: [
+        { scheduleId: 's1', scheduleName: 'Drift Check', runId: 'r1', reasonCategory: 'subscription-limited' as const },
+        { scheduleId: 's2', scheduleName: 'PR #9838', runId: 'r2', reasonCategory: 'subscription-limited' as const },
+      ],
+    },
+    secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.viewAutomations',
+    secondaryAction: { type: 'navigate' as const, path: '/cc-agent/scheduled' },
+  };
+  render(
+    <TaskInbox
+      sessions={[{ id: 't1', title: 'Task 1', status: 'active' } as Session]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set(['t1']) }}
+      runningSessionIds={new Set()}
+      attachedSessionIds={new Set()}
+      notifications={new Set()}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+      healthAlerts={[alert]}
+      onHealthAlertAction={onAction}
+      onDismissHealthAlert={() => {}}
+    />,
+  );
+
+  const aiButton = screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' });
+  const viewButton = screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.viewAutomations' });
+
+  fireEvent.click(aiButton);
+  expect(onAction).toHaveBeenCalledTimes(1);
+  expect(onAction).toHaveBeenCalledWith(alert.action, alert);
+
+  fireEvent.click(viewButton);
+  expect(onAction).toHaveBeenCalledTimes(2);
+  expect(onAction).toHaveBeenLastCalledWith(alert.secondaryAction, alert);
+});
+
 // task-inbox.md「清空待处理」: clearing Pending shows the encouraging cleared state
 // without firing confetti; cancelling Done restores the row, and re-entering Pending
 // pre-rolls a fresh cleared mood for the next clear cycle.
@@ -891,4 +985,71 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
 
   view.unmount();
   expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBeNull();
+});
+
+// Unit: Project-level Do-Not-Disturb (Plan B) in Desktop TaskInbox keeps normal/unread
+// tasks out of Pending, keeps running tasks in Working, and still surfaces errors / waiting interactions in Pending.
+it('keeps muted-project tasks out of Pending unless they need user attention or error', async () => {
+  const quietIdle = {
+    id: 'quiet-idle',
+    title: 'Quiet Idle',
+    status: 'active',
+    workingDir: '/repos/quiet',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+  const quietRunning = {
+    id: 'quiet-running',
+    title: 'Quiet Running',
+    status: 'active',
+    workingDir: '/repos/quiet',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+  const quietWaiting = {
+    id: 'quiet-waiting',
+    title: 'Quiet Waiting',
+    status: 'active',
+    workingDir: '/repos/quiet',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+  const activeTask = {
+    id: 'active-task',
+    title: 'Active Task',
+    status: 'active',
+    workingDir: '/repos/active',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+
+  setDataOwnerGeneration('test', 1);
+  remoteProjectAliases.hydrate('studio', {
+    aliases: [],
+    platform: 'darwin',
+    mutedProjects: ['local:/repos/quiet'],
+  });
+  act(() => {
+    applyRemoteSessionActivity('studio', { sessionId: 'quiet-idle', phase: 'completed', attention: true });
+    applyRemoteSessionActivity('studio', { sessionId: 'quiet-running', phase: 'running', attention: false });
+    applyRemoteSessionActivity('studio', { sessionId: 'quiet-waiting', phase: 'needs-interaction', attention: true });
+  });
+
+  const view = render(
+    <TaskInbox
+      sessions={[quietIdle, quietRunning, quietWaiting, activeTask]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+      attachedSessionIds={new Set()}
+      notifications={new Set()}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />,
+  );
+  const rowIds = (section: string) =>
+    Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).map((node) => node.textContent);
+
+  expect(rowIds('inbox')).toEqual(['quiet-waiting', 'active-task']);
+  expect(rowIds('working')).toEqual(['quiet-running']);
 });

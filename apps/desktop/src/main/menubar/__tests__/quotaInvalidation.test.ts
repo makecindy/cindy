@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage } from '../../../shared/menubarQuota';
+import { providerShareHostPeer } from '@cindy/device-link';
+import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage, type MenubarView } from '../../../shared/menubarQuota';
+import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { emptyMenubarInputs } from '../collect';
 import * as subscriptions from '../../device-link/subscriptions';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland';
@@ -19,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
   openOverviewSession: vi.fn(), openLocalSession: vi.fn(),
-  openRemoteSettings: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
+  openDeviceManagement: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
   pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
@@ -31,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   providerName: 'OpenAI',
   providerCustomName: false,
   applyDraftRoute: vi.fn(),
-  settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(),
+  settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(), remoteInvoke: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: mocks.app, Notification: class {} }));
 vi.mock('../../agent-island/service.js', () => ({ getAgentIslandService: () => ({
@@ -57,14 +59,14 @@ vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => mocks.authRea
 } }));
 vi.mock('../../billing/projection.js', async importOriginal => importOriginal());
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => mocks.balanceEndpoint }));
-vi.mock('../../deepLink.js', () => ({ openMainWindowRemoteControlSettings: mocks.openRemoteSettings, openMainWindowSession: mocks.openLocalSession }));
+vi.mock('../../deepLink.js', () => ({ openMainWindowDeviceManagement: mocks.openDeviceManagement, openMainWindowSession: mocks.openLocalSession }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   providerShareAccessEpoch: () => mocks.sharedAccessEpoch,
   getReceivedShares: () => [{ shareId: 'share-one', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', owner: { displayName: 'Private sharer' }, status: 'active', hostOnline: true, hostCapable: true }],
   onProviderShareReceivedChanged: (callback: () => void) => { mocks.sharedChanged = callback; return () => { mocks.sharedChanged = null; }; },
 }));
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ readReceivedProviderShareQuota: (...args: unknown[]) => mocks.sharedRead(...args) }));
-vi.mock('../../device-link/index.js', () => ({}));
+vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self', remoteBackgroundInvoke: (...args: unknown[]) => mocks.remoteInvoke(...args) }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({ getActiveControllers: () => subscriptions.getControlControllers() }));
 vi.mock('../../device-link/ipc.js', () => ({ handleListDevices: () => mocks.listDevices(), defaultDeps: () => ({}) }));
 vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'Fixture' }));
@@ -130,9 +132,11 @@ vi.mock('../MacMenubarNativeHost.js', () => ({ MacMenubarNativeHost: class {
 vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { return []; } }, estimateDailyBurn: () => null, largestCreditSample: () => null }));
 vi.mock('../collect.js', async (importOriginal) => ({ ...await importOriginal<typeof import('../collect')>(), collectMenubarInputs: (...args: unknown[]) => mocks.collect(...args) }));
 import { MenubarService } from '../service';
-import { QuotaPanelController } from '../../quota-overview/panelController';
+import { QuotaPanelController, refreshQuotaPanelsControlState } from '../../quota-overview/panelController';
+import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
+import { registerMenubarRouteCatalogRefresh } from '../routeConfig';
 const { collectMenubarInputs: collectActual } = await vi.importActual<typeof import('../collect')>('../collect');
 let overview: QuotaOverviewService;
 beforeEach(() => {
@@ -146,17 +150,17 @@ beforeEach(() => {
   mocks.auth.mode = 'cloud'; mocks.auth.dataOwnerId = 'owner'; mocks.auth.ownerGeneration = 1;
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
-  mocks.openRemoteSettings.mockReset(); mocks.onHelperMessage = null;
+  mocks.openDeviceManagement.mockReset(); mocks.onHelperMessage = null;
   mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
   mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
   mocks.applyDraftRoute.mockReset();
-  mocks.settings = {}; mocks.deviceLink = false; mocks.listDevices.mockReset();
+  mocks.settings = {}; mocks.deviceLink = false; mocks.listDevices.mockReset(); mocks.remoteInvoke.mockReset();
   subscriptions.__testing.reset();
   mocks.quota = { spend: 2, maxBudget: 10, currency: 'CNY', fetchedAt: Date.now(), todaySpend: null };
 });
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); resetMenubarDeviceIconPrefsForTests(); });
 
 function creditUsageFixture(available = '7') {
   return {
@@ -494,17 +498,17 @@ it('removes a paused plugin account from the live overview on its pool notificat
 // Unit #14837: the real overview collector must repaint on evidence alone, even though
 // the reserved lease already exists and neither the task list nor usage accounting emits.
 it('coalesces plugin model evidence notifications into one overview and widget update', async () => {
-  const providerId = 'acp-plugin:agy:agy';
-  mocks.pluginEngines = [{ key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+  const providerId = 'acp-plugin:multi:pool';
+  mocks.pluginEngines = [{ key: 'multi:pool', providerId, ghostId: 'multi', harnessId: 'pool', name: 'MultiPool',
     availability: { state: 'available' }, reportsUsage: true, models: [], permissionModes: [], defaultPermissionMode: 'ask',
     accounts: { methods: [{ id: 'login', label: 'Login', kind: 'browser' }] } }];
   const account = { id: 'default', paused: false, limit: 1, weight: 1, directory: '', running: 1,
     status: 'ready' as const, usage: { plugin: { updatedAt: Date.now(), windows: [
-      { label: 'Gemini Models · weekly', models: ['gemini-neon'], remainingPercent: 91, windowMinutes: 10080 },
-      { label: 'Claude and GPT models · weekly', models: ['claude-sonnet'], remainingPercent: 21, windowMinutes: 10080 },
+      { label: 'Nova Models · weekly', models: ['nova-pro'], remainingPercent: 91, windowMinutes: 10080 },
+      { label: 'Orion Models · weekly', models: ['orion-sonnet'], remainingPercent: 21, windowMinutes: 10080 },
     ] } } };
   mocks.pluginPoolRead.mockResolvedValue({ providerId, configured: true, strategy: 'rotate', accounts: [account] });
-  mocks.pluginQuotaModels = ['gemini-neon'];
+  mocks.pluginQuotaModels = ['nova-pro'];
   mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
     readUsage: async () => null, readBalance: async () => null, activities: () => [],
   }));
@@ -513,7 +517,7 @@ it('coalesces plugin model evidence notifications into one overview and widget u
     await vi.advanceTimersByTimeAsync(0);
     expect(overview.latest()?.view.sources[0]).toMatchObject({ id: providerId, value: '91' });
     const readsBefore = mocks.pluginPoolRead.mock.calls.length;
-    mocks.pluginQuotaModels = ['claude-sonnet'];
+    mocks.pluginQuotaModels = ['orion-sonnet'];
     for (let i = 0; i < 3; i++) for (const notify of mocks.pluginQuotaModelListeners) notify();
     await vi.advanceTimersByTimeAsync(400);
     const view = overview.latest()?.view;
@@ -668,6 +672,10 @@ it('masks companion names and message bodies in privacy mode', async () => {
   service.stop();
 });
 
+/** Who the last published view says is controlling this computer, as its device rows name them. */
+const controllingNames = () => (mocks.publish.mock.lastCall?.[0] as MenubarView | undefined)?.devices
+  ?.filter(row => row.controlling).map(row => row.name);
+
 // Unit regression: dev builds forced the native indicator on with no controllers.
 // Existing coverage only used packaged builds; exercise the published state in both modes.
 it.each([true, false])('lights only for active controllers and clears on exit (packaged=%s)', async (isPackaged) => {
@@ -681,27 +689,121 @@ it.each([true, false])('lights only for active controllers and clears on exit (p
   subscriptions.subscribe('phone', ['session:chat']);
   subscriptions.updateControllerMetadata('phone', 'Dash’s iPhone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true, remoteControllerNames: ['Dash’s iPhone'] }));
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true }));
+  expect(controllingNames()).toEqual(['Dash’s iPhone']);
   subscriptions.updateControllerMetadata('phone', 'Travel iPhone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remoteControllerNames: ['Travel iPhone'] }));
-  mocks.onHelperMessage?.({ type: 'open-remote-control-settings' });
-  expect(mocks.openRemoteSettings).toHaveBeenCalledOnce();
+  expect(controllingNames()).toEqual(['Travel iPhone']);
+  mocks.onHelperMessage?.({ type: 'open-device-management' });
+  expect(mocks.openDeviceManagement).toHaveBeenCalledOnce();
   mocks.publish.mockClear();
   subscriptions.subscribe('mac', ['*']);
   subscriptions.updateControllerMetadata('mac', 'MacBook Air');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remoteControllerNames: ['Travel iPhone', 'MacBook Air'] }));
+  expect(controllingNames()).toEqual(['MacBook Air', 'Travel iPhone']);
   subscriptions.clearController('phone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true, remoteControllerNames: ['MacBook Air'] }));
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true }));
+  expect(controllingNames()).toEqual(['MacBook Air']);
   mocks.publish.mockClear();
   service.refreshControlState();
   expect(mocks.publish).not.toHaveBeenCalled();
   subscriptions.clearController('mac');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, remoteControllerNames: [] }));
+  // No directory was read and nothing controls this computer: no device chip.
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, devices: [] }));
   service.stop();
+});
+
+// 2026-12-05 owner request (the remote-control strip leaves the overview for a header device chip),
+// unit: real QuotaPanelController -> overview -> device directory. The chip and its page list the
+// account's devices from the directory the overview already reads for shared quota, so they add no
+// server read; another person's share device stays out, and Hide personal information names each
+// device by its kind. Minimal input: this computer, a phone, an offline PC and a share host; then
+// every directory read failing for half an hour.
+it('lists the account devices from the directory the overview already reads', async () => {
+  overview = new QuotaOverviewService();
+  mocks.deviceLink = true;
+  const device = (deviceId: string, name: string, extra: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDeviceView => ({
+    deviceId, name, platform: 'darwin', appVersion: null, lastSeenAt: null, online: true, busy: false,
+    remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
+  });
+  // Phones and tablets report no model (mobile hello has no deviceInfo); only names tell a tablet.
+  const devices = [
+    device('pc', 'Office PC', { platform: 'win32', online: false, lastSeenAt: new Date(Date.now() - 3_600_000).toISOString() }),
+    device(providerShareHostPeer('share-one', 'host'), 'Friend’s Mac'),
+    device('phone', 'Dash’s iPhone', { platform: 'ios', deviceInfo: { modelLabel: 'iPhone 17' } }),
+    device('ipad', 'Kitchen', { platform: 'ios', selfName: 'iPad' }),
+    device('tab', 'Galaxy Tab S9', { platform: 'android' }),
+    device('self', 'Studio', { isSelf: true }),
+  ];
+  mocks.listDevices.mockResolvedValue({ devices });
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    return emptyMenubarInputs(Date.now(), 'Fixture');
+  });
+  const published: MenubarView[] = [];
+  const panel = new QuotaPanelController({ publish: view => published.push(view), open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(published.at(-1)?.devices).toEqual([
+    expect.objectContaining({ id: 'self', name: 'Studio', isSelf: true, system: 'macOS' }),
+    expect.objectContaining({ id: 'phone', name: 'Dash’s iPhone', kind: 'phone', system: 'iOS', online: true }),
+    expect.objectContaining({ id: 'tab', name: 'Galaxy Tab S9', kind: 'tablet', system: 'Android' }),
+    expect.objectContaining({ id: 'ipad', name: 'Kitchen', kind: 'tablet', system: 'iPadOS' }),
+    expect.objectContaining({ id: 'pc', name: 'Office PC', system: 'Windows', online: false, lastSeenAtMs: Date.now() - 3_600_000 }),
+  ]);
+  // 2026-12-05 owner report: the page ignored the icons chosen in Cindy. A push from the main window
+  // reaches the open panel at once, without waiting for the next build.
+  const phoneIcon = () => published.at(-1)?.devices?.find(row => row.id === 'phone')?.icon;
+  expect(phoneIcon()).not.toBe('preset:rocket');
+  acceptMenubarDeviceIconPrefs({ dataOwnerId: 'owner', ownerGeneration: 1, icons: { phone: 'rocket' }, cloudIds: [] }, { dataOwnerId: 'owner', generation: 1 });
+  refreshQuotaPanelsControlState();
+  expect(phoneIcon()).toBe('preset:rocket');
+  expect(published.at(-1)?.deviceIcons?.['preset:rocket']).toMatch(/^<svg /);
+  // A new picture keeps the row's key (`image:phone`); only the icon table changes.
+  for (const fill of ['A', 'B']) {
+    const picture = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw${fill.repeat(44)}`;
+    acceptMenubarDeviceIconPrefs({ dataOwnerId: 'owner', ownerGeneration: 1, icons: { phone: picture }, cloudIds: [] }, { dataOwnerId: 'owner', generation: 1 });
+    refreshQuotaPanelsControlState();
+    expect(phoneIcon()).toBe('image:phone');
+    expect(published.at(-1)?.deviceIcons?.['image:phone']).toBe(picture);
+  }
+  panel.handle({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(published.at(-1)?.devices?.map(row => row.kind)).toEqual(['computer', 'phone', 'tablet', 'tablet', 'computer']);
+  expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC|Kitchen|Galaxy/);
+  expect(mocks.listDevices).toHaveBeenCalledTimes(1);
+  // Review (2026-12-05): a cached directory whose source window had already ended (budget 0) was
+  // stamped as freshly read and shown for another 20 minutes.
+  mocks.listDevices.mockResolvedValue({ devices, stale: true, displayBudget: { remainingMs: 0 } });
+  await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
+  expect(published.at(-1)?.devices).toEqual([]);
+  // Review (2026-12-05): the remainder is what is left when the read returns; counting it from the
+  // request start hid a directory whose read took longer than its remaining window.
+  let slowReadPublish = -1;
+  mocks.listDevices.mockImplementation(() => new Promise(resolve => {
+    setTimeout(() => {
+      if (slowReadPublish < 0) slowReadPublish = published.length;
+      resolve({ devices, partial: true, displayBudget: { remainingMs: 30_000 } });
+    }, 40_000);
+  }));
+  await vi.advanceTimersByTimeAsync(11 * 60_000);
+  expect(slowReadPublish).toBeGreaterThan(0);
+  expect(published[slowReadPublish]?.devices).toHaveLength(5);
+  // The slow read moved the overview's next read to its next 5-minute build past the interval.
+  mocks.listDevices.mockResolvedValue({ devices });
+  await vi.advanceTimersByTimeAsync(15 * 60_000);
+  expect(published.at(-1)?.devices).toHaveLength(5);
+  // Review (2026-12-05): reads failing for good (this computer offline) kept republishing the last
+  // directory, so the chip went on counting devices as online. Past two closed-panel reads it goes.
+  const calls = mocks.listDevices.mock.calls.length;
+  mocks.listDevices.mockRejectedValue(new Error('offline'));
+  await vi.advanceTimersByTimeAsync(31 * 60_000);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(calls);
+  expect(published.at(-1)?.devices).toEqual([]);
+  panel.stop();
 });
 function clearQuota() {
   mocks.quota = null; mocks.revision++;
@@ -1197,4 +1299,182 @@ it('refreshes stale remote peers and received shares via fresh({ maxRemoteAgeMs 
   } finally {
     release();
   }
+});
+
+// 2026-12-06 auto triage (fingerprint 84885d813b13dea5), unit: real overview -> remote reader ->
+// device-link invoke, and the route catalog refresh the panel's merged providers come from. With the
+// panel closed all night, every background rebuild (usage broadcasts from running tasks) asked the
+// other computers for their model catalogs again once a minute, and a computer that stayed online
+// but unreadable was re-read every minute; the Mac Studio sent ~2,500 such reads and logged 3.8 MB
+// in 12 hours. Minimal input: one online computer whose catalog read times out, a usage broadcast
+// every 20s, then the panel opening and closing.
+const QUOTA_PEER: DeviceLinkDeviceView = {
+  deviceId: 'peer', name: 'Peer', platform: 'darwin', appVersion: '0.0.0', lastSeenAt: null, online: true, busy: false,
+  remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+};
+const peerCatalogReads = () => mocks.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:provider:list').length;
+function readRemoteAndRoutes(routeAges: (number | undefined)[]) {
+  registerMenubarRouteCatalogRefresh(async ({ remoteMaxAgeMs }) => { routeAges.push(remoteMaxAgeMs); });
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    await deps.readRoutes?.();
+    return emptyMenubarInputs(Date.now(), 'Fixture');
+  });
+}
+async function broadcastUsageFor(ms: number) {
+  for (let elapsed = 0; elapsed < ms; elapsed += 20_000) {
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(Math.min(20_000, ms - elapsed));
+  }
+}
+
+it('backs off remote reads that keep failing and reads other computers at the closed-panel cadence', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  const routeAges: (number | undefined)[] = [];
+  readRemoteAndRoutes(routeAges);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(1);
+    // 1, 2, 4, 8 minutes, then the closed-panel cadence; broadcasts inside a window read nothing.
+    const readsAt = [] as number[];
+    for (let minute = 1; minute <= 60; minute++) {
+      const before = peerCatalogReads();
+      await broadcastUsageFor(60_000);
+      if (peerCatalogReads() > before) readsAt.push(minute);
+    }
+    expect(readsAt).toEqual([2, 4, 8, 16, 26, 36, 46, 56]);
+    // Every background rebuild accepts route catalogs as old as the closed-panel cadence.
+    expect(routeAges.length).toBeGreaterThan(100);
+    expect(new Set(routeAges)).toEqual(new Set([10 * 60_000]));
+
+    // Opening the panel reads at once and retries at the panel's one-minute cadence while it stays open.
+    routeAges.length = 0;
+    const opened = peerCatalogReads();
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(opened + 1);
+    await vi.advanceTimersByTimeAsync(3 * 60_000 + 1_000);
+    expect(peerCatalogReads()).toBe(opened + 4);
+    expect(new Set(routeAges)).toEqual(new Set([60_000]));
+    // Closing it resumes the backoff where it was rather than starting over at a minute.
+    overview.setInteractive(false);
+    const closed = peerCatalogReads();
+    await broadcastUsageFor(9 * 60_000);
+    expect(peerCatalogReads()).toBe(closed);
+    await broadcastUsageFor(2 * 60_000);
+    expect(peerCatalogReads()).toBe(closed + 1);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('restarts the remote backoff on an explicit refresh and stops retrying once a read completes or collection stops', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  const routeAges: (number | undefined)[] = [];
+  readRemoteAndRoutes(routeAges);
+  let release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await broadcastUsageFor(16 * 60_000 + 2_000);
+    expect(peerCatalogReads()).toBe(5);
+    // Explicit refresh: reads now and the next retry is a minute away again.
+    routeAges.length = 0;
+    overview.refresh(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(6);
+    expect(routeAges).toEqual([60_000]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(peerCatalogReads()).toBe(7);
+
+    // The computer answers: the retry ends and the next read waits for the closed-panel cadence.
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+      channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(peerCatalogReads()).toBe(8);
+    await broadcastUsageFor(9 * 60_000);
+    expect(peerCatalogReads()).toBe(8);
+    await broadcastUsageFor(2 * 60_000);
+    expect(peerCatalogReads()).toBe(9);
+
+    // A release while a failed read waits for its retry leaves nothing behind.
+    mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+    await broadcastUsageFor(9 * 60_000 + 30_000);
+    expect(peerCatalogReads()).toBe(10);
+    release();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(peerCatalogReads()).toBe(10);
+    // Collecting again (or for another account) starts without the old backoff.
+    release = overview.acquire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(11);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(peerCatalogReads()).toBe(12);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('reads at once when another computer\'s quota resets inside the backoff, keeping the backoff count', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  // A computer still shown from its last reading, whose weekly window resets 20 minutes from now.
+  const resetsAtMs = Date.now() + 20 * 60_000;
+  registerMenubarRouteCatalogRefresh(async () => undefined);
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    const collected = emptyMenubarInputs(Date.now(), 'Fixture');
+    collected.sources.push({
+      kind: 'subscription', id: 'remote:peer', providerId: 'anthropic', family: 'claude', logoSvg: '', brand: 'Claude',
+      account: null, plan: 'Max', windows: [{ kind: 'week', usedPercent: 90, resetsAtMs, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: Date.now(), device: { id: 'peer', name: 'Peer' },
+    });
+    return collected;
+  });
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await broadcastUsageFor(16 * 60_000 + 2_000);
+    // 0, 2, 4, 8, 16 minutes; the next retry is due at 26.
+    expect(peerCatalogReads()).toBe(5);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(peerCatalogReads()).toBe(6);
+    // Still failing: the reset read counted as one more failure, so the next retry is 10 minutes on.
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    expect(peerCatalogReads()).toBe(6);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(peerCatalogReads()).toBe(7);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('does not carry a read that settles after collection stops into the next collection', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  readRemoteAndRoutes([]);
+  let release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await broadcastUsageFor(8 * 60_000 + 2_000);
+    expect(peerCatalogReads()).toBe(4);
+    // The 16-minute retry hangs; collection stops before it settles as another failure.
+    let settle!: (reply: unknown) => void;
+    mocks.remoteInvoke.mockImplementationOnce(() => new Promise((done) => { settle = done; }));
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    expect(peerCatalogReads()).toBe(5);
+    release();
+    settle({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+    await vi.advanceTimersByTimeAsync(0);
+    // Collecting again reads at once and retries a minute later, not inside the stopped collection's window.
+    release = overview.acquire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(6);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(peerCatalogReads()).toBe(7);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
 });

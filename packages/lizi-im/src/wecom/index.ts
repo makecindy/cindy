@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   WSClient,
   type BaseMessage,
+  type EnterChatEvent,
+  type EventMessageWith,
   type FileMessage,
   type ImageMessage,
   type MixedMessage,
+  type TemplateCardEventData,
   type TextMessage,
   type VideoMessage,
   type VoiceMessage,
@@ -15,22 +19,40 @@ import {
 
 import { classifyInboundAttachment } from "../inboundKind.js";
 import { BaseIM } from "../BaseIM.js";
-import type { ImFinalOutput, TextChannelIM } from "../channelIM.js";
+import type {
+  ImFinalOutput,
+  OutboundTurnToken,
+  RichChannelIM,
+} from "../channelIM.js";
 import type { Logger } from "../logger.js";
 import type {
   IMAttachment,
+  IMCardActionEvent,
   IMHost,
   IMMessageEvent,
   IMStatus,
   IMUnsupportedEntry,
+  InteractiveCardSpec,
   SendFileResult,
+  StreamingFinalizeOptions,
+  StreamingTextHandle,
 } from "../types.js";
 import {
   collectXdtFileLinks,
   collectXdtImageUrls,
   stripXdtFileLinks,
+  stripXdtForStreaming,
   stripXdtImageLinks,
 } from "../xdtRefs.js";
+import {
+  defaultWecomHttpGetJson,
+  pollWecomAppRegistration,
+  requestWecomAppRegistration,
+} from "./appRegistration.js";
+import {
+  buildWecomTemplateCard,
+  parseWecomButtonKey,
+} from "./cards.js";
 import {
   chunkWecomMarkdown,
   decodeWecomLane,
@@ -50,26 +72,36 @@ import { tt } from "../transportText.js";
 const BOT_ID_SECRET_KEY = "wecom-bot-id";
 const BOT_SECRET_SECRET_KEY = "wecom-bot-secret";
 const OWNER_USER_ID_SECRET_KEY = "wecom-owner-user-id";
+const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = "wecom-lifecycle-announcement";
 const CALLBACK_TTL_MS = 4 * 60_000;
 const CALLBACK_QUEUE_CAPACITY = 64;
 const STREAM_SAFE_TIMEOUT_MS = 2 * 60_000 + 45_000;
+const STREAM_THROTTLE_MS = 900;
+const STREAM_PREVIEW_MAX_BYTES = 16 * 1024;
+const STREAM_UNCLAIMED_CLOSE_GRACE_MS = 120;
+const CARD_REGISTRY_CAPACITY = 512;
+const CARD_UPDATE_WINDOW_MS = 4_500;
 const DEDUPE_CAPACITY = 2_048;
 const MAX_TERMINAL_ATTACHMENTS = 4;
+const MAX_QUOTED_ATTACHMENTS = 4;
 const secretWriteFailedReason = (): string =>
   tt("imBot.text.transport.wecom.secretWriteFailed", "无法使用系统安全存储保存企业微信机器人凭证");
 const authFailedHint = (): string =>
   tt("imBot.text.transport.wecom.authFailedHint", "企业微信鉴权失败，请检查 Bot ID、Secret 和长连接模式");
 const NO_ACCOUNT_SCOPE = Symbol("no-account-scope");
 
-type StagedImage = {
+type StagedMedia = {
   attachment: IMAttachment;
   discard?: () => Promise<void>;
 };
 
 type MessageHandler = (event: IMMessageEvent) => void;
 type StatusHandler = (status: IMStatus) => void;
+type CardActionHandler = (event: IMCardActionEvent) => void;
 type TextInterceptor = (event: IMMessageEvent) => boolean;
 type WecomFrame = WsFrame<BaseMessage>;
+type WecomCardEventFrame = WsFrame<EventMessageWith<TemplateCardEventData>>;
+type WecomEnterChatFrame = WsFrame<EventMessageWith<EnterChatEvent>>;
 
 interface PendingFrame {
   frame: WecomFrame;
@@ -81,6 +113,41 @@ interface PendingResponse {
   streamId: string;
   startedAt: number;
   passiveStarted: boolean;
+}
+
+interface ActiveStreamState {
+  userId: string;
+  streamId: string;
+  frame: WecomFrame | null;
+  startedAt: number;
+  passiveStarted: boolean;
+  buffer: string;
+  lastSentPreview: string;
+  extraImageAbsPaths: string[];
+  timer: ReturnType<typeof setTimeout> | null;
+  closeTimer: ReturnType<typeof setTimeout> | null;
+  finalized: boolean;
+  closed: boolean;
+  claimed: boolean;
+  inFlight: Promise<void>;
+  client: WSClient;
+  generation: number;
+}
+
+interface CardRecord {
+  taskId: string;
+  lane: string;
+  chatId: string;
+  targetId: string;
+  deliveredToOwnerDm: boolean;
+  ownerDmNote?: string;
+  questionRespondentId?: string;
+  spec: InteractiveCardSpec;
+  displayedSpec: InteractiveCardSpec;
+  pendingEventFrame?: {
+    frame: WecomCardEventFrame;
+    receivedAt: number;
+  };
 }
 
 export interface WecomIMOptions {
@@ -97,32 +164,41 @@ export interface WecomIMOptions {
    */
   ipc?: boolean;
   /**
-   * 个人 bot 的「群成员也能提问」(宿主按群现读): 主人之外的人在这个群里 @ 机器人也进业务层,
-   * 带非主人标记。缺省 = 只有主人。私聊永远只认主人。
+   * 个人 bot 的「群成员也能提问」(宿主按群现读): 用户之外的人在这个群里 @ 机器人也进业务层,
+   * 带非本人标记。缺省 = 只有用户。私聊永远只认绑定用户。
    */
   admitMember?: (chatId: string) => boolean;
+  /**
+   * 是否允许发送上线 / 离线生命周期公告（用于避免共享配置的开发预览实例重复发上线通知）。
+   */
+  shouldAnnounceLifecycle?: () => boolean;
 }
 
 export interface WecomConfigState {
   status: IMStatus;
   botId: string | null;
   ownerUserId: string | null;
+  lifecycleAnnouncement: boolean;
   saveErrorStatus?: IMStatus;
 }
 
-/** Enterprise WeChat transport with durable chunked-text output. */
 /** 原生图片/视频消息的 MIME: 共用判据认出同类就用它, 否则按消息类型的默认容器。 */
 function nativeMediaMime(fileName: string, kind: "image" | "av", fallback: string): string {
   const classified = classifyInboundAttachment(mimeTypeForFilename(fileName), fileName);
   return classified.kind === kind ? classified.mimeType : fallback;
 }
 
-export class WecomIM extends BaseIM implements TextChannelIM {
+/** Enterprise WeChat transport with live streaming, native template cards, QR onboarding, and durable terminal delivery. */
+export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly statusHandlers = new Set<StatusHandler>();
+  private readonly cardActionHandlers = new Set<CardActionHandler>();
   private readonly textInterceptors = new Set<TextInterceptor>();
   private readonly pendingFrames = new Map<string, PendingFrame[]>();
   private readonly pendingResponses = new Map<string, PendingResponse[]>();
+  private readonly activeStreams = new Map<string, ActiveStreamState>();
+  private readonly outboundTurns = new Map<OutboundTurnToken, { userId: string; claimed: boolean }>();
+  private readonly cardRegistry = new Map<string, CardRecord>();
   private readonly inboundTails = new Map<string, Promise<void>>();
   private readonly seenMessageIds = new Set<string>();
   private readonly now: () => number;
@@ -130,8 +206,12 @@ export class WecomIM extends BaseIM implements TextChannelIM {
   private status: IMStatus = { kind: "idle" };
   private botId = "";
   private ownerUserId = "";
+  private lifecycleAnnouncement = true;
+  private announceNextOnline = false;
+  private announcedOnline = false;
   private lastAuthFailureReason = "";
   private generation = 0;
+  private registrationRunId = 0;
   private accountToken: unknown = NO_ACCOUNT_SCOPE;
 
   constructor(
@@ -146,20 +226,22 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     this.botId = this.host.secrets.read(this.key(BOT_ID_SECRET_KEY))?.trim() ?? "";
     this.ownerUserId =
       this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY))?.trim() ?? "";
+    this.lifecycleAnnouncement = this.readLifecycleAnnouncementPref();
     const secret = this.host.secrets.read(this.key(BOT_SECRET_SECRET_KEY))?.trim() ?? "";
     if (!this.botId || !secret) {
       this.setStatus({ kind: "idle" });
       return;
     }
-    this.connect(this.botId, secret);
+    this.connect(this.botId, secret, { announceOnline: true });
   }
 
   async dispose(): Promise<void> {
+    this.cancelRegistrationInternal();
+    await this.maybeAnnounceOffline();
     this.generation += 1;
-    this.pendingFrames.clear();
-    this.pendingResponses.clear();
-    this.inboundTails.clear();
-    this.seenMessageIds.clear();
+    this.announcedOnline = false;
+    this.announceNextOnline = false;
+    this.clearTransientRuntimeState();
     this.client?.disconnect();
     this.client = null;
     this.setStatus({ kind: "idle" });
@@ -170,22 +252,29 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
 
+  private readLifecycleAnnouncementPref(): boolean {
+    const raw = this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY))?.trim();
+    if (raw === "0" || raw === "false") return false;
+    return true;
+  }
+
   getConfigState(saveErrorStatus?: IMStatus): WecomConfigState {
     return {
       status: this.status,
       botId: this.botId || null,
       ownerUserId: this.ownerUserId || null,
+      lifecycleAnnouncement: this.lifecycleAnnouncement,
       ...(saveErrorStatus ? { saveErrorStatus } : {}),
     };
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
+  /** TOFU 认定的用户(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
   /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
+   * 直接认定用户(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原用户,
    * 避免 TOFU 在迁移后换人。写不进安全存储时返回 false, 内存态不变。
    */
   presetOwnerUserId(ownerUserId: string): boolean {
@@ -247,19 +336,19 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       this.ownerUserId = "";
     }
     this.botId = botId;
-    this.connect(botId, secret);
+    this.connect(botId, secret, { announceOnline: false });
     return this.getConfigState();
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
+  /** 断开并清掉本实例的全部凭证(含 TOFU 用户)。 */
   async clearCredentials(): Promise<WecomConfigState> {
+    this.cancelRegistrationInternal();
     this.generation += 1;
+    this.announcedOnline = false;
+    this.announceNextOnline = false;
     this.client?.disconnect();
     this.client = null;
-    this.pendingFrames.clear();
-    this.pendingResponses.clear();
-    this.inboundTails.clear();
-    this.seenMessageIds.clear();
+    this.clearTransientRuntimeState();
     this.host.secrets.remove(this.key(BOT_ID_SECRET_KEY));
     this.host.secrets.remove(this.key(BOT_SECRET_SECRET_KEY));
     this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET_KEY));
@@ -294,13 +383,201 @@ export class WecomIM extends BaseIM implements TextChannelIM {
         const botId = this.host.secrets.read(this.key(BOT_ID_SECRET_KEY))?.trim() ?? "";
         const secret =
           this.host.secrets.read(this.key(BOT_SECRET_SECRET_KEY))?.trim() ?? "";
-        if (botId && secret) this.connect(botId, secret);
+        if (botId && secret) this.connect(botId, secret, { announceOnline: false });
         return this.getConfigState();
       }),
     );
     this.host.ipc.handle("wecomBot:disconnect", () =>
       runAccountScoped(() => this.clearCredentials()),
     );
+    this.host.ipc.handle("wecomBot:set-lifecycle-announcement", (payload) =>
+      runAccountScoped(async () => {
+        const record = isRecord(payload) ? payload : {};
+        const enabled = typeof record.enabled === "boolean" ? record.enabled : true;
+        if (
+          !this.host.secrets.write(
+            this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY),
+            enabled ? "1" : "0",
+          )
+        ) {
+          throw new Error("WeCom lifecycle preference could not be saved");
+        }
+        this.lifecycleAnnouncement = enabled;
+        this.broadcastStatus();
+        return { ok: true, lifecycleAnnouncement: enabled };
+      }),
+    );
+    this.host.ipc.handle("wecomBot:registration-begin", () =>
+      this.beginAppRegistration(),
+    );
+    this.host.ipc.handle("wecomBot:registration-cancel", (payload) => {
+      const record = isRecord(payload) ? payload : {};
+      const requestedRunId =
+        typeof record.runId === "number" ? record.runId : undefined;
+      this.cancelAppRegistration(requestedRunId);
+      return { ok: true };
+    });
+  }
+
+  private cancelRegistrationInternal(): void {
+    this.registrationRunId += 1;
+  }
+
+  private cancelAppRegistration(requestedRunId?: number): void {
+    const currentRunId = this.registrationRunId;
+    if (requestedRunId !== undefined && requestedRunId !== currentRunId) return;
+    this.registrationRunId += 1;
+    if (this.options.ipc !== false) {
+      this.host.ipc.broadcast("wecomBot:registration-status", {
+        status: "cancelled",
+        runId: currentRunId,
+      });
+    }
+  }
+
+  private async beginAppRegistration(): Promise<{
+    ok: boolean;
+    scode?: string;
+    verificationUrl?: string;
+    qrPageUrl?: string;
+    expiresIn?: number;
+    runId?: number;
+    error?: string;
+  }> {
+    this.registrationRunId += 1;
+    const runId = this.registrationRunId;
+    const accountScope = this.host.accountScope;
+    const token = accountScope ? accountScope.capture() : NO_ACCOUNT_SCOPE;
+    const isScopeCurrent = () =>
+      !accountScope || (token !== null && accountScope.isCurrent(token));
+    if (!isScopeCurrent()) {
+      return { ok: false, error: "[IM_NOT_READY] IM account is not active" };
+    }
+
+    const httpGetJson = this.host.httpGetJson ?? defaultWecomHttpGetJson;
+    try {
+      const begin = await requestWecomAppRegistration(httpGetJson);
+      if (runId !== this.registrationRunId || !isScopeCurrent()) {
+        return { ok: false, error: "CANCELLED" };
+      }
+      void this.pollRegistrationInBackground(
+        runId,
+        begin.scode,
+        begin.interval,
+        begin.expiresIn,
+        token,
+      );
+      return {
+        ok: true,
+        scode: begin.scode,
+        verificationUrl: begin.verificationUrl,
+        qrPageUrl: begin.qrPageUrl,
+        expiresIn: begin.expiresIn,
+        runId,
+      };
+    } catch (error) {
+      const message = sanitizeReason(
+        error instanceof Error ? error.message : String(error),
+      );
+      this.log.warn("wecom registration begin failed", safeError(error));
+      return { ok: false, error: message };
+    }
+  }
+
+  private async pollRegistrationInBackground(
+    runId: number,
+    scode: string,
+    intervalSeconds: number,
+    expiresInSeconds: number,
+    accountToken: unknown,
+  ): Promise<void> {
+    const accountScope = this.host.accountScope;
+    const isCurrent = () =>
+      runId === this.registrationRunId &&
+      (!accountScope ||
+        (accountToken !== NO_ACCOUNT_SCOPE &&
+          accountToken !== null &&
+          accountScope.isCurrent(accountToken)));
+    const broadcast = (payload: Record<string, unknown>) => {
+      if (this.options.ipc !== false) {
+        this.host.ipc.broadcast("wecomBot:registration-status", {
+          ...payload,
+          runId,
+        });
+      }
+    };
+    const httpGetJson = this.host.httpGetJson ?? defaultWecomHttpGetJson;
+    const deadline = this.now() + expiresInSeconds * 1_000;
+    const intervalMs = Math.max(intervalSeconds, 1) * 1_000;
+
+    while (this.now() < deadline && isCurrent()) {
+      await delay(intervalMs);
+      if (!isCurrent()) return;
+
+      let poll;
+      try {
+        poll = await pollWecomAppRegistration(httpGetJson, scode);
+      } catch (error) {
+        if (!isCurrent()) return;
+        broadcast({
+          status: "error",
+          error: sanitizeReason(
+            error instanceof Error ? error.message : String(error),
+          ),
+        });
+        return;
+      }
+      if (!isCurrent()) return;
+
+      if (poll.status === "pending") {
+        broadcast({ status: "pending" });
+        continue;
+      }
+      if (poll.status === "scanned") {
+        broadcast({ status: "scanned" });
+        continue;
+      }
+      if (poll.status === "success") {
+        try {
+          const apply = () =>
+            this.setConfig({
+              botId: poll.result.botId,
+              secret: poll.result.secret,
+            });
+          const state = accountScope
+            ? await accountScope.run(accountToken, apply)
+            : await apply();
+          if (!isCurrent()) return;
+          if (state.saveErrorStatus?.kind === "error") {
+            broadcast({
+              status: "error",
+              error: state.saveErrorStatus.reason,
+            });
+            return;
+          }
+          broadcast({ status: "success" });
+        } catch (error) {
+          if (!isCurrent()) return;
+          broadcast({
+            status: "error",
+            error: sanitizeReason(
+              error instanceof Error ? error.message : String(error),
+            ),
+          });
+        }
+        return;
+      }
+      if (poll.status === "expired") {
+        broadcast({ status: "expired", error: poll.message });
+        return;
+      }
+      broadcast({ status: "error", error: poll.message });
+      return;
+    }
+
+    if (isCurrent()) {
+      broadcast({ status: "expired" });
+    }
   }
 
   onMessage(handler: MessageHandler): () => void {
@@ -313,6 +590,11 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     return () => this.statusHandlers.delete(handler);
   }
 
+  onCardAction(handler: CardActionHandler): () => void {
+    this.cardActionHandlers.add(handler);
+    return () => this.cardActionHandlers.delete(handler);
+  }
+
   onTextMessageIntercept(handler: TextInterceptor): () => void {
     this.textInterceptors.add(handler);
     return () => this.textInterceptors.delete(handler);
@@ -320,6 +602,16 @@ export class WecomIM extends BaseIM implements TextChannelIM {
 
   getStatus(): IMStatus {
     return this.status;
+  }
+
+  beginOutboundTurn(userId: string): OutboundTurnToken {
+    const token = `turn:${randomUUID()}`;
+    this.outboundTurns.set(token, { userId, claimed: false });
+    return token;
+  }
+
+  endOutboundTurn(token: OutboundTurnToken): void {
+    this.outboundTurns.delete(token);
   }
 
   async sendText(userId: string, text: string): Promise<{ messageId: string }> {
@@ -332,6 +624,302 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     markdown: string,
   ): Promise<{ messageId: string }> {
     return this.sendChunks(userId, chunkWecomMarkdown(markdown));
+  }
+
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeWecomLane(userId).kind === "group");
+  }
+
+  async sendInteractiveCard(
+    userId: string,
+    spec: InteractiveCardSpec,
+    opts?: Parameters<RichChannelIM["sendInteractiveCard"]>[2],
+  ): Promise<{ messageId: string }> {
+    const client = this.requireConnectedClient();
+    const generation = this.generation;
+    const lane = decodeWecomLane(userId);
+    const deliverToOwnerDm = Boolean(
+      opts?.deliverToOwnerDm && lane.kind === "group" && this.ownerUserId,
+    );
+    const targetId = deliverToOwnerDm ? this.ownerUserId : lane.targetId;
+    const ownerDmNote = deliverToOwnerDm ? opts?.ownerDmNote : undefined;
+    const taskId = `cindy_${randomUUID().replace(/-/g, "")}`;
+    // The caller supplies the verified source summary in the permission body.
+    // This transport has no verified message URL to add to that summary.
+    const built = buildWecomTemplateCard(withOwnerDmNote(spec, ownerDmNote), taskId);
+
+    // Full markdown companion when body is longer than template_card's compact quote area.
+    if (built.longBodyMarkdown) {
+      await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
+    }
+
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    await client.sendMessage(targetId, {
+      msgtype: "template_card",
+      template_card: built.card,
+    });
+
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    this.rememberCard({
+      taskId,
+      lane: userId,
+      chatId: lane.targetId,
+      targetId,
+      deliveredToOwnerDm: deliverToOwnerDm,
+      ...(ownerDmNote ? { ownerDmNote } : {}),
+      ...(opts?.questionRespondentId
+        ? { questionRespondentId: opts.questionRespondentId }
+        : {}),
+      spec,
+      displayedSpec: spec,
+    });
+    return { messageId: taskId };
+  }
+
+  async patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
+    await this.updateInteractiveCard(messageId, { body: markdown, buttons: [] });
+  }
+
+  async updateInteractiveCard(
+    messageId: string,
+    spec: InteractiveCardSpec,
+    opts?: { questionRespondentId?: string; questionClosed?: boolean },
+  ): Promise<void> {
+    const record = this.cardRegistry.get(messageId);
+    if (!record) return;
+    record.spec = spec;
+    if (opts?.questionRespondentId !== undefined) {
+      record.questionRespondentId = opts.questionRespondentId;
+    }
+    const visibleSpec = withOwnerDmNote(spec, record.ownerDmNote);
+    const built = buildWecomTemplateCard(visibleSpec, messageId);
+    const client = this.client;
+    if (!client || !client.isConnected) return;
+
+    const generation = this.generation;
+    const pendingEvent = record.pendingEventFrame;
+    record.pendingEventFrame = undefined;
+    let updated = false;
+    if (
+      pendingEvent &&
+      this.now() - pendingEvent.receivedAt < CARD_UPDATE_WINDOW_MS &&
+      typeof client.updateTemplateCard === "function"
+    ) {
+      try {
+        await client.updateTemplateCard(pendingEvent.frame, built.card);
+        record.displayedSpec = spec;
+        updated = true;
+      } catch (error) {
+        this.log.warn(
+          "in-place template card update failed; falling back to status notice",
+          safeError(error),
+        );
+      }
+    }
+
+    if (record.spec !== spec || !this.isCurrent(client, generation)) return;
+    // Without a live click callback, publish the current body (including the text reply code).
+    // A successful in-place update only needs a companion message when the body was truncated.
+    const markdown = updated ? built.longBodyMarkdown : visibleSpec.body.trim() || visibleSpec.title;
+    if (markdown) await this.sendCardMarkdown(client, record.targetId, markdown);
+  }
+
+  private async sendCardMarkdown(client: WSClient, targetId: string, markdown: string): Promise<void> {
+    const generation = this.generation;
+    for (const chunk of chunkWecomMarkdown(markdown)) {
+      if (!this.isCurrent(client, generation)) return;
+      await client.sendMessage(targetId, {
+        msgtype: "markdown",
+        markdown: { content: chunk },
+      });
+    }
+  }
+
+  async startStreamingText(
+    userId: string,
+    initial?: string,
+    opts?: { threadTs?: string; turn?: OutboundTurnToken },
+  ): Promise<StreamingTextHandle> {
+    const client = this.requireConnectedClient();
+    const generation = this.generation;
+    // A resumed stream belongs to the same logical turn. It must not consume the next queued input.
+    const turn = opts?.turn === undefined ? undefined : this.outboundTurns.get(opts.turn);
+    const claimFrame = turn
+      ? turn.userId === userId && !turn.claimed
+      : opts?.turn === undefined && ![...this.outboundTurns.values()].some(
+          (activeTurn) => activeTurn.userId === userId,
+        );
+    if (turn && claimFrame) turn.claimed = true;
+    const frame = claimFrame ? this.claimOldestFrame(userId) : null;
+    const streamId = randomUUID();
+    const initialText = initial?.trim()
+      ? stripXdtForStreaming(initial.trim())
+      : tt("imBot.text.transport.wecom.thinking", "思考中…");
+
+    const state: ActiveStreamState = {
+      userId,
+      streamId,
+      frame,
+      startedAt: this.now(),
+      passiveStarted: false,
+      buffer: initial ?? "",
+      lastSentPreview: "",
+      extraImageAbsPaths: [],
+      timer: null,
+      closeTimer: null,
+      finalized: false,
+      closed: false,
+      claimed: false,
+      inFlight: Promise.resolve(),
+      client,
+      generation,
+    };
+    this.activeStreams.set(streamId, state);
+
+    if (frame) {
+      try {
+        const preview = clampStreamPreview(initialText);
+        await client.replyStream(frame, streamId, preview, false);
+        state.passiveStarted = true;
+        state.lastSentPreview = preview;
+      } catch (error) {
+        this.log.warn(
+          "failed to start passive stream; will deliver via active send",
+          safeError(error),
+        );
+      }
+    }
+
+    const flushPreview = () => {
+      state.timer = null;
+      if (
+        state.finalized ||
+        state.closed ||
+        state.claimed ||
+        !state.frame ||
+        !state.passiveStarted ||
+        !this.isCurrent(state.client, state.generation)
+      ) {
+        return;
+      }
+      if (this.now() - state.startedAt >= STREAM_SAFE_TIMEOUT_MS) return;
+      const preview = clampStreamPreview(
+        stripXdtForStreaming(state.buffer).trim() || initialText,
+      );
+      if (!preview || preview === state.lastSentPreview) return;
+      state.lastSentPreview = preview;
+      state.inFlight = state.inFlight
+        .catch(() => undefined)
+        .then(async () => {
+          if (
+            state.finalized ||
+            state.closed ||
+            state.claimed ||
+            !state.frame ||
+            !this.isCurrent(state.client, state.generation)
+          ) {
+            return;
+          }
+          try {
+            if (typeof state.client.replyStreamNonBlocking === "function") {
+              await state.client.replyStreamNonBlocking(
+                state.frame,
+                state.streamId,
+                preview,
+                false,
+              );
+            } else {
+              await state.client.replyStream(
+                state.frame,
+                state.streamId,
+                preview,
+                false,
+              );
+            }
+          } catch (error) {
+            this.log.warn("intermediate stream patch failed", safeError(error));
+          }
+        });
+    };
+
+    const scheduleFlush = () => {
+      if (state.finalized || state.closed || state.claimed || state.timer) return;
+      if (!state.frame || !state.passiveStarted) return;
+      state.timer = setTimeout(flushPreview, STREAM_THROTTLE_MS);
+      state.timer.unref?.();
+    };
+
+    return {
+      messageId: streamId,
+      append: (delta: string) => {
+        if (state.finalized || state.closed || !delta) return;
+        state.buffer += delta;
+        scheduleFlush();
+      },
+      replace: (fullText: string) => {
+        if (state.finalized || state.closed) return;
+        state.buffer = fullText;
+        scheduleFlush();
+      },
+      addExtraImageAbsPath: (absPath: string) => {
+        if (!absPath || state.extraImageAbsPaths.includes(absPath)) return;
+        state.extraImageAbsPaths.push(absPath);
+      },
+      finalize: async (finalText: string, _options?: StreamingFinalizeOptions) => {
+        if (state.finalized) return;
+        state.finalized = true;
+        state.claimed = true;
+        this.clearStreamTimers(state);
+        this.activeStreams.delete(streamId);
+        await state.inFlight.catch(() => undefined);
+        await this.deliverTerminalPayload(
+          {
+            userId,
+            text: finalText,
+            terminal: "done",
+            ...(state.extraImageAbsPaths.length > 0
+              ? { mediaAbsPaths: [...state.extraImageAbsPaths] }
+              : {}),
+          },
+          {
+            frame: state.frame,
+            streamId: state.streamId,
+            startedAt: state.startedAt,
+            passiveStarted: state.passiveStarted,
+          },
+        );
+      },
+      close: () => {
+        if (state.closed || state.finalized) return;
+        state.closed = true;
+        if (state.timer) {
+          clearTimeout(state.timer);
+          state.timer = null;
+        }
+        // Leave `activeStreams` entry briefly so an immediate `commitFinal({ progressMessageId })`
+        // can finalize this exact stream in place without creating a second message bubble.
+        if (state.frame && state.passiveStarted) {
+          state.closeTimer = setTimeout(() => {
+            state.closeTimer = null;
+            if (state.claimed || state.finalized) return;
+            this.activeStreams.delete(streamId);
+            if (
+              !this.isCurrent(state.client, state.generation) ||
+              this.now() - state.startedAt >= STREAM_SAFE_TIMEOUT_MS
+            ) {
+              return;
+            }
+            const closingText = state.lastSentPreview.trim() || " ";
+            void state.client
+              .replyStream(state.frame!, state.streamId, closingText, true)
+              .catch(() => undefined);
+          }, STREAM_UNCLAIMED_CLOSE_GRACE_MS);
+          state.closeTimer.unref?.();
+        } else {
+          this.activeStreams.delete(streamId);
+        }
+      },
+    };
   }
 
   async sendFile(
@@ -411,7 +999,36 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     }
   }
 
-  async commitFinal(output: ImFinalOutput): Promise<void> {
+  async commitFinal(
+    output: ImFinalOutput & { progressMessageId?: string },
+  ): Promise<void> {
+    let response: PendingResponse | null = null;
+    if (output.progressMessageId) {
+      const active = this.activeStreams.get(output.progressMessageId);
+      if (active && active.userId === output.userId && !active.finalized) {
+        active.claimed = true;
+        active.finalized = true;
+        this.clearStreamTimers(active);
+        this.activeStreams.delete(output.progressMessageId);
+        await active.inFlight.catch(() => undefined);
+        response = {
+          frame: active.frame,
+          streamId: active.streamId,
+          startedAt: active.startedAt,
+          passiveStarted: active.passiveStarted,
+        };
+      }
+    }
+    if (!response) {
+      response = this.claimOldestResponse(output.userId);
+    }
+    await this.deliverTerminalPayload(output, response);
+  }
+
+  private async deliverTerminalPayload(
+    output: ImFinalOutput,
+    response: PendingResponse | null,
+  ): Promise<void> {
     const fileLinks = collectXdtFileLinks(output.text);
     const imageUrls = collectXdtImageUrls(output.text);
     const attachments: Array<{ absPath: string; displayName?: string }> = [];
@@ -484,9 +1101,11 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       .join("\n\n");
     const chunks = chunkWecomMarkdown(
       visibleText ||
-        (attachments.length > 0 ? tt("imBot.text.transport.wecom.attachmentsBelow", "📎 附件如下") : ""),
+        (attachments.length > 0
+          ? tt("imBot.text.transport.wecom.attachmentsBelow", "📎 附件如下")
+          : ""),
     );
-    await this.sendFinalChunks(output.userId, chunks);
+    await this.sendFinalChunks(output.userId, chunks, response);
     let failedAttachmentCount = 0;
     for (const attachment of attachments.slice(0, MAX_TERMINAL_ATTACHMENTS)) {
       const result = await this.sendFile(
@@ -524,15 +1143,20 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     }
   }
 
-  private connect(botId: string, secret: string): void {
+  private connect(
+    botId: string,
+    secret: string,
+    opts?: { announceOnline?: boolean },
+  ): void {
     const generation = (this.generation += 1);
     this.accountToken = this.host.accountScope
       ? this.host.accountScope.capture()
       : NO_ACCOUNT_SCOPE;
     this.client?.disconnect();
-    this.pendingFrames.clear();
-    this.pendingResponses.clear();
+    this.clearTransientRuntimeState();
     this.lastAuthFailureReason = "";
+    this.announceNextOnline = opts?.announceOnline === true;
+    this.announcedOnline = false;
     this.setStatus({ kind: "connecting" });
 
     const clientFactory =
@@ -552,6 +1176,10 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       serverConflict = false;
       this.lastAuthFailureReason = "";
       this.setStatus({ kind: "connected", appId: botId });
+      if (this.announceNextOnline && !this.announcedOnline) {
+        this.announceNextOnline = false;
+        void this.maybeAnnounceOnline(client, generation);
+      }
     });
     client.on("reconnecting", () => {
       if (!this.isCurrent(client, generation)) return;
@@ -582,6 +1210,12 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       if (!this.isCurrent(client, generation)) return;
       serverConflict = true;
       this.setStatus({ kind: "conflict", appId: botId });
+    });
+    client.on("event.enter_chat", (frame) => {
+      void this.handleEnterChat(frame, client, generation);
+    });
+    client.on("event.template_card_event", (frame) => {
+      void this.handleTemplateCardEvent(frame, client, generation);
     });
     client.on("message.text", (frame) =>
       this.queueInbound(frame, () =>
@@ -624,6 +1258,156 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       this.log.warn("connection start failed", safeError(error));
       this.setStatus({ kind: "error", reason });
     }
+  }
+
+  private async maybeAnnounceOnline(
+    client: WSClient,
+    generation: number,
+  ): Promise<void> {
+    if (
+      !this.lifecycleAnnouncement ||
+      !this.ownerUserId ||
+      this.options.shouldAnnounceLifecycle?.() !== true ||
+      !this.isCurrent(client, generation)
+    ) {
+      return;
+    }
+    this.announcedOnline = true;
+    try {
+      await client.sendMessage(this.ownerUserId, {
+        msgtype: "markdown",
+        markdown: {
+          content: tt(
+            "imBot.text.transport.wecom.lifecycleOnline",
+            "🟢 Cindy 企业微信机器人已上线，发消息即可开始对话。",
+          ),
+        },
+      });
+    } catch (error) {
+      this.log.warn("failed to send online lifecycle notice", safeError(error));
+    }
+  }
+
+  private async maybeAnnounceOffline(): Promise<void> {
+    if (
+      !this.announcedOnline ||
+      !this.lifecycleAnnouncement ||
+      !this.ownerUserId ||
+      this.options.shouldAnnounceLifecycle?.() !== true ||
+      !this.client ||
+      !this.client.isConnected
+    ) {
+      return;
+    }
+    try {
+      await Promise.race([
+        this.client.sendMessage(this.ownerUserId, {
+          msgtype: "markdown",
+          markdown: {
+            content: tt(
+              "imBot.text.transport.wecom.lifecycleOffline",
+              "⚪ Cindy 企业微信机器人已下线。",
+            ),
+          },
+        }),
+        delay(1_500),
+      ]);
+    } catch (error) {
+      this.log.warn("failed to send offline lifecycle notice", safeError(error));
+    }
+  }
+
+  private async handleEnterChat(
+    frame: WecomEnterChatFrame,
+    client: WSClient,
+    generation: number,
+  ): Promise<void> {
+    if (!this.isCurrent(client, generation)) return;
+    const body = frame.body;
+    if (!body || body.chattype === "group") return;
+    const sender = body.from?.userid?.trim();
+    if (!sender) return;
+    if (this.ownerUserId && sender !== this.ownerUserId) return;
+    if (typeof client.replyWelcome !== "function") return;
+
+    const welcomeText = this.ownerUserId
+      ? tt(
+          "imBot.text.transport.wecom.welcomeBound",
+          "你好！Cindy 企业微信机器人已就绪，直接发消息就能开始，发送 /help 查看全部命令。",
+        )
+      : tt(
+          "imBot.text.transport.wecom.welcomeUnbound",
+          "你好！发一条消息即可完成本机用户绑定并开始使用 Cindy，发送 /help 查看全部命令。",
+        );
+    try {
+      await client.replyWelcome(frame, {
+        msgtype: "text",
+        text: { content: welcomeText },
+      });
+    } catch (error) {
+      this.log.warn("failed to send enter_chat welcome", safeError(error));
+    }
+  }
+
+  private async handleTemplateCardEvent(
+    frame: WecomCardEventFrame,
+    client: WSClient,
+    generation: number,
+  ): Promise<void> {
+    if (!this.isCurrent(client, generation)) return;
+    const body = frame.body;
+    if (!body || !body.msgid || this.hasSeen(body.msgid)) return;
+    const taskId = body.event?.task_id?.trim();
+    const eventKey = body.event?.event_key?.trim();
+    const actorId = body.from?.userid?.trim();
+    if (!taskId || !eventKey || !actorId) return;
+
+    const record = this.cardRegistry.get(taskId);
+    if (!record) return;
+
+    const isOwner = Boolean(this.ownerUserId && actorId === this.ownerUserId);
+    const isDesignatedRespondent = Boolean(
+      !record.deliveredToOwnerDm &&
+        record.questionRespondentId &&
+        actorId === record.questionRespondentId,
+    );
+    if (!isOwner && !isDesignatedRespondent) return;
+
+    const parsedKey = parseWecomButtonKey(eventKey);
+    if (!parsedKey) return;
+
+    if (parsedKey.kind === "page") {
+      const spec = record.spec;
+      const built = buildWecomTemplateCard(withOwnerDmNote(spec, record.ownerDmNote), taskId, parsedKey.page);
+      if (typeof client.updateTemplateCard === "function") {
+        try {
+          await client.updateTemplateCard(frame, built.card);
+          record.displayedSpec = spec;
+        } catch (error) {
+          this.log.warn("failed to paginate template card", safeError(error));
+        }
+      }
+      return;
+    }
+
+    // A text-only update leaves the old buttons visible. Only dispatch the action that was
+    // actually shown, and only while the current card still offers that action.
+    const button = record.displayedSpec.buttons[parsedKey.index];
+    if (!button || !record.spec.buttons.some(
+      (candidate) => candidate.id === button.id && isDeepStrictEqual(candidate.payload, button.payload),
+    )) return;
+
+    record.pendingEventFrame = { frame, receivedAt: this.now() };
+    const event: IMCardActionEvent = {
+      actorId,
+      channelName: this.name,
+      senderId: record.lane,
+      chatId: record.chatId,
+      messageId: taskId,
+      buttonId: button.id,
+      payload: { ...(button.payload ?? {}) },
+    };
+    for (const handler of this.cardActionHandlers) handler(event);
   }
 
   private async processText(
@@ -692,12 +1476,12 @@ export class WecomIM extends BaseIM implements TextChannelIM {
           if (staged) {
             attachments.push(staged.attachment);
             if (staged.discard) discards.push(staged.discard);
-          }
-          else
+          } else {
             unsupported.push({
               type: "image:download-failed",
               label: "图片下载失败",
             });
+          }
         }
       }
       return {
@@ -731,83 +1515,127 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     await this.emitInbound(frame, client, generation, async () => {
       const file = frame.body?.file;
       if (!file) return unsupportedPayload("file", "文件内容缺失");
-      // 文件名要下载后才知道, 三类去处都不可用时才免下载。
-      if (!this.host.files && !this.host.media) {
-        return unsupportedPayload("file:unsupported", "文件暂不支持");
-      }
-      try {
-        const downloaded = await client.downloadFile(file.url, file.aeskey);
-        if (!this.isCurrent(client, generation)) {
-          return unsupportedPayload("file:stale", "文件下载已取消");
-        }
-        // 去处只由共用判据决定: 以文件消息发来的图片/音视频同样只进媒体总仓, 总仓
-        // 不可用或拒收格式时标不支持, 不回落文件暂存(媒体统一由 cindy-media 记账与回收)。
-        const originalName = safeWecomFilename(downloaded.filename);
-        const classified = classifyInboundAttachment(mimeTypeForFilename(originalName), originalName);
-        if (classified.kind !== "file") {
-          // 与文件暂存同一入站上限(stageWecomDownload 的 MAX_MEDIA_BYTES), 媒体分支不得绕过。
-          if (downloaded.buffer.length > MAX_MEDIA_BYTES) {
-            return unsupportedPayload("file:oversize", `文件超过大小上限：${originalName}`);
-          }
-          const media = this.host.media;
-          const store =
-            classified.kind === "image"
-              ? media && ((params: Parameters<typeof media.cacheImage>[0]) => media.cacheImage({ ...params, staging: true }))
-              : media?.cacheMedia?.bind(media);
-          if (!store) {
-            return unsupportedPayload("file:unsupported-media", `媒体文件暂不支持：${originalName}`);
-          }
-          let stored: { absPath: string; url: string; mimeType?: string; discard?: () => Promise<void> };
-          try {
-            stored = await store({
-              integration: "wecom",
-              token: `${frame.body!.msgid}:file`,
-              buffer: downloaded.buffer,
-              mimeType: classified.mimeType,
-            });
-          } catch {
-            return unsupportedPayload("file:unsupported-media", `媒体格式暂不支持：${originalName}`);
-          }
-          if (!this.isCurrent(client, generation)) {
-            await this.discardStagedMedia(stored.discard);
-            return unsupportedPayload("file:stale", "文件下载已取消");
-          }
-          return {
-            text: "",
-            attachments: [
-              {
-                kind: classified.kind === "image" ? "image" : "file",
-                absPath: stored.absPath,
-                originalName,
-                mimeType: stored.mimeType ?? classified.mimeType,
-                url: stored.url,
-              },
-            ],
-            unsupported: [],
-            discard: stored.discard,
-          };
-        }
-        const files = this.host.files;
-        if (!files) {
-          return unsupportedPayload("file:unsupported", "文件暂不支持");
-        }
-        const { discard, ...staged } = await stageWecomDownload({
-          files,
-          buffer: downloaded.buffer,
-          filename: downloaded.filename,
-          shouldKeep: () => this.isCurrent(client, generation),
-        });
+      const result = await this.downloadInboundFile(
+        client,
+        generation,
+        `${frame.body!.msgid}:file`,
+        file,
+      );
+      if (result.ok) {
         return {
           text: "",
-          attachments: [{ kind: "file", ...staged }],
+          attachments: [result.staged.attachment],
           unsupported: [],
-          discard,
+          discard: result.staged.discard,
         };
-      } catch (error) {
-        this.log.warn("failed to stage inbound file", safeError(error));
-        return unsupportedPayload("file:download-failed", "文件下载失败");
       }
+      return unsupportedPayload(result.type, result.label);
     });
+  }
+
+  private async downloadInboundFile(
+    client: WSClient,
+    generation: number,
+    mediaToken: string,
+    file: { url: string; aeskey?: string },
+  ): Promise<
+    | { ok: true; staged: StagedMedia }
+    | { ok: false; type: string; label: string }
+  > {
+    if (!this.host.files && !this.host.media) {
+      return { ok: false, type: "file:unsupported", label: "文件暂不支持" };
+    }
+    try {
+      const downloaded = await client.downloadFile(file.url, file.aeskey);
+      if (!this.isCurrent(client, generation)) {
+        return { ok: false, type: "file:stale", label: "文件下载已取消" };
+      }
+      const originalName = safeWecomFilename(downloaded.filename);
+      const classified = classifyInboundAttachment(
+        mimeTypeForFilename(originalName),
+        originalName,
+      );
+      if (classified.kind !== "file") {
+        if (downloaded.buffer.length > MAX_MEDIA_BYTES) {
+          return {
+            ok: false,
+            type: "file:oversize",
+            label: `文件超过大小上限：${originalName}`,
+          };
+        }
+        const media = this.host.media;
+        const store =
+          classified.kind === "image"
+            ? media &&
+              ((params: Parameters<typeof media.cacheImage>[0]) =>
+                media.cacheImage({ ...params, staging: true }))
+            : media?.cacheMedia?.bind(media);
+        if (!store) {
+          return {
+            ok: false,
+            type: "file:unsupported-media",
+            label: `媒体文件暂不支持：${originalName}`,
+          };
+        }
+        let stored: {
+          absPath: string;
+          url: string;
+          mimeType?: string;
+          discard?: () => Promise<void>;
+        };
+        try {
+          stored = await store({
+            integration: "wecom",
+            token: mediaToken,
+            buffer: downloaded.buffer,
+            mimeType: classified.mimeType,
+          });
+        } catch {
+          return {
+            ok: false,
+            type: "file:unsupported-media",
+            label: `媒体格式暂不支持：${originalName}`,
+          };
+        }
+        if (!this.isCurrent(client, generation)) {
+          await this.discardStagedMedia(stored.discard);
+          return { ok: false, type: "file:stale", label: "文件下载已取消" };
+        }
+        return {
+          ok: true,
+          staged: {
+            attachment: {
+              kind: classified.kind === "image" ? "image" : "file",
+              absPath: stored.absPath,
+              originalName,
+              mimeType: stored.mimeType ?? classified.mimeType,
+              url: stored.url,
+            },
+            discard: stored.discard,
+          },
+        };
+      }
+      const files = this.host.files;
+      if (!files) {
+        return { ok: false, type: "file:unsupported", label: "文件暂不支持" };
+      }
+      const { discard, ...staged } = await stageWecomDownload({
+        files,
+        buffer: downloaded.buffer,
+        filename: downloaded.filename,
+        shouldKeep: () => this.isCurrent(client, generation),
+      });
+      return {
+        ok: true,
+        staged: {
+          attachment: { kind: "file", ...staged },
+          discard,
+        },
+      };
+    } catch (error) {
+      this.log.warn("failed to stage inbound file", safeError(error));
+      return { ok: false, type: "file:download-failed", label: "文件下载失败" };
+    }
   }
 
   private async processVideo(
@@ -832,7 +1660,6 @@ export class WecomIM extends BaseIM implements TextChannelIM {
           integration: "wecom",
           token: `${frame.body!.msgid}:video`,
           buffer: downloaded.buffer,
-          // 原生视频消息: 文件名无可识别扩展名时按消息类型取默认 MIME, 不交出 octet-stream。
           mimeType: nativeMediaMime(originalName, "av", "video/mp4"),
         });
         if (!this.isCurrent(client, generation)) {
@@ -858,6 +1685,114 @@ export class WecomIM extends BaseIM implements TextChannelIM {
         return unsupportedPayload("video:download-failed", "视频下载失败");
       }
     });
+  }
+
+  private async resolveQuote(
+    body: BaseMessage,
+    client: WSClient,
+    generation: number,
+  ): Promise<{
+    replyContext: IMMessageEvent["replyContext"] | null;
+    attachments: IMAttachment[];
+    discard?: () => Promise<void>;
+  }> {
+    const quote = body.quote;
+    if (!quote) return { replyContext: null, attachments: [] };
+    const mixedText =
+      quote.mixed?.msg_item
+        .filter((item) => item.msgtype === "text")
+        .map((item) => item.text?.content ?? "")
+        .filter(Boolean)
+        .join("\n") ?? "";
+    const text = quote.text?.content ?? quote.voice?.content ?? mixedText;
+
+    const quoteAttachments: IMAttachment[] = [];
+    const discards: Array<() => Promise<void>> = [];
+    let unavailableCount = 0;
+    let remainingBudget = MAX_QUOTED_ATTACHMENTS;
+
+    const tryDownloadImage = async (
+      image: { url: string; aeskey?: string },
+      slot: number,
+    ) => {
+      if (remainingBudget <= 0) {
+        unavailableCount += 1;
+        return;
+      }
+      remainingBudget -= 1;
+      const staged = await this.downloadImage(
+        client,
+        generation,
+        `${body.msgid}:quote`,
+        slot,
+        image,
+      );
+      if (staged) {
+        quoteAttachments.push(staged.attachment);
+        if (staged.discard) discards.push(staged.discard);
+      } else {
+        unavailableCount += 1;
+      }
+    };
+
+    if (quote.image?.url) {
+      await tryDownloadImage(quote.image, 0);
+    }
+    if (quote.mixed?.msg_item) {
+      let slot = 1;
+      for (const item of quote.mixed.msg_item) {
+        if (item.msgtype === "image" && item.image?.url) {
+          await tryDownloadImage(item.image, slot++);
+        }
+      }
+    }
+    if (quote.file?.url) {
+      if (remainingBudget <= 0) {
+        unavailableCount += 1;
+      } else {
+        remainingBudget -= 1;
+        const result = await this.downloadInboundFile(
+          client,
+          generation,
+          `${body.msgid}:quote-file`,
+          quote.file,
+        );
+        if (result.ok) {
+          quoteAttachments.push(result.staged.attachment);
+          if (result.staged.discard) discards.push(result.staged.discard);
+        } else {
+          unavailableCount += 1;
+        }
+      }
+    }
+
+    const totalAttachments = quoteAttachments.length + unavailableCount;
+    const fallbackText =
+      quoteAttachments.length > 0
+        ? `[引用包含 ${quoteAttachments.length} 个附件]`
+        : unavailableCount > 0
+          ? "[引用包含附件，本轮未提供文件内容]"
+          : "[引用正文不可用]";
+
+    return {
+      replyContext: {
+        author: "引用消息",
+        text: text || fallbackText,
+        ...(quoteAttachments.length > 0
+          ? { attachmentCount: quoteAttachments.length }
+          : {}),
+        ...(unavailableCount > 0
+          ? {
+              unavailableAttachments: [
+                `引用消息的 ${unavailableCount} 个附件未提供文件内容`,
+              ],
+            }
+          : {}),
+        ...(totalAttachments === 0 ? {} : {}),
+      },
+      attachments: quoteAttachments,
+      discard: combineDiscards(discards),
+    };
   }
 
   private async emitInbound(
@@ -891,12 +1826,17 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       this.log.warn("failed to normalize inbound message", safeError(error));
       normalized = unsupportedPayload(body.msgtype, `${body.msgtype} 处理失败`);
     }
+    const quoted = await this.resolveQuote(body, client, generation);
+    const combinedDiscard = combineDiscards(
+      [normalized.discard, quoted.discard].filter(
+        (fn): fn is () => Promise<void> => Boolean(fn),
+      ),
+    );
     if (!this.isCurrent(client, generation)) {
-      await this.discardStagedMedia(normalized.discard);
+      await this.discardStagedMedia(combinedDiscard);
       return;
     }
 
-    const quoted = quoteContext(body);
     const event: IMMessageEvent = {
       channelName: this.name,
       senderId: lane,
@@ -905,7 +1845,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       messageId: body.msgid,
       text: normalized.text,
       invoked: body.chattype === "group",
-      attachments: normalized.attachments,
+      attachments: [...normalized.attachments, ...quoted.attachments],
       unsupported: normalized.unsupported,
       ...(body.chattype === "group"
         ? {
@@ -916,7 +1856,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
             },
           }
         : {}),
-      ...(quoted ? { replyContext: quoted } : {}),
+      ...(quoted.replyContext ? { replyContext: quoted.replyContext } : {}),
     };
     if (
       event.text.trim() &&
@@ -937,7 +1877,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     }
   }
 
-  /** 主人 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
+  /** 用户 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
   private async acceptSender(body: BaseMessage): Promise<"owner" | "member" | null> {
     if (await this.acceptOwner(body)) return "owner";
     if (!this.ownerUserId || body.chattype !== "group" || !body.chatid) return null;
@@ -958,13 +1898,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       return false;
     }
     this.ownerUserId = sender;
-    if (this.options.ipc !== false) {
-      this.host.ipc.broadcast("wecomBot:status-changed", {
-        status: this.status,
-        botId: this.botId,
-        ownerUserId: sender,
-      });
-    }
+    this.broadcastStatus();
     return true;
   }
 
@@ -974,7 +1908,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     messageId: string,
     index: number,
     image: { url: string; aeskey?: string },
-  ): Promise<StagedImage | null> {
+  ): Promise<StagedMedia | null> {
     const token = `${messageId}:${index}`;
     const cached = await this.host.media?.getCachedImage("wecom", token, {
       shouldReuse: () => this.isCurrent(client, generation),
@@ -1000,7 +1934,6 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       const downloaded = await client.downloadFile(image.url, image.aeskey);
       if (!this.isCurrent(client, generation)) return null;
       const filename = safeWecomFilename(downloaded.filename, ".jpg");
-      // 原生图片消息: 文件名无可识别扩展名(如 "image")时按消息类型取默认 MIME。
       const mimeType = nativeMediaMime(filename, "image", "image/jpeg");
       const stored = await this.host.media.cacheImage({
         integration: "wecom",
@@ -1045,7 +1978,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
           : this.claimNewestFrame(userId);
 
     let start = 0;
-    if (frame) {
+    if (frame && chunks.length > 0) {
       try {
         await client.replyStream(frame, firstId, chunks[0]!, true);
         start = 1;
@@ -1068,10 +2001,10 @@ export class WecomIM extends BaseIM implements TextChannelIM {
   private async sendFinalChunks(
     userId: string,
     chunks: string[],
+    response: PendingResponse | null,
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
     const lane = decodeWecomLane(userId);
-    const response = this.claimOldestResponse(userId);
     const messageId = response?.streamId ?? randomUUID();
     let start = 0;
 
@@ -1109,6 +2042,41 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     if (!this.client || !this.client.isConnected)
       throw new Error("WECOM_NOT_CONNECTED");
     return this.client;
+  }
+
+  private rememberCard(record: CardRecord): void {
+    this.cardRegistry.delete(record.taskId);
+    this.cardRegistry.set(record.taskId, record);
+    while (this.cardRegistry.size > CARD_REGISTRY_CAPACITY) {
+      const oldest = this.cardRegistry.keys().next().value;
+      if (oldest === undefined) break;
+      this.cardRegistry.delete(oldest);
+    }
+  }
+
+  private clearStreamTimers(state: ActiveStreamState): void {
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    if (state.closeTimer) {
+      clearTimeout(state.closeTimer);
+      state.closeTimer = null;
+    }
+  }
+
+  private clearTransientRuntimeState(): void {
+    for (const stream of this.activeStreams.values()) {
+      this.clearStreamTimers(stream);
+      stream.closed = true;
+    }
+    this.activeStreams.clear();
+    this.outboundTurns.clear();
+    this.cardRegistry.clear();
+    this.pendingFrames.clear();
+    this.pendingResponses.clear();
+    this.inboundTails.clear();
+    this.seenMessageIds.clear();
   }
 
   private queueInbound(
@@ -1206,16 +2174,21 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     );
   }
 
+  private broadcastStatus(): void {
+    if (this.options.ipc !== false) {
+      this.host.ipc.broadcast("wecomBot:status-changed", {
+        status: this.status,
+        botId: this.botId || null,
+        ownerUserId: this.ownerUserId || null,
+        lifecycleAnnouncement: this.lifecycleAnnouncement,
+      });
+    }
+  }
+
   private setStatus(status: IMStatus): void {
     this.status = status;
     for (const handler of this.statusHandlers) handler(status);
-    if (this.options.ipc !== false) {
-      this.host.ipc.broadcast("wecomBot:status-changed", {
-        status,
-        botId: this.botId || null,
-        ownerUserId: this.ownerUserId || null,
-      });
-    }
+    this.broadcastStatus();
   }
 
   private restoreSecret(key: string, previous: string | null): void {
@@ -1224,8 +2197,29 @@ export class WecomIM extends BaseIM implements TextChannelIM {
   }
 }
 
+function withOwnerDmNote(spec: InteractiveCardSpec, note?: string): InteractiveCardSpec {
+  return note ? { ...spec, body: [note, spec.body.trim() || spec.title].filter(Boolean).join("\n\n") } : spec;
+}
+
 export function createWecomIM(host: IMHost, options?: WecomIMOptions): WecomIM {
   return new WecomIM(host, options);
+}
+
+function clampStreamPreview(text: string): string {
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return " ";
+  if (Buffer.byteLength(normalized, "utf8") <= STREAM_PREVIEW_MAX_BYTES) {
+    return normalized;
+  }
+  const chunks = chunkWecomMarkdown(normalized);
+  return `${chunks[0] ?? normalized.slice(0, 4_000)}\n\n…`;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 function createSdkLogger(
@@ -1252,30 +2246,6 @@ function redactSdkMessage(
     if (value) redacted = redacted.split(value).join("[redacted]");
   }
   return redacted.slice(0, 500);
-}
-
-function quoteContext(
-  body: BaseMessage,
-): IMMessageEvent["replyContext"] | null {
-  const quote = body.quote;
-  if (!quote) return null;
-  const mixedText =
-    quote.mixed?.msg_item
-      .filter((item) => item.msgtype === "text")
-      .map((item) => item.text?.content ?? "")
-      .filter(Boolean)
-      .join("\n") ?? "";
-  const text = quote.text?.content ?? quote.voice?.content ?? mixedText;
-  const attachmentCount =
-    Number(Boolean(quote.image)) +
-    Number(Boolean(quote.file)) +
-    (quote.mixed?.msg_item.filter((item) => item.msgtype === "image").length ??
-      0);
-  return {
-    author: "引用消息",
-    text: text || (attachmentCount ? "[引用包含附件，本轮未提供文件内容]" : "[引用正文不可用]"),
-    ...(attachmentCount ? { unavailableAttachments: [`引用消息的 ${attachmentCount} 个附件未提供文件内容`] } : {}),
-  };
 }
 
 function unsupportedPayload(type: string, label: string) {

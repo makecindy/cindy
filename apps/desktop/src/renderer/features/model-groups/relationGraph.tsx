@@ -10,7 +10,16 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { TFunction } from 'i18next';
 import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
+import { earliestExpiringPerAccount, windowsRemainingPercent } from '@cindy/maker-shared/mixed-balance';
+import {
+  computeWeightedQuotaPool,
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
+  type QuotaPoolMemberInput,
+  type QuotaPoolWindow,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
+import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
 
@@ -24,6 +33,7 @@ import {
   accountUsageCard,
   remoteAccountPoolKey,
   shareAccountLeftPercent,
+  shareAccountQuotaWindows,
   shareAccountUsageCard,
   useProviderAccountPools,
   useRemoteProviderAccountPools,
@@ -97,6 +107,10 @@ export interface MapNode {
   left?: number | null;
   /** Verified windows and independent members behind this balance (for parent route aggregation). */
   quotaParts?: ReadonlyMap<string, number>;
+  /** Underlying subscription members for flat capacity-weighted aggregation & recovery forecasting. */
+  poolMembers?: readonly QuotaPoolMemberInput[];
+  /** Unified capacity-weighted quota summary & recovery forecast for this node. */
+  poolSummary?: WeightedQuotaPoolResult | null;
   /** 按量计费的本机连接：没有订阅余额，不写百分比，写「按量」。 */
   payg?: boolean;
   /**
@@ -128,7 +142,7 @@ export interface MapNode {
    * 混合余额的界面上只为这件事提醒用户。没有时不带。
    */
   resetSoon?: ResetSoonAccount[];
-  /** 按模型算的格子(自定义路由来源 / 引用合并供应商的某一模型)自己的快过期列表，不回退到下面账号格的全账号列表。 */
+  /** 按模型算的格子(自定义路由来源 / 引用合并供应商的某一模型)自己的「尽情用」列表，不回退到下面账号格的全账号列表。 */
   scopedResetSoon?: ResetSoonAccount[];
   /**
    * 这一格引用的是下面「合并的供应商」里的哪一格(那一格的 id)：自定义路由里把合并的供应商的一个模型整体当一个来源的那一行
@@ -528,7 +542,7 @@ export interface RelationGraphInput {
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。只要数字的调用方给一个返回 null 的。 */
   providerIcon(id: string, iconDataUrl?: string): ReactNode;
   /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
-  payAsYouGo(id: string): boolean;
+  payAsYouGo(id: string, agent: Exclude<ModelGroupCandidate['agentKind'], 'acp'>): boolean;
   decisions: readonly ModelGroupDecision[];
   liveQuota: ReadonlyMap<string, ModelGroupTraceQuota | null>;
   liveNames: ReadonlyMap<string, string>;
@@ -602,8 +616,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       let node = accounts.get(key);
       if (!node) {
         const made = make();
+        const id = nodeId('account', key);
+        // 这一格自己的那份配额用格子的 id：占比和「尽情用」的那一份都按 id 对上，不靠显示名猜(两个账号可以同名)。
+        const poolMembers = made.poolMembers?.length === 1 ? [{ ...made.poolMembers[0]!, id }] : made.poolMembers;
         // 账号格带它所属供应商的图标：两列共用以后，两个供应商里同名的账号(同一个邮箱登了两家)靠图标分得开，不用顺着线找。
-        node = { id: nodeId('account', key), kind: 'account', ...made, icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
+        node = { id, kind: 'account', ...made, ...(poolMembers ? { poolMembers } : {}), icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
         accounts.set(key, node);
       }
       // 暂停的照样画出来，连线用虚线，与路由里停用的来源同一种写法。
@@ -630,6 +647,55 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       });
       return { drawn: true, read };
     };
+    const accountFamilyOf = (providerId: string, account: SubscriptionAccountView): string =>
+      account.usage?.claude ? 'claude'
+        : account.usage?.codex ? 'codex'
+          : providerId;
+    const tightestModelOf = (account: SubscriptionAccountView, models: readonly PluginQuotaModelRef[]) => {
+      let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
+      for (const model of models) {
+        const left = accountLeftPercent(account, t, now, model);
+        if (left !== null && (!tightest || left < tightest.left)) tightest = { model, left };
+      }
+      return tightest;
+    };
+    const poolMemberForAccount = (
+      id: string,
+      providerId: string,
+      account: SubscriptionAccountView,
+      label: string,
+      model?: PluginQuotaModelRef | null,
+    ): QuotaPoolMemberInput => ({
+      id,
+      dedupeKey: verifiedQuotaMember(account, model, now) ?? account.accountKey ?? null,
+      name: label,
+      family: accountFamilyOf(providerId, account),
+      plan: capacityPlanLabel(accountFamilyOf(providerId, account), account),
+      usage: account.usage ?? null,
+      capacity: account.capacity ?? null,
+      model: model ?? null,
+      off: account.paused,
+      payAsYouGo: Boolean(account.apiKey),
+      hasCreditsBackup: Boolean(account.usage?.codex?.credits?.hasCredits || account.usage?.codex?.credits?.unlimited),
+    });
+    const shareWindowsOf = (account: ShareQuotaView['accounts'][number], models: readonly PluginQuotaModelRef[]): QuotaPoolWindow[] =>
+      shareAccountQuotaWindows(account, now, models)
+        .map((w) => ({
+          remainingPercent: w.remainingPercent,
+          resetsAtMs: w.resetsAt,
+          windowMinutes: w.windowMinutes && w.windowMinutes > 0 ? w.windowMinutes : w.kind === 'session' ? 300 : 10_080,
+          kind: w.kind,
+          label: w.label,
+          groupKey: models.length === 1 ? '' : undefined,
+        }));
+    const poolMemberForShare = (
+      id: string,
+      family: string,
+      name: string,
+      account: ShareQuotaView['accounts'][number],
+      models: readonly PluginQuotaModelRef[],
+    ) => ({ id, name, family, windows: shareWindowsOf(account, models) });
+
     /**
      * 同一个登录(同一份配额)整张图只画一格：自己另一台电脑上读到的账号与本机某个账号是同一个(账号指纹相同)时，线连到本机
      * 那一格；两台别的电脑上是同一个登录时共用先画出来的那一格。认的是宿主核实过的账号指纹，不靠邮箱猜。
@@ -637,15 +703,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
       where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
-      const label = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+      const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const left = accountLeftPercent(account, t, now, scopedModel);
-      const key = verifiedQuotaMember(account, scopedModel?.id, now);
+      const key = verifiedQuotaMember(account, scopedModel, now);
+      const memberId = `${where?.agentDeviceId ?? 'local'}\u0000${providerId}\u0000${account.id}`;
       return {
         name: label,
         // 只在别的电脑上有的登录：第二行写它在哪台电脑上。
         ...(where?.location ? { detail: where.location } : {}),
         left,
         ...(key && left != null ? { quotaParts: new Map([[key, left]]) } : {}),
+        poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel)],
         usageCard: accountUsageCard(account, { providerName: providerLabel, label, t, nowMs: now, locale }),
         ...resetSoonOf(account, label),
         icon: providerIcon(providerId, where?.iconDataUrl),
@@ -696,10 +764,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       let read = false;
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
-        const node = leaf(from, `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`, () => ({
+        const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
+        const member = poolMemberForShare(shareMemberId, candidate.providerId, label, account, scopedModel ? [scopedModel] : []);
+        const shareLeft = windowsRemainingPercent(member.windows);
+        const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
-          left: shareAccountLeftPercent(account, now, scopedModel),
+          left: shareLeft,
+          poolMembers: [member],
           usageCard: shareAccountUsageCard(account, { title: `${providerLabel} · ${label}`, t }),
           ...openProvider(candidate, providerLabel),
         }), false);
@@ -797,12 +869,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const lead = model ? `${model} · ` : '';
       return names.location ? { name: `${lead}${names.sourceName}`, detail: names.location } : { name: `${lead}${names.sourceLabel}` };
     };
+    const isMetered = (candidate: CandidateRef) => !candidate.agentDeviceId && candidate.agentKind !== 'acp'
+      && payAsYouGo(candidate.providerId, candidate.agentKind);
     const source = (candidate: CandidateRef) => {
       const key = modelGroupCandidateKey(candidate);
       const id = nodeId('source', key);
       if (!sources.has(key)) {
         const names = namesOf(candidate);
-        sources.set(key, { id, kind: 'source', ...named(candidate, names.modelName), candidate, left: leftOf(liveQuota.get(key), now) });
+        sources.set(key, { id, kind: 'source', ...named(candidate, names.modelName), candidate, payg: isMetered(candidate), left: leftOf(liveQuota.get(key), now) });
       }
       return id;
     };
@@ -824,7 +898,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
           name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
-          detail: [t('modelGroups.kinds.byProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
+          detail: [t('modelGroups.settings.routeTypeProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
         referenceTargets.set(id, { owner, ...(child ? { child } : {}) });
@@ -905,10 +979,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           picked.set(candidate.accountId, off.has(sourceKey) && picked.get(candidate.accountId) !== false);
           memberAccounts.set(memberId, picked);
         }
-        if (!members.has(key)) {
+        const cellCandidates = routeCandidates.filter(inCell);
+        const metered = cellCandidates.length > 0 && cellCandidates.every(isMetered);
+        const existing = members.get(key);
+        if (existing) {
+          existing.payg = existing.payg === true && metered;
+        } else {
           // 余量取这个成员读到的几份里最紧的一份：有的额度只管某个模型。
-          const readings = routeCandidates
-            .filter(inCell)
+          const readings = cellCandidates
             .map((item) => leftOf(liveQuota.get(modelGroupCandidateKey(item)), now))
             .filter((value): value is number => value !== null);
           const label = named(whole);
@@ -921,7 +999,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
                 .map((item) => ({ id: item.model, displayName: scopedModel.displayName ?? child.name })))
               : [];
           members.set(key, {
-            id: memberId, kind: 'source', ...label, candidate: whole, provider: true,
+            id: memberId, kind: 'source', ...label, candidate: whole, provider: true, payg: metered,
             left: readings.length > 0 ? Math.min(...readings) : null,
             // 第二行写明这条路由只用它的几个模型(在哪台电脑上照旧写在前面)；已按单个模型展开算余量时不再重复写「只用 1 个」。
             ...(same && !scopedModel ? {
@@ -967,6 +1045,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const view = shareId ? shareQuota.get(shareId) : undefined;
         let singleLeft: number | null = null;
         let singleCard: UsageCardAccount | null = null;
+        let singleMember: QuotaPoolMemberInput | null = null;
         if (shareId && view && view.accounts.length >= 2) {
           const via = nodeId('via', `source\u0000${id}`);
           const shareCandidate: CandidateRef = {
@@ -983,6 +1062,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         } else if (view && view.accounts.length === 1) {
           const only = view.accounts[0]!;
           singleLeft = shareAccountLeftPercent(only, now, scopedModel);
+          singleMember = poolMemberForShare(id, item.providerId, item.name, only, scopedModel ? [scopedModel] : []);
           if (singleLeft != null || only.windows.length > 0) {
             singleCard = shareAccountUsageCard(only, {
               title: item.location ? `${item.name} · ${item.location}` : item.name,
@@ -998,6 +1078,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           provider: true,
           icon: providerIcon(item.providerId, item.iconDataUrl),
           ...(singleLeft != null ? { left: singleLeft } : {}),
+          ...(singleMember ? { poolMembers: [singleMember] } : {}),
           ...(singleCard ? { usageCard: singleCard } : {}),
           ...openProvider({ providerId: item.providerId, agentDeviceId: item.agentDeviceId }, item.name),
         });
@@ -1039,6 +1120,55 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       return node.kind === 'via' ? membersOf(node.id, closed) : [{ node, off: closed }];
     });
     const settled = new Map<string, number | null>();
+    const settledMembers = new Map<string, readonly QuotaPoolMemberInput[]>();
+    const settledPool = new Map<string, WeightedQuotaPoolResult | null>();
+    const poolMembersAt = (id: string): readonly QuotaPoolMemberInput[] => {
+      if (settledMembers.has(id)) return settledMembers.get(id)!;
+      const node = all.get(id);
+      if (!node) return [];
+      if (node.poolMembers && node.poolMembers.length > 0 && membersOf(id).length === 0) {
+        settledMembers.set(id, node.poolMembers);
+        return node.poolMembers;
+      }
+      const activeChildren = membersOf(id).filter((item) => !item.off);
+      if (activeChildren.length > 0) {
+        const collected: QuotaPoolMemberInput[] = [];
+        for (const { node: child } of activeChildren) {
+          const childMembers = poolMembersAt(child.id);
+          if (childMembers.length > 0) {
+            collected.push(...childMembers);
+          } else {
+            const childLeft = leftAt(child.id);
+            if (childLeft != null) {
+              collected.push({
+                id: child.id,
+                name: child.name,
+                family: child.candidate?.providerId ?? null,
+                remainingPercent: childLeft,
+              });
+            }
+          }
+        }
+        settledMembers.set(id, collected);
+        return collected;
+      }
+      if (node.poolMembers && node.poolMembers.length > 0) {
+        settledMembers.set(id, node.poolMembers);
+        return node.poolMembers;
+      }
+      if (node.left != null && !node.payg) {
+        const fallback: QuotaPoolMemberInput[] = [{
+          id: node.id,
+          name: node.name,
+          family: node.candidate?.providerId ?? null,
+          remainingPercent: node.left,
+        }];
+        settledMembers.set(id, fallback);
+        return fallback;
+      }
+      settledMembers.set(id, []);
+      return [];
+    };
     const leftAt = (id: string): number | null => {
       if (settled.has(id)) return settled.get(id) ?? null;
       const node = all.get(id);
@@ -1051,24 +1181,29 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         for (const key of child.quotaParts?.keys() ?? []) occurrences.set(key, (occurrences.get(key) ?? 0) + 1);
       }
       const parts = new Map<string, number>();
-      const totals = new Map<string, number>();
       for (const { child, left } of children) {
         const entries = child.quotaParts ?? new Map([[child.id, left]]);
         for (const [key, value] of entries) parts.set(key, value);
-        // Only expand sources that overlap. Unrelated pools retain their existing weight.
-        if (child.quotaParts && [...entries.keys()].some((key) => (occurrences.get(key) ?? 0) > 1)) {
-          for (const [key, value] of entries) totals.set(key, value);
-        } else totals.set(child.id, left);
       }
       if (node && occurrences.size) node.quotaParts = parts;
-      const value = averageRemainingPercent([...totals.values()]) ?? node?.left ?? null;
+
+      const flatMembers = poolMembersAt(id);
+      if (flatMembers.length > 0) {
+        const computed = computeWeightedQuotaPool(flatMembers, now);
+        settledPool.set(id, computed);
+        if (node) node.poolSummary = computed;
+        const value = computed.usableNowPercent ?? node?.left ?? null;
+        settled.set(id, value);
+        return value;
+      }
+
+      const value = node?.left ?? null;
       settled.set(id, value);
       return value;
     };
     // 只有一个账号的本机连接与单账号分享不画账号格：它那一格就写这个账号的数，卡片也是这个账号的。按量计费的本机连接先标出来。
     for (const node of [...sources.values(), ...members.values()]) {
       const candidate = node.candidate;
-      if (node.kind === 'source' && candidate && !candidate.agentDeviceId && candidate.agentKind !== 'acp') node.payg = payAsYouGo(candidate.providerId);
       if (node.kind !== 'source' || !candidate || (below.get(node.id)?.length ?? 0) > 0) continue;
       if (candidate.agentDeviceId) {
         const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
@@ -1085,6 +1220,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? tightestRemainingPercent(models.map((model) => shareAccountLeftPercent(only, now, model)))
           : shareAccountLeftPercent(only, now, null);
         if (left != null) node.left = left;
+        node.poolMembers = [poolMemberForShare(node.id, candidate.providerId, node.name, only, models)];
         if (left != null || only.windows.length > 0) {
           node.usageCard = shareAccountUsageCard(only, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
         }
@@ -1101,8 +1237,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? { id: candidate.model || scopedModel.id, displayName: scopedModel.displayName }
           : null;
       node.left = accountLeftPercent(only, t, now, model);
-      const quotaKey = verifiedQuotaMember(only, model?.id, now);
+      const quotaKey = verifiedQuotaMember(only, model, now);
       if (quotaKey && node.left != null && !only.paused) node.quotaParts = new Map([[quotaKey, node.left]]);
+      node.poolMembers = [poolMemberForAccount(node.id, candidate.providerId, only, only.identity || providerLabel, model)];
       node.usageCard = accountUsageCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale });
       Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model));
     }
@@ -1129,16 +1266,30 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const view = shareQuota.get(shareId);
           if (!view || view.accounts.length < 2) continue;
           const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
-            .map((account, index) => ({
-              key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
-              id: `#${index}`,
-              name: t('providerShare.insights.account', { number: index + 1 }),
-              left: tightestRemainingPercent(models.map((model) => shareAccountLeftPercent(account, now, model))),
-            }))
+            .map((account, index) => {
+              const windows = shareWindowsOf(account, models);
+              return {
+                key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
+                id: `#${index}`,
+                name: t('providerShare.insights.account', { number: index + 1 }),
+                windows,
+                left: windowsRemainingPercent(windows),
+              };
+            })
             .filter((row) => row.left != null);
           if (rows.length === 0) continue;
           node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
-          const value = averageRemainingPercent(rows.map((row) => row.left));
+          const shareScopedMembers: QuotaPoolMemberInput[] = rows.map((row) => ({
+            id: row.key,
+            name: row.name,
+            family: candidate.providerId,
+            windows: row.windows,
+          }));
+          const shareScopedPool = computeWeightedQuotaPool(shareScopedMembers, now);
+          settledMembers.set(node.id, shareScopedMembers);
+          settledPool.set(node.id, shareScopedPool);
+          node.poolSummary = shareScopedPool;
+          const value = shareScopedPool.usableNowPercent ?? averageRemainingPercent(rows.map((row) => row.left));
           settled.set(node.id, value);
           node.scopedResetSoon = [];
           node.usageCard = {
@@ -1151,17 +1302,18 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const remote = (remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }))?.accounts ?? [])
           .filter((account) => !isUnusedDefaultAccount(account) && (!candidate.accountId || candidate.accountId === account.id))
           .map((account, index) => {
-            const name = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+            const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
             const key = nodeId('account', (account.accountKey ? sameLogin.get(account.accountKey)?.key : undefined)
               ?? `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000${account.id}`);
-            const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
+            const tightest = tightestModelOf(account, models);
+            const left = tightest?.left ?? null;
             const soon = account.paused
               ? null
               : models
                 .map((model) => accountResetSoon(account, now, model))
                 .filter((item): item is NonNullable<typeof item> => item !== null)
                 .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
-            return { account, key, name, left, soon };
+            return { account, key, name, left, soon, quotaModel: tightest?.model };
           })
           .filter((row) => row.left != null);
         if (remote.length === 0) continue;
@@ -1172,9 +1324,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           continue;
         }
         if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
-          node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0]?.id, now) ?? row.key, row.left!]));
+          node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now) ?? row.key, row.left!]));
         }
-        const value = averageRemainingPercent(node.quotaParts ? [...node.quotaParts.values()] : rows.map((row) => row.left));
+        const scopedMembers = rows.map((row) =>
+          poolMemberForAccount(row.key, candidate.providerId, row.account, row.name, row.quotaModel),
+        );
+        const scopedPool = computeWeightedQuotaPool(scopedMembers, now);
+        settledMembers.set(node.id, scopedMembers);
+        settledPool.set(node.id, scopedPool);
+        node.poolSummary = scopedPool;
+        const value = scopedPool.usableNowPercent ?? averageRemainingPercent(node.quotaParts ? [...node.quotaParts.values()] : rows.map((row) => row.left));
         settled.set(node.id, value);
         node.scopedResetSoon = rows.flatMap((row) => (row.soon ? [{ key: row.key, name: row.name, ...row.soon }] : []));
         node.usageCard = {
@@ -1188,32 +1347,63 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const every = (pools.get(candidate.providerId)?.accounts ?? [])
         .flatMap((account, index) => {
           if (picked ? !picked.has(account.id) : candidate.accountId && account.id !== candidate.accountId) return [];
-          const name = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
-          const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
+          const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+          const tightest = tightestModelOf(account, models);
+          const left = tightest?.left ?? null;
           const soon = account.paused
             ? null
             : models
               .map((model) => accountResetSoon(account, now, model))
               .filter((item): item is NonNullable<typeof item> => item !== null)
               .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
-          return left == null ? [] : [{ account, name, left, soon }];
+          return left == null ? [] : [{ account, name, left, soon, quotaModel: tightest?.model }];
         });
       // 和连线用同一组账号：关闭的账号仍可悬停看数，但不计入平均余额和临期提醒。
       node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
       const rows = every.filter((row) => !row.account.paused && picked?.get(row.account.id) !== true);
       if (rows.length === 0 && !picked) continue;
       if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
-        node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0]?.id, now) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
+        node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
       }
-      const value = averageRemainingPercent(node.quotaParts ? [...node.quotaParts.values()] : rows.map((row) => row.left));
+      const scopedLocalMembers = rows.map((row) =>
+        poolMemberForAccount(
+          nodeId('account', `${candidate.providerId}\u0000${row.account.id}`),
+          candidate.providerId,
+          row.account,
+          row.name,
+          row.quotaModel,
+        ),
+      );
+      const scopedLocalPool = computeWeightedQuotaPool(scopedLocalMembers, now);
+      settledMembers.set(node.id, scopedLocalMembers);
+      settledPool.set(node.id, scopedLocalPool);
+      node.poolSummary = scopedLocalPool;
+      const value = scopedLocalPool.usableNowPercent ?? averageRemainingPercent(node.quotaParts ? [...node.quotaParts.values()] : rows.map((row) => row.left));
       settled.set(node.id, value);
       node.scopedResetSoon = rows.flatMap((row) => (row.soon
         ? [{ key: nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), name: row.name, ...row.soon }]
         : []));
+      const scopedMemberById = new Map(scopedLocalPool.members.map((member) => [member.id, member]));
       node.usageCard = {
         title: node.name,
         ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
-        windows: rows.map((row) => ({ key: row.account.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+        windows: rows.map((row) => {
+          const memberId = nodeId('account', `${candidate.providerId}\u0000${row.account.id}`);
+          const poolMember = scopedMemberById.get(memberId);
+          const memberRecovery = row.left === 0 && poolMember && poolMember.lockedByShortPercent > 0
+            ? memberRecoveryTargetPercent(poolMember, now)
+            : null;
+          return {
+            key: row.account.id,
+            title: row.name,
+            showRemaining: true,
+            window: { utilization: 100 - row.left! },
+            ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
+            ...(scopedLocalPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
+              ? { sharePercent: poolMember.sharePercent }
+              : {}),
+          };
+        }),
       };
     }
     // 快重置还没用完的账号：账号格(和只有一个账号、不另画账号格的来源)是它自己，别的格子收它下面在用的各格里的那几个，
@@ -1255,6 +1445,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (scopedOwner) {
           settled.set(node.id, scopedOwner.left ?? null);
           node.quotaParts = scopedOwner.quotaParts;
+          if (scopedOwner.poolMembers) {
+            node.poolMembers = scopedOwner.poolMembers;
+            settledMembers.set(node.id, scopedOwner.poolMembers);
+          }
+          if (scopedOwner.poolSummary) {
+            node.poolSummary = scopedOwner.poolSummary;
+            settledPool.set(node.id, scopedOwner.poolSummary);
+          }
           node.scopedResetSoon = scopedOwner.resetSoon ?? [];
           referenceCards.set(node.id, scopedOwner.usageCard ?? null);
           const memberScopedLeft: Record<string, number> = {};
@@ -1273,12 +1471,23 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           continue;
         }
       }
+      const sameMembers = poolMembersAt(node.sameAs!);
+      if (sameMembers.length > 0) {
+        node.poolMembers = sameMembers;
+        settledMembers.set(node.id, sameMembers);
+      }
       settled.set(node.id, leftAt(node.sameAs!));
+      if (settledPool.has(node.sameAs!)) {
+        const samePool = settledPool.get(node.sameAs!) ?? null;
+        node.poolSummary = samePool;
+        settledPool.set(node.id, samePool);
+      }
     }
     for (const node of all.values()) {
       if (node.kind === 'via') continue;
       const own = node.left ?? null;
       node.left = leftAt(node.id);
+      if (!node.poolSummary && settledPool.has(node.id)) node.poolSummary = settledPool.get(node.id) ?? null;
       const soon = resetSoonAt(node.id);
       const aggregated = membersOf(node.id).length > 0;
       if (soon.length > 0) node.resetSoon = soon;
@@ -1309,13 +1518,43 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       });
       // 成员的数按算好的那一份(leftAt)，不看它格子上此刻的值：这一轮里排在后面的格子还没写回去。
       const readable = parts.filter((item) => !item.off && leftAt(item.node.id) != null);
+      const parentPool = node.poolSummary ?? settledPool.get(node.id) ?? null;
+      const parentMemberShareById = new Map(
+        (parentPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+      );
+      const childSharePercent = (childId: string): number | null => {
+        if (!parentPool?.hasWeightedCapacity) return null;
+        const direct = parentMemberShareById.get(childId);
+        if (direct != null && direct > 0) return direct;
+        const leafIds = new Set(poolMembersAt(childId).map((m) => m.id));
+        if (leafIds.size === 0) return null;
+        let sum = 0;
+        for (const leafId of leafIds) sum += parentMemberShareById.get(leafId) ?? 0;
+        return sum > 0 ? Math.min(100, Math.round(sum)) : null;
+      };
+      const childCycleRemaining = (childId: string, childLeft: number): number | null => {
+        if (childLeft > 0) return null;
+        const childPool = all.get(childId)?.poolSummary ?? settledPool.get(childId) ?? null;
+        const target = poolRecoveryTargetPercent(childPool, now);
+        return target !== null && target > childLeft + 1 ? target : null;
+      };
       node.usageCard = {
         title,
         // 一格下面只有一个成员时，这个数就是它自己，不再写一遍。写「剩余 N%」，不写「平均」(2026-11-30 用户裁决)。
         ...(readable.length >= 2 && node.left != null ? { identity: t('quotaCard.remainingPercent', { percent: node.left }) } : {}),
-        windows: readable.map((item) => ({
-          key: item.node.id, title: label(item.node), showRemaining: true, window: { utilization: 100 - leftAt(item.node.id)! },
-        })),
+        windows: readable.map((item) => {
+          const itemLeft = leftAt(item.node.id)!;
+          const sharePercent = childSharePercent(item.node.id);
+          const cycleRemainingPercent = childCycleRemaining(item.node.id, itemLeft);
+          return {
+            key: item.node.id,
+            title: label(item.node),
+            showRemaining: true,
+            window: { utilization: 100 - itemLeft },
+            ...(cycleRemainingPercent != null ? { cycleRemainingPercent } : {}),
+            ...(sharePercent != null ? { sharePercent } : {}),
+          };
+        }),
         details: parts.filter((item) => item.off || leftAt(item.node.id) == null).map(note),
         ...(soon.length > 0 ? { expiring: soon } : {}),
         ...(readable.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
@@ -1422,7 +1661,7 @@ export function useRelationGraphData(
       ?? null,
     [providers, engines],
   );
-  const payAsYouGo = useCallback((id: string) => isPayAsYouGoProvider(providers.find((provider) => provider.id === id)), [providers]);
+  const payAsYouGo = useCallback<RelationGraphInput['payAsYouGo']>((id, agent) => isPayAsYouGoProvider(providers.find((provider) => provider.id === id), agent === 'cc' ? 'claude-code' : agent), [providers]);
   const pooledEngines = useMemo(() => engines.filter((engine) => engine.accounts && !engine.suspended), [engines]);
   const onlyKey = onlyProviders ? onlyProviders.join('\n') : null;
   const poolIds = useMemo(() => {
@@ -1533,12 +1772,14 @@ export function useRelationGraphData(
 /** 一个路由(或单独列着的有几个账号的供应商)的混合余额：给模型选择器左栏和右下角用量指示器用。 */
 export interface RouteBalance {
   name: string;
-  /** 成员的平均剩余(%)，与关系图上那一格同一个数；读不到时为 null。 */
+  /** 容量加权后的此刻可用剩余(%)，与关系图上那一格同一个数；读不到时为 null。 */
   left: number | null;
   /** 逐个列出成员的悬停卡片(与关系图那一格的卡片同一份)。 */
   usageCard: UsageCardAccount | null;
   /** 这条路由在用的账号里，快重置了、照现在的速度还用不完的那几个：混合余额的界面只为这件事提醒用户。 */
   resetSoon: readonly ResetSoonAccount[];
+  /** 统一容量加权汇总、双层 5h/周水位与未来恢复预测（恢复波次 + 周期节奏）。 */
+  pool?: WeightedQuotaPoolResult | null;
 }
 /**
  * 一份混合余额写出来的内容(数字、成员、提醒)的指纹：内容没变就是同一个。把读到的结果存进状态的调用方用它判断要不要更新——
@@ -1547,10 +1788,30 @@ export interface RouteBalance {
 export function routeBalanceSignature(balance: RouteBalance | null | undefined): string {
   if (!balance) return '';
   const card = balance.usageCard;
+  const pool = balance.pool;
   return JSON.stringify([
     balance.name, balance.left, balance.resetSoon,
+    // 卡片上画出来的每一样都在这里：占比、双层水位、可用 token、每一波恢复，少一样那一样就不会更新。
+    pool ? [
+      pool.usableNowPercent,
+      pool.cycleRemainingPercent,
+      pool.lockedByShortPercent,
+      pool.shortThrottled,
+      pool.hasWeightedCapacity,
+      pool.totalRemainingTokens,
+      pool.totalFullTokens,
+      pool.totalUsableTokens,
+      pool.recovery.waves.map((wave) => [wave.atMs, wave.kind, wave.deltaPercent, wave.projectedPercent, wave.deltaTokens]),
+      pool.members.map((member) => [
+        member.id, member.sharePercent, Math.round(member.usableNowPercent), Math.round(member.cycleRemainingPercent),
+        member.mainWindow?.resetsAtMs ?? null, member.shortWindow?.resetsAtMs ?? null,
+      ]),
+    ] : null,
     card ? [card.title, card.identity, card.emptyText, card.details, card.notices, card.expiring,
-      card.windows.map((row) => [row.key, row.title, row.window.utilization, row.window.resetsAt, row.detail])] : null,
+      card.windows.map((row) => [
+        row.key, row.title, row.window.utilization, row.window.resetsAt, row.detail,
+        row.sharePercent ?? null, row.cycleRemainingPercent ?? null,
+      ])] : null,
   ]);
 }
 const NO_ICON = () => null;
@@ -1594,7 +1855,15 @@ export function useRouteBalances(
       onOpenRoute: NO_OPEN, providerOpener: null, scopedModel, t, locale,
     });
     for (const group of graph.groups) {
-      for (const node of group.routes) out.set(node.id, { name: node.name, left: node.left ?? null, usageCard: node.usageCard ?? null, resetSoon: node.resetSoon ?? [] });
+      for (const node of group.routes) {
+        out.set(node.id, {
+          name: node.name,
+          left: node.left ?? null,
+          usageCard: node.usageCard ?? null,
+          resetSoon: node.resetSoon ?? [],
+          ...(node.poolSummary ? { pool: node.poolSummary } : {}),
+        });
+      }
     }
     return out;
   }, [on, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, payAsYouGo, namesOf, live, scopedModel, t, locale]);

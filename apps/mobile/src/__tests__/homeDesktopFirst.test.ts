@@ -22,6 +22,7 @@ const homeSource = ts.createSourceFile('HomeSurface.tsx', readSource('src/sessio
 const feedbackExpressions = new Map<string, string>();
 const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
 let listScopeEffect = '';
+let directoryRetryEffect = '';
 function collectFeedback(node: ts.Node) {
   if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
     && node.expression.expression.getText(homeSource) === 'useLayoutEffect'
@@ -29,6 +30,11 @@ function collectFeedback(node: ts.Node) {
     listScopeEffect = ts.transpileModule(node.getText(homeSource), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
+  }
+  if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(homeSource) === 'useEffect'
+    && node.expression.arguments[0]?.getText(homeSource).includes('if (!shouldRetryHomeDirectory) return;')) {
+    directoryRetryEffect = node.expression.arguments[0].getText(homeSource);
   }
   if (ts.isVariableDeclaration(node) && feedbackNames.has(node.name.getText(homeSource)) && node.initializer) {
     feedbackExpressions.set(node.name.getText(homeSource), ts.transpileModule(`const result = ${node.initializer.getText(homeSource)};`, {
@@ -58,6 +64,30 @@ function homeFeedback(overrides: Record<string, unknown>) {
 }
 
 describe('mobile Home connection feedback', () => {
+  it('backs off silent directory retries and cancels a pending retry on leaving Home', () => {
+    vi.useFakeTimers();
+    try {
+      const startSilentHomeSync = vi.fn();
+      const schedule = (attempt: number) => new Function('shouldRetryHomeDirectory', 'startSilentHomeSync',
+        'homeDirectoryRetryAttempt', 'screenFocusedRef', 'AppState', 'syncInFlightRef',
+        'return (' + directoryRetryEffect + ')();')(true, startSilentHomeSync, attempt, { current: true }, { currentState: 'active' }, { current: null });
+      const cancelFirst = schedule(1);
+      vi.advanceTimersByTime(14_999);
+      expect(startSilentHomeSync).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(startSilentHomeSync).toHaveBeenCalledOnce();
+      cancelFirst();
+      const cancelNext = schedule(2);
+      vi.advanceTimersByTime(29_999);
+      expect(startSilentHomeSync).toHaveBeenCalledOnce();
+      cancelNext();
+      vi.advanceTimersByTime(60_000);
+      expect(startSilentHomeSync).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // PR #6381: an error from A masked B's loading state. Existing feedback tests
   // never changed the selection after an error. Unit: run the production layout
   // effect with React's dependency comparison, before deriving the next frame.
@@ -114,23 +144,26 @@ describe('mobile Home connection feedback', () => {
     })).toBe(false);
   });
 
-  it('wires Home itself to the shared recovery indicator instead of an unconditional retry button', () => {
+  it('wires Home itself to the shared optimistic feedback and recovery indicator', () => {
     const source = readSource('src/session/HomeSurface.tsx');
     expect(source).toContain('resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError)');
     expect(source).toContain('deviceUnresponsive: homeDeviceRecovery,');
     expect(source).toContain('deviceUnresponsive: homeDeviceUnresponsive,');
     expect(homeFeedback({})).toMatchObject({ showConnectionRow: false, showHomeSyncAction: false });
     expect(homeFeedback({ selectedDeviceDisconnected: true })).toMatchObject({
-      showConnectionRow: true, connectionTitle: i18n.t('deviceLink.cachedHistory.title'),
+      showConnectionRow: true, showHomeSyncAction: false, showHomeRecoveryProgress: false,
+      connectionTitle: i18n.t('deviceLink.cachedHistory.title'),
     });
     expect(homeFeedback({ homeDeviceRecovery: true, homeDeviceUnresponsive: true })).toMatchObject({
-      showConnectionRow: true, showHomeSyncAction: false, showHomeRecoveryProgress: true,
-      connectionTitle: i18n.t('deviceLink.deviceUnresponsiveTitle'),
+      showConnectionRow: false, showHomeSyncAction: false,
     });
     expect(homeFeedback({ connectionError: 'failed' })).toMatchObject({ showConnectionRow: true, showHomeSyncAction: true });
     expect(homeFeedback({ network: 'unavailable', networkUnavailable: true, connectionError: 'failed' })).toMatchObject({
-      showConnectionRow: true, showHomeSyncAction: false, showHomeRecoveryProgress: false,
-      connectionTitle: i18n.t('deviceLink.localNetwork.title'),
+      showConnectionRow: false, showHomeSyncAction: false, showHomeRecoveryProgress: false,
+    });
+    expect(homeFeedback({ status: 'stopped', activeConnectionIssue: { kind: 'auth-failed', at: 1 } })).toMatchObject({
+      showConnectionRow: true, showHomeSyncAction: false,
+      connectionTitle: i18n.t('deviceLink.authFailedTitle'),
     });
     expect(source).toContain("recoveringDeviceIds.has(id) || rawDeviceConnectionStates[id] === 'syncing'");
     const hydrate = source.slice(source.indexOf('const hydrateDeviceSessions = useCallback('), source.indexOf('const probeRevokedDeviceAccess'));
@@ -142,6 +175,13 @@ describe('mobile Home connection feedback', () => {
     expect(progress).toContain('<ConnectionRecoveryProgress');
     expect(progress).not.toContain('onPress');
     expect(progress).not.toContain('<Pressable');
+    const disconnectedBlock = source.slice(
+      source.indexOf('const disconnectedDeviceIds = useMemo('),
+      source.indexOf('const runningSessionIdsRaw = useMemo('),
+    );
+    expect(disconnectedBlock).toContain("network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false");
+    expect(disconnectedBlock).not.toMatch(/device.online|unresponsiveDevices/);
+    expect(source).toContain('const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));');
   });
 });
 
@@ -149,14 +189,14 @@ describe('Home recovery completion', () => {
   const stale = { deviceId: 'a', deviceName: 'MacBook', error: '[DEVICE_UNRESPONSIVE] circuit open' };
   const recovering = new Set(['a']);
   const recovered = new Set<string>();
-  it('tracks ordinary failures through same-device and other-device circuit transitions', () => {
+  it('tracks non-network failures through same-device and other-device recovery transitions', () => {
     const failure = { deviceId: 'a', deviceName: 'Same name', error: '[IPC_ERROR] failed' };
-    const other = { deviceId: 'b', deviceName: 'Same name', error: '[REQUEST_TIMEOUT] failed' };
+    const other = { deviceId: 'b', deviceName: 'Same name', error: '[INTERNAL] failed' };
     for (const [ids, failures, expectedRecovery, expectedError] of [
       [[], [failure], false, 'Same name: [IPC_ERROR] failed'],
-      [['a'], [failure], true, 'Same name: [IPC_ERROR] failed'],
-      [['a'], [failure, other], false, 'Same name: [REQUEST_TIMEOUT] failed'],
-      [['a', 'b'], [failure, other], true, 'Same name: [IPC_ERROR] failed；Same name: [REQUEST_TIMEOUT] failed'],
+      [['a'], [failure], true, null],
+      [['a'], [failure, other], false, 'Same name: [INTERNAL] failed'],
+      [['a', 'b'], [failure, other], true, null],
       [['b'], [failure, other], false, 'Same name: [IPC_ERROR] failed'],
       [[], [failure], false, 'Same name: [IPC_ERROR] failed'],
     ] as const) {
@@ -165,15 +205,17 @@ describe('Home recovery completion', () => {
       expect(resolveConnectionBannerSyncActionVisibility({ online: true, hasActiveIssue: false,
         deviceUnresponsive: feedback.deviceRecovery, hasRequestError: feedback.error !== null,
         requestErrorAutoRecovering: false,
-      })).toBe(!expectedRecovery);
+      })).toBe(expectedError !== null);
     }
   });
   it('expires a recovered device marker while another device is still probing', () => {
     expect(resolveHomeConnectionFeedback(stale, new Set(['b']))).toEqual({ error: null, deviceRecovery: true });
   });
-  it('keeps page-level errors independent of a device circuit', () => {
+  it('keeps page-level non-network errors independent of a device circuit while staying optimistic on network outages', () => {
     expect(resolveHomeConnectionFeedback('[NETWORK_UNAVAILABLE] failed', recovering))
-      .toEqual({ error: '[NETWORK_UNAVAILABLE] failed', deviceRecovery: false });
+      .toEqual({ error: null, deviceRecovery: true });
+    expect(resolveHomeConnectionFeedback('[INTERNAL] server failed', recovering))
+      .toEqual({ error: '[INTERNAL] server failed', deviceRecovery: false });
   });
   it.each([
     [true, true, true],
@@ -181,33 +223,32 @@ describe('Home recovery completion', () => {
     [true, false, false],
     [false, false, false],
   ])('keeps mixed-device recovery independent (circuit=%s, manual=%s)', (circuit, manual, canSync) => {
-    const ordinary = { deviceId: 'b', deviceName: 'Other', error: '[REQUEST_TIMEOUT] failed' };
+    const ordinary = { deviceId: 'b', deviceName: 'Other', error: '[INTERNAL] failed' };
     const feedback = resolveHomeConnectionFeedback(manual ? [stale, ordinary] : stale, circuit ? recovering : recovered);
-    expect(feedback.error).toBe(manual ? 'Other: [REQUEST_TIMEOUT] failed' : circuit ? 'MacBook: [DEVICE_UNRESPONSIVE] circuit open' : null);
+    expect(feedback.error).toBe(manual ? 'Other: [INTERNAL] failed' : null);
     expect(feedback.deviceRecovery).toBe(circuit && !manual);
     expect(resolveConnectionBannerSyncActionVisibility({ online: true, hasActiveIssue: false,
       deviceUnresponsive: feedback.deviceRecovery, hasRequestError: feedback.error !== null,
       requestErrorAutoRecovering: false,
     })).toBe(canSync);
   });
-  it('shows background recovery even without a stored request error', () => {
+  it('shows background recovery without surfacing a stale circuit banner error', () => {
     expect(resolveHomeConnectionFeedback(null, recovering)).toEqual({ error: null, deviceRecovery: true });
-  });
-  it('clears the stale circuit error once probing succeeds', () => {
-    expect(resolveHomeConnectionFeedback(stale, recovering).error).toBe('MacBook: [DEVICE_UNRESPONSIVE] circuit open');
-    expect(resolveHomeConnectionFeedback(stale, recovered).error).toBeNull();
+    expect(resolveHomeConnectionFeedback(stale, recovering)).toEqual({ error: null, deviceRecovery: true });
+    expect(resolveHomeConnectionFeedback(stale, recovered)).toEqual({ error: null, deviceRecovery: false });
   });
   it('preserves a different device failure in the joined error', () => {
     expect(resolveHomeConnectionFeedback([stale, { deviceId: 'b', deviceName: 'Other', error: 'denied' }], recovered).error).toBe('Other: denied');
   });
-  it.each(['REQUEST_TIMEOUT', 'NETWORK_UNAVAILABLE'])('keeps manual retry after %s exhausts bounded retries', (code) => {
+  it.each(['REQUEST_TIMEOUT', 'NETWORK_UNAVAILABLE'])('stays optimistic on Home for %s without popping a manual sync banner', (code) => {
     const error = resolveHomeConnectionFeedback(`[${code}] failed`, recovered).error;
+    expect(error).toBeNull();
     expect(resolveConnectionBannerSyncActionVisibility({ online: true, hasActiveIssue: false,
       deviceUnresponsive: false, hasRequestError: error !== null, requestErrorAutoRecovering: false,
-    })).toBe(true);
+    })).toBe(false);
   });
   it.each(['DEVICE_UNRESPONSIVE', '[DEVICE_UNRESPONSIVE]', 'Mac: [DEVICE_UNRESPONSIVE]；Other'])('never classifies the device name %s as an error code', (deviceName) => {
-    const ordinary = { deviceId: 'b', deviceName, error: '[REQUEST_TIMEOUT] failed' };
+    const ordinary = { deviceId: 'b', deviceName, error: '[INTERNAL] failed' };
     for (const ids of [recovered, recovering]) {
       const feedback = resolveHomeConnectionFeedback([stale, ordinary], ids, describeRemoteError);
       expect(feedback.error).toBe(`${deviceName}: ${describeRemoteError(ordinary.error)}`);
@@ -330,7 +371,7 @@ describe('mobile home desktop-first surface', () => {
     expect(systemBack).not.toContain('<Stack.Toolbar.View');
     expect(systemBack).not.toContain('<NativeChromeButton');
     expect(headerGlass).not.toContain('expo-glass-effect');
-    expect(source).toContain('<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted}>');
+    expect(source).toContain("<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>");
     expect(source).toContain('</HomeChromeFrost>');
     expect(source).toContain('<HomeNativeStackHeader');
     expect(source).toContain('onProjectDragStart={displayedProjectOrder === \'custom\'');
@@ -577,9 +618,10 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('const attention = item.pendingInteractionCount > 0');
     expect(source).toContain('|| (item.scheduleInfo?.unreadCount ?? 0) > 0');
     expect(source).toContain('|| item.liveActivity?.attention === true;');
-    // 提醒点已从行首 icon 角标移到行右侧状态槽(替代时间位),五档判定与桌面
+    // 提醒点位于行右侧(双行落在预览行右下角、单行留在标题行尾替代任务信息),五档判定与桌面
     // sidebarRightStatus 对齐:error 红 > awaiting TapTap 蓝 > running spinner > 完成绿 > 时间。
     expect(source).toContain('resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded)');
+    expect(source).toContain('resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine)');
     expect(source).toContain('styles.sessionRightDot');
     expect(source).toContain('<SessionRightSpinner');
     expect(source).not.toContain('sessionAttentionDot');
@@ -661,6 +703,7 @@ describe('mobile home desktop-first surface', () => {
     const stylesSource = source.slice(stylesStart) + readSource('src/session/HomeListVisuals.tsx');
 
     expect(desktopProjectNode).toContain('const Chevron = isCollapsed ? ChevronRight : ChevronDown;');
+    expect(projectRowSource).toMatch(/const header = \(\s*<HomeReadingRow[\s\S]*?rowStyle=\{styles\.projectRow\}/);
     expect(projectRowSource).toContain('project.title');
     // 折叠对齐桌面版:走共享 getRemoteSessionPreviewCollapse(24h 活动 / 需关注 / 运行中豁免),
     // 不再是 slice 硬截断。
@@ -704,7 +747,7 @@ describe('mobile home desktop-first surface', () => {
     expect(sessionRowSource).toContain('buildRemoteSessionCardPreview(');
     expect(sessionRowSource).toContain('useRemoteSessionMessagePreview(item.session.id)');
     expect(sessionRowSource).toContain('testID={`home.sessionRowPreview.${item.session.id}`}');
-    expect(sessionRowSource).toContain('const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showSchedule || showPinned);');
+    expect(sessionRowSource).toContain('const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);');
     expect(sessionRowSource).toContain('!showPreviewLine && styles.sessionListRowSingleLine');
     expect(sessionRowSource).toContain('singleLine={!showPreviewLine}');
     expect(listStyles).toContain('singleLine && styles.sessionIconCellSingleLine');
@@ -712,13 +755,25 @@ describe('mobile home desktop-first surface', () => {
     expect(sessionRowSource).not.toContain('numberOfLines={2}');
     // 相对时间下沉到独家订阅分钟心跳的叶子组件(行主体 memo 化后由它单独保鲜,风暴修复)
     // 时间槽改由「任务信息」渲染,时间仍是其中独家订阅分钟心跳的叶子组件。
+    // 双行列表 / 置顶卡片有预览行时,标题行常显任务信息、状态指示器落在第二行右下角(对齐桌面 SessionCard);
+    // 单行文字模式无预览行时,状态指示器仍在标题行尾替代任务信息(对齐桌面 SessionItem)。
     expect(sessionRowSource).toContain('<HomeSessionInfoMeta item={item} textStyle={styles.sessionTime} />');
+    const titleRowEnd = sessionRowSource.indexOf('{showPreviewLine ? (');
+    expect(titleRowEnd).toBeGreaterThan(-1);
+    const titleRowSection = sessionRowSource.slice(sessionRowSource.indexOf('styles.sessionTitleRow'), titleRowEnd);
+    const previewRowSection = sessionRowSource.slice(titleRowEnd);
+    expect(titleRowSection).toContain('{showTitleMeta ? (');
+    expect(titleRowSection).toContain("{statusRow === 'title' ? rightStatusIndicator : null}");
+    expect(previewRowSection).toContain("{statusRow === 'preview' ? rightStatusIndicator : null}");
+    expect(previewRowSection.indexOf('styles.sessionTrailingIcons')).toBeLessThan(
+      previewRowSection.indexOf("{statusRow === 'preview' ? rightStatusIndicator : null}"),
+    );
     const infoMeta = readSource('src/session/HomeSessionInfoMeta.tsx');
     expect(infoMeta).toContain('<SessionRelativeTime lastActivityAt={item.lastActivityAt}');
     expect(infoMeta).toContain('formatRemoteSessionSidebarTime(lastActivityAt)');
     expect(sessionRowSource).toContain('item.pendingInteractionCount');
     expect(sessionRowSource).toContain('item.scheduleInfo?.unreadCount');
-    expect(sessionRowSource).toContain('item.session.pinnedAt');
+    expect(sessionRowSource).not.toContain('<Pin ');
     expect(sessionRowSource).toContain('styles.sessionTrailingIcons');
     expect(sessionRowSource).toContain('<AutomationTimerIcon');
     expect(sessionRowSource).toContain('paused={scheduleStopped}');
@@ -732,8 +787,8 @@ describe('mobile home desktop-first surface', () => {
     expect(automationTimerSource).toContain('backgroundColor: colors.surfaceChip');
     expect(automationTimerSource).toContain('borderColor: colors.border');
     expect(sessionRowSource).not.toContain('SessionBadge');
-    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 78;');
-    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 60;');
+    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
+    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
     // 列表行只保留通栏 legacy 一套皮,不再双轨 cindyList 变体。
     expect(source).not.toContain('variant="legacy"');
     expect(source).not.toContain('variant="cindyList"');
@@ -1107,7 +1162,7 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
-      isCurrentHomeSyncTarget: () => true, getScheduleIndexInvalidationVersion: () => 0,
+      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: () => true,
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
       loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
@@ -1147,6 +1202,26 @@ describe('Home list sync wiring', () => {
     expect(reset).toContain('homeListFreshnessRef.current.clear();');
     expect(reset).toContain('homeFullReloadOnFocusRef.current = null;');
     expect(reset).toContain('homeScheduleIndexDirtyRef.current.clear();');
+  });
+
+  it('prevents an unfocused pre-warmed drawer Home from polluting global device identity or probing revoked hosts', () => {
+    const publishBlock = source.slice(
+      source.indexOf('// 把当前权威设备列表注入 remoteSessionStore'),
+      source.indexOf('// Auto-heal revoked access:'),
+    );
+    expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('if (policy.publishIdentity)');
+    expect(publishBlock).toContain('if (policy.publishDirectory)');
+    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    expect(presenceStart).toBeGreaterThan(-1);
+    const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
+      .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
+    const revokedEffect = source.slice(
+      source.indexOf('// Auto-heal revoked access:'),
+      source.indexOf('// Close the revoked tip automatically'),
+    );
+    expect(revokedEffect).toContain("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;");
   });
 });
 

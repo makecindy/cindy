@@ -771,7 +771,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
     sessionId }), [entry.instanceId, entry.contribution.id, sessionId]), entry.ghost, visible);
   const view = getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === entry.contribution.view);
   const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
-  const title = `${state?.title ?? entry.contribution.title} · ${entry.ghost.manifest.name}`;
+  const title = state?.title ?? entry.contribution.title;
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
     {/* Ordinary action hover frame: DESIGN §5 Step 2 pill; the chevron is an intrinsic icon. */}
@@ -779,7 +779,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
       onClick={toggleExpanded} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
       className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-sidebar-item-hover disabled:opacity-40">
       {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
-      <span className="truncate">{title}</span>
+      <span className="truncate">{entry.contribution.showPluginName === false ? title : `${title} · ${entry.ghost.manifest.name}`}</span>
     </button>
     <SectionCollapse collapsed={!expanded} inert={!expanded}>
       {visible && available && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="sidebar-section" ghost={entry.ghost}

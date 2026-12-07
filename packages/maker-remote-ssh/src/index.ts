@@ -98,11 +98,12 @@ export {
   REMOTE_AGENT_PROXY_ENV_PATH,
 } from './constants.js';
 
-export { ConnectionPool } from './ConnectionPool.js';
+export { ConnectionPool, connectionFieldsChanged } from './ConnectionPool.js';
 export type { ConnectionPoolDeps } from './ConnectionPool.js';
 
 export {
   FileHostKeyStore,
+  HostKeyConflictError,
   hostKeyFingerprint,
   hostKeyId,
   decideHostKey,

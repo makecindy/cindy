@@ -55,6 +55,8 @@ const h = vi.hoisted(() => ({
   dispose: vi.fn(),
   stop: vi.fn(),
   stopAndRestore: vi.fn(async () => {}),
+  tick: vi.fn(),
+  dismissPermissions: vi.fn(),
   waitForGeometry: vi.fn(async (..._args: any[]) => {}),
   quit: new Map<string, { fn: () => unknown; phase: string }>(),
   releaseControl: vi.fn(),
@@ -73,9 +75,21 @@ const h = vi.hoisted(() => ({
   controllerRequest: vi.fn(async (..._args: any[]): Promise<unknown> => ({})),
   hostInput: vi.fn(),
   startInput: vi.fn(async () => {}),
+  logInfo: vi.fn(),
+  logDebug: vi.fn(),
+  logWarn: vi.fn(),
+  logError: vi.fn(),
   iceConfig: vi.fn(async (): Promise<any[]> => [
     { urls: ['turn:relay.example.test:3478'], username: 'temporary', credential: 'test-only' },
   ]),
+}));
+vi.mock('../../logger', () => ({
+  createLogger: () => ({
+    info: h.logInfo,
+    debug: h.logDebug,
+    warn: h.logWarn,
+    error: h.logError,
+  }),
 }));
 vi.mock('../waylandCapture', async (original) => ({
   ...(await original<typeof import('../waylandCapture')>()),
@@ -158,6 +172,9 @@ vi.mock('electron', () => ({
   app: { on: vi.fn(), commandLine: { getSwitchValue: () => '' } },
   powerMonitor: {
     on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
+    removeListener: (name: string, fn: () => void) => {
+      if (h.powerHandlers.get(name) === fn) h.powerHandlers.delete(name);
+    },
     getSystemIdleState: () => h.idleState,
   },
   shell: {},
@@ -211,8 +228,8 @@ vi.mock('../captureWindow', () => ({
         win.cancel = () => reject(new Error('DESKTOP_VIDEO_STOPPED'));
       });
     }
-    dispose() {
-      h.dispose();
+    dispose(beforeDestroy?: (contents: any, destroy: () => void) => void) {
+      h.dispose(beforeDestroy);
       const owner = h.owner;
       h.owner = null;
       if (owner) {
@@ -257,7 +274,7 @@ vi.mock('../controller', () => ({
     releaseControl(recoverInput = false) {
       h.releaseControl(recoverInput);
     }
-    tick() {}
+    tick = h.tick;
     input = h.input;
     viewHeartbeat = h.viewHeartbeat;
   },
@@ -303,7 +320,7 @@ vi.mock('../permissions', () => ({
     constructor(deps: any) {
       h.permissionDeps = deps;
     }
-    dismiss() {}
+    dismiss = h.dismissPermissions;
     async showIfNeeded() {}
     async read() {
       return {};
@@ -352,11 +369,6 @@ vi.mock('../../deepLink', () => ({ getDeepLinkMainWindow: vi.fn() }));
 vi.mock('../../computer-permission-guide/request', () => ({
   MAC_ACCESSIBILITY_SETTINGS_URL: '',
   MAC_SCREEN_RECORDING_SETTINGS_URL: '',
-}));
-vi.mock('../../utils/ipcValidate', () => ({
-  throwIpcError: () => {
-    throw new Error('PERMISSION_DENIED');
-  },
 }));
 import { registerRemoteDesktopIpc, requestRemoteDesktop } from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
@@ -410,6 +422,8 @@ beforeEach(() => {
   h.screenPermission = 'granted';
   h.dispose.mockClear();
   h.stop.mockClear();
+  h.tick.mockClear();
+  h.dismissPermissions.mockClear();
   h.releaseControl.mockClear();
   h.nativeStop.mockClear();
   h.nativeFrame.mockReset().mockResolvedValue('frame');
@@ -424,6 +438,10 @@ beforeEach(() => {
   // The host is constructed once at module load; keep its captured callback.
   h.releaseControl.mockClear();
   h.hostInput.mockReset();
+  h.logInfo.mockReset();
+  h.logDebug.mockReset();
+  h.logWarn.mockReset();
+  h.logError.mockReset();
   h.iceConfig.mockClear();
   registerRemoteDesktopIpc();
 });
@@ -435,11 +453,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([false, true])('only stops on added displays with privacy masks active=%s', (active) => {
-  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
-  h.screenHandlers.get('display-added')({}, { id: 2 });
-  expect(h.stop).toHaveBeenCalledTimes(active ? 1 : 0);
-});
+// User decision 2026-12-05 (docs/product-rules/privacy-screen.md): a screen added under the
+// session's privacy masks is covered too; only one that cannot be covered ends the lease
+// (protected like any other end). Without masks an added screen changes nothing.
+it.each([
+  [false, false, 0, 0],
+  [true, false, 1, 0],
+  [true, true, 1, 1],
+] as const)(
+  'covers added displays under privacy masks (active=%s, cannot cover=%s)',
+  async (active, fails, extended, stops) => {
+    vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
+    const extend = vi.spyOn(PrivacyScreen.prototype, 'extend').mockImplementation(async () => {
+      if (fails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    });
+    h.screenHandlers.get('display-added')({}, { id: 2 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(extend).toHaveBeenCalledTimes(extended);
+    expect(h.stop).toHaveBeenCalledTimes(stops);
+  },
+);
 
 it.each(['resolution', 'restoreResolution'])(
   'waits for native completion and projection on %s',
@@ -510,23 +543,33 @@ it.each([
   expect(h.stop).toHaveBeenCalledOnce();
 });
 
+it('stops the remote desktop and releases its power subscriptions during synchronous quit', () => {
+  const cleanup = h.quit.get('remote-desktop-stop')!;
+  expect(cleanup.phase).toBe('sync');
+  expect(h.powerHandlers.has('lock-screen')).toBe(true);
+  expect(h.powerHandlers.has('unlock-screen')).toBe(true);
+  vi.advanceTimersByTime(1000);
+  expect(h.tick).toHaveBeenCalledOnce();
+
+  cleanup.fn();
+
+  expect(h.stop).toHaveBeenCalledOnce();
+  expect(h.dismissPermissions).toHaveBeenCalledOnce();
+  expect(h.powerHandlers.has('lock-screen')).toBe(false);
+  expect(h.powerHandlers.has('unlock-screen')).toBe(false);
+  vi.advanceTimersByTime(1000);
+  expect(h.tick).toHaveBeenCalledOnce();
+});
+
 it('joins resolution restoration through the shared asynchronous quit phase', async () => {
   const cleanup = h.quit.get('remote-desktop-restore')!;
   expect(cleanup.phase).toBe('async');
   let finish!: () => void;
-  h.stopAndRestore.mockImplementationOnce(
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const settled = vi.fn();
-  const pending = Promise.resolve(cleanup.fn()).then(settled);
-  await Promise.resolve();
-  expect(settled).not.toHaveBeenCalled();
+  const restoration = new Promise<void>((resolve) => { finish = resolve; });
+  h.stopAndRestore.mockReturnValueOnce(restoration);
+  expect(cleanup.fn()).toBe(restoration);
   finish();
-  await pending;
-  expect(settled).toHaveBeenCalledOnce();
+  await restoration;
 });
 
 it.each(['granted', 'denied'])(
@@ -635,6 +678,7 @@ it('denies main/child-frame capture IPC and forces disposal on offer timeout', a
     DESKTOP_LOCAL.REPLY,
     DESKTOP_LOCAL.INPUT,
     DESKTOP_LOCAL.VIEW_HEARTBEAT,
+    DESKTOP_LOCAL.DIAGNOSTIC,
     DESKTOP_LOCAL.CAPTURE_STOP,
   ]) {
     for (const caller of [event({ mainFrame: {} }), { sender: owner, senderFrame: {} }])
@@ -781,6 +825,84 @@ it('hands the active capture window only the named group and retires its peer be
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, acknowledgement);
   await expect(closing).resolves.toEqual(acknowledgement);
   expect(owner.dead).toBe(true);
+});
+
+// Unit: host applies server-supplied relay policy and viewer iceRoute overrides ('direct' skips TURN API).
+it('forwards iceTransportPolicy to capture host and skips ICE API on explicit direct route', async () => {
+  const iceServers = [0, 1].map((node) => ({
+    urls: [`turns:node${node}.example.test:5349?transport=tcp`],
+    username: 'temporary',
+    credential: 'test-only',
+  }));
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+  const relayPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-relay',
+    { peerDeviceId: 'phone', region: 'sg-accel' },
+  );
+  const owner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relayCommand = owner.send.mock.lastCall[1];
+  expect(relayCommand.iceServers).toEqual([iceServers[0]]);
+  expect(relayCommand.iceTransportPolicy).toBe('relay');
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relayCommand.id, 'answer');
+  await relayPending;
+
+  vi.mocked(deviceLinkApiFetch).mockClear();
+  const directPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-direct',
+    { peerDeviceId: 'phone', route: 'direct' },
+  );
+  const directOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const directCommand = directOwner.send.mock.lastCall[1];
+  expect(deviceLinkApiFetch).not.toHaveBeenCalled();
+  expect(directCommand.iceTransportPolicy).toBeUndefined();
+  expect(directCommand.iceServers.every((server: { credential?: string }) => !server.credential)).toBe(true);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), directCommand.id, 'answer');
+  await directPending;
+
+  // Relaxing a TURN-only relay group to 'all' supplies fallback STUN alongside the selected group.
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+  const relaxedPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-relaxed',
+    { peerDeviceId: 'phone', region: 'sg-accel', route: 'all' },
+  );
+  const relaxedOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relaxedCommand = relaxedOwner.send.mock.lastCall[1];
+  expect(relaxedCommand.iceTransportPolicy).toBeUndefined();
+  expect(relaxedCommand.iceServers).toEqual([iceServers[0], ...directCommand.iceServers]);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relaxedCommand.id, 'answer');
+  await relaxedPending;
 });
 
 it('revocation while fetching ICE config prevents a late credential from starting capture', async () => {
@@ -2385,4 +2507,291 @@ it('reuses layout-keyed X11 RandR capture resolution across consecutive screensh
     primarySpy.mockRestore();
     Object.defineProperty(process, 'platform', { value: platform });
   }
+});
+
+// Production entry: remoteDesktop deps.offer -> deps.stopVideo -> captureWindow.dispose & remote-desktop-stop quit hook.
+// Basis: stopping a host with an active RTCPeerConnection previously called captureWindow.dispose() without a
+// stop grace period, destroying the renderer before TURN REFRESH lifetime=0 flushed and leaking coturn allocations for 600s.
+// Gap: captureBoundary.test.ts never verified that stopVideo() sends op:'stop' with a bounded destroy grace window after offer.
+// Minimal failing input: offer sent to capture host, then deps.stopVideo() called (plus pre-offer failure and quit flush).
+// Tier: unit.
+it('gives an active host peer a bounded stop grace period before destroying the capture window and flushes on quit', async () => {
+  // Failure before dispatching op:'offer' to the capture host must not defer window destruction.
+  h.dispose.mockClear();
+  const failedOffer = h.deps.offer(
+    { lease: 'lease', display: { id: '1', width: 1920, height: 1080, scaleFactor: 1 } },
+    'sdp',
+  );
+  h.lease = 'revoked';
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await expect(failedOffer).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(h.dispose.mock.calls.at(-1)?.[0]).toBeUndefined();
+  h.lease = 'lease';
+
+  // Once op:'offer' reaches the capture host, stopVideo() passes closeDesktopCapture to dispose().
+  const pendingOffer = h.deps.offer(
+    { lease: 'lease', display: { id: '1', width: 1920, height: 1080, scaleFactor: 1 } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-turn-close',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const offerCommand = h.owner.send.mock.calls.find(
+    ([, msg]: [unknown, DesktopHostCommand]) => msg.op === 'offer',
+  )![1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCommand.id, 'answer');
+  await expect(pendingOffer).resolves.toBe('answer');
+
+  h.dispose.mockClear();
+  h.deps.stopVideo();
+  const beforeDestroy = h.dispose.mock.calls.at(-1)?.[0] as
+    | ((contents: unknown, destroy: () => void) => void)
+    | undefined;
+  expect(typeof beforeDestroy).toBe('function');
+
+  const makeContents = (sendImpl?: () => void) => {
+    const listeners = new Map<string, Set<() => void>>();
+    return {
+      destroyed: false,
+      isDestroyed() {
+        return this.destroyed;
+      },
+      send: vi.fn(sendImpl),
+      once(name: string, fn: () => void) {
+        let set = listeners.get(name);
+        if (!set) listeners.set(name, (set = new Set()));
+        set.add(fn);
+      },
+      removeListener(name: string, fn: () => void) {
+        listeners.get(name)?.delete(fn);
+      },
+      emit(name: string) {
+        for (const fn of Array.from(listeners.get(name) ?? [])) {
+          listeners.get(name)?.delete(fn);
+          fn();
+        }
+      },
+    };
+  };
+
+  // Bounded timer path: sends op:'stop', waits 250ms, then destroys exactly once.
+  const liveContents = makeContents();
+  const destroyTimed = vi.fn();
+  beforeDestroy!(liveContents, destroyTimed);
+  expect(liveContents.send).toHaveBeenCalledWith(
+    DESKTOP_LOCAL.COMMAND,
+    expect.objectContaining({ op: 'stop' }),
+  );
+  vi.advanceTimersByTime(249);
+  expect(destroyTimed).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(destroyTimed).toHaveBeenCalledTimes(1);
+
+  // Early renderer destruction path: destroys immediately and cancels the timer.
+  const earlyContents = makeContents();
+  const destroyEarly = vi.fn();
+  beforeDestroy!(earlyContents, destroyEarly);
+  earlyContents.destroyed = true;
+  earlyContents.emit('destroyed');
+  expect(destroyEarly).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(500);
+  expect(destroyEarly).toHaveBeenCalledTimes(1);
+
+  // Send failure path: destroys synchronously without waiting for the timer.
+  const failingContents = makeContents(() => {
+    throw new Error('ipc-closed');
+  });
+  const destroyFailed = vi.fn();
+  beforeDestroy!(failingContents, destroyFailed);
+  expect(destroyFailed).toHaveBeenCalledTimes(1);
+
+  // Quit hook flushes any still-pending deferred capture window destroy synchronously.
+  const quitContents = makeContents();
+  const destroyQuit = vi.fn();
+  beforeDestroy!(quitContents, destroyQuit);
+  expect(destroyQuit).not.toHaveBeenCalled();
+  h.quit.get('remote-desktop-stop')!.fn();
+  expect(destroyQuit).toHaveBeenCalledTimes(1);
+});
+
+it('logs privacy-safe host ICE selection diagnostics and projects host route/state/error reports', async () => {
+  const iceServers = [
+    {
+      urls: ['turn:relay-a.secret.test:3478', 'turn:relay-a.secret.test:3478?transport=tcp'],
+      username: 'secret-user',
+      credential: 'secret-password',
+    },
+    {
+      urls: ['turns:relay-b.secret.test:5349?transport=tcp'],
+      username: 'secret-user-2',
+      credential: 'secret-password-2',
+    },
+  ];
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+
+  const relayOffer = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'v=0\r\no=- 1 2 IN IP4 198.51.100.7\r\n',
+    undefined,
+    false,
+    'attempt-1234567890',
+    { peerDeviceId: 'secret-peer-device-id', region: 'sg-accel' },
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relayCommand = h.owner.send.mock.lastCall[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relayCommand.id, 'answer');
+  await relayOffer;
+
+  const iceLog = h.logInfo.mock.calls.find(([msg]) => msg === 'remote-desktop host ice');
+  expect(iceLog?.[1]).toMatchObject({
+    attempt: 'attempt-',
+    configOutcome: 'configured',
+    configKind: 'grouped',
+    groupCount: 2,
+    selectionKind: 'grouped',
+    requestedRoute: 'auto',
+    requestedRegion: 'sg-accel',
+    iceTransportPolicy: 'relay',
+    hasTurn: true,
+    serverCount: 1,
+    turnUrlCount: 2,
+    turnUdpUrlCount: 1,
+    turnTcpUrlCount: 1,
+    turnTlsUrlCount: 0,
+  });
+  expect(JSON.stringify(h.logInfo.mock.calls)).not.toMatch(
+    /secret-user|secret-password|relay-a\.secret\.test|secret-peer-device-id|198\.51\.100\.7/,
+  );
+
+  // Capture renderer diagnostic IPC enforces lease ownership, rejects malformed payloads,
+  // and strips arbitrary fields before Main logs.
+  const diagnostic = h.handlers.get(DESKTOP_LOCAL.DIAGNOSTIC);
+  expect(() => diagnostic(event(), 'other-lease', { event: 'route', transport: 'direct' })).toThrow(
+    expect.objectContaining({ code: 'PERMISSION_DENIED' }),
+  );
+  expect(() => diagnostic(event(), 'lease', { event: 'unknown' })).toThrow(
+    expect.objectContaining({ code: 'INVALID_PARAMS' }),
+  );
+
+  diagnostic(event(), 'lease', {
+    event: 'route',
+    attemptId: 'attempt-1234567890',
+    transport: 'relay',
+    localType: 'host',
+    remoteType: 'relay',
+    localNetwork: 'ethernet',
+    protocol: 'udp',
+    relayProtocol: 'tls',
+    latencyMs: 38.6,
+    candidates: {
+      localHost: 4,
+      localSrflx: 2,
+      localPrflx: 0,
+      localRelay: 4,
+      localLinkLocalSkipped: 6,
+      localCapped: 0,
+      remoteHost: 3,
+      remoteSrflx: 1,
+      remotePrflx: 0,
+      remoteRelay: 2,
+    },
+    ip: '198.51.100.9',
+    url: 'turns:relay-b.secret.test:5349?transport=tcp',
+    credential: 'secret-password',
+    sdp: 'v=0',
+  });
+  const routeLog = h.logInfo.mock.calls.find(([msg]) => msg === 'remote-desktop host route');
+  expect(routeLog?.[1]).toEqual({
+    attempt: 'attempt-',
+    transport: 'relay',
+    localType: 'host',
+    remoteType: 'relay',
+    localNetwork: 'ethernet',
+    protocol: 'udp',
+    relayProtocol: 'tls',
+    latencyMs: 39,
+    candidates: {
+      localHost: 4,
+      localSrflx: 2,
+      localPrflx: 0,
+      localRelay: 4,
+      localLinkLocalSkipped: 6,
+      localCapped: 0,
+      remoteHost: 3,
+      remoteSrflx: 1,
+      remotePrflx: 0,
+      remoteRelay: 2,
+    },
+  });
+
+  diagnostic(event(), 'lease', {
+    event: 'state',
+    attemptId: 'attempt-1234567890',
+    connectionState: 'connected',
+    iceConnectionState: 'completed',
+    iceGatheringState: 'complete',
+  });
+  expect(h.logInfo).toHaveBeenCalledWith('remote-desktop host state', {
+    attempt: 'attempt-',
+    connectionState: 'connected',
+    iceConnectionState: 'completed',
+    iceGatheringState: 'complete',
+  });
+
+  diagnostic(event(), 'lease', {
+    event: 'ice-error',
+    attemptId: 'attempt-1234567890',
+    errorCode: 701,
+    serverKind: 'turn',
+    transportKind: 'udp',
+    url: 'turn:relay-a.secret.test:3478',
+  });
+  expect(h.logInfo).toHaveBeenCalledWith('remote-desktop host ice-error', {
+    attempt: 'attempt-',
+    errorCode: 701,
+    serverKind: 'turn',
+    transportKind: 'udp',
+  });
+  expect(JSON.stringify(h.logInfo.mock.calls)).not.toMatch(
+    /198\.51\.100\.9|relay-b\.secret\.test|relay-a\.secret\.test|secret-password/,
+  );
+
+  // Explicit direct route skips ICE config lookup and records skipped-direct outcome.
+  h.logInfo.mockClear();
+  const directOffer = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'direct-attempt',
+    { peerDeviceId: 'secret-peer-device-id', route: 'direct' },
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const directCommand = h.owner.send.mock.lastCall[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), directCommand.id, 'answer');
+  await directOffer;
+  expect(h.logInfo).toHaveBeenCalledWith(
+    'remote-desktop host ice',
+    expect.objectContaining({
+      attempt: 'direct-a',
+      configOutcome: 'skipped-direct',
+      configKind: 'stun',
+      selectionKind: 'direct',
+      requestedRoute: 'direct',
+      iceTransportPolicy: 'all',
+      hasTurn: false,
+      turnUrlCount: 0,
+    }),
+  );
 });

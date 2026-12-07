@@ -7,6 +7,7 @@
  */
 
 import type { ProviderView } from '@cindy/model-providers';
+import { extractGeneratedSubscriptionBrand } from '../../shared/subscriptionProviderName';
 
 export const PROVIDER_TITLE_KEY: Record<string, string> = {
   anthropic: 'settings.providers.anthropic.title',
@@ -25,6 +26,7 @@ export function providerDisplayName(provider: Pick<ProviderView, 'id' | 'name' |
   const name = provider.id === 'xd' && !provider.name?.startsWith('Cindy AI · ') && key
     ? t(key)
     : provider.name || (key ? t(key) : provider.id);
+  if (provider.id === 'gemini') return `${name} · ${t('settings.providers.imagesOnly')}`;
   return provider.subscriptionPoolAlias ? `${name}${poolAliasSuffix(t)}` : name;
 }
 
@@ -44,12 +46,18 @@ export function providerDisplayNameById(
 }
 
 /** Append recognized account identity without repeating generated connection names. */
-export function providerAccountLabel(label: string, identity: string | undefined, t: TFunc): string {
+export function providerAccountLabel(
+  label: string,
+  identity: string | undefined,
+  t: TFunc,
+  customName?: boolean,
+): string {
   if (!identity || label === identity) return label;
   // Independent logins already name the connection "Provider · identity".
   // OpenAI also truncates that generated name to 50 characters and may add (2).
   const suffix = poolAliasSuffix(t);
-  const connectionName = label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+  const hasAliasSuffix = label.endsWith(suffix);
+  const connectionName = hasAliasSuffix ? label.slice(0, -suffix.length) : label;
   if (connectionName === identity) return label;
   const baseLabel = connectionName.replace(/ \(\d+\)$/, '');
   if (baseLabel.endsWith(` · ${identity}`)) return label;
@@ -60,5 +68,14 @@ export function providerAccountLabel(label: string, identity: string | undefined
     `${baseLabel.slice(0, separator)} · ${identity}`.slice(0, 50) === baseLabel
   )
     return label;
+  // When a multi-account pool still carries an auto-generated single-account name for
+  // another email ("OpenAI · sub1@huang.co"), strip the stale email before appending the
+  // active account so we never display two different emails in one label.
+  if (!customName && connectionName.includes(' · ')) {
+    const generatedBrand = extractGeneratedSubscriptionBrand(connectionName);
+    if (generatedBrand) {
+      return `${generatedBrand}${hasAliasSuffix ? suffix : ''} · ${identity}`;
+    }
+  }
   return `${label} · ${identity}`;
 }

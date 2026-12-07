@@ -59,6 +59,7 @@ export type OfflineInboxReplayRejectReason =
   | 'running'
   | 'attached'
   | 'dirty-worktree'
+  | 'complete-failed'
   | 'preflight-unknown'
   /** Explicit archive of a task bound to an active automation needs the online confirmation. */
   | 'automation';

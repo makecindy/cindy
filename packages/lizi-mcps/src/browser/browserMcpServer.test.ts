@@ -2383,9 +2383,13 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       const unknownBody = JSON.parse((unknown.content as Array<{ text: string }>)[0].text);
       expect(unknownBody.data.validKeys).toEqual(expect.arrayContaining(['action', 'url', 'pages', 'targetId']));
       expect(JSON.stringify(unknownBody).length).toBeLessThan(2500);
+      // #15688: both calls lack action, but only the empty call asks for all fields.
+      const partial = await h.invoke({ targetId: 'tab' });
+      expect(Object.keys(partial.body.data.schema.properties)).toEqual(['action']);
       const empty = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args: {} } });
       const emptyBody = JSON.parse((empty.content as Array<{ text: string }>)[0].text);
       expect(Object.keys(emptyBody.data.schema.properties)).toEqual(expect.arrayContaining(['action', 'request', 'steps', 'extract']));
+      expect((await h.invoke({})).body.data.schema).toBeUndefined();
       expect(h.calls).toEqual([]);
     } finally { await h.cleanup(); }
   });
@@ -2568,7 +2572,7 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   it.each([
     [{ commands: [{ method: 'nodes' }, { method: 'Network.getCookies' }] }, {}, 'Cookie'],
     [{ commands: [{ method: 'nodes' }] }, { backendCapabilities: () => ({ rawProtocol: false }) }, '不要自行切换'],
-    [{ commands: [{ method: 'nodes' }] }, { pageReadsRestricted: async () => true }, 'password'],
+    [{ commands: [{ method: 'nodes' }] }, { pageReadsRestricted: async () => true }, 'sign-in handed to the user'],
   ] as Array<[Record<string, unknown>, Partial<BrowserMcpDeps>, string]>)('refuses cdp without reaching the browser: %j', async (args, deps, reason) => {
     const h = await scripted(() => undefined, deps);
     try {

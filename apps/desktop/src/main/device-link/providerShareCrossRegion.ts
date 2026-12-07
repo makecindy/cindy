@@ -370,13 +370,15 @@ async function peerRequest(
   pathname: string,
   body: unknown,
   credential?: string,
+  preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
       body,
-      baseUrl: base,
+      baseUrl: preSend ? () => { preSend(); return base; } : base,
       // 不带本区域 Access Token，也不因对方区域的 401 刷新或登出本区域账号。
       token: null,
       skipAutoRefresh: true,
@@ -386,6 +388,7 @@ async function peerRequest(
       cache: 'no-store',
       logLabel: API_PREFIX,
       redactErrorDetails: true,
+      ...(expectedErrors ? { expectedErrors } : {}),
       onRetryAfter: (retryAt) => { observedRetryAt = retryAt; },
       allowedRedactedErrorCodes: [
         'NOT_FOUND', 'CONFLICT', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'BAD_REQUEST', 'RATE_LIMITED',
@@ -396,13 +399,22 @@ async function peerRequest(
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid provider share response');
     return value as Record<string, unknown>;
   } catch (error) {
+    const rawStatus = error && typeof error === 'object'
+      ? ((error as { statusCode?: unknown; status?: unknown }).statusCode ?? (error as { status?: unknown }).status)
+      : undefined;
+    const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
     try {
       rethrowProviderShareError(error);
     } catch (mappedError) {
-      if (observedRetryAt !== undefined && mappedError && typeof mappedError === 'object') {
+      if (mappedError && typeof mappedError === 'object') {
         const row = mappedError as { statusCode?: unknown; retryAt?: unknown };
-        if (row.statusCode === undefined) row.statusCode = 429;
-        if (row.retryAt === undefined) row.retryAt = observedRetryAt;
+        if (observedRetryAt !== undefined) {
+          if (row.statusCode === undefined) row.statusCode = 429;
+          if (row.retryAt === undefined) row.retryAt = observedRetryAt;
+        } else if (pathname.startsWith('/availability/') && row.statusCode === undefined) {
+          if (rawStatus === 400 || rawStatus === 404 || rawStatus === 409) row.statusCode = rawStatus;
+          else if (rawCode === 'CONFLICT') row.statusCode = 409;
+        }
       }
       throw mappedError;
     }
@@ -964,7 +976,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -978,7 +990,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
     }
   };
   const preSend = () => { assertActive(); options?.preSend?.(); };
-  const sendOptions = { preSend, beforeDispatch: options?.beforeDispatch };
+  const sendOptions = { ...options, preSend };
   if (options?.liveProviderMetadata) return crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions);
   return invokeProviderMetadataContinuity(peerKey, channel, args,
     () => crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions),
@@ -987,7 +999,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -999,6 +1011,14 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
   const preSend = () => options?.preSend?.();
   try {
     preSend();
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peerKey) || client.needsLinkRecovery(peerKey)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready share link');
+      }
+      return client.invoke(peerKey, { channel, args }, timeoutMs,
+        { ...options, preSend });
+    }
     if (!client.hasOfflineDirectPath(peerKey)) await client.waitUntilOnline(ONLINE_WAIT_MS);
     preSend();
     const open = async () => {
@@ -1008,17 +1028,17 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
         protocolVersion: 1,
         appVersion: app.getVersion(),
         capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
-      });
+      }, undefined, { preSend });
       preSend();
     };
     if (!client.isLinkReady(peerKey)) await open();
     let response: InvokeResultPayload;
     try {
-      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { preSend, beforeDispatch: options?.beforeDispatch });
+      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { ...options, preSend });
     } catch (error) {
       if (!(error instanceof DeviceLinkError) || error.code !== 'LINK_NOT_OPEN') throw error;
       await open();
-      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { preSend, beforeDispatch: options?.beforeDispatch });
+      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { ...options, preSend });
     }
     if (response.ok) noteOnline(true);
     else if (response.error.code === 'DEVICE_OFFLINE') noteOnline(false);
@@ -1072,12 +1092,20 @@ export const __testing = {
 };
 
 /** Same peer credential as the existing cross-region share, never the home region's access token. */
-export async function crossRegionAvailabilityRequest(shareId: string, action: string, body: unknown): Promise<unknown> {
+export async function crossRegionAvailabilityRequest(
+  shareId: string,
+  action: string,
+  body: unknown,
+  preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
+): Promise<unknown> {
+  preSend?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors);
+  preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;
 }

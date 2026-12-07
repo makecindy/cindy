@@ -27,6 +27,7 @@ import test, { mock } from 'node:test';
 import { promisify } from 'node:util';
 import ts from 'typescript';
 import { createHostServer } from './server.mjs';
+import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 
 import {
   ANSWER_WAIT_MS, FIRST_BACKOFF_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
@@ -340,7 +341,12 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
     process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} } },
     console: { log() {}, warn, error() {} }, resolveHostRegion() {}, publishHostEndpoint() {}, resolveHostDataDir: () => profileDir,
-    discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true }),
+    resolveHostAppDataDir: () => profileDir,
+    discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
+    resolveHostStartupOwner, createDesktopScanner: () => async () => [],
+    configureUserDataDir() {}, configureAppDataDir() {},
+    reconcileHostSkillProjectionOwner: async () => undefined,
+    warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
     startHostSystemProxySettings, resolveAccountUser,
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };

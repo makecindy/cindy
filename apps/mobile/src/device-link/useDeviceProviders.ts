@@ -72,13 +72,15 @@ function canRecoverProviderRead(error: unknown): boolean {
     || isDeviceProvidersVisibilityNotReadyError(error);
 }
 
-/** 取被控设备的供应商目录;deviceId 省略 = 不拉取(返回空,调用方回退扁平列表)。 */
+/** 取被控设备的供应商目录;deviceId 省略或 enabled=false = 不拉取(返回空,调用方回退扁平列表)。 */
 export function useDeviceProviders(
-  deviceId?: string,
+  rawDeviceId?: string,
   pickerOpen = false,
   retainedModel?: ProviderPickerModel,
   pendingModel?: ProviderPickerModel,
+  enabled = true,
 ): UseDeviceProvidersResult {
+  const deviceId = enabled ? rawDeviceId : undefined;
   // hooks 规则:无条件取 transport(deviceId 空时其 call 会 reject,但本 hook 不会在空时调用)。
   const maker = useMobileMakerTransport(deviceId ?? '');
   // 连接代际:重连/恢复时 +1。离线驱逐(evict)后重拉失败时,依赖 [deviceId, maker]
@@ -192,6 +194,13 @@ export function useDeviceProviders(
         setStaleDeviceId(deviceId);
         setLoading(false);
         setError(null);
+        return;
+      }
+      if (reason === 'clear') {
+        setStaleDeviceId(null);
+        setPayload(EMPTY_PAYLOAD);
+        setError(null);
+        setLoading(false);
         return;
       }
       setStaleDeviceId(null);

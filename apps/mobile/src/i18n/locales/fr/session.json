@@ -1,10 +1,41 @@
 {
+  "questions": {
+    "title": "Navigation des questions",
+    "current": "Actuelle",
+    "loadEarlier": "Charger les questions précédentes",
+    "loading": "Chargement…",
+    "count_one": "{{count}} question",
+    "count_other": "{{count}} questions",
+    "attachments_one": "{{count}} pièce jointe",
+    "attachments_other": "{{count}} pièces jointes",
+    "count_many": "{{count}} questions",
+    "attachments_many": "{{count}} pièces jointes",
+    "all": "Toutes",
+    "mine": "Les miennes",
+    "showAll": "Afficher toutes les questions",
+    "onlyMine": "Afficher uniquement mes questions"
+  },
   "githubPrs": {
     "status": {
       "open": "Ouverte",
       "draft": "Brouillon",
       "merged": "Fusionnée",
       "closed": "Fermée"
+    },
+    "details": {
+      "comments": "Commentaires",
+      "unresolvedCount": "{{count}} en suspens",
+      "approvals": "Approbations",
+      "approved": "Approuvé",
+      "changesRequested": "Modifications demandées",
+      "reviewRequired": "Revue requise",
+      "running": "En cours",
+      "queued": "En attente",
+      "openProvider": "Ouvrir dans {{provider}}",
+      "checks": "Vérifications",
+      "passed": "Réussies",
+      "failed": "En échec",
+      "skipped": "Ignorées ou neutres"
     },
     "statusUnavailable": "Statut pas encore chargé",
     "title": "Gérer les liens de PR",
@@ -32,7 +63,8 @@
       "failed": "Impossible de mettre à jour les liens de PR"
     },
     "urlPlaceholder": "Lien de PR GitHub ou de MR GitLab",
-    "moveUp": "Monter"
+    "moveUp": "Monter",
+    "strip": "PR liées à cette tâche"
   },
   "paneResize": {
     "label": "Largeur des colonnes",
@@ -59,7 +91,19 @@
     "loadFailed": "Impossible de charger les conversations annexes. Vérifiez la connexion de l'ordinateur ; les anciennes versions de l'application de bureau doivent être mises à jour.",
     "createFailed": "Impossible de créer une conversation annexe. La tâche principale est inchangée.",
     "unsupported": "Cet ordinateur ne prend pas encore en charge les conversations annexes. Mettez à jour l'application de bureau.",
-    "waitForReply": "Attendez la première réponse complète de la tâche principale avant de créer une conversation annexe."
+    "waitForReply": "Attendez la première réponse complète de la tâche principale avant de créer une conversation annexe.",
+    "close": "Fermer la conversation annexe",
+    "closeShort": "Fermer",
+    "closeItem": "Fermer {{item}}",
+    "closeConfirmTitle": "Fermer cette conversation annexe ?",
+    "closeConfirmBody": "La fermeture supprime cette conversation annexe. La tâche principale reste inchangée.",
+    "closePendingBody": "Cette conversation annexe n’est pas encore créée. La fermeture supprime son brouillon sans modifier la tâche principale.",
+    "closeConfirmAction": "Fermer la conversation annexe",
+    "closePromotedTitle": "Fermer et archiver cette conversation annexe ?",
+    "closePromotedBody": "La tâche correspondante dans la liste des tâches sera également archivée.",
+    "closePromotedRunningBody": "La tâche correspondante dans la liste des tâches sera également archivée et ses Workers seront arrêtés.",
+    "closePromotedAction": "Fermer et archiver",
+    "closeFailed": "Impossible de fermer la conversation annexe. Réessayez."
   },
   "leaveWhileUploading": {
     "title": "Abandonner ce message ?",
@@ -331,6 +375,8 @@
     "createFailedNotice": "Échec de la création de la session : {{message}}",
     "backToEdit": "Revenir à la modification",
     "retry": "Réessayer",
+    "changeModel": "Changer de modèle",
+    "useProjectFolder": "Utiliser le dossier du projet",
     "firstMessageNotSent": "Le premier message n'a pas été envoyé ; son contenu a été restauré dans la zone de saisie.",
     "attachmentsNotCarriedBack": "{{count}} pièce(s) jointe(s) n'ont pas pu être récupérée(s). Veuillez les ajouter à nouveau.",
     "pendingAttachmentsNotCarriedBack": "Les pièces jointes encore en cours de sélection ou d'envoi n'ont pas pu être récupérées. Veuillez les ajouter à nouveau.",
@@ -409,7 +455,9 @@
       "preparing": "Préparation…",
       "failed": "Échec du changement",
       "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
-    }
+    },
+    "taskMoved": "Cette tâche se poursuit désormais sur {{name}}. Cette copie est en lecture seule.",
+    "taskMoving": "Déplacement vers {{name}}… Elle n’accepte aucun nouveau message avant la fin du déplacement."
   },
   "shareImage": {
     "title": "Partager la conversation",
@@ -663,6 +711,7 @@
     "readableHistoryRecovery": "Continuer dans une nouvelle session",
     "readableHistoryRecoveryDescription": "Conserve votre historique de conversation et la session d'origine. Renvoyez votre dernier message dans la nouvelle session.",
     "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
+    "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
     "replyFailed": "Impossible de terminer la réponse",
     "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",
     "showErrorDetails": "Détails de l'erreur",
@@ -751,7 +800,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "Le modèle sélectionné n'est plus disponible auprès de son fournisseur. Vérifiez la connexion dans les Paramètres ou choisissez un autre modèle disponible.",
     "MODEL_CATALOG_UNCONFIRMED": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Message non envoyé. Cindy n’a pas pu confirmer le journal de sécurité à temps.",
-    "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas prêt. Consultez le détail de l'erreur et réessayez une fois le Harness prêt.",
+    "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas encore prêt. Réessayez dans un instant.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Les comptes disponibles pour ce modèle ont atteint leur limite d'utilisation. Changez de modèle ou continuez lorsque le quota sera réinitialisé.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Aucun ordinateur du groupe du fournisseur ne peut exécuter cette tâche pour le moment. Ils sont peut-être hors ligne, en pause, en période de refroidissement ou ne disposent pas de ce modèle. Vérifiez le groupe sur la page Accès distant et partage de ce fournisseur, sur l'ordinateur.",
     "REMOTE_DAEMON_CLOSED": "La connexion distante a été coupée, peut-être pendant une mise à jour. Ce tour est terminé. Renvoyez le message.",

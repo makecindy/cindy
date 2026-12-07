@@ -201,10 +201,11 @@ async function fireToCompletion(
   schedule: Schedule,
   h: FakeSessionHarness,
 ): Promise<void> {
+  const persisted = Promise.withResolvers<void>();
+  mocks.createMessage.mockImplementationOnce(async () => persisted.resolve());
   const firePromise = runner.fire(schedule, createFireContext());
-  await vi.waitFor(() => {
-    expect(mocks.createMessage).toHaveBeenCalled();
-  });
+  await Promise.race([persisted.promise, firePromise]);
+  expect(mocks.createMessage).toHaveBeenCalled();
   h.emit({ type: 'done', data: {} });
   await firePromise;
 }

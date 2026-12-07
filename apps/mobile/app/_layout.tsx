@@ -3,7 +3,7 @@ import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
-import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreatedWorktreeRecovery';
+import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 import { recentTaskKey } from '@/session/recentTasks';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { readComposerEntry } from '@/session/composerMorph';
@@ -19,6 +19,7 @@ import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
+import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
@@ -47,6 +48,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   clearQrAddAccountSession,
   startQrAddAccountSession,
@@ -88,6 +90,7 @@ import {
   StartupSplashOverlay,
   useStartupSplash,
 } from '@/components/StartupSplashOverlay';
+import { StartupSplashStatusBarBridge } from '@/components/StartupSplashStatusBarBridge';
 import { registerDevCacheMenu } from '@/debug/devCacheMenu';
 import { migrateLegacySessionMessageCache } from '@/session/mobileSessionMessageCache';
 import { startJsStallWatchdog } from '@/debug/jsStallWatchdog';
@@ -113,11 +116,10 @@ import { useStartupEndpointGate } from '@/config/useStartupEndpointGate';
 import { IS_OTA_SELFHOST } from '@/config/env';
 import { hasLiveNewSessionCreation } from '@/session/newSessionCreation';
 import { isExactRemoteSessionClaimed } from '@/session/newSessionWorktree';
-import {
-  isPrecreatedWorktreeRegistrationInFlight,
-  recoverPendingPrecreatedWorktrees,
-} from '@/session/precreatedWorktreeRecovery';
+import { isPrecreatedWorktreeRegistrationInFlight } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
+// 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
+import '@/session/modelDisplayNameCache';
 import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
@@ -125,6 +127,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -218,7 +221,7 @@ function NavigationGate() {
   const segments = useSegments();
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
-  const { releaseSplash, splashActive } = useStartupSplash();
+  const { releaseSplash, splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
   // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
   // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
   // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
@@ -232,9 +235,10 @@ function NavigationGate() {
     platform: Platform.OS,
     mode,
     splashActive,
-    showNativeBridge: splashHandoff.showNativeBridge,
+    showNativeBridge: splashHandoff.showNativeBridge || nativeBridgeActive,
     stageTheme,
     inAuthGroup: isLoginStageSegment(segments[0]),
+    customSplashStatusBarStyle: splashStatusBarStyle,
   });
   useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(
@@ -252,6 +256,7 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
       prefetchCachedHomeListState(auth.user.id);
+      prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 
@@ -289,10 +294,12 @@ function NavigationGate() {
         segments[0] !== 'qr-scan'
       ))
     ) {
+      dismissStackToRoot(router);
       router.replace('/login');
       return;
     }
     if (auth.isAuthenticated && inAuthGroup) {
+      dismissStackToRoot(router);
       if (pendingSharedTaskInvitation) router.replace('/shared-session');
       else if (pendingRelayJoin) router.replace('/relay-join');
       else router.replace('/');
@@ -459,7 +466,7 @@ function PrecreatedWorktreeRecoveryBridge() {
         inFlightRef.current = null;
       }
     }
-    const run = recoverPendingPrecreatedWorktrees(accountId, {
+    const run = recoverUnownedPrecreatedWorktrees(accountId, {
       openLink,
       discardPrecreated: (deviceId, input) => invoke(
         deviceId,
@@ -467,7 +474,6 @@ function PrecreatedWorktreeRecoveryBridge() {
         [input],
       ),
       cancelPrecreated: (deviceId, input) => invoke(deviceId, 'worktree:cancel-precreated', [input]),
-      onDiscarded: completePrecreatedWorktreeRecovery,
       isSessionClaimed: (deviceId, sessionId) => isExactRemoteSessionClaimed(
         sessionId,
         (id) => invoke(deviceId, 'local-db:sessions:get', [id]),
@@ -594,8 +600,8 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
-  // 离开任务时只暂存历史快照，切到后台时再写盘（见 parkHistoryDiskWrite）。
-  useEffect(() => startHistoryDiskBackgroundFlush(), []);
+  // 离开任务时只暂存历史快照，切到非活跃/后台时借助系统后台任务额度落盘（见 parkHistoryDiskWrite）。
+  useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   // JS 报错兜底的启动窗口从根布局首次提交起算(见 jsErrorGuard):窗口内报错照旧致命,
   // 留给热更新的错误恢复回滚;窗口之后才显示错误页 / 继续运行。
   useEffect(() => {
@@ -683,6 +689,9 @@ function RootLayout() {
               <StartupSplashOverlay
                 hidden={endpointGate.status === 'error' || forcedUpdate !== null}
               >
+                <StartupSplashStatusBarBridge
+                  blocked={endpointGate.status === 'error' || forcedUpdate !== null}
+                />
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />

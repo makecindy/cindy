@@ -245,6 +245,10 @@ export const DEFAULT_ORCA_COLLABORATION_SETTINGS: OrcaCollaborationSettings = {
 /** 没有保存过偏好时的产品默认(与桌面 workerCreationPrefs 一致):Full access。 */
 export const DEFAULT_ORCA_WORKER_PERMISSION_MODE: OrcaWorkerPermissionMode = 'bypassPermissions';
 
+export function isFullAccessLeadPermissionMode(leadPermissionMode: unknown): boolean {
+  return leadPermissionMode === 'bypassPermissions';
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>

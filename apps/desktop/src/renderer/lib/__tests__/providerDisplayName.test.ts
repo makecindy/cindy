@@ -15,6 +15,11 @@ const catalog = [
 ] as unknown as ProviderView[];
 
 describe('providerDisplayNameById', () => {
+  it('labels the built-in Gemini image source without relabeling a Google API connection', () => {
+    const translate = (key: string) => key === 'settings.providers.imagesOnly' ? 'Images only' : t(key);
+    expect(providerDisplayName({ id: 'gemini', name: 'Google Gemini' }, translate)).toBe('Google Gemini · Images only');
+    expect(providerDisplayName({ id: 'google-api', name: 'Google Gemini API' }, translate)).toBe('Google Gemini API');
+  });
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])(
     'preserves the source computer name %s in selectors and usage history', (name) => {
       const provider = { id: 'xd', name } as ProviderView;
@@ -61,4 +66,20 @@ it.each([true, false])('deduplicates generated account names and preserves custo
     const label = providerDisplayName({ id: 'fixture', name, subscriptionPoolAlias: alias ? true : undefined }, t);
     expect(providerAccountLabel(label, identity, t)).toBe(name + suffix + (name === 'Work' ? ' · ' + identity : ''));
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：providerAccountLabel 遇到自动生成单账号名配另一账号邮箱时，
+//   剥除旧邮箱返回 "品牌 · 当前邮箱"，避免模型选择器与明细出现两个邮箱并排。
+// - Bug／规则依据：docs/product-rules/model-groups.md §3.5（2026-12-05 去重规则）。
+// - 现有覆盖缺口：此前只测了「同名邮箱去重」，未测多账号池遗留旧邮箱配另一账号。
+// - 最小失败输入：label="OpenAI · sub1@huang.co", identity="dashhuang@gmail.com"。
+// - tier：unit（纯函数单测）。
+it('replaces stale auto-generated email suffixes instead of concatenating two emails', () => {
+  expect(providerAccountLabel('OpenAI · sub1@huang.co', 'dashhuang@gmail.com', t))
+    .toBe('OpenAI · dashhuang@gmail.com');
+  expect(providerAccountLabel('OpenAI · sub1@huang.co · Account pool alias', 'dashhuang@gmail.com', t))
+    .toBe('OpenAI · Account pool alias · dashhuang@gmail.com');
+  expect(providerAccountLabel('My Gateway · EU', 'dashhuang@gmail.com', t))
+    .toBe('My Gateway · EU · dashhuang@gmail.com');
 });

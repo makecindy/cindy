@@ -20,7 +20,9 @@ import {
   GHOST_CARD_HTML_MAX_BYTES,
   GHOST_CARD_PROMPT_PLACEHOLDER_MAX_LEN,
   isGhostCardIconName,
+  isGhostCardStatus,
   isGhostCardModelSelection,
+  parseGhostCardProgress,
   isGhostCardCopyLinkAllowed,
   isGhostCardLinkAllowed,
 } from '../../shared/ghost.js';
@@ -315,6 +317,20 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   // 图标位(data-ghost-icon):只挂 span / div、只认 GHOST_CARD_ICONS 里的名字,宿主换成 App 的同名图标。
   const icon = tag === 'span' || tag === 'div' ? (attrs['data-ghost-icon'] ?? '').trim() : '';
   if (isGhostCardIconName(icon)) parts.push(` data-ghost-icon="${icon}"`);
+  // 通用结构提示(手机原生绘制,电脑端照常显示插件自己的样子;不合格只丢属性):
+  // data-ghost-status:状态位(span / div),值只认 GHOST_CARD_STATUSES;
+  // data-ghost-progress:分段进度条(div),逗号分隔的状态词,里面的文字是进度说明;
+  // data-ghost-callout:需要用户注意的提示块(div);data-ghost-details:展开后的详情区(div);
+  // data-ghost-row:列表行(div / button,空值或 "2" 表示缩进一层),行内 data-ghost-row-end 是行尾文字。
+  const status = tag === 'span' || tag === 'div' ? (attrs['data-ghost-status'] ?? '').trim() : '';
+  if (isGhostCardStatus(status)) parts.push(` data-ghost-status="${status}"`);
+  const progress = tag === 'div' && attrs['data-ghost-progress'] !== undefined ? parseGhostCardProgress(attrs['data-ghost-progress']) : null;
+  if (progress) parts.push(` data-ghost-progress="${progress.join(',')}"`);
+  if (tag === 'div' && attrs['data-ghost-callout'] !== undefined) parts.push(' data-ghost-callout=""');
+  if (tag === 'div' && attrs['data-ghost-details'] !== undefined) parts.push(' data-ghost-details=""');
+  const row = tag === 'div' || tag === 'button' ? attrs['data-ghost-row']?.trim() : undefined;
+  if (row === '' || row === '2') parts.push(` data-ghost-row="${row}"`);
+  if ((tag === 'span' || tag === 'div') && attrs['data-ghost-row-end'] !== undefined) parts.push(' data-ghost-row-end=""');
   // 位置声明(data-ghost-placement):只挂 div、只认 turn-end,宿主据此把卡排到本轮末尾
   // (isTurnEndGhostCardHtml)。其它值只丢属性。
   if (tag === 'div' && attrs['data-ghost-placement']?.trim() === 'turn-end') parts.push(' data-ghost-placement="turn-end"');
@@ -338,6 +354,12 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   // data-ghost-toggle="on|off" 画成原生开关。电脑端不读,卡内样式照旧由插件决定。
   if (tag === 'button' && attrs['data-ghost-primary'] !== undefined) parts.push(' data-ghost-primary=""');
   if (tag === 'button' && attrs['data-ghost-selected'] !== undefined) parts.push(' data-ghost-selected=""');
+  // data-ghost-disclosure="open|closed":这颗按钮展开/收起卡片的某个区域(详情、设置、一行的步骤)。
+  // 手机据此画展开态;读屏要的 aria-expanded 由这里按同一个值写出,插件自己写的不放行。
+  const disclosure = tag === 'button' ? (attrs['data-ghost-disclosure'] ?? '').trim() : '';
+  if (disclosure === 'open' || disclosure === 'closed') {
+    parts.push(` data-ghost-disclosure="${disclosure}" aria-expanded="${disclosure === 'open'}"`);
+  }
   // data-ghost-live-label:持续状态的名字(如「跟进中」),手机端画成带呼吸点的状态;只挂 div / span。
   const liveLabel = tag === 'div' || tag === 'span' ? (attrs['data-ghost-live-label'] ?? '').trim() : '';
   if (liveLabel && liveLabel.length <= 64) parts.push(` data-ghost-live-label="${escapeAttr(liveLabel)}"`);

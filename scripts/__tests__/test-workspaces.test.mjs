@@ -121,6 +121,7 @@ test("Host CI selects shared runtime and infrastructure but skips unrelated chan
 test("CI classifies docs, mobile, desktop, packages, cross-app references, and root infra accurately", () => {
 	for (const file of [
 		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
+		"apps/docs/package.json", "apps/docs/src/content/docs/en/start/install.md",
 		".github/workflows/dependency-download-check.yml",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
 
@@ -141,13 +142,18 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(mobileUi.runner_full, false);
 
 	// Mobile -> Desktop cross-app paths trigger Desktop full while keeping Host skipped.
-	const mobileCross = classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]);
-	assert.equal(mobileCross.client, true);
-	assert.equal(mobileCross.mobile_unit, true);
-	assert.equal(mobileCross.desktop_unit_mode, "full");
-	assert.equal(mobileCross.desktop_main_typecheck, true);
-	assert.equal(mobileCross.desktop_renderer_typecheck, true);
-	assert.equal(mobileCross.host, false);
+	for (const file of [
+		"apps/mobile/src/plugins/pluginOauthCrypto.ts",
+		"apps/mobile/src/session/sessionRightStatus.ts",
+	]) {
+		const mobileCross = classifyCiChanges([file]);
+		assert.equal(mobileCross.client, true, file);
+		assert.equal(mobileCross.mobile_unit, true, file);
+		assert.equal(mobileCross.desktop_unit_mode, "full", file);
+		assert.equal(mobileCross.desktop_main_typecheck, true, file);
+		assert.equal(mobileCross.desktop_renderer_typecheck, true, file);
+		assert.equal(mobileCross.host, false, file);
+	}
 
 	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
@@ -1631,13 +1637,22 @@ test("filterRunsByWorkspace selects by manifest name or cwd and supports exclude
 	);
 });
 
-test("expandWorkspacePatterns supports nested workspace package roots", () => {
+test("expandWorkspacePatterns supports nested roots and excludes standalone packages", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-patterns-"));
 	try {
 		const pkg = path.join(root, "vendor", "protocols", "protocol-a");
 		fs.mkdirSync(pkg, { recursive: true });
 		fs.writeFileSync(path.join(pkg, "package.json"), '{"name":"protocol-a"}\n');
 		assert.deepEqual(expandWorkspacePatterns(root, ["vendor/protocols/*"]), [
+			"vendor/protocols/protocol-a",
+		]);
+		const docs = path.join(root, "apps", "docs");
+		fs.mkdirSync(docs, { recursive: true });
+		fs.writeFileSync(path.join(docs, "package.json"), '{"name":"docs"}\n');
+		const patterns = parseWorkspacePatterns(
+			"packages:\n  - apps/*\n  - '!apps/docs'\n  - vendor/protocols/*\n",
+		);
+		assert.deepEqual(expandWorkspacePatterns(root, patterns), [
 			"vendor/protocols/protocol-a",
 		]);
 	} finally {

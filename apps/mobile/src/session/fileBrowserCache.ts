@@ -14,7 +14,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isSharedTaskPeer } from "@cindy/device-link";
 import { useEffect, useState } from "react";
 
-import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
+import type { FileBrowserListAllFilesResult, MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { decodeGzipBase64Text } from "@/session/fileBrowserActions";
 import type { FileBrowserRemoteOpEntry } from "@/session/fileBrowserGrid";
 
@@ -353,27 +353,29 @@ export function storeCachedExportUrl(
 /* --------------------------- 全量文件索引 --------------------------- */
 
 /** listAllFiles 结果按 workdir 缓存(搜索页每次进入不重拉),60s TTL + inflight 去重。 */
-const allFilesMemory = new Map<string, { files: string[]; at: number }>();
-const allFilesInflight = new Map<string, Promise<string[]>>();
+type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
+const allFilesMemory = new Map<string, { index: FileNameIndex; at: number }>();
+const allFilesInflight = new Map<string, Promise<FileNameIndex>>();
 const ALL_FILES_TTL_MS = 60_000;
 
 export function loadAllFilesIndex(
   maker: Pick<MobileMakerTransport, "fileBrowser">,
   workdir: string,
   cap: number,
-): Promise<string[]> {
+): Promise<FileNameIndex> {
   const key = JSON.stringify([maker.fileBrowser.cacheScope, workdir]);
   const cached = allFilesMemory.get(key);
   if (cached && Date.now() - cached.at < ALL_FILES_TTL_MS)
-    return Promise.resolve(cached.files);
+    return Promise.resolve(cached.index);
   const pending = allFilesInflight.get(key);
   if (pending) return pending;
   const task = maker.fileBrowser
     .listAllFiles(workdir, cap)
     .then((res) => {
-      const files = res.files ?? [];
-      allFilesMemory.set(key, { files, at: Date.now() });
-      return files;
+      if (res.error) throw new Error(res.error);
+      const index = { files: res.files ?? [], truncated: res.truncated === true };
+      allFilesMemory.set(key, { index, at: Date.now() });
+      return index;
     })
     .finally(() => {
       allFilesInflight.delete(key);

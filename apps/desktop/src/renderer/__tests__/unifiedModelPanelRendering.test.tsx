@@ -4303,26 +4303,33 @@ describe('统一面板 · 合并行与 wire id', () => {
   it.each([
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false },
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: true },
+    { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false, customName: true },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: false },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: true },
-  ])('全部和收藏显示识别出的账号，不重复已有账号名：$providerId / $named', async ({ providerId, modelName, accountField, named }) => {
+  ])('显示识别出的账号，保留手动改的连接名且不重复已有账号名：$providerId / $named / $customName', async ({ providerId, modelName, accountField, named, customName }) => {
     const original = providersRef.providers;
     const identity = 'recognized@example.test';
+    const connectionName = customName ? 'OpenAI · team@example.test' : '工作账号';
+    const expected = `${connectionName} · ${identity}`;
     providersRef.providers = original.map((value) => {
       const provider = value as Record<string, unknown>;
       return provider.id === providerId ? {
         ...provider,
-        name: named ? `工作账号 · ${identity}` : '工作账号',
+        name: named ? expected : connectionName,
+        ...(customName ? { customName } : {}),
         [accountField]: { source: 'oauth', identity },
       } : provider;
     });
     try {
       renderPanel();
       await act(async () => {});
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
+      if (customName) {
+        expect(document.querySelector(`[data-rail-item="provider:${providerId}"]`)?.getAttribute('aria-label')).toBe(expected);
+      }
       fireEvent.click(within(rowFor(modelName)).getByRole('button', { name: '存为收藏' }));
       fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
     } finally {
       providersRef.providers = original;
     }
@@ -5059,7 +5066,7 @@ vi.mock('@/hooks/useAvailableAgents', () => ({
   useAvailableAgents: () => ({
   availableVendors: new Set(['cc', 'codex', 'pi']), loaded: true,
 }) }));
-vi.mock('@/features/bots/botStore', () => ({ getEffectiveBotModelSettings: () => ({
+vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => [], hasLoadedBotProfiles: () => true, ensureBotProfilesLoaded: async () => {}, getEffectiveBotModelSettings: () => ({
   model: 'claude-opus-5', providerId: 'anthropic', effort: 'medium', fastMode: false,
 }) }));
 vi.mock('@/features/bots/botPronounContext', () => ({ useBotTranslation: () => ({ t: (key: string) => key }) }));
@@ -5722,6 +5729,94 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     directAgy.unmount();
   });
 
+  it('「智能路由 → 全部」置顶显示这一格里的收藏，不混入其它供应商的收藏', async () => {
+    const config = {
+      routes: [
+        { id: 'my-route', name: '顶级主力', strategy: 'expiring' as const,
+          candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }] },
+        { id: 'src:gpt-5.6', name: 'GPT-5.6', strategy: 'expiring' as const,
+          parent: { id: 'auto:openai', name: 'OpenAI' },
+          candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.6' }] },
+      ],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring' as const, auto: true as const,
+        sources: [{ providerId: 'openai' }] }],
+    };
+    const routeUid = addModelFavorite({ providerId: 'sroute:auto:openai', modelId: 'gpt-5.6', agent: 'codex' });
+    const otherUid = addModelFavorite({ providerId: 'anthropic', modelId: 'claude-opus-5', agent: 'cc' });
+    renderPanel({ modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() } });
+    await act(async () => { fireEvent.click(railCell('model-groups')); });
+    expect(pressedSub()).toBe(':all');
+
+    const routeFavorite = document.querySelector<HTMLElement>(`[data-unified-anchor="fav::${routeUid}"]`);
+    expect(routeFavorite).toBeTruthy();
+    expect(document.querySelector(`[data-unified-anchor="fav::${otherUid}"]`)).toBeNull();
+    // 收藏压在自己排的路由与合并后的供应商分组之前。
+    const customRoute = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes('顶级主力'));
+    const mergedRow = document.querySelector<HTMLElement>('[data-unified-anchor="model::sroute:auto:openai::gpt-5.6"]');
+    expect(customRoute && mergedRow).toBeTruthy();
+    expect(routeFavorite!.compareDocumentPosition(customRoute!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(routeFavorite!.compareDocumentPosition(mergedRow!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('「智能路由 → 全部」收藏里列合并后插件引擎的模型，不列没合并的插件引擎', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const otherProviderId = 'acp-plugin:_root__other-acp:oth';
+    const engineOf = (providerId: string, name: string, modelId: string) => {
+      const [, ghostId, harnessId] = providerId.split(':');
+      return {
+        key: `${ghostId}:${harnessId}`, ghostId: ghostId!, harnessId: harnessId!, providerId, name,
+        availability: { state: 'available' as const },
+        models: [{ id: modelId, displayName: modelId, efforts: ['medium' as const, 'high' as const] }],
+        permissionModes: [], defaultPermissionMode: 'ask' as const, defaultModelAllowed: true,
+      };
+    };
+    const config = {
+      routes: [{
+        id: 'src:agy:gemini-4-neon', name: 'Gemini 4 Neon', strategy: 'expiring' as const,
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+        ],
+      }],
+      sourceRoutes: [{
+        id: 'auto:antigravity', name: 'Antigravity', strategy: 'expiring' as const, auto: true as const,
+        sources: [{ providerId: agyProviderId, accountId: 'a1' }, { providerId: agyProviderId, accountId: 'a2' }],
+      }],
+    };
+    renderPanel({
+      pluginEngines: {
+        engines: [engineOf(agyProviderId, 'Antigravity', 'gemini-4-neon'), engineOf(otherProviderId, 'Other', 'oth-1')],
+        active: null,
+        onSelect: vi.fn(),
+      },
+      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() },
+    });
+    const star = (rowKey: string) => {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${rowKey}"]`);
+      expect(row).toBeTruthy();
+      const button = row!.querySelector<HTMLElement>('[aria-label="存为收藏"]');
+      expect(button).toBeTruthy();
+      return button!;
+    };
+    // 在「智能路由 → 全部」收藏合并后插件引擎的模型；再到没合并的插件引擎那一格收藏一条。
+    await act(async () => { fireEvent.click(railCell('model-groups')); });
+    expect(pressedSub()).toBe(':all');
+    await act(async () => { fireEvent.click(star('sroute:auto:antigravity#gemini-4-neon')); });
+    await act(async () => { fireEvent.click(railCell(`plugin-engine:${otherProviderId}`)); });
+    await act(async () => { fireEvent.click(star(`${otherProviderId}#oth-1`)); });
+    const favorites = listModelFavorites();
+    expect(favorites).toHaveLength(2);
+    const mergedFavorite = favorites.find((item) => item.modelId === 'gemini-4-neon');
+    expect(mergedFavorite).toBeTruthy();
+
+    await act(async () => { fireEvent.click(railCell('model-groups')); });
+    expect(pressedSub()).toBe(':all');
+    expect([...document.querySelectorAll('[data-unified-anchor^="fav::"]')].map((row) => row.getAttribute('data-unified-anchor')))
+      .toEqual([`fav::${mergedFavorite!.uid}`]);
+  });
+
   it('「全部」顶上可切「最近 / 收藏」，不跨次污染下次按当前选中定位', async () => {
     const first = renderPanel({ recordRecentUsage: true });
     expect(document.querySelector('[data-rail-item="recent"]')).toBeNull();
@@ -6212,7 +6307,8 @@ it('shows one account-pool overview and opens reset details without changing the
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaAverage');
   expect(view.container.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
   expect(summary.textContent).toMatch(/80%.*6h/);
-  expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-warn');
+  // 2026-12-05：到重置时用不完是「尽情用」的邀请，时间用青绿，不用黄红。
+  expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-spare');
   expect(summary.getAttribute('aria-label')).toContain('后重置');
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaResetSoon');
   expect(summary.getAttribute('aria-label')).toContain('subscriptionAccounts.quotaResetSoon');
@@ -6552,6 +6648,55 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(label.getAttribute('title')).toBe('newChat.modelSelector.unified.deviceCatalog');
     expect(label.textContent?.includes('taskMove.offline')).toBe(!online);
     expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  // 2026-12-06 用户反馈：远程控制时改那台电脑的供应商只能开远程桌面；底栏给直达那台远程设置的入口。
+  // 同日用户裁决：入口与本机同一个「＋ 配置模型」按钮，紧跟电脑名成一组，悬停/读屏说清是哪台。
+  it.each([true, false])('远程控制:电脑名旁的「配置模型」打开那台电脑的远程设置,离线置灰(在线=%s)', (online) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    renderPanel({
+      deviceId: 'device-b',
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: null }, onManageDeviceProviders },
+    });
+    const manage = footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement;
+    expect(manage.textContent).toBe('newChat.modelSelector.source.connect');
+    expect(manage.getAttribute('aria-label')).toBe('newChat.modelSelector.unified.manageDeviceProvidersAria');
+    expect(manage.closest('[data-quick-config-device-group]')?.querySelector('[data-quick-config-device]')).toBeTruthy();
+    expect(manage.disabled).toBe(!online);
+    fireEvent.click(manage);
+    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b']] : []);
+  });
+
+  it('不传 onManageDeviceProviders 时电脑名旁不显示「配置模型」', () => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({ deviceId: 'device-b', quickConfig: { device: { deviceId: 'device-b', name: null } } });
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+  });
+
+  // PR #16085 评审:遥控 B 时浏览第三台 C 的目录,底栏仍写 B;入口若还在,点进去改的是 B 而不是眼前的 C。
+  it.each([
+    ['被控电脑自己的目录', null, true],
+    ['第三台电脑的目录', 'desk-3', false],
+  ] as const)('遥控时浏览%s:「配置模型」只在列表就是底栏那台时出现', async (_label, selectedDeviceId, shown) => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [
+      { deviceId: 'device-b', name: 'Studio Mac', online: true },
+      { deviceId: 'desk-3', name: 'Mini', online: true },
+    ];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { homeDeviceId: 'device-b', devices: [{ deviceId: 'desk-3', name: 'Mini' }], selectedDeviceId },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
+    expect(!!footer()!.querySelector('[data-quick-config-manage-providers]')).toBe(shown);
   });
 
   // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。

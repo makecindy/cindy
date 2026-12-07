@@ -227,3 +227,55 @@ it('suspends availability through a denial or missing row and cleans only on con
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+// Unit tier, through the real guest and cross-region runtimes and the prefs file.
+// Basis: on 0.1.160 a cn account trusting a global owner's Agent-Net share (listed
+// by the local runtime) saw the switch turn off after every restart; that build
+// saved the record under the owner's region. Gap: the test above never lets the
+// peer region confirm, so it misses the startup order where the peer list answers
+// before the local list. Minimal input: one such saved record, one empty peer
+// /session and one held local list.
+it('keeps trust saved under the owner region when the peer region confirms before the local list', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-share-restart-'));
+  const prefs = path.join(dir, 'prefs.json');
+  const agentNet = { ...peer, shareId: 'agent-net', memberId: 'agent-net-member' };
+  await fs.writeFile(prefs, JSON.stringify({
+    version: 1, shares: { [agentNet.shareId]: { region: 'global', skipCredentialConsent: true } },
+  }));
+  let releaseLocal!: () => void;
+  const localHeld = new Promise<void>((resolve) => { releaseLocal = resolve; });
+  let localShares: ProviderShareReceived[] = [agentNet];
+  server.fetch.mockImplementation(async (input) => {
+    if (new URL(String(input)).hostname === 'peer.example') {
+      return Response.json({ credential: null, expiresAt: null, shares: [] });
+    }
+    await localHeld;
+    return Response.json({ shares: localShares });
+  });
+  configureProviderShareGuestPrefs({ resolvePath: () => prefs });
+  const savedTrust = async () => JSON.parse(await fs.readFile(prefs, 'utf8')).shares[agentNet.shareId]?.skipCredentialConsent === true;
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    await flushProviderShareGuestPrefs();
+    expect(getReceivedSharesSnapshot().confirmedRegions).toEqual(['global']);
+    expect(await savedTrust()).toBe(true);
+
+    releaseLocal();
+    await refreshReceivedShares('start');
+    await flushProviderShareGuestPrefs();
+    expect(await savedTrust()).toBe(true);
+    expect(skipsReceivedShareCredentialConsent(`share:${agentNet.shareId}`)).toBe(true);
+
+    // Once both lists confirm the share is gone, its trust is still cleaned up.
+    localShares = [];
+    await refreshReceivedShares('poll');
+    await flushProviderShareGuestPrefs();
+    expect(await savedTrust()).toBe(false);
+  } finally {
+    stopProviderShareGuest();
+    await flushProviderShareGuestPrefs();
+    resetProviderShareGuestPrefsForTests();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

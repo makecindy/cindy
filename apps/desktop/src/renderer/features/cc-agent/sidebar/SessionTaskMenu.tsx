@@ -34,15 +34,15 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
-import {
-  TaskMoveSubmenu,
-  moveRemoteTaskProject,
-  type TaskMoveDestination,
-} from './TaskMoveSubmenu';
+import { TaskMoveSubmenu, moveRemoteTaskProject } from './TaskMoveSubmenu';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
-import { TaskMigrationDialog } from './TaskMigrationDialog';
+import { TaskMoveDialog } from './TaskMoveDialog';
+import { canContinueElsewhere } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
+import { SessionProjectSettingsDialog } from './SessionProjectMenuButton';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
@@ -92,9 +92,10 @@ interface Props {
 type TaskMenuDialog =
   | { kind: 'custom-snooze' }
   | { kind: 'manage' }
-  | { kind: 'migration'; destination?: TaskMoveDestination }
+  | { kind: 'migration'; deviceId?: string }
   | { kind: 'browse-project' }
   | { kind: 'runtime-plugins' }
+  | { kind: 'project-settings' }
   | SharedTaskExitTarget;
 
 /** One menu order for the header, text rows and cards. Keep row-specific action handlers. */
@@ -137,6 +138,12 @@ function ActiveSessionTaskMenu({
   setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const projectNotificationsMuted = isSessionProjectNotificationsMuted(
+    session,
+    remoteProjectInfo,
+    { localSnapshot: localProjectInfo },
+  );
   const { dataOwnerId } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
@@ -258,6 +265,12 @@ function ActiveSessionTaskMenu({
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
   const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  // Pinned, flat and inbox rows sit outside their project group. Same gate as the composer entry.
+  const taskProjectInfo = session.deviceLinkDeviceId
+    ? remoteProjectInfo.get(session.deviceLinkDeviceId)
+    : localProjectInfo;
+  const showProjectSettings = session.workspaceKind === 'project' && !peer &&
+    (taskProjectInfo?.settingsVersion ?? 0) >= 6;
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
   const renameShortcut = useAppShortcutDisplay('rename-task');
@@ -348,8 +361,9 @@ function ActiveSessionTaskMenu({
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
-                  disabled={ownerActionsBlocked}
+                  disabled={ownerActionsBlocked || projectNotificationsMuted}
                   onSelect={() => {
+                    if (projectNotificationsMuted) return;
                     void setSessionNotificationsMuted(
                       session,
                       session.notificationsMuted !== true,
@@ -357,11 +371,17 @@ function ActiveSessionTaskMenu({
                   }}
                 >
                   {t(
-                    session.notificationsMuted
-                      ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
-                      : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+                    projectNotificationsMuted
+                      ? 'ccAgent.sidebar.sessionMenu.muteNotifications'
+                      : session.notificationsMuted
+                        ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+                        : 'ccAgent.sidebar.sessionMenu.muteNotifications',
                   )}
-                  {effectiveShortcuts?.mute ? (
+                  {projectNotificationsMuted ? (
+                    <span className="ml-auto text-12 text-[var(--text-tertiary)]">
+                      {t('ccAgent.sidebar.sessionMenu.mutedByProject')}
+                    </span>
+                  ) : effectiveShortcuts?.mute ? (
                     <DropdownMenuShortcut aria-hidden>{effectiveShortcuts.mute}</DropdownMenuShortcut>
                   ) : null}
                 </DropdownMenuItem>
@@ -430,14 +450,27 @@ function ActiveSessionTaskMenu({
             ))}
           {!guest && (
             <>
-              {!pluginPage && !archived && !empty && !session.remoteHostId && (
+              {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}
-                  onMigration={(destination) => setDialog({ kind: 'migration', destination })}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
+                  onContinueElsewhere={
+                    canContinueElsewhere(session)
+                      ? (deviceId) => setDialog({ kind: 'migration', deviceId })
+                      : undefined
+                  }
                 />
+              )}
+              {!pluginPage && !empty && canContinueElsewhere(session) && (
+                <DropdownMenuItem
+                  className={MENU_ITEM_CLASS}
+                  disabled={ownerActionsBlocked}
+                  onSelect={() => setDialog({ kind: 'migration' })}
+                >
+                  {t('taskMove.menuItem')}
+                </DropdownMenuItem>
               )}
               {!pluginPage && exportShare}
               {(!archived || pluginPage) && !empty && (
@@ -448,6 +481,17 @@ function ActiveSessionTaskMenu({
               )}
               {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
                 disabled={ownerActionsBlocked || archived} className={MENU_ITEM_CLASS} />}
+              {showProjectSettings && (
+                <>
+                  {separator}
+                  <DropdownMenuItem
+                    className={MENU_ITEM_CLASS}
+                    onSelect={() => setDialog({ kind: 'project-settings' })}
+                  >
+                    {t('projectSettings.title')}
+                  </DropdownMenuItem>
+                </>
+              )}
             </>
           )}
         </div>
@@ -474,10 +518,13 @@ function ActiveSessionTaskMenu({
         />
       )}
       {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
+      {dialog?.kind === 'project-settings' && (
+        <SessionProjectSettingsDialog session={session} onClose={dismissDialog} />
+      )}
       {dialog?.kind === 'migration' && (
-        <TaskMigrationDialog
+        <TaskMoveDialog
           session={session}
-          destination={dialog.destination}
+          initialDeviceId={dialog.deviceId}
           onDismiss={dismissDialog}
         />
       )}
@@ -504,7 +551,8 @@ function ActiveSessionTaskMenu({
         dialog.kind !== 'custom-snooze' &&
         dialog.kind !== 'manage' &&
         dialog.kind !== 'migration' &&
-        dialog.kind !== 'runtime-plugins' && (
+        dialog.kind !== 'runtime-plugins' &&
+        dialog.kind !== 'project-settings' && (
           <SharedTaskExitDialog
             target={dialog}
             onDismiss={dismissDialog}

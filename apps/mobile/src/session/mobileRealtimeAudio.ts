@@ -17,6 +17,8 @@ export type MobileRealtimeAudioChunk = {
 };
 
 type NativeAudioChunkEvent = {
+  resumedAfterInterruption?: boolean;
+  interruptionReason?: number;
   captureId?: string;
   base64Pcm16: string;
   capturedAt: number;
@@ -26,6 +28,8 @@ type NativeAudioChunkEvent = {
 };
 
 type NativeAudioErrorEvent = {
+  interruptionOutcome?: string;
+  interruptionReason?: number;
   message: string;
   captureId?: string;
 };
@@ -57,6 +61,8 @@ type NativeRealtimeAudioModule = {
     ioBufferDurationMs?: number;
     sessionActivatedAt?: number;
     engineStartedAt?: number;
+    sessionCategory?: string;
+    sessionMode?: string;
     voiceProcessingActive?: boolean;
   } | void>;
   stop(): Promise<void>;
@@ -239,6 +245,7 @@ async function startCustomNativeRealtimeAudio(
     logMobileVoice('debug', 'capture input', {
       backend: input?.backend ?? 'ios-native',
       // Older installed native modules return void; capture remains compatible.
+      ...(input?.sessionMode ? { sessionMode: input.sessionMode, sessionCategory: input.sessionCategory } : {}),
       inputPortTypes: input?.inputPortTypes ?? ['unknown'],
       inputSampleRate: input?.inputSampleRate,
       inputChannels: input?.inputChannels,
@@ -452,7 +459,7 @@ function getExpoAudioNativeModule(): ExpoAudioNativeModule | null {
   return expoAudioNativeModule ?? null;
 }
 
-function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer {
+export function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = typeof atob === 'function'
     ? atob(base64)
     : decodeBase64(base64);
@@ -684,7 +691,7 @@ export async function startMobileVoiceCallAudio(options: {
   allowBackground?: boolean;
   canStart?: () => boolean;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError?: (error: Error) => void;
+  onError?: (error: Error, recovery?: { canRetry: boolean }) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished?: (event: NativePlaybackFinishedEvent) => void;
 }): Promise<MobileVoiceCallAudioHandle> {
@@ -752,6 +759,16 @@ export async function startMobileVoiceCallAudio(options: {
         if (stopped) return;
         if (event.captureId !== undefined && event.captureId !== captureId) return;
         if (event.chunkIndex <= lastChunkIndex) return;
+        if (lastChunkIndex === -1) {
+          logMobileVoice('debug', 'voice call first audio chunk', {
+            captureId, chunkIndex: event.chunkIndex, durationMs: event.durationMs,
+          });
+        }
+        if (event.resumedAfterInterruption) {
+          logMobileVoice('info', 'voice call capture resumed', {
+            captureId, interruptionReason: event.interruptionReason, chunkIndex: event.chunkIndex,
+          });
+        }
         lastChunkIndex = event.chunkIndex;
         options.onChunk({
           pcm16: decodeBase64ToArrayBuffer(event.base64Pcm16),
@@ -770,7 +787,16 @@ export async function startMobileVoiceCallAudio(options: {
       binding.module.addListener('onAudioError', (event) => {
         if (stopped) return;
         if (event.captureId !== undefined && event.captureId !== captureId) return;
-        options.onError?.(new Error(event.message));
+        const outcome = event.interruptionOutcome;
+        if (outcome === 'timed_out' || outcome === 'resume_denied' || outcome === 'resume_failed') {
+          logMobileVoice('warn', 'voice call system interruption', {
+            captureId, outcome, interruptionReason: event.interruptionReason,
+            receivedAudio: lastChunkIndex >= 0,
+          });
+        }
+        options.onError?.(new Error(event.message), {
+          canRetry: outcome !== 'timed_out' && outcome !== 'resume_denied',
+        });
       }),
     );
     if (options.onPlaybackLevel) {
@@ -787,13 +813,19 @@ export async function startMobileVoiceCallAudio(options: {
         }),
       );
     }
-    await binding.module.start({
+    const input = await binding.module.start({
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId,
       voiceProcessing: true,
       ...(options.allowBackground ? { allowBackground: true } : {}),
       playbackSampleRate: options.playbackSampleRate ?? 24_000,
+    });
+    logMobileVoice('debug', 'voice call capture input', {
+      captureId, backend: input?.backend, inputPortTypes: input?.inputPortTypes,
+      inputSampleRate: input?.inputSampleRate, inputChannels: input?.inputChannels,
+      sessionMode: input?.sessionMode, sessionCategory: input?.sessionCategory,
+      voiceProcessingActive: input?.voiceProcessingActive,
     });
   } catch (error) {
     stopped = true;

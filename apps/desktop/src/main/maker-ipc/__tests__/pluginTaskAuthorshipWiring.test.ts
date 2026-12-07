@@ -1,5 +1,6 @@
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
-import { TurnDispatchRejectedError } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, type Session } from '@cindy/maker-core';
+import { captureHostWakeRoute, createChannelTurnObserver, hostWakeTurnSource } from '../channelTurnSignal.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { readMessageSourcePlugin, readMessageSourcePluginRelay, sanitizeSourceName } from '@cindy/maker-shared/message-source';
@@ -134,6 +135,20 @@ function sharedSteer(steer: (content: never, options: SendOptions & { beforeProv
     publishUiSessionIntervention: () => {}, log: { info() {}, warn() {}, debug() {} },
   });
 }
+
+// Review (2026-12-05): an app message steered into a chat turn may run as a turn of its own
+// without a send, so the channel never saw it dispatch. Production entry: this shared steer
+// transaction (INPUT_STEER, queue promotion); observable: the host wake route captured before and
+// after it. Minimal input: one chat turn, one app steer. Unit tier.
+it('keeps a host wake after an app steer in the app', async () => {
+  const chatTurn = { id: 'steered-chat', getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+  createChannelTurnObserver(chatTurn as unknown as Session).onDispatching();
+  const before = captureHostWakeRoute('steered-chat');
+  expect(hostWakeTurnSource('steered-chat', before)).toBe('provider-wake');
+  await sharedSteer(async () => {})('steered-chat', 'Use the staging account instead');
+  expect(captureHostWakeRoute('steered-chat')).toBeUndefined();
+  expect(hostWakeTurnSource('steered-chat', before)).toBeUndefined();
+});
 
 // #13471 (unit): queue recovery depends on the typed refusal surviving the actual steer
 // transaction. The coordinator's injected steer alone cannot detect IPC error wrapping.

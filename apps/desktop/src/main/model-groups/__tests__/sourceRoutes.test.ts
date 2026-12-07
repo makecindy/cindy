@@ -139,9 +139,9 @@ describe('provider routes', () => {
     });
     expect(config.sourceRoutes?.[0].sources).toEqual([
       { providerId: 'openai' },
+      { providerId: 'byok-1' },
       { providerId: 'openai', agentDeviceId: 'other' },
       { providerId: 'openai', agentDeviceId: 'newer' },
-      { providerId: 'byok-1' },
     ]);
     const where = childrenOf(config, 'auto:openai').flatMap((route) => route.candidates.map((item) => item.agentDeviceId ?? 'local'));
     expect(where).not.toContain('laptop');
@@ -189,8 +189,8 @@ describe('provider routes', () => {
     });
     expect(config.sourceRoutes?.[0].sources).toEqual([
       { providerId: 'openai' },
-      { providerId: 'openai-remote-b', agentDeviceId: 'mini' },
       { providerId: 'byok-1' },
+      { providerId: 'openai-remote-b', agentDeviceId: 'mini' },
     ]);
     const expanded = new Map(childrenOf(config, 'auto:openai').map((route) => [route.name, route.candidates.map((item) => item.agentDeviceId ?? 'local')]));
     expect(expanded.get('GPT-6.2-SOL')).toEqual(['local']);
@@ -596,12 +596,12 @@ describe('provider routes', () => {
       available: () => true,
     });
     // 本机 2 个账号拆平为 2 个独立来源；另一台电脑 被本机 default 覆盖而剔除；mini 因多了旧型号保留；分享与 BYOK 各自独立。
-    // 默认按优先级档位排好：订阅(本机 → 自有其他电脑)在前，企业 BYOK 与分享在后。
+    // 各来源默认同档，未手动排过的成员保留发现顺序。
     expect(config.sourceRoutes?.[0]?.sources).toEqual([
       { providerId: 'openai', accountId: 'default' },
       { providerId: 'openai', accountId: 'second' },
-      { providerId: 'openai-remote-b', agentDeviceId: 'mini' },
       { providerId: 'byok-1' },
+      { providerId: 'openai-remote-b', agentDeviceId: 'mini' },
       { providerId: 'openai', agentDeviceId: 'share:alex' },
     ]);
     // 共同模型 gpt-6.2-sol 上 mini 的重复配额被剔除，只剩 4 个不重不漏的扁平来源。
@@ -614,7 +614,7 @@ describe('provider routes', () => {
     ]);
     expect(expanded.get('GPT-5.3-CODEX-SPARK')?.map((c) => c.agentDeviceId)).toEqual(['mini']);
 
-    // 默认顺序即使目录里 BYOK 排在订阅前，自动合成路由仍将订阅排在 BYOK 和个人按量 Key 之前；
+    // 手动排过的成员优先，之后按目录顺序补上新成员；
     // 用户在 autoSources 里显式调整的 tier 覆盖应随合成与展开透传到具体候选。
     const apiKey = view('openai-api', 'OpenAI API', 'codex', ['gpt-6.2-sol'], {
       source: 'user',
@@ -638,15 +638,15 @@ describe('provider routes', () => {
     expect(reordered.sourceRoutes?.[0]?.sources).toEqual([
       { providerId: 'byok-1', tier: 'primary' },
       { providerId: 'openai', accountId: 'default', tier: 'secondary' },
-      { providerId: 'openai', accountId: 'second' },
       { providerId: 'openai-api' },
+      { providerId: 'openai', accountId: 'second' },
     ]);
     const reorderedCandidates = childrenOf(reordered, 'auto:openai').find((r) => r.name === 'GPT-6.2-SOL')?.candidates;
     expect(reorderedCandidates?.map((c) => [c.providerId, c.accountId ?? null, c.tier ?? null])).toEqual([
       ['byok-1', null, 'primary'],
       ['openai', 'default', 'secondary'],
-      ['openai', 'second', null],
       ['openai-api', null, null],
+      ['openai', 'second', null],
     ]);
     const defaultSorted = effectiveModelGroupsConfig({ routes: [] }, {
       views: [apiKey, byok, localOpenAi],
@@ -654,11 +654,13 @@ describe('provider routes', () => {
       agents: AGENTS,
       available: () => true,
     });
+    // 目录里 API Key 排在首位也不能把整个 OpenAI 路由改名为 OpenAI API。
+    expect(defaultSorted.sourceRoutes?.[0]?.name).toBe('OpenAI');
     expect(defaultSorted.sourceRoutes?.[0]?.sources).toEqual([
+      { providerId: 'openai-api' },
+      { providerId: 'byok-1' },
       { providerId: 'openai', accountId: 'default' },
       { providerId: 'openai', accountId: 'second' },
-      { providerId: 'byok-1' },
-      { providerId: 'openai-api' },
     ]);
 
     // 单独关掉第 2 个本机账号：只停用该账号，第 1 个账号与其余来源照常启用。
@@ -1196,7 +1198,7 @@ it.each(['subscription', 'mixed'] as const)('lists each real %s account once and
   expect(split.sourceRoutes?.find(route => route.auto)?.sources.some(source => source.providerId === aliases[0].id)).toBe(true);
 });
 
-// 回归(独立审查 P1 #3)：整供应商旧记录里的 tier 覆盖在账号池拆平时只继承给订阅账号，不误把并入账号池的按量 API Key 提升出兜底档。
+// 回归(独立审查 P1 #3)：整供应商旧记录里的 tier 覆盖在账号池拆平时只继承给订阅账号，并入的独立 API Key 保留自己的默认档。
 it('does not inherit whole-provider tier overrides onto merged pay-as-you-go API key pool accounts', () => {
   const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], { subscriptionAccountKeys: ['acct-a'] });
   const localAccounts = new Map([['openai', [

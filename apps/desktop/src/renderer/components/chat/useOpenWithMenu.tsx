@@ -39,10 +39,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { linkMenuPosition } from './linkInteraction';
@@ -206,20 +206,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         if (!open) setState(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: state?.x ?? 0,
-            top: state?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={state?.x ?? 0} y={state?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}

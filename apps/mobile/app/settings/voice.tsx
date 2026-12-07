@@ -3,11 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Check, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,11 +13,13 @@ import {
   type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
   type RemoteVoiceCallProtocol,
+  type RemoteVoiceCallRealtimeTier,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSettingsResult,
   type RemoteVoiceCallSpeechModelOption,
   type RemoteVoiceCallSpeechProtocol,
   type RemoteVoiceCallSpeechSelection,
+  type RemoteVoiceCallTierVoicePreference,
   type RemoteVoiceCallVoiceOption,
 } from '@cindy/device-link';
 import {
@@ -29,14 +29,7 @@ import {
 import { useAuth } from '@/auth/AuthContext';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
-import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
-import {
-  SimpleStackHeader,
-  simpleScrollInsetProps,
-  simpleScrollScreenSafeAreaEdges,
-} from '@/platform/chrome';
 import {
   getMobileSpeakerFilterSnapshot,
   hydrateMobileSpeakerFilter,
@@ -51,7 +44,6 @@ import { buildMobileVoiceDictionaryEntryViews } from '@/session/mobileVoiceDicti
 import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
 import {
   ActionInfoRow,
-  SettingsCardFill,
   SettingsGroup,
   SettingsSwitchRow,
 } from '@/session/SettingsGroupRows';
@@ -66,17 +58,19 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from '@/theme';
-import { goBackGuarded } from '@/utils/backGuard';
+import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import {
   buildSelectionForModel,
   buildSpeechSelectionForModel,
   classifyRemoteVoiceSettingsError,
   COMPATIBLE_REMOTE_REALTIME_PROTOCOLS,
   COMPATIBLE_REMOTE_SPEECH_PROTOCOLS,
+  findRecommendedRemoteTierModel,
   findRemoteSpeechModel,
   findRemoteVoiceModel,
   isCindyGatewayAlias,
   isRemoteVoiceSettingsV2,
+  isRemoteVoiceSettingsV3,
   parseRemoteVoiceSettingsResult,
   parseRemoteVoiceVoicesResult,
   remoteSpeechModelKey,
@@ -89,7 +83,6 @@ import {
   visibleRemoteVoiceModels,
   VOICE_SPEED_PRESETS,
 } from '@/voice-call/mobileVoiceSettingsModel';
-import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 
 function readParamString(value: string | string[] | undefined): string {
   return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
@@ -120,14 +113,12 @@ export default function VoiceSettingsScreen() {
   const requestedDeviceId = readParamString(params.deviceId);
   const { t } = useTranslation();
   const { accountGeneration } = useAuth();
-  const { colors, mode } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { invoke, openLink } = useDeviceLink();
   const billingCurrency: CindyRealtimeCurrency =
     accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
   const { desktopDevices } = useSettingsDeviceDirectory();
-  const floatingTopInset = useMobileVoiceFloatingTopInset();
   const speakerFilter = useSyncExternalStore(
     subscribeMobileSpeakerFilter,
     getMobileSpeakerFilterSnapshot,
@@ -143,6 +134,7 @@ export default function VoiceSettingsScreen() {
   const [errorKind, setErrorKind] = useState<'unsupported_host' | 'offline' | 'failed' | null>(null);
   const [saveError, setSaveError] = useState(false);
   const [secondaryExpanded, setSecondaryExpanded] = useState(false);
+  const [customTierOpen, setCustomTierOpen] = useState(false);
 
   const [realtimeManualOpen, setRealtimeManualOpen] = useState(false);
   const [realtimeManualVoice, setRealtimeManualVoice] = useState('');
@@ -263,6 +255,7 @@ export default function VoiceSettingsScreen() {
   useEffect(() => {
     setLoadedSettings(null);
     setSpeechDraft(null);
+    setCustomTierOpen(false);
     setRealtimeManualOpen(false);
     setSpeechManualOpen(false);
     if (activeDevice?.online) {
@@ -277,6 +270,8 @@ export default function VoiceSettingsScreen() {
   const persistGlobal = useCallback(
     async (patch: {
       mode?: RemoteVoiceCallMode | null;
+      realtimeTier?: RemoteVoiceCallRealtimeTier | null;
+      realtimeTierVoice?: RemoteVoiceCallTierVoicePreference | null;
       realtimeSelection?: RemoteVoiceCallSelection | null;
       speechSelection?: RemoteVoiceCallSpeechSelection | null;
       sentencePlayback?: boolean | null;
@@ -297,6 +292,7 @@ export default function VoiceSettingsScreen() {
         const parsed = parseRemoteVoiceSettingsResult(raw);
         if (parsed && isRemoteVoiceSettingsV2(parsed)) {
           setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
+          setCustomTierOpen(false);
           setRealtimeManualOpen(false);
           setRealtimeManualVoice('');
           if (patch.speechSelection !== undefined) {
@@ -320,11 +316,25 @@ export default function VoiceSettingsScreen() {
     [activeDevice, invoke, openLink],
   );
 
-  const globalMode: RemoteVoiceCallMode = data?.globalMode ?? 'realtime';
-  const secondaryMode: RemoteVoiceCallMode = globalMode === 'realtime' ? 'speech' : 'realtime';
-
   const realtimeModels = data?.models ?? [];
+  const hasRealtime = realtimeModels.length > 0;
+  const globalMode: RemoteVoiceCallMode = hasRealtime ? data?.globalMode ?? 'realtime' : 'speech';
+  const secondaryMode: RemoteVoiceCallMode = globalMode === 'realtime' ? 'speech' : 'realtime';
+  const isV3Realtime = Boolean(data && isRemoteVoiceSettingsV3(data));
+  const standardTierModel = useMemo(
+    () => findRecommendedRemoteTierModel(realtimeModels, 'standard'),
+    [realtimeModels],
+  );
+  const proTierModel = useMemo(
+    () => findRecommendedRemoteTierModel(realtimeModels, 'pro'),
+    [realtimeModels],
+  );
+  const hasRecommendedTiers = isV3Realtime && Boolean(standardTierModel || proTierModel);
+  const activeRealtimeTier: RemoteVoiceCallRealtimeTier =
+    (data?.globalRealtimeTier === 'pro' || !standardTierModel) && proTierModel ? 'pro' : 'standard';
   const globalRealtimeSelection = data?.globalRealtimeSelection ?? null;
+  const hasCustomRealtime = globalRealtimeSelection !== null;
+  const isCustomRealtime = hasCustomRealtime || customTierOpen;
   const resolvedRealtimeDefault = data?.resolvedDefault ?? null;
   const activeRealtimeSelection = globalRealtimeSelection ?? resolvedRealtimeDefault;
   const visibleRealtimeModels = useMemo(
@@ -340,6 +350,13 @@ export default function VoiceSettingsScreen() {
     () => findRemoteVoiceModel(realtimeModels, activeRealtimeSelection),
     [activeRealtimeSelection, realtimeModels],
   );
+  const realtimeGuideManaged = activeRealtimeModel?.realtimeVoice !== undefined;
+  const realtimeGuideSpeed = activeRealtimeModel?.realtimeVoice?.speed;
+  const realtimeSpeedPresets = realtimeGuideSpeed
+    ? [...new Set([realtimeGuideSpeed.min, realtimeGuideSpeed.default, realtimeGuideSpeed.max,
+        ...VOICE_SPEED_PRESETS.filter(value => value >= realtimeGuideSpeed.min && value <= realtimeGuideSpeed.max)])]
+      .sort((a, b) => a - b)
+    : VOICE_SPEED_PRESETS;
   const realtimeVoiceOptions = useMemo(
     () =>
       activeRealtimeSelection
@@ -406,20 +423,32 @@ export default function VoiceSettingsScreen() {
 
   const formatRealtimeModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'providerName' | 'id' | 'name'>) => {
-      const alias = isCindyGatewayAlias(model.providerId, model.id);
-      if (alias === 'standard') return t('message.voiceCall.settings.cindyStandard');
-      if (alias === 'pro') return t('message.voiceCall.settings.cindyPro');
       const provider =
         model.providerId === 'xd'
           ? t('message.voiceCall.settings.cindyProvider')
           : model.providerName;
-      return [model.name, provider].filter(Boolean).join(' · ');
+      const trimmedName = model.name?.trim();
+      const alias = isCindyGatewayAlias(model.providerId, model.id);
+      const genericAliasName =
+        !trimmedName ||
+        /^(?:cindy(?:\/|\s+)realtime(?:-pro|\s+pro)?)$/i.test(trimmedName);
+      if (alias && genericAliasName) {
+        return alias === 'pro'
+          ? t('message.voiceCall.settings.cindyPro')
+          : t('message.voiceCall.settings.cindyStandard');
+      }
+      return [trimmedName || model.id, provider].filter(Boolean).join(' · ');
     },
     [t],
   );
 
   const formatRealtimeModelSubtitle = useCallback(
     (model: RemoteVoiceCallModelOption): string | null => {
+      if (model.estimatedPerMinute?.rangeLabel) {
+        return t('message.voiceCall.settings.estimatedPerMinute', {
+          price: model.estimatedPerMinute.rangeLabel,
+        });
+      }
       const alias = isCindyGatewayAlias(model.providerId, model.id);
       if (alias === 'standard') {
         return t('message.voiceCall.settings.cindyStandardHint', {
@@ -437,6 +466,20 @@ export default function VoiceSettingsScreen() {
     [billingCurrency, t],
   );
 
+  const formatRealtimeTierSubtitle = useCallback(
+    (model: RemoteVoiceCallModelOption): string => {
+      const price = model.estimatedPerMinute?.rangeLabel;
+      if (price) {
+        return t('settings.voice.realtimeTierOptionWithPrice', {
+          model: model.name,
+          price,
+        });
+      }
+      return model.name;
+    },
+    [t],
+  );
+
   const formatSpeechModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallSpeechModelOption, 'providerId' | 'providerName' | 'name'>) => {
       const provider =
@@ -452,6 +495,11 @@ export default function VoiceSettingsScreen() {
   const hasAnyGlobalOverride = Boolean(
     data &&
       (data.globalModeCustomized ||
+        data.globalRealtimeTierCustomized ||
+        Boolean(
+          data.globalRealtimeTierVoicePreferences &&
+            Object.keys(data.globalRealtimeTierVoicePreferences).length > 0,
+        ) ||
         data.globalRealtimeSelection !== null ||
         data.globalSpeechSelection !== null ||
         data.sentencePlaybackCustomized ||
@@ -462,9 +510,22 @@ export default function VoiceSettingsScreen() {
     (voice: string) => {
       const trimmed = voice.trim();
       if (!trimmed || !activeRealtimeSelection) return;
+      if (hasRecommendedTiers && !hasCustomRealtime) {
+        void persistGlobal({
+          realtimeTier: activeRealtimeTier,
+          realtimeTierVoice: { voice: trimmed },
+        });
+        return;
+      }
       void persistGlobal({ realtimeSelection: { ...activeRealtimeSelection, voice: trimmed } });
     },
-    [activeRealtimeSelection, persistGlobal],
+    [
+      activeRealtimeSelection,
+      activeRealtimeTier,
+      hasCustomRealtime,
+      hasRecommendedTiers,
+      persistGlobal,
+    ],
   );
 
   const selectRealtimeProtocol = useCallback(
@@ -484,9 +545,22 @@ export default function VoiceSettingsScreen() {
   const selectRealtimeSpeed = useCallback(
     (speed: number) => {
       if (!activeRealtimeSelection) return;
+      if (hasRecommendedTiers && !hasCustomRealtime) {
+        void persistGlobal({
+          realtimeTier: activeRealtimeTier,
+          realtimeTierVoice: { speed },
+        });
+        return;
+      }
       void persistGlobal({ realtimeSelection: { ...activeRealtimeSelection, speed } });
     },
-    [activeRealtimeSelection, persistGlobal],
+    [
+      activeRealtimeSelection,
+      activeRealtimeTier,
+      hasCustomRealtime,
+      hasRecommendedTiers,
+      persistGlobal,
+    ],
   );
 
   const selectSpeechRoute = (model: RemoteVoiceCallSpeechModelOption, protocol?: RemoteVoiceCallSpeechProtocol) => {
@@ -528,70 +602,123 @@ export default function VoiceSettingsScreen() {
 
     return (
       <View style={styles.configStack} testID="settings.voice.realtimeSection">
-        <SettingsGroup
-          title={t('settings.voice.realtimeModelTitle')}
-          footer={
-            visibleRealtimeModels.length === 0
-              ? t('message.voiceCall.settings.noModelsHint', {
-                  device: activeDevice?.name ?? '',
-                })
-              : t('message.voiceCall.settings.byokDesktopHint', {
-                  device: activeDevice?.name ?? '',
-                })
-          }
-        >
-          <Pressable
-            key="rt-default"
-            accessibilityRole="radio"
-            accessibilityState={{
-              checked: globalRealtimeSelection === null,
-              disabled: controlsDisabled,
-            }}
-            disabled={controlsDisabled}
-            onPress={() => void persistGlobal({ realtimeSelection: null })}
-            style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
-            testID="settings.voice.realtime.default"
-          >
-            <View style={styles.rowTextGroup}>
-              <Text style={styles.rowTitle}>{t('message.voiceCall.settings.followDefault')}</Text>
-              <Text style={styles.rowSubtitle} numberOfLines={2}>
-                {t('message.voiceCall.settings.followDefaultHint', { model: defaultLabel })}
-              </Text>
-            </View>
-            {globalRealtimeSelection === null ? (
-              <Check size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textPrimary} />
-            ) : null}
-          </Pressable>
-          {visibleRealtimeModels.map((model) => {
-            const key = remoteVoiceModelKey(model);
-            const selected = selectedKey === key;
-            const subtitle = formatRealtimeModelSubtitle(model);
-            return (
+        {hasRecommendedTiers ? (
+          <>
+            <SettingsGroup
+              title={t('settings.voice.realtimeModelTitle')}
+              footer={t('message.voiceCall.settings.byokDesktopHint', {
+                device: activeDevice?.name ?? '',
+              })}
+            >
+              {standardTierModel ? (
+                <Pressable
+                  key="rt-tier-standard"
+                  accessibilityRole="radio"
+                  accessibilityState={{
+                    checked: !isCustomRealtime && activeRealtimeTier === 'standard',
+                    disabled: controlsDisabled,
+                  }}
+                  disabled={controlsDisabled}
+                  onPress={() => {
+                    setCustomTierOpen(false);
+                    void persistGlobal({ realtimeTier: 'standard' });
+                  }}
+                  style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                  testID="settings.voice.realtime.tier.standard"
+                >
+                  <View style={styles.rowTextGroup}>
+                    <Text style={styles.rowTitle}>
+                      {t('settings.voice.realtimeTierStandard')}
+                    </Text>
+                    <Text style={styles.rowSubtitle} numberOfLines={2}>
+                      {formatRealtimeTierSubtitle(standardTierModel)}
+                    </Text>
+                  </View>
+                  {!isCustomRealtime && activeRealtimeTier === 'standard' ? (
+                    <Check
+                      size={iconSize.md}
+                      strokeWidth={iconStroke.medium}
+                      color={colors.textPrimary}
+                    />
+                  ) : null}
+                </Pressable>
+              ) : null}
+              {proTierModel ? (
+                <Pressable
+                  key="rt-tier-pro"
+                  accessibilityRole="radio"
+                  accessibilityState={{
+                    checked: !isCustomRealtime && activeRealtimeTier === 'pro',
+                    disabled: controlsDisabled,
+                  }}
+                  disabled={controlsDisabled}
+                  onPress={() => {
+                    setCustomTierOpen(false);
+                    void persistGlobal({ realtimeTier: 'pro' });
+                  }}
+                  style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                  testID="settings.voice.realtime.tier.pro"
+                >
+                  <View style={styles.rowTextGroup}>
+                    <Text style={styles.rowTitle}>{t('settings.voice.realtimeTierPro')}</Text>
+                    <Text style={styles.rowSubtitle} numberOfLines={2}>
+                      {formatRealtimeTierSubtitle(proTierModel)}
+                    </Text>
+                  </View>
+                  {!isCustomRealtime && activeRealtimeTier === 'pro' ? (
+                    <Check
+                      size={iconSize.md}
+                      strokeWidth={iconStroke.medium}
+                      color={colors.textPrimary}
+                    />
+                  ) : null}
+                </Pressable>
+              ) : null}
               <Pressable
-                key={`rt-${key}`}
+                key="rt-tier-custom"
                 accessibilityRole="radio"
-                accessibilityState={{ checked: selected, disabled: controlsDisabled }}
+                accessibilityState={{
+                  checked: isCustomRealtime,
+                  disabled: controlsDisabled,
+                }}
                 disabled={controlsDisabled}
-                onPress={() =>
-                  void persistGlobal({
-                    realtimeSelection: buildSelectionForModel(
-                      model,
-                      data?.previousSelection ?? globalRealtimeSelection,
-                    ),
-                  })
-                }
+                onPress={() => {
+                  const prev = data?.previousSelection;
+                  const prevValid =
+                    prev &&
+                    !isCindyGatewayAlias(prev.providerId, prev.modelId) &&
+                    findRemoteVoiceModel(realtimeModels, prev);
+                  if (prev && prevValid) {
+                    void persistGlobal({ realtimeSelection: prev });
+                    return;
+                  }
+                  const isNonAlias = (model: RemoteVoiceCallModelOption) =>
+                    !isCindyGatewayAlias(model.providerId, model.id);
+                  const fallbackModel =
+                    (activeRealtimeModel && isNonAlias(activeRealtimeModel)
+                      ? activeRealtimeModel
+                      : undefined) ?? visibleRealtimeModels.find(isNonAlias);
+                  if (fallbackModel) {
+                    void persistGlobal({
+                      realtimeSelection: buildSelectionForModel(
+                        fallbackModel,
+                        data?.previousSelection ?? globalRealtimeSelection,
+                      ),
+                    });
+                  } else {
+                    setCustomTierOpen(true);
+                  }
+                }}
                 style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
-                testID={`settings.voice.realtime.model.${model.id}`}
+                testID="settings.voice.realtime.tier.custom"
               >
                 <View style={styles.rowTextGroup}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {formatRealtimeModelTitle(model)}
+                  <Text style={styles.rowTitle}>{t('settings.voice.realtimeTierCustom')}</Text>
+                  <Text style={styles.rowSubtitle} numberOfLines={2}>
+                    {t('settings.voice.realtimeTierCustomHint')}
                   </Text>
-                  {subtitle ? (
-                    <Text style={styles.rowSubtitle}>{subtitle}</Text>
-                  ) : null}
                 </View>
-                {selected ? (
+                {isCustomRealtime ? (
                   <Check
                     size={iconSize.md}
                     strokeWidth={iconStroke.medium}
@@ -599,9 +726,131 @@ export default function VoiceSettingsScreen() {
                   />
                 ) : null}
               </Pressable>
-            );
-          })}
-        </SettingsGroup>
+            </SettingsGroup>
+
+            {isCustomRealtime ? (
+              <SettingsGroup
+                title={t('settings.voice.realtimeCustomModelTitle')}
+                testID="settings.voice.realtime.customModels"
+              >
+                {visibleRealtimeModels.map((model) => {
+                  const key = remoteVoiceModelKey(model);
+                  const selected = selectedKey === key;
+                  const subtitle = formatRealtimeModelSubtitle(model);
+                  return (
+                    <Pressable
+                      key={`rt-${key}`}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected, disabled: controlsDisabled }}
+                      disabled={controlsDisabled}
+                      onPress={() =>
+                        void persistGlobal({
+                          realtimeSelection: buildSelectionForModel(
+                            model,
+                            data?.previousSelection ?? globalRealtimeSelection,
+                          ),
+                        })
+                      }
+                      style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                      testID={`settings.voice.realtime.model.${model.id}`}
+                    >
+                      <View style={styles.rowTextGroup}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>
+                          {formatRealtimeModelTitle(model)}
+                        </Text>
+                        {subtitle ? (
+                          <Text style={styles.rowSubtitle}>{subtitle}</Text>
+                        ) : null}
+                      </View>
+                      {selected ? (
+                        <Check
+                          size={iconSize.md}
+                          strokeWidth={iconStroke.medium}
+                          color={colors.textPrimary}
+                        />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </SettingsGroup>
+            ) : null}
+          </>
+        ) : (
+          <SettingsGroup
+            title={t('settings.voice.realtimeModelTitle')}
+            footer={
+              visibleRealtimeModels.length === 0
+                ? t('message.voiceCall.settings.noModelsHint', {
+                    device: activeDevice?.name ?? '',
+                  })
+                : t('message.voiceCall.settings.byokDesktopHint', {
+                    device: activeDevice?.name ?? '',
+                  })
+            }
+          >
+            <Pressable
+              key="rt-default"
+              accessibilityRole="radio"
+              accessibilityState={{
+                checked: globalRealtimeSelection === null,
+                disabled: controlsDisabled,
+              }}
+              disabled={controlsDisabled}
+              onPress={() => void persistGlobal({ realtimeSelection: null })}
+              style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+              testID="settings.voice.realtime.default"
+            >
+              <View style={styles.rowTextGroup}>
+                <Text style={styles.rowTitle}>{t('message.voiceCall.settings.followDefault')}</Text>
+                <Text style={styles.rowSubtitle} numberOfLines={2}>
+                  {t('message.voiceCall.settings.followDefaultHint', { model: defaultLabel })}
+                </Text>
+              </View>
+              {globalRealtimeSelection === null ? (
+                <Check size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textPrimary} />
+              ) : null}
+            </Pressable>
+            {visibleRealtimeModels.map((model) => {
+              const key = remoteVoiceModelKey(model);
+              const selected = selectedKey === key;
+              const subtitle = formatRealtimeModelSubtitle(model);
+              return (
+                <Pressable
+                  key={`rt-${key}`}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected, disabled: controlsDisabled }}
+                  disabled={controlsDisabled}
+                  onPress={() =>
+                    void persistGlobal({
+                      realtimeSelection: buildSelectionForModel(
+                        model,
+                        data?.previousSelection ?? globalRealtimeSelection,
+                      ),
+                    })
+                  }
+                  style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                  testID={`settings.voice.realtime.model.${model.id}`}
+                >
+                  <View style={styles.rowTextGroup}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {formatRealtimeModelTitle(model)}
+                    </Text>
+                    {subtitle ? (
+                      <Text style={styles.rowSubtitle}>{subtitle}</Text>
+                    ) : null}
+                  </View>
+                  {selected ? (
+                    <Check
+                      size={iconSize.md}
+                      strokeWidth={iconStroke.medium}
+                      color={colors.textPrimary}
+                    />
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </SettingsGroup>
+        )}
 
         {activeRealtimeSelection && activeRealtimeModel && !activeRealtimeModel.protocolLocked ? (
           <SettingsGroup title={t('message.voiceCall.settings.protocolSection')}>
@@ -632,7 +881,7 @@ export default function VoiceSettingsScreen() {
           </SettingsGroup>
         ) : null}
 
-        {activeRealtimeSelection ? (
+        {activeRealtimeSelection && activeRealtimeModel?.realtimeVoice !== null ? (
           <SettingsGroup title={t('message.voiceCall.settings.voiceSection')}>
             {realtimeVoiceOptions.map((option) => {
               const selected = currentVoice === option.id;
@@ -657,7 +906,7 @@ export default function VoiceSettingsScreen() {
                 </Pressable>
               );
             })}
-            {hasCustomVoice ? (
+            {!realtimeGuideManaged && hasCustomVoice ? (
               <View key="rt-voice-custom" style={styles.radioRow}>
                 <View style={styles.rowTextGroup}>
                   <Text style={styles.rowTitle}>{currentVoice}</Text>
@@ -668,7 +917,7 @@ export default function VoiceSettingsScreen() {
                 <Check size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textPrimary} />
               </View>
             ) : null}
-            <Pressable
+            {!realtimeGuideManaged ? <Pressable
               key="rt-voice-manual"
               accessibilityRole="button"
               disabled={controlsDisabled}
@@ -681,11 +930,11 @@ export default function VoiceSettingsScreen() {
               <Text style={styles.secondaryAction}>
                 {t('message.voiceCall.settings.manualVoice')}
               </Text>
-            </Pressable>
+            </Pressable> : null}
           </SettingsGroup>
         ) : null}
 
-        {realtimeManualOpen && activeRealtimeSelection ? (
+        {!realtimeGuideManaged && realtimeManualOpen && activeRealtimeSelection ? (
           <View style={styles.manualRow}>
             <TextInput
               accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}
@@ -717,11 +966,11 @@ export default function VoiceSettingsScreen() {
           </View>
         ) : null}
 
-        {supportsRealtimeSpeed(activeRealtimeSelection) ? (
+        {(realtimeGuideManaged ? realtimeGuideSpeed : supportsRealtimeSpeed(activeRealtimeSelection)) ? (
           <SettingsGroup title={t('settings.voice.speedTitle')}>
             <View key="rt-speed" style={styles.chipRow}>
-              {VOICE_SPEED_PRESETS.map((speed) => {
-                const active = (activeRealtimeSelection?.speed ?? 1) === speed;
+              {realtimeSpeedPresets.map((speed) => {
+                const active = (activeRealtimeSelection?.speed ?? realtimeGuideSpeed?.default ?? 1) === speed;
                 return (
                   <Pressable
                     key={`rt-speed-${speed}`}
@@ -1000,344 +1249,309 @@ export default function VoiceSettingsScreen() {
   };
 
   return (
-    <SafeAreaView
-      edges={simpleScrollScreenSafeAreaEdges()}
-      style={styles.safeArea}
-      testID="settings.voice.screen"
+    <SettingsSubpage
+      headerRight={
+        activeDevice?.online ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('message.voiceCall.settings.refresh')}
+            disabled={loading || saving}
+            hitSlop={spacing.sm}
+            onPress={() => void loadSettings()}
+            style={({ pressed }) => [
+              styles.headerAction,
+              (loading || saving) && styles.disabled,
+              pressed && styles.pressed,
+            ]}
+            testID="settings.voice.refreshButton"
+          >
+            <RefreshCw
+              size={iconSize.sm}
+              strokeWidth={iconStroke.regular}
+              color={colors.textSecondary}
+            />
+          </Pressable>
+        ) : undefined
+      }
+      keyboardShouldPersistTaps="handled"
+      testID="settings.voice"
+      title={t('settings.voice.screenTitle')}
     >
-      <WallpaperBackdrop scope="app" />
-      <SimpleStackHeader
-        scrollEdge
-        backTestID="settings.voice.backButton"
-        onBack={() => goBackGuarded(router)}
-        right={
-          activeDevice?.online ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('message.voiceCall.settings.refresh')}
-              disabled={loading || saving}
-              hitSlop={spacing.sm}
-              onPress={() => void loadSettings()}
-              style={({ pressed }) => [
-                styles.headerAction,
-                (loading || saving) && styles.disabled,
-                pressed && styles.pressed,
-              ]}
-              testID="settings.voice.refreshButton"
-            >
-              <RefreshCw
-                size={iconSize.sm}
-                strokeWidth={iconStroke.regular}
-                color={colors.textSecondary}
-              />
-            </Pressable>
-          ) : undefined
-        }
-        title={t('settings.voice.screenTitle')}
-        titleTestID="settings.voice.title"
-      />
-
-      <SettingsCardFill.Provider
-        value={
-          wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)
-        }
-      >
-        <ScrollView
-          {...simpleScrollInsetProps}
-          contentContainerStyle={[
-            styles.content,
-            floatingTopInset > 0 && { paddingTop: spacing.lg + floatingTopInset },
-          ]}
-          keyboardShouldPersistTaps="handled"
-          testID="settings.voice.scroll"
+      {desktopDevices.length > 1 ? (
+        <SettingsGroup
+          title={t('settings.voice.hostSection')}
+          footer={t('settings.voice.hostHint')}
         >
-          {desktopDevices.length > 1 ? (
-            <SettingsGroup
-              title={t('settings.voice.hostSection')}
-              footer={t('settings.voice.hostHint')}
+          {desktopDevices.map((host) => {
+            const selected = activeDevice?.deviceId === host.deviceId;
+            return (
+              <Pressable
+                key={`host-${host.deviceId}`}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected }}
+                onPress={() => setSelectedDeviceId(host.deviceId)}
+                style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                testID={`settings.voice.host.${host.deviceId}`}
+              >
+                <View style={styles.rowTextGroup}>
+                  <Text style={styles.rowTitle} numberOfLines={1}>
+                    {host.name}
+                  </Text>
+                  <Text style={styles.rowSubtitle}>
+                    {host.online
+                      ? t('settings.voice.hostOnline')
+                      : t('settings.voice.hostOffline')}
+                  </Text>
+                </View>
+                {selected ? (
+                  <Check
+                    size={iconSize.md}
+                    strokeWidth={iconStroke.medium}
+                    color={colors.textPrimary}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </SettingsGroup>
+      ) : null}
+
+      {errorKind === 'offline' ? (
+        <View style={styles.banner}>
+          <Text style={styles.bannerText}>
+            {activeDevice
+              ? t('message.voiceCall.settings.offline', { device: activeDevice.name })
+              : t('settings.voice.noOnlineHost')}
+          </Text>
+        </View>
+      ) : errorKind === 'unsupported_host' ? (
+        <View style={styles.banner}>
+          <Text style={styles.bannerText}>
+            {t('message.voiceCall.settings.hostUpgrade', {
+              device: activeDevice?.name ?? '',
+            })}
+          </Text>
+        </View>
+      ) : errorKind === 'failed' ? (
+        <View style={styles.banner} accessibilityRole="alert">
+          <Text style={styles.errorText}>{t('message.voiceCall.settings.loadFailed')}</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void loadSettings()}
+            style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.retryButtonLabel}>
+              {t('message.voiceCall.settings.retry')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {saveError ? (
+        <View style={styles.banner} accessibilityRole="alert">
+          <Text style={styles.errorText}>{t('message.voiceCall.settings.saveFailed')}</Text>
+        </View>
+      ) : null}
+
+      {loading && !data ? (
+        <View style={styles.loadingBox}>
+          <ActivityIndicator color={colors.textSecondary} />
+        </View>
+      ) : data ? (
+        <>
+          <SettingsGroup
+            title={t('settings.voice.conversationModeTitle')}
+            footer={t('settings.voice.conversationModeHint')}
+            titleAccessory={
+              saving ? <ActivityIndicator size="small" color={colors.textSecondary} /> : null
+            }
+          >
+            {(
+              [
+                {
+                  id: 'realtime' as const,
+                  title: t('message.voiceCall.settings.modeRealtime'),
+                  subtitle: t('message.voiceCall.settings.modeRealtimeShort'),
+                },
+                {
+                  id: 'speech' as const,
+                  title: t('message.voiceCall.settings.modeSpeech'),
+                  subtitle: t('message.voiceCall.settings.modeSpeechShort'),
+                },
+              ] as const
+            ).filter(option => hasRealtime || option.id === 'speech').map((option) => {
+              const selected = globalMode === option.id;
+              return (
+                <Pressable
+                  key={`mode-${option.id}`}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected, disabled: controlsDisabled }}
+                  disabled={controlsDisabled}
+                  onPress={() => void persistGlobal({ mode: option.id })}
+                  style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                  testID={`settings.voice.mode.${option.id}`}
+                >
+                  <View style={styles.rowTextGroup}>
+                    <Text style={styles.rowTitle}>{option.title}</Text>
+                    <Text style={styles.rowSubtitle} numberOfLines={2}>
+                      {option.subtitle}
+                    </Text>
+                  </View>
+                  {selected ? (
+                    <Check
+                      size={iconSize.md}
+                      strokeWidth={iconStroke.medium}
+                      color={colors.textPrimary}
+                    />
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </SettingsGroup>
+
+          {globalMode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
+
+          {hasRealtime ? <SettingsGroup footer={t('settings.voice.secondaryModeHint')}>
+            <Pressable
+              key="secondary-toggle"
+              accessibilityRole="button"
+              accessibilityState={{ expanded: secondaryExpanded }}
+              onPress={() => setSecondaryExpanded((prev) => !prev)}
+              style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+              testID="settings.voice.secondaryToggle"
             >
-              {desktopDevices.map((host) => {
-                const selected = activeDevice?.deviceId === host.deviceId;
-                return (
-                  <Pressable
-                    key={`host-${host.deviceId}`}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: selected }}
-                    onPress={() => setSelectedDeviceId(host.deviceId)}
-                    style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
-                    testID={`settings.voice.host.${host.deviceId}`}
-                  >
-                    <View style={styles.rowTextGroup}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>
-                        {host.name}
-                      </Text>
-                      <Text style={styles.rowSubtitle}>
-                        {host.online
-                          ? t('settings.voice.hostOnline')
-                          : t('settings.voice.hostOffline')}
-                      </Text>
-                    </View>
-                    {selected ? (
-                      <Check
-                        size={iconSize.md}
-                        strokeWidth={iconStroke.medium}
-                        color={colors.textPrimary}
-                      />
-                    ) : null}
-                  </Pressable>
-                );
-              })}
+              <Text style={styles.rowTitle}>
+                {secondaryMode === 'speech'
+                  ? t('settings.voice.configureSpeechFallback')
+                  : t('settings.voice.configureRealtimeFallback')}
+              </Text>
+              {secondaryExpanded ? (
+                <ChevronUp
+                  size={iconSize.sm}
+                  strokeWidth={iconStroke.regular}
+                  color={colors.textTertiary}
+                />
+              ) : (
+                <ChevronDown
+                  size={iconSize.sm}
+                  strokeWidth={iconStroke.regular}
+                  color={colors.textTertiary}
+                />
+              )}
+            </Pressable>
+          </SettingsGroup> : null}
+
+          {hasRealtime && secondaryExpanded
+            ? secondaryMode === 'speech'
+              ? renderSpeechConfig()
+              : renderRealtimeConfig()
+            : null}
+
+          {typeof data.playInteractionSound === 'boolean' ||
+          typeof data.openingGreeting === 'boolean' ? (
+            <SettingsGroup
+              title={t('settings.voice.callPromptsTitle')}
+              footer={t('settings.voice.callPromptsHint')}
+              testID="settings.voice.callPromptsGroup"
+            >
+              {typeof data.playInteractionSound === 'boolean' ? (
+                <SettingsSwitchRow
+                  key="call-interaction-sound"
+                  accessibilityLabel={t('settings.voice.interactionSound')}
+                  disabled={controlsDisabled}
+                  label={t('settings.voice.interactionSound')}
+                  onValueChange={(next) => void persistGlobal({ playInteractionSound: next })}
+                  switchTestID="settings.voice.interactionSoundSwitch"
+                  testID="settings.voice.interactionSoundRow"
+                  value={data.playInteractionSound}
+                />
+              ) : null}
+              {typeof data.openingGreeting === 'boolean' ? (
+                <SettingsSwitchRow
+                  key="call-opening-greeting"
+                  accessibilityLabel={t('settings.voice.openingGreeting')}
+                  disabled={controlsDisabled}
+                  label={t('settings.voice.openingGreeting')}
+                  onValueChange={(next) => void persistGlobal({ openingGreeting: next })}
+                  switchTestID="settings.voice.openingGreetingSwitch"
+                  testID="settings.voice.openingGreetingRow"
+                  value={data.openingGreeting}
+                />
+              ) : null}
             </SettingsGroup>
           ) : null}
 
-          {errorKind === 'offline' ? (
-            <View style={styles.banner}>
-              <Text style={styles.bannerText}>
-                {activeDevice
-                  ? t('message.voiceCall.settings.offline', { device: activeDevice.name })
-                  : t('settings.voice.noOnlineHost')}
-              </Text>
-            </View>
-          ) : errorKind === 'unsupported_host' ? (
-            <View style={styles.banner}>
-              <Text style={styles.bannerText}>
-                {t('message.voiceCall.settings.hostUpgrade', {
-                  device: activeDevice?.name ?? '',
-                })}
-              </Text>
-            </View>
-          ) : errorKind === 'failed' ? (
-            <View style={styles.banner} accessibilityRole="alert">
-              <Text style={styles.errorText}>{t('message.voiceCall.settings.loadFailed')}</Text>
+          {hasAnyGlobalOverride ? (
+            <SettingsGroup>
               <Pressable
+                key="restore-defaults"
                 accessibilityRole="button"
-                onPress={() => void loadSettings()}
-                style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+                disabled={controlsDisabled}
+                onPress={() =>
+                  void persistGlobal({
+                    mode: null,
+                    realtimeSelection: null,
+                    speechSelection: null,
+                    sentencePlayback: null,
+                    ...(typeof data.openingGreeting === 'boolean'
+                      ? { openingGreeting: null }
+                      : {}),
+                  })
+                }
+                style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
+                testID="settings.voice.restoreDefaults"
               >
-                <Text style={styles.retryButtonLabel}>
-                  {t('message.voiceCall.settings.retry')}
+                <Text style={styles.secondaryAction}>
+                  {t('settings.voice.restoreDefaults')}
                 </Text>
               </Pressable>
-            </View>
+            </SettingsGroup>
           ) : null}
+        </>
+      ) : null}
 
-          {saveError ? (
-            <View style={styles.banner} accessibilityRole="alert">
-              <Text style={styles.errorText}>{t('message.voiceCall.settings.saveFailed')}</Text>
-            </View>
-          ) : null}
-
-          {loading && !data ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator color={colors.textSecondary} />
-            </View>
-          ) : data ? (
-            <>
-              <SettingsGroup
-                title={t('settings.voice.conversationModeTitle')}
-                footer={t('settings.voice.conversationModeHint')}
-                titleAccessory={
-                  saving ? <ActivityIndicator size="small" color={colors.textSecondary} /> : null
-                }
-              >
-                {(
-                  [
-                    {
-                      id: 'realtime' as const,
-                      title: t('message.voiceCall.settings.modeRealtime'),
-                      subtitle: t('message.voiceCall.settings.modeRealtimeShort'),
-                    },
-                    {
-                      id: 'speech' as const,
-                      title: t('message.voiceCall.settings.modeSpeech'),
-                      subtitle: t('message.voiceCall.settings.modeSpeechShort'),
-                    },
-                  ] as const
-                ).map((option) => {
-                  const selected = globalMode === option.id;
-                  return (
-                    <Pressable
-                      key={`mode-${option.id}`}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked: selected, disabled: controlsDisabled }}
-                      disabled={controlsDisabled}
-                      onPress={() => void persistGlobal({ mode: option.id })}
-                      style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
-                      testID={`settings.voice.mode.${option.id}`}
-                    >
-                      <View style={styles.rowTextGroup}>
-                        <Text style={styles.rowTitle}>{option.title}</Text>
-                        <Text style={styles.rowSubtitle} numberOfLines={2}>
-                          {option.subtitle}
-                        </Text>
-                      </View>
-                      {selected ? (
-                        <Check
-                          size={iconSize.md}
-                          strokeWidth={iconStroke.medium}
-                          color={colors.textPrimary}
-                        />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </SettingsGroup>
-
-              {globalMode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
-
-              <SettingsGroup footer={t('settings.voice.secondaryModeHint')}>
-                <Pressable
-                  key="secondary-toggle"
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: secondaryExpanded }}
-                  onPress={() => setSecondaryExpanded((prev) => !prev)}
-                  style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
-                  testID="settings.voice.secondaryToggle"
-                >
-                  <Text style={styles.rowTitle}>
-                    {secondaryMode === 'speech'
-                      ? t('settings.voice.configureSpeechFallback')
-                      : t('settings.voice.configureRealtimeFallback')}
-                  </Text>
-                  {secondaryExpanded ? (
-                    <ChevronUp
-                      size={iconSize.sm}
-                      strokeWidth={iconStroke.regular}
-                      color={colors.textTertiary}
-                    />
-                  ) : (
-                    <ChevronDown
-                      size={iconSize.sm}
-                      strokeWidth={iconStroke.regular}
-                      color={colors.textTertiary}
-                    />
-                  )}
-                </Pressable>
-              </SettingsGroup>
-
-              {secondaryExpanded
-                ? secondaryMode === 'speech'
-                  ? renderSpeechConfig()
-                  : renderRealtimeConfig()
-                : null}
-
-              {typeof data.playInteractionSound === 'boolean' ||
-              typeof data.openingGreeting === 'boolean' ? (
-                <SettingsGroup
-                  title={t('settings.voice.callPromptsTitle')}
-                  footer={t('settings.voice.callPromptsHint')}
-                  testID="settings.voice.callPromptsGroup"
-                >
-                  {typeof data.playInteractionSound === 'boolean' ? (
-                    <SettingsSwitchRow
-                      key="call-interaction-sound"
-                      accessibilityLabel={t('settings.voice.interactionSound')}
-                      disabled={controlsDisabled}
-                      label={t('settings.voice.interactionSound')}
-                      onValueChange={(next) => void persistGlobal({ playInteractionSound: next })}
-                      switchTestID="settings.voice.interactionSoundSwitch"
-                      testID="settings.voice.interactionSoundRow"
-                      value={data.playInteractionSound}
-                    />
-                  ) : null}
-                  {typeof data.openingGreeting === 'boolean' ? (
-                    <SettingsSwitchRow
-                      key="call-opening-greeting"
-                      accessibilityLabel={t('settings.voice.openingGreeting')}
-                      disabled={controlsDisabled}
-                      label={t('settings.voice.openingGreeting')}
-                      onValueChange={(next) => void persistGlobal({ openingGreeting: next })}
-                      switchTestID="settings.voice.openingGreetingSwitch"
-                      testID="settings.voice.openingGreetingRow"
-                      value={data.openingGreeting}
-                    />
-                  ) : null}
-                </SettingsGroup>
-              ) : null}
-
-              {hasAnyGlobalOverride ? (
-                <SettingsGroup>
-                  <Pressable
-                    key="restore-defaults"
-                    accessibilityRole="button"
-                    disabled={controlsDisabled}
-                    onPress={() =>
-                      void persistGlobal({
-                        mode: null,
-                        realtimeSelection: null,
-                        speechSelection: null,
-                        sentencePlayback: null,
-                        ...(typeof data.openingGreeting === 'boolean'
-                          ? { openingGreeting: null }
-                          : {}),
-                      })
-                    }
-                    style={({ pressed }) => [styles.radioRow, pressed && styles.pressed]}
-                    testID="settings.voice.restoreDefaults"
-                  >
-                    <Text style={styles.secondaryAction}>
-                      {t('settings.voice.restoreDefaults')}
-                    </Text>
-                  </Pressable>
-                </SettingsGroup>
-              ) : null}
-            </>
-          ) : null}
-
-          <SettingsGroup
-            title={t('settings.voice.sharedSectionTitle')}
-            footer={t('settings.voice.sharedSectionHint')}
-            testID="settings.voice.sharedGroup"
-          >
-            <ActionInfoRow
-              key="voice-dictionary"
-              accessibilityLabel={t('settings.voiceDictionary.openAccessibility')}
-              label={t('settings.voiceDictionary.label')}
-              onPress={() => router.push('/settings/voice-dictionary')}
-              testID="settings.voice.dictionaryRow"
-              value={t('settings.voiceDictionary.entryCount', {
-                count: dictionaryEntries.length,
-              })}
-            />
-            {speakerFilter.supported ? (
-              <ActionInfoRow
-                key="voice-speaker-filter"
-                accessibilityLabel={t('settings.voiceSpeakerFilter.openAccessibility')}
-                label={t('settings.voiceSpeakerFilter.label')}
-                onPress={() => router.push('/settings/voice-speaker-filter')}
-                testID="settings.voice.speakerFilterRow"
-                value={t(
-                  speakerFilter.enabled
-                    ? 'settings.voiceSpeakerFilter.on'
-                    : 'settings.voiceSpeakerFilter.off',
-                )}
-              />
-            ) : null}
-          </SettingsGroup>
-        </ScrollView>
-      </SettingsCardFill.Provider>
-    </SafeAreaView>
+      <SettingsGroup
+        title={t('settings.voice.sharedSectionTitle')}
+        footer={t('settings.voice.sharedSectionHint')}
+        testID="settings.voice.sharedGroup"
+      >
+        <ActionInfoRow
+          key="voice-dictionary"
+          accessibilityLabel={t('settings.voiceDictionary.openAccessibility')}
+          label={t('settings.voiceDictionary.label')}
+          onPress={() => router.push('/settings/voice-dictionary')}
+          testID="settings.voice.dictionaryRow"
+          value={t('settings.voiceDictionary.entryCount', {
+            count: dictionaryEntries.length,
+          })}
+        />
+        {speakerFilter.supported ? (
+          <ActionInfoRow
+            key="voice-speaker-filter"
+            accessibilityLabel={t('settings.voiceSpeakerFilter.openAccessibility')}
+            label={t('settings.voiceSpeakerFilter.label')}
+            onPress={() => router.push('/settings/voice-speaker-filter')}
+            testID="settings.voice.speakerFilterRow"
+            value={t(
+              speakerFilter.enabled
+                ? 'settings.voiceSpeakerFilter.on'
+                : 'settings.voiceSpeakerFilter.off',
+            )}
+          />
+        ) : null}
+      </SettingsGroup>
+    </SettingsSubpage>
   );
 }
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    safeArea: {
-      backgroundColor: colors.surface,
-      flex: 1,
-    },
     headerAction: {
       alignItems: 'center',
       borderRadius: radius.pill,
       height: 36,
       justifyContent: 'center',
       width: 36,
-    },
-    content: {
-      gap: spacing.xl,
-      paddingBottom: spacing.xxl,
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.lg,
     },
     configStack: {
       gap: spacing.xl,

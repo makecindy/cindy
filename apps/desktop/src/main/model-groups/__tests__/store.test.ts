@@ -101,6 +101,16 @@ describe('model groups store', () => {
     await runtime.refreshAutoModelGroupRoutes();
     expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-new')).toBe(true);
     expect(localViews).toHaveBeenCalledTimes(2);
+
+    localViews.mockRejectedValueOnce(new Error('catalog unavailable'));
+    runtime.invalidateLocalCatalog();
+    await expect(runtime.refreshAutoModelGroupRoutes()).resolves.toBeUndefined();
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.model === 'gpt-new')).toBe(true);
+    await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).rejects.toThrow('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
+    expect(localViews).toHaveBeenCalledTimes(3);
+
+    runtime.invalidateLocalCatalog();
+    await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).resolves.toBeUndefined();
   });
 
   // 测试价值
@@ -441,5 +451,68 @@ describe('model groups store', () => {
     release();
     expect(await nextModels).toContain('gpt-new');
     expect(remoteViews).toHaveBeenCalledTimes(2);
+  });
+
+  // 2026-12-06 auto triage (fingerprint 84885d813b13dea5): with the quota panel closed, every background
+  // overview rebuild refreshed the panel's merged routes and re-read each computer's catalog once a minute.
+  // A display-only caller now passes how old a catalog it can draw from; routing decisions keep the
+  // shared one-minute TTL. Tier: unit, production entry refreshAutoModelGroupRoutes.
+  it('lets a display-only refresh draw from an older remote catalog while routing keeps the shared TTL', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let clock = 300_000;
+    const remoteViews = vi.fn(async () => ({ views: [providerView('openai', 'gpt')], stale: false }));
+    const remotePluginEngines = vi.fn(async () => [] as PluginEngineView[]);
+    let localFails = false;
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => { if (localFails) throw new Error('local catalog unavailable'); return []; },
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ status: 'complete' as const, locations: [{ agentDeviceId: 'peer-mac' }] }),
+      remoteViews,
+      remotePluginEngines,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => clock,
+    });
+    const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    expect(remoteViews).toHaveBeenCalledTimes(1);
+    // Display-only refreshes every 20s for nine minutes: the ten-minute bound keeps the catalog.
+    for (let i = 0; i < 27; i++) {
+      clock += 20_000;
+      await runtime.refreshAutoModelGroupRoutes({ remoteMaxAgeMs: 10 * 60_000 });
+      await settle();
+    }
+    expect(remoteViews).toHaveBeenCalledTimes(1);
+    expect(remotePluginEngines).toHaveBeenCalledTimes(1);
+    // A routing refresh without a bound still reads once the shared one-minute TTL has passed.
+    await runtime.refreshAutoModelGroupRoutes();
+    await settle();
+    expect(remoteViews).toHaveBeenCalledTimes(2);
+    // A bound below the shared TTL does not shorten it.
+    clock += 30_000;
+    await runtime.refreshAutoModelGroupRoutes({ remoteMaxAgeMs: 1_000 });
+    await settle();
+    expect(remoteViews).toHaveBeenCalledTimes(2);
+    // Past the display bound, the display-only refresh reads again.
+    clock += 10 * 60_000;
+    await runtime.refreshAutoModelGroupRoutes({ remoteMaxAgeMs: 10 * 60_000 });
+    await settle();
+    expect(remoteViews).toHaveBeenCalledTimes(3);
+    // A failed local read starts no remote read, fresh or reused; a caller that needs the local catalog gets the error.
+    localFails = true;
+    clock += 10 * 60_000;
+    await runtime.refreshAutoModelGroupRoutes({ remoteMaxAgeMs: 10 * 60_000 });
+    await settle();
+    await runtime.refreshAutoModelGroupRoutes();
+    await settle();
+    await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).rejects.toThrow('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
+    await settle();
+    expect(remoteViews).toHaveBeenCalledTimes(3);
   });
 });

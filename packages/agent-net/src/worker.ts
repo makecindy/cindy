@@ -163,8 +163,15 @@ port.on('message', (message) => {
   if (!socket) return;
   if (sessionMessage?.(message)) return;
   if (message.type === 'frame') {
-    try { socket.send(message.frame); } catch (error) { send({ type: 'failed', code: code(error) }); }
+    try {
+      if (message.wireGuard) socket.sendGuarded(message.frame, message.wireGuard);
+      else socket.send(message.frame, message.handoffOnClose === true);
+    } catch (error) { send({ type: 'failed', code: code(error) }); }
     finally { send({ type: 'ack', bytes: message.bytes }); snapshot(); }
+  }
+  if (message.type === 'scrub-pending') {
+    socket.scrubUnauthorizedPending();
+    snapshot();
   }
   if (message.type === 'renew') void socket.replaceClient(client(message.client)).then(() => send({ type: 'renewed', id: message.id }),
     (error) => send({ type: 'renewed', id: message.id, code: code(error) }));

@@ -395,6 +395,13 @@
     "failed": "Halaman interaktif gagal diaktifkan. Periksa koneksi dan versi Plugin lalu coba lagi."
   },
   "openLinkHost": "Buka {{host}}",
+  "structuredStatusRunning": "Berjalan",
+  "structuredStatusQueued": "Dalam antrean",
+  "structuredStatusSuccess": "Berhasil",
+  "structuredStatusFailure": "Gagal",
+  "structuredStatusWaiting": "Menunggu",
+  "structuredStatusCancelled": "Dibatalkan",
+  "structuredStatusSkipped": "Dilewati",
   "prStatus": {
     "checksFailed": "Gagal",
     "checksPending": "Sedang berjalan",
@@ -423,6 +430,18 @@
   "market": {
     "title": "Pasar Plugin",
     "installDestination": "Pasang di: {{device}}",
+    "categories": {
+      "label": "Filter plugin menurut kategori",
+      "all": "Semua kategori",
+      "productivity": "Produktivitas",
+      "communication": "Komunikasi",
+      "creative": "Kreasi",
+      "knowledge": "Pencarian & pengetahuan",
+      "development": "Pengembangan",
+      "assistant": "Asisten AI",
+      "lifestyle": "Gaya hidup",
+      "other": "Lainnya"
+    },
     "filterLabel": "Filter Plugin berdasarkan sumber",
     "filter": {
       "all": "Semua",

@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "From “",
+    "metaSuffix": "” · Redacted",
+    "recordingInfo": "Connection/audio diagnostics only, no chats. Up to {{mb}} MB, {{days}} days.",
+    "recordingStatus": "Recording · {{size}}",
+    "reproduceHint": "Reproduce the issue, then tap “Reproduced, upload” here",
+    "estimateSize": "About {{size}} KB",
+    "recent": "Last 30 min",
+    "all": "All ({{days}} days)",
+    "reproducedUpload": "Reproduced, upload",
+    "autoClose": "Automatically stop recording after 24 hours",
+    "noUpload": "Don’t upload",
+    "noThanks": "Not now",
+    "enable": "Enable recording",
+    "upload": "Upload",
+    "working": "Preparing…",
+    "uploading": "Uploading…",
+    "sending": "Sending to task…",
+    "failed": "Couldn't finish. Try again.",
+    "retry": "Retry",
+    "messageRecent": "Mobile diagnostic logs (last 30 minutes)",
+    "messageAll": "Mobile diagnostic logs (all records)",
+    "messageSinceEnabled": "Mobile diagnostic logs (since recording started)",
+    "fileName": "Mobile diagnostic logs {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Install",
     "installSourceUnverified": "This computer didn’t share the repository for this custom marketplace, so it can’t be installed from your phone. You can update Cindy on that computer, refresh this marketplace and have the Agent try again; here you can only deny it. To install, confirm on the computer.",
@@ -171,6 +196,10 @@
     "fallback": {
       "title": "Remote Request Needs Attention",
       "label": "Request"
+    },
+    "phone_diagnostics": {
+      "title": "Phone diagnostic logs",
+      "label": "Diagnostics"
     },
     "input_handoff": {
       "title": "Input Handoff Needed",
@@ -373,14 +402,14 @@
     "codeField": "Verification code",
     "filledHint": "Already has content. Leave empty to keep it.",
     "record": {
-      "doneOn_one": "Owner finished {{count}} input step on {{device}}",
-      "doneOn_other": "Owner finished {{count}} input steps on {{device}}",
-      "doneHost_one": "Owner finished {{count}} input step on the host computer",
-      "doneHost_other": "Owner finished {{count}} input steps on the host computer",
-      "donePhone_one": "Owner finished {{count}} input step on a phone",
-      "donePhone_other": "Owner finished {{count}} input steps on a phone",
-      "doneElsewhere_one": "Owner finished {{count}} input step on another device",
-      "doneElsewhere_other": "Owner finished {{count}} input steps on another device",
+      "doneOn_one": "Finished {{count}} input step on {{device}}",
+      "doneOn_other": "Finished {{count}} input steps on {{device}}",
+      "doneHost_one": "Finished {{count}} input step on the host computer",
+      "doneHost_other": "Finished {{count}} input steps on the host computer",
+      "donePhone_one": "Finished {{count}} input step on a phone",
+      "donePhone_other": "Finished {{count}} input steps on a phone",
+      "doneElsewhere_one": "Finished {{count}} input step on another device",
+      "doneElsewhere_other": "Finished {{count}} input steps on another device",
       "done": "Input handoff finished",
       "nothingToFill": "Nothing to type; handed back to the agent",
       "cancelled": "Input handoff cancelled",

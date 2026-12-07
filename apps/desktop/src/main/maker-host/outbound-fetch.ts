@@ -112,9 +112,10 @@ const warnedOrigins = new Set<string>();
 const proxyDecisionCache = new Map<string, { raw: string | null; expiresAt: number }>();
 let directAgent: UndiciAgent | null = null;
 
-/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优)。 */
+/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优,禁用 H2 防 node:http2 OOM)。 */
 function getDirectAgent(): UndiciAgent {
   directAgent ??= new UndiciAgent({
+    allowH2: false,
     connect: { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS },
   });
   return directAgent;
@@ -429,22 +430,30 @@ function createProxyDispatcher(
     // 自带 connector 无法复用 —— 那时 TLS 段退回默认握手参数。
     const tlsOptions =
       typeof connect === 'function'
-        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS }
+        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS, allowH2: false }
         : {
             ...((connect ?? {}) as Record<string, unknown>),
             ...(targetServername ? { servername: targetServername } : {}),
+            allowH2: false,
           };
     return new UndiciAgent({
       ...agentOptions,
+      allowH2: false,
       connect: createSocks5Connector(proxy, tlsOptions),
     });
   }
+  // 注意：不要在没有 targetServername 时传 `requestTls: { allowH2: false }`。
+  // undici ProxyAgent 在 `this[kRequestTls]` 为真时会直接取 `this[kRequestTls].servername`，
+  // 不再回退到 `opts.servername`，会导致常规代理 HTTPS 请求丢失 TLS SNI。
+  // 顶层 `allowH2: false` 已让 ProxyAgent 走内建的 `kConnectEndpointHTTP1`（固定 HTTP/1.1）。
   return new ProxyAgent({
     ...agentOptions,
+    allowH2: false,
     uri: proxy.url,
     ...(proxy.authHeader ? { token: proxy.authHeader } : {}),
     connect,
-    ...(targetServername ? { requestTls: { servername: targetServername } } : {}),
+    proxyTls: { allowH2: false },
+    ...(targetServername ? { requestTls: { servername: targetServername, allowH2: false } } : {}),
   });
 }
 
@@ -501,6 +510,7 @@ function createPinnedProxyDispatcher(
   addresses: readonly string[],
   beforeRetry: () => void | Promise<void>,
   signal?: AbortSignal,
+  dispatchGate?: () => void,
 ): Dispatcher {
   if (addresses.length === 0) throw new Error(`Unable to resolve hostname: ${upstream.hostname}`);
   const base = createProxyDispatcher(
@@ -548,6 +558,7 @@ function createPinnedProxyDispatcher(
                       return;
                     }
                     try {
+                      dispatchGate?.();
                       dispatchAt(index + 1);
                     } catch (nextError) {
                       handler.onResponseError?.(
@@ -601,7 +612,9 @@ function createPinnedProxyDispatcher(
 /**
  * Agent 在途访问未声明公网目标的单跳出口：沿用 Desktop 的系统/PAC/env 代理判定，
  * 但无论直连还是代理都只连接 SSRF 守门已确认的地址。beforeDispatch 在代理解析与
- * DNS await 之后执行，避免已经结束的 callId 继续真正发包。
+ * DNS await 之后执行，避免已经结束的 callId 继续真正发包。等待 beforeDispatch
+ * 仍会让出微任务；需要准入与派发原子的调用方再传 dispatchGate，它在 fetch（及代理
+ * 换 IP 重派）的同一同步段执行。
  */
 async function guardedOutboundFetch(
   url: string,
@@ -614,6 +627,7 @@ async function guardedOutboundFetch(
     /** Host-owned benchmark-only exception; never allows ULA or private networks. */
     allowBenchmarkFakeIp?: boolean;
   },
+  dispatchGate?: () => void,
 ): Promise<{ response: Response; release: () => Promise<void> }> {
   const upstream = new URL(url);
   // Host-owned, single-target exception. Never inherit it across a redirect.
@@ -639,10 +653,11 @@ async function guardedOutboundFetch(
     ...(proxy
       ? {
           dispatcherFactory: ({ url: guardedUrl, pinned }) =>
-            createPinnedProxyDispatcher(proxy, guardedUrl, pinned.addresses, beforeDispatch, signal),
+            createPinnedProxyDispatcher(proxy, guardedUrl, pinned.addresses, beforeDispatch, signal, dispatchGate),
         }
       : {}),
     beforeDispatch,
+    ...(dispatchGate ? { dispatchGate } : {}),
   });
 }
 
@@ -835,7 +850,7 @@ const outboundFetch = (async (
       : dispatcher;
     return undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never);
   }
-  return followRedirectsThroughProxy(request, dispatcher, signal);
+  return followRedirectsThroughProxy(request, dispatcher, signal, beforeDispatch);
 }) as unknown as (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
@@ -894,21 +909,23 @@ async function followRedirectsThroughProxy(
   request: { url: string; init: Record<string, unknown> },
   initialDispatcher: Dispatcher,
   signal: AbortSignal | undefined,
+  beforeDispatch?: () => void,
 ): Promise<unknown> {
   let url = request.url;
   let method = String(request.init.method ?? 'GET');
   let body = request.init.body as Buffer | undefined;
   const headers = new Headers(request.init.headers as Array<[string, string]>);
-  let dispatcher: Dispatcher | undefined = initialDispatcher;
+  let dispatcher = initialDispatcher;
 
   for (let hop = 0; ; hop += 1) {
+    beforeDispatch?.();
     const res = (await undiciFetch(url as never, {
       method,
       headers: [...headers] as Array<[string, string]>,
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
-      ...(dispatcher ? { dispatcher } : {}),
+      dispatcher,
     } as never)) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
@@ -952,7 +969,8 @@ async function followRedirectsThroughProxy(
     // 3xx 的 body 不会被消费,显式取消以归还连接。
     await res.body?.cancel().catch(() => undefined);
     url = next.href;
-    dispatcher = await resolveOutboundDispatcher(url, { signal });
+    // Node Host does not install Desktop's global HTTP/1.1 dispatcher.
+    dispatcher = (await resolveOutboundDispatcher(url, { signal })) ?? getDirectAgent();
   }
 }
 
@@ -1005,7 +1023,9 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
     init as Parameters<typeof globalThis.fetch>[1],
   );
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (!dispatcher) return undiciFetch(input, init);
+  if (!dispatcher) {
+    return undiciFetch(input, init?.dispatcher ? init : { ...init, dispatcher: getDirectAgent() });
+  }
   const request = await normalizeForUndici(
     input as Parameters<typeof globalThis.fetch>[0],
     init as Parameters<typeof globalThis.fetch>[1],

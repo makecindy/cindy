@@ -16,6 +16,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPa
 import { companionHomes } from '../companion-cloud/homes.js';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { scheduleToCamel } from '../localDb/mapper.js';
 import { readBotSettingsProfile } from '../localDb/ipc/bots.js';
 import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
@@ -23,6 +24,7 @@ import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getMakerIfReady } from '../maker-host/index.js';
+import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { assertDesktopSendDispatched } from '../maker-host/send-outcome.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
@@ -36,6 +38,7 @@ import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
   createGlobalMemoryTidyCoordinator,
+  selectLocalTidyRoute,
   TIDY_MIN_HUMAN_MESSAGES,
   type GlobalMemoryTidyCoordinator,
   type TidyTeammateInput,
@@ -101,15 +104,43 @@ export async function runLegacyTeammateMemoryReviewCleanup(
       await loader.removeSchedule(workingDir, configId);
     },
     async listLegacyReviewSchedules() {
-      return getDbClient().drizzle
-        .select({
-          id: schedules.id,
-          workingDir: schedules.workingDir,
-          targetSessionId: schedules.targetSessionId,
-          projectConfigId: schedules.projectConfigId,
-        })
+      const rows = await getDbClient().drizzle
+        .select()
         .from(schedules)
         .where(eq(schedules.projectConfigId, LEGACY_REVIEW_CONFIG_ID));
+      return rows.map((row) => {
+        const saved = scheduleToCamel(row);
+        return {
+          id: row.id,
+          workingDir: row.workingDir,
+          targetSessionId: row.targetSessionId,
+          projectConfigId: row.projectConfigId,
+          savedDefinition: {
+            name: saved.name,
+            prompt: saved.prompt,
+            cronExpr: saved.cronExpr,
+            timezone: saved.timezone,
+            recurring: saved.recurring,
+            manual: saved.manual,
+            intervalMs: saved.intervalMs,
+            expireAt: saved.expireAt,
+            useWorktree: saved.useWorktree,
+            persistentSession: saved.persistentSession,
+            silentWhenIdle: saved.silentWhenIdle,
+            notify: saved.notify,
+            agentKind: saved.agentKind,
+            modelAgentKind: saved.modelAgentKind,
+            modelAgentDeviceId: saved.modelAgentDeviceId,
+            model: saved.model,
+            providerId: saved.providerId,
+            agentDeviceId: saved.agentDeviceId,
+            effort: saved.effort,
+            fastMode: saved.fastMode,
+            modelGroup: saved.modelGroup,
+            preRunHook: saved.preRunHook,
+          },
+        };
+      });
     },
     async listRunSessionIds(scheduleId: string): Promise<string[]> {
       const rows = await getDbClient().drizzle
@@ -336,14 +367,7 @@ async function hasConcurrentTeammateActivity(
 
 async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  const route = inspected?.current ?? inspected?.available[0]?.route ?? null;
-  if (!route) return null;
-  const agentKind: EngineKind = route.harness === 'claude' ? 'claude-code' : route.harness;
-  return {
-    agentKind,
-    model: route.model,
-    ...(route.providerId ? { providerId: route.providerId } : {}),
-  };
+  return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
 }
 
 // 一次性整理会话不该出现在侧栏：老版本只归档、没隐藏，会在任务列表留下「未启动」空壳。

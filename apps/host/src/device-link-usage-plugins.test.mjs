@@ -7,12 +7,13 @@
  *   coexistence plan A profile-hold refusals.
  * - Bug / rule basis: PR D (feat/host-usage-and-plugins), architecture-invariants §5,
  *   coexistence plan A (profileHold refuses writes while keeping read-only operations allowed),
- *   and lifting Phase 1 usage push filtering.
+ *   lifting Phase 1 usage push filtering, and PR #15677 (Desktop parity: restore quota only for a verified identity).
  * - Coverage gap: device-link.test.mjs previously verified only core session/worktree/pricing
- *   channels and asserted subscription-accounts/api-key:present returned CHANNEL_NOT_ALLOWED.
+ *   channels and asserted subscription-accounts/api-key:present returned CHANNEL_NOT_ALLOWED;
+ *   the held-read regression tests matching, missing, and rotated pool identities.
  * - Minimal failing input: invoking any PR D channel without registration returns CHANNEL_NOT_ALLOWED;
- *   omitting refuseWhileHeld lets a write succeed while a desktop holds the profile.
- * - Tier: Host unit (node:test), single file-level fixture with loopback listen(0) relay and temp profile.
+ *   omitting refuseWhileHeld lets a write succeed while held; an unsigned quota row must not be restored.
+ * - Tier: Host unit (node:test), file-level loopback relay and temp profile; 2.8s run in PR #15677.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -76,7 +77,7 @@ import {
   recordTurnSpend,
   recordXaiSubscriptionUsageSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.ts';
-import { activeOwnerScopeKey } from '../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, beginAppSessionBoundary } from '../../desktop/src/main/appSessionState.ts';
 import { bindUsageBroadcastPorts } from '../../desktop/src/main/usageBroadcastPorts.ts';
 import { setActiveLedgerCurrency } from '../../desktop/src/main/usage/ledgerCurrency.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
@@ -277,7 +278,8 @@ before(async () => {
           return { outcome: 'reset' };
         },
         readAccountIdentity: async (providerId) => {
-          if (onReadCodexAccountIdentity) await onReadCodexAccountIdentity(providerId);
+          const override = await onReadCodexAccountIdentity?.(providerId);
+          if (override) return override;
           return {
             email: providerId?.startsWith('openai-account:') ? 'pooled@example.com' : 'owner@example.com',
             accountId: providerId?.startsWith('openai-account:') ? 'acct-pooled999999' : 'acct-1234567890',
@@ -554,6 +556,24 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(sessionRead.result.state, 'bound');
   assert.equal(sessionRead.result.account.isDefault, true);
 
+  for (const request of [
+    { action: 'read', providerId: 'anthropic' },
+    { action: 'usage', providerId: 'anthropic' },
+    { action: 'session', providerId: 'anthropic', sessionId: 'sess-sub-1' },
+  ]) {
+    let release;
+    onBeforeAccountUsageQueryOneReturn = () => { release ??= beginAppSessionBoundary(); };
+    try {
+      const denied = await controller.invoke('host', { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [request] });
+      assert.ok(release, request.action);
+      assert.equal(denied.ok, false, request.action);
+      assert.match(denied.error.message, /\[PERMISSION_DENIED\]/, request.action);
+    } finally {
+      onBeforeAccountUsageQueryOneReturn = null;
+      release?.();
+    }
+  }
+
   // Host does not dispatch native Claude/Codex tasks through multi-account pools yet, so
   // pool-scheduling & login mutations must reject truthfully with UNSUPPORTED_CAPABILITY.
   const configureUnsupported = await controller.invoke('host', {
@@ -740,6 +760,15 @@ test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 
   assert.equal(composerList.result[0].iconRef, iconTag);
   assert.equal(composerList.result[0].iconDataUrl, undefined, 'known icon must be omitted');
   assert.equal(JSON.stringify(composerList.result).includes('private-plugin-dir'), false);
+
+  const omitIconsComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1, omitIcons: true }],
+  });
+  assert.equal(omitIconsComposerList.ok, true, JSON.stringify(omitIconsComposerList));
+  assert.equal(omitIconsComposerList.result[0].iconRef, iconTag);
+  assert.equal(omitIconsComposerList.result[0].iconDataUrl, undefined, 'omitIcons must skip inline icon');
+  assert.equal(omitIconsComposerList.result[0].manifest.tools?.length, 1);
 
   const badComposer = await controller.invoke('host', {
     channel: GHOST_COMPOSER_LIST_CHANNEL,
@@ -1050,13 +1079,52 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
   assert.equal(sessionScoped.result.primary?.usedPercent, 14);
   assert.equal(sessionScoped.result.nativeAccountPool, true);
 
-  // 2. [P2] Pooled Codex reset redemption refreshes & persists buckets and emits resetAccountId.
-  const pooledLimits = await controller.invoke('host', {
+  const readPooledLimits = () => controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
     args: [`openai-account:${secondaryId}`],
   });
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+  try {
+    const unverified = await readPooledLimits();
+    assert.equal(unverified.ok, true, JSON.stringify(unverified));
+    assert.equal(unverified.result.rateLimits.primary, null, 'a legacy row without a fingerprint does not prove account identity');
+  } finally {
+    held = null;
+  }
+
+  // 2. [P2] Pooled Codex reset redemption refreshes & persists buckets and emits resetAccountId.
+  const pooledLimits = await readPooledLimits();
   assert.equal(pooledLimits.ok, true, JSON.stringify(pooledLimits));
   assert.ok(pooledLimits.result.resetOffer?.idempotencyKey);
+  const pooledStorageKey = accountUsageStorageKey('openai', secondaryId);
+  const pooledRow = () => opened.db.prepare(
+    'SELECT snapshot, updated_at FROM account_usage_snapshots WHERE agent_kind = ?',
+  ).get(pooledStorageKey);
+  const rowAfterLiveRead = pooledRow();
+  const readsAfterLiveRead = codexRateLimitReads.length;
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+  try {
+    const heldLimits = await readPooledLimits();
+    assert.equal(heldLimits.ok, true, JSON.stringify(heldLimits));
+    assert.equal(heldLimits.result.rateLimits.primary?.usedPercent, 42);
+    assert.equal(heldLimits.result.resetOffer, null);
+    for (const identity of [
+      { email: null, accountId: 'acct-pooled999999' },
+      { email: 'pooled@example.com', accountId: null },
+      { email: 'pooled@example.com', accountId: 'acct-replacement' },
+    ]) {
+      onReadCodexAccountIdentity = () => identity;
+      const unverified = await readPooledLimits();
+      assert.equal(unverified.ok, true, JSON.stringify(unverified));
+      assert.equal(unverified.result.rateLimits.primary, null);
+      assert.equal(unverified.result.rateLimitsByLimitId, null);
+    }
+    assert.equal(codexRateLimitReads.length, readsAfterLiveRead);
+    assert.deepEqual(pooledRow(), rowAfterLiveRead);
+  } finally {
+    onReadCodexAccountIdentity = null;
+    held = null;
+  }
   pushes.length = 0;
   const pooledReset = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
@@ -1211,6 +1279,10 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
   pushes.length = 0;
   let interceptedSelect = false;
   const expectedStorageKey = accountUsageStorageKey('openai', midWriteAcctId);
+  const pooledRow = () => opened.db.prepare(
+    'SELECT snapshot, updated_at FROM account_usage_snapshots WHERE agent_kind = ?',
+  ).get(expectedStorageKey);
+  const rowBefore = pooledRow();
   onBeforeAccountUsageQueryOneReturn = (_sql, params) => {
     if (Array.isArray(params) && params[0] === expectedStorageKey) {
       interceptedSelect = true;
@@ -1218,18 +1290,22 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     }
   };
   try {
+    const liveResult = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+      args: [`openai-account:${midWriteAcctId}`],
+    });
+    assert.equal(liveResult.ok, true, JSON.stringify(liveResult));
+    assert.equal(interceptedSelect, true, 'must intercept live read cache persistence');
+    assert.deepEqual(pooledRow(), rowBefore, 'a hold during live read persistence forbids the write');
+    held = null;
+    interceptedSelect = false;
     const resetRes = await controller.invoke('host', {
       channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
       args: [limitsBefore.result.resetOffer.idempotencyKey, `openai-account:${midWriteAcctId}`],
     });
     assert.equal(resetRes.ok, true, JSON.stringify(resetRes));
     assert.equal(interceptedSelect, true, 'must intercept SELECT inside writeStoredAccountUsage');
-    const rowAfter = await readStoredAccountUsage('openai', midWriteAcctId);
-    assert.equal(
-      rowAfter?.appServerBuckets?.codex?.primary?.usedPercent,
-      14,
-      'snapshot row must remain unchanged when profileHold starts between SELECT and write',
-    );
+    assert.deepEqual(pooledRow(), rowBefore, 'a hold during post-reset persistence forbids the write');
     assert.equal(
       pushes.some(p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED && p.payload?.resetAccountId === midWriteAcctId),
       false,

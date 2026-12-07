@@ -240,8 +240,9 @@ export function useAutomationsData(focused: boolean) {
   );
 
   const targets = useMemo<AutomationHostTarget[]>(() => {
+    const directoryPendingOrFailed = devicesState.loading || Boolean(devicesState.error);
     const useCachedTargets =
-      devicesState.loading &&
+      directoryPendingOrFailed &&
       devicesState.devices.length === 0 &&
       cachedTargetsRef.current.length > 0;
     if (useCachedTargets) {
@@ -262,11 +263,17 @@ export function useAutomationsData(focused: boolean) {
           online,
         };
       });
-    if (!devicesState.loading || next.length > 0) {
+    if (!directoryPendingOrFailed || next.length > 0) {
       cachedTargetsRef.current = next;
     }
     return next;
-  }, [devicesState.devices, devicesState.loading, getPresenceAvailability, presenceVersion]);
+  }, [
+    devicesState.devices,
+    devicesState.error,
+    devicesState.loading,
+    getPresenceAvailability,
+    presenceVersion,
+  ]);
 
   const targetSignature = useMemo(
     () => targets.map((t) => `${t.deviceId}:${t.online ? '1' : '0'}`).join('|'),
@@ -356,7 +363,7 @@ export function useAutomationsData(focused: boolean) {
       }
       return;
     }
-    if (devicesState.loading && targets.length === 0) return;
+    if ((devicesState.loading || Boolean(devicesState.error)) && targets.length === 0) return;
     const cachedByDevice = snapshotByDeviceForCache(byDevice);
     if (targets.length === 0 && Object.keys(cachedByDevice).length === 0) {
       if (
@@ -374,7 +381,7 @@ export function useAutomationsData(focused: boolean) {
       targets,
       byDevice: cachedByDevice,
     };
-  }, [byDevice, devicesState.loading, targets]);
+  }, [byDevice, devicesState.error, devicesState.loading, targets]);
 
   const isCurrent = useCallback(
     () => mountedRef.current && isMobileAuthOwnerCurrent(ownerRef.current),

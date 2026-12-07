@@ -1,3 +1,4 @@
+import { referencedPlaylistMedia } from './wallpaper-playlist-store.js';
 import { app } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -70,6 +71,7 @@ export function readReferencedClientWallpaperUrls(): string[] {
   return [
     customUrl,
     fallbackUrl,
+    ...referencedPlaylistMedia(),
     ...readReferencedCompanionWallpaperUrls(),
     ...appearanceWallpaperReferences(),
     ...Object.values(manifest)

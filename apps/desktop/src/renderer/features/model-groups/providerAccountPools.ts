@@ -23,6 +23,7 @@ import {
   accountResetSoon as sharedAccountResetSoon,
   labelHasModelScope,
   scopedLabelAppliesToModel,
+  windowsRemainingPercent,
   type AccountResetSoon as SharedAccountResetSoon,
 } from '@cindy/maker-shared/mixed-balance';
 import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -395,16 +396,21 @@ export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<
  * 分享带过来的一个不记名账号还剩多少：没过期的窗口里最紧的那个；没有可读的窗口(未开放、不限量、读不到)时为 null。
  * 给了 `model` 时，只管某几个模型的窗口(`kind === 'scoped'`)只算命中的那一份，其它模型的分模型周限不拖低当前模型。
  */
+export function shareAccountQuotaWindows(
+  account: ProviderShareQuotaAccount, nowMs: number, models: readonly PluginQuotaModelRef[] = [],
+): ProviderShareQuotaAccount['windows'] {
+  if (account.state !== 'ready') return [];
+  return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
+    && (window.resetsAt === null || window.resetsAt > nowMs)
+    && (models.length === 0
+      || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+      || models.some((model) => scopedLabelAppliesToModel(window.label, model))));
+}
+
 export function shareAccountLeftPercent(
   account: ProviderShareQuotaAccount, nowMs: number, model?: PluginQuotaModelRef | null,
 ): number | null {
-  if (account.state !== 'ready') return null;
-  return tightestRemainingPercent(account.windows
-    .filter((window) => !(window.resetsAt != null && window.resetsAt <= nowMs)
-      && (!model
-        || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
-        || scopedLabelAppliesToModel(window.label, model)))
-    .map((window) => window.remainingPercent));
+  return windowsRemainingPercent(shareAccountQuotaWindows(account, nowMs, model ? [model] : []));
 }
 
 /** 这个不记名账号的余额卡：各窗口剩多少、多久后重置；写法与分享详情页一致，不含任何账号身份。 */

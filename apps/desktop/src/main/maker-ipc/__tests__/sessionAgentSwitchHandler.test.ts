@@ -744,6 +744,94 @@ describe('same-harness native relocation', () => {
     expect(next.content).toContain('screen.png · cindy-media://blobs/guest-hash.png');
   });
 
+  // #16180, unit: exercise the actual pending prefix consumed by the next user
+  // message. Builder-only checks miss the full-history ledger used by parked sessions.
+  it.each([false, true])('sends only visible progress and the new input when switching engines (parked=%s)', async parked => {
+    const history = [
+      { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
+      { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
+      { role: 'thinking', content: { text: 'private reasoning fixture' }, createdAt: 3 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/private/example' } }, createdAt: 4 },
+      { role: 'tool_result', content: 'private receipt fixture', createdAt: 5 },
+      { role: 'user', agentMeta: { autoResume: true }, content: 'hidden continuation fixture', createdAt: 6 },
+      { role: 'assistant', agentMeta: { parent_tool_use_id: 'nested-call' }, content: 'private subagent text', createdAt: 7 },
+      { role: 'user', clientId: 'remote-exec-bg:job', content: 'private wakeup fixture', createdAt: 8 },
+    ];
+    const { deps } = makeDeps({
+      listMessagesForHandoff: vi.fn(async () => history),
+      findParkedEngineSession: vi.fn(async () => parked
+        ? { sdkSessionId: 'parked', watermarkCreatedAt: 0, watermarkRowid: 0 } : null),
+    });
+    const result = await performSessionAgentSwitch(deps, validParams);
+    expect(result).toMatchObject({ switched: true, engineReady: true });
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    expect(handoff).toContain('Sort the fruit names.');
+    expect(handoff).toContain('Collected names: pear, apple');
+    expect(handoff).toContain(parked ? 'switching back to you' : 'previously driven by the Claude Code engine');
+    for (const internal of ['private', 'hidden continuation fixture', 'Work ledger', 'context window']) {
+      expect(handoff).not.toContain(internal);
+    }
+    const wire = prependHandoffToUserMessage('Print the names alphabetically.', handoff);
+    if (typeof wire !== 'string') throw new Error('expected a text send');
+    const [historyText, newInput] = wire.split("== End of handoff note; the user's new message follows ==\n\n");
+    expect(newInput).toBe('Print the names alphabetically.');
+    // A deterministic recipient completes this ordinary task from its wire input alone.
+    const names = /^Collected names: (.+)$/m.exec(historyText!)?.[1];
+    expect(names?.split(', ').sort()).toEqual(['apple', 'pear']);
+  });
+
+  // #16180: the transcript replaces host-authored rows with cards and strips
+  // display-only protocol fields even when the persisted role itself is visible.
+  it('projects card rows, JSON receipts and legacy channel input as displayed', async () => {
+    const envelope = JSON.stringify({ text: 'Read the list.', images: [], files: [{ name: 'list.csv', path: '/private/list' }] });
+    const blocks = JSON.stringify([{ type: 'text', text: 'Next input.' }, { type: 'image', data: 'private pixels' }]);
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'assistant', content: 'private dispatch body', agentMeta: { botCollaboration: { v: 1, role: 'delegation-request' } }, createdAt: 1 },
+      { role: 'assistant', content: 'private model trace', agentMeta: { samplingAttemptPending: true }, createdAt: 2 },
+      { role: 'assistant', content: 'I collected the list.\n{"goal_status":"done","note":"private protocol"}', createdAt: 3 },
+      { role: 'user', content: envelope, agentMeta: { autoReviewUserText: envelope }, createdAt: 4 },
+      { role: 'user', content: blocks, agentMeta: { autoReviewUserText: blocks }, createdAt: 5 },
+      { role: 'user', content: '<thread_context>private thread</thread_context>Sort by name.',
+        agentMeta: { hookSource: { im: 'slack', userText: 'Sort by name.' } }, createdAt: 6 },
+      { role: 'user', content: '{"example":true}', createdAt: 7 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    for (const visible of ['I collected the list.', 'Read the list.', 'file list.csv', 'Next input.', 'Sort by name.', '{"example":true}']) {
+      expect(handoff).toContain(visible);
+    }
+    expect(handoff).not.toMatch(/private|goal_status|thread_context/);
+  });
+
+  // #15674, unit: a simulated terminal refusal is final even if the caller
+  // supplies a previously persisted retry ID at the cross-engine switch boundary.
+  it('stops a refused replay before closing, switching, or bootstrapping', async () => {
+    const { deps, calls } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', clientId: 'fruit', content: 'List the fruit.', createdAt: 1 },
+      { role: 'error', content: { reason: 'provider-safety-refusal' }, createdAt: 2 },
+    ]) });
+    await expect(performSessionAgentSwitch(deps, { ...validParams, retryClientId: 'fruit' }))
+      .rejects.toThrow('refused turn');
+    expect(calls).toEqual([]);
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  // After a closed turn, a separate manual input must not carry that turn's
+  // request, partial answer, or provider diagnostics into the new engine.
+  it('keeps a refused turn closed in later independent work', async () => {
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', content: 'Earlier fixture input', createdAt: 1 },
+      { role: 'assistant', content: 'Earlier fixture progress', createdAt: 2 },
+      { role: 'error', content: { stopReason: 'refusal', message: 'private diagnostic' }, createdAt: 3 },
+      { role: 'user', content: 'Sort the names.', createdAt: 4 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    expect(handoff).toContain('provider refused');
+    expect(handoff).toContain('Sort the names.');
+    expect(handoff).not.toMatch(/Earlier fixture|private diagnostic/);
+  });
+
   // #9973, unit: ordinary and Orca Lead switches must deliver early constraints
   // through the real switch transaction; the previous short fixture could not lose its middle.
   it.each([null, 'lead'] as const)('keeps early constraints in the cross-harness handoff (role=%s)', async (orcaRole) => {
@@ -2053,22 +2141,32 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
       providerId: null,
       sdkSessionId: 'sdk-parked-codex',
     });
-    // 增量素材按水位线取
-    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', {
-      createdAt: 100,
-      rowid: 7,
-    });
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', undefined, true);
     const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
     expect(boundary.resumed).toBe(true);
     // Same-device engine switches still record the departure device so a later
     // relocation cannot make this boundary look local to another computer.
     expect(boundary.fromAgentDeviceId).toBeNull();
     expect(boundary).not.toHaveProperty('toAgentDeviceId');
-    // 增量 framing(归位续接),且工作状态区来自全量历史
+    // 普通跨引擎增量只交接离场期间用户可见的记录。
     expect(boundary.handoff).toContain('now it is switching back to you');
-    expect(boundary.handoff).toContain('- /repo/a.ts');
+    expect(boundary.handoff).not.toContain('/repo/a.ts');
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it('uses rowid to place a delivered answer in the departure millisecond', async () => {
+    const { deps } = makeResumeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'ask_user', content: { requestId: 'q', status: 'answered', question: 'Which fruit?', reply: 'Apple' },
+        createdAt: 1, rowid: 1 },
+      { role: 'assistant', content: 'Before departure', createdAt: 100, rowid: 6 },
+      { role: 'user', clientId: 'question-reply:answered:q:a', content: '', createdAt: 100, rowid: 8 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1].handoff;
+    expect(handoff.match(/Apple/g)).toHaveLength(1);
+    expect(handoff).not.toContain('Before departure');
   });
 
   it('passes the task device so a thread parked on another computer is not resumed', async () => {

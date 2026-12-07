@@ -7,6 +7,7 @@ import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import {
   clearSessionScheduleIndexCache,
   invalidateScheduleIndexForDevice,
+  isSessionBoundToScheduleInIndexCache,
   loadSharedSessionScheduleIndex,
   sessionMayHaveScheduleRuns,
 } from '@/session/scheduleIndex';
@@ -50,11 +51,19 @@ describe('task page schedule index gate', () => {
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(false);
     // A run that lands in a task the index did not know about makes that task load.
     remoteScheduleEventStore.apply('mac', { type: 'session-bound', scheduleId: 'nightly', runId: 'r3', sessionId: 'ordinary' });
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'ordinary')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'other', 'desktop')).toBe(false);
     // Automation definitions changed (could rebind a task): unknown until the next index.
     remoteScheduleEventStore.apply('mac', { type: 'changed', scheduleId: 'heartbeat' });
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'ordinary')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'other', 'desktop')).toBe(true);
+    remote.list.mockResolvedValueOnce([
+      { id: 'heartbeat', name: 'PR heartbeat', status: 'active', targetSessionId: 'replacement' },
+    ]);
+    await loadSharedSessionScheduleIndex('mac', remote.maker);
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'pr-task')).toBe(false);
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'replacement')).toBe(true);
     remoteScheduleEventStore.clearDevice('mac');
   });
 
@@ -63,11 +72,13 @@ describe('task page schedule index gate', () => {
     await loadSharedSessionScheduleIndex('mac', remote.maker);
     invalidateScheduleIndexForDevice('mac'); // link recovery / offline
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'pr-task')).toBe(true);
 
     await loadSharedSessionScheduleIndex('mac', remote.maker);
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(false);
     clearSessionScheduleIndexCache(); // account switch
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'pr-task')).toBe(false);
   });
 
   it('does not trust an index whose load overlapped a schedule event', async () => {
@@ -115,7 +126,7 @@ describe('task page schedule index gate', () => {
     const f = maker();
     await loadSharedSessionScheduleIndex('mac', f.maker);
     for (const sessionId of ['ordinary', 'pr-task']) {
-      const bindings = { sessionMayHaveScheduleRuns, deviceId: 'mac', sessionId, sessionSourceForSchedule: undefined,
+      const bindings = { sessionMayHaveScheduleRuns, deviceId: 'mac', sessionId, sessionSourceForSchedule: undefined, sessionArchivedForSchedule: false,
         withTransientRemoteRetry: async (operation: () => unknown) => operation(), markSessionScheduleRunsRead, maker: f.maker,
         isActive: () => true, setScheduleFailure: vi.fn(), scheduleNoticeSource: 'test' };
       new Function(...Object.keys(bindings), `return (${effect.getText(tree)})();`)(...Object.values(bindings));

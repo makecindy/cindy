@@ -43,9 +43,9 @@ export type BotCanonicalSessionResolution =
  * path; runtime ownership and delivery must never fall back to it.
  */
 export async function resolveBotCanonicalSession(
-  botId: string,
+  botId: string, client = getDbClient(),
 ): Promise<BotCanonicalSessionResolution> {
-  const rows = await getDbClient()
+  const rows = await client
     .drizzle.select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
     .where(and(

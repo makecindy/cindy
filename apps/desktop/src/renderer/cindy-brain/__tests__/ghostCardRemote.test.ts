@@ -4,7 +4,7 @@ import { PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL, REMOTE_RESOURCE_INV
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
-import { __resetGhostCardActionsForTest, dispatchGhostCardAction, routeForPicker } from '../ghostCardActions';
+import { __resetGhostCardActionsForTest, dispatchGhostCardAction } from '../ghostCardActions';
 
 // Production entries: MessageStream calls ensureRemoteCard for a remote task's card results, and
 // every card click goes through dispatchGhostCardAction. A remote card must be read from and acted
@@ -146,25 +146,25 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledTimes(2);
   });
 
-  it('sends remote clicks to the task computer with its card version and translated model choices', async () => {
+  it('sends remote clicks to the task computer with its card version and host-frame model choices', async () => {
     const { api } = stubApi();
     ensureRemoteCard('host', 'session', 'call');
     await flush();
 
-    // This computer's own model is "another computer" for the host, and the host's model is local there.
-    expect(await dispatchGhostCardAction('call', 'pick', { modelSelection: route })).toEqual({ ok: true });
-    expect(await dispatchGhostCardAction('call', 'pick', { modelSelection: { ...route, agentDeviceId: 'host' } })).toEqual({ ok: true });
+    // GhostCardModelSelect runs in the card host's own coordinate frame via `deviceId`, so
+    // host-local choices (no agentDeviceId), peer choices relative to the host, and modelGroup
+    // ids are forwarded verbatim without controller-frame rewriting.
+    expect(await dispatchGhostCardAction('call', 'pick', { modelSelection: { ...route, modelGroup: 'src:auto:openai:m' } })).toEqual({ ok: true });
+    expect(await dispatchGhostCardAction('call', 'pick', { modelSelection: { ...route, agentDeviceId: 'peer-b' } })).toEqual({ ok: true });
     const actions = api.deviceLink.invoke.mock.calls.filter(([, channel, args]) =>
       channel === REMOTE_RESOURCE_INVOKE_CHANNEL && (args[0] as { collectionId: string }).collectionId === 'plugin-results');
     expect(actions.map(([device, , args]) => [device, (args[0] as { actionId: string; input: unknown }).input])).toEqual([
-      ['host', { revision: 'rev-call', pageId: 'page-1', modelSelection: { ...route, agentDeviceId: 'controller' } }],
-      ['host', { revision: 'rev-call', pageId: 'page-1', modelSelection: route }],
+      ['host', { revision: 'rev-call', pageId: 'page-1', modelSelection: { ...route, modelGroup: 'src:auto:openai:m' } }],
+      ['host', { revision: 'rev-call', pageId: 'page-1', modelSelection: { ...route, agentDeviceId: 'peer-b' } }],
     ]);
     // One interaction page serves both clicks; nothing went to this computer's own plugins.
     expect(api.deviceLink.invoke.mock.calls.filter(([, , args]) => (args[0] as { actionId: string }).actionId === 'open-interaction')).toHaveLength(1);
     expect(api.ghosts.dispatchCardAction).not.toHaveBeenCalled();
-    expect(routeForPicker(route, { deviceId: 'host' })).toEqual({ ...route, agentDeviceId: 'host' });
-    expect(routeForPicker({ ...route, agentDeviceId: 'controller' }, { deviceId: 'host' })).toEqual(route);
 
     // A refused click shows the host's current card and opens a fresh page next time.
     api.deviceLink.invoke.mockRejectedValueOnce(new Error('INVALID_PARAMS'));

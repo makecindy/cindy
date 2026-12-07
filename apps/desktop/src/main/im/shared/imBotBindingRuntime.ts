@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * 伙伴自有 IM 连接的落点路由(注入给 turnRunner, 契约见 imBotBindingRoute.ts)。
  *
- *   - 主人私聊 → 伙伴主任务: 复用伙伴消息服务的 ensureCanonicalSession(唯一的
+ *   - 本人私聊 → 伙伴主任务: 复用伙伴消息服务的 ensureCanonicalSession(唯一的
  *     主任务恢复入口, 健康主任务不会被覆盖);
  *   - 群 / 话题 / 外部用户私聊 → bots.ts 的 channel 专线(幂等创建);
  *   - 发送前守卫 → register.ts 的 prepareBotSessionForImSend(与桌面发送同源)。

@@ -30,6 +30,7 @@ import type {
   UserMessage,
 } from '@cindy/maker-core';
 
+import { sharedTurnRejectionDiagnostic } from '../sharedTurnRejection';
 import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
@@ -227,6 +228,7 @@ export function approvalActionsFor(
  * 句柄与对方电脑之间的连接。连接池让出名额后 `live()` 为 null，`ensure()` 连回同一个会话。
  */
 export interface RemoteAgentLink {
+  guardRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   /** 连着的连接；正在连回时等它连上；已让出名额(或正在让)时为 null。 */
   live(): Promise<RemoteAgentRunClient | null>;
   /** 要对方 Agent 干活：已让出名额就连回来。 */
@@ -281,7 +283,7 @@ export interface RemoteHandleDeps {
   /** 本机 MCP 身份引用的 vendorOptions 同步更新。 */
   onVendorOptions?: (patch: Record<string, unknown>) => void;
   /** 模型 / 推理强度 / 快速模式 / 思考开关变化(连回对方时按最新值打开)。 */
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;
@@ -296,6 +298,8 @@ export interface RemoteHandleDeps {
   listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
   /** 停止本机执行器管理的一条后台命令；不属于本执行器时返回 false。 */
   stopLocalBackgroundTask?(taskId: string): boolean;
+  /** 本机执行器后台命令(运行中或已结束、尚未清理)的输出文件；不属于本执行器时返回 undefined。 */
+  findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
   /** 远端重连成功后读取一次性本机后台命令说明；仅在 send 被确认受理后调用 consume() 消费。 */
   peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
 }
@@ -586,7 +590,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             sendOwnerOptions = previousOwnerOptions;
           }
           if (rejected) {
-            throw new TurnDispatchRejectedError(error.message, { cause: error });
+            throw new TurnDispatchRejectedError(error.message, {
+              cause: error,
+              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+            });
           }
         }
         throw error;
@@ -608,23 +615,23 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       await callIfLive('requestGracefulStop');
     },
     setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
-      if (opts?.remoteRuntimeAxes) {
-        const end = link.begin();
-        try {
-          const live = await link.live();
-          const { remoteRuntimeWireModelId, ...settings } = opts;
-          const receipt = await live?.call('setModel', [model, settings]);
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        const { remoteRuntimeWireModelId, assertScheduledModelCurrent, ...settings } = opts ?? {};
+        const receipt = live && await live.call('setModel', [model, opts && settings], assertScheduledModelCurrent);
+        if (opts?.remoteRuntimeAxes) {
           assertRemoteRuntimeSelectionReceipt(receipt, {
             deviceId: deps.runtimeSelectionDeviceId, providerId: opts.providerId, requestedModel: model,
             wireModelId: remoteRuntimeWireModelId, ...opts.remoteRuntimeAxes,
           });
-        } finally {
-          end();
+          if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+          deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+        } else if (!live) {
+          state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
         }
-        if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
-        deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
-      } else if (!await callIfLive('setModel', model, opts)) {
-        state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
+      } finally {
+        end();
       }
       deps.onModel?.(model, opts);
       if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
@@ -801,6 +808,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       deps.onAbort?.();
       await callIfLive('abort');
     },
+    guardRemoteRunForArchive: (runId, phase) => link.guardRunForArchive?.(runId, phase) === true,
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
     detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,
@@ -840,6 +848,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (remote.length === 0) return local;
       const seen = new Set(remote.map((task) => task.taskId));
       return [...remote, ...local.filter((task) => !seen.has(task.taskId))];
+    },
+    findBackgroundTaskOutputFile: (taskId: string) => {
+      const local = deps.findLocalBackgroundTaskOutputFile?.(taskId);
+      if (local) return local;
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      return remote.find((task) => task.taskId === taskId)?.outputFile;
     },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
     requiresRuntimeRecycleForExtraDirs: () => {

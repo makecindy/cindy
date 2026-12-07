@@ -13,9 +13,15 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { buildAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const fake = vi.hoisted(() => ({ open: vi.fn(), api: null as any, engine: { destroy: vi.fn(async () => {}) } }));
-vi.mock('expo-file-system', () => ({ Paths: { availableDiskSpace: 10 ** 12 },
+vi.mock('expo-file-system', () => ({ Paths: { availableDiskSpace: 10 ** 12, cache: 'file:///app/cache' },
   File: class { constructor() { throw new Error('VIDEO_MUST_NOT_DOWNLOAD_FIRST'); } },
-  Directory: class { constructor() { throw new Error('VIDEO_MUST_NOT_DOWNLOAD_FIRST'); } },
+  Directory: class {
+    uri: string;
+    constructor(parent: string | { uri: string }, name: string) {
+      if (name === 'agent-net-staging') throw new Error('VIDEO_MUST_NOT_DOWNLOAD_FIRST');
+      this.uri = `${typeof parent === 'string' ? parent : parent.uri}/${name}`;
+    }
+  },
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => '11111111-1111-4111-8111-111111111111' }));
 vi.mock('@cindy/agent-net/portable', async original => ({ ...await original<typeof import('@cindy/agent-net/portable')>(), openNativeMediaStream: fake.open }));
@@ -34,7 +40,6 @@ vi.mock('@/device-link/agentNetRuntime', () => ({ isMobileAgentNetActive: () => 
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaSource: () => null, mobileAgentNetSharingMediaTarget: () => null }));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: {} }));
 vi.mock('@/session/remoteMediaDiskCache', () => ({ createRemoteMediaDiskCache: () => ({ lookup: async () => null, protect: () => () => {} }) }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ createExpoRemoteMediaDiskCacheIO: () => ({}) }));
 vi.mock('@/device-link/peerFileRegistry', () => ({ PEER_FILE_DISK_RESERVE_BYTES: 1 }));
 import { openMobileAgentNetMedia } from '@/device-link/agentNetMedia';
 const networkId = 'private:11111111-1111-4111-8111-111111111111';

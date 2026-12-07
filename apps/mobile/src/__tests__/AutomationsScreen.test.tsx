@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   focused: true,
   presenceVersion: 1,
   devicesLoading: false,
+  devicesError: null as string | null,
   accountGeneration: 1,
   accountKey: 'u1',
   devices: [] as Array<{
@@ -189,6 +190,27 @@ vi.mock('@/components/ErrorNotice', async () => {
   return {
     ErrorNotice: ({ message, testID }: { message: string; testID?: string }) =>
       createElement('div', { 'data-testid': testID ?? 'error-notice' }, message),
+  };
+});
+
+vi.mock('@/scheduler/AutomationModelPickerSheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
+      draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
+    AutomationModelPickerSheet: ({ visible, onChange, onClose }: {
+      visible: boolean;
+      onChange(patch: Record<string, unknown>): void;
+      onClose(): void;
+    }) => (visible
+      ? createElement('button', {
+          'data-testid': 'automations.form.modelSheet.pickSample',
+          onClick: () => {
+            onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
+            onClose();
+          },
+        }, 'Pick GPT-5.5')
+      : null),
   };
 });
 
@@ -402,7 +424,8 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (e: unknown) =
 vi.mock('@/auth/AuthContext', () => ({
   useAuth: () => ({ accountGeneration: h.accountGeneration, apiFetch: vi.fn() }),
 }));
-vi.mock('@/auth/authOwnerGeneration', () => ({
+vi.mock('@/auth/authOwnerGeneration', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/auth/authOwnerGeneration')>(),
   getMobileAuthOwner: () => ({
     accountId: h.accountKey,
     accountKey: h.accountKey,
@@ -415,7 +438,7 @@ vi.mock('@/device-link/useDeviceManagement', () => ({
   useDeviceManagement: () => ({
     devices: h.devices,
     loading: h.devicesLoading,
-    error: null,
+    error: h.devicesError,
     refresh: vi.fn(),
   }),
 }));
@@ -453,6 +476,7 @@ describe('AutomationsScreen', () => {
     h.focused = true;
     h.presenceVersion = 1;
     h.devicesLoading = false;
+    h.devicesError = null;
     h.accountGeneration = 1;
     h.accountKey = 'u1';
     h.presence.clear();
@@ -1289,5 +1313,62 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     expect(container.querySelector('[data-testid="automations.row.refreshed-1"]')).toBeNull();
     expect(container.querySelector('[data-testid="automations.row.cached-1"]')).toBeNull();
+  });
+
+  // Basis: a failed device directory fetch on re-entry must retain same-account cached targets and
+  // schedules rather than wiping the restored list, whereas an authoritative empty directory
+  // response (no error, loading=false, devices=[]) must clear them.
+  // Gap: prior cache hydration test only checked loading=true -> resolved schedules, not
+  // loading=false + devicesError != null vs loading=false + devicesError == null + devices=[].
+  // Minimal failing input: hydrate cached schedules, remount with devices=[], devicesLoading=true,
+  // then fail directory fetch (devicesLoading=false, devicesError='directory unavailable').
+  // Tier: unit/component (real AutomationsScreen + useAutomationsData).
+  it('keeps same-account cached schedules when device directory fetch fails, and clears on authoritative empty directory', async () => {
+    const cachedSchedule: RemoteSchedule = {
+      id: 'cached-err-1',
+      name: 'Survives Directory Failure',
+      status: 'active',
+      lastFiredAt: 10_000,
+      summaryOnly: true,
+    };
+
+    h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return deviceId === 'mac-1' ? [cachedSchedule] : [];
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).not.toBeNull();
+
+    // Unmount and remount while device directory starts empty & loading.
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    h.devices = [];
+    h.devicesLoading = true;
+    h.devicesError = null;
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).not.toBeNull();
+
+    // Directory request fails: cached list must stay visible alongside the error notice.
+    h.devices = [];
+    h.devicesLoading = false;
+    h.devicesError = 'directory unavailable';
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).not.toBeNull();
+    expect(container.textContent).toContain('directory unavailable');
+
+    // Directory request later succeeds with an authoritative empty device list: clear cached items.
+    h.devices = [];
+    h.devicesLoading = false;
+    h.devicesError = null;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
   });
 });

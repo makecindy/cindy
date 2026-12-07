@@ -15,6 +15,7 @@ import {
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings,
@@ -67,6 +68,7 @@ export interface ViewerSnapshot {
   safety: RemoteViewerSafety;
   receiveRate: number | null;
   videoQuality: VideoReceiveQuality | null;
+  turnAvailable: boolean | null;
   closing: boolean;
   credential: RemoteViewerCredentialState | null;
   credentialBusy: boolean;
@@ -75,6 +77,8 @@ export interface ViewerSnapshot {
   fittedDisplay: Size | null;
   /** 代输入 window view: the one window shown (only it can be clicked or typed into). */
   window?: { app: string; title?: string } | null;
+  /** The latest paste shortcut in a 代输入 window view that did not paste: its error code, once per attempt. */
+  pasteFailure?: { code: string; attempt: number } | null;
   /** Device screen view: the plugin screen shown; clicks are touches on that device. */
   screen?: RemoteDesktopLeaseScreen | null;
   /** Device screen view: the picture's upright size now (it changes as the device turns). */
@@ -180,6 +184,7 @@ export class DesktopViewerController {
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
+    turnAvailable: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -211,8 +216,10 @@ export class DesktopViewerController {
   private pasteSync: Promise<void> | null = null;
   /** Serial of the latest paste wait: only it may open the picture's gate. */
   private pasteWait = 0;
+  private pasteAttempt = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettings = false;
+  private preferenceRevision = 0;
   private offers = new Map<RemoteDesktopLease, number>();
   private mediaChanging = false;
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,6 +266,7 @@ export class DesktopViewerController {
       request: this.request,
       send: (message) => this.runtime.receive(message),
       loadIce: (attempt) => api.ice(this.scope.generation, attempt),
+      beginDirect: (attempt) => api.ice(this.scope.generation, attempt, true),
       current: () =>
         this.session.lease && this.state.caps
           ? {
@@ -268,8 +276,10 @@ export class DesktopViewerController {
                 ...this.state.settings,
                 audio: this.state.settings.audio && this.state.caps.systemAudio === true,
               },
+              route: this.state.preferences.connectionRoute,
             }
           : null,
+      onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
       onAttempt: () => this.clearVideoQuality(),
       onOfferStart: (lease) => {
         this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
@@ -434,6 +444,7 @@ export class DesktopViewerController {
       credentialBusy: false,
       credentialNotice: null,
       preferences: { ...DEFAULT_VIEWER_PREFERENCES },
+      turnAvailable: null,
       window: null,
       screen: null,
       screenSize: null,
@@ -557,6 +568,8 @@ export class DesktopViewerController {
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
         // Only the controlled computer's own copy/paste modifier is a clipboard shortcut.
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
+        // A 代输入 window view never syncs: its paste shortcut pushes this computer's clipboard and pastes there.
+        pasteOnHost: !!this.scope.target?.handoff,
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
       // On a device screen the mouse is a finger and typing goes to the device;
@@ -767,12 +780,28 @@ export class DesktopViewerController {
       audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
     });
   }
+  connectionRoute(route: RemoteDesktopConnectionRoute): void {
+    if (route === this.state.preferences.connectionRoute) return;
+    this.publish({
+      preferences: { ...this.state.preferences, connectionRoute: route },
+      ...(route === 'direct' ? { turnAvailable: null } : {}),
+    });
+    this.media.resetPlan();
+    void this.preference({ connectionRoute: route });
+    this.pendingSettings = true;
+    if (this.settingsTimer) clearTimeout(this.settingsTimer);
+    this.settingsTimer = setTimeout(() => {
+      this.settingsTimer = null;
+      this.applySettings();
+    }, 0);
+  }
   async preference(patch: Partial<RemoteViewerPreferences>): Promise<void> {
     const scope = this.scope;
+    const revision = ++this.preferenceRevision;
     try {
       const preferences = await this.api.preferences?.(scope.generation, patch);
       if (this.scope !== scope || this.disposed || !preferences) return;
-      this.publish({ preferences });
+      if (revision === this.preferenceRevision) this.publish({ preferences });
       void this.refreshSafety();
     } catch {
       if (this.scope === scope)
@@ -954,13 +983,24 @@ export class DesktopViewerController {
   }
   async clipboard(action: 'copy' | 'paste'): Promise<void> {
     if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+    if (this.scope.target?.handoff) {
+      if (action !== 'paste') throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      // The panel enters the same ordered input queue as the shortcut. Its
+      // asynchronous outcome is reported by clipboardIntent/pasteFailure.
+      this.runtime.receive({ type: 'hostPaste' });
+      return;
+    }
+    return this.transferClipboard(action, true);
+  }
+  private async transferClipboard(action: 'copy' | 'paste', releaseInput: boolean): Promise<void> {
+    if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     if (this.clipboardQueued >= 8) throw new Error('CLIPBOARD_BUSY');
     const epoch = this.epoch;
     const generation = this.scope.generation;
     const revision = this.clipboardRevision;
     if (this.clipboardQueued === 0) this.clipboardQueue = Promise.resolve();
     this.clipboardQueued++;
-    this.releaseInput();
+    if (releaseInput) this.releaseInput();
     const transfer = this.clipboardQueue.then(async () => {
       if (
         epoch !== this.epoch ||
@@ -1405,7 +1445,7 @@ export class DesktopViewerController {
         break;
       case 'clipboardIntent':
         if (message.action === 'paste' || message.action === 'copy')
-          this.clipboardIntent(message.action);
+          this.clipboardIntent(message.action, message.pasteId);
         break;
       case 'input':
         if (
@@ -1424,7 +1464,8 @@ export class DesktopViewerController {
           .catch((error) => {
             if (
               this.session.lease === lease &&
-              !(error instanceof Error && error.message === 'INVOKE_TIMEOUT')
+              (this.scope.target?.handoff ||
+                !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
             )
               this.fail(error, 'input');
           })
@@ -1445,7 +1486,33 @@ export class DesktopViewerController {
    * not open it, and a second request would only get the pending pass's
    * snapshot from Main at once.
    */
-  private clipboardIntent(action: 'copy' | 'paste'): void {
+  private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
+    // A 代输入 window view: only a paste, done by the computer (the picture sent no V for it).
+    if (this.scope.target?.handoff) {
+      if (action !== 'paste' || !Number.isSafeInteger(pasteId)) return;
+      const epoch = this.epoch;
+      const attempt = ++this.pasteAttempt;
+      if (this.state.pasteFailure) this.publish({ pasteFailure: null });
+      // The picture holds an ordered barrier; do not release its input queue.
+      // The host already releases its native keys before the injected chord.
+      void this.transferClipboard('paste', false).catch((error: unknown) => {
+        const code = error instanceof Error ? error.message : '';
+        if (epoch !== this.epoch || this.disposed) return;
+        // A timeout is an unknown outcome, not proof the native paste is done.
+        // Retire this connection rather than replay inputs that could move focus.
+        if (code === 'INVOKE_TIMEOUT') {
+          this.fail(error, 'input');
+          return;
+        }
+        // A stopped connection shows its own state; only the latest paste reports.
+        if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt)
+          this.publish({ pasteFailure: { code, attempt } });
+      }).finally(() => {
+        if (epoch === this.epoch && !this.disposed)
+          this.runtime.receive({ type: 'hostPasteDone', pasteId });
+      });
+      return;
+    }
     const wanted =
       this.state.preferences.clipboardSync && this.state.controlling && !!this.api.clipboardSync;
     if (action === 'copy') {

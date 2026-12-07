@@ -1,4 +1,8 @@
 import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import {
+  isSessionProjectNotificationsMuted,
+  type ProjectAliasesByDevice,
+} from '@cindy/maker-shared/project-alias-sync';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
 import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
@@ -8,6 +12,7 @@ import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  belongsInImSidebarGroup,
   isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -200,7 +205,7 @@ function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, op
   const automationPartitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
   let listHome = automationPartitioned?.home ?? home;
   const automations = automationPartitioned ? mergeAutomationItems(automationPartitioned.automations) : [];
-  const imPartitioned = options.groupIm ? partitionImItems(listHome) : null;
+  const imPartitioned = options.groupIm ? partitionImItems(listHome, groupByProject) : null;
   listHome = imPartitioned?.home ?? listHome;
   const imItems = imPartitioned?.im ?? [];
   // 跨项目合并会换代表运行;排序档位要按合并后的全部成员重新聚合。
@@ -372,7 +377,7 @@ export function withMergedAutomationPriority(
  * 按来源(外部 IM)把任务从项目和对话里抽出;只剩 IM 任务的项目随之消失,
  * 与自动化 / Cindy Make 目录同口径。Cindy Make 目录不参与。
  */
-export function partitionImItems(home: MobileHomePresentation): {
+export function partitionImItems(home: MobileHomePresentation, groupByProject: boolean): {
   home: MobileHomePresentation;
   im: RemoteSessionListItem[];
 } {
@@ -380,7 +385,7 @@ export function partitionImItems(home: MobileHomePresentation): {
   const projects = home.projects.flatMap((project) => {
     if (project.kind === 'cindy-make') return [project];
     const sessions = project.sessions.filter((item) => {
-      if (!isImSidebarSession(item.session)) return true;
+      if (!belongsInImSidebarGroup(item.session, groupByProject)) return true;
       im.push(item);
       return false;
     });
@@ -739,6 +744,8 @@ export function buildInboxHomeSections(
   priorityContext: HomeListPriorityContext,
   nowMs: number,
   extraFollowingSessionKeys?: ReadonlySet<string>,
+  projectAliases?: ProjectAliasesByDevice,
+  inboxCompletePreviewIds?: ReadonlySet<string>,
 ): HomeSection[] {
   const original = buildHomeSections(home, false, true, {
     groupDialogue: false, groupCindyMake: false, sortBy: 'priority', priorityContext,
@@ -769,8 +776,11 @@ export function buildInboxHomeSections(
           // A teammate's own conversations and its project's tasks are listed only while they need
           // the user or run (2026-11-18); a task it opened elsewhere is the user's work (2026-11-22).
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
+          projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;
+        if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
         const offlineIntent = getMobileOfflineInboxIntent(
           (task as RemoteSession).canonicalDeviceId ?? task.deviceLinkDeviceId,
           task.id,

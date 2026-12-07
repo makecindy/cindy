@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
+import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -390,6 +391,63 @@ describe('local-db:messages:list cursor', () => {
       expect(rows).toHaveLength(109);expect(rows[0]?.clientId).toBe('human-20');expect(rows.at(-1)?.clientId).toBe('human-128');
       expect(await listMessagesForAgentHandoff('s1',100,undefined,'authorization')).toHaveLength(100);
     } finally { sqlite.close(); }
+  });
+
+  // PR #16191: exercise the Desktop/Host SQL and the actual full and delta formatter.
+  it.each([2000, null])('pairs a decision across 2001 tool rows (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      const opts = { visibleProgressOnly: true, fromLabel: 'A', toLabel: 'B' };
+      const card = { status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' };
+      const delivery = 'question-reply:answered:colors:';
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
+      add.run('other-card', 'card', 'other', 'ask_user', JSON.stringify({ ...card, reply: 'foreign answer' }), 1);
+      add.run('card', 'card', 's1', 'ask_user', JSON.stringify(card), 1);
+      add.run('old', 'old', 's1', 'assistant', '"Earlier progress"', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"private tool"', i + 3);
+      add.run('first', delivery + 'a', 's1', 'user', 'private delivery', 2020);
+      add.run('duplicate', delivery + 'b', 's1', 'user', 'private duplicate', 2021);
+      const legacy = await listMessagesForAgentHandoff('s1', limit, undefined, 'replay');
+      expect(legacy.length).toBe(limit ?? 2005);
+      expect(buildHandoffText(legacy, opts).includes('Alphabetically.')).toBe(limit === null);
+      const read = () => listMessagesForAgentHandoff('s1', limit, undefined, 'visible-progress');
+      const rows = await read();
+      expect(rows.map(r => r.role)).not.toContain('tool_result');
+      expect(rows.filter(r => r.role === 'user').map(r => r.content)).toEqual(['', '']);
+      expect(rows.some(r => r.clientId === 'old')).toBe(limit === null);
+      const deltaAt = (time: number) => buildHandoffText(rows.filter(r => r.createdAt > time), {
+        ...opts, mode: 'delta', deltaWatermarkCreatedAt: time, workStateMessages: rows,
+      });
+      for (const text of [buildHandoffText(rows, opts), deltaAt(2019)]) {
+        expect(text.match(/Alphabetically[.]/g)).toHaveLength(1);
+        expect(text).not.toMatch(/private|foreign answer/);
+      }
+      expect(deltaAt(2020)).not.toContain('Alphabetically.');
+      sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'card'").run();
+      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      sqlite.prepare("UPDATE messages SET rewind_at = NULL WHERE id = 'card'").run();
+      sqlite.prepare("UPDATE sessions SET cleared_at = 1 WHERE id = 's1'").run();
+      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      sqlite.prepare("UPDATE sessions SET cleared_at = NULL WHERE id = 's1'").run();
+      add.run('stop', 'stop', 's1', 'error', '{"reason":"provider-safety-refusal"}', 2);
+      add.run('new-card', 'new-card', 's1', 'ask_user', JSON.stringify({
+        ...card, requestId: 'new-colors', reply: 'Keep original order.',
+      }), 2022);
+      add.run('new-delivery', delivery.replace('colors:', 'new-colors:') + 'a', 's1', 'user', 'private copy', 2023);
+      const afterStop = await read();
+      for (const text of [
+        buildHandoffText(afterStop, opts),
+        buildHandoffText(afterStop.filter(row => row.createdAt > 2019), {
+          ...opts, mode: 'delta', deltaWatermarkCreatedAt: 2019, workStateMessages: afterStop,
+        }),
+      ]) {
+        expect(text.match(/Keep original order[.]/g)).toHaveLength(1);
+        expect(text).not.toMatch(/Alphabetically|foreign answer|private/);
+      }
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
@@ -2200,6 +2258,23 @@ describe('media user-round costs', () => {
     expect(result.costBreakdown.map(row => row.money.amount)).toEqual([.75, 1]);
     expect(select).not.toHaveBeenCalled();
     select.mockRestore();
+  });
+
+  it('returns the recorded task token total only for the task breakdown', async () => {
+    const { sqlite } = fixture();
+    sqlite.exec(`
+      CREATE TABLE daily_session_usage(
+        day TEXT NOT NULL, session_id TEXT NOT NULL, tokens INTEGER NOT NULL,
+        PRIMARY KEY(day, session_id)
+      );
+      INSERT INTO daily_session_usage(day, session_id, tokens) VALUES
+        ('2026-12-05', 's1', 1000), ('2026-12-06', 's1', 99000),
+        ('2026-12-06', 'other-session', 123);
+    `);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1', { includeBreakdown: true })).toMatchObject({ recordedTaskTokens: 100_000 });
+    expect(await read({}, 's1')).not.toHaveProperty('recordedTaskTokens');
   });
 
   // A committed media fee must survive a missing follow-up patch. The older

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PiTransport } from '../transport.js';
-import type { AgentEvent } from '../../../types/events.js';
+import { isTerminalAgentErrorEvent, type AgentEvent } from '../../../types/events.js';
 import { MAIN_OWNED_SEND_CONTEXT, TurnDispatchRejectedError, type AgentDeps } from '../../base-agent.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
@@ -354,6 +354,9 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const write = vi.spyOn(transport, 'writeLine');
     await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
       { type: 'message_start', message: { role: 'assistant', content: [] } },
+      // The retried response can begin with a delta. A progress notice must not
+      // put the new sample in the preserve-on-failure mode used for a terminal error.
+      ...(outcome === 'completed' ? [{ type: 'auto_retry_start', attempt: 1, maxAttempts: 2 }] : []),
       { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: raw } },
     ] }));
     await vi.waitFor(() => expect(nativeFrames).toContain('message_update'));
@@ -372,16 +375,16 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       }
     } else if (outcome === 'stop') await session!.abort();
     else await transport.writeLine(JSON.stringify({ type: outcome === 'rpc' ? 'fixture_lose_rpc' : 'fixture_exit' }));
-    await vi.waitFor(() => expect(events.some(e => e.type === 'done' || e.type === 'error')).toBe(true));
+    await vi.waitFor(() => expect(events.some(e => e.type === 'done' || isTerminalAgentErrorEvent(e))).toBe(true));
     const text = events.filter(e => e.type === 'text').map(e => (e.data as { text: string }).text).join('');
     if (outcome === 'completed') {
       expect(text).not.toContain('DSML');
-      expect(events.find(e => e.type === 'error')?.data).toMatchObject({ reason: 'unexecuted-tool-markup' });
+      expect(events.find(isTerminalAgentErrorEvent)?.data).toMatchObject({ reason: 'unexecuted-tool-markup' });
       expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: 'failed', silentStop: false,
         usage: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 2, cacheCreationTokens: 1 } });
     } else if (outcome === 'compaction-close') {
       expect(text).not.toContain('DSML');
-      expect(events.filter(e => e.type === 'done' || e.type === 'error')).toMatchObject([
+      expect(events.filter(e => e.type === 'done' || isTerminalAgentErrorEvent(e))).toMatchObject([
         { type: 'error', data: { isTerminal: true } },
       ]);
     } else {
@@ -426,13 +429,16 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       await transport.writeLine(JSON.stringify({ type: 'fixture_usage_retry' }));
       await vi.waitFor(() => expect(events.filter(e => e.type === 'account_usage')).toHaveLength(2));
       expect(events.some(e => e.type === 'done')).toBe(false);
+      expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+        expect.objectContaining({ willRetry: true, isTerminal: false, retryAttempt: 1 }),
+      ]);
       if (cause === 'close') await session!.close();
       else if (cause === 'detach') await session!.detach({ reason: 'app-quit' });
       else if (cause === 'stop') await session!.abort();
       else await transport.writeLine(JSON.stringify({ type: cause === 'rpc' ? 'fixture_lose_rpc'
         : cause === 'exit' ? 'fixture_exit' : 'fixture_retry_exhausted_eof' }));
-      await vi.waitFor(() => expect(events.some(e => e.type === 'done' || e.type === 'error')).toBe(true));
-      const terminal = events.find(e => e.type === 'done' || e.type === 'error')!;
+      await vi.waitFor(() => expect(events.some(e => e.type === 'done' || isTerminalAgentErrorEvent(e))).toBe(true));
+      const terminal = events.find(e => e.type === 'done' || isTerminalAgentErrorEvent(e))!;
       expect(terminal.data).toMatchObject({ usage: { inputTokens: 120, outputTokens: 4,
         cacheReadTokens: 6, cacheCreationTokens: 2, receipts: [
           expect.objectContaining({ inputTokens: 100 }), expect.objectContaining({ inputTokens: 20 }),
@@ -441,7 +447,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
         expect(events.filter(e => e.type === 'done')).toHaveLength(1);
         expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: 'failed' });
       } else if (cause === 'detach') {
-        expect(events.filter(e => e.type === 'error')).toEqual([]);
+        expect(events.filter(isTerminalAgentErrorEvent)).toEqual([]);
         expect(events.filter(e => e.type === 'done')).toHaveLength(1);
         expect(terminal.data).toMatchObject({ status: 'cancelled' });
         expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');

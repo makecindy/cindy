@@ -490,8 +490,8 @@ describe('feishu group inbound gate', () => {
   });
 
   // 测试价值：SDK 入站 handler 的实际事件；复现伙伴 guests=true 同时开放陌生私聊。
-  // 原有默认 scope 测试不含开放群成员的伙伴配置；最小输入为已绑定后的非主人 p2p。
-  // unit tier，SDK/出站均为内存 fake；群 @ 和主人私聊必须保持可用。
+  // 原有默认 scope 测试不含开放群成员的伙伴配置；最小输入为已绑定后的非本人 p2p。
+  // unit tier，SDK/出站均为内存 fake；群 @ 和本人私聊必须保持可用。
   it('guest group access never grants private-message access', async () => {
     await runInScope(createFeishuScope({ host: null, guests: true }), async () => {
       try {
@@ -515,8 +515,8 @@ describe('feishu group inbound gate', () => {
     });
   });
 
-  // 2026-11-24「群成员也能提问」: 个人 bot 按群问宿主(函数形式的 guests)。允许的群放行成员并标成非主人,
-  // 不允许的群照旧礼貌回应、不起任务。最小失败输入: 两个群各一条非主人 @。
+  // 2026-11-24「群成员也能提问」: 个人 bot 按群问宿主(函数形式的 guests)。允许的群放行成员并标成非本人,
+  // 不允许的群照旧礼貌回应、不起任务。最小失败输入: 两个群各一条非本人 @。
   it('per-group guest access admits members only in the allowed group', async () => {
     await runInScope(createFeishuScope({ host: null, guests: (chatId) => chatId === 'oc_open' }), async () => {
       try {

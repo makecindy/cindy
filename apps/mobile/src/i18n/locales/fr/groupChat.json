@@ -63,7 +63,9 @@
     "all": "Tout le monde",
     "allHint": "Personnes uniquement",
     "label": "Mentionner un ami",
-    "avatarHint": "Mentionne cet ami à la fin du brouillon.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copier le nom",
+    "avatarHint": "Ouvre le menu du membre. Appuyez longuement pour le mentionner.",
     "allBots": "Tous les amis",
     "groupBuddyTag": "Ami du groupe",
     "allBotsHint": "Amis uniquement"
@@ -499,6 +501,9 @@
     "hintMany_many": "Nouvelles réponses dans {{count}} fils",
     "hintMany_other": "Nouvelles réponses dans {{count}} fils",
     "syncingHistory": "Chargement des fils précédents…",
+    "loadMore": "Charger plus de fils",
+    "loadingMore": "Chargement d’autres fils…",
+    "loadFailed": "Échec du chargement, réessayer",
     "rootKind": {
       "task": "Tâche",
       "image": "Image",

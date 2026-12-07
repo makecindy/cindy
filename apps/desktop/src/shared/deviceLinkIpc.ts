@@ -3,12 +3,17 @@
  * main / preload / renderer 共用,禁止 hardcode 字符串。
  */
 
+export type CachedAutomaticProjectIcon =
+  import('@cindy/maker-shared/project-alias-sync').AutomaticProjectIcon & { cacheExpiresAt?: number };
+
 /** renderer → main invoke */
 export const DEVICE_LINK_INVOKE = {
   /** 本机状态:{ remoteControlEnabled, linkStatus } */
   GET_STATE: 'device-link:get-state',
   /** 切换「允许同账号设备控制本机」开关 */
   SET_ENABLED: 'device-link:set-enabled',
+  /** 切换「允许远程终端」开关(本机显式 opt-in，默认关闭；关闭时立即断开所有远程终端会话) */
+  SET_REMOTE_TERMINAL_ENABLED: 'device-link:set-remote-terminal-enabled',
   /** 切换「保持电脑唤醒」开关(本机 powerSaveBlocker,防休眠、允许锁屏) */
   SET_KEEP_AWAKE: 'device-link:set-keep-awake',
   /** 控制端本地偏好:切换是否主动控制某个目标设备 */
@@ -73,6 +78,9 @@ export const DEVICE_LINK_INVOKE = {
    * teardownAuthAccountBoundary)。
    */
   MIRROR_CACHE_CLEAR: 'device-link:mirror-cache:clear',
+  /** 远程插件目录内容寻址图标缓存(iconRef -> iconDataUrl),重启后传 knownIcons 避免重传 ~1MB。 */
+  MIRROR_CACHE_GET_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:get',
+  MIRROR_CACHE_PUT_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:put',
   // —— 控制端:收件箱离线操作意图队列(见 main/device-link/offlineInboxIntentStore.ts)——
   // 纯本机持久化,不进 device-link 隧道 allowlist;目标电脑上线后由控制端校验重放。
   OFFLINE_INBOX_INTENTS_LIST: 'device-link:offline-inbox-intents:list',
@@ -91,6 +99,8 @@ export const DEVICE_LINK_INVOKE = {
 export const DEVICE_LINK_PUSH = {
   /** Local setting changed through UI or native consent; never a remote grant. */
   CONTROL_ENABLED_CHANGED: 'device-link:control-enabled-changed',
+  /** Local remote terminal opt-in changed; payload: { remoteTerminalEnabled: boolean }. Not a wire push. */
+  REMOTE_TERMINAL_ENABLED_CHANGED: 'device-link:remote-terminal-enabled-changed',
   /** Local peer recovery invalidates content readiness; payload: { deviceId }. Not a wire push. */
   PEER_LINK_RESET: 'device-link:peer-link-reset',
   /** Local recovery succeeded; payload: { deviceId }. Not a wire push. */
@@ -211,6 +221,8 @@ export interface DeviceLinkIdentityConflict {
 /** GET_STATE 返回值 */
 export interface DeviceLinkState {
   remoteControlEnabled: boolean;
+  /** 「允许远程终端」显式开关(默认 false；仅限同账号设备，关闭时立即断开所有活跃远程终端) */
+  remoteTerminalEnabled?: boolean;
   /**
    * 「保持电脑唤醒」开关(本机本地偏好)。开启后 main 启动 powerSaveBlocker
    * (prevent-app-suspension):系统不休眠、后台 agent 持续运行,但允许显示器熄屏 / 锁屏。

@@ -24,6 +24,13 @@ export {
   type SetCurrentSessionTitleResult,
 } from './set_current_session_title.js';
 export {
+  registerTurnNotificationTools,
+  type SetCurrentTurnNotificationResult,
+  type TurnNotificationCallbacks,
+  type TurnNotificationDeps,
+  type TurnNotificationMode,
+} from './turn_notification.js';
+export {
   registerRenameSessionsTool,
   type RenameSessionChange,
   type RenameSessionPreviewItem,
@@ -165,6 +172,10 @@ export {
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
+  registerGetSessionContextWindowTool,
+  registerSetSessionContextWindowTool,
+  type SessionContextWindowRequest,
+  type SessionContextWindowSnapshot,
   type SessionControlDeps,
   type SessionQueueControlErrorCode,
   type SessionQueueSteerReason,

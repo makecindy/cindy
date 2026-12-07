@@ -1,3 +1,4 @@
+import { readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
@@ -9,6 +10,7 @@ import {
 import type { ChatMessage, ContinuationInFlightProjectionCapability } from './makerChatStore';
 
 export interface AutoResumeCardInfo {
+  recoveryAction?: ModelRecoveryAction;
   /** 账号用量上限重置后自动继续（不是重连：不展示重试次数）。 */
   usageLimitReset?: boolean;
   /** 断网/远端设备恢复后自动继续。 */
@@ -37,6 +39,7 @@ export function hasInterruptionContext(info: AutoResumeCardInfo): boolean {
   return (
     info.usageLimitReset === true ||
     info.networkRecovery === true ||
+    info.recoveryAction !== undefined ||
     info.error !== undefined ||
     info.attempt !== undefined ||
     info.maxAttempts !== undefined ||
@@ -49,6 +52,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
   const num = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
   return {
+    recoveryAction: readModelRecoveryAction(data?.recoveryAction),
     ...(data?.reason === 'codex_reconnect_stalled' ? { reconnectStalled: true } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(data?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ? { usageLimitReset: true } : {}),

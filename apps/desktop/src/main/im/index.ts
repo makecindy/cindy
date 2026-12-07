@@ -61,6 +61,8 @@ import path from 'node:path';
 import { ipcMain, BrowserWindow, dialog, type IpcMainEvent } from 'electron';
 import { and, eq, ne } from 'drizzle-orm';
 
+import { isHostClientMode } from '../host-client-mode.js';
+import { readClientImBindings, routePersonalImCall } from './clientImControl.js';
 import { getDbClient } from '../localDb/client/current';
 import {
   captureSessionRuntimeControlOwnerEpoch,
@@ -69,6 +71,7 @@ import {
 import { sessions } from '../localDb/schema';
 import {
   im,
+  clientModeIm,
   feishuIm,
   discordIm,
   telegramIm,
@@ -114,11 +117,13 @@ import {
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
 import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
+import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { ownerScopedImSecrets } from './ownerScopedStorage';
-import { backfillLegacyImDefaultRoutes, backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
+import { backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
+import { prepareImDefaultSettingsChangeWith, type PreparedImDefaultSettingsChange } from './defaultSettingsPrepareCore';
 import type { ImDefaultSettingsChannel } from '../../shared/imDefaultSettings';
 import { createSerializedConnectionLifecycle } from './connectionLifecycle';
 import {
@@ -158,6 +163,7 @@ export function registerBotImConnectionIpc(): void {
   registerBotImPersonalAdoptionIpc();
   registerPersonalChannelIpc();
   registerBotImFeishuRegistrationIpc();
+  registerBotImWecomRegistrationIpc();
 }
 export {
   registerTelegramBotConfigIpc,
@@ -371,7 +377,7 @@ export function startImOrchestrators(): void {
 
   // 把设置页那份个人 bot 移给伙伴: 停 = 与登出同一个 dispose(静默、凭证保留),
   // 恢复 = init(按安全存储里的凭证重连); 凭证删掉之后再 init / clearCredentials 让设置页
-  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给主人发
+  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给用户发
   // 「已断开」并删命令菜单, 而同一个 bot 已经由伙伴接着用。
   configureBotImPersonalAdoption({
     isReady: () => connectionLifecycle.isStarted(),
@@ -588,7 +594,7 @@ export function startImOrchestrators(): void {
     // 2. 广播给所有 renderer window — desktop UI 用这个广播实时渲染 mask /
     //    收回按钮。渲染 attach 状态的 renderer 不需要知道 prevValue,
     //    它会按 sessionId 自己重拉 binding:resolve-session。
-    broadcastToAllWindows('binding:changed', {
+    if (!isHostClientMode()) broadcastToAllWindows('binding:changed', {
       sessionId: event.value, // null = detach
       attached: event.value !== null,
       channel,
@@ -600,7 +606,7 @@ export function startImOrchestrators(): void {
   // displayName 直接取 desktop 当前登录用户的姓名 — desktop 跟 feishu 是同一个
   // 人 (owner 模型, /ctr 接管的本质就是"我自己换个端继续操作"), 不需要去飞书
   // 通讯录绕一圈。未登录时 null, mask fallback 到 open_id 末尾。
-  ipcMain.handle('binding:resolve-session', async (_e, sessionId: unknown) => {
+  if (!isHostClientMode()) ipcMain.handle('binding:resolve-session', async (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) {
       return { attached: false };
     }
@@ -612,21 +618,28 @@ export function startImOrchestrators(): void {
 
   // 一次性快照所有被接管的 sessionId — sidebar mount 时用, 之后跟 binding:changed
   // 增量同步。等价于"全量 resolve",但避免对每行 session item 各发一次 IPC。
-  ipcMain.handle('binding:list-attached', async () => {
+  if (!isHostClientMode()) ipcMain.handle('binding:list-attached', async () => {
     return { sessionIds: bindingStore.listAttachedTargets() };
   });
 
   // Reconnect is account-scoped: serialize it with login/logout so a click
   // racing logout cannot bring the Feishu transport back after the account
   // boundary has closed. Credentials and TOFU owner binding stay untouched.
-  ipcMain.handle('feishuBot:reconnect', async () => {
-    return connectionLifecycle.runWhileStarted(() => feishuIm.reconnect());
+  const reconnectFeishu = routePersonalImCall('feishuBot:reconnect', () =>
+    connectionLifecycle.runWhileStarted(() => feishuIm.reconnect()));
+  ipcMain.handle('feishuBot:reconnect', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return reconnectFeishu(undefined);
   });
 
   // 注册 binding:revoke IPC — desktop UI 上"收回"按钮调它结束接管。
   // Reverse-lookup: renderer 只知道 sessionId, 反查 identity 才能 detach +
   // 通知对应的 IM 用户。
-  ipcMain.handle('binding:revoke', async (_e, sessionId: unknown) => {
+  ipcMain.handle('binding:revoke', async (event, sessionId: unknown) => {
+    if (isHostClientMode()) {
+      assertTrustedAppRendererEvent(event);
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Take-back is unavailable in this window');
+    }
     if (typeof sessionId !== 'string' || !sessionId) {
       throw new Error('sessionId required');
     }
@@ -662,6 +675,12 @@ export function startImOrchestrators(): void {
 }
 
 async function initializeImConnection(): Promise<void> {
+  if (isHostClientMode()) {
+    await bindingStore.preload(readClientImBindings);
+    activateImAccountBoundary();
+    await Promise.all([clientModeIm.init(), startBotImConnections()]);
+    return;
+  }
   await reconcileOwnerScopedImWorkingDirs();
   // 个人 Telegram 群窗口不做自动清理(Chris 2026-07-30: 本地群消息库即 bot
   // 的长期记忆, 永久保留, 清理只按用户明确指令执行)。
@@ -830,7 +849,7 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
     try {
       // 伙伴自有连接先放掉(记录保留, 下次登录再起), 再停设置页那份。
       await stopBotImConnections();
-      await im.dispose();
+      await (isHostClientMode() ? clientModeIm : im).dispose();
     } finally {
       bindingStore.resetRuntime();
       // 普通退出、登出、换账号与模式切换都只清内存热缓存, 保留本地 DB 游标；
@@ -892,26 +911,14 @@ configureImAccountScope({
  */
 export async function prepareImDefaultSettingsChange(
   channel: ImDefaultSettingsChannel | undefined,
-): Promise<void> {
-  if (!channel) return;
-  const config = getImOrchestrator(channel)?.adapter.config;
-  if (!config) return;
-  // owner 边界(PR #5155 review P1): 回填跨多个 await, 期间登出/换号会让全局
-  // getDbClient 指向新 owner —— 进入时捕获 owner epoch 与 DbClient, 回填全程复用
-  // 同一客户端; 结束后校验边界未变, 变了就失败重试, 绝不把 A 发起的保存写进 B。
-  const ownerEpoch = captureSessionRuntimeControlOwnerEpoch();
-  const dbClient = getDbClient();
-  try {
-    await backfillLegacyImDefaultRoutes(channel, config, dbClient);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`default route backfill failed for ${channel} (blocking settings save): ${msg}`);
-    throw new Error(msg);
-  }
-  if (!sessionRuntimeControlOwnerEpochMatches(ownerEpoch)) {
-    log.warn(`default route backfill raced an owner switch for ${channel}; save aborted for retry`);
-    throw new Error('app session owner changed during backfill; retry the save');
-  }
+): Promise<PreparedImDefaultSettingsChange | null> {
+  return prepareImDefaultSettingsChangeWith({
+    readOrchestratorConfig: source => getImOrchestrator(source)?.adapter.config,
+    captureOwnerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    ownerEpochMatches: sessionRuntimeControlOwnerEpochMatches,
+    getDbClient,
+    log,
+  }, channel);
 }
 
 /**
@@ -946,7 +953,7 @@ export function startImConnection(): void {
   // 从未保存/重置过渠道设置的升级老任务等不到设置保存触发回填, 趁当前基线还能
   // 识别先补一次, 不依赖用户以后主动保存(PR #5155 review P2)。后台 best-effort,
   // 不挡连接; DbClient 同样要求 localDb 已 ensureReady, 时序保证同下。
-  void backfillImDefaultRoutesAtStartup();
+  if (!isHostClientMode()) void backfillImDefaultRoutesAtStartup();
   // 先 preload binding 表, 再 init bot WS。preload 必须在 init 之前完成 ——
   // bot 上线后第一个进来的消息会经 runAgentTurn 同步查 bindingStore.get(),
   // 此时 forward map 必须已经填好, 否则会被当成"没接管"误路由到默认 session。

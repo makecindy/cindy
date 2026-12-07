@@ -17,6 +17,7 @@ import {
   type SendToSessionCallback,
   type SendToSessionDeps,
 } from '../xdt-helper/send_to_session.js';
+import { registerTurnNotificationTools } from '../xdt-helper/turn_notification.js';
 
 type SendResult = Awaited<ReturnType<SendToSessionCallback>>;
 
@@ -356,6 +357,30 @@ describe('send_to_session tool', () => {
     expect(payload.worktree_warning).toContain('base_ref');
     expect(payload.worktree_warning).toContain('fetch-failed');
     expect(payload).not.toHaveProperty('provider_note');
+  });
+
+  // 依据:2026-12 inspiring-cohen 回收暂停——派任务把 worktree 建在 /tmp 草稿区的克隆里,系统清理
+  // 删光文件后回收卡住。worktree 后台准备(provisioning)时回执没有基线,临时目录提示仍须带上。
+  it('create + 仓库在系统临时目录(后台准备中)→ 回执标出临时目录并提示转告用户', async () => {
+    const { registry } = setup({
+      result: {
+        ok: true, targetSessionId: 'tgt-3', agentKind: 'codex', wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning', targetTitle: 'PR #10', targetLastUserSendAt: null,
+        worktreePath: null, worktreeTemporaryLocation: true,
+        worktreeMultiboxWarnings: ['Unity Client/Library/ left behind'],
+        providerDeviceId: null,
+      },
+    });
+    const payload = parse(await registry.call('send_to_session', { message: '跟进 PR #10', use_worktree: true }));
+    expect(payload).toMatchObject({
+      ok: true,
+      wake_kind: 'provisioning',
+      worktree_temporary_location: true,
+      worktree_multibox_warnings: ['Unity Client/Library/ left behind'],
+    });
+    expect(payload).not.toHaveProperty('worktree_base_fetched');
+    expect(payload.worktree_warning).toContain('system temporary folder');
+    expect(payload.worktree_warning).toContain('Multibox: Unity Client/Library/ left behind');
   });
 
   it.each([
@@ -746,6 +771,21 @@ describe('send_to_session · working_dir (#811)', () => {
 });
 
 
+it('follows a local task that moved to another computer and says where it continues', async () => {
+  const { registry } = setup({ result: {
+    ok: true, targetSessionId: 'studio::continued', targetDeviceId: 'studio', agentKind: 'codex', wakeKind: 'queued',
+    targetTitle: 'moved', targetLastUserSendAt: null, movedTo: { targetSessionId: 'studio::continued' },
+  } });
+  expect(parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'hi' }))).toMatchObject({
+    ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
+    // Queued on the other computer: check it there, not in this computer's queue.
+    note: expect.stringContaining('get_chat_history'),
+  });
+  const moving = setup({ result: { ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' } });
+  expect(parse(await moving.registry.call('send_to_session', { target_session_id: UUID, message: 'hi' })))
+    .toMatchObject({ ok: false, errorCode: 'TASK_MOVING' });
+});
+
 it('reports a failed responsibility write without hiding successful task creation', async () => {
   const { registry, sendToSession } = setup({ result: { ok: true, targetSessionId: 'new-task', agentKind: 'claude-code', wakeKind: 'created', responsibilityRecorded: false, targetTitle: null, targetLastUserSendAt: null } });
   expect(parse(await registry.call('send_to_session', { project_path: '/repo', message: 'Work' }))).toMatchObject({ ok: true, target_session_id: 'new-task', responsibility_recorded: false });
@@ -797,6 +837,30 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       expect(result.isError).toBe(true);
       expect(parse(result)).toMatchObject({ ok: false, errorCode });
     }
+  });
+
+  it('目标任务已移到另一台电脑时, 回执给出新地址, 让 Agent 以后直接发过去', async () => {
+    const movedTo = { targetSessionId: 'studio::continued', deviceName: 'Studio' };
+    const s = remoteSetup({ result: {
+      ok: true, agentKind: 'codex', wakeKind: 'resumed', targetTitle: 'remote task', targetLastUserSendAt: null, movedTo,
+    } });
+    expect(parse(await s.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }))).toMatchObject({
+      ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
+      moved_note: expect.stringMatching(/已移到「Studio」继续.*已转发.*以后请直接发给 studio::continued/),
+    });
+    const offline = remoteSetup({ result: { ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline', movedTo } });
+    expect(parse(await offline.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }))).toMatchObject({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE',
+      data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('没有送达') },
+    });
+    // No receipt from the new computer: it may have arrived, so it never says "not delivered".
+    const unknown = remoteSetup({ result: { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'no receipt', movedTo } });
+    const unconfirmed = parse(await unknown.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }));
+    expect(unconfirmed).toMatchObject({
+      ok: false, errorCode: 'DELIVERY_UNKNOWN',
+      data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('可能已经送达') },
+    });
+    expect(JSON.stringify(unconfirmed)).not.toContain('没有送达');
   });
 
   it('宿主不支持、无来源任务时明确拒绝, 不发出', async () => {
@@ -1136,5 +1200,78 @@ describe('send_to_session · sessionUrl receipt', () => {
       expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     }
     expect(sendToSession).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit: send_to_session forwards silent=true for local create/jump and remote jump,
+  // and fails closed with UNSUPPORTED_CAPABILITY for shared tasks.
+  it('forwards silent=true on local and remote deliveries and rejects silent=true on shared tasks', async () => {
+    const { registry, sendToSession, sendToRemoteSession, sendToSharedTask } = setupWithUrl({
+      sharedReceipt: {
+        ok: true,
+        target_session_id: 'cindy://session/shared?device=scoped',
+        task_link: 'cindy://session/shared?device=scoped',
+        delivery_id: 'delivery-1',
+        delivery_state: 'pending',
+        wake_kind: 'queued',
+      },
+    });
+
+    const created = parse(await registry.call('send_to_session', { message: 'Quiet task', silent: true }));
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Quiet task', silent: true }));
+    expect(created).toMatchObject({ ok: true, silent: true });
+
+    const jumped = parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'Quiet jump', silent: true }));
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: UUID, silent: true }));
+    expect(jumped).toMatchObject({ ok: true, silent: true });
+
+    const remote = parse(await registry.call('send_to_session', { target_session_id: `mac-2::${UUID}`, message: 'Quiet remote', silent: true }));
+    expect(sendToRemoteSession).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'mac-2', sessionId: UUID, silent: true }));
+    expect(remote).toMatchObject({ ok: true, silent: true });
+
+    const shared = parse(await registry.call('send_to_session', { target_session_id: 'cindy://session/shared?device=scoped', message: 'Quiet shared', silent: true }));
+    expect(shared).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(sendToSharedTask).not.toHaveBeenCalled();
+  });
+});
+
+// Unit: universal turn notification control tools (`silence_current_turn` / `notify_current_turn`)
+// are strictly caller-owned, reject plugin/contextless calls, and forward mode toggles to the host.
+describe('silence_current_turn & notify_current_turn', () => {
+  it('switches the active calling session turn between silent and notify and enforces caller ownership', async () => {
+    let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; dataOwnerId: string; ownerGeneration: number } } = { sessionId: 'sess-live' };
+    const setCurrentTurnNotification = vi.fn(({ sessionId, mode }: { sessionId: string; mode: 'silent' | 'notify' }) =>
+      sessionId === 'sess-live'
+        ? { ok: true as const, sessionId, mode }
+        : { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'No active turn' },
+    );
+    const registry = new XdtHelperToolRegistry();
+    registerTurnNotificationTools(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', ...ctx }),
+      setCurrentTurnNotification,
+    });
+
+    expect(parse(await registry.call('silence_current_turn', {}))).toEqual({
+      ok: true,
+      session_id: 'sess-live',
+      mode: 'silent',
+      silenced: true,
+    });
+    expect(parse(await registry.call('notify_current_turn', {}))).toEqual({
+      ok: true,
+      session_id: 'sess-live',
+      mode: 'notify',
+      notified: true,
+    });
+    expect(setCurrentTurnNotification).toHaveBeenNthCalledWith(1, { sessionId: 'sess-live', mode: 'silent' });
+    expect(setCurrentTurnNotification).toHaveBeenNthCalledWith(2, { sessionId: 'sess-live', mode: 'notify' });
+
+    ctx = { sessionId: 'sess-idle' };
+    expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+
+    ctx = {};
+    expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+
+    ctx = { hostCaller: { kind: 'plugin', pluginId: 'p1', dataOwnerId: 'owner', ownerGeneration: 1 } };
+    expect(parse(await registry.call('notify_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
 });

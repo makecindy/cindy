@@ -19,9 +19,11 @@ import {
   createLucideIcon,
 } from 'lucide-react';
 import {
+  REMOTE_DESKTOP_CONNECTION_ROUTES,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
   REMOTE_DESKTOP_IDLE_MINUTES,
   REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoQuality,
 } from '@cindy/device-link';
@@ -87,6 +89,12 @@ const QUALITY_LABELS = {
   hd: 'remoteDesktop.viewer.hd',
 } as const satisfies Record<RemoteDesktopVideoQuality, string>;
 
+const ROUTE_LABELS = {
+  auto: 'remoteDesktop.viewer.routeAuto',
+  direct: 'remoteDesktop.viewer.routeDirect',
+  relay: 'remoteDesktop.viewer.routeRelay',
+} as const satisfies Record<RemoteDesktopConnectionRoute, string>;
+
 const ASPECT_LABELS = {
   original: 'remoteDesktop.viewer.aspectOriginal',
   screen: 'remoteDesktop.viewer.aspectScreen',
@@ -134,6 +142,12 @@ export function RemoteDesktopViewerWindow() {
   }, [clipboardNotice, clipboardNoticeVersion, t]);
   // Only the latest clipboard click reports; queued earlier transfers stay silent.
   const clipboardAttempt = useRef(0);
+  const handoffView = !!state?.target?.handoff;
+  // A paste shortcut in a 代输入 window view reports like the paste button.
+  const pasteFailure = state?.pasteFailure;
+  useEffect(() => {
+    if (pasteFailure) setNotice(t(clipboardFailureKey(new Error(pasteFailure.code), 'paste')));
+  }, [pasteFailure, t]);
   activePanel.current = settings;
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -759,6 +773,30 @@ export function RemoteDesktopViewerWindow() {
               {preference('hostMute')}
             </div>
             <div className="remote-viewer-panel-section">
+              <FormField
+                label={t('remoteDesktop.viewer.connectionRoute')}
+                hint={t(
+                  state?.preferences.connectionRoute === 'relay' &&
+                    state.turnAvailable === false
+                    ? 'remoteDesktop.viewer.connectionRouteRelayUnavailable'
+                    : 'remoteDesktop.viewer.connectionRouteHint',
+                )}
+                className="remote-viewer-field"
+              >
+                {() => (
+                  <SegmentedControl
+                    fullWidth
+                    aria-label={t('remoteDesktop.viewer.connectionRoute')}
+                    disabled={!state?.ready || state.closing}
+                    value={state?.preferences.connectionRoute ?? 'auto'}
+                    options={REMOTE_DESKTOP_CONNECTION_ROUTES.map((value) => ({
+                      value,
+                      label: t(ROUTE_LABELS[value]),
+                    }))}
+                    onValueChange={(route) => controller.current?.connectionRoute(route)}
+                  />
+                )}
+              </FormField>
               <label className="remote-viewer-toggle-row" htmlFor="viewer-show-connection-info">
                 <span>{t('remoteDesktop.viewer.showConnectionInfo')}</span>
                 <Switch
@@ -777,12 +815,14 @@ export function RemoteDesktopViewerWindow() {
             restoreFocus={() => activePanel.current === null}
             onOpenChange={(open) => openPanel('clipboard', open)}
           >
-            {preference('clipboardSync')}
+            {/* A 代输入 window view only pastes into the window: nothing of that computer's clipboard comes back. */}
+            {!handoffView && preference('clipboardSync')}
             {state && (
               <>
-                {(state.caps?.clipboardText || state.caps?.clipboardContent) && (
+                {/* A 代输入 window view pastes text only (the paste shortcut does the same). */}
+                {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
                   <div className="flex gap-2">
-                    {(['copy', 'paste'] as const).map((action) => (
+                    {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map((action) => (
                       <Button
                         key={action}
                         variant="secondary"
@@ -814,7 +854,7 @@ export function RemoteDesktopViewerWindow() {
                 )}
               </>
             )}
-            <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>
+            {!handoffView && <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>}
           </ViewerPanel>
           <ViewerPanel
             label={t('remoteDesktop.viewer.securityPanel')}

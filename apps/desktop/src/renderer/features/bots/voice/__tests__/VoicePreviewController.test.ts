@@ -105,4 +105,8 @@ it('shows errors without retrying or changing the selected model', async () => {
   expect(controller.getSnapshot()).toBe('error');
   expect(api.preview).toHaveBeenCalledOnce();
   expect(api.stopPreview).toHaveBeenCalledOnce();
+
+  api.preview.mockRejectedValueOnce(new Error('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.'));
+  await controller.start(choice, 'sample');
+  expect(controller.getSnapshot()).toBe('quota');
 });

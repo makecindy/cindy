@@ -61,7 +61,9 @@
     "all": "Semua orang",
     "allHint": "Hanya manusia",
     "label": "Sebut Rekan",
-    "avatarHint": "Menyebut buddy ini di akhir draf.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Salin nama",
+    "avatarHint": "Membuka menu anggota. Tekan dan tahan untuk menyebut anggota ini.",
     "allBots": "Semua Rekan",
     "groupBuddyTag": "Rekan grup",
     "allBotsHint": "Hanya Rekan"
@@ -489,6 +491,9 @@
     "hintMany_one": "Balasan baru di {{count}} thread",
     "hintMany_other": "Balasan baru di {{count}} thread",
     "syncingHistory": "Memuat thread sebelumnya…",
+    "loadMore": "Muat lebih banyak thread",
+    "loadingMore": "Memuat lebih banyak thread…",
+    "loadFailed": "Gagal memuat, coba lagi",
     "rootKind": {
       "task": "Tugas",
       "image": "Gambar",

@@ -173,10 +173,18 @@ export class PluginInstanceRegistryService {
     this.registry = registry;
   }
 
-  /** One quarantine path for sync and census. Unknown schemas are never rewritten. */
-  private open(store: PluginInstanceRegistryStore): OpenedRegistry {
+  /**
+   * One quarantine path for sync and census. Unknown schemas are never rewritten.
+   * A read-only pass must not quarantine either: it reports the registry as blocked
+   * and leaves the bytes for the next real mutation to handle.
+   */
+  private open(store: PluginInstanceRegistryStore, readOnly = false): OpenedRegistry {
     let read = store.read();
     if (read.kind === 'corrupt') {
+      if (readOnly) {
+        this.deps.log?.warn('plugin instance registry was corrupt; read-only roster skips it');
+        return { status: 'blocked', reason: 'unreadable' };
+      }
       try {
         store.discardCorrupt();
         read = { kind: 'missing' };
@@ -213,12 +221,28 @@ export class PluginInstanceRegistryService {
     return parsePluginInstallRelId(relId)?.ghostId === relId;
   }
 
-  sync(scan: Pick<PluginInstanceRegistryServiceDeps, 'listContentEntries' | 'receiptFact' | 'isPresenceUnknown'> = this.deps): PluginInstanceRegistry {
+  /**
+   * Reconcile the registry with the installed directories.
+   *
+   * `readOnly` computes the same projection without touching the file or this
+   * service's cache: no adoption is persisted, a corrupt registry is not
+   * quarantined and the previous cache stays exactly as it was. Held profiles
+   * use it so a read can never rebuild `plugin-instances.v2.json`.
+   */
+  sync(
+    scan: Pick<PluginInstanceRegistryServiceDeps, 'listContentEntries' | 'receiptFact' | 'isPresenceUnknown'> = this.deps,
+    options: { readOnly?: boolean; onReadOnlyBlocked?: () => void } = {},
+  ): PluginInstanceRegistry {
+    const readOnly = options.readOnly === true;
     this.deps.ensureOwner();
     const store = this.deps.registryStore();
-    const opened = this.open(store);
-    if (opened.status === 'blocked') return this.block();
-    this.blocked = false;
+    const opened = this.open(store, readOnly);
+    if (opened.status === 'blocked') {
+      if (!readOnly) return this.block();
+      options.onReadOnlyBlocked?.();
+      return emptyPluginInstanceRegistry();
+    }
+    if (!readOnly) this.blocked = false;
     let registry = opened.registry;
     let dirty = false;
     const present = new Set<string>();
@@ -269,6 +293,7 @@ export class PluginInstanceRegistryService {
         dirty = true;
       }
     }
+    if (readOnly) return registry;
     const mismatchFacts = pendingCensusMismatchFacts(registry);
     if (mismatchFacts.length > 0) {
       const mismatches = mismatchFacts.map(([mismatch]) => mismatch);
@@ -309,6 +334,11 @@ export class PluginInstanceRegistryService {
 
   private lookup(registry: PluginInstanceRegistry | null, id: string): PluginInstanceRecord | null {
     if (!registry || this.blocked) return null;
+    return this.recordIn(registry, id);
+  }
+
+  /** recordForAddress over a given registry, e.g. a read-only projection; never touches the cache. */
+  recordIn(registry: PluginInstanceRegistry, id: string): PluginInstanceRecord | null {
     return findInstanceByContentRelId(registry, id)
       ?? registry.instances[id]
       ?? Object.values(registry.instances).find((record) => record.instanceKey === id)

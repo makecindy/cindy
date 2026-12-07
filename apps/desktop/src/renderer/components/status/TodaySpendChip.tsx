@@ -1,4 +1,8 @@
+import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
+import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { MODEL_CONTEXT_WINDOW_SUFFIX } from '../../../shared/usageModelIdentity';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -8,7 +12,7 @@ import {
   formatCompactTimeUntilReset,
   WEEKLY_WINDOW_MINUTES,
 } from '@/lib/compactQuotaCountdown';
-import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, type AgentKind } from '@cindy/model-providers';
+import { getModel, isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, type AgentKind } from '@cindy/model-providers';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
@@ -54,8 +58,13 @@ import { useSessionUsageMoney, type SessionUsageMoney } from '@/hooks/useSession
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
-import { codexLimitBucketKey, GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
+import { codexLimitBucketKey, codexScopedQuotaGroupKey } from '@cindy/maker-shared/codex-usage-buckets';
 import { UsageCostDetails } from './UsageCostDetails';
+import {
+  CollapsibleUsageCostDetails,
+  useSessionQuotaInsights,
+  type SessionQuotaRoutingContext,
+} from './useSessionQuotaInsights';
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import {
   requestCodexAccountRefresh,
@@ -136,6 +145,8 @@ import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
 import {
   buildClaudeUsageCard,
+  buildCommandCodeUsageCard,
+  COMMAND_CODE_WINDOW_LABELS,
   buildCodexUsageCard,
   buildDeepSeekUsageCard,
   buildXaiUsageCard,
@@ -143,13 +154,22 @@ import {
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
   buildStepFunPlanUsageCard,
+  buildCopilotUsageCard,
+  formatQuotaResetDuration,
+  buildMimoTokenPlanUsageCard,
   buildBailianPersonalUsageCard,
+  buildQianfanPersonalUsageCard,
+  buildBailianCodingUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
+import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import {
   getProviderAccountUsageDashboardUrlView,
   isBailianPersonalProviderView,
+  isQianfanPersonalProviderView,
+  isBailianCodingProviderView,
+  isMimoTokenPlanProviderView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
 } from '@/lib/providerAccountUsageView';
@@ -161,6 +181,7 @@ import {
   strongerQuotaLevel,
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
+import { computeWeightedQuotaPool, quotaPoolWindowsFromCodexBucket, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
@@ -319,6 +340,7 @@ function toEpochMs(epochSeconds: number | null | undefined): number | null {
  * Codex 订阅与 Claude 订阅两种形态共用, 成品字符串在组件里统一格式化。
  */
 interface ChipWindowSegment extends ChipWindowSlot {
+  expiresAtMs?: number;
   label: string;
   /**
    * 倒计时已过点、快照还停在上个周期 —— 悬念期: 段显示「重置中…」(呼吸省略号)
@@ -924,11 +946,16 @@ interface TodaySpendChipProps {
    * features/model-groups/TaskMixedBalance.tsx)：给了就写平均余额，不写任务此刻落在的那一个账号。
    */
   mixedBalance?: RouteBalance | null;
+  /** 当前模型的显示名，用于智能路由归属头与模型切换消耗分组。 */
+  modelName?: string | null;
+  /** 智能路由托管与最近切换上下文，供悬浮卡片呈现选路归属、回退提示与跨供应商消耗。 */
+  routingContext?: SessionQuotaRoutingContext | null;
 }
 
 export function TodaySpendChip({
   vendorKey = 'cc',
   modelId,
+  modelName = null,
   providerId,
   sessionId,
   sessionInitialMoney,
@@ -939,6 +966,7 @@ export function TodaySpendChip({
   deviceLinkDeviceId,
   usageAccount = TASK_USAGE_ACCOUNT,
   mixedBalance = null,
+  routingContext = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -1135,15 +1163,22 @@ export function TodaySpendChip({
         : vendorKey === 'pi'
           ? 'pi'
           : undefined;
+  const usesCommandCodeForm = !isAnyRemoteSession && !!providerAccountAgent
+    && isCommandCodeProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesStepFunPlanForm = !isAnyRemoteSession && !!providerAccountAgent && isStepFunPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesDeepSeekAccountForm =
-    !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
+    !usesCommandCodeForm && !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
   const usesZhipuCodingPlanForm =
-    !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
-  const usesKimiCodingForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
-  const usesOpenCodeGoForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
+    !usesCommandCodeForm && !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
+  const usesKimiCodingForm = !usesCommandCodeForm && !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
+  const usesOpenCodeGoForm = !usesCommandCodeForm && !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
-  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
+  const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesCopilotUsageForm = !isAnyRemoteSession && !!providerAccountAgent && isCopilotUsageProvider(selectedQuotaProvider, providerAccountAgent);
+  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1198,8 +1233,12 @@ export function TodaySpendChip({
     usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge) ? sessionAccount : null, t,
   );
   const readsTaskAccountUsage = taskAccount?.replacesUsage === true;
+  // Created subscription providers (`subscriptionPool`) and synthetic `sroute:*` entries do not
+  // own per-provider `maker:usage:*` readers; created pools are read through the task account pool.
+  const hasPerProviderUsageReader =
+    !selectedQuotaProvider?.subscriptionPool && !isSourceRouteProviderId(providerId);
   const shouldReadLocalCodexAccountUsage =
-    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage;
+    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader;
   // 会话金额只由已发生的 turn 决定，不由当前选中的 provider/模型决定。实际费用从
   // session ledger 读取，订阅价值从消息明细重建，再统一汇总成“本对话”投影。
   const sessionUsage = useSessionUsageMoney(sessionId, sessionInitialMoney, sessionInitialCostUsd, sessionInitialUsdApproximate);
@@ -1228,7 +1267,10 @@ export function TodaySpendChip({
   );
   // device-link 远程 codex / chatgpt-bridge:账号所在电脑的权威组合 payload 镜像,选槽 / 选桶
   // 与本机同口径在消费点执行(selectRemoteCodexAccountUsage)。
-  const remoteCodexDeviceId = isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage ? accountDeviceId : null;
+  const remoteCodexDeviceId =
+    isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage && hasPerProviderUsageReader
+      ? accountDeviceId
+      : null;
   const liveRemoteCodex = Boolean(remoteCodexDeviceId && !isChatgptBridge && !isProviderShareAgentDeviceId(remoteCodexDeviceId));
   const remoteCodexAccountPayload = useRemoteCodexAccountUsage(
     remoteCodexDeviceId,
@@ -1255,6 +1297,7 @@ export function TodaySpendChip({
             : modelId,
         )
       : localAccountUsage;
+  const codexQuotaGroupKey = usesCodexQuotaForm ? codexScopedQuotaGroupKey([codexLimitBucketKey(accountUsage)]) : null;
   // 重置次数属于默认账号；任务用的是账号池里的其他账号时不显示。
   const {
     snapshot: codexRateLimits,
@@ -1262,7 +1305,7 @@ export function TodaySpendChip({
     failed: codexQuotaReadFailed,
     refreshing: codexQuotaRefreshing,
   } = useCodexRateLimits(
-    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage,
+    usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader,
     providerId ?? 'openai',
   );
   const manualReset = useCodexRateLimitReset(codexRateLimits, refreshCodexRateLimits, providerId ?? 'openai');
@@ -1302,11 +1345,18 @@ export function TodaySpendChip({
   // 优先(不消耗 Claude 订阅额度),此时不读。device-link 远程会话 / 远程 Agent 读账号所在
   // 电脑的镜像,本机快照与其无关(额度事实在那台),两个 hook 的 enabled 互斥。
   const localClaudeSubscriptionUsage = useClaudeSubscriptionUsage(
-    isClaudeSubscription && !isSubscriptionBridge && !isDeviceLinkRemote && !readsTaskAccountUsage,
+    isClaudeSubscription &&
+      !isSubscriptionBridge &&
+      !isDeviceLinkRemote &&
+      !readsTaskAccountUsage &&
+      hasPerProviderUsageReader,
     providerId ?? 'anthropic',
   );
   const remoteClaudeSubscriptionUsage = useRemoteClaudeSubscriptionUsage(
-    isDeviceLinkRemoteClaudeSubscription && !isSubscriptionBridge && !readsTaskAccountUsage
+    isDeviceLinkRemoteClaudeSubscription &&
+      !isSubscriptionBridge &&
+      !readsTaskAccountUsage &&
+      hasPerProviderUsageReader
       ? accountDeviceId
       : null,
     providerId ?? 'anthropic',
@@ -1317,7 +1367,6 @@ export function TodaySpendChip({
       ? remoteClaudeSubscriptionUsage
       : localClaudeSubscriptionUsage;
   const latestTurnUsage = useLatestTurnUsageSummary(sessionId);
-  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokens);
   const quotaCardTurnUsage = toQuotaHoverCardTurnUsage(latestTurnUsage, t);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = React.useState(false);
   const refreshRemoteCodex = React.useCallback(() => {
@@ -1326,7 +1375,59 @@ export function TodaySpendChip({
   React.useEffect(() => {
     if (quotaPopoverOpen) refreshRemoteCodex();
   }, [quotaPopoverOpen, refreshRemoteCodex]);
-  const costDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const usageDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const costDetails = usageDetails?.rows;
+  const resolvedCurrentProviderId =
+    providerId ??
+    (usesGatewayQuota || isDeviceLinkRemoteGateway
+      ? 'xd'
+      : usesCodexQuotaForm
+        ? 'openai'
+        : usesXaiQuotaForm
+          ? 'xai'
+          : isClaudeSubscription
+            ? 'anthropic'
+            : null);
+  const effectiveRoutingContext = React.useMemo<SessionQuotaRoutingContext | null>(() => {
+    if (!routingContext && quotaProviders.length === 0) return null;
+    if (routingContext?.providers?.length && !isDeviceLinkRemote) return routingContext;
+    return {
+      ...routingContext,
+      providers: quotaProviders.length > 0 ? quotaProviders : routingContext?.providers,
+    };
+  }, [routingContext, quotaProviders, isDeviceLinkRemote]);
+  const currentProviderLabel =
+    (resolvedCurrentProviderId ? providerDisplayNameById(resolvedCurrentProviderId, quotaProviders, t) : null) ??
+    (usesCodexQuotaForm
+      ? 'OpenAI'
+      : usesXaiQuotaForm
+        ? 'xAI'
+        : isClaudeSubscription
+          ? 'Anthropic'
+          : null);
+  const selectedQuotaModel =
+    quotaPopoverOpen && selectedQuotaProvider?.models && modelId && providerAccountAgent
+      ? getModel(selectedQuotaProvider, modelId, providerAccountAgent)
+      : undefined;
+  const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
+    modelId?.trim().replace(MODEL_CONTEXT_WINDOW_SUFFIX, '') ?? '',
+  );
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
+    sessionId,
+    enabled: quotaPopoverOpen,
+    routingContext: effectiveRoutingContext,
+    currentProviderId: resolvedCurrentProviderId,
+    currentProviderName: currentProviderLabel,
+    currentModelId: modelId,
+    currentModelName: modelName,
+    currentModelIsDelegated:
+      isClaudeFamilySelection || selectedQuotaModel?.opaqueModelId === true || selectedQuotaModel?.discoveredSource?.kind === 'magpie',
+    costDetails,
+    recordedTaskTokens: usageDetails?.recordedTaskTokens,
+    sessionUsage,
+    sessionTokens,
+  });
+  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal);
   const capacityProviderId =
     providerId ??
     (usesCodexQuotaForm
@@ -1596,8 +1697,13 @@ export function TodaySpendChip({
           ? t('todaySpend.openClaudeUsage')
           : usesKimiCodingForm
             ? t('providerAccountUsage.kimi.usage')
-            : usesBailianPersonalForm
+            : usesQianfanPersonalForm
+              ? t('todaySpend.openProxyUsage')
+            : usesBailianPersonalForm || usesBailianCodingForm
               ? t('providerAccountUsage.bailian.dashboard')
+            : usesMimoTokenPlanForm
+              ? t('providerAccountUsage.mimo.usage')
+            : usesCopilotUsageForm ? t('providerAccountUsage.copilot.dashboard')
             : usesStepFunPlanForm ? 'Step Plan'
             : usesDeepSeekAccountForm
             ? t('providerAccountUsage.openDashboard')
@@ -1605,6 +1711,9 @@ export function TodaySpendChip({
               ? t('providerAccountUsage.zhipuCodingPlan.usage')
               : null;
   const [windowLabelNowMs, setWindowLabelNowMs] = React.useState(() => Date.now());
+  React.useLayoutEffect(() => {
+    if (usesStepFunPlanForm) setWindowLabelNowMs(Date.now());
+  }, [usesStepFunPlanForm, providerId]);
   const codexResetSummary = React.useMemo(
     () => summarizeCodexRateLimitReset(codexRateLimits, windowLabelNowMs),
     [codexRateLimits, windowLabelNowMs],
@@ -1617,10 +1726,74 @@ export function TodaySpendChip({
   const bailianChipWindow = providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale
     ? null
     : bailianWindow;
-  const chipWindows: ChipWindowSegment[] = usesBailianPersonalForm && bailianChipWindow
+  const mimoChipWindow =
+    providerAccountSnapshot?.kind === 'mimo-token-plan-quota'
+    && providerAccountUsage.result?.status === 'ready'
+    && !providerAccountUsage.result.stale
+    && (
+      providerAccountSnapshot.resetsAt === null
+      || providerAccountSnapshot.resetsAt > windowLabelNowMs
+      || (providerAccountSnapshot.autoRenew !== false && isResetPending(providerAccountSnapshot.resetsAt, windowLabelNowMs))
+    )
+      ? providerAccountSnapshot
+      : null;
+  const qianfanWindow = providerAccountSnapshot?.kind === 'qianfan-personal-quota' &&
+    providerAccountSnapshot.expiresAt > Date.now() ? providerAccountSnapshot : null;
+  const qianfanUsed = qianfanWindow ? 100 * (qianfanWindow.used / qianfanWindow.total) : null;
+  const copilotWindow = usesCopilotUsageForm && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+    && providerAccountSnapshot?.kind === 'copilot-quota'
+    ? currentCopilotUsage(providerAccountSnapshot, windowLabelNowMs) : null;
+  const codingSnapshot = providerAccountSnapshot?.kind === 'bailian-coding-quota' ? providerAccountSnapshot : null;
+  const codingChipWindow = providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+    ? limitingBailianCodingWindow(codingSnapshot, windowLabelNowMs)
+    : undefined;
+  const codingPercent = codingChipWindow ? 100 * codingChipWindow.remaining / codingChipWindow.total : 0;
+  const commandCodeSnapshot = providerAccountSnapshot?.kind === 'command-code-quota' ? providerAccountSnapshot : null;
+  const chipWindows: ChipWindowSegment[] = copilotWindow?.percentRemaining != null ? [{
+    key: 'copilot-period',
+    label: formatQuotaResetDuration(copilotWindow.resetsAt === null ? null : copilotWindow.resetsAt / 1000, windowLabelNowMs, t)
+      ?? t('providerAccountUsage.mimo.period'),
+    remainingPercent: copilotWindow.percentRemaining,
+    resetsAtMs: copilotWindow.resetsAt,
+    resetPending: false,
+    level: quotaLevelFromUsed(100 - copilotWindow.percentRemaining),
+  }] : usesQianfanPersonalForm && qianfanUsed !== null
+    ? [{ key: 'qianfan-personal', label: t('providerAccountUsage.kimi.limit_month_total'),
+        remainingPercent: 100 - qianfanUsed, resetsAtMs: null, resetPending: false, level: quotaLevelFromUsed(qianfanUsed) }]
+    : usesCommandCodeForm
+    ? (commandCodeSnapshot && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+      ? commandCodeSnapshot.windows
+          .filter(w => w.resetsAt === null || w.resetsAt > windowLabelNowMs || isResetPending(w.resetsAt, windowLabelNowMs))
+          .map(w => ({
+            key: `command-code-${w.id}`,
+            label: formatCompactTimeUntilReset(w.resetsAt === null ? null : w.resetsAt / 1000, windowLabelNowMs, t)
+              ?? t(COMMAND_CODE_WINDOW_LABELS[w.id]),
+            remainingPercent: 100 - w.usedPercent,
+            resetsAtMs: w.resetsAt,
+            resetPending: isResetPending(w.resetsAt, windowLabelNowMs),
+            level: quotaLevelFromUsed(w.usedPercent),
+          }))
+      : [])
+    : usesBailianCodingForm && codingChipWindow
+    ? [{ key: codingChipWindow.id, label: t(codingChipWindow.id === 'perWeek' ? 'providerAccountUsage.kimi.limit_7d' : codingChipWindow.id === 'per5Hour' ? 'providerAccountUsage.kimi.limit_5h' : 'providerAccountUsage.kimi.limit_month_total'),
+        remainingPercent: codingPercent, resetsAtMs: codingChipWindow.resetsAt, resetPending: false, level: quotaLevelFromUsed(100 - codingPercent) }]
+    : usesBailianPersonalForm && bailianChipWindow
     ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
         remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
         resetPending: false, level: quotaLevelFromUsed(bailianChipWindow.usedPercent) }]
+    : usesMimoTokenPlanForm && mimoChipWindow
+    ? [{
+        key: 'mimo-period',
+        label: formatCompactTimeUntilReset(
+          mimoChipWindow.resetsAt !== null ? mimoChipWindow.resetsAt / 1000 : null,
+          windowLabelNowMs,
+          t,
+        ) ?? t('providerAccountUsage.mimo.period'),
+        remainingPercent: 100 - clampPercent(mimoChipWindow.usedPercent),
+        resetsAtMs: mimoChipWindow.resetsAt,
+        resetPending: isResetPending(mimoChipWindow.resetsAt, windowLabelNowMs),
+        level: quotaLevelFromUsed(mimoChipWindow.usedPercent),
+      }]
     : usesKimiCodingForm
     ? (providerAccountSnapshot?.kind === 'kimi-coding-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.slice(0, 2).map(w => ({
@@ -1635,11 +1808,17 @@ export function TodaySpendChip({
       })) : [])
     : usesStepFunPlanForm
     ? (providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
-      ? currentStepFunPlanBuckets(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, windowLabelNowMs).map((w, index) => ({
-        key: `stepfun-plan-${index}`, label: t('providerAccountUsage.stepFunPlan.allowance'),
-        remainingPercent: 100 - w.usedPercent, resetsAtMs: w.resetsAt,
-        resetPending: false, level: quotaLevelFromUsed(w.usedPercent),
-      })) : [])
+      ? currentStepFunPlanBuckets(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, windowLabelNowMs).map((w, index) => {
+        const time = formatCompactTimeUntilReset((w.resetsAt ?? w.expiresAt) / 1000, windowLabelNowMs, t);
+        return {
+          key: `stepfun-plan-${index}`,
+          label: time && w.resetsAt === null ? t('providerAccountUsage.stepFunPlan.expiresIn', { time })
+            : time ?? t('providerAccountUsage.stepFunPlan.allowance'),
+          remainingPercent: 100 - w.usedPercent, resetsAtMs: w.resetsAt,
+          ...(w.resetsAt === null ? { expiresAtMs: w.expiresAt } : {}),
+          resetPending: false, level: quotaLevelFromUsed(w.usedPercent),
+        };
+      }) : [])
     : usesOpenCodeGoForm
     ? (providerAccountSnapshot?.kind === 'opencode-go-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.map(w => ({
@@ -1752,7 +1931,12 @@ export function TodaySpendChip({
 
   // 窗口 reset 时点列表以值签名 memo —— chipWindows 数组身份每次渲染都变
   // (含滚动动画的每一帧), 直接进 tick effect 依赖会让定时器反复重建。
-  const resetsAtSignature = chipWindows.map((window) => window.resetsAtMs ?? 'na').join(',');
+  const mixedRecoveryAtMs = mixed?.pool?.recovery.nextWave?.atMs ?? null;
+  const resetsAtSignature = [
+    ...chipWindows.map((window) => window.resetsAtMs ?? 'na'),
+    ...chipWindows.flatMap((window) => window.expiresAtMs === undefined ? [] : [window.expiresAtMs]),
+    ...(mixedRecoveryAtMs !== null ? [mixedRecoveryAtMs] : []),
+  ].join(',');
   const chipResetsAtMsList = React.useMemo(
     () =>
       resetsAtSignature === ''
@@ -1762,7 +1946,7 @@ export function TodaySpendChip({
   );
 
   React.useEffect(() => {
-    // 订阅形态 (codex-oauth / cc+chatgpt bridge / claude 订阅 / 智谱 Coding Plan) 的
+    // 订阅形态 (codex-oauth / cc+chatgpt bridge / claude 订阅 / 智谱 Coding Plan) 及多账号恢复预报的
     // reset 倒计时文案需要随时间走动: 常态分钟级 tick 足够; 任一窗口进入最后一分钟切秒级
     // tick, 让「59秒 → 1秒」逐秒跳动。setTimeout 链每次 tick 后按最新窗口重估下一次延迟。
     if (
@@ -1770,8 +1954,16 @@ export function TodaySpendChip({
       && !usesXaiQuotaForm
       && !isClaudeSubscription
       && !usesZhipuCodingPlanForm
+      && !usesCopilotUsageForm
+      && !usesMimoTokenPlanForm
+      && !usesCommandCodeForm
       && !usesKimiCodingForm
+      && !usesStepFunPlanForm
+      && !usesOpenCodeGoForm
+      && !usesBailianPersonalForm
+      && !usesBailianCodingForm
       && !quotaPopoverOpen
+      && mixedRecoveryAtMs === null
     ) {
       return undefined;
     }
@@ -1785,8 +1977,16 @@ export function TodaySpendChip({
     usesXaiQuotaForm,
     isClaudeSubscription,
     usesZhipuCodingPlanForm,
+    usesCopilotUsageForm,
+    usesMimoTokenPlanForm,
+    usesCommandCodeForm,
     usesKimiCodingForm,
+    usesStepFunPlanForm,
+    usesOpenCodeGoForm,
+    usesBailianPersonalForm,
+    usesBailianCodingForm,
     quotaPopoverOpen,
+    mixedRecoveryAtMs,
     windowLabelNowMs,
     chipResetsAtMsList,
   ]);
@@ -1807,6 +2007,7 @@ export function TodaySpendChip({
     // 悬念期催刷按账号所在分路:device-link 远程 / 远程 Agent 催账号所在电脑(经隧道,那台
     // 节流兜底),本机催本机(按所选供应商账号,#4197);不得拿本机通道替远程会话催刷(账号不同)。
     if (isChatgptBridge || (isDeviceLinkRemote && usesCodexQuotaForm)) {
+      if (!hasPerProviderUsageReader || readsTaskAccountUsage) return;
       if (isDeviceLinkRemote) {
         if (accountDeviceId)
           requestRemoteCodexAccountRefresh(accountDeviceId, providerId ?? 'openai');
@@ -1821,6 +2022,7 @@ export function TodaySpendChip({
         requestXaiSubscriptionRefresh(providerId ?? 'xai');
       }
     } else if (isClaudeSubscription && !usesCodexQuotaForm) {
+      if (!hasPerProviderUsageReader || readsTaskAccountUsage) return;
       if (isDeviceLinkRemoteClaudeSubscription && accountDeviceId) {
         requestRemoteClaudeSubscriptionRefresh(accountDeviceId, providerId ?? 'anthropic');
       } else if (!isDeviceLinkRemote) {
@@ -1837,6 +2039,8 @@ export function TodaySpendChip({
     accountDeviceId,
     usesCodexQuotaForm,
     usesXaiQuotaForm,
+    hasPerProviderUsageReader,
+    readsTaskAccountUsage,
     providerId,
     windowLabelNowMs,
   ]);
@@ -1894,6 +2098,11 @@ export function TodaySpendChip({
         </span>,
       );
     }
+    if (usesCopilotUsageForm && !windowSegments.length) {
+      chipSegments.push(copilotWindow?.state === 'shared'
+        ? t(copilotWindow.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
+        : 'GitHub Copilot');
+    }
     if (sessionSegment) chipSegments.push(sessionSegment);
     // 订阅形态没有可展示的额度窗口、也没有金额时（典型：SSH 远程 Codex —— 账号快照
     // 读不到、反向隧道计费为 0），回退展示会话已记录的 token；与下方 codex-api 分支
@@ -1932,8 +2141,23 @@ export function TodaySpendChip({
     // SSH 远程(remoteHostId)没有账号快照镜像,只显示价值估算;device-link 远程的
     // accountUsage / xai / claude 快照均已在上方切到被控端镜像,与本机同一套卡片渲染。
     if (!remoteHostId) {
-      account = usesBailianPersonalForm
+      account = usesCopilotUsageForm
+        ? buildCopilotUsageCard(providerAccountSnapshot?.kind === 'copilot-quota' ? providerAccountSnapshot : null, t, windowLabelNowMs, formatterLocale)
+        : usesQianfanPersonalForm
+        ? buildQianfanPersonalUsageCard(qianfanWindow, t)
+        : usesCommandCodeForm
+        ? buildCommandCodeUsageCard(commandCodeSnapshot, t, windowLabelNowMs, formatterLocale)
+        : usesBailianCodingForm
+        ? buildBailianCodingUsageCard(codingSnapshot, t, i18n.resolvedLanguage ?? i18n.language, windowLabelNowMs)
+        : usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesMimoTokenPlanForm
+        ? buildMimoTokenPlanUsageCard(
+            providerAccountSnapshot?.kind === 'mimo-token-plan-quota' ? providerAccountSnapshot : null,
+            t,
+            windowLabelNowMs,
+            formatterLocale,
+          )
         : usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
         : usesStepFunPlanForm
@@ -1964,9 +2188,14 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        const error = providerAccountUsage.result.error;
+        account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')
+          ? t('providerAccountUsage.qianfan.connect')
+          : usesBailianCodingForm && providerAccountUsage.result.error === 'bailian-confirmation-required'
+          ? t('providerAccountUsage.bailianCodingNote')
+          : t(`providerAccountUsage.${usesBailianPersonalForm || usesBailianCodingForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
       }
       if (
         !usesProviderAccountUsageForm &&
@@ -1986,11 +2215,10 @@ export function TodaySpendChip({
             : identityProvider?.subscriptionAccount?.identity;
       }
       if (!isAnyRemoteSession && !mixed && !usesDeepSeekAccountForm && localSubscriptionCapacity.length > 0
-        && (!usesCodexQuotaForm || GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(accountUsage)))) {
+        && !codexQuotaGroupKey) {
         account = attachCapacityNotesToCard(
           account,
           localSubscriptionCapacity,
-          DEFAULT_USAGE_CURRENCY,
           formatterLocale,
           t,
         );
@@ -2082,10 +2310,52 @@ export function TodaySpendChip({
   if (mixed) {
     // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
-    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
+    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
+  }
+
+  let singleAccountPool: WeightedQuotaPoolResult | null = null;
+  if (!mixed && account.windows.length > 0) {
+    const claudePoolUsage = isClaudeSubscription && claudeSubscriptionUsage ? { claude: claudeSubscriptionUsage } : undefined;
+    const poolWindows = usesCodexQuotaForm ? quotaPoolWindowsFromCodexBucket(accountUsage, windowLabelNowMs)
+      : claudePoolUsage ? undefined : account.windows.flatMap((row) => {
+      const windowMinutes = row.capacityWindow?.windowMinutes ?? row.paceWindowMinutes;
+      if (typeof windowMinutes !== 'number' || !Number.isFinite(windowMinutes) || windowMinutes <= 0) return [];
+      return [{
+        label: row.title,
+        remainingPercent: Math.max(0, Math.min(100, 100 - row.window.utilization)),
+        windowMinutes,
+        resetsAtMs:
+          typeof row.window.resetsAt === 'number' && Number.isFinite(row.window.resetsAt) && row.window.resetsAt > 0
+            ? row.window.resetsAt * 1000
+            : null,
+      }];
+    });
+    if (poolWindows?.length || claudePoolUsage) {
+      const computed = computeWeightedQuotaPool(
+        [
+          {
+            id: account.identity ?? capacityProviderId ?? 'current',
+            name: account.identity ?? account.title ?? 'current',
+            family: capacityProviderId ?? null,
+            capacity: localSubscriptionCapacity ?? undefined,
+            quotaGroupKey: codexQuotaGroupKey,
+            windows: poolWindows,
+            usage: claudePoolUsage,
+            model: modelId ? { id: modelId } : undefined,
+          },
+        ],
+        windowLabelNowMs,
+      );
+      if (
+        computed.shortThrottled
+        || (computed.usableNowPercent !== null && computed.usableNowPercent <= 50 && computed.recovery.waves.length > 0)
+      ) {
+        singleAccountPool = computed;
+      }
+    }
   }
 
   if (
@@ -2229,8 +2499,22 @@ export function TodaySpendChip({
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
           <QuotaHoverCard
-            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={windowLabelNowMs} /> : undefined}
+            header={
+              mixed ? (
+                <MixedBalanceHeader
+                  balance={mixed}
+                  t={t}
+                  nowMs={windowLabelNowMs}
+                  isSmartRoute={Boolean(routingInfo)}
+                  strategyLabel={routingInfo?.strategyLabel ?? null}
+                />
+              ) : undefined
+            }
             sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
+            pool={singleAccountPool}
+            routingInfo={routingInfo}
+            switchNotice={switchNotice}
+            consumptionSummary={consumptionSummary}
             account={codexQuotaReadFailed || remoteCodexRefresh.failed ? {
               ...account,
               refreshFailure: liveRemoteCodex
@@ -2254,7 +2538,13 @@ export function TodaySpendChip({
               </Button>
             ) : null}
           >
-            {sessionId ? <div className="px-4 py-3"><UsageCostDetails rows={costDetails} /></div> : null}
+            {sessionId ? (
+              consumptionSummary ? (
+                <CollapsibleUsageCostDetails rows={costDetails} />
+              ) : (
+                <div className="px-4 py-3"><UsageCostDetails rows={costDetails} /></div>
+              )
+            ) : null}
           </QuotaHoverCard>
         </PopoverContent>
       </Popover>

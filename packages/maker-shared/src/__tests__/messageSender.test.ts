@@ -16,6 +16,7 @@ import {
   messageSenderDisplay,
   ORCA_AUTO_BRIDGE_FAILURE_MARKER,
   readMessageSender,
+  sameMessageSender,
   type MessageSender,
 } from '../messageSender';
 
@@ -40,6 +41,21 @@ describe('readMessageSender', () => {
       { kind: 'workers', count: 3 }],
     ['another task', 'hi', { origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: ' Build ' } },
       { kind: 'task', title: 'Build', sessionId: 's-1' }],
+    ['Lead → Worker with conversation anchor', leadEnvelope,
+      { origin: { kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-1', senderMessageClientId: ' lead-msg-1 ' } },
+      { kind: 'lead', sessionId: 'lead-1', messageClientId: 'lead-msg-1' }],
+    ['Worker on another device with conversation anchor', workerEnvelope,
+      { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'dev-b::w-1', senderMessageClientId: 'w-msg-2' } },
+      { kind: 'worker', role: 'qa', sessionId: 'w-1', deviceId: 'dev-b', messageClientId: 'w-msg-2' }],
+    ['redacted Orca origin drops senderMessageClientId when senderSessionId is absent', workerEnvelope,
+      { origin: { kind: 'orca', senderLabel: 'qa', senderMessageClientId: 'secret-msg' } },
+      { kind: 'worker', role: 'qa' }],
+    ['merged automatic reports ignore senderMessageClientId', workerEnvelope,
+      { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'w-2', senderMessageClientId: 'w-msg-1', autoBridge: true, autoBridgeBatchCount: 2 } },
+      { kind: 'workers', count: 2 }],
+    ['another task with conversation anchor', 'hi',
+      { origin: { kind: 'session', senderSessionId: 's-1', senderMessageClientId: 'u-7' } },
+      { kind: 'task', sessionId: 's-1', messageClientId: 'u-7' }],
     ['a plugin dispatching from a task is the plugin, not the task', 'hi',
       { origin: { kind: 'session', senderSessionId: 's-1' }, sourcePlugin: { pluginId: 'p', name: 'P' } }, null],
     ['the owner in a group chat is a person', 'hi',
@@ -52,6 +68,17 @@ describe('readMessageSender', () => {
     expect([
       { kind: 'lead' }, { kind: 'worker' }, { kind: 'workers', count: 2 }, { kind: 'task' }, null,
     ].map((sender) => isOrcaMessageSender(sender as MessageSender | null))).toEqual([true, true, true, false, false]);
+  });
+
+  it('compares messageClientId in sameMessageSender', () => {
+    expect(sameMessageSender(
+      { kind: 'worker', role: 'qa', sessionId: 'w-1', messageClientId: 'm-1' },
+      { kind: 'worker', role: 'qa', sessionId: 'w-1', messageClientId: 'm-1' },
+    )).toBe(true);
+    expect(sameMessageSender(
+      { kind: 'worker', role: 'qa', sessionId: 'w-1', messageClientId: 'm-1' },
+      { kind: 'worker', role: 'qa', sessionId: 'w-1', messageClientId: 'm-2' },
+    )).toBe(false);
   });
 });
 

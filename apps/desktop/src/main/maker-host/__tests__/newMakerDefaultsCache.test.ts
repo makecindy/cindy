@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  getGroupAssistantPluginSelection,
+  getNewMakerRemoteModelTuning,
   getNewTaskDraftSelection,
+  getSelectedAppDefaultOverlay,
+  getSelectedAppDefaultRoute,
+  GroupCindyRemoteEngineError,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -49,6 +54,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       effortByModel: { 'claude-opus-4-8': 'high' }, // 整表透传,供控制端切模型还原
       fastModeByModel: { 'claude-opus-4-8': true },
       worktreeEnabled: false, // 旧 renderer 快照缺字段 → false 兜底
+      selectedModelGroup: null,
     });
   });
 
@@ -62,6 +68,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       effortByModel: { 'claude-opus-4-8': 'high' }, // map 不按 vendor 过滤,按 model id 区分
       fastModeByModel: { 'claude-opus-4-8': true },
       worktreeEnabled: false,
+      selectedModelGroup: null,
     });
   });
 
@@ -76,14 +83,51 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
 
   it('该 vendor 无草稿 model → 只回 vendor 无关字段(控制端按 capabilities 默认兜底)', () => {
     seed({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {} });
-    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({ worktreeEnabled: false });
+    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({
+      worktreeEnabled: false,
+      selectedModelGroup: null,
+    });
   });
 
   it('worktreeEnabled 勾选记忆:vendor 无关,该 vendor 无草稿 model 的早返回也必须携带', () => {
     // 空草稿的工作端上手机/控制端也要能读到勾选态,否则永远播种不出 ON。
     seed({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {}, worktreeEnabled: true });
-    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({ worktreeEnabled: true });
-    expect(getRemoteNewMakerDefaults('codex')).toEqual({ worktreeEnabled: true });
+    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({
+      worktreeEnabled: true,
+      selectedModelGroup: null,
+    });
+    expect(getRemoteNewMakerDefaults('codex')).toEqual({
+      worktreeEnabled: true,
+      selectedModelGroup: null,
+    });
+  });
+
+  // 依据：跨端新建任务自定义路由默认同步（protocol-compatibility.md）。
+  // 覆盖缺口：getRemoteNewMakerDefaults 此前未投影 selectedModelGroup，且需过滤 src:/auto:/跨机路由。
+  // 最小失败输入（unit）：依次写入本机自定义路由、src: 合并路由、auto: 路由与带 deviceId 的跨机路由。
+  it('mirrors only local custom model groups across all vendors in getRemoteNewMakerDefaults', () => {
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedModelGroup: { type: 'route', id: 'route-fast' },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
+    expect(getRemoteNewMakerDefaultsByVendor().pi.selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
+
+    for (const excluded of [
+      { type: 'route' as const, id: 'src:anthropic:opus' },
+      { type: 'route' as const, id: 'auto:anthropic' },
+      { type: 'route' as const, id: 'route-fast', deviceId: 'studio-mac' },
+    ]) {
+      seed({
+        lastByVendor: {},
+        fastModeByModel: {},
+        effortByModel: {},
+        selectedModelGroup: excluded,
+      });
+      expect(getRemoteNewMakerDefaults('codex').selectedModelGroup).toBeNull();
+    }
   });
 
   it('每个 vendor 槽都带被控端新建任务当前的引擎，控制端据此跟随', () => {
@@ -326,4 +370,113 @@ it('retains a submitted worker route across permission updates and fences old ow
   expect(getWorkerCreationSelection(ownerStamp)).toEqual(selection);
   expect(getWorkerCreationSelection({ ...ownerStamp, ownerGeneration: 5 })).toBeNull();
   expect(getWorkerCreationSelection({ ...ownerStamp, dataOwnerId: 'other' })).toBeNull();
+});
+
+// 依据：应用默认模型支持本机/远程 ACP 插件引擎与远程内置供应商，但不得破坏内置调用方和群 Cindy 远程引擎契约。
+// 覆盖缺口：此前仅测试 getSelectedNewMakerRoute（过滤掉 acp），未覆盖 getSelectedAppDefaultRoute 的投影与 effort 保留。
+// 最小失败输入（unit）：同时携带 selectedRoute 与远程 selectedPluginEngine(effort='high')，以及 selectedRoute.harness='acp' 的同步。
+it('projects active ACP plugin engines via getSelectedAppDefaultRoute without breaking built-in or Group Cindy contracts', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  const builtin = { harness: 'codex' as const, providerId: 'openai', model: 'luna', effort: 'medium', fastMode: false };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: builtin,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      deviceId: 'imac-1',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+      permissionMode: 'auto',
+    },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'imac-1',
+  });
+  expect(getSelectedAppDefaultRoute('other:2')).toBeUndefined();
+  expect(getSelectedNewMakerRoute('C:2')).toEqual(builtin);
+  expect(() => getGroupAssistantPluginSelection('C:2')).toThrow(GroupCindyRemoteEngineError);
+
+  // When a snapshot sends an ACP selectedRoute directly (without selectedPluginEngine), effort and deviceId are preserved.
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: {
+      harness: 'acp',
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+    },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedNewMakerRoute('C:2')).toBeUndefined();
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+  });
+  expect(getGroupAssistantPluginSelection('C:2')).toEqual({
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    permissionMode: undefined,
+  });
+});
+
+// 依据：PR #14634 P1 评审回归（远程默认不能覆盖本机创建与导入读取的本机内置回退，即使两台电脑共享同一 providerId 和模型名）。
+// 覆盖缺口：此前 selectedRoute 直接写入远程供应商与模型，本机调用方丢掉 agentDeviceId 后可能落到本机同名供应商的另一账号。
+// 最小失败输入（unit）：本机内置回退与远端默认使用同名 providerId('openai')/model('gpt-5.4') 但不同档位/位置，同时镜像 overlay 与按设备记忆。
+it('keeps local built-in fallback isolated from remote app default even when providerId and model match across computers', () => {
+  const owner = { dataOwnerId: 'D', ownerGeneration: 5 };
+  const localFallback = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'low', fastMode: false };
+  const remoteDefault = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: 'ultrafast' as const, agentDeviceId: 'studio-mac' };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: localFallback,
+    selectedAppDefaultRoute: remoteDefault,
+    selectedOverlay: { modelGroupId: 'coding', pluginModel: null },
+    agentDeviceModelMemory: {
+      'studio-mac': {
+        'codex:openai': { effortByModel: { 'gpt-5.4': 'high' }, fastByModel: { 'gpt-5.4': 'ultrafast' } },
+      },
+    },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'D:5', false)).toBe(true);
+
+  expect(getSelectedAppDefaultRoute('D:5')).toEqual(remoteDefault);
+  expect(getSelectedNewMakerRoute('D:5')).toEqual(localFallback);
+  expect(getSelectedNewMakerRoute('D:5')?.agentDeviceId).toBeUndefined();
+  expect(getSelectedAppDefaultOverlay('D:5')).toEqual({ modelGroupId: 'coding', pluginModel: null });
+  expect(getNewMakerRemoteModelTuning('D:5', 'studio-mac', 'codex', 'openai', 'gpt-5.4')).toEqual({
+    effort: 'high',
+    fastMode: 'ultrafast',
+  });
+  expect(getNewMakerRemoteModelTuning('other:5', 'studio-mac', 'codex', 'openai', 'gpt-5.4')).toEqual({});
+
+  // Even if a snapshot mistakenly sets agentDeviceId on selectedRoute alongside selectedAppDefaultRoute,
+  // selectedRoute is never exposed as a local built-in fallback.
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: remoteDefault,
+    selectedAppDefaultRoute: remoteDefault,
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'D:5', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('D:5')).toEqual(remoteDefault);
+  expect(getSelectedNewMakerRoute('D:5')).toBeUndefined();
 });

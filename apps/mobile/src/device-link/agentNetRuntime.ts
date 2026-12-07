@@ -1,5 +1,5 @@
 import * as Network from 'expo-network';
-import { AppState } from 'react-native';
+import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate, resolveUdpServerPortable,
   type SessionConfig, type SessionHandle,
@@ -29,11 +29,19 @@ import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, 
 import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-link';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-let current: { socket: AgentNetSocket; guard(): void } | null = null;
+let current: { socket: AgentNetSocket; guard(): void; liveDirectory: boolean } | null = null;
 let mobileWebRtc: ReturnType<typeof createMobileAgentNetWebRtc>;
 let openAttempt = 0;
 const pendingMediaDirectory = new Set<Promise<unknown>>();
 const mediaWaiters = new Set<() => void>();
+const directoryListeners = new Set<() => void>();
+export function subscribeMobileAgentNetDirectory(listener: () => void): () => void {
+  directoryListeners.add(listener);
+  return () => { directoryListeners.delete(listener); };
+}
+export function isMobileAgentNetDirectoryPending(): boolean {
+  return isMobileAgentNetActive() && (!live() || current?.liveDirectory !== true);
+}
 let refusedMediaAttempt: number | undefined;
 function notifyMediaWaiters(): void { for (const check of mediaWaiters) check(); }
 function trackMediaDirectory(work: Promise<unknown>): void {
@@ -355,6 +363,8 @@ installMobileAgentNetPush({ selected: isMobileAgentNetActive, clear: clearMobile
 export function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
   if (!isMobileAgentNetActive()) return Promise.resolve(null);
   const attempt = ++openAttempt;
+  // The old socket is no longer live, even if opening its replacement stalls.
+  peerConnectedAt.clear();
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
   pendingMediaDirectory.clear();
@@ -406,7 +416,11 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       } catch { /* Relay remains available without a local candidate. */ }
     }
     if (attempt === openAttempt) {
-      lastKnownLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+      const nextLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+      if (lastKnownLocalIp && nextLocalIp && lastKnownLocalIp !== nextLocalIp) {
+        rememberedDirect.clear();
+      }
+      lastKnownLocalIp = nextLocalIp;
     }
     return found;
   };
@@ -428,7 +442,10 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       membershipReady = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 3_000); })]);
+          // Bound pre-open wait to 1s so a slow /api/device-link/devices does not stall cold-start
+          // socket open for 3s; the 3s request still finishes in the background and applies via
+          // membership.apply / post-open check if it resolves later.
+          await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); })]);
         } finally { clearTimeout(timer); }
       })();
     }
@@ -501,6 +518,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   };
   const connectedDuringOpen = new Map<string, number>();
   let openingDirectory = cachedDirectory.map(view => ({ deviceId: view.certificate.deviceId, online: false }));
+  let receivedLiveDirectory = false;
   let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
@@ -509,13 +527,18 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       ...(initialCandidates.size > 0 ? { initialCandidates, deferRelay: true } : {}),
       ...(official ? { peerRule: membership.rule() } : {}),
       onDirectory: devices => {
+        receivedLiveDirectory = true;
         void writeMobileAgentNetDirectory(identity, devices).catch(() => undefined);
         updateMobileAgentNetNotificationTrust(identity, devices, guard);
         if (official) {
           openingDirectory = devices.map(view => ({ deviceId: view.certificate.deviceId, online: view.online }));
           if (current?.guard === guard) membership.noteDirectory(openingDirectory);
         }
-        if (current?.guard === guard) notifyMediaWaiters();
+        if (current?.guard === guard) {
+          current.liveDirectory = true;
+          notifyMediaWaiters();
+          for (const listener of directoryListeners) listener();
+        }
       },
       onPathChanged: (deviceId, path) => {
         if (attempt !== openAttempt) return;
@@ -530,6 +553,38 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (!scopeCurrent()) return false;
         if (official && reason === 'AGENT_NET_CLOSED_4410') turnOffMobileAgentNetAfterRemoval();
         return noteMobileIdentityRefused(reason);
+      },
+      onRelayConnected: (connectAttempt) => {
+        if (attempt !== openAttempt) return;
+        const route = current?.socket.relayRoute?.();
+        mobileDebugLog('info', 'device-link', 'agent-net relay connected', {
+          attempt: connectAttempt,
+          via: route?.via ?? null,
+        });
+      },
+      onRelayConnectFailed: (reason, connectAttempt, retryMs) => {
+        if (attempt !== openAttempt) return;
+        if (connectAttempt === 1 || connectAttempt === 3 || connectAttempt % 10 === 0) {
+          mobileDebugLog('warn', 'device-link', 'agent-net relay connect failed', {
+            reason,
+            attempt: connectAttempt,
+            retryMs,
+          });
+        }
+      },
+      onRelayClosed: (code, _serverReason, localReason) => {
+        if (attempt !== openAttempt) return;
+        const route = current?.socket.relayRoute?.();
+        mobileDebugLog('info', 'device-link', 'agent-net relay closed', {
+          code,
+          localReason: localReason ?? null,
+          via: route?.via ?? null,
+          udpSuspension: route?.udpSuspension?.reason ?? null,
+        });
+      },
+      onRelayReplaced: () => {
+        if (attempt !== openAttempt) return;
+        mobileDebugLog('warn', 'device-link', 'agent-net relay replaced');
       },
       bindings: {
         verifyCertificate: verifyMobileAgentNetCertificate,
@@ -606,15 +661,25 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
     });
     try { guard(); } catch (error) { socket.close(); throw error; }
-    const previous = current; current = { socket, guard };
+    if (official && membership.lists(options.deviceId) === false) {
+      socket.close(4410);
+      if (mobileAgentNetRequiresEncryption()) {
+        noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST');
+        throw new DeviceLinkRegistrationRemovedError();
+      }
+      turnOffMobileAgentNetAfterRemoval();
+      if (noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST')) throw new Error('AGENT_NET_IDENTITY_REFUSED');
+      throw new DeviceLinkRegistrationRemovedError();
+    }
+    const previous = current; current = { socket, guard, liveDirectory: receivedLiveDirectory };
     previous?.socket.close();
-    peerConnectedAt.clear();
     for (const [id, at] of connectedDuringOpen) peerConnectedAt.set(id, at);
     if (official) {
       socket.restrictPeers(membership.rule());
       membership.noteDirectory(openingDirectory);
     }
     if (preferences.enabled && sessionConfig) socket.useSessions(sessionConfig);
+    if (receivedLiveDirectory) for (const listener of directoryListeners) listener();
     if (socket.whenInitialRelaySettled) trackMediaDirectory(socket.whenInitialRelaySettled());
     let renewal: ReturnType<typeof setTimeout> | undefined, renewing = false;
     const schedule = (retry = false) => {
@@ -635,7 +700,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       } catch { if (current?.socket === socket) schedule(true); }
       finally { renewing = false; }
     };
-    const foreground = AppState.addEventListener('change', state => { if (state === 'active') {
+    const foreground = subscribeAppForegroundState(state => { if (state === 'active') {
       void renew();
       if (current?.socket === socket && scopeCurrent()) trackMediaDirectory(socket.refreshDirectory());
     } });

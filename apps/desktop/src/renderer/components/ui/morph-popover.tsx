@@ -300,6 +300,10 @@ export function MorphPopover({
     (panel: HTMLDivElement, chipRect: DOMRect) => {
       const prevW = panel.style.width;
       const prevH = panel.style.height;
+      const prevContain = panel.style.contain;
+      // 测量自然宽高时临时放开 size containment（保留 layout style），
+      // 避免 width:max-content / height:auto 被 contain:size 压成 0。
+      panel.style.contain = 'layout style';
       const scrollOffsets = releaseInnerScrollHeights(panel);
       panel.style.height = 'auto';
       let desiredW: number;
@@ -353,6 +357,7 @@ export function MorphPopover({
       restoreInnerScrollOffsets(scrollOffsets);
       panel.style.width = prevW;
       panel.style.height = prevH;
+      panel.style.contain = prevContain || 'size layout style';
       return { w: targetW, h: targetH, borderY };
     },
     [align, maxContentHeight, panelWidth, panelWidthMode, side, stickyWidth],
@@ -729,9 +734,11 @@ export function MorphPopover({
             // position:fixed 覆盖视口,不加会拦住底下点击(选完项 / Esc 后那 300ms)。
             className="group fixed z-dropdown overflow-hidden border outline-none data-[state=closed]:pointer-events-none"
             // 初始几何由 useLayoutEffect 直写;这里只兜首帧不可见位置。
+            // contain: size layout style（不加 paint，保留 --shadow-menu 阴影）
+            // 把 220ms 宽高形变隔离为局部 Layout 根，不触发全文档重排。
             // Electron 的 app-region 按视口几何命中；矮窗口里面板会顶到标题栏，
             // 必须显式 no-drag 才能保留搜索框和首行模型的 pointer / focus 交互。
-            style={{ left: -9999, bottom: -9999, ...WINDOW_NO_DRAG_STYLE }}
+            style={{ left: -9999, bottom: -9999, contain: 'size layout style', ...WINDOW_NO_DRAG_STYLE }}
           >
             {/* 面板内容: 随生长淡入(50ms 延迟 + 5px 浮入);形变期禁滚(防滚动条
                 闪现挤压行宽),settle 后由 JS 切回自滚 */}
