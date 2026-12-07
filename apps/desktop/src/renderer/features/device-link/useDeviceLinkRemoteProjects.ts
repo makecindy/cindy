@@ -64,6 +64,7 @@ import {
 } from './remoteSessionActivityStore';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from './untrustedTransportDevicesStore';
 import { subscribeDeviceLinkDeviceRemoval } from './useDeviceLinkDeviceList';
 import {
   collectSessionListSnapshot,
@@ -1311,6 +1312,16 @@ export function useDeviceLinkRemoteProjects(
         if (name) void subscribeAndBootstrap(p.deviceId, name, true);
       }
     });
+    const untrustedTransportPushedDeviceIds = new Set<string>();
+    const offUntrustedTransport = window.electronAPI.deviceLink.onUntrustedTransportChanged?.((p) => {
+      if (disposed) return;
+      untrustedTransportPushedDeviceIds.add(p.deviceId);
+      untrustedTransportDevicesStore.apply(p.deviceId, p.untrusted);
+      if (!p.untrusted) {
+        const name = eligible.get(p.deviceId);
+        if (name) void subscribeAndBootstrap(p.deviceId, name, true);
+      }
+    });
 
     const initialDirectoryRead = window.electronAPI.deviceLink
       .getState()
@@ -1334,6 +1345,11 @@ export function useDeviceLinkRemoteProjects(
         for (const deviceId of state.unresponsiveDeviceIds ?? []) {
           if (!responsivenessPushedDeviceIds.has(deviceId)) {
             unresponsiveDevicesStore.apply(deviceId, true);
+          }
+        }
+        for (const deviceId of state.untrustedTransportDeviceIds ?? []) {
+          if (!untrustedTransportPushedDeviceIds.has(deviceId)) {
+            untrustedTransportDevicesStore.apply(deviceId, true);
           }
         }
         return reseed();
@@ -1564,6 +1580,7 @@ export function useDeviceLinkRemoteProjects(
           for (const deviceId of revokedDevicesStore.getSnapshot()) {
             if (!isSharedTaskPeer(deviceId)) revokedDevicesStore.clearRevoked(deviceId);
           }
+          untrustedTransportDevicesStore.clearAll();
         }
         return;
       }
@@ -1740,6 +1757,8 @@ export function useDeviceLinkRemoteProjects(
       offAliasesChange();
       offResponsiveness();
       unresponsiveDevicesStore.clearAll();
+      offUntrustedTransport?.();
+      untrustedTransportDevicesStore.clearAll();
       // best-effort 取消所有订阅(被控端 presence-offline 也会兜底清僵尸订阅)+ 驱逐远端快照缓存。
       for (const deviceId of eligible.keys()) {
         window.electronAPI.deviceLink.unsubscribe(deviceId, ['sessions']).catch(() => {});

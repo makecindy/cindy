@@ -7276,7 +7276,8 @@
         "allowInboundAria": "切換是否允許 {{name}} 控制本機",
         "peerControlOff": "對方未允許遠端控制",
         "masterOffHint": "需先開啟上方總開關",
-        "controllingThisMac": "已連接到 Cindy"
+        "controllingThisMac": "已連接到 Cindy",
+        "identityUntrustedHint": "該裝置未通過 Agent-Net 身分驗證，連線已被安全攔截。請在該裝置的「遠端連線」中重新加入 Agent-Net；如仍被拒，可先在本頁移除該裝置後再重新加入。"
       },
       "toast": {
         "revoked": "已撤銷該裝置的存取權限",
@@ -7647,7 +7648,8 @@
           "offline": "離線"
         },
         "attention": {
-          "unresponsive": "連線無回應，正在重試"
+          "unresponsive": "連線無回應，正在重試",
+          "identityUntrusted": "Agent-Net 身分未通過驗證"
         },
         "relay": {
           "official": "Cindy 中轉"
@@ -7958,7 +7960,12 @@
           "agentNet": "支援端對端加密（E2EE）與區域網路/P2P 直連最佳化，延遲更低，並可檢視即時連線拓撲、延遲與最近活動。",
           "deviceLink": "一律經中轉伺服器轉發（中轉鏈路不提供端對端加密），適用於特殊網路排查或相容舊版裝置；切換後不顯示連線拓撲。",
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
-        }
+        },
+        "refused": "這台裝置的 Agent-Net 身分被拒絕，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。",
+        "refusedNeedsApproval": "這台裝置的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedRejoin": "重新加入 Agent-Net",
+        "refusedRejoining": "正在重新加入…",
+        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。"
       },
       "sshAccess": {
         "title": "允許我的其他裝置透過 SSH 連線這台電腦",
@@ -19464,7 +19471,9 @@
         "version-mismatch": "與伺服器協定版本不一致，請更新應用程式後重試",
         "unstable": "本機連線反覆斷開又重連，遠端操作可能一直逾時；請檢查網路，或重新啟動 Cindy 後重試",
         "agent-net-relay-down": "本機連不上 Agent-Net 中轉，正在重新連線；對方電腦不是直連時，遠端操作會失敗"
-      }
+      },
+      "identityUntrusted": "該裝置未通過 Agent-Net 身分驗證，已暫停同步；請在該裝置重新加入 Agent-Net",
+      "openRemoteSettings": "前往設定處理"
     },
     "common": {
       "openFolderFailed": "開啟資料夾失敗",
@@ -19654,7 +19663,8 @@
         "deselect": "取消勾選",
         "menuTrigger": "任務範圍",
         "selectedCount_one": "{{count}} 臺裝置",
-        "selectedCount_other": "{{count}} 臺裝置"
+        "selectedCount_other": "{{count}} 臺裝置",
+        "tasksIdentityUntrusted": "{{device}} 未通過 Agent-Net 身分驗證，已拒絕連線；請在該裝置的「遠端連線」中重新加入 Agent-Net"
       },
       "pinned": "置頂",
       "pinnedToggleExpand": "展開置頂",

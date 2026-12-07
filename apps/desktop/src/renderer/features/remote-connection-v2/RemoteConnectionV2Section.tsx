@@ -29,6 +29,7 @@ import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesMod
 import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevicesDeepLink';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 
@@ -124,6 +125,11 @@ export function RemoteConnectionV2Section({
     unresponsiveDevicesStore.getSnapshot,
     unresponsiveDevicesStore.getSnapshot,
   );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
   const [showOffline, setShowOffline] = useState(false);
   const [activeTab, setActiveTab] = useState<'devices' | 'providers'>('devices');
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
@@ -154,9 +160,10 @@ export function RemoteConnectionV2Section({
         selfHosted: relay.state?.mode === 'self-hosted',
         controlledBy: s.controlledBy.map((c) => c.deviceId),
         unresponsive: Array.from(unresponsive),
+        untrustedTransport: Array.from(untrustedTransport),
         showOffline,
       }),
-    [s.devices, s.controlledBy, peerLinks, relayName, relay.state?.mode, unresponsive, showOffline],
+    [s.devices, s.controlledBy, peerLinks, relayName, relay.state?.mode, unresponsive, untrustedTransport, showOffline],
   );
 
   const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;

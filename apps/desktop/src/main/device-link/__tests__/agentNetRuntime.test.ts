@@ -11,7 +11,7 @@ import { AgentNetWorkerSocket, type AgentNetAppSocket } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, providerShareHostPeer } from '@cindy/device-link';
 import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, publicBytes } from '@cindy/agent-net-relay';
 import { MAX_GRANT_LIFETIME_MS, type DelegationRequest } from '@cindy/agent-net-protocol';
-import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { AgentNetClient, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 const state = vi.hoisted(() => ({ owner: 'membership-a', pending: false, enabled: true, onlyEncrypted: false, secrets: null as any, writes: [] as any[],
   official: false, officialBase: 'https://agent-net.example.test', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
@@ -36,9 +36,11 @@ vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.off
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
-  isAgentNetActive, agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
+  isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, onAgentNetIdentityRefusedChange,
+  agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
+import { evaluateTransportStatement } from '../agentNetTransportStatement.js';
 import { installAgentNetSharingPolicy } from '../agentNetSharingPolicy.js';
 import { AGENT_NET_UDP_PORT_ENV, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery.js';
 import { projectAgentNetDevice, readCurrentDeviceDirectory } from '../agentNetDeviceDirectory.js';
@@ -67,15 +69,33 @@ it('runs on Device Link once Agent-Net refuses this identity, per account, and n
   state.officialEnsure.mockReset();
   state.officialEnsure.mockRejectedValue(Object.assign(new Error('refused'), { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' }));
   const legacy = vi.fn(async () => 'device-link-socket');
+  const refusalChanges = vi.fn();
+  const offRefusal = onAgentNetIdentityRefusedChange(refusalChanges);
+  try {
   expect(isAgentNetActive()).toBe(true);
+  expect(agentNetIdentityRefused()).toBe(false);
+  expect(agentNetIdentityRefusalReason()).toBeNull();
   // This attempt's credentials were for Agent-Net: it fails, and the next one is the Device Link socket.
   await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
   expect(isAgentNetActive()).toBe(false);
+  expect(agentNetIdentityRefused()).toBe(true);
+  expect(agentNetIdentityRefusalReason()).toBe('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+  expect(refusalChanges).toHaveBeenCalledTimes(1);
   await expect(createAgentNetOrLegacySocket(legacy)).resolves.toBe('device-link-socket');
   expect(state.officialEnsure).toHaveBeenCalledTimes(1);
   // Another account on this computer is not refused.
   state.owner = 'other-account';
   expect(isAgentNetActive()).toBe(true);
+  expect(agentNetIdentityRefused()).toBe(false);
+  expect(agentNetIdentityRefusalReason()).toBeNull();
+  // Rejoining the refused account clears both refusal state and reason, and notifies listeners.
+  state.owner = 'refused-account';
+  state.officialEnsure.mockResolvedValueOnce({ directory: vi.fn() });
+  await expect(rejoinOfficialAgentNet()).resolves.toBe('rejoined');
+  expect(agentNetIdentityRefused()).toBe(false);
+  expect(agentNetIdentityRefusalReason()).toBeNull();
+  expect(refusalChanges).toHaveBeenCalledTimes(2);
+  state.owner = 'other-account';
   // Another error is not a refusal; and with 「仅使用 Agent-Net」 there is no Device Link to fall back to.
   state.officialEnsure.mockRejectedValueOnce(new Error('NETWORK_DOWN'));
   await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('NETWORK_DOWN');
@@ -86,6 +106,47 @@ it('runs on Device Link once Agent-Net refuses this identity, per account, and n
   await expect(createAgentNetOrLegacySocket(legacy)).rejects.toBeInstanceOf(DeviceLinkRegistrationRemovedError);
   expect(isAgentNetActive()).toBe(true);
   expect(legacy).toHaveBeenCalledTimes(1);
+  } finally {
+    offRefusal();
+  }
+});
+
+it('evaluateTransportStatement classifies every rejection reason without weakening refusal', () => {
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const rootPublicKey = publicBytes(root);
+  const peer = generateIdentity('peer-mac');
+  const cert = issueCertificate(root, { networkId: 'account:test', subject: 'peer-mac', identity: peer, role: 'member' });
+
+  expect(evaluateTransportStatement(rootPublicKey, undefined, 'peer-mac', 'req-1', undefined)).toEqual({
+    accepted: false,
+    reason: 'no-certificate',
+  });
+  expect(evaluateTransportStatement(rootPublicKey, cert, 'peer-mac', 'req-1', undefined)).toEqual({
+    accepted: false,
+    reason: 'missing-proof',
+  });
+  expect(evaluateTransportStatement(rootPublicKey, cert, 'peer-mac', 'req-1', { enabled: false, signature: 'bad' })).toEqual({
+    accepted: false,
+    reason: 'invalid-proof',
+  });
+  const offProof = createTransportModeProof(peer, 'peer-win', 'req-1', false);
+  const onProof = createTransportModeProof(peer, 'peer-win', 'req-1', true);
+  expect(evaluateTransportStatement(rootPublicKey, cert, 'peer-win', 'req-1', onProof, true, { offOnly: true })).toEqual({
+    accepted: false,
+    reason: 'expired-or-revoked-enabled',
+  });
+  expect(evaluateTransportStatement(rootPublicKey, cert, 'peer-win', 'req-1', offProof, false, { offOnly: true })).toEqual({
+    accepted: false,
+    reason: 'device-not-accepted',
+  });
+  const otherRoot = publicBytes(generateKeyPairSync('ed25519').privateKey);
+  expect(evaluateTransportStatement(otherRoot, cert, 'peer-win', 'req-1', offProof)).toEqual({
+    accepted: false,
+    reason: 'certificate-invalid',
+  });
+  expect(evaluateTransportStatement(rootPublicKey, cert, 'peer-win', 'req-1', offProof)).toEqual({
+    accepted: true,
+  });
 });
 // 2026-11-26 用户定「被删后要能重新加入」：本机打开开关前问一次官方服务这台是否被移除过（officialAgentNetRemoved）：账号设备列表里
 // 没有它（重新登录后 Device Link 照常，同账号电脑在 Agent-Net 上都拦它），或身份被撤销。缺口：新判断，selfHostedRelayRuntime.test.ts

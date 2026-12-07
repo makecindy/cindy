@@ -452,6 +452,11 @@ export function DeviceNodePopover({
             ? 'settings.remoteControl.v2.popover.encrypted' : node.encrypted === false
               ? 'settings.remoteControl.v2.popover.legacyConnection' : 'settings.remoteControl.v2.popover.encryptionUnknown')} />
         ) : null}
+        {node.attention === 'identity-untrusted' ? (
+          <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+            {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+          </p>
+        ) : null}
         {node.path && node.encrypted === false && !reconnecting ? (
           <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t('settings.remoteControl.v2.popover.legacyEncryptionHint')}</p>
         ) : null}

@@ -105,6 +105,7 @@ import {
   getDeviceIdentityConflict,
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
+  getUntrustedTransportDeviceIds,
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
@@ -329,6 +330,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
         revokedControllers: s.revokedControllers,
         disabledControlDeviceIds: s.disabledControlDeviceIds,
         unresponsiveDeviceIds: getUnresponsiveDeviceIds(),
+        untrustedTransportDeviceIds: getUntrustedTransportDeviceIds(),
       };
     },
     getPeerLinks: () => getDeviceLinkPeerLinks(true),
@@ -472,6 +474,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     revokedControllers: [],
     disabledControlDeviceIds: [],
     unresponsiveDeviceIds: [],
+    untrustedTransportDeviceIds: [],
   };
 }
 

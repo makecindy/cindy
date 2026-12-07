@@ -699,9 +699,13 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     setRejoining(true);
     try {
       const result = await window.electronAPI.deviceLink.rejoin();
-      toast.success(
-        t(result.agentNet === 'failed' ? 'settings.devices.rejoin.doneWithoutAgentNet' : 'settings.devices.rejoin.done'),
-      );
+      if (result.agentNet === 'requires-approval') {
+        toast.error(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+      } else {
+        toast.success(
+          t(result.agentNet === 'failed' ? 'settings.devices.rejoin.doneWithoutAgentNet' : 'settings.devices.rejoin.done'),
+        );
+      }
       if (mounted.current) void refresh();
     } catch (err) {
       log.warn('rejoin failed', err);

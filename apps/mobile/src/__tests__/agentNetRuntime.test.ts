@@ -68,7 +68,7 @@ import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
   isMobileAgentNetDirectoryPending, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
-  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory } from '@/device-link/agentNetRuntime';
+  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory, verifyMobileAgentNetTransportProof } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -951,6 +951,61 @@ it('logs throttled agent-net relay connect failures and recovery via mobileDebug
         args: ['agent-net relay connected', { attempt: 11, via: 'websocket' }],
       },
     ]);
+  } finally {
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it('logs structured rate-limited warnings when verifyMobileAgentNetTransportProof rejects a known peer', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(),
+    close: vi.fn(),
+    knowsPeer: (peer: string) => peer === 'mac-peer',
+    certificateFor: () => ({
+      deviceId: 'mac-peer',
+      identity: { signingKey: 'invalid-signing-key', transportKey: 'invalid-transport-key' },
+    }),
+  });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  fake.open.mockResolvedValue(socket);
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }, { deviceId: 'mac-peer' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  try {
+    await openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    expect(verifyMobileAgentNetTransportProof('mac-peer', 'req-1', undefined)).toBe(false);
+    // Repeated failure within 30s is rate-limited.
+    expect(verifyMobileAgentNetTransportProof('mac-peer', 'req-2', undefined)).toBe(false);
+    const warns = logs.filter((entry) => entry.args[0] === 'agent-net transport attestation rejected');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toMatchObject({
+      level: 'warn',
+      scope: 'device-link',
+      args: ['agent-net transport attestation rejected', expect.objectContaining({
+        reason: 'missing-proof',
+        hasCert: true,
+        hasProof: false,
+      })],
+    });
   } finally {
     setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();

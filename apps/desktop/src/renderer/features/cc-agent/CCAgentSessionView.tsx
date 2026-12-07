@@ -1618,7 +1618,7 @@ function CCAgentSessionContent({
   const remoteConn = useRemoteSessionConnection(remoteDeviceId);
   const remoteLinkIssue = useDeviceLinkConnectionIssue(!!remoteDeviceId, remoteDeviceId);
   const remoteSessionUnavailable = remoteConn === 'reconnecting' || remoteConn === 'host-offline';
-  const remoteWritesBlocked = awaitingCreation || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
+  const remoteWritesBlocked = awaitingCreation || remoteSessionUnavailable || remoteConn === 'identity-untrusted' || isRemoteSessionWriteBlocked(session);
   const showRemoteWriteBlockedToast = useCallback(() => {
     toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
   }, [t]);
@@ -3794,6 +3794,7 @@ function CCAgentSessionContent({
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
     remoteConn === 'reconnecting' ||
+    remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
     remoteConn === 'degraded' ||
     remoteLinkIssue?.kind === 'unstable';
@@ -7717,14 +7718,17 @@ function CCAgentSessionContent({
             status={
               remoteLinkIssue?.kind === 'unstable'
                 ? 'reconnecting'
-                : remoteConn === 'host-offline'
-                  ? 'host-offline'
-                  : remoteConn === 'degraded'
-                    ? 'degraded'
-                    : 'reconnecting'
+                : remoteConn === 'identity-untrusted'
+                  ? 'identity-untrusted'
+                  : remoteConn === 'host-offline'
+                    ? 'host-offline'
+                    : remoteConn === 'degraded'
+                      ? 'degraded'
+                      : 'reconnecting'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}
+            onOpenSettings={() => navigate('/settings?tab=remote-control')}
           />
         ) : null}
 

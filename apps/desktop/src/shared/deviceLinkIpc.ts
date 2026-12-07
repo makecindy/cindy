@@ -154,6 +154,11 @@ export const DEVICE_LINK_PUSH = {
    * renderer 据此显示「通路不稳定」降级态,恢复(探测拿到真实回包)时自动清除。
    */
   RESPONSIVENESS_CHANGED: 'device-link:responsiveness-changed',
+  /**
+   * 控制端:某目标设备的 Device Link 握手未通过 Agent-Net 传输模式签名校验（对端身份被拒/密钥不匹配），
+   * 本机按端到端加密反降级规则拒收链路。payload: { deviceId, untrusted: boolean }。Not a wire push.
+   */
+  UNTRUSTED_TRANSPORT_CHANGED: 'device-link:untrusted-transport-changed',
   /** 本机多窗口同步:当前账号的离线收件箱意图队列发生变化。payload: { intents }。Not a wire push. */
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
   /** 本机多窗口同步:「允许远程休眠/重启本机」开关变化。payload: { remotePowerControlEnabled: boolean }。Not a wire push. */
@@ -252,6 +257,11 @@ export interface DeviceLinkState {
    * push)。presence 在线但连续 invoke 超时的弱网 / 对端卡死态。
    */
   unresponsiveDeviceIds: string[];
+  /**
+   * Device Link 握手因 Agent-Net 传输模式签名校验未通过而被本机拒链的目标设备（初值，后续变化走
+   * UNTRUSTED_TRANSPORT_CHANGED push）。presence 可能仍在线，不能误显示为「已离线」。
+   */
+  untrustedTransportDeviceIds?: string[];
 }
 
 /** LIST_DEVICES 返回的设备视图(同 server REST DeviceView) */

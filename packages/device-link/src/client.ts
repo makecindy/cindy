@@ -208,6 +208,8 @@ const STALLED_PEER_RESET_LIMIT = 3;
 const STALLED_PEER_BACKOFF_MS = 1_000;
 /** 「link 未就绪收到可靠帧」通知的 per-peer 节流(见 onReliableFrameBeforeLink)。 */
 const STALE_LINK_NOTIFY_THROTTLE_MS = 30_000;
+/** 传输模式签名声明校验失败的 per-(peer,kind) 日志节流窗口。 */
+const TRANSPORT_ATTESTATION_LOG_THROTTLE_MS = 30_000;
 const SLOW_REQUEST_WARN_MS = 1_000;
 /**
  * 系统睡眠前主动断开后，最多保持「不重连」多久(计时器在睡眠中暂停，按清醒时间计)。
@@ -377,6 +379,14 @@ export interface DeviceLinkLogger {
   info(...args: unknown[]): void;
   warn(...args: unknown[]): void;
   error(...args: unknown[]): void;
+}
+
+export interface DeviceLinkTransportAttestationRejected {
+  deviceId: string;
+  kind: 'link-open' | 'link-accept';
+  requestId: string;
+  hasProof: boolean;
+  proofEnabled: boolean | null;
 }
 
 /** WebSocket 升级的认证方案,见 `DeviceLinkClientOptions.authorizationScheme`。 */
@@ -1280,6 +1290,13 @@ export class DeviceLinkClient {
   private peerTransportResetHandlers = new Set<
     (change: DeviceLinkPeerTransportReset) => void
   >();
+  private transportAttestationRejectedHandlers = new Set<
+    (event: DeviceLinkTransportAttestationRejected) => void
+  >();
+  private transportAttestationLogState = new Map<
+    string,
+    { lastLoggedAt: number; suppressed: number }
+  >();
   /** relay 判定离线的同账号对端：本地回绝出站调用，按退避窗口放行探测（见 peerOfflineGate.ts）。 */
   private readonly peerOfflineGate = new PeerOfflineGate(() => this.monotonicNow());
   /** Avoid emitting the same authoritative route failure once per queued frame. */
@@ -1758,6 +1775,7 @@ export class DeviceLinkClient {
     this.relayBurstBudget.reset();
     this.pendingInboundLinkOffers.clear();
     this.staleLinkNotifiedAt.clear();
+    this.transportAttestationLogState.clear();
     this.resetLegacyInboundQueue();
     this.clearPendingPresence();
     const ws = this.ws;
@@ -1912,6 +1930,14 @@ export class DeviceLinkClient {
   ): () => void {
     this.peerTransportResetHandlers.add(cb);
     return () => this.peerTransportResetHandlers.delete(cb);
+  }
+
+  /** 订阅 link-open / link-accept 传输模式签名证明校验失败事件（限频日志之外同步通知宿主更新状态）。 */
+  onTransportAttestationRejected(
+    cb: (event: DeviceLinkTransportAttestationRejected) => void,
+  ): () => void {
+    this.transportAttestationRejectedHandlers.add(cb);
+    return () => this.transportAttestationRejectedHandlers.delete(cb);
   }
 
   getConnectionIssue(): DeviceLinkConnectionIssue | null {
@@ -4321,13 +4347,48 @@ export class DeviceLinkClient {
 
   private dispatchEnvelope(env: Envelope): boolean | Promise<boolean> {
     if (this.opts.transportAllowed?.() === false) return false;
-    if ((env.kind === 'link-open' || env.kind === 'link-accept') && env.src && env.id && this.opts.verifyTransportAttestation
-      && !this.opts.verifyTransportAttestation(env.src, env.id, (env.payload as { transportAttestation?: unknown })?.transportAttestation)) {
-      const pending = this.pending.get(env.id);
-      if (env.kind === 'link-accept' && pending?.expectKind === env.kind && pending.dst === env.src) {
-        this.pending.delete(env.id); pending.reject(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Untrusted transport mode'));
+    if ((env.kind === 'link-open' || env.kind === 'link-accept') && env.src && env.id && this.opts.verifyTransportAttestation) {
+      const proof = (env.payload as { transportAttestation?: unknown } | null)?.transportAttestation;
+      const logKey = `${env.src}\u0000${env.kind}`;
+      if (!this.opts.verifyTransportAttestation(env.src, env.id, proof)) {
+        const hasProof = proof !== undefined && proof !== null;
+        const enabled = (proof as { enabled?: unknown } | null)?.enabled;
+        const proofEnabled = typeof enabled === 'boolean' ? enabled : null;
+        const now = this.monotonicNow();
+        const prev = this.transportAttestationLogState.get(logKey);
+        if (!prev || now - prev.lastLoggedAt >= TRANSPORT_ATTESTATION_LOG_THROTTLE_MS) {
+          const suppressed = prev?.suppressed ?? 0;
+          if (this.transportAttestationLogState.size >= 256 && !prev) {
+            const oldest = this.transportAttestationLogState.keys().next().value;
+            if (oldest !== undefined) this.transportAttestationLogState.delete(oldest);
+          }
+          this.transportAttestationLogState.set(logKey, { lastLoggedAt: now, suppressed: 0 });
+          this.log.warn(
+            `device-link transport attestation rejected kind=${env.kind} peer=${shortDeviceRef(env.src)}`
+            + ` request=${env.id.slice(0, 8)} hasProof=${hasProof}`
+            + ` proofEnabled=${proofEnabled === null ? 'none' : String(proofEnabled)}`
+            + (suppressed > 0 ? ` suppressed=${suppressed}` : ''),
+          );
+        } else {
+          prev.suppressed += 1;
+        }
+        const event: DeviceLinkTransportAttestationRejected = {
+          deviceId: env.src,
+          kind: env.kind,
+          requestId: env.id,
+          hasProof,
+          proofEnabled,
+        };
+        for (const cb of this.transportAttestationRejectedHandlers) {
+          try { cb(event); } catch (error) { this.log.error('transport attestation rejected handler threw', error); }
+        }
+        const pending = this.pending.get(env.id);
+        if (env.kind === 'link-accept' && pending?.expectKind === env.kind && pending.dst === env.src) {
+          this.pending.delete(env.id); pending.reject(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Untrusted transport mode'));
+        }
+        return true;
       }
-      return true;
+      this.transportAttestationLogState.delete(logKey);
     }
     if (env.src && isBusinessTraffic(env)) {
       // 在 invoke-result 配对 resolve 之前记:本机发请求、对端回包同样算「收到」。
