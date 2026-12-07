@@ -73,14 +73,14 @@ function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
 
 /** Apply through both runtime switch paths before retiring recovery state. */
 export function createBotModelRouteApplier(deps: {
-  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute): Promise<RuntimeRoute | void>;
+  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   isIdle(sessionId: string): boolean;
   applyPendingSwitch(sessionId: string): Promise<void>;
   hasPendingSwitch(sessionId: string): boolean;
   onApplied(sessionId: string): Promise<void>;
 }) {
   return async (sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute> => {
-    const resolved = await deps.stage(sessionId, route, current) ?? route;
+    const resolved = await deps.stage(sessionId, route, current, options) ?? route;
     if (deps.isIdle(sessionId)) await deps.applyPendingSwitch(sessionId);
     // Same-Harness choices wait in runtime control, not the Harness registry.
     // Staging alone must not retire the durable recovery marker.

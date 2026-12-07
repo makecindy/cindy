@@ -407,6 +407,8 @@ export interface PendingAgentSwitchIntent {
   configStaged?: boolean;
   /** Auto 跟随登记时验证的两端身份；仅内存使用，目录移除来源后仍可撤销/改登记。 */
   cindyAutoRelocation?: { fromProviderId: string; targetProviderId: string };
+  /** Internal: a reconciler is restoring a saved companion route and owns final baseline CAS cleanup. */
+  preserveScheduledBaseline?: boolean;
   /** SET_MODEL intent: apply the route without a cross-engine handoff. */
   sameAgentSelection?: boolean;
   targetAgentKind: AgentKind;
@@ -1462,6 +1464,9 @@ async function noteLandedUserRouteSelection(
   sessionId: string,
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
+  // Baseline recovery verifies the applied route and retires the exact baseline
+  // with its final CAS. Do not clear it as part of the nested pending apply.
+  if (intent.preserveScheduledBaseline) return;
   if (intent.runtimeSource === 'agent' || (intent.configStaged === true && intent.cindyAutoRelocation === undefined)) {
     try {
       await deps.onAgentRouteSelectionLanded?.(sessionId);

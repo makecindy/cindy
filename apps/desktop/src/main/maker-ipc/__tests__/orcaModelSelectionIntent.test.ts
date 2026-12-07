@@ -8,6 +8,8 @@ import { takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessi
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { resolveSessionRuntimeAxes } from '../sessionRuntimeControl';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
+import { createIpcError } from '../../../shared/ipc-errors';
+import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { applyScheduledModelSelection, createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
 
 // Execute the actual picker admission branches (local and agent-device), with
@@ -331,6 +333,88 @@ describe('complete selection commit boundaries', () => {
       if (typeof lease === 'function') lease();
       else lease.release();
     }
+  });
+
+  it('preserves the frozen baseline until unavailable-route recovery completes its CAS', async () => {
+    const sessionId = 'unavailable-companion-baseline';
+    const pending = createPendingAgentSwitchRegistry();
+    const originalBaseline = JSON.stringify({
+      agentKind: 'codex', model: 'unavailable-owner-model', providerId: 'old-provider',
+      effort: null, fastMode: false, scopeId: 'frozen-run',
+    });
+    const current: ScheduledModelSelection = {
+      agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider',
+      effort: null, fastMode: false,
+    };
+    const state = {
+      chain: [{
+        harness: 'pi' as const, model: 'configured-model', providerId: 'configured-provider',
+        effort: '', fastMode: false,
+      }],
+      current,
+      hasRuntimeOverride: false,
+      scheduledModelBaseline: originalBaseline as string | null,
+    };
+    const retireFromPendingApply = vi.fn(async () => { state.scheduledModelBaseline = null; });
+    const handlerDeps = {
+      pendingSwitches: pending,
+      getLiveSession: () => undefined,
+      selectSameAgentModel: async (_id: string, intent: PendingAgentSwitchIntent) => {
+        state.current = {
+          agentKind: intent.targetAgentKind, model: intent.model,
+          providerId: intent.providerId ?? null, effort: intent.effort ?? null,
+          fastMode: intent.fastMode ?? false,
+        };
+        return { deferred: false };
+      },
+      onAgentRouteSelectionLanded: retireFromPendingApply,
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const reconciler = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => state,
+      apply: createBotModelRouteApplier({
+        stage: async (id, route, _current, options) => {
+          const intent: PendingAgentSwitchIntent = {
+            runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+            targetAgentKind: route.agentKind, model: route.model, providerId: route.providerId,
+          };
+          if (options?.preserveScheduledBaseline) intent.preserveScheduledBaseline = true;
+          pending.set(id, intent);
+        },
+        isIdle: () => true,
+        applyPendingSwitch: id => applyPendingAgentSwitchIfIdle(handlerDeps, id),
+        hasPendingSwitch: id => !!pending.get(id),
+        onApplied: retireFromPendingApply,
+      }),
+      onSelectionAccepted: async (_id, expected) => {
+        if (state.scheduledModelBaseline !== expected) return false;
+        state.scheduledModelBaseline = null;
+        return true;
+      },
+    });
+    const unavailableOwnerApply = vi.fn(async () => {
+      throw createIpcError('MODEL_SELECTION_UNAVAILABLE', 'owner model no longer exists');
+    });
+    const scope = createScheduledModelScope({
+      createId: () => 'unused', isBusy: () => false,
+      read: async () => ({ profile: state.current, baseline: state.scheduledModelBaseline }),
+      write: async (_id, next, _revision, expected) => {
+        if (expected !== undefined && state.scheduledModelBaseline !== expected) return false;
+        state.scheduledModelBaseline = next ? JSON.stringify(next) : null;
+        return true;
+      },
+      apply: unavailableOwnerApply,
+      recoverUnavailableBaseline: (id, expected) => reconciler.recoverUnavailableBaseline(id, expected),
+    });
+
+    await scope.restore(sessionId);
+
+    expect(unavailableOwnerApply).toHaveBeenCalledOnce();
+    expect(state.current).toMatchObject({ agentKind: 'pi', model: 'configured-model', providerId: 'configured-provider' });
+    expect(state.scheduledModelBaseline).toBeNull();
+    expect(pending.get(sessionId)).toBeUndefined();
+    expect(retireFromPendingApply).not.toHaveBeenCalled();
   });
 
   it('keeps the owner baseline when a temporary Cindy Auto source is relocated', async () => {
