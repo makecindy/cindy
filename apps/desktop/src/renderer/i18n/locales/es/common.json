@@ -17156,6 +17156,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "No se puede recuperar el control desde esta ventana.",
+      "desktopOnly": "Puedes tomar y recuperar el control de tareas en modo de escritorio.",
+      "bindingUnavailable": "El estado de control no está disponible temporalmente.",
       "remoteUser": "Usuario remoto",
       "channels": {
         "feishu": "FeiShu"

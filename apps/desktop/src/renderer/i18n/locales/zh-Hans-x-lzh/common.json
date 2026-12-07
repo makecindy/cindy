@@ -16928,6 +16928,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此窗暂不可收回接管。",
+      "desktopOnly": "接管与收回，惟桌面运行模式可用。",
+      "bindingUnavailable": "暂无法得知接管状态。",
       "remoteUser": "远方之人",
       "channels": {
         "feishu": "飞书"

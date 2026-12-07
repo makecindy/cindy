@@ -16928,6 +16928,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此視窗暫不支援收回接管。",
+      "desktopOnly": "任務接管與收回僅在桌面執行模式可用。",
+      "bindingUnavailable": "暫時無法取得接管狀態。",
       "remoteUser": "遠端使用者",
       "channels": {
         "feishu": "飛書"
