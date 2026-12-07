@@ -645,6 +645,58 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
 
 // #16277 unit: unknown is never presented as confirmed retention or an implicit release.
 describe('retention bridge', () => {
+  // #16356 unit: async resolve AND reject must not revive invalidated protection.
+  it.each(['crash', 'revoke', 'release'] as const)('rejects late outcomes after %s for all retention operations', async (event) => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    for (const requested of [true, false, undefined]) {
+      for (const outcome of ['resolve', 'reject']) {
+        const entry = browserWebviewPool.acquire('editor');
+        Object.assign(entry.webview, { getWebContentsId: () => 7 });
+        browserWebviewPool.setRetained('editor', true);
+        let resolve!: (result: { retained: boolean; webContentsId: number }) => void;
+        let reject!: (error: Error) => void;
+        api.retention.mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+        const pending = retainBrowserTab('source', 'editor', requested);
+        const rejected = expect(pending).rejects.toThrow();
+        if (event === 'crash') {
+          entry.webview.dispatchEvent(Object.assign(new Event('render-process-gone'), { details: { reason: 'crashed' } }));
+        } else if (event === 'revoke') {
+          api.resourceCb?.({ tabId: 'editor', kind: 'retention-revoked', webContentsId: 7 });
+        } else {
+          browserWebviewPool.release('editor');
+          Object.assign(browserWebviewPool.acquire('editor').webview, { getWebContentsId: () => 7 });
+        }
+        if (outcome === 'resolve') resolve({ retained: true, webContentsId: 7 });
+        else reject(new Error('delivery failed'));
+        await rejected;
+        expect(browserWebviewPool.isRetained('editor')).toBe(false);
+        expect(browserWebviewPool.isRetentionUnknown('editor')).toBe(false);
+      }
+    }
+  });
+
+  it.each([false, undefined])('does not let an older retain outcome overwrite a newer %s request', async (requested) => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    Object.assign(entry.webview, { getWebContentsId: () => 7 });
+    for (const outcome of ['resolve', 'reject']) {
+      let resolve!: (result: { retained: boolean; webContentsId: number }) => void;
+      let reject!: (error: Error) => void;
+      api.retention.mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+      const pending = retainBrowserTab('source', 'editor', true);
+      const rejected = expect(pending).rejects.toThrow();
+      api.retention.mockResolvedValueOnce({ retained: false, webContentsId: 7 });
+      expect(await retainBrowserTab('source', 'editor', requested)).toBe(false);
+      if (outcome === 'resolve') resolve({ retained: true, webContentsId: 7 });
+      else reject(new Error('older delivery failed'));
+      await rejected;
+      expect(browserWebviewPool.isRetained('editor')).toBe(false);
+      expect(browserWebviewPool.isRetentionUnknown('editor')).toBe(false);
+    }
+  });
+
   it('ignores delayed resource and revocation notices belonging to the previous guest', () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();

@@ -48,6 +48,8 @@ interface PoolEntry {
   lastAccess: number;
   /** Pool 创建 webview 后立即记录 guest 故障，避免 React hook 尚未绑定时丢事件。 */
   guestFailure: BrowserWebviewGuestFailure | null;
+  /** Pool-owned revision: request settlement cannot cross another state write. */
+  retentionRevision: number;
 }
 
 const POOL_CAPACITY = 5;
@@ -80,7 +82,9 @@ class BrowserWebviewPoolImpl {
   isRetentionUnknown(tabId: string): boolean { return this.retentionUnknown.has(tabId); }
 
   setRetained(tabId: string, retained: boolean, confirmed = true): void {
-    if (!this.entries.has(tabId)) return;
+    const entry = this.entries.get(tabId);
+    if (!entry) return;
+    entry.retentionRevision += 1;
     if (retained) this.retained.add(tabId);
     else this.retained.delete(tabId);
     if (!confirmed) this.retentionUnknown.add(tabId);
@@ -176,6 +180,7 @@ class BrowserWebviewPoolImpl {
       webview,
       lastAccess: ++this.accessCounter,
       guestFailure: null,
+      retentionRevision: 0,
     };
     this.observeGuestLifecycle(entry);
     container.appendChild(wrapper);
@@ -292,6 +297,7 @@ class BrowserWebviewPoolImpl {
    */
   private observeGuestLifecycle(entry: PoolEntry): void {
     const onRenderProcessGone = (event: Electron.RenderProcessGoneEvent) => {
+      if (this.entries.get(entry.tabId) !== entry) return;
       this.setRetained(entry.tabId, false);
       entry.guestFailure = {
         kind: 'render-process-gone',

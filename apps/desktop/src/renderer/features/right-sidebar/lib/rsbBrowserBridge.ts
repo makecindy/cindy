@@ -169,18 +169,23 @@ export async function retainBrowserTab(sessionId: string, tabId: string, retaine
   const entry = browserWebviewPool.peek(tabId);
   if (!api?.retention || !entry) throw new Error('RETENTION_UNAVAILABLE');
   const webContentsId = entry.webview.getWebContentsId();
-  if (retained === true) browserWebviewPool.setRetained(tabId, true, false);
+  // Every operation (including release/readback) supersedes prior replies.
+  // Keep the existing local guard until this operation is confirmed.
+  browserWebviewPool.setRetained(tabId, retained === true || browserWebviewPool.isRetained(tabId), false);
+  const revision = entry.retentionRevision;
+  const isCurrent = () => {
+    try {
+      return browserWebviewPool.peek(tabId) === entry &&
+        entry.retentionRevision === revision && entry.webview.getWebContentsId() === webContentsId;
+    } catch { return false; }
+  };
   let result: import('../../../../shared/rsbBrowserBridge').BrowserRetentionResult;
   try { result = await api.retention({ sessionId, tabId, webContentsId, retained }); }
   catch (error) {
-    try {
-      if (browserWebviewPool.peek(tabId) === entry && entry.webview.getWebContentsId() === webContentsId) {
-        browserWebviewPool.setRetained(tabId, true, false);
-      }
-    } catch { /* The failed request belongs to a guest that has gone away. */ }
+    if (isCurrent()) browserWebviewPool.setRetained(tabId, true, false);
     throw error;
   }
-  if (browserWebviewPool.peek(tabId) !== entry || entry.webview.getWebContentsId() !== result.webContentsId) {
+  if (!isCurrent() || result.webContentsId !== webContentsId) {
     throw new Error('RETENTION_TARGET_CHANGED');
   }
   browserWebviewPool.setRetained(tabId, result.retained);

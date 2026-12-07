@@ -214,7 +214,7 @@ it('retention requires a trusted host, the registered source and the exact guest
 });
 
 // #16356 unit: actual registry -> pin IPC -> pool admission after a crashed tool guest.
-it('delivers the outstanding lease unpin after a crash and frees protected pool capacity', () => {
+it.each(['crash', 'replace-live', 'replace-dead'])('restores pool capacity and lease independence after %s', (transition) => {
   const owner = { id: 7, isDestroyed: () => false, send: vi.fn((channel: string, payload: { tabId: string }) => {
     if (channel === RSB_BROWSER_BRIDGE_PIN_CHANNEL) browserWebviewPool.pinForAutomation(payload.tabId);
     if (channel === RSB_BROWSER_BRIDGE_UNPIN_CHANNEL) browserWebviewPool.unpinForAutomation(payload.tabId);
@@ -232,9 +232,21 @@ it('delivers the outstanding lease unpin after a crash and frees protected pool 
     browserWebviewPool.pinForAutomation('other-' + i);
   }
   expect(() => browserWebviewPool.acquire('next')).toThrow('BROWSER_CAPACITY_PROTECTED');
-  guest.emit('render-process-gone', {}, { reason: 'crashed' });
-  registry.report(record); // ordinary webview reload reports the same live WebContents
-  finishTool(); // backend finally / disposal releases its original lease
+  if (transition === 'crash') {
+    guest.emit('render-process-gone', {}, { reason: 'crashed' });
+    registry.report(record); // ordinary webview reload reports the same live WebContents
+    finishTool(); // backend finally / disposal releases its original lease
+  } else {
+    const replacement = Object.assign(new EventEmitter(), fakeGuest(owner.id), { id: 202, hostWebContents: owner });
+    vi.mocked(webContents.fromId).mockImplementation((id) =>
+      (id === 202 ? replacement : transition === 'replace-live' ? guest : undefined) as WebContents | undefined);
+    registry.report({ ...record, webContentsId: 202 });
+    expect(browserWebviewPool.isPinnedForAutomation(record.tabId)).toBe(false);
+    const finishReplacement = registry.acquirePinLease(record.tabId);
+    finishTool(); // old lease must not remove the replacement's protection
+    expect(browserWebviewPool.isPinnedForAutomation(record.tabId)).toBe(true);
+    finishReplacement();
+  }
   expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_UNPIN_CHANNEL, { tabId: record.tabId });
   expect(browserWebviewPool.peek(record.tabId)).toBe(editor);
   expect(() => browserWebviewPool.acquire('next')).not.toThrow();

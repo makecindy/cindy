@@ -279,6 +279,15 @@ describe('browserWebviewPool', () => {
 // Synthetic DOM buffer is an identity oracle, not proof of Electron guest survival.
 describe('retained pool generations', () => {
   afterEach(() => browserWebviewPool.releaseAll());
+  it('ignores a crash delivered by an already-released DOM entry', () => {
+    const old = browserWebviewPool.acquire('editor');
+    browserWebviewPool.release('editor');
+    const current = browserWebviewPool.acquire('editor');
+    browserWebviewPool.setRetained('editor', true);
+    old.webview.dispatchEvent(Object.assign(new Event('render-process-gone'), { details: { reason: 'crashed' } }));
+    expect(browserWebviewPool.peek('editor')).toBe(current);
+    expect(browserWebviewPool.isRetained('editor')).toBe(true);
+  });
   it('preserves unsaved buffer under capacity and stale watchdog requests', () => {
     const editor = browserWebviewPool.acquire('editor');
     const input = document.createElement('textarea');

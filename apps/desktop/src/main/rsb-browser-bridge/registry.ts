@@ -136,6 +136,11 @@ export class TabRegistry {
     this.detachDestroyedListener(record.tabId);
     this.records.set(record.tabId, record);
     this.attachDestroyedListener(record);
+    // Replacement invalidated the old leases. Synchronize only after the new
+    // owner is resolvable: the old WebContents may already have disappeared.
+    if (previous && previous.webContentsId !== record.webContentsId) {
+      this.firePinChange(record.tabId, this.isPinned(record.tabId));
+    }
     this.notifyReport(record);
   }
 
