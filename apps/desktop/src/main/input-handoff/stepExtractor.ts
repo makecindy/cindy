@@ -623,7 +623,7 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   if (!owner && (partial || step.formOwners?.size)) return false;
   // A complete plan on a single form keeps the existing primary-button and Return behaviour.
   const otherAction = step.controls.some(control => control.kind === 'button' && !control.link &&
-    step.formOwners?.get(control.id) !== owner);
+    PRIMARY_LABEL.test(control.label) && step.formOwners?.get(control.id) !== owner);
   if (owner && (partial || otherAction || step.actionsCapped)) {
     if (step.actionsCapped) return false;
     if (fields.some(field => !used.has(field.id) && step.formOwners?.get(field.id) === owner)) return false;

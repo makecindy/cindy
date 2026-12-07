@@ -242,7 +242,8 @@ it.each([
   expect(stage.style.cursor).toBe('default');
 });
 
-it.each([true, false])('pastes through focused window text input with local Mac keyboard = %s', macKeyboard => {
+it.each([[true, 'Left'], [true, 'Right'], [false, 'Left'], [false, 'Right']] as const)(
+  'pastes through focused window text input with local Mac keyboard = %s and %s modifier', (macKeyboard, side) => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, handoffWindow: true, macKeyboard });
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointerdown');
@@ -253,7 +254,8 @@ it.each([true, false])('pastes through focused window text input with local Mac 
     bubbles: true, cancelable: true });
   const modifier = macKeyboard ? 'MetaLeft' : 'ControlLeft';
   const flags = { metaKey: macKeyboard, ctrlKey: !macKeyboard, bubbles: true };
-  input.dispatchEvent(new KeyboardEvent('keydown', { code: modifier, ...flags }));
+  const physical = modifier.replace('Left', side);
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: physical, ...flags }));
   input.dispatchEvent(key);
   expect(key.defaultPrevented).toBe(false);
   const paste = new Event('paste', { bubbles: true, cancelable: true });
@@ -262,7 +264,7 @@ it.each([true, false])('pastes through focused window text input with local Mac 
   expect(paste.defaultPrevented).toBe(true);
   input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', ...flags }));
   input.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', ...flags }));
-  input.dispatchEvent(new KeyboardEvent('keyup', { code: modifier, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: physical, bubbles: true }));
   vi.advanceTimersByTime(34);
   expect(events().filter(event => event.kind === 'key' || event.kind === 'text')).toEqual([
     { kind: 'key', code: modifier, down: true },

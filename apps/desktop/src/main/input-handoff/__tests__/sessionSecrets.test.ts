@@ -145,6 +145,7 @@ describe('代输入 secrets', () => {
         const raw = await read(...args);
         if ('error' in raw) return raw;
         raw.nodes = [raw.nodes[0]];
+        if (mode === 'single form') raw.nodes.push(node('0.2', 'AXButton', { title: 'Menu' }));
         for (const [index, form] of Array.from(doc.forms).entries()) {
           const ref = '0.' + index;
           raw.nodes.push(node(ref, 'AXGroup', mode === 'no form boundary' ? {} : { subrole: 'AXLandmarkForm' }));

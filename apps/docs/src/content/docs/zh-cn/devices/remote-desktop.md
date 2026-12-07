@@ -11,8 +11,8 @@ sources:
   - "apps/desktop/src/main/input-handoff/stepExtractor.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "docs/faq.md"
-verified: 2026-12-02
-verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292
+verified: 2026-12-07
+verifiedRevision: f27f5cb6ded27e846cdc4b8f41d072858760a165
 ---
 
 1. 先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)，确认手机能打开这台电脑上的任务。
