@@ -716,6 +716,35 @@ describe('provider group bindings', () => {
     expect(fs.readFileSync(remoteFile)).toEqual(remoteBytes);
   });
 
+  it('clears the moved task from a valid remote file replaced during the local write', async () => {
+    activeOwner = 'owner-remote-replacement';
+    const localFile = path.join(tmpDir, activeOwner, 'provider-group-bindings.json');
+    const remoteFile = path.join(tmpDir, activeOwner, 'provider-group-remote-bindings.json');
+    const replacement = remoteFile + '.incoming';
+    const localBinding = { providerId: 'anthropic', memberKey: 'local' };
+    const initialBinding = { ...localBinding, groupDeviceId: 'mini', at: 1 };
+    const unrelatedBinding = { ...initialBinding, at: 3 };
+    await bindings.writeProviderGroupBinding('moving', initialBinding, 1);
+    fs.writeFileSync(replacement, JSON.stringify({ sessions: { moving: initialBinding, unrelated: unrelatedBinding } }));
+    const originalRename = fs.renameSync;
+    let replaced = false;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      originalRename(source, destination);
+      if (destination === localFile && !replaced) {
+        originalRename(replacement, remoteFile);
+        replaced = true;
+      }
+    });
+    try {
+      await bindings.writeProviderGroupBinding('moving', localBinding, 2);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(replaced).toBe(true);
+    expect(JSON.parse(fs.readFileSync(localFile, 'utf8')).sessions).toEqual({ moving: { ...localBinding, at: 2 } });
+    expect(JSON.parse(fs.readFileSync(remoteFile, 'utf8')).sessions).toEqual({ unrelated: unrelatedBinding });
+  });
+
   // Real-file regression (4G-6b r2 P1): reads re-check the remote file's identity, so a warmed
   // file that is atomically replaced by a temporarily unreadable or damaged copy must stay on disk.
   // Gap: previously only the local file preserved unreadable content; the remote read unlinked it.
