@@ -46,6 +46,30 @@
 .rich-answer-send > button {
   margin-top: auto;
 }
+.rich-answer-send[data-choice] {
+  gap: var(--space-1);
+}
+.rich-answer-send[data-choice] > button {
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-xl);
+  text-align: start;
+  text-wrap: pretty;
+}
+.rich-answer-send[data-choice] > button svg {
+  color: var(--text-secondary);
+}
+.rich-answer-choice-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-inline: var(--space-3);
+}
+.rich-answer-choice-details:empty {
+  display: none;
+}
 /* Model-authored action labels may exceed a narrow column; wrap and grow vertically
  * inside the pill frame instead of overflowing neighboring columns (DESIGN.md §4). */
 .rich-answer .rich-answer-button {
@@ -69,6 +93,32 @@
 }
 .rich-answer-aside {
   grid-template-columns: var(--rich-ratio, minmax(100px, 0.7fr) minmax(0, 1.8fr));
+}
+/* Let the label choose its column before wrapping the words. A long send
+   preview can fold and must not force an otherwise short choice onto a new row. */
+@container (width > 600px) {
+  /* Every cell spans the same title and detail tracks, including expandable choices. */
+  .rich-answer-grid[data-choice-layout="fixed"] > *,
+  .rich-answer-grid[data-choice-layout="fixed"] > .rich-answer-expandable > .rich-answer-send {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
+  [data-choice-layout="flow"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--rich-gap, var(--space-3));
+  }
+  [data-choice-layout="flow"] > .rich-answer-send {
+    flex: 1 1 max-content;
+    max-width: 100%;
+  }
+  .rich-answer-grid[data-choice-layout="flow"] > .rich-answer-send {
+    min-width: calc((100% + var(--rich-gap, var(--space-3))) / var(--rich-columns) - var(--rich-gap, var(--space-3)));
+  }
+  [data-choice-layout="flow"] > .rich-answer-send > .rich-answer-choice-details {
+    contain: inline-size;
+  }
 }
 .rich-answer-content {
   min-width: 0;
