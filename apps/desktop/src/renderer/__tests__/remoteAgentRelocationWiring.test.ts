@@ -184,7 +184,7 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
       'if (remoteProviders.loading || (remoteProviders.error && !remoteProviders.unsupported)) return;',
     );
     expect(selectorSource).toContain(
-      '(!remoteBrowse.providerId || matchedGroup.providerIds.includes(remoteBrowse.providerId))',
+      'const sharedProviders = remoteAgentProviders(remoteProviders.providers);',
     );
     expect(selectorSource).toContain('setRemoteBrowse(null);');
   });

@@ -2202,28 +2202,32 @@ function ModelSelectorContentView({
   }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
     receivedShares, homeSourceRoutes]);
   // 老会话初始停留在已停用远程调用/无可用远程供应商的旧设备上时，在目录明确结算后自动回退浏览本机，
-  // 避免面板钉死在空目录或不存在的供应商格；loading / 临时错误保持现状可重试；仅改浏览态，绝不写回会话。
+  // 避免面板钉死在空目录或不存在的供应商格；直接按 remoteInvocationEnabled 判定（不依赖展示层
+  // providerIds，避免模型被隐藏/暂停时误撤掉正在运行的路由）；loading / 非 unsupported 错误保持现状可重试。
   useEffect(() => {
     if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
     if (!remoteAgentDevices?.some((device) => device.deviceId === remoteBrowse.deviceId)) return;
     if (remoteProviders.loading || (remoteProviders.error && !remoteProviders.unsupported)) return;
-    const matchedGroup = remoteAgentGroups.find((group) => group.deviceId === remoteBrowse.deviceId);
-    const hasVisibleProvider = Boolean(
-      matchedGroup &&
-      matchedGroup.providerIds.length > 0 &&
-      (!remoteBrowse.providerId || matchedGroup.providerIds.includes(remoteBrowse.providerId)),
-    );
-    if (hasVisibleProvider) return;
+    const targetProviderId =
+      remoteBrowse.providerId ??
+      (remoteBrowse.deviceId === remoteAgentDeviceId ? (currentProviderIdProp ?? null) : null);
+    const sharedProviders = remoteAgentProviders(remoteProviders.providers);
+    const hasRemoteProvider = targetProviderId
+      ? sharedProviders.some((provider) => provider.id === targetProviderId)
+      : sharedProviders.length > 0;
+    if (hasRemoteProvider) return;
     setRemoteBrowse(null);
   }, [
     remoteAgent,
     remoteAgentDevices,
+    remoteAgentDeviceId,
+    currentProviderIdProp,
     remoteBrowse,
     remoteBrowseTouched,
     remoteProviders.loading,
     remoteProviders.error,
     remoteProviders.unsupported,
-    remoteAgentGroups,
+    remoteProviders.providers,
   ]);
   // 面板展开后，凡是左栏已经拿到可选模型的远程/共享来源，立刻在后台预取其 capabilities，
   // 避免用户点击该来源图标时再经历第二段「加载远程模型…」转圈。
