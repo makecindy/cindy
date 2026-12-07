@@ -516,7 +516,7 @@ export function SkillhubHomeContent({
           subtitleKey="skillhub.home.importPickerSubtitle"
           successToastKey="skillhub.home.importSuccess"
           failedToastKey="skillhub.home.importFailed"
-          runAction={async ({ installPath, force }) => {
+          runAction={async ({ installPath, destinationGrantToken, force }) => {
             if (!importGrantToken) {
               return {
                 success: false,
@@ -527,6 +527,7 @@ export function SkillhubHomeContent({
             return window.electronAPI.skillhub.importLocal({
               grantToken: importGrantToken,
               installPath,
+              destinationGrantToken,
               force,
             });
           }}

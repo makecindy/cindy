@@ -782,6 +782,25 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
+  // #16159: archive over the real proxy transport, with an in-memory native Agent.
+  it('seals only the generation confirmed by the provider and ignores replay after reopen', async () => {
+    const sessionId = randomUUID();
+    const first = await start(undefined, { sessionId });
+    const target = { op: 'worker-archive', sessionId };
+    const { runId } = await host.handle(CONTROLLER, target) as { runId: string };
+    expect(first.guardRemoteRunForArchive?.(runId, 'check')).toBe(true);
+    const stop = { ...target, runId };
+    await expect(host.handle(CONTROLLER, stop)).resolves.toEqual({ sessionId, runId, runtimeClosed: true });
+    expect(first.guardRemoteRunForArchive?.(runId, 'seal')).toBe(true);
+    await first.close();
+    const second = await start(undefined, { sessionId });
+    expect(second.guardRemoteRunForArchive?.(runId, 'seal')).toBe(false);
+    await expect(host.handle(CONTROLLER, stop)).rejects.toThrow(/cannot be confirmed/);
+    const latest = await host.handle(CONTROLLER, target) as { runId: string };
+    expect(latest.runId).not.toBe(runId);
+    expect(second.guardRemoteRunForArchive?.(latest.runId, 'check')).toBe(true);
+  });
+
   // R3 regression: a failed remote close used to leave a disposed handle in the
   // Maker with a permanently running turn. Fake time exercises the real 15s Stop
   // recovery without waiting; reconnect uses the original native conversation.

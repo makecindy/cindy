@@ -29,6 +29,7 @@ export function CompanionHeader(props: {
   nativeHeader?: boolean;
   topicsEnabled?: boolean;
   resource: RemoteResource; deviceId: string; deviceName: string; online: boolean;
+  avatarOnline?: boolean;
   /** The companion is working on a reply (the avatar breathes). */
   working?: boolean;
   settingsRequest?: { page: 'memory' | 'capabilities'; sequence: number };
@@ -41,7 +42,7 @@ export function CompanionHeader(props: {
   return <CompanionHeaderContent key={accountGeneration} {...props} />;
 }
 
-function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource, deviceId, deviceName, online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
+function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource, deviceId, deviceName, online, avatarOnline = online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -73,7 +74,7 @@ function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource,
   return <>
     <ChatIdentityHeader testIDPrefix="companion" nativeHeader={nativeHeader}
       mark={<>
-        <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={online} size={CHAT_HEADER_MARK_SIZE} framed />
+        <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={avatarOnline} size={CHAT_HEADER_MARK_SIZE} framed />
         <CompanionPresenceRing active={working} width={1.5} />
       </>}
       title={name}

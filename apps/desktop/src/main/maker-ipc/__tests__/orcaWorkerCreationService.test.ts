@@ -738,6 +738,33 @@ describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
   const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
 
+  it('uses the selected companion route rather than temporary Worker preferences', async () => {
+    const admit = admitted();
+    const linkBotToCollabSession = vi.fn(async () => true);
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admit,
+      linkBotToCollabSession,
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'dsh-pro',
+        providerId: PROVIDER, agentDeviceId: null,
+      })),
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+      useCreationPrefs: true,
+    })).resolves.toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'dsh-pro', providerId: PROVIDER } });
+    expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
+    expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
+  });
+
+  it('rejects companion creation when the host cannot bind companion identity', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('starts the Worker on the plugin engine the host admitted, without the built-in catalog', async () => {
     const admit = admitted();
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });

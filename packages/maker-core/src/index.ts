@@ -48,6 +48,28 @@ export {
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
 export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+  measureContextBlocks,
+  measureMcpToolListBytes,
+  measureUtf8Bytes,
+  type ContextBlockFootprint,
+  type ContextFootprintEngine,
+  type ContextFootprintSessionMode,
+  type McpToolSchemaFootprint,
+  type StartupContextFootprint,
+} from './agents/shared/context-footprint.js';
+export {
+  CONTEXT_CAPABILITY_ENGINES,
+  CONTEXT_CAPABILITY_MATRIX,
+  CONTEXT_SESSION_TYPES,
+  lookupContextCapability,
+  type CapabilityAvailability,
+  type ContextCapabilityRow,
+  type ContextSessionType,
+  type ToolLoadingMode,
+} from './agents/shared/context-capability-matrix.js';
 
 // codex app-server transport interface — host 实现自定义 transport (e.g. SSH-bridged
 // for remote codex) 时需要这个接口形状。
@@ -58,7 +80,10 @@ export type {
   CloseHandler as CodexAppServerCloseHandler,
   TransportCloseInfo as CodexAppServerCloseInfo,
 } from './agents/codex/app-server/transport.js';
+export { AppServerClient as CodexAppServerClient, AppServerResponseError } from './agents/codex/app-server/client.js';
+export { listCodexModels } from './agents/codex/app-server/list-models.js';
 export type {
+  CodexModelListResponse,
   CodexModelListItem,
   DynamicToolCallResponse,
 } from './agents/codex/app-server/protocol.js';

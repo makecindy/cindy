@@ -5066,7 +5066,7 @@ vi.mock('@/hooks/useAvailableAgents', () => ({
   useAvailableAgents: () => ({
   availableVendors: new Set(['cc', 'codex', 'pi']), loaded: true,
 }) }));
-vi.mock('@/features/bots/botStore', () => ({ getEffectiveBotModelSettings: () => ({
+vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => [], hasLoadedBotProfiles: () => true, ensureBotProfilesLoaded: async () => {}, getEffectiveBotModelSettings: () => ({
   model: 'claude-opus-5', providerId: 'anthropic', effort: 'medium', fastMode: false,
 }) }));
 vi.mock('@/features/bots/botPronounContext', () => ({ useBotTranslation: () => ({ t: (key: string) => key }) }));

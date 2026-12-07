@@ -9,6 +9,7 @@
 import { getAppCapabilities } from '../appCapabilities.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { ghostRequiresCindyAccount, type GhostManifest, type InstalledGhost } from '../../shared/ghost.js';
+import type { SupportedLocale } from '../../shared/locale.js';
 import {
   findInstalledGhostByInstanceId,
   installedGhostStoragePart,
@@ -26,7 +27,7 @@ export interface GhostAvailabilityManager {
   readInstalledInstanceApproval?(id: string): { revision: string; manifest: GhostManifest } | undefined;
   list(): InstalledGhost[];
   /** Held-profile roster read; managers that do not offer it fall back to `list()`. */
-  listReadOnly?(): InstalledGhost[];
+  listReadOnly?(locale?: SupportedLocale): InstalledGhost[];
   listAsync(): Promise<InstalledGhost[]>;
 }
 
@@ -46,13 +47,13 @@ export interface GhostTargetLookup {
 export function isGhostAvailableForSessionIn(
   managerSingleton: GhostAvailabilityManager | null | undefined,
   id: string,
-  options: { readOnly?: boolean } = {},
+  options: { readOnly?: boolean; roster?: readonly InstalledGhost[] } = {},
 ): boolean {
   if (isAppSessionBoundaryPending()) return false;
   const identity = parsePluginStoragePart(id) ?? parsePluginInstallRelId(id);
   const ghostId = identity?.ghostId ?? id;
   if (getAppCapabilities().canUseCindyAccountServices) return true;
-  if (!options.readOnly) {
+  if (!options.readOnly && !options.roster) {
     const approved = managerSingleton?.readInstalledInstanceApproval?.(id);
     if (approved) return !ghostRequiresCindyAccount(approved.manifest);
     const exact = managerSingleton?.findInstalledInstance(id);
@@ -60,9 +61,9 @@ export function isGhostAvailableForSessionIn(
   }
   // A held-profile read takes exactly one roster scan. The per-instance
   // shortcuts above would sync (and thereby repair) the instance registry.
-  const ghosts = options.readOnly
+  const ghosts = options.roster ?? (options.readOnly
     ? (managerSingleton?.listReadOnly?.() ?? managerSingleton?.list() ?? [])
-    : (managerSingleton?.list() ?? []);
+    : (managerSingleton?.list() ?? []));
   const target = findInstalledGhostByInstanceId(ghosts, id);
   return target ? !ghostRequiresCindyAccount(target.manifest)
     : !ghosts.some(ghost => ghost.manifest.id === ghostId && ghostRequiresCindyAccount(ghost.manifest));
@@ -70,14 +71,14 @@ export function isGhostAvailableForSessionIn(
 
 export function availableGhostsIn(
   getGhostManager: () => GhostAvailabilityManager,
-  options: { readOnly?: boolean } = {},
+  options: { readOnly?: boolean; roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {},
 ): InstalledGhost[] {
   if (isAppSessionBoundaryPending()) return [];
   const accountServices = getAppCapabilities().canUseCindyAccountServices;
-  const manager = getGhostManager();
-  const ghosts = options.readOnly
-    ? (manager.listReadOnly?.() ?? manager.list())
-    : manager.list();
+  const ghosts = options.roster ?? (() => {
+    const manager = getGhostManager();
+    return options.readOnly ? (manager.listReadOnly?.(options.locale) ?? manager.list()) : manager.list();
+  })();
   return ghosts.filter(ghost => accountServices || !ghostRequiresCindyAccount(ghost.manifest));
 }
 

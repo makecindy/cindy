@@ -231,14 +231,16 @@ export class PluginInstanceRegistryService {
    */
   sync(
     scan: Pick<PluginInstanceRegistryServiceDeps, 'listContentEntries' | 'receiptFact' | 'isPresenceUnknown'> = this.deps,
-    options: { readOnly?: boolean } = {},
+    options: { readOnly?: boolean; onReadOnlyBlocked?: () => void } = {},
   ): PluginInstanceRegistry {
     const readOnly = options.readOnly === true;
     this.deps.ensureOwner();
     const store = this.deps.registryStore();
     const opened = this.open(store, readOnly);
     if (opened.status === 'blocked') {
-      return readOnly ? emptyPluginInstanceRegistry() : this.block();
+      if (!readOnly) return this.block();
+      options.onReadOnlyBlocked?.();
+      return emptyPluginInstanceRegistry();
     }
     if (!readOnly) this.blocked = false;
     let registry = opened.registry;
@@ -332,6 +334,11 @@ export class PluginInstanceRegistryService {
 
   private lookup(registry: PluginInstanceRegistry | null, id: string): PluginInstanceRecord | null {
     if (!registry || this.blocked) return null;
+    return this.recordIn(registry, id);
+  }
+
+  /** recordForAddress over a given registry, e.g. a read-only projection; never touches the cache. */
+  recordIn(registry: PluginInstanceRegistry, id: string): PluginInstanceRecord | null {
     return findInstanceByContentRelId(registry, id)
       ?? registry.instances[id]
       ?? Object.values(registry.instances).find((record) => record.instanceKey === id)

@@ -114,6 +114,8 @@ import { BUILTIN_SECRET_NAMES } from '../../shared/setupMigration.js';
 const log = createLogger('setup-migration');
 
 export interface RegisterSetupMigrationOptions {
+  /** A Host client cannot import into a window-local memory store. */
+  skipMemorySettings?: boolean;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
   getBuiltInSkills(): readonly BuiltInSkillDescriptor[];
@@ -707,6 +709,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       setSkillEnabled,
     }),
     settingsGroups: SETUP_SETTINGS_GROUPS,
+    skipMemorySettings: options.skipMemorySettings,
     apply: {
       marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
       addMarketSource: async (source) => {

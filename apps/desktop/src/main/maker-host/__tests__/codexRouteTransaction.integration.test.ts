@@ -186,8 +186,8 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
             rejectResumeRequest = false;
             params = { ...params as object, modelProvider: 'missing-fixture-provider' };
           }
-          return request.call(this, method, params, { ...opts, beforeDispatch: () => {
-            opts?.beforeDispatch?.(); if (method === 'thread/fork') acceptedForks.push(this);
+          return request.call(this, method, params, { ...opts, beforeDispatch: client => {
+            opts?.beforeDispatch?.(client); if (method === 'thread/fork') acceptedForks.push(this);
           } });
         });
         spies.push(requestSpy);
@@ -450,8 +450,8 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
         const accepted: Array<{ host: AppServerHost; method: string }> = [];
         const request = AppServerHost.prototype.request;
         spies.push(vi.spyOn(AppServerHost.prototype, 'request').mockImplementation(function (this: AppServerHost, method, params, opts) {
-          const result = request.call(this, method, params, { ...opts, beforeDispatch: () => {
-            opts?.beforeDispatch?.();
+          const result = request.call(this, method, params, { ...opts, beforeDispatch: client => {
+            opts?.beforeDispatch?.(client);
             if (['thread/start', 'thread/resume'].includes(method)) accepted.push({ host: this, method });
           } });
           const pauseMethod = ['skills', 'restricted'].includes(window) ? 'skills/list'
@@ -556,8 +556,8 @@ describe.skipIf(!binaryPath)('Desktop route transactions with real Codex app-ser
         const acceptedForks: AppServerHost[] = [];
         const forkRequest = AppServerHost.prototype.request;
         spies.push(vi.spyOn(AppServerHost.prototype, 'request').mockImplementation(function (this: AppServerHost, method, params, opts) {
-          return forkRequest.call(this, method, params, { ...opts, beforeDispatch: () => {
-            opts?.beforeDispatch?.();
+          return forkRequest.call(this, method, params, { ...opts, beforeDispatch: client => {
+            opts?.beforeDispatch?.(client);
             if (method === 'thread/fork') acceptedForks.push(this);
           } });
         }));
