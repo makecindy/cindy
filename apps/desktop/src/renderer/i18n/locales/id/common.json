@@ -12145,7 +12145,33 @@
       "deviceTooOld": "Versi {{appName}} di perangkat lain terlalu lama dan tidak mendukung penjelajahan berkas jarak jauh. Perbarui lalu coba lagi.",
       "loadFailed": "Gagal memuat pohon berkas",
       "unsupportedDropFile": "Format berkas ini belum bisa ditampilkan",
-      "multipleDropFilesUnsupported": "Seret satu berkas setiap kali"
+      "multipleDropFilesUnsupported": "Seret satu berkas setiap kali",
+      "changes": "Perubahan",
+      "changedOnly": "Hanya tampilkan berkas yang berubah",
+      "changedOnlyEmpty": "Tidak ada berkas yang berubah",
+      "commitMessage": "Pesan commit",
+      "commitMessagePlaceholder": "Jelaskan tujuan perubahan ini…",
+      "commitSuccess": "Commit {{oid}} dibuat",
+      "autoPush": "Push otomatis",
+      "pushBranch": "Push branch: {{branch}}",
+      "pushNow": "Push",
+      "aiCommitSummary": "Ringkasan AI",
+      "aiCommitFallback": "Ringkasan AI tidak tersedia; pesan commit ringkas tetap dipakai.",
+      "commitToGithub": "Commit ke GitHub",
+      "unstagedGroup": "Perubahan",
+      "stagedGroup": "Staged",
+      "history": "Riwayat",
+      "historyEmpty": "Belum ada commit",
+      "historyUnpushed": "Belum di-push",
+      "pull": "Pull",
+      "pullSuccess": "Pembaruan remote berhasil di-pull",
+      "pullFailedTitle": "Pull gagal",
+      "remoteBehind_one": "{{count}} versi baru di remote. Pull dulu sebelum commit.",
+      "remoteBehind_other": "{{count}} versi baru di remote. Pull dulu sebelum commit.",
+      "remoteDiverged": "Lokal dan remote sudah menyimpang: {{ahead}} di depan, {{behind}} di belakang. Pull dan selesaikan konfliknya dulu.",
+      "localAhead_one": "{{count}} commit lokal belum di-push",
+      "localAhead_other": "{{count}} commit lokal belum di-push",
+      "pullBeforePush": "Remote punya commit baru; pull dulu sebelum push."
     },
     "browser": {
       "newTab": "Tab baru",
@@ -20251,6 +20277,16 @@
       "imagePreview": {
         "loadFailed": "Gagal memuat gambar",
         "viewLarge": "Lihat ukuran penuh"
+      },
+      "gitStatus": {
+        "modified": "Diubah",
+        "added": "Ditambahkan",
+        "deleted": "Dihapus",
+        "renamed": "Diganti nama",
+        "copied": "Disalin",
+        "typechange": "Jenis berubah",
+        "untracked": "Belum dilacak",
+        "unmerged": "Konflik"
       }
     },
     "search": {
