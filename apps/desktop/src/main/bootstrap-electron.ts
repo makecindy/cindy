@@ -6556,6 +6556,7 @@ const registerIpcHandlers = () => {
 
   // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
   registerSecondaryWindowIpc({
+    bindForegroundInput: bindPluginUsageForegroundInput,
     getMainWindow: () => mainWindowRef,
     getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
     closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),

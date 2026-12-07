@@ -1629,6 +1629,12 @@ function LocalPluginCatalogSource({
           (navigationEntry.namespace === undefined || navigationEntry.namespace === (item.namespace ?? null)))))
       return navigationEntry.source;
   }, [navigationEntry]);
+  const consumeNavigationEntry = useCallback((item: PluginMarketItem) => {
+    if (!navigationEntryFor(item)) return;
+    const state = { ...location.state };
+    delete state.pluginInstallEntry;
+    void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state });
+  }, [location, navigate, navigationEntryFor]);
   const guidedEntry = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
     const source = navigationEntryFor(item);
     if (source) return source;
@@ -1650,11 +1656,7 @@ function LocalPluginCatalogSource({
       if (navigation === 'catalog') {
         relatedMarketTrail.current.items.length = 0;
         capturePluginCatalogScroll(pluginId);
-        if (typeof item !== 'string' && navigationEntryFor(item)) {
-          const state = { ...location.state };
-          delete state.pluginInstallEntry;
-          void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state });
-        }
+        if (typeof item !== 'string') consumeNavigationEntry(item);
       }
       const requestId = ++marketDetailRequestRef.current;
       marketDetailEntry.current = { owner: catalogOwnerKey, pluginId, source };
@@ -1707,7 +1709,7 @@ function LocalPluginCatalogSource({
         if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [capturePluginCatalogScroll, catalogOwnerKey, detailCache, ghosts, location, marketItems, navigate, navigationEntryFor, relatedCache, t],
+    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, marketItems, relatedCache, t],
   );
   const handleMarketBack = useCallback(() => {
     const previous = relatedMarketTrail.current.items.pop();
@@ -1981,9 +1983,11 @@ function LocalPluginCatalogSource({
   }, [catalogOwnerKey, detailCache, guidedEntry, marketDetail, marketDetailError, marketDetailRefreshing, runMarketInstallFlow, t]);
   /** 推荐卡片上的直接「安装」:先取详情,再走与详情页相同的确认+安装流。 */
   const handleInstallMarketItem = useCallback(
-    async (pluginId: string, installSource: PluginMarketInstallEntry) => {
+    async (item: PluginMarketItem | string, installSource: PluginMarketInstallEntry) => {
+      const pluginId = typeof item === 'string' ? item : item.pluginId;
       const marketBusyLease = acquireMarketBusy(pluginId);
       if (!marketBusyLease) return;
+      if (typeof item !== 'string') consumeNavigationEntry(item);
       // 点下去立刻显示「正在准备」;取到详情后安装流程按首装或替换重新起步。
       beginPluginInstallProgress(pluginId, 'install');
       let detail: PluginMarketDetail;
@@ -2011,7 +2015,7 @@ function LocalPluginCatalogSource({
         endPluginInstallProgress(pluginId);
       }
     },
-    [acquireMarketBusy, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
+    [acquireMarketBusy, consumeNavigationEntry, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
   );
 
   useEffect(() => {
@@ -2466,7 +2470,7 @@ function LocalPluginCatalogSource({
             recommendationDeck={deck} busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
             onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? 'market_home_recommendation')}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
-            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item.pluginId, guidedEntry(item) ?? 'market_home_recommendation') : undefined}
+            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item, guidedEntry(item) ?? 'market_home_recommendation') : undefined}
             onIconLoadError={handleCardIconLoadError} />,
         } : undefined,
         scopeNotice: scopeDir ? (
@@ -2645,7 +2649,7 @@ function LocalPluginCatalogSource({
             onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? marketCatalogEntry)}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
             onInstall={canOfferMarketInstall(mode, item.ghostId) && item.installState !== 'installed' && item.installState !== 'update-available'
-              ? () => void handleInstallMarketItem(item.pluginId, guidedEntry(item) ?? marketCatalogEntry) : undefined}
+              ? () => void handleInstallMarketItem(item, guidedEntry(item) ?? marketCatalogEntry) : undefined}
             onIconLoadError={handleCardIconLoadError} />,
         },
       }}

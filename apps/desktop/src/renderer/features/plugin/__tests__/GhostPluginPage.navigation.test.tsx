@@ -833,6 +833,39 @@ async function openFromCatalog() {
 }
 
 describe('plugin page return navigation', () => {
+  it.each(['catalog', 'recommendations'] as const)('uses a generic guide once for a cancelled direct install from %s', async surface => {
+    const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    if (surface === 'recommendations') {
+      window.electronAPI.pluginMarket.recommendations = async () => [detail,
+        ...[1, 2].map(index => ({ ...detail, pluginId: `other-${index}`, ghostId: `other-${index}`, name: `Other ${index}` }))];
+    }
+    render(<MemoryRouter initialEntries={[{
+      pathname: '/plugins', state: { pluginInstallEntry: {
+        pluginId: null, ghostId: detail.ghostId, source: 'retired_feature_replacement',
+        dataOwnerId: auth.dataOwnerId, dataOwnerGeneration: auth.dataOwnerGeneration,
+      } },
+    }]}><GhostPluginPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    const region = surface === 'recommendations'
+      ? within((await screen.findByText('settings.ghosts.page.todayRecommendations')).closest('section')!)
+      : screen;
+    const target = await region.findByRole('button', { name: detail.name });
+    const installButton = (card: HTMLElement) => within(card.closest('article')!).getByRole('button', { name: 'settings.ghosts.page.installAria' });
+    fireEvent.click(installButton(target));
+    await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(detail.pluginId, expect.objectContaining({
+      installSource: 'retired_feature_replacement',
+    })));
+
+    fireEvent.change(openPluginSearch(), { target: { value: detail.name } });
+    const searchCard = await screen.findByRole('button', { name: detail.name });
+    await waitFor(() => expect(installButton(searchCard)).toHaveProperty('disabled', false));
+    fireEvent.click(installButton(searchCard));
+    await waitFor(() => expect(install).toHaveBeenNthCalledWith(2, detail.pluginId, expect.objectContaining({
+      installSource: 'market_search',
+    })));
+  });
+
   it('uses the generic guide once and attributes a later independent install to search', async () => {
     const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
     Object.assign(window.electronAPI.pluginMarket, { install });

@@ -29,7 +29,6 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
-import { bindPluginUsageForegroundInput } from './cindy-brain/index.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { isAppContentWindow, markAppContentWindow } from './windowFocusClassifier.js';
 import {
@@ -122,6 +121,7 @@ export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
 
 let quittingFlag = false;
 let secondaryWindowIpcRegistered = false;
+let bindForegroundInput: ((win: BrowserWindow) => void) | undefined;
 
 interface SecondaryWindowCreateContext {
   platformOptions:
@@ -327,7 +327,7 @@ function createSecondaryBrowserWindow(
     },
   });
   markAppContentWindow(win);
-  bindPluginUsageForegroundInput(win);
+  bindForegroundInput?.(win);
   installWindowHiddenBroadcast(win);
   installWindowNavigationGestures(win, { role: 'main' });
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);
@@ -434,12 +434,14 @@ export function disposeSecondaryWindowSpare(): void {
 
 /** 注册副窗预热握手与右侧栏归属移交 IPC(仅本机受信任窗口，不进 device-link 白名单)。 */
 export function registerSecondaryWindowIpc(deps?: {
+  bindForegroundInput?: (win: BrowserWindow) => void;
   getMainWindow?: () => BrowserWindow | null;
   getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null;
   closeDetachedSidebarForSession?: (sessionId: string) => boolean;
 }): void {
   if (deps) {
-    const { getMainWindow, ...detached } = deps;
+    const { getMainWindow, bindForegroundInput: bindInput, ...detached } = deps;
+    bindForegroundInput = bindInput;
     rightSidebarCoordinator.configure({
       ...detached,
       getLiveAppContentWindows: () => {
@@ -650,6 +652,7 @@ export function applyVibrancyToSecondaryWindows(familyId: string, isDark: boolea
 /** 仅测试用:重置本地模块级预热/移交状态。 */
 export function __resetSecondaryWindowsForTests(): void {
   quittingFlag = false;
+  bindForegroundInput = undefined;
   sparePool.destroySpare();
   rightSidebarCoordinator.resetForTests();
 }
