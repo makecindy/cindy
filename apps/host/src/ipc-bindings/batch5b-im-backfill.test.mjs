@@ -65,6 +65,7 @@ function runtimePortsDeps(readDefaults, listProviders) {
     readRemoteProviderViews: async () => [],
     readRemoteProviderRoute: async () => null,
     readRemotePluginEngines: async () => [],
+    resolveDeviceName: () => null,
     readGatewayKey: () => null,
     interruptedTurnsResume: () => false,
     pendingHandoff: { peek: () => undefined, consume() {} },

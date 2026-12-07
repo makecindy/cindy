@@ -5,7 +5,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
-import { assertRemoteWorkerModelGroupSupported } from '../remoteCollabHandoff';
+import { assertRemoteWorkerCreationSupported } from '../remoteCollabHandoff';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   parseConversationSearchJump,
@@ -16,6 +16,7 @@ import type { EditWorkerForm } from '../EditWorkerPopover';
 import {
   executionDeviceErrorMessage,
   getCollaborationStartErrorMessage,
+  remoteWorkerProjectFailure,
   workerAgentDeviceErrorMessage,
 } from '../collaborationErrors';
 import { createWorkerLabel } from '../workerLabel';
@@ -314,7 +315,7 @@ export function useOrcaWorkerSelection({
       for (let attempt = 0; attempt < 1000; attempt += 1) {
         const label = createWorkerLabel(form.role, allocatedLabels);
         try {
-          if (deviceId && form.modelGroup) await assertRemoteWorkerModelGroupSupported(deviceId);
+          if (deviceId && attempt === 0) await assertRemoteWorkerCreationSupported(deviceId, form);
           const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
           await workflows.createWorker({
             leadSessionId,
@@ -342,7 +343,9 @@ export function useOrcaWorkerSelection({
             initialTask: form.initialTask || undefined,
           });
           setCreateOpen(false);
-          await refresh();
+          // Creation has succeeded. A stale/slow list refresh is not a reason
+          // to keep the form submitting or report the creation as failed.
+          void refresh().catch(() => undefined);
           return;
         } catch (err) {
           if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
@@ -350,6 +353,8 @@ export function useOrcaWorkerSelection({
             allocatedLabels.push(label);
             continue;
           }
+          // The open project picker owns project-specific recovery; preserve the original IPC error.
+          if (deviceId && remoteWorkerProjectFailure(err, form)) throw err;
           toast.error(
             (form.executionDeviceId &&
               executionDeviceErrorMessage(err, t, form.executionDeviceName, Boolean(form.workingDir)))

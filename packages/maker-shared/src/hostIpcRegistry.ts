@@ -33,13 +33,18 @@ import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
+import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
+import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
+import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
@@ -64,6 +69,7 @@ import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
+import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
@@ -96,7 +102,7 @@ export interface HostIpcHandlerContext {
  * check the embedded handler uses, or a stricter one where the embedded handler
  * has none, so client mode is never looser.
  */
-export type HostIpcSenderKind = 'trusted-app-renderer';
+export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';
 
 export type HostIpcSchema = (
   | {
@@ -153,6 +159,8 @@ export interface HostIpcEntry {
   readonly contractVersion: number;
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
+  /** Desktop Electron transport shape; defaults to `'invoke'` (`ipcMain.handle`). `'event'` registers a one-way `ipcMain.on` proxy. */
+  readonly ipcKind?: 'invoke' | 'event';
   /** On a write channel, only these first-argument actions are safe to read or replay. */
   readonly readActions?: readonly string[];
   readonly sender: HostIpcSenderKind;
@@ -222,9 +230,14 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'bot-profiles': BOT_PROFILES_IPC,
   'builtin-api-key': BUILTIN_API_KEY_IPC,
+  'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'ghosts': GHOSTS_IPC,
+  'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
+  'im-bindings': IM_BINDINGS_IPC,
+  'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
@@ -253,6 +266,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,
+  'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
 };

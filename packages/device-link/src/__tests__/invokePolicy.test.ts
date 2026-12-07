@@ -129,18 +129,70 @@ describe('remote invoke policy boundaries', () => {
     expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
   });
 
-  it('keeps remote resource listings and project icon reads at background priority so foreground task reads are not starved', () => {
+  it('keeps remote resource listings, model catalog reads and project icon reads at background priority so foreground task reads are not starved', () => {
     for (const channel of [
       'maker:remote-resources:manifest',
       'maker:remote-resources:list',
+      'maker:model-catalog:read',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',
     ]) {
       expect(isBackgroundInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel)).toBe('background');
+      expect(isInteractiveInvoke(channel)).toBe(false);
     }
+    expect(isPeerResetRetryableReadChannel('maker:model-catalog:read')).toBe(false);
+    expect(isCompletedInvokeRetryableReadChannel('maker:model-catalog:read')).toBe(false);
     expect(resolveInvokePriority('local-db:messages:view')).toBe('foreground');
     expect(resolveInvokePriority('local-db:sessions:list')).toBe('foreground');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isBackgroundInvoke / resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, ...)。
+  //   仅 { op: 'screens' } 默认归入后台；{ op: 'capabilities' } 只有轮询方明确选择才进入后台，
+  //   以免 viewer 与可用性探测被弱网后台准入拒绝；offer / answer / start / stop / input / heartbeat /
+  //   credential 等活跃远程桌面操作及畸形参数一律保持非后台，不放开自动重试或合并。
+  // - Bug／规则依据：弱网航班实测 2.8h 内 remote-desktop:v1 { op: 'screens' } 慢请求 143 次、9 次进入
+  //   backlog top culprits（q2a_p95=361.9s）；server-channel-review.md 共享连接容量审查。
+  // - 现有覆盖缺口：此前 invokePolicy 未对 REMOTE_DESKTOP_CHANNEL 按 op 区分后台探测与活跃操作。
+  // - 最小失败输入：REMOTE_DESKTOP_CHANNEL 搭配 [{ op: 'screens' }] / [{ op: 'capabilities' }] vs [{ op: 'offer' }] / [{ op: 'heartbeat' }] / [{ op: 'input' }] / [{ op: 'credential' }]。
+  // - tier：unit（纯函数，<5ms）。
+  it('defaults remote-desktop screens to background and only demotes capabilities with an explicit hint', () => {
+    const capabilities = [{ op: 'capabilities' }];
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, true, capabilities)).toBe('background');
+    for (const op of ['screens', 'capabilities'] as const) {
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, false, [{ op }])).toBe('foreground');
+      expect(isInteractiveInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(false);
+      expect(isPeerResetRetryableInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(false);
+      expect(canCoalesceRemoteListing({ channel: REMOTE_DESKTOP_CHANNEL, args: [{ op }] })).toBe(false);
+    }
+    const screens = [{ op: 'screens' }];
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, screens)).toBe(true);
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, screens)).toBe('background');
+    for (const args of [
+      capabilities,
+      [{ op: 'offer' }],
+      [{ op: 'answer' }],
+      [{ op: 'start' }],
+      [{ op: 'stop' }],
+      [{ op: 'input' }],
+      [{ op: 'heartbeat' }],
+      [{ op: 'credential', version: 1, kind: 'status' }],
+      [{ op: 'ice' }],
+      [{ op: 'frame' }],
+      [{ op: 'permissions', action: 'check' }],
+      [{ op: 'screenShape' }],
+      [{ op: 'windowAction', action: 'list' }],
+      [{ op: 'clipboard', action: 'copy' }],
+      undefined,
+      [],
+      [null],
+      [['screens']],
+      ['screens'],
+    ]) {
+      expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, args)).toBe(false);
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, args)).toBe('foreground');
+    }
   });
 
   it('keeps mobile execution budgets and desktop defaults separate', () => {
@@ -241,6 +293,25 @@ describe('remote invoke policy boundaries', () => {
     const keys = new Set(distinctCases.map((args) => normalizeRemoteListingArgsKey('local-db:sessions:list', args)?.key));
     expect(keys.size).toBe(distinctCases.length);
     expect(keys.has(base!.key)).toBe(false);
+
+    // Schedule sidebar index: equivalent non-compact spellings share one key while `{ compact: true }`
+    // stays strictly isolated for both coalescing and delta caches.
+    const scheduleFull = normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', []);
+    expect(scheduleFull).toEqual({ key: 'maker:schedule:list-sidebar-index-runs\u0000[]', fresh: false });
+    for (const equiv of [undefined, [undefined], [null], [{}], [{ compact: false }]]) {
+      expect(normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', equiv)).toEqual(scheduleFull);
+    }
+    const scheduleCompact = normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
+    expect(scheduleCompact).toEqual({
+      key: 'maker:schedule:list-sidebar-index-runs\u0000[{"compact":true}]',
+      fresh: false,
+    });
+    expect(scheduleCompact!.key).not.toBe(scheduleFull!.key);
+    expect(
+      normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', [{ compact: true }], {
+        preserveWireEncodingFlags: false,
+      }),
+    ).toEqual(scheduleCompact);
   });
 });
 
@@ -301,7 +372,7 @@ describe('properties from fix history', () => {
       {
         op: fc.oneof(
           fc.constantFrom('poll', 'call', 'reply', 'close', 'open', 'push', 'upload', 'start', 'audio', 'ping',
-            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted'),
+            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities'),
           weird,
         ),
         action: fc.oneof(

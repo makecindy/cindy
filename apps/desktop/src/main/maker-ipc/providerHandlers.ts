@@ -141,6 +141,8 @@ import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   createProviderMutationCore,
+  parseCustomProviderUpdateOptions,
+  parseRuntimeKeys,
   VALID_AGENTS,
   type ProviderMutationDeps,
   type RuntimeKeys,
@@ -219,65 +221,6 @@ function providerOAuthRendererSender(event: unknown): ProviderOAuthRendererSende
   if (once !== undefined && typeof once !== 'function') return null;
   if (removeListener !== undefined && typeof removeListener !== 'function') return null;
   return sender as ProviderOAuthRendererSender;
-}
-
-function parseRuntimeKeys(input: unknown): RuntimeKeys | null {
-  if (input === undefined) return {};
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([agent, value]) => !VALID_AGENTS.includes(agent) || typeof value !== 'string'))
-    return null;
-  return Object.fromEntries(entries) as RuntimeKeys;
-}
-
-function parseCustomProviderUpdateOptions(input: unknown, creating = false): CustomProviderUpdateOptions | null {
-  if (input === undefined) return {};
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  if ('bindGeminiImages' in input) {
-    return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
-  }
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
-    return null;
-  const source = (input as Record<string, unknown>).source;
-  if (source !== undefined && source !== 'manual-settings') return null;
-  const policy = (input as Record<string, unknown>).codexImageGenerationRestartPolicy;
-  const append = (input as Record<string, unknown>).appendSpeechModelsOnly;
-  const realtime = (input as Record<string, unknown>).appendRealtimeModelsOnly;
-  const refreshAgents = (input as Record<string, unknown>).speechReferenceRefreshAgents;
-  if (refreshAgents !== undefined && (!Array.isArray(refreshAgents) ||
-    refreshAgents.length === 0 || refreshAgents.length > VALID_AGENTS.length ||
-    refreshAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
-    new Set(refreshAgents).size !== refreshAgents.length)) return null;
-  if (append !== undefined && append !== true) return null;
-  if (realtime !== undefined && realtime !== true) return null;
-  if (realtime && entries.length !== 1) return null;
-  if (policy !== undefined && policy !== 'interrupt') return null;
-  if (append && (source || policy || refreshAgents)) return null;
-  const withdrawn = (input as Record<string, unknown>).removeWithdrawnModels;
-  if (withdrawn !== undefined && (!Array.isArray(withdrawn) || withdrawn.length === 0 || withdrawn.length > 8192
-    || withdrawn.some(target => !target || typeof target !== 'object' || Array.isArray(target)
-      || Object.keys(target).some(key => key !== 'agent' && key !== 'modelId')
-      || !VALID_AGENTS.includes((target as { agent?: unknown }).agent as AgentKind)
-      || typeof (target as { modelId?: unknown }).modelId !== 'string'
-      || !(target as { modelId: string }).modelId))) return null;
-  // Any ID the store can persist must be removable; bound the payload as a whole instead.
-  if (withdrawn && (withdrawn as { modelId: string }[]).reduce((sum, target) => sum + target.modelId.length, 0) > 4_000_000) return null;
-  if (withdrawn && (append || refreshAgents)) return null;
-  const receipts = (input as Record<string, unknown>).listingReceipts;
-  if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
-    || Object.entries(receipts).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
-      || typeof value !== 'string' || !value || value.length > 128))) return null;
-  return {
-    ...(source === 'manual-settings' ? { source } : {}),
-    ...(policy ? { codexImageGenerationRestartPolicy: policy } : {}),
-    ...(append ? { appendSpeechModelsOnly: true as const } : {}),
-    ...(realtime ? { appendRealtimeModelsOnly: true as const } : {}),
-    ...(refreshAgents ? { speechReferenceRefreshAgents: refreshAgents as AgentKind[] } : {}),
-    ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
-      .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
-    ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
-  };
 }
 
 export interface ProviderHandlerDeps extends ProviderMutationDeps {

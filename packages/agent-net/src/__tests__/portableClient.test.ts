@@ -635,3 +635,114 @@ it.each([
       expect(vi.getTimerCount()).toBe(0);
     }
   });
+
+/** 测试价值（弱网优化 PR-5：移动端中转 WebSocket 自适应握手超时、空闲周期保活与 CLOSING 僵尸防死锁）
+ * - 生产入口与可观察结果：`PortableAgentNetClient.connect()` 与 `PortableUplink`（iOS/Android Agent-Net 中转 WS 客户端）。
+ *   验证：1) 连续 2 次 10s 握手超时后第 3 次放宽至 20s 并在 15s 慢 hello 到达时成功建链，成功后复位回 10s；
+ *   2) `relayProbe: true` 时每 25s 自动发 `relay-probe`，收到 `relay-pong` 保持在线，静默 15s（总计 40s）后关闭并触发 1006；
+ *   3) 握手后 `ws.onerror` 使 RN WebSocket 停在 `readyState = 2 (CLOSING)` 且永不触发 `onclose` 时仍触发一次 1006 关闭，不泄露计时器。
+ * - Bug／规则依据：2026-12-07 航班弱网 iPhone 全程 0 条 agent-net 日志；根因包含固定 10s 握手超时、无空闲周期保活及 CLOSING 假死。
+ * - 现有覆盖缺口：已有测试仅覆盖显式调 `probeRelay()` 与同步 `readyState = 3` 的 `onerror`。
+ * - 最小失败输入：15s 到达的 hello；空闲 40s 无回包；`readyState = 2` 且 `close()` 不调 `onclose` 的 `onerror`。
+ * - tier：unit（纯假时钟）。
+ */
+it('widens handshake timeout after consecutive timeouts, probes idle sockets periodically, and closes CLOSING zombies on error', async () => {
+  vi.useFakeTimers();
+  try {
+    const identity = generateIdentity('portable-weak-net');
+    const { bootstrap } = createPrivateNetwork('Weak net client', identity);
+    const sockets: Array<{ ws: BinarySocket; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
+    const makeSocket = () => {
+      let receive: BinarySocket['onmessage'] = null;
+      const send = vi.fn();
+      const close = vi.fn(() => { ws.readyState = 2; }); // Simulate RN CLOSING without synchronous onclose.
+      const ws: BinarySocket = {
+        readyState: 1,
+        bufferedAmount: 0,
+        binaryType: '',
+        onerror: null,
+        onclose: null,
+        get onmessage() { return receive; },
+        set onmessage(cb) { receive = cb; },
+        send,
+        close,
+      };
+      const entry = { ws, send, close };
+      sockets.push(entry);
+      return entry;
+    };
+    const api = new PortableAgentNetClient('https://relay.example.test', {
+      identity,
+      sign: async (text) => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 23).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      sha256: (value) => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => makeSocket().ws,
+    });
+    const helloPayload = JSON.stringify({
+      type: 'hello',
+      deviceId: identity.deviceId,
+      protocolVersion: 2,
+      relayProbe: true,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }],
+      delegations: [],
+    });
+
+    // Attempts 1 and 2 time out at 10s.
+    const attempt1 = api.connect().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await attempt1).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
+
+    const attempt2 = api.connect().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await attempt2).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
+
+    // Attempt 3 widens handshake budget to 20s and succeeds when slow hello arrives at 15s.
+    const attempt3 = api.connect();
+    await vi.advanceTimersByTimeAsync(15_000);
+    const s3 = sockets[2]!;
+    s3.ws.onmessage!({ data: helloPayload });
+    const uplink = await attempt3;
+    const closed = vi.fn();
+    uplink.once('close', closed);
+
+    // Periodic keepalive sends relay-probe after 25s idle; relay-pong keeps it alive.
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(s3.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s3.send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+    s3.ws.onmessage!({ data: '{"type":"relay-pong"}' });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(closed).not.toHaveBeenCalled();
+
+    // Next 25s idle triggers probe #2; 15s without pong detects half-open socket and closes with 1006.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s3.send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // After success, handshake timeout resets back to 10s.
+    const attempt4 = api.connect().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await attempt4).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
+
+    // Post-handshake ws.onerror leaving RN socket stuck in CLOSING (readyState = 2, no onclose) must still emit close(1006).
+    const attempt5 = api.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const s5 = sockets[4]!;
+    s5.ws.onmessage!({ data: helloPayload });
+    const uplink5 = await attempt5;
+    const closed5 = vi.fn();
+    uplink5.once('close', closed5);
+    s5.ws.onerror!({ message: 'ECONNRESET' });
+    expect(s5.ws.readyState).toBe(2);
+    await Promise.resolve();
+    expect(closed5).toHaveBeenCalledExactlyOnceWith(1006);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

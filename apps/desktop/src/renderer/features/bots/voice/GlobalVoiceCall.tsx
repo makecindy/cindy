@@ -144,7 +144,7 @@ function HostedVoiceCall({
     light.pendingGhostGrantConfirm ||
     light.pendingRemoteDesktopConfirmation ||
     light.pendingInputHandoff ||
-    binding.attached ||
+    binding.attached || binding.unavailable ||
     isQueueEffectivelyPaused(light) ||
     // Page-local reasons stay part of the live state, so Resume cannot outrun them.
     pageBlocked,

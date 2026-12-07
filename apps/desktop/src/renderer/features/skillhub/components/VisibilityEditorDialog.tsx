@@ -16,7 +16,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSkillhubIdentityPolicy } from '../hooks/useSkillhubIdentityPolicy';
 
 import { VisibilityCard } from '../PublishDialog';
-import { marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
+import { isMarketActionResultUnknown, marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 
 export type VisibilityTier = 'public' | 'team' | 'private';
 
@@ -32,6 +32,7 @@ type VisibilityEditorDialogProps = {
   publicReview?: { status: 'pending' | 'rejected'; reason?: string };
   /** 保存成功后回调(父组件刷新详情) */
   onSaved: () => void;
+  onUnconfirmed: () => void;
   /** viewer 等无写权限时:弹窗只读打开(控件禁用 + 顶部提示),不能保存。 */
   readOnly?: boolean;
 };
@@ -44,6 +45,7 @@ export function VisibilityEditorDialog({
   currentOwnerType,
   publicReview,
   onSaved,
+  onUnconfirmed,
   readOnly = false,
 }: VisibilityEditorDialogProps) {
   const { t } = useTranslation();
@@ -113,20 +115,14 @@ export function VisibilityEditorDialog({
           ? 'team' as const
           : undefined;
       // 归属由服务端根据当前 membership 固定，客户端只修改可见性。
-      let visRes: Awaited<ReturnType<typeof window.electronAPI.skillhub.setPublishedVisibility>>;
-      try {
-        visRes = await window.electronAPI.skillhub.setPublishedVisibility({
-          name: skillName,
-          visibility,
-          previousCatalogScope,
-        });
-      } catch (err) {
-        const failure = marketActionFailure(err);
-        toast.error(marketActionErrorMessage(failure.error, failure.errorCode));
-        return;
-      }
+      const visRes = await window.electronAPI.skillhub.setPublishedVisibility({
+        name: skillName,
+        visibility,
+        previousCatalogScope,
+      }).catch((err: unknown) => ({ success: false as const, ...marketActionFailure(err) }));
       if (!visRes.success) {
         toast.error(marketActionErrorMessage(visRes.error, visRes.errorCode));
+        if (isMarketActionResultUnknown(visRes.errorCode)) onUnconfirmed();
         return;
       }
       toast.success(visRes.result?.reviewStatus === 'pending'

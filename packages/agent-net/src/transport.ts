@@ -46,6 +46,7 @@ const PROLOGUE = 'cindy/agent-net/device-link/2';
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
 /** 握手要在这么久内完成，否则放弃这次连接（名册外的节点收不到任何回复）。 */
 const CONNECT_TIMEOUT_MS = 3_000;
+const MAX_CONNECT_TIMEOUT_MS = 12_000;
 /** Graceful close keeps receiving for this bounded window, as NativeChannel does. */
 const DRAIN_TIMEOUT_MS = 2_000;
 /** 和核心放弃握手的时间（`dead_after_us`）一样长。 */
@@ -91,6 +92,7 @@ export interface CoreDial {
   udp?: Address;
   relayId?: string;
   preferUdp?: boolean;
+  timeoutMs?: number;
 }
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
@@ -1256,11 +1258,14 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
       // 流的监听要在连接建好之前挂上，否则对端开流时的第一批数据没人接。
       const channel = channelFor(connection);
+      const timeoutMs = typeof target.timeoutMs === 'number' && Number.isFinite(target.timeoutMs) && target.timeoutMs > 0
+        ? Math.min(MAX_CONNECT_TIMEOUT_MS, Math.max(100, Math.round(target.timeoutMs)))
+        : CONNECT_TIMEOUT_MS;
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connection.close();
           reject(new Error('handshake timed out'));
-        }, CONNECT_TIMEOUT_MS);
+        }, timeoutMs);
         connection.once('established', () => {
           clearTimeout(timer);
           resolve();
@@ -1292,6 +1297,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       if (udp && added.length) queryStunServers(gathering, added);
     },
     relayStalled() { relayUdp?.noteStall(); },
+    relayUdpRttMs() { return closed ? null : relayUdp?.recentRttMs ?? null; },
     relayRoute() {
       if (!relay || closed) return null;
       // 和 linkFor 里发数据报的判断是同一个：UDP 通着就走 UDP，否则走中转 WebSocket。

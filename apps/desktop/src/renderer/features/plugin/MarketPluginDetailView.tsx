@@ -39,7 +39,6 @@ interface MarketPluginDetailViewProps {
    */
   showInstallProgress?: boolean;
   remote?: boolean;
-  showAuthorUsage?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -59,7 +58,6 @@ export function MarketPluginDetailView({
   busy,
   showInstallProgress = false,
   remote = false,
-  showAuthorUsage = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -165,7 +163,6 @@ export function MarketPluginDetailView({
           version={detail.version}
           marketItem={detail}
           onReviews={openReviews}
-          showAuthorUsage={showAuthorUsage && Boolean(manifest) && !error}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
           iconContainerRef={marketIcon.containerRef}

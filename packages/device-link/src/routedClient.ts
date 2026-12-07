@@ -508,8 +508,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.needsLinkRecovery(dst) ?? super.needsLinkRecovery(dst);
   }
 
-  override canSendPush(dst: string): boolean {
-    return this.routed(dst)?.canSendPush(dst) ?? super.canSendPush(dst);
+  override canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
+    return this.routed(dst)?.canSendPush(dst, hasStagedPush) ?? super.canSendPush(dst, hasStagedPush);
   }
 
   override hasPendingRequestsTo(dst: string): boolean {

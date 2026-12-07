@@ -21,13 +21,13 @@ import { constants, promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-import { activeOwnerScopeKey, dataOwnerStorageKey } from '../appSessionState.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../cindy-media/profileCachePaths.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('file-browser/remote-cache');
 
 const CACHE_DIR_NAME = 'remote-file-cache';
-const CHAT_ATTACHMENT_CACHE_DIR_NAME = 'chat-attachment-cache';
 /** LRU 字节上限:4GB——够放两个 2GB 文件,超出按最旧访问逐出。 */
 const MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024;
 
@@ -130,12 +130,8 @@ export function getRemoteFileCacheRoot(): string {
   return cacheDir();
 }
 
-function chatAttachmentCacheDir(): string {
-  return path.join(app.getPath('userData'), CHAT_ATTACHMENT_CACHE_DIR_NAME);
-}
-
 function chatAttachmentOwnerCacheDir(ownerId: string): string {
-  return path.join(chatAttachmentCacheDir(), dataOwnerStorageKey(ownerId));
+  return chatAttachmentOwnerCacheRoot(app.getPath('userData'), ownerId);
 }
 
 export function getChatAttachmentOwnerCacheRoot(ownerId: string): string {
@@ -147,7 +143,7 @@ export function getChatAttachmentOwnerCacheRoot(ownerId: string): string {
  * bounded remote-file LRU whose entries are disposable fetch copies.
  */
 export function getChatAttachmentCacheRoot(): string {
-  return chatAttachmentCacheDir();
+  return chatAttachmentCacheRoot(app.getPath('userData'));
 }
 
 function normalizePathForComparison(filePath: string): string {

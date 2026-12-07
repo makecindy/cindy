@@ -34,6 +34,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:get-capabilities',
   // 同一批模型选择器预读：插件引擎列表与刷新请求。
   'maker:list-plugin-engines',
+  // 同一批模型选择器预读：经被控电脑代读的远程/分享模型目录与插件引擎清单。
+  'maker:model-catalog:read',
   // 同一批预读：被控电脑的模型组列表与任务托管状态/换源提议(只读)。
   'model-groups:get',
   'model-groups:get-session-binding',
@@ -72,6 +74,12 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === REMOTE_DESKTOP_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'screens';
+  }
   if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -93,6 +101,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
  * optimistically and nobody waits on their round trip.
  */
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
+  'maker:create-session',
   'maker:send',
   'maker:abort-session',
   'maker:input:enqueue',
@@ -444,6 +453,39 @@ export function normalizeRemoteListingArgsKey(
   const allowed = options?.allowedChannels ?? COALESCIBLE_LISTING_CHANNELS;
   if (!channel || !allowed.has(channel)) return null;
   const rawArgs = args ?? [];
+  if (channel === 'maker:schedule:list-sidebar-index-runs') {
+    if (rawArgs.length === 0) {
+      return { key: `${channel}\u0000[]`, fresh: false };
+    }
+    const rawOptions = rawArgs[0];
+    const plainOptions =
+      rawOptions === undefined || rawOptions === null
+        ? undefined
+        : typeof rawOptions === 'object' && !Array.isArray(rawOptions)
+          ? (rawOptions as Record<string, unknown>)
+          : null;
+    if (rawArgs.length === 1 && plainOptions !== null) {
+      const entries: Array<[string, unknown]> = [];
+      if (plainOptions) {
+        for (const key of Object.keys(plainOptions).sort()) {
+          const value = plainOptions[key];
+          if (value === undefined) continue;
+          // compact:false is semantically identical to omitting the option; compact:true changes the
+          // response projection/row set and must stay isolated for both coalescing and delta bases.
+          if (key === 'compact' && value === false) continue;
+          entries.push([key, value]);
+        }
+      }
+      let serialized: string;
+      try {
+        serialized = entries.length > 0 ? JSON.stringify([Object.fromEntries(entries)]) : '[]';
+      } catch {
+        return null;
+      }
+      const key = `${channel}\u0000${serialized}`;
+      return key.length <= MAX_LISTING_KEY_CHARS ? { key, fresh: false } : null;
+    }
+  }
   if (channel !== 'local-db:sessions:list') {
     let serialized: string;
     try {

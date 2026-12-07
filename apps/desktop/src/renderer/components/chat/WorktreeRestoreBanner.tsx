@@ -26,6 +26,12 @@ import { Button } from '@/components/ui/button';
  * 贵一个数量级(见 main/worktree/restore.ts)。故未打开的会话不主动亮点,红点只在
  * 会话被打开、自查出结果后建立。
  *
+ * 目录缺失本身不提示(2026-12):发消息时发送链会自动重建 worktree(旧工作已全部进入
+ * 最新默认分支、又没有未提交改动时,还会直接从最新默认分支重新开始),用户无需处置。
+ * 被控端在 restorable 状态里带 autoRestoreFailed:只有自动重建真的失败过才显示,
+ * 文案带原因,按钮即重试;这种失败横幅不受关闭记录压制(X 只隐藏本次)。旧被控端
+ * 没有该字段 → 沿用旧行为:目录缺失就提示。
+ *
  * 点 X = 用户已处置这条提示:记到本机(lib/worktreeRestoreBannerDismissal),重开
  * 任务、重启应用后同一条提示都不再弹出,也不再打红点。不恢复并不丢东西 —— 继续
  * 发消息时发送链会自动重建 worktree。记录在自查到「目录已在且无待应用快照」时清掉,
@@ -77,12 +83,15 @@ export function WorktreeRestoreBanner({
   sessionId,
   deviceId,
   online,
+  recheckKey,
   className,
   style,
 }: {
   sessionId: string;
   deviceId?: string | null;
   online: boolean;
+  /** 发送因工作目录缺失被拒时变化:重新自查,自动重建失败就显示横幅。 */
+  recheckKey?: string | null;
   className?: string;
   style?: React.CSSProperties;
 }) {
@@ -92,6 +101,8 @@ export function WorktreeRestoreBanner({
   const [variant, setVariant] = useState<BannerVariant>('missing');
   /** 自查到的 worktree 目录:文案里的名字与关闭记录的身份都从它来。 */
   const [worktreePath, setWorktreePath] = useState('');
+  /** 发消息时的自动重建失败过:文案带原因,且不受关闭记录压制。 */
+  const [autoRestoreFailed, setAutoRestoreFailed] = useState(false);
   /** 本组件给哪个会话打过红点 —— 清点只清自己打的,不误伤 live error 等其它来源。 */
   const markedSessionRef = useRef<string | null>(null);
   const restoreGeneration = useRef(0);
@@ -129,8 +140,12 @@ export function WorktreeRestoreBanner({
           : await api.worktreeRestoreStatus(sessionId);
         if (cancelled) return;
         let nextVariant: BannerVariant;
+        let nextAutoRestoreFailed = false;
         if (status?.state === 'restorable') {
+          // 新被控端:目录缺失时发消息会自动重建,不打扰用户;只有自动重建失败过才提示。
+          if (status.autoRestoreFailed === false) return;
           nextVariant = 'missing';
+          nextAutoRestoreFailed = status.autoRestoreFailed === true;
         } else if (status?.state === 'present' && status.hasSnapshot) {
           nextVariant = 'pending';
         } else {
@@ -141,8 +156,9 @@ export function WorktreeRestoreBanner({
           return;
         }
         const nextPath = status.worktreePath ?? '';
-        // 用户关过这条提示 → 不再弹出,也不打红点。
+        // 用户关过这条提示 → 不再弹出,也不打红点。自动重建失败是新情况,照常提示。
         if (
+          !nextAutoRestoreFailed &&
           isWorktreeRestoreBannerDismissed(
             sessionId,
             worktreeRestoreBannerSignature(nextVariant, nextPath),
@@ -152,6 +168,7 @@ export function WorktreeRestoreBanner({
         }
         setWorktreePath(nextPath);
         setVariant(nextVariant);
+        setAutoRestoreFailed(nextAutoRestoreFailed);
         setPhase('restorable');
         // 横幅要展示 = 有未处理告警 → 打红点(与错误三条同一个 'error' 语义色)。
         markedSessionRef.current = sessionId;
@@ -174,7 +191,7 @@ export function WorktreeRestoreBanner({
         void refreshPendingAlerts();
       }
     };
-  }, [deviceId, online, sessionId]);
+  }, [deviceId, online, recheckKey, sessionId]);
 
   const handleRestore = useCallback(async () => {
     // 捕获发起时的会话:恢复是异步的,期间用户可能切走,组件被复用到别的会话。
@@ -193,6 +210,7 @@ export function WorktreeRestoreBanner({
           // 横幅切到 pending 态留住重试入口,不能隐藏(review 反馈)。
           toast.warning(t('chat.worktreeRestoreBanner.restoredNoSnapshot'));
           setVariant('pending');
+          setAutoRestoreFailed(false);
           setPhase('restorable');
         } else {
           toast.success(t('chat.worktreeRestoreBanner.restored'));
@@ -235,11 +253,20 @@ export function WorktreeRestoreBanner({
       message={
         pending
           ? t('chat.worktreeRestoreBanner.textPendingSnapshot', { name })
-          : t('chat.worktreeRestoreBanner.text', { name })
+          : autoRestoreFailed
+            ? t('chat.worktreeRestoreBanner.textAutoRestoreFailed', {
+                name,
+                message: t('chat.worktreeRestoreBanner.failures.gitError'),
+              })
+            : t('chat.worktreeRestoreBanner.text', { name })
       }
       onDismiss={() => {
         setPhase('hidden');
         if (!sessionId) return;
+        if (autoRestoreFailed) {
+          clearOwnAttentionFor(sessionId);
+          return;
+        }
         dismissWorktreeRestoreBanner(
           sessionId,
           worktreeRestoreBannerSignature(variant, worktreePath),

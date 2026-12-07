@@ -93,7 +93,7 @@ export function createHostGeneratedImages(deps: {
       await recoverFromHistory(sessionId).catch(() => undefined);
     }
   }
-  setGeneratedImageRecovery(recoverFromHistory, () => delivery.reconcile());
+  setGeneratedImageRecovery(recoverFromHistory, () => delivery.reconcile(), () => delivery.drainRecoveries());
   deps.registerProfileRelease(onProfileReleased);
 
   /** register.ts deliverCodexGeneratedImage: the tool events published for the image, `[]` when none. */

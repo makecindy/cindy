@@ -5,6 +5,8 @@ import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage'
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
+import { isQianfanPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
@@ -47,6 +49,7 @@ import { isBailianCodingProviderView, isBailianPersonalProviderView } from '@/li
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
+  qianfanAgents?: readonly AgentKind[];
   commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
   copilotAgents: AgentKind[];
 };
@@ -79,7 +82,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true, zhipuPerRuntime: true, readCommandCode: false },
@@ -91,14 +94,18 @@ function SourceUsageProvider({
   const codexQuota = useCommandCodeRuntimeQuota(provider, local, 'codex');
   const piQuota = useCommandCodeRuntimeQuota(provider, local, 'pi');
   const value = useMemo(() => {
-    if (!source && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
+    const qianfanAgents = local
+      ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isQianfanPersonalProviderView(provider, agent))
+      : [];
+    if (!source && !qianfanAgents.length && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuByAgent,
-      copilotAgents: (['claude-code', 'codex', 'pi'] as AgentKind[]).filter(agent => isCopilotUsageProvider(provider, agent)),
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
+      copilotAgents: PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCopilotUsageProvider(provider, agent)),
+      qianfanAgents,
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
     });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuByAgent, claudeCodeQuota, codexQuota, piQuota, provider]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent, provider, local, claudeCodeQuota, codexQuota, piQuota]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -160,12 +167,13 @@ export function ModelSourceUsageProvider({
         const mimo = isMimoTokenPlanUsageProviderView(provider);
         const copilot = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCopilotUsageProvider(provider);
         const zhipu = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isZhipuPickerPlan(provider);
+        const qianfan = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isQianfanPersonalProviderView(provider);
         const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) &&
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
         const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian && !zhipu && !commandCode)
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !qianfan && !bailian && !zhipu && !commandCode)
           return content;
-        if ((!source && !stepFun && !mimo && !copilot && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -271,6 +279,14 @@ function modelSourceQuota(
         : [],
     };
   }
+  if (usage.source === 'qianfan-personal') {
+    const current = usage.qianfanPersonal;
+    return { plan: null, windows: current && current.expiresAt > nowMs ? [{
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+      usedPercent: 100 * (current.used / current.total),
+      resetsAt: null, expiresAt: current.expiresAt / 1000,
+    }] : [] };
+  }
   if (usage.source === 'bailian-personal') {
     const snapshot = usage.bailianPersonal;
     return {
@@ -366,7 +382,7 @@ export function ModelSourceDetails({
   agent?: AgentKind;
   className?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const usages = useContext(UsageContext);
   const nowMs = useContext(ClockContext);
   const pickerAccount = useModelPickerAccount(providerId);
@@ -428,8 +444,11 @@ export function ModelSourceDetails({
   const candidateUsage = usages.get(providerId);
   const sourceUsage = candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent)
     ? undefined : candidateUsage;
+  const showQianfan = agent && sourceUsage?.qianfanAgents?.includes(agent);
   const zhipuByAgent = sourceUsage?.zhipuByAgent;
-  const usage = sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
+  const usage = sourceUsage && showQianfan
+    ? { ...sourceUsage, source: 'qianfan-personal' as const }
+    : sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
     ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
     : sourceUsage?.source === 'zhipu-coding-plan' && !agent
       ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
@@ -452,6 +471,12 @@ export function ModelSourceDetails({
       ? formatCodexPlanLabel(pickerAccount.planType ?? pickerAccount.plan)
       : formatClaudeSubscriptionPlanLabel(pickerAccount.plan, pickerAccount.planTier, pickerAccount.planDisplayName)
     : quota.plan;
+  const qianfan = usage?.source === 'qianfan-personal' && windows.length ? usage.qianfanPersonal : null;
+  const qianfanAmount = qianfan ? t(
+    qianfan.unit === 'credits' ? 'menubar.detail.allowanceCredits' : 'menubar.detail.allowanceTokens',
+    { remaining: (qianfan.total - qianfan.used).toLocaleString(i18n?.resolvedLanguage, { maximumFractionDigits: 2 }),
+      total: qianfan.total.toLocaleString(i18n?.resolvedLanguage, { maximumFractionDigits: 2 }) },
+  ) : null;
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
@@ -512,7 +537,7 @@ export function ModelSourceDetails({
       title={
         poolParts?.length
           ? [source, ...poolParts.map((part) => part.title)].join('\n')
-          : [source, ...parts.map((part) => part.title)].join(' · ')
+          : [source, ...(qianfanAmount ? [qianfanAmount] : []), ...parts.map((part) => part.title)].join(' · ')
       }
       className={cn(
         'flex w-0 min-w-full items-center gap-1 whitespace-nowrap pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
@@ -528,7 +553,7 @@ export function ModelSourceDetails({
       {tightest && (
         <span className="min-w-0 max-w-[70%] truncate tabular-nums">
           <span>
-            {tightest.countdown}
+            {qianfanAmount && <>{qianfanAmount}{' \u00b7 '}</>}{tightest.countdown}
             {tightest.percentage !== null && (
               <>
                 {' '}

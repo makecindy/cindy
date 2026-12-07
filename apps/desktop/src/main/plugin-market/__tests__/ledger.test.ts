@@ -70,6 +70,7 @@ describe('PluginMarketLedger', () => {
       expect(snapshot.lookup({ ghostId: 'helper', namespace: null })).toMatchObject({ kind: 'found', record: { namespace: null } });
       expect(snapshot.lookup({ ghostId: 'helper', namespace: 'acme' })).toMatchObject({ kind: 'found', record: { namespace: 'acme' } });
       expect(snapshot.lookup({ ghostId: 'missing', namespace: null })).toEqual({ kind: 'absent' });
+      expect(snapshot.isDefaultInstallSuppressed('account', 'plugin')).toBe(false);
       expect(read.mock.calls.length).toBe(reads);
       expect(snapshot.isCurrent()).toBe(true);
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -1124,4 +1125,33 @@ it('reuses content-verified parsed ledger files without skipping disk reads and 
     parseSpy.mockRestore();
     readSpy.mockRestore();
   }
+});
+
+// Production ledger persistence/projection, configuration-and-overrides §2.
+// Existing tests lack optional default policy facts. Minimal input: an old installed row.
+// Unit: isolated temp ledger, no network; timing recorded in delivery report.
+it('persists default-install changes without changing release identity and snapshots account opt-outs', () => {
+  const { ledger, filePath } = harness();
+  const old = record({ namespace: null });
+  ledger.upsertInstallation(old);
+  expect(ledger.installationForGhost(old.ghostId)).toEqual(old);
+  expect(ledger.updateDefaultInstall(old, true)).toBe(true);
+  expect(ledger.updateDefaultInstall(old, false)).toBe(false);
+  const current = { ...old, defaultInstall: true };
+  expect(ledger.installationForGhost(old.ghostId)).toEqual(current);
+  expect(ledger.updateDefaultInstall(current, false)).toBe(true);
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  raw.defaultInstallOptOuts = { account: [old.pluginId] };
+  fs.writeFileSync(filePath, JSON.stringify(raw));
+  const snapshot = ledger.createListingLookup();
+  expect(snapshot.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
+  expect(snapshot.isDefaultInstallSuppressed('other', old.pluginId)).toBe(false);
+  raw.defaultInstallOptOuts = {};
+  fs.writeFileSync(filePath, JSON.stringify(raw));
+  expect(snapshot.isCurrent()).toBe(false);
+  expect(snapshot.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
+  // The uninstall captured the row before the policy-only flip.
+  expect(ledger.markRemovedRecordIfUnchanged(current, 'account')).toBe(true);
+  expect(ledger.installationForPlugin(old)).toMatchObject({ installed: false, defaultInstall: false });
+  expect(ledger.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
 });
