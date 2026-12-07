@@ -36,10 +36,17 @@ function trackDesktopMentionRecovery(groupId: string): void {
   pendingMentionRooms.add(groupId);
   if (stopMentionRecovery) return;
   const replay = () => {
+    const owner = getDataOwnerGeneration();
     for (const roomId of pendingMentionRooms) {
+      let hasMore = false;
       void desktopMentionReads.flush(roomId, async batch => {
         const result = await sendDesktopMentionRead(roomId, batch);
+        if (result?.ok) hasMore = result.hasMore;
         return !result ? 'retry' : result.ok ? 'ok' : classifyDesktopMentionReadError(result.errorCode);
+      }, { retryInFlight: true }).then(() => {
+        if (hasMore && isDataOwnerGenerationCurrent(owner)) {
+          groupMaskReaders.get(groupMaskReaderKey(roomId, owner))?.refresh();
+        }
       });
     }
   };
@@ -155,6 +162,7 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
     return null;
   }
   return {
+    refresh,
     read: () => {
       if (inFlight) return inFlight;
       const requestAuthRecovery = authRecoveryEpoch;

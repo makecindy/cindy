@@ -777,6 +777,7 @@ const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
 /** Optimistic local terminal-attention suppressions so stale host replays cannot resurrect dots. */
 type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
   confirmed: boolean;
+  previous: RemoteSessionLiveActivity;
   sessionMarker?: string;
 };
 const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
@@ -4370,6 +4371,7 @@ export const remoteSessionStore = {
     suppressedSessionActivity.set(sessionId, {
       ...suppression,
       confirmed: false,
+      previous,
       sessionMarker: readSessionActivityMarker(sessionId),
     });
     const changed = previous.turnInboxPolicy !== undefined
@@ -4383,12 +4385,12 @@ export const remoteSessionStore = {
   revertOptimisticSessionAttention(
     sessionId: string,
     expectedIncomingEpoch: number,
-    previous: RemoteSessionLiveActivity | null,
   ): void {
     if ((sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch) return;
+    const suppression = suppressedSessionActivity.get(sessionId);
+    if (!suppression || suppression.confirmed) return;
     suppressedSessionActivity.delete(sessionId);
-    if (!previous) return;
-    if (writeSessionLiveActivity(sessionId, previous)) emit();
+    if (writeSessionLiveActivity(sessionId, suppression.previous)) emit();
   },
 
   /**

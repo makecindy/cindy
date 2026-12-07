@@ -108,7 +108,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       })
         .then(() => {
           if (!isMobileAuthOwnerCurrent(owner)) return;
-          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId);
+          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch);
           remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch);
         })
         .catch((err) => {
@@ -119,7 +119,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
             return;
           }
           if (optimistic?.cleared && incomingEpoch !== undefined && !isWorktreeChannelNotAllowedError(err)) {
-            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch, optimistic.previous);
+            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch);
           }
         });
     }, 200);

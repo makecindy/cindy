@@ -869,7 +869,7 @@ export function useSessionListActions(options?: {
     return Promise.all([scheduleRead, attentionRead]).then(
       ([markedRunIds]) => {
         if (!isMobileAuthOwnerCurrent(owner)) return false;
-        clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id);
+        clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
         remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe);
         for (const runId of markedRunIds ?? []) {
           confirmMobileScheduleRunRead(devices.rpcDeviceId, runId);
@@ -896,7 +896,7 @@ export function useSessionListActions(options?: {
           return false;
         }
         if (attentionSucceeded) {
-          clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id);
+          clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
           remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe);
         }
         if (options?.allowOfflineQueue && (isTransientRemoteError(err) || isOfflineInboxTransientError(err))) {
@@ -916,7 +916,7 @@ export function useSessionListActions(options?: {
           return true;
         }
         if (optimistic.cleared && !attentionSucceeded) {
-          remoteSessionStore.revertOptimisticSessionAttention?.(session.id, incomingEpochAtSwipe, optimistic.previous);
+          remoteSessionStore.revertOptimisticSessionAttention?.(session.id, incomingEpochAtSwipe);
         }
         if (!scheduleSucceeded) {
           for (const runId of cachedRunIds) {

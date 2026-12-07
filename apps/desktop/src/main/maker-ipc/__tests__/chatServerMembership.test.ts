@@ -9,7 +9,7 @@ vi.mock('../chatInviteShares.js', () => ({ chatInviteShareBase: () => 'https://s
   createChatInviteShare: async () => 'https://share.example/chat-invite/test', notifyChatInviteRevoked: vi.fn(), resolveChatInviteShare: vi.fn() }));
 // These transport/lifecycle fixtures isolate native disk IO; actual snapshot and
 // journal persistence is exercised through chatPersistence.test.ts and chatServer.test.ts.
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => false, read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -135,9 +135,10 @@ describe('Chat Server membership notices', () => {
     for (const room of [roomId, other]) {
       expect(await service.chatServer!.manage({ groupId: room, action: { type: 'read', messageId: bodies[room]!.id } })).toEqual({ ok: true });
     }
-    const operations = fixture.handle.mock.calls.filter(([route]) => String(route).endsWith('/read')).map(([, , body]) => body.operationId);
-    expect(operations).toEqual([`read-main:${roomId}:5`, `read-main:${other}:5`]);
-    expect(new Set(operations).size).toBe(2);
+    await vi.waitFor(() => {
+      const operations = fixture.handle.mock.calls.filter(([route]) => String(route).endsWith('/read')).map(([, , body]) => body.operationId);
+      expect(operations).toEqual([`read-main:${roomId}:5`, `read-main:${other}:5`]);
+    });
   });
 
   it('reads a persisted join into the main timeline and sidebar using its name snapshot', async () => {

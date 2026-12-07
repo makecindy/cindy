@@ -121,6 +121,23 @@ describe('createChatOptimisticReadStore', () => {
   });
 });
 
+it.each(['ok', 'retry', 'permanent'] as const)('uses one coalesced recovery signal only after an in-flight mention fails transiently (%s)', async result => {
+  const store = createOptimisticMentionReadStore({ current: () => 'owner', isCurrent: owner => owner === 'owner' });
+  store.acknowledge('room', ['mention'], () => 'operation-id');
+  let finish!: (value: typeof result) => void;
+  const sendBatch = vi.fn<(batch: MentionReadBatch) => Promise<'ok' | 'retry' | 'permanent'>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue('retry');
+  const first = store.flush('room', sendBatch);
+  await store.flush('room', sendBatch, { retryInFlight: true });
+  await store.flush('room', sendBatch, { retryInFlight: true });
+  expect(sendBatch).toHaveBeenCalledTimes(1);
+  finish(result);
+  await first;
+  expect(sendBatch).toHaveBeenCalledTimes(result === 'retry' ? 2 : 1);
+  if (result === 'retry') expect(sendBatch.mock.calls[1]).toEqual(sendBatch.mock.calls[0]);
+  expect(store.hasPending('room')).toBe(result === 'retry');
+});
+
 describe('createOptimisticMentionReadStore', () => {
   it('hides mentions at 0ms, preserves operationId across transient reconnect replay, and reverts permanent failures', async () => {
     let owner = 'acct-1';
@@ -254,12 +271,12 @@ describe('Device-Link remote attention suppression & pending read queue', () => 
     queue.enqueueAttention('dev-1', 'sess-1', 'passive', 1);
     queue.enqueueAttention('dev-1', 'sess-1', 'explicit', 1);
     expect(queue.getPendingAttention('dev-1')).toEqual([
-      { deviceId: 'dev-1', sessionId: 'sess-1', intent: 'explicit', incomingEpoch: 1 },
+      expect.objectContaining({ deviceId: 'dev-1', sessionId: 'sess-1', intent: 'explicit', incomingEpoch: 1 }),
     ]);
     // A newer incoming epoch must not inherit explicit intent from an older epoch.
     queue.enqueueAttention('dev-1', 'sess-1', 'passive', 2);
     expect(queue.getPendingAttention('dev-1')).toEqual([
-      { deviceId: 'dev-1', sessionId: 'sess-1', intent: 'passive', incomingEpoch: 2 },
+      expect.objectContaining({ deviceId: 'dev-1', sessionId: 'sess-1', intent: 'passive', incomingEpoch: 2 }),
     ]);
     queue.enqueueAttention('dev-1', 'sess-1', 'explicit', 1);
 

@@ -22,7 +22,7 @@ function trackMobileMentionRecovery(key: string, send: (batch: MentionReadBatch)
   pendingMentionSenders.set(key, send);
   if (stopMentionRecovery) return;
   const replay = () => {
-    for (const [roomKey, sender] of pendingMentionSenders) void mobileMentionReads.flush(roomKey, sender);
+    for (const [roomKey, sender] of pendingMentionSenders) void mobileMentionReads.flush(roomKey, sender, { retryInFlight: true });
   };
   const prune = mobileMentionReads.subscribe(() => {
     for (const roomKey of pendingMentionSenders.keys()) {

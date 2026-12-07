@@ -391,7 +391,7 @@ export interface OptimisticMentionReadStore {
   flush(
     groupId: string,
     sendBatch: (batch: MentionReadBatch) => Promise<MentionReadSendResult>,
-    options?: { includeFailed?: boolean },
+    options?: { includeFailed?: boolean; retryInFlight?: boolean },
   ): Promise<{ progressed: boolean; permanentFailure: boolean }>;
   /** Whether the group has pending batches awaiting network recovery (or manual retry). */
   hasPending(groupId: string): boolean;
@@ -414,6 +414,7 @@ interface MentionGroupState<Owner> {
   /** Batches that failed permanently and were reverted to visible until explicit retry. */
   permanentFailedBatches: MentionReadBatch[];
   inFlight: boolean;
+  retryInFlight?: boolean;
   touchedAt: number;
 }
 
@@ -577,7 +578,7 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
   async function flush(
     groupId: string,
     sendBatch: (batch: MentionReadBatch) => Promise<MentionReadSendResult>,
-    options: { includeFailed?: boolean } = {},
+    options: { includeFailed?: boolean; retryInFlight?: boolean } = {},
   ): Promise<{ progressed: boolean; permanentFailure: boolean }> {
     const state = stateFor(groupId);
     if (!state) return { progressed: false, permanentFailure: false };
@@ -590,6 +591,7 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
       state.pendingBatches.splice(state.inFlight ? 1 : 0, 0, ...restored);
       emit();
     }
+    if (state.inFlight && options.retryInFlight) state.retryInFlight = true;
     if (state.inFlight || state.pendingBatches.length === 0) {
       return { progressed: false, permanentFailure: state.permanentFailedBatches.length > 0 };
     }
@@ -601,6 +603,7 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
           return { progressed, permanentFailure: false };
         }
         const batch = state.pendingBatches[0]!;
+        state.retryInFlight = false;
         let result: MentionReadSendResult;
         try {
           result = await sendBatch(batch);
@@ -634,12 +637,14 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
           emit();
           return { progressed, permanentFailure: true };
         }
+        if (state.retryInFlight) continue;
         // 'retry': keep batch with its original operationId and keep mentions hidden locally.
         return { progressed, permanentFailure: state.permanentFailedBatches.length > 0 };
       }
       return { progressed, permanentFailure: state.permanentFailedBatches.length > 0 };
     } finally {
       state.inFlight = false;
+      state.retryInFlight = false;
     }
   }
 
@@ -748,6 +753,7 @@ export function isRemoteActivitySuppressed(
 }
 
 export interface PendingRemoteAttentionReplay {
+  readonly receiptId: number;
   deviceId: string;
   sessionId: string;
   intent: RemoteAttentionReadIntent;
@@ -768,7 +774,8 @@ export interface PendingRemoteReadQueue {
   /** Queues a remote session attention clear for replay on reconnect; merges strongest intent. */
   enqueueAttention(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number): void;
   /** Removes a queued attention clear (e.g., settled, superseded by newer turn, or session deleted). */
-  clearAttention(deviceId: string, sessionId: string): void;
+  clearAttention(deviceId: string, sessionId: string, receiptId?: number): boolean;
+  isCurrentAttention(deviceId: string, sessionId: string, receiptId: number): boolean;
   /** Marks specific automation run IDs optimistically read and optionally queues them for replay. */
   markScheduleRunsRead(
     deviceId: string,
@@ -888,8 +895,16 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
     emit();
   }
 
-  function clearAttention(deviceId: string, sessionId: string): void {
-    if (attentionQueue.delete(sessionKey(deviceId, sessionId))) emit();
+  function isCurrentAttention(deviceId: string, sessionId: string, receiptId: number): boolean {
+    const current = attentionQueue.get(sessionKey(deviceId, sessionId));
+    return current?.touchedAt === receiptId && owners.isCurrent(current.owner);
+  }
+
+  function clearAttention(deviceId: string, sessionId: string, receiptId?: number): boolean {
+    if (receiptId !== undefined && !isCurrentAttention(deviceId, sessionId, receiptId)) return false;
+    if (!attentionQueue.delete(sessionKey(deviceId, sessionId))) return false;
+    emit();
+    return true;
   }
 
   function markScheduleRunsRead(
@@ -1012,6 +1027,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
     for (const item of attentionQueue.values()) {
       if (item.deviceId === deviceId && owners.isCurrent(item.owner)) {
         out.push({
+          receiptId: item.touchedAt,
           deviceId: item.deviceId,
           sessionId: item.sessionId,
           intent: item.intent,
@@ -1075,6 +1091,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
   return {
     enqueueAttention,
     clearAttention,
+    isCurrentAttention,
     markScheduleRunsRead,
     confirmScheduleRunRead,
     revertScheduleRunRead,

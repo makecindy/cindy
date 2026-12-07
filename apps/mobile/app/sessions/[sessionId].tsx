@@ -2848,7 +2848,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         })
           .then(() => {
             if (!isMobileAuthOwnerCurrent(owner)) return;
-            clearMobileRemoteAttentionReplay(deviceId, sessionId);
+            clearMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', optimistic.incomingEpoch);
             remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, optimistic.incomingEpoch);
             if (readAckGateGenRef.current === gateGenAtFire) lastAckKeyRef.current = ackKey;
           })
@@ -2866,7 +2866,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
             permanentReadFailureRef.current = { owner, key: ackKey, epoch: optimistic.incomingEpoch };
             if (optimistic.cleared && !isWorktreeChannelNotAllowedError(err)) {
-              remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, optimistic.incomingEpoch, optimistic.previous);
+              remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, optimistic.incomingEpoch);
             }
             lastAckKeyRef.current = ackKey;
           });

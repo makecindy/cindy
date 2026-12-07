@@ -14,6 +14,7 @@ import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
   getOptimisticallyReadMobileRunIds,
+  hasMobilePendingRemoteReadsForDevice,
   replayMobilePendingRemoteReadsForDevice,
   resetMobileRemoteReadReplayForTests,
 } from '@/session/remoteReadReplay';
@@ -591,6 +592,57 @@ describe('task list mark-read', () => {
       isStillCurrent: () => true,
     });
     expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('rolls back a permanently rejected replay only while its unread activity is still suppressed (host read: %s)', async hostRead => {
+    const activity = { sessionId: 'task', phase: 'completed' as const, attention: true, completionToken: 'turn-1' };
+    remoteSessionStore.applySessionActivity('host', activity);
+    function Probe() {
+      actions = useSessionListActions({ isDeviceOffline: () => true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    await markRead();
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+    mocks.invoke.mockImplementation(async () => {
+      if (hostRead) remoteSessionStore.applySessionActivity('host', { ...activity, attention: false });
+      throw new Error('PERMISSION_DENIED');
+    });
+    await replayMobilePendingRemoteReadsForDevice({
+      deviceId: 'host', invoke: mocks.invoke as RemoteInvoke, isStillCurrent: () => true, loadScheduleIndex: async () => new Map(),
+    });
+    if (hostRead) expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+    else expect(remoteSessionStore.getSessionLiveActivity('task')).toMatchObject(activity);
+    expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false);
+  });
+
+  it.each([false, true])('replays a replacement receipt after the old invocation settles (old rejected: %s)', async rejectOld => {
+    const applyCompletion = (completionToken: string) => remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task', phase: 'completed', attention: true, completionToken,
+    });
+    applyCompletion('turn-1');
+    function Probe() {
+      actions = useSessionListActions({ isDeviceOffline: () => true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    await markRead();
+    let finishFirst!: () => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finishFirst = () => { if (rejectOld) reject(new Error('PERMISSION_DENIED')); else resolve(); };
+    })).mockResolvedValue(undefined);
+    const replay = replayMobilePendingRemoteReadsForDevice({
+      deviceId: 'host', invoke: mocks.invoke as RemoteInvoke, isStillCurrent: () => true, loadScheduleIndex: async () => new Map(),
+    });
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    applyCompletion('turn-2');
+    await markRead();
+    finishFirst();
+    await replay;
+    await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false));
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
   });
 });
 

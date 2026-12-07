@@ -145,11 +145,7 @@ function recomputeScheduleIndex(): void {
   if (nextFailedRows.size !== failedScheduleRows.size || [...nextFailedRows].some(key => !failedScheduleRows.has(key)))
     failedScheduleRows = nextFailedRows;
 }
-subscribeDataOwnerGeneration(() => {
-  remoteScheduleReadQueue.reset();
-  recomputeScheduleIndex();
-  subs.forEach((fn) => fn());
-});
+let removeScheduleReadOwnerSubscription: (() => void) | undefined;
 function applyScheduleTimings(
   index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
   timings: ReadonlyMap<string, number>,
@@ -1003,6 +999,11 @@ const actions = {
     options?: { pendingReplay?: boolean },
   ): void {
     if (!deviceId || runIds.length === 0) return;
+    removeScheduleReadOwnerSubscription ??= subscribeDataOwnerGeneration(() => {
+      remoteScheduleReadQueue.reset();
+      recomputeScheduleIndex();
+      subs.forEach((fn) => fn());
+    });
     if (!remoteScheduleReadQueue.markScheduleRunsRead(deviceId, SCHEDULE_READ_DEVICE_KEY, runIds, options)) return;
     recomputeScheduleIndex();
     subs.forEach((fn) => fn());

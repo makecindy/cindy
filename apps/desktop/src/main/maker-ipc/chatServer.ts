@@ -2621,15 +2621,26 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     for (const views of [messages, messageUpdates ?? []]) markReadByOthers(views, positions);
     const shares = summaryOnly || direct ? undefined : await decorateThreads(roomId, [...messages, ...(messageUpdates ?? [])],
       [...page, ...(projection?.messages ?? [])], s.messages, s.members, true, o.shownShares);
+    const loadedThreadIndex = await threadIndexRead;
+    // The newest main-chat page: the one just read for the timeline, else one small background read
+    // only when the snapshot's window holds nothing said to the group.
+    let mainChat: readonly Message[] = [];
+    if (!direct && !summaryOnly && !o.beforeSequence) {
+      mainChat = fullPage;
+      if (rowMainChat.has(roomId)) rowMainChat.set(roomId, Promise.resolve(fullPage));
+    } else if (!direct) {
+      const rowQuery = new URLSearchParams({ limit: '20' });
+      mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+    }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
       return detail(roomId, options, summaryOnly, attempt + 1);
     }
     const threadShareUpdates = shares?.updates;
     if (current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) publishGroupAttention(s);
-    const reads = threadReads(s);
+    const readSnapshot = withOptimisticReads(roomId, s);
+    const reads = threadReads(readSnapshot);
     if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, s.mentionReadIds);
-    const loadedThreadIndex = await threadIndexRead;
     // Bind cached thread index to ChatHistory's visibility generation so HTTP RESET_REQUIRED
     // or offline removal+rejoin always invalidates old threads and forces fresh authorization.
     const prevThreadRevision = threadIndexRevisions.get(roomId);
@@ -2647,17 +2658,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));
     const threadsReady = !!threadResult?.ready && !threadsSyncing && latestPage;
     messages.sort((a, b) => a.sequence - b.sequence);
-    // The newest main-chat page: the one just read for the timeline, else one small background read
-    // only when the snapshot's window holds nothing said to the group.
-    let mainChat: readonly Message[] = [];
-    if (!direct && !summaryOnly && !o.beforeSequence) {
-      mainChat = fullPage;
-      if (rowMainChat.has(roomId)) rowMainChat.set(roomId, Promise.resolve(fullPage));
-    } else if (!direct) {
-      const rowQuery = new URLSearchParams({ limit: '20' });
-      mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
-    }
-    const readSnapshot = withOptimisticReads(roomId, s);
     const projected = groupProjection.summary(readSnapshot, direct, groupCapabilities(), mainChat);
     // The snapshot's list is server-authoritative, but a server that has the group's Cindy may still
     // omit it (mixed replicas / staged rollout). That group still needs a computer: start from the
