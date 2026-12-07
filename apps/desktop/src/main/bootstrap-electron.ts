@@ -1046,6 +1046,7 @@ import {
 import {
   disposeBrowserRuntime,
   registerBrowserBackendIpc,
+  setAdditionalListHostsAccessorForBackend,
   setBrowserSessionUploadRootResolver,
   setMainWindowAccessorForBackend,
   setEnsureHostForBackend,
@@ -1523,7 +1524,6 @@ import {
   notifyPluginIdleOwnerChanged,
   notifyPluginIdleScreenLocked,
   notifyPluginIdleSystemResume,
-  muteTaskPluginRecommendation,
   registerPluginMarketIpc,
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
@@ -3784,8 +3784,14 @@ registerTabOpResultHandler({
 setMainWindowAccessorForBackend((op) => {
   const tabId = op && 'tabId' in op && typeof op.tabId === 'string' ? op.tabId : null;
   const popped = tabId ? sidebarTabWindowsController.getWebContentsForTab(tabId) : null;
-  return popped ?? rsbWindowController.getHostWebContents();
+  if (popped) return popped;
+  return op?.op === 'list'
+    ? rsbWindowController.getReadOnlyHostWebContents()
+    : rsbWindowController.getHostWebContents();
 });
+setAdditionalListHostsAccessorForBackend((sessionId) =>
+  sidebarTabWindowsController.getReadOnlyTabHostsForSession(sessionId),
+);
 setEnsureHostForBackend((sessionId) => rsbWindowController.ensureOpenForAutomation({ sessionId }));
 setIsDetachedForBackend(() => readRsbWindowSettings().detached);
 // 「我的浏览器」后端经 browserExtension 插件槽拿页面控制桥接;槽归 cindy-brain,
@@ -3889,8 +3895,6 @@ setRemotePluginManagementServices({
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
-    taskRecommendations: taskId => getPluginMarketService().taskPluginRecommendations(taskId),
-    muteTaskRecommendation: muteTaskPluginRecommendation,
     detail: id => getPluginMarketService().detail(id),
     install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
       getPluginMarketService().install(id, options, {

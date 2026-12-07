@@ -367,6 +367,19 @@ describe('Worker of a lead whose agent runs on another computer', () => {
       expect(deps.getProviderRoutingContext).toHaveBeenCalledWith('pi', null, 'device-c');
     });
 
+    it('identifies denied model access before reserving a Worker on the task computer', async () => {
+      const { deps, service } = createDeps({
+        getProviderRoutingContext: vi.fn(async () => {
+          throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+        }),
+      });
+      await expect(create(service, { agentDeviceId: 'device-a' })).resolves.toMatchObject({
+        ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED',
+        message: 'The model computer has revoked access from the task computer.',
+      });
+      expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share', 'REMOTE_AGENT_SHARE_PAUSED'],
       ['[DEVICE_LINK_NOT_CONNECTED] offline', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],
@@ -890,6 +903,18 @@ describe('plugin engine Worker', () => {
       leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp', providerId: PROVIDER,
     });
     expect(result).toEqual({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: '插件已停用或卸载' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('preserves revoked model access for an explicitly selected remote plugin engine', async () => {
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: vi.fn(async () => { throw new Error('access revoked by target device'); }),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
+      providerId: PROVIDER, agentDeviceId: 'model-computer',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED' });
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
   });
 
@@ -3878,6 +3903,16 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
     const result = await service.createWorker(request);
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     if (!result.ok) { expect(result.message).toContain('shared provider'); expect(result.message).not.toContain('secret-endpoint'); }
+    expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+  });
+  it('explains why a saved computer can no longer supply the Worker model', async () => {
+    const { service, deps } = createDeps({
+      getCreationSelection: () => ({ ...saved, agentDeviceId: 'model-computer' }),
+      getProviderRoutingContext: vi.fn(async () => { throw new Error('access revoked by target device'); }),
+    });
+    expect(await service.createWorker(request)).toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining('revoked access from the task computer'),
+    });
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
   });
   it('uses the saved agent to disambiguate a model, but refuses ambiguity after rejecting the route', async () => {

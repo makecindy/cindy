@@ -248,19 +248,27 @@ describe('ProviderShareReceivedDetail', () => {
     }
   });
 
-  it('offers no note on a read-only page, where the note would land on this computer', async () => {
+  it.each([
+    ['no guest changes', undefined],
+    ['the guest changes the device runs', () => true],
+  ] as const)('offers no note on a read-only page, where the note would land on this computer: %s', async (_, allows) => {
     const read = vi.fn(async () => ({ [share.shareId]: 'Office' }));
     Object.assign(window.electronAPI.providerShare, {
       readReceivedNotes: read, setReceivedNote: vi.fn(), onReceivedNotesChanged: () => () => undefined,
     });
     setDataOwnerGeneration('invitee-A');
-    const readOnly: ProviderShareSource = { received: { received: [share], loaded: true }, command, readOnly: true };
+    const readOnly: ProviderShareSource = {
+      received: { received: [share], loaded: true }, command, readOnly: true, ...(allows ? { allows } : {}),
+    };
     try {
       await act(async () => {
         render(<ProviderShareSourceContext.Provider value={readOnly}><ProviderShareReceivedDetail share={share} /></ProviderShareSourceContext.Provider>);
       });
       expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();
       expect(screen.queryByRole('button', { name: /providerShare\.manage\.memberNote\./ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /providerShare\.received\.leaveAria/ }) !== null).toBe(!!allows);
+      const consent = await screen.findByRole('switch', { name: /providerShare\.received\.credentialConsent\.ariaLabel/ });
+      await waitFor(() => expect(consent.hasAttribute('disabled')).toBe(!allows));
     } finally {
       cleanup();
       setDataOwnerGeneration(null);

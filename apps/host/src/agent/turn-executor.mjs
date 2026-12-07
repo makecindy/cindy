@@ -1,5 +1,5 @@
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
@@ -174,6 +174,10 @@ export function createTurnExecutor(deps) {
   }
 
   function assertExclusiveMarkerCanBeReplaced(id) {
+    const active = turns.get(id);
+    if (active?.exclusiveKind === 'Learn' && active.exclusiveReservation && !active.learnDrainConfirmed) {
+      throwIpcError('PRECONDITION_FAILED', 'The previous Learn turn has not drained');
+    }
     const turn = pendingExclusiveTurns.get(id);
     if (turn && !turn.exclusiveEndDurable) {
       throwIpcError('PRECONDITION_FAILED', `Resume the task to finish saving the previous ${turn.exclusiveKind} turn`);
@@ -189,8 +193,21 @@ export function createTurnExecutor(deps) {
       await markExclusiveTurnEnded(id, turn);
     } else {
       deps.assertCurrent();
-      await deps.markEnded?.(id, turn.endedAt);
+      await markOrdinaryTurnEnded(id, turn);
     }
+  }
+
+  async function markOrdinaryTurnEnded(id, turn) {
+    await deps.markEnded?.(id, turn.endedAt);
+    turn.endDurable = Boolean(deps.markEnded);
+    if (turn.endDurable) turn.learnEnd?.resolve(true);
+  }
+
+  function matchesLearnRevision(session, event, turn) {
+    return turn?.session === session && !turn.assertMarkerCurrent && deps.isCurrent()
+      && event.turnScope !== 'background' && !event.hostProjection
+      && event.sessionInstanceId === session.instanceId
+      && typeof turn.generation === 'number' && event.sessionTurnGeneration === turn.generation;
   }
 
   async function markExclusiveTurnEnded(id, turn) {
@@ -348,7 +365,7 @@ export function createTurnExecutor(deps) {
         && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
         try {
           if (turn.assertMarkerCurrent) await markExclusiveTurnEnded(sessionId, turn);
-          else await deps.markEnded?.(sessionId, turn.endedAt);
+          else await markOrdinaryTurnEnded(sessionId, turn);
         }
         catch (failure) {
           if (!turn.assertMarkerCurrent || (!deps.isProfileHeld?.() && deps.isCurrent() && !deps.isStoppingRuntime())) {
@@ -384,7 +401,32 @@ export function createTurnExecutor(deps) {
           turn.terminalHandedOver === true, groupTerminal);
       }
     });
+    turn.learnTerminal?.resolve(true);
+    if (turn.exclusiveKind === 'Learn') {
+      const checkDrain = () => confirmLearnDrain(turn, turn.session, history);
+      void turn.settlement.then(checkDrain, checkDrain);
+    } else if (turn.confirmExclusiveDrain) {
+      void turn.settlement.then(turn.confirmExclusiveDrain, turn.confirmExclusiveDrain);
+    }
     return turn.settlement;
+  }
+
+  function confirmLearnDrain(turn, session, history, source = 'idle') {
+    if (turn?.exclusiveKind !== 'Learn' || turn.session !== session || !turn.exclusiveReservation || turn.learnDrainConfirmed) return;
+    if (source === 'closed') turn.learnEnd?.resolve(false);
+    const confirm = () => {
+      if (turn.learnDrainConfirmed) return;
+      if (source !== 'closed') {
+        const generation = session.getTurnGeneration?.();
+        if (!turn.terminal || turns.get(session.id) !== turn || deps.getMaker()?.getSession(session.id) !== session
+          || session.hasStartedClosing?.() || session.isTurnRunning?.() !== false
+          || (generation !== turn.generation && !(source === 'abandoned' && generation < turn.generation))) return;
+      }
+      turn.learnDrainConfirmed = true;
+      turn.running = false;
+      turn.confirmExclusiveDrain();
+    };
+    void Promise.resolve(turn.settlement ?? history?.drain()).then(confirm, confirm);
   }
 
   // Desktop's exact-instance binding (sessionBindingLifecycle.ts): when the bound
@@ -411,6 +453,10 @@ export function createTurnExecutor(deps) {
     if (turn?.silentStopPending && !turn.terminal && turn.session === bound) {
       turn.silentStopPending = false;
       void finish(sessionId, turn);
+    }
+    if (turn?.session === bound) {
+      turn.learnTerminal?.resolve(false);
+      turn.learnEnd?.resolve(false);
     }
   }
 
@@ -652,6 +698,9 @@ export function createTurnExecutor(deps) {
     // Plan change is saved for.
     const ownerDb = deps.getOwner?.() ?? null;
     const unsubscribe = session.onEvent(event => {
+      const learnTurn = turns.get(sessionId);
+      if (learnTurn?.exclusiveKind === 'Learn' && learnTurn.running && learnTurn.exclusiveReservation
+        && event.turnScope !== 'background' && event.sessionInstanceId !== session.instanceId) return;
       // As the desktop's emitWiredSessionEvent: a Plan mode the runtime changed itself is saved (behind
       // the task's permission queue, only while the owner, this binding and the runtime's value hold), in
       // or out of a turn, and is not delivered as a turn event.
@@ -706,6 +755,11 @@ export function createTurnExecutor(deps) {
           return;
         }
         if (turn.assertMarkerCurrent && !turn.exclusiveReservation) return;
+        if (turn.exclusiveKind === 'Learn' && turn.terminal && !isTurnContinuationBoundaryEvent(event)
+          && (event.type === 'done' || isTerminalTurnErrorEvent(event) || (event.type === 'status' && event.data?.isRunning === false))
+          && event.sessionInstanceId === session.instanceId && event.sessionTurnGeneration === turn.generation) {
+          confirmLearnDrain(turn, session, history);
+        }
         // A silent-stop done of this turn gets one decision (silent-stop.ts); a second one is dropped, as the
         // desktop's preparation drops it.
         if (!turn.terminal && silentStop?.schedule(session, event) === 'duplicate') return;
@@ -893,7 +947,10 @@ export function createTurnExecutor(deps) {
       recordTurnUsage(session, event, history, usageSlot.consumed);
     });
     const unsubscribeStatus = session.onStatusChange?.(status => {
-      if (status === 'closed' && bindings.get(sessionId)?.session === session) releaseBinding(sessionId);
+      if (status === 'closed' && bindings.get(sessionId)?.session === session) {
+        releaseBinding(sessionId);
+        confirmLearnDrain(turns.get(sessionId), session, history, 'closed');
+      }
     });
     // As the desktop (register.ts passes session.onRuntimeRecovery to its event pipeline): the receipt of
     // a runtime retirement that failed after its turn (agent/pi-packages.ts retires Pi runtimes) becomes
@@ -997,6 +1054,7 @@ export function createTurnExecutor(deps) {
   async function closeRuntime(id, onlyIfCurrent = false) {
     const maker = deps.getMaker();
     const session = maker.getSession(id);
+    const turn = turns.get(id);
     deps.interactions?.detach(id);
     // The bound instance closes here; release it before the binding goes away.
     releaseBinding(id);
@@ -1005,6 +1063,7 @@ export function createTurnExecutor(deps) {
     wireNotes.reset(id);
     if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
+    if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
   }
 
   function bindTurnSession(id, session) {
@@ -1368,6 +1427,8 @@ export function createTurnExecutor(deps) {
       createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
       clientId, groupInputId: group?.clientId,
       previousGeneration: turns.get(sessionId)?.generation };
+    turns.get(sessionId)?.learnTerminal?.resolve(false);
+    turns.get(sessionId)?.learnEnd?.resolve(false);
     turns.set(sessionId, turn);
     const ownerGeneration = getActiveAppSession().generation;
     turn.check = () => {
@@ -1580,11 +1641,18 @@ export function createTurnExecutor(deps) {
         throw new Error(`${kind} turn reservation is no longer current`);
       }
       turn.generation = generation;
-      const { reservation, confirm } = createExclusiveTurnReceipt(session, () => turn.generation);
+      const { reservation, confirm, confirmDrained } = createExclusiveTurnReceipt(session, () => turn.generation);
       turn.exclusiveReservation = reservation;
       turn.observeExclusiveEvent = observe;
       turn.confirmExclusiveSettlement = confirm;
+      turn.confirmExclusiveDrain = confirmDrained;
       return reservation;
+    },
+    recheckLearnDrain(id, reservation) {
+      const turn = turns.get(id);
+      if (turn?.exclusiveReservation === reservation && turn?.terminal) {
+        confirmLearnDrain(turn, reservation.session, histories.get(id));
+      }
     },
     pendingExclusiveSettlement(id) {
       const turn = pendingExclusiveTurns.get(id);
@@ -1612,6 +1680,8 @@ export function createTurnExecutor(deps) {
       }
       const turn = { session, generation, direct: true, running: true, terminal: false,
         dbKind: dbKind(session.agentKind), assertMarkerCurrent, exclusiveKind };
+      turns.get(id)?.learnTerminal?.resolve(false);
+      turns.get(id)?.learnEnd?.resolve(false);
       turns.set(id, turn);
       // A failed Session.send rolls back its reserved generation. Compare our
       // captured record instead of the Session's live generation after the send.
@@ -1621,7 +1691,10 @@ export function createTurnExecutor(deps) {
         const live = deps.getMaker()?.getSession(id);
         if (!assertMarkerCurrent && live && live !== session) return;
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
-        if (!turn.running || turn.terminal) return;
+        if (!turn.running || turn.terminal) {
+          confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
+          return;
+        }
         // Dispatch admission includes its caller's request signal. A disconnect leaves
         // the Host owning the marker it started, so only marker ownership withdraws its end.
         try { (assertMarkerCurrent ?? assertAdmission)?.(); }
@@ -1630,6 +1703,7 @@ export function createTurnExecutor(deps) {
           if (pendingExclusiveTurns.get(id) === turn) pendingExclusiveTurns.delete(id);
         }
         await finish(id, turn);
+        confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
       };
       turn.preparing = (async () => {
         listen(id, session);
@@ -1767,33 +1841,112 @@ export function createTurnExecutor(deps) {
       void finish(id, turn);
       return false;
     },
-    async abort(id, exclusiveReservation) {
+    async abort(id, exclusiveReservation, allowProfileHold = false, checkRevision) {
+      checkRevision?.();
       const turn = turns.get(id);
-      const ownsExclusiveTurn = () => turns.get(id) === turn && turn?.exclusiveReservation === exclusiveReservation
-        && turn.running && !turn.terminal && deps.isCurrent() && !deps.isProfileHeld?.()
+      const ownsReservation = () => turns.get(id) === turn && turn?.exclusiveReservation === exclusiveReservation
+        && deps.isCurrent() && (allowProfileHold || !deps.isProfileHeld?.())
         && deps.getMaker()?.getSession(id) === exclusiveReservation.session
         && exclusiveReservation.session.getTurnGeneration?.() === exclusiveReservation.generation;
-      if (exclusiveReservation && (!ownsExclusiveTurn() || turn.abortRequested)) return;
-      if (turn) turn.abortRequested = true;
-      deps.hub.publish({ type: 'turn_stop_requested', sessionId: id });
-      // Host-originated plugin/file confirmations are outside Session's own
-      // interaction listener. Settle them before awaiting provider shutdown,
-      // while retaining the listener needed by the next turn in this task.
-      deps.interactions?.cancelHostWaits?.(id);
-      await turn?.preparing?.catch(() => {});
-      if (exclusiveReservation && !ownsExclusiveTurn()) return;
-      const session = deps.getMaker()?.getSession(id);
-      try {
-        if (session) await session.abort();
-      } catch (error) {
-        if (turn) turn.abortRequested = false;
-        deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });
-        throw error;
+      const ownsExclusiveTurn = () => ownsReservation() && (turn.exclusiveKind === 'Learn'
+        ? !turn.learnDrainConfirmed : turn.running && !turn.terminal);
+      if (exclusiveReservation && !ownsReservation()) return;
+      const learn = turn?.exclusiveKind === 'Learn' && turn.exclusiveReservation;
+      if (learn && turn.learnStop) return turn.learnStop;
+      if (exclusiveReservation && (!ownsExclusiveTurn() || (!learn && turn.abortRequested))) return;
+      const stop = async () => {
+        if (exclusiveReservation && !ownsExclusiveTurn()) return;
+        if (turn) turn.abortRequested = true;
+        deps.hub.publish({ type: 'turn_stop_requested', sessionId: id });
+        // Host-originated plugin/file confirmations are outside Session's own
+        // interaction listener. Settle them before awaiting provider shutdown,
+        // while retaining the listener needed by the next turn in this task.
+        deps.interactions?.cancelHostWaits?.(id);
+        await turn?.preparing?.catch(() => {});
+        if (exclusiveReservation && !ownsExclusiveTurn()) return;
+        try { checkRevision?.(); }
+        catch (error) { if (turn) turn.abortRequested = false; throw error; }
+        const session = deps.getMaker()?.getSession(id);
+        try {
+          if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
+          if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
+              && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
+            const closed = await deps.getMaker().closeSessionIfCurrent(session);
+            if (closed === 'closed') {
+              if (turns.get(id) === turn) await finish(id, turn);
+              confirmLearnDrain(turn, session, histories.get(id), 'closed');
+            }
+          }
+        } catch (error) {
+          if (turn) turn.abortRequested = false;
+          deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });
+          throw error;
+        }
+        deps.hub.publish({ type: 'turn_stopped', sessionId: id });
+        // A failed abort throws above and retains the active boundary/listener.
+        // A real maker-core Session can settle abort before the provider is idle.
+        if (turn && session?.isTurnRunning?.() !== true &&
+            !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
+        if (session) confirmLearnDrain(turn, session, histories.get(id));
+      };
+      if (!learn) return stop();
+      turn.learnStop = Promise.resolve().then(stop);
+      try { await turn.learnStop; }
+      finally { turn.learnStop = undefined; }
+    },
+    learnRevisionActive(session, event) {
+      const turn = turns.get(session.id);
+      return turn?.running === true && !turn.terminal && matchesLearnRevision(session, event, turn);
+    },
+    async learnRevisionSettled(session, event) {
+      // The controller may receive the terminal before the executor's listener.
+      await Promise.resolve();
+      const turn = turns.get(session.id);
+      if (!matchesLearnRevision(session, event, turn) || !turn.settlement) return false;
+      await turn.settlement;
+      if (turns.get(session.id) !== turn || !deps.isCurrent()) return false;
+      if (turn.endDurable) return true;
+      if (turn.interruptedByShutdown) return false;
+      turn.learnEnd ??= Promise.withResolvers();
+      return turn.learnEnd.promise;
+    },
+    async drainLearnRevision(session, signal, assertAuthority) {
+      const id = session.id;
+      const turn = turns.get(id);
+      const generation = session.getTurnGeneration();
+      const check = () => {
+        assertAuthority();
+        if (turns.get(id) !== turn || deps.getMaker()?.getSession(id) !== session
+          || session.getTurnGeneration() !== generation || (turn && turn.session !== session)) {
+          throwIpcError('PRECONDITION_FAILED', 'Learn revision was replaced');
+        }
+      };
+      check();
+      if (turn?.running && !turn.terminal) {
+        const terminal = turn.learnTerminal ??= Promise.withResolvers();
+        await this.abort(id, undefined, false, check);
+        check();
+        if (!turn.settlement) {
+          // The provider's abort receipt can precede its terminal event.
+          const cancelled = Promise.withResolvers();
+          const listener = addAbortListener(signal, () => cancelled.resolve(false));
+          try {
+            if (!await Promise.race([terminal.promise, cancelled.promise])) {
+              check();
+              throwIpcError('PRECONDITION_FAILED', 'Learn revision stopped without a terminal receipt');
+            }
+          } finally {
+            listener[Symbol.dispose]();
+          }
+        }
       }
-      deps.hub.publish({ type: 'turn_stopped', sessionId: id });
-      // A failed abort throws above and retains the active boundary/listener.
-      // A real maker-core Session can settle abort before the provider is idle.
-      if (turn && session?.isTurnRunning?.() !== true) await finish(id, turn);
+      await turn?.settlement;
+      await histories.get(id)?.drain();
+      check();
+      if (session.isTurnRunning()) throwIpcError('PRECONDITION_FAILED', 'Learn revision is still running');
+      if (turn && !turn.exclusiveEndDurable && !turn.endDurable) {
+        throwIpcError('PRECONDITION_FAILED', 'Resume the task to finish saving the Learn revision');
+      }
     },
     whenTurnErrorPersisted(id, persistId) {
       return histories.get(id)?.whenTurnErrorPersisted(id, persistId) ?? Promise.resolve();
@@ -1838,7 +1991,11 @@ export function createTurnExecutor(deps) {
       clearSessionProvider(id);
       // The desktop session runtime cleanup clears the effort axis with the provider.
       setSessionEffort(id, null);
-      await deps.getMaker()?.closeSession?.(id);
+      const maker = deps.getMaker();
+      const session = turn?.exclusiveKind === 'Learn' ? maker?.getSession(id) : null;
+      await maker?.closeSession?.(id);
+      if (session) confirmLearnDrain(turn, session, history, 'closed');
+      turn?.learnEnd?.resolve(false);
       turns.delete(id);
       pendingExclusiveTurns.delete(id);
     },

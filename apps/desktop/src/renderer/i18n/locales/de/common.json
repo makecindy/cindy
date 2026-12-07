@@ -4570,7 +4570,8 @@
           "updated": "Anbieter aktualisiert",
           "saveFailed": "Speichern fehlgeschlagen",
           "deleted": "Anbieter gelöscht",
-          "deleteFailed": "Löschen fehlgeschlagen"
+          "deleteFailed": "Löschen fehlgeschlagen",
+          "credentialsNotWritten": "Die Cindy-Desktop-App verwendet gerade die Einstellungen. Diese Verbindung wurde daher nicht vollständig gespeichert, möglicherweise fehlt ihr Schlüssel. Öffne sie gleich noch einmal, prüfe sie und gib den Schlüssel erneut ein."
         },
         "deleteConfirm": {
           "title": "Anbieter löschen?",
@@ -10804,27 +10805,7 @@
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
-        "author": {
-          "title": "Aktive Geräte",
-          "average": "Tagesdurchschnitt der letzten 7 Tage",
-          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
-          "kind": "Kategorie",
-          "below_minimum": "Weniger als 5",
-          "suppressed": "Ausgeblendet",
-          "unavailable": "Keine Daten",
-          "kinds": {
-            "total": "Gesamt",
-            "tool": "Tool-Aufrufe",
-            "execution": "Ausführungen",
-            "main-view": "Plugin-Seiten",
-            "panel": "Seitenleisten-Panels",
-            "task-view": "Aufgabenseiten",
-            "card-action": "Kartenaktionen",
-            "control-point": "Kontrollpunkte",
-            "engine-turn": "Engine-Runden"
-          }
-        }
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -18913,13 +18894,6 @@
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
     },
-    "pluginRecommendation": {
-      "title": "Empfohlene Plugins",
-      "install": "{{name}} installieren",
-      "mute": "Nicht mehr empfehlen",
-      "muteNamed": "{{name}} nicht mehr empfehlen",
-      "installed": "Installiert"
-    },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
       "legend": "Hervorgehoben = aus dem Plugin-Manifest eingefügt · der Rest ist die feste Systemvorlage",
@@ -19685,6 +19659,11 @@
       "markedAsRead_one": "{{count}} Ausführung als gelesen markiert",
       "markedAsRead_other": "{{count}} Ausführungen als gelesen markiert",
       "markAllReadFailed": "Ausführungen konnten nicht als gelesen markiert werden: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "Status der Fernverbindung hat sich geändert; erneut versuchen",
+        "gaveUp": "Remote-Computer ist vorübergehend nicht erreichbar; Verbindung prüfen und erneut versuchen",
+        "revoked": "Der Zugriff auf diesen Computer wurde widerrufen"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI erforderlich",
         "description": "Verbinde Cindy AI unter Modellanbieter, bevor du Nachrichten sendest — klicke unten, um die Einstellungen zu öffnen",
@@ -24016,9 +23995,42 @@
         "emailSubject": "Cindy-Rückerstattungsanfrage – {{orderId}}",
         "sendAction": "Rückerstattungsanfrage senden",
         "gmailFallbackDescription": "Deine Rückerstattungsanfrage enthält Bestelldetails. Wenn du Gmail öffnest, werden diese Informationen an Google weitergegeben. Fortfahren?",
-        "emailBody": "Hallo, ich möchte eine Rückerstattung für die folgende Bestellung anfordern. Könnt ihr mir dabei helfen?\n\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nGezahlter Betrag: {{amount}}\n\nAufgetretenes Problem:\n(Beschreibe kurz, was passiert ist)\n\nVielen Dank.",
+        "emailBody": "Hallo, ich möchte eine Rückerstattung für die folgende Bestellung anfordern. Könnt ihr mir dabei helfen?\n\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nGezahlter Betrag: {{amount}}\n\nAufgetretenes Problem:\n{{reason}}\n\nVielen Dank.",
         "fields": {
           "amount": "Gezahlter Betrag"
+        }
+      },
+      "refundRequest": {
+        "title": "Rückerstattung anfordern",
+        "progressTitle": "Status der Rückerstattung",
+        "viewAction": "Status ansehen",
+        "description": "Beschreibe kurz, warum du eine Rückerstattung möchtest. Nach der Freigabe geht das Geld an deine ursprüngliche Zahlungsmethode zurück, und wir informieren dich per E-Mail.",
+        "reasonLabel": "Grund",
+        "reasonPlaceholder": "Zum Beispiel: versehentlich gekauft, doppelt bezahlt, nicht wie erwartet",
+        "submit": "Anfrage senden",
+        "submitted": "Rückerstattung angefragt",
+        "submitFailed": "Senden fehlgeschlagen. Bitte versuche es später erneut.",
+        "notAvailable": "Für diese Bestellung ist derzeit keine Rückerstattung möglich",
+        "cancelAction": "Anfrage zurückziehen",
+        "canceled": "Anfrage zurückgezogen",
+        "cancelFailed": "Zurückziehen fehlgeschlagen. Bitte versuche es später erneut.",
+        "status": {
+          "SUBMITTED": "Rückerstattung in Prüfung",
+          "WAITING_INVOICE_VOID": "Rechnung wird storniert",
+          "REFUNDING": "Rückerstattung läuft",
+          "REFUNDED": "Erstattet",
+          "REJECTED": "Rückerstattung abgelehnt",
+          "ESCALATED": "Manuelle Prüfung",
+          "CANCELED": "Zurückgezogen"
+        },
+        "statusHint": {
+          "SUBMITTED": "Wir haben deine Anfrage erhalten und prüfen sie. Das Ergebnis schicken wir dir per E-Mail.",
+          "WAITING_INVOICE_VOID": "Für diese Bestellung wurde eine Rechnung ausgestellt. Sie muss zuerst storniert werden, danach wird automatisch erstattet.",
+          "REFUNDING": "Die Rückerstattung wurde veranlasst und wird vom Zahlungsanbieter bearbeitet.",
+          "REFUNDED": "Das Geld wurde an deine ursprüngliche Zahlungsmethode zurückgezahlt.",
+          "REJECTED": "Diese Anfrage wurde nicht genehmigt. Bei Fragen kannst du erneut anfragen und mehr Details angeben.",
+          "ESCALATED": "Unser Support sieht sich das genauer an. Das Ergebnis schicken wir dir per E-Mail.",
+          "CANCELED": "Du hast diese Anfrage zurückgezogen."
         }
       },
       "invoice": {

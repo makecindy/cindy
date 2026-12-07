@@ -375,6 +375,8 @@
     "createFailedNotice": "Error al crear la sesión: {{message}}",
     "backToEdit": "Volver a editar",
     "retry": "Reintentar",
+    "changeModel": "Cambiar modelo",
+    "useProjectFolder": "Usar carpeta del proyecto",
     "firstMessageNotSent": "El primer mensaje no fue enviado; su contenido ha sido restaurado en el cuadro de entrada.",
     "attachmentsNotCarriedBack": "No se pudieron recuperar {{count}} archivos adjuntos; vuelve a agregarlos.",
     "pendingAttachmentsNotCarriedBack": "No se pudieron recuperar los archivos adjuntos que aún se estaban seleccionando o cargando. Vuelve a agregarlos.",

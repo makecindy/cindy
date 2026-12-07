@@ -373,6 +373,8 @@
     "createFailedNotice": "Sitzung konnte nicht erstellt werden: {{message}}",
     "backToEdit": "Zurück zum Bearbeiten",
     "retry": "Erneut versuchen",
+    "changeModel": "Modell wechseln",
+    "useProjectFolder": "Projektordner verwenden",
     "firstMessageNotSent": "Die erste Nachricht wurde nicht gesendet. Ihr Inhalt wurde im Eingabefeld wiederhergestellt.",
     "attachmentsNotCarriedBack": "{{count}} Anhänge konnten nicht wiederhergestellt werden – füge sie bitte erneut hinzu.",
     "pendingAttachmentsNotCarriedBack": "Anhänge, die noch ausgewählt oder hochgeladen wurden, konnten nicht wiederhergestellt werden. Füge sie bitte erneut hinzu.",

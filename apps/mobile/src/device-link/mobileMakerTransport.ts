@@ -918,7 +918,7 @@ export interface MobileMakerTransport {
     ): Promise<void>;
   };
   schedule: {
-    listSidebarIndexRuns?(): Promise<{ runs?: unknown[] }>;
+    listSidebarIndexRuns?(options?: { compact?: boolean }): Promise<{ runs?: unknown[]; inflightPolicies?: unknown[] }>;
     list(
       filter?: ScheduleListFilter,
       options?: { sessionBindings?: boolean; summaryOnly?: boolean },
@@ -1761,8 +1761,11 @@ export function createMobileMakerTransport({
         call("maker:goal:update", [{ sessionId, patch }]),
     },
     schedule: {
-      listSidebarIndexRuns: () =>
-        call("maker:schedule:list-sidebar-index-runs"),
+      listSidebarIndexRuns: (options) =>
+        call(
+          "maker:schedule:list-sidebar-index-runs",
+          options ? [options] : [],
+        ),
       list: (filter, options) =>
         call(
           "maker:schedule:list",

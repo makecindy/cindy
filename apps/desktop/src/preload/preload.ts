@@ -746,7 +746,6 @@ const fanOutPluginUpdateConsentHoldsChanged = createIpcFanOut(
   'plugin-market:update-consent-holds-changed',
 );
 const fanOutPluginInstallProgress = createIpcFanOut('plugin-market:install-progress');
-const fanOutPluginSceneRecommendationsChanged = createIpcFanOut('plugin-market:scene-recommendations-changed');
 // #37: release 端检测到 schema drift 时一次性 toast 提示开发者切回 dev 自动修复
 const fanOutSchemaDriftWarning = createIpcFanOut('local-db:schema-drift-warning');
 const fanOutProjectAliasesChanged = createIpcFanOut('local-db:project-aliases:changed');
@@ -2080,15 +2079,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   pluginMarket: {
-    taskRecommendations: (taskId: string): Promise<import('../shared/pluginMarket').TaskPluginRecommendationBatch | null> =>
-      ipcRenderer.invoke('plugin-market:task-recommendations', taskId),
-    muteTaskRecommendation: (taskId: string, pluginId: string): Promise<void> =>
-      ipcRenderer.invoke('plugin-market:mute-task-recommendation', taskId, pluginId),
-    onTaskRecommendationsChanged: (callback: (taskId: unknown, ownerStamp: unknown) => void): (() => void) =>
-      fanOutPluginSceneRecommendationsChanged(payload => {
-        const change = payload as { taskId?: unknown; ownerStamp?: unknown } | null;
-        if (typeof change?.taskId === 'string') callback(change.taskId, change.ownerStamp);
-      }),
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
       ipcRenderer.invoke('plugin-market:review-target', request),
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
@@ -2112,8 +2102,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
-    authorUsage: (pluginId: string): Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null> =>
-      ipcRenderer.invoke('plugin-market:author-usage', pluginId),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
       ipcRenderer.invoke('plugin-market:prepare-share', pluginId, options),
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean): Promise<import('../shared/share').SharePreparation> =>
@@ -3780,6 +3768,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(BILLING_INVOKE.REVEAL_PURCHASED_GIFT_CARD, payload),
     sendPurchasedGiftCardEmail: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL, payload),
+    createRefundRequest: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CREATE_REFUND_REQUEST, payload),
+    cancelRefundRequest: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CANCEL_REFUND_REQUEST, payload),
     createTaxInvoice: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.CREATE_TAX_INVOICE, payload),
     cancelTaxInvoice: (payload) =>

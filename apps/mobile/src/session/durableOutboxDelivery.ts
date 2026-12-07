@@ -1,17 +1,22 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
+import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
+  canDiscardUncreatedSession,
   createDurableOutbox,
+  hasUncreatedHostSession,
   isDurableHistoryAnchor,
   isDurableOutboxHandedOff,
   isDurableOutboxSettled,
   isDurableOutboxUnsent,
   isInterruptedCreationDraft,
   needsHostCreation,
+  needsPostHostCreation,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type DurableUpload,
+  type OutboxCreationFailureKind,
 } from "./durableOutbox";
 import type {
   InputProjection,
@@ -32,7 +37,24 @@ export interface DurableOutboxDeliveryDeps {
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
   observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
+  createMissingSession?(
+    record: DurableOutboxRecord,
+    updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+  ): Promise<boolean>;
+  /** @deprecated Alias kept for existing callers/tests; prefer createMissingSession. */
   createMissingDialogue?(record: DurableOutboxRecord): Promise<boolean>;
+  afterHostSessionReady?(
+    record: DurableOutboxRecord,
+    updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+  ): Promise<void>;
+  /** Reconcile cancellation of an uncreated session whose host create or worktree create may have started. */
+  cancelUncreatedSession?(
+    record: DurableOutboxRecord,
+    updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+  ): Promise<boolean>;
+  /** Release local recovery ledgers after an uncreated session retires to an edit draft on host deletion. */
+  onDeletedSessionRetired?(record: DurableOutboxRecord): Promise<void> | void;
+  classifyCreationFailure?(error: unknown): OutboxCreationFailureKind;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
   connectionEpoch?(deviceId: string): number;
@@ -183,6 +205,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       attempts.delete(id(record));
       requireProjection.delete(id(record));
     };
+    const retireDeletedSession = async () => {
+      const unsent = isDurableOutboxUnsent(record);
+      if (record.cancelRequested || !hasUncreatedHostSession(record) || !unsent || record.sendAtMs !== undefined
+        || record.chat || record.resourceRef) return await finish(unsent);
+      await update(deletedSessionCreationDraft(record));
+      if (current(record)) {
+        await Promise.resolve(deps.onDeletedSessionRetired?.(record)).catch(() => undefined);
+      }
+    };
     const settleRetained = async (projection: DeliveryProjection) => {
       const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);
       if (!retained || !current(record)) return false;
@@ -261,6 +292,27 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
     };
     try {
+      if (hasUncreatedHostSession(record) && record.cancelRequested) {
+        if (!canDiscardUncreatedSession(record)) {
+          if (!deps.cancelUncreatedSession) return;
+          if (!deps.canRun(record)) return;
+          const reconciled = await deps.cancelUncreatedSession(record, async (patch) => {
+            await update(patch);
+            return record;
+          });
+          if (!reconciled || !current(record)) return;
+        }
+        for (const entry of deps.store.getSnapshot()) {
+          if (!current(record)) return;
+          if (entry === record || entry.accountId !== record.accountId || entry.deviceId !== record.deviceId
+            || entry.item.sessionId !== record.item.sessionId || entry.chat || isDurableOutboxSettled(entry)) continue;
+          await deps.store.update(entry, {
+            state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
+          });
+        }
+        return await finish(true);
+      }
+      let justCreatedHostSession = false;
       const recreateDialogue = needsHostCreation(record);
       if (recreateDialogue || isInterruptedCreationDraft(record)) {
         // Only a submitted, unclaimed first send can create a missing host task.
@@ -282,20 +334,43 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             await update({ suspended: true, state: 'failed', error: undefined, creation: { ...record.creation!, editReady: true } });
             return;
           }
-          if (!await deps.createMissingDialogue?.(record)) return;
+          const created = deps.createMissingSession
+            ? await deps.createMissingSession(record, async (patch) => {
+                await update(patch);
+                return record;
+              })
+            : await deps.createMissingDialogue?.(record);
+          if (!created) return;
         } else if (found?.id !== record.item.sessionId) {
           return;
         } else if (found.status === 'deleted') {
-          return await finish(true);
+          return await retireDeletedSession();
         } else {
           deps.onHostSessionReady?.(record, found);
         }
         if (!current(record)) return;
         const archived = found?.status === 'archived';
-        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
-          ...(archived ? { state: 'failed', error: undefined } : {}) });
+        await update({
+          creation: {
+            ...record.creation!,
+            needsHostCreation: undefined,
+            hostCreated: true,
+            failureKind: undefined,
+          },
+          error: undefined,
+          ...(archived ? { state: 'failed' } : {}),
+        });
         // Preserve the unsent input for explicit retry in its archived task.
         if (archived) return;
+        justCreatedHostSession = true;
+      }
+      if (deps.afterHostSessionReady && (justCreatedHostSession || needsPostHostCreation(record)) && current(record)) {
+        if (!deps.canRun(record)) return;
+        await deps.afterHostSessionReady(record, async (patch) => {
+          await update(patch);
+          return record;
+        });
+        if (!current(record)) return;
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         const policy = await deps.sessionPolicy(record);
@@ -408,7 +483,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           if (session?.id === record.item.sessionId && session.status === "deleted") {
             // Local preparation is not a send. Older prepared rows remain
             // uncertain; only an explicit pre-enqueue record proves ownership.
-            return await finish(isDurableOutboxUnsent(record));
+            return await retireDeletedSession();
           }
         }
         throw error;
@@ -705,23 +780,39 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         elapsedMs: Date.now() - startedAt,
         ...stagesMs,
       });
-      due.set(
-        id(record),
-        Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(count, 5)),
-      );
+      const isRetryable = deps.retryable(error);
+      const cancellingCreation = hasUncreatedHostSession(record) && record.cancelRequested === true;
+      const nextState = isDurableOutboxSettled(record) || hasDurableOwnership(record)
+        ? record.state
+        : cancellingCreation && !isRetryable
+          ? 'failed'
+          : record.state === "sending"
+          ? "confirming"
+          : isRetryable
+            ? record.state
+            : "failed";
+      if (nextState === "failed" && (cancellingCreation || isDurableOutboxUnsent(record))) {
+        due.delete(id(record));
+        attempts.delete(id(record));
+      } else {
+        due.set(
+          id(record),
+          Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(count, 5)),
+        );
+      }
+      const nextCreation = nextState === "failed" && record.creation && !record.creation.hostCreated
+        ? {
+            ...record.creation,
+            failureKind: deps.classifyCreationFailure?.(error) ?? 'other',
+          }
+        : undefined;
       // If the pre-enqueue write failed, its preparation is still explicitly unsent.
       await update({
         ...preparation,
-        state:
-          isDurableOutboxSettled(record) || hasDurableOwnership(record)
-            ? record.state
-            : record.state === "sending"
-              ? "confirming"
-              : deps.retryable(error)
-                ? record.state
-                : "failed",
+        ...(nextCreation ? { creation: nextCreation } : {}),
+        state: nextState,
         error: deps.describe(error),
-        failedUploadSlot: uploadingSlot,
+        failedUploadSlot: !isRetryable ? uploadingSlot : undefined,
         ...(!isDurableOutboxSettled(record) && deps.mediaFailed?.(error) && record.uploads.length
           ? { refreshUploads: true }
           : {}),
@@ -767,6 +858,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           ];
         })
         .filter((r) => !inFlight.has(id(r)) && deps.canRun(r)
+          && !(r.state === 'failed' && r.cancelRequested && hasUncreatedHostSession(r))
           && !(r.state === 'failed' && !r.cancelRequested && (r.retryAfterConfirmedMiss || isDurableOutboxUnsent(r)))
           && (r.historyConfirmation === 'requested' || (r.retryAfterConfirmedMiss && r.state === 'queued')
             || (due.get(id(r)) ?? 0) <= Date.now()));
@@ -800,8 +892,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     stop() {
       stopped = true;
     },
-    wake() {
-      due.clear();
+    wake(deviceId?: string) {
+      if (!deviceId) {
+        due.clear();
+        return;
+      }
+      const prefix = `[${JSON.stringify(deviceId)},`;
+      for (const key of due.keys()) {
+        if (key.startsWith(prefix)) due.delete(key);
+      }
     },
     run,
   };

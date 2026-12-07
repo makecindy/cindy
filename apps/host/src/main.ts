@@ -194,6 +194,7 @@ import { createTaskWritableDirsUpdater } from '../../desktop/src/main/projectDir
 import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, excludeDirectoryGrantConflictsWithSlots } from '../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
+import { withProviderGroupMutation } from '../../desktop/src/main/provider-group/managementScope.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { createHostHarnessVersionReader } from './agent/harness-version.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
@@ -232,11 +233,13 @@ import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubI
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
-import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
-import { captureAssembledGithubReplyScope, isGithubConnectedEvent } from './assembly/git-github.js';
+import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
+import { isGithubConnectedEvent } from './assembly/git-github.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
+import { createHostReplyScopes } from './assembly/manifest.js';
+import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -317,7 +320,7 @@ import {
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
-import { isImBindingReadChannel, isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
+import { isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -720,6 +723,8 @@ let coexistenceMonitor: CoexistenceMonitor | null = null;
 const profileHolds = createProfileHoldNotifier();
 let resumeGeneratedImageRecovery: () => Promise<void>;
 let telegramPausing: Promise<void> | null = null;
+const profileWritableListeners = new Set<() => void>();
+const notifyProfileWritable = () => { for (const listener of profileWritableListeners) listener(); };
 
 /**
  * Rescan the profile while the runtime runs. A desktop that opens the database holds the input
@@ -763,6 +768,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
+      notifyProfileWritable();
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1976,6 +1982,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (agentGraph) runtime.agents = [...agentGraph.maker.listAvailableAgents()];
   await pluginGateway.refresh();
   await startProfileCoexistence(dataDir, scanProfile);
+  notifyProfileWritable();
   if (agentGraph) {
     const schedulerOwner = client;
     const startScheduler = async (): Promise<void> => {
@@ -3009,6 +3016,30 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
     ownerStamp: getActiveDataOwnerPushStamp() }),
 });
 
+const hostProviderSettings = {
+  providerSettingsQueues: createProviderSettingsQueues(),
+  listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  withAvailabilityPolicyMutation: <T>(providerId: string, run: () => Promise<T>): Promise<T> => {
+    if (!availabilityPolicy) {
+      throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
+    }
+    return availabilityPolicy.withAvailabilityPolicyMutation(providerId, run);
+  },
+  broadcastProviderChanged: () => {
+    eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} });
+    tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, getActiveDataOwnerPushStamp());
+  },
+  broadcastReferenceModelPricingChanged: () => {
+    notifyUsagePricingChanged();
+    eventHub.publish({
+      type: 'plugin_push',
+      channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+      payload: getReferenceModelPricing({
+        providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+      }),
+    });
+  },
+};
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
 const imBindingReads = createHostImBindingReads({
   readOwner: readSessionOwnerStamp,
@@ -3024,15 +3055,30 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
     realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
+  providerCustom: {
+    ...hostProviderSettings,
+    providerCustom: {
+      getConfig: () => providerConfig,
+      codexHostChange: () => agentGraph?.codexCustomProviderHostChange ?? null,
+      hasProviderGroup: providerId => hostProviderGroups.readProviderGroup(providerId) !== null,
+      withProviderGroupMutation: (run, options) => withProviderGroupMutation(run, options),
+      pruneProviderGroupBindings: (providerId, assertWritable) =>
+        hostProviderBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable }),
+      onProfileWritable: listener => { profileWritableListeners.add(listener); },
+    },
+    isOwnerCurrent: ingress => {
+      const now = getActiveDataOwnerPushStamp();
+      return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+    },
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  },
 });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: channel => isImBindingReadChannel(channel)
-    ? imBindingReads.captureReplyScope()
-    : captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
-      ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel),
+  captureReplyScope: createHostReplyScopes(hostAssemblyContext),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {
@@ -3255,7 +3301,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Host agent runtime is not ready');
       return agentGraph.modelWindow.resolveSessionContextWindowBounds(input);
     },
-    listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     assertReviewSettingsUnlocked: sessionId => runtimeSelection.assertReviewSettingsUnlocked(sessionId),
     updateSessionContextWindowBudget: async (sessionId, budget) => {
       await serverDeps.updateSession(sessionId, { contextWindowBudget: budget });
@@ -3264,17 +3309,8 @@ const ipcRoute = createSkillhubHostIpcRoute({
       targets,
       (model, agent) => agentGraph?.modelContext.resolveContextProviderId(getActiveCatalog(), agent, null, model) ?? null,
     ),
-    broadcastProviderChanged: () => {
-      eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} });
-      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, getActiveDataOwnerPushStamp());
-    },
+    ...hostProviderSettings,
     listProviderIds: () => getActiveCatalog().providers.map(provider => provider.id),
-    withAvailabilityPolicyMutation: (providerId, run) => {
-      if (!availabilityPolicy) {
-        throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
-      }
-      return availabilityPolicy.withAvailabilityPolicyMutation(providerId, run);
-    },
     setRemoteProviderInvocationEnabled: async (providerId, enabled) => {
       if (!remoteProviderAccessStore) {
         throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
@@ -3294,16 +3330,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
     broadcastModelFavoritesChanged: () => {
       eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {} });
       tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, getActiveDataOwnerPushStamp());
-    },
-    broadcastReferenceModelPricingChanged: () => {
-      notifyUsagePricingChanged();
-      eventHub.publish({
-        type: 'plugin_push',
-        channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
-        payload: getReferenceModelPricing({
-          providers: agentGraph?.modelContext.getSelectableCatalog().providers,
-        }),
-      });
     },
     getUsageService: () => hostUsageService,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -5175,9 +5201,9 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
-      onRetiredTasksChanged: (ids, status) => {
-        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
-          sessionId, status, patch: { status } });
+      onRetiredTasksChanged: (states) => {
+        for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId: id, status, patch: { status, source } });
       },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },

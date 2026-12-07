@@ -1,19 +1,14 @@
+import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import type { TaskPluginRecommendationBatch } from '../../shared/pluginMarket.js';
-import { readPluginFileOpenerPreferences } from '../cindy-brain/fileOpenerPrefs.js';
-import { findPluginSceneRecommendations, type PluginSceneSignals } from './sceneRecommendations.js';
-import { claimSceneRecommendations, hiddenSceneRecommendationIds, muteSceneRecommendation } from './sceneRecommendationPrefs.js';
 
 import {
   compareCindyVersions,
   isPureHostRoutedHarnessDecl,
-  readGhostLinkHosts,
-  type PluginSceneIndexEntry,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -87,7 +82,7 @@ import {
   PLUGIN_MARKET_CUSTOM_ICON_SOURCE_TOKEN_LENGTH,
   pluginMarketCustomIconProjectionToken,
 } from '../../shared/pluginMarket.js';
-import { getAccessToken, getActiveAuthRealm, getAuthState, getCurrentUserId } from '../authManager.js';
+import { getAccessToken, getAuthState, getCurrentUserId } from '../authManager.js';
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
@@ -338,14 +333,6 @@ function requirePluginVisibleForOwner(
   }
 }
 
-function defaultInstallSubject(owner: ActiveAppSession): string {
-  const subject = getCurrentUserId() ?? owner.dataOwnerId;
-  if (!subject) {
-    throwIpcError('PRECONDITION_FAILED', 'Plugin market data owner is unavailable');
-  }
-  return subject;
-}
-
 async function yieldMarketReconciliation(owner: ActiveAppSession): Promise<void> {
   // Promise-only stages otherwise chain synchronous filesystem work in one
   // main-process turn. Let native input run between scans and recheck the owner.
@@ -527,6 +514,7 @@ function recordFrom(
     scope: plugin.scope,
     organizationId: plugin.organizationId,
     source,
+    ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
     installed: true,
     updatedAt: new Date().toISOString(),
     manifestDigest: identity.legacyManifestDigest,
@@ -1492,9 +1480,6 @@ function removalNoticeKey(owner: ActiveAppSession): string {
  * 通过 protocol parser、下载大小/SHA 校验、Ghost runtime validator 和原子换目录。
  */
 export class PluginMarketService {
-  private sceneIndexRead: { key: string; expiresAt: number; promise: Promise<PluginSceneIndexEntry[]> } | undefined;
-  private sceneBatchScope: string | undefined;
-  private readonly sceneBatches = new Map<string, TaskPluginRecommendationBatch>();
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
   private readonly officialEngineReads = new Map<string, Promise<VisiblePluginDetail>>();
   private readonly officialEngineCapabilities = new Map<string, { digest: string; hasEngine: boolean }>();
@@ -2371,108 +2356,6 @@ export class PluginMarketService {
     });
   }
 
-  private sceneScope(owner: ActiveAppSession): string {
-    const user = getAuthState().user;
-    return JSON.stringify([marketOwnerKey(owner), app.getVersion(), user?.id, user?.orgId, user?.orgSlug, user?.membershipRole]);
-  }
-
-  private syncSceneBatchScope(key: string): void {
-    if (this.sceneBatchScope === key) return;
-    this.sceneBatches.clear();
-    this.sceneBatchScope = key;
-  }
-
-  private loadSceneIndex(key: string, assertCurrent: () => void): Promise<PluginSceneIndexEntry[]> {
-    const previous = this.sceneIndexRead;
-    if (previous?.key === key && previous.expiresAt > Date.now()) return previous.promise;
-    const read = { key, expiresAt: Infinity, promise: this.api.sceneIndex(assertCurrent) };
-    this.sceneIndexRead = read;
-    void read.promise.then(() => { read.expiresAt = Date.now() + 30_000; }, () => {
-      if (this.sceneIndexRead === read) this.sceneIndexRead = undefined;
-    });
-    return read.promise;
-  }
-
-  async recommendPluginsForTask(taskId: string, messageClientId: string, signals: PluginSceneSignals,
-    assertCurrentTask: () => void): Promise<TaskPluginRecommendationBatch | null> {
-    if (!canCaptureMarketOwner() || !getClientEndpoint('pluginApiBaseUrl')) return null;
-    const owner = captureMarketOwner();
-    const key = this.sceneScope(owner);
-    const installedGeneration = this.installGeneration();
-    const assertSceneScope = () => {
-      requireSameMarketOwner(owner);
-      if (this.sceneScope(owner) !== key) throwIpcError('PRECONDITION_FAILED', 'Plugin scene scope changed');
-    };
-    const assertCurrent = () => {
-      assertSceneScope();
-      assertCurrentTask();
-      if (this.installGeneration() !== installedGeneration) {
-        throwIpcError('PRECONDITION_FAILED', 'Plugin installation state changed');
-      }
-    };
-    assertCurrent();
-    const ghosts = await this.localRefreshContext(owner).installed.list();
-    assertCurrent();
-    const openerPrefs = signals.fileNames.length ? readPluginFileOpenerPreferences() : {};
-    const installed = ghosts.map(ghost => ({
-      pluginId: null,
-      enabled: ghost.enabled && ghost.approval.state === 'approved',
-      extensions: ghost.manifest.node !== undefined && openerPrefs[installedGhostStoragePart(ghost)] !== false
-        ? ghost.approvedFileOpenerExtensions ?? [] : [],
-      hostnames: readGhostLinkHosts(ghost.manifest),
-    }));
-    const matches = await findPluginSceneRecommendations(signals, installed, hiddenSceneRecommendationIds(taskId), async () => {
-      const rows = await this.loadSceneIndex(key, assertSceneScope);
-      assertCurrent();
-      return rows.filter(row => (owner.mode === 'cloud' || row.scope === 'public') &&
-        !installedGhostMatchingMarketPlugin(row, ghosts)).map(row => ({
-          ...row, extensions: row.fileExtensions ?? [], hostnames: row.linkHosts ?? [],
-        }));
-    });
-    assertCurrent();
-    const items = await claimSceneRecommendations(taskId, matches, assertCurrent);
-    if (!items.length) return null;
-    assertCurrent();
-    this.syncSceneBatchScope(key);
-    const batch = { taskId, messageClientId, items };
-    this.sceneBatches.delete(taskId);
-    this.sceneBatches.set(taskId, batch);
-    if (this.sceneBatches.size > 128) {
-      const oldest = this.sceneBatches.keys().next().value;
-      if (oldest !== undefined) this.sceneBatches.delete(oldest);
-    }
-    return batch;
-  }
-
-  taskPluginRecommendations(taskId: string): TaskPluginRecommendationBatch | null {
-    if (!canCaptureMarketOwner()) return null;
-    const key = this.sceneScope(captureMarketOwner());
-    this.syncSceneBatchScope(key);
-    return this.sceneBatches.get(taskId) ?? null;
-  }
-
-  async muteTaskPluginRecommendation(taskId: string, pluginId: string, assertController?: () => void): Promise<string[]> {
-    const owner = captureMarketOwner();
-    const key = this.sceneScope(owner);
-    if (!this.taskPluginRecommendations(taskId)?.items.some(item => item.pluginId === pluginId)) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin recommendation expired');
-    }
-    await muteSceneRecommendation(pluginId, () => {
-      assertController?.();
-      requireSameMarketOwner(owner);
-    });
-    requireSameMarketOwner(owner);
-    if (this.sceneScope(owner) !== key) return [];
-    const affectedTasks: string[] = [];
-    for (const [id, batch] of this.sceneBatches) {
-      if (batch.items.some(item => item.pluginId === pluginId)) {
-        this.sceneBatches.set(id, { ...batch, items: batch.items.filter(item => item.pluginId !== pluginId) });
-        affectedTasks.push(id);
-      }
-    }
-    return affectedTasks;
-  }
-
   async lookup(ghostIds: string[]): Promise<PluginMarketSnapshot> {
     if (!Array.isArray(ghostIds) || ghostIds.length > 100 || ghostIds.some(id => !isValidGhostId(id)))
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin identities');
@@ -2792,13 +2675,27 @@ export class PluginMarketService {
         });
       }
       await yieldMarketReconciliation(owner);
-      // Only an exact delivered release proves a legacy installation's reporting endpoint.
       if (catalogServerRoot === getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '')) {
         let rebound = false;
+        let placementChanged = false;
         try {
           await this.withCapturedLedgerMutation(ledger, () => {
             requireSameMarketOwner(owner);
             const installations = ledger.read().installations;
+            const pluginsById = new Map(plugins.map(plugin => [plugin.id, plugin]));
+            // Default installation is a catalog policy that also applies to older installed releases.
+            for (const [key, record] of Object.entries(installations)) {
+              const plugin = pluginsById.get(record.pluginId);
+              if (!plugin || !record.installed || (record.source !== 'market' && record.source !== 'legacy-adopted')
+                || record.ghostId !== plugin.ghostId || record.scope !== plugin.scope || record.organizationId !== plugin.organizationId
+                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)
+                || record.defaultInstall === plugin.defaultInstall) continue;
+              if (ledger.updateDefaultInstall(record, plugin.defaultInstall)) {
+                installations[key] = { ...record, defaultInstall: plugin.defaultInstall };
+                placementChanged = true;
+              }
+            }
+            // Only an exact delivered release proves a legacy installation's reporting endpoint.
             for (const plugin of plugins) {
               const record = installations[pluginLedgerRecordKey(plugin)];
               if (record?.installed && !record.serverRoot && record.source !== 'git-market'
@@ -2813,6 +2710,7 @@ export class PluginMarketService {
           requireSameMarketOwner(owner);
           log.warn('plugin usage reporting provenance unavailable');
         }
+        if (placementChanged) republishGhostRoster({ projectionOnly: true });
         if (rebound) await refreshPluginUsageBindings(true);
       }
       await yieldMarketReconciliation(owner);
@@ -3179,28 +3077,6 @@ export class PluginMarketService {
       if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
       // Withdrawal depends on ownership, including after uninstall or delisting.
       await this.api.deleteMyReview(target.pluginId, context);
-    });
-  }
-
-  /** Read the server's author-authorized aggregate, independent of catalog visibility. */
-  async authorUsage(pluginId: string) {
-    if (!isValidPluginResourceId(pluginId) || !canCaptureMarketOwner()) return null;
-    return this.runForOwner(async owner => {
-      if (owner.mode !== 'cloud') return null;
-      const userId = getCurrentUserId();
-      const token = getAccessToken();
-      const realm = getActiveAuthRealm();
-      const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
-      if (!userId || userId !== owner.dataOwnerId || !token || !serverRoot) return null;
-      return this.api.authorUsage(pluginId, {
-        token, serverRoot, ownerScope: JSON.stringify([realm, owner.dataOwnerId, owner.generation]),
-        assertCurrent: () => {
-          requireSameMarketOwner(owner);
-          if (getCurrentUserId() !== userId || getActiveAuthRealm() !== realm ||
-              getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot)
-            throwIpcError('PRECONDITION_FAILED', 'Plugin usage scope changed');
-        },
-      });
     });
   }
 
@@ -5497,6 +5373,7 @@ export class PluginMarketService {
     }
     requireSameMarketOwner(owner);
 
+    let optOutsChanged = false;
     for (const record of candidates) {
       // 只修用户已批准的这份包：未批准的安装本就不走后台更新，退订留到批准后再判。
       if (installedGhostMatchingMarketPlugin(record, ghosts)?.approval.state !== 'approved') continue;
@@ -5513,6 +5390,7 @@ export class PluginMarketService {
               ledger.clearOptOutIfStillInstalled(record, installSubject));
           }));
         if (cleared) {
+          optOutsChanged = true;
           log.info('stale default-install opt-out cleared', {
             pluginId: record.pluginId,
             ghostId: record.ghostId,
@@ -5528,6 +5406,10 @@ export class PluginMarketService {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+    if (optOutsChanged) {
+      requireSameMarketOwner(owner);
+      republishGhostRoster({ projectionOnly: true });
     }
   }
 

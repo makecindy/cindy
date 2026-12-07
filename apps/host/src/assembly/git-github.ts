@@ -1,8 +1,6 @@
 import { openSystemBrowser } from '../browser-open.mjs';
 import { createHostGithubService, type GithubHostDeps } from '../git-context/github.js';
-import {
-  captureGithubReplyScope, GIT_GITHUB_RESULT_FIELDS, gitGithubIpcBindings,
-} from '../ipc-bindings/git-github.js';
+import { GIT_GITHUB_RESULT_FIELDS, gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly } from './context.js';
 
@@ -38,13 +36,10 @@ function githubFor(ctx: HostAssemblyContext) {
 }
 
 export const gitGithubFamily: HostFamilyAssembly = {
-  family: 'git-github',
+  ...gitGithubReplyClaim(githubFor),
   resultFields: GIT_GITHUB_RESULT_FIELDS,
   bind: ctx => gitGithubIpcBindings({ github: githubFor(ctx) }),
 };
-
-export const captureAssembledGithubReplyScope = (ctx: HostAssemblyContext, channel: string) =>
-  captureGithubReplyScope(channel, githubFor(ctx));
 
 export const isGithubConnectedEvent = (event: HostAssemblyEvent) =>
   event.type === 'plugin_push' && event.channel === connectedChannel;

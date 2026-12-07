@@ -4510,7 +4510,8 @@
           "updated": "已更新供应商",
           "saveFailed": "保存失败",
           "deleted": "已删除供应商",
-          "deleteFailed": "删除失败"
+          "deleteFailed": "删除失败",
+          "credentialsNotWritten": "Cindy 桌面端正在使用配置，这个连接没有完整保存，可能缺少密钥。请稍后打开它检查，并重新填写密钥。"
         },
         "deleteConfirm": {
           "title": "删除供应商？",
@@ -10741,27 +10742,7 @@
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
         "downloadsValue": "{{value}} 次下载",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。",
-        "author": {
-          "title": "活跃设备",
-          "average": "近 7 天日均",
-          "caption": "按 UTC 自然日统计。同一设备可出现在多个分项。总数按设备去重。",
-          "kind": "分项",
-          "below_minimum": "少于 5",
-          "suppressed": "已隐藏",
-          "unavailable": "暂无数据",
-          "kinds": {
-            "total": "总数",
-            "tool": "工具调用",
-            "execution": "执行",
-            "main-view": "插件页面",
-            "panel": "侧栏面板",
-            "task-view": "任务页",
-            "card-action": "卡片操作",
-            "control-point": "控制点",
-            "engine-turn": "引擎轮次"
-          }
-        }
+        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。"
       },
       "contribution": {
         "unreadReview": "有新的处理结果",
@@ -18849,13 +18830,6 @@
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
     },
-    "pluginRecommendation": {
-      "title": "推荐插件",
-      "install": "安装 {{name}}",
-      "mute": "不再推荐",
-      "muteNamed": "不再推荐 {{name}}",
-      "installed": "已安装"
-    },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
       "legend": "高亮 = 插件注入（来自身份卡）· 其余为系统固定模板",
@@ -19575,6 +19549,11 @@
       "markedAsRead_one": "已标记 {{count}} 条运行为已读",
       "markedAsRead_other": "已将 {{count}} 条运行记录标为已读",
       "markAllReadFailed": "全部标记已读失败：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "远程连接状态已变化，请重试",
+        "gaveUp": "远程电脑暂时不可达，请检查连接后重试",
+        "revoked": "对这台电脑的访问已撤销"
+      },
       "apiKeyDialog": {
         "title": "需要连接 Cindy AI",
         "description": "发送消息前需要先在「模型供应商」连接 Cindy AI，点击下方前往设置",
@@ -23876,9 +23855,42 @@
         "emailSubject": "Cindy 退款申请 - {{orderId}}",
         "sendAction": "发送退款申请",
         "gmailFallbackDescription": "退款申请中包含订单信息。打开 Gmail 会将这些信息分享给 Google，是否继续？",
-        "emailBody": "您好，我想申请以下订单的退款，请协助处理。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n支付金额：{{amount}}\n\n遇到的问题：\n（请简单描述您遇到的情况）\n\n谢谢。",
+        "emailBody": "您好，我想申请以下订单的退款，请协助处理。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n支付金额：{{amount}}\n\n遇到的问题：\n{{reason}}\n\n谢谢。",
         "fields": {
           "amount": "支付金额"
+        }
+      },
+      "refundRequest": {
+        "title": "申请退款",
+        "progressTitle": "退款进度",
+        "viewAction": "查看进度",
+        "description": "请简单说明退款原因。核查通过后，款项会原路退回，处理结果会通过邮件通知你。",
+        "reasonLabel": "退款原因",
+        "reasonPlaceholder": "例如：误购、重复付款、功能不符合预期",
+        "submit": "提交申请",
+        "submitted": "退款申请已提交",
+        "submitFailed": "提交失败，请稍后重试",
+        "notAvailable": "这笔订单暂时无法申请退款",
+        "cancelAction": "撤回申请",
+        "canceled": "已撤回退款申请",
+        "cancelFailed": "撤回失败，请稍后重试",
+        "status": {
+          "SUBMITTED": "退款审核中",
+          "WAITING_INVOICE_VOID": "等待作废发票",
+          "REFUNDING": "退款处理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未通过",
+          "ESCALATED": "人工复核中",
+          "CANCELED": "已撤回"
+        },
+        "statusHint": {
+          "SUBMITTED": "已收到申请，正在核查，结果会通过邮件通知你。",
+          "WAITING_INVOICE_VOID": "这笔订单已开具发票，需先作废发票，完成后会自动退款。",
+          "REFUNDING": "退款已发起，正在等待支付渠道到账。",
+          "REFUNDED": "款项已原路退回。",
+          "REJECTED": "这次申请未通过。如有疑问，可补充说明后再次申请。",
+          "ESCALATED": "需要人工进一步核查，结果会通过邮件通知你。",
+          "CANCELED": "你已撤回这次申请。"
         }
       },
       "invoice": {

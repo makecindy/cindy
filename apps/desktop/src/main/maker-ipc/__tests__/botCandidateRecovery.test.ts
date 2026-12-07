@@ -1256,4 +1256,17 @@ describe('model group failure handling', () => {
     );
     expect(unchanged.resume).not.toHaveBeenCalled();
   });
+
+  // #16251 (unit, production classifier): subscription-accounts/runtime.ts throws
+  // "[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset"
+  // without the words "usage limit"; both model-group and companion static fallback classifiers must treat it
+  // as unavailable with cause 'usage-limit'.
+  it('classifies structured subscription startup quota refusals consistently across model-group and companion fallback', () => {
+    const signals = {
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000',
+    };
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(modelGroupSwitchCause(signals, 'connection')).toBe('usage-limit');
+  });
 });
