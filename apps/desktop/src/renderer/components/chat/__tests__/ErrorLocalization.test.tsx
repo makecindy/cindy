@@ -268,7 +268,25 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(locales[next].chat.errorBanner.networkShowRaw)).toBeTruthy();
   });
 
-  it.each(['live', 'history'] as const)('hides unknown English errors and redacts details in %s', async surface => {
+  it('does not offer Cindy billing for an auxiliary review provider quota failure', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const onViewBalance = vi.fn();
+  const raw = '[AUTO_REVIEW_UNAVAILABLE] The automatic review model gateway quota is exhausted. '
+    + 'Check usage or billing, then confirm this action.';
+  render(<I18nextProvider i18n={i18n}><ErrorBanner
+    error={remoteErrorMessageForBanner(raw)}
+    errorSourceProviderId="xd"
+    onRetry={vi.fn()}
+    onViewBalance={onViewBalance}
+  /></I18nextProvider>);
+
+  expect(screen.getByText(en.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: en.chat.errorBanner.viewBalance })).toBeNull();
+  expect(onViewBalance).not.toHaveBeenCalled();
+});
+
+it.each(['live', 'history'] as const)('hides unknown English errors and redacts details in %s', async surface => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, fallbackLng: 'en', resources: { [locale]: { translation: locales[locale] } } });
     const error = 'Unexpected provider failure; api_key=private-test-value';
