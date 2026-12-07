@@ -9,6 +9,21 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
 }));
 import { __resetProjectIconCacheForTests, ProjectIcon } from '../ProjectIcon';
+it('isolates gradient IDs and applies multistop paint to strokes and brand fills', () => {
+  const props = { projectKey: 'local:/repo', projectName: 'Repo', automaticEnabled: false };
+  const html = renderToString(<>
+    <ProjectIcon {...props} value="symbol:Folder:gradient-holo" />
+    <ProjectIcon {...props} value="symbol:CindyMark:gradient-holo" />
+  </>);
+  const ids = [...html.matchAll(/<linearGradient id="([^"]+)"/g)].map((match) => match[1]);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(html).toContain(`stroke="url(#${ids[0]})"`);
+  expect(html).toContain(`fill="url(#${ids[1]})"`);
+  expect(html).toContain('offset="33%"');
+  expect(html).toContain('offset="67%"');
+  expect((html.match(/<stop /g) ?? [])).toHaveLength(8);
+});
 it('shares image downloads and never displays bytes belonging to the previous owner or device', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
