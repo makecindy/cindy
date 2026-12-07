@@ -231,8 +231,8 @@
 | `billing:retry-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:reveal-purchased-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `binding:list-attached` | invoke | A（伙伴与 IM） | — | 4 | `im/index.ts` |
-| `binding:resolve-session` | invoke | A（伙伴与 IM） | — | 15 | `im/index.ts` |
+| `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
+| `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
 | `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
@@ -532,19 +532,19 @@
 | `git-context:get` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:get-for-session` | invoke | contract | — | 19 | `git-context/ipc.ts` |
 | `git-context:get-for-ssh-draft` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-app:access` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:connect` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:disconnect` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:install` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:status` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:access` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:connect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:disconnect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:install` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-item:resolve` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:github-read` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-setup:cancel` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:connection` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:start` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:status` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-star:add` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-star:check` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:cancel` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:connection` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:start` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-star:add` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-star:check` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:mr-status` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list` | invoke | contract | — | 14 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list-all` | invoke | contract | — | 3 | `git-context/ipc.ts` |
@@ -743,8 +743,8 @@
 | `maker:agent-resource-settings:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
 | `maker:agent:binary-version` | invoke | contract | — | 3 | `maker-ipc/binary-version.ts` |
-| `maker:agent:pi-kernel-install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/pi-kernel.ts` |
-| `maker:agent:pi-kernel-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `maker-ipc/pi-kernel.ts` |
+| `maker:agent:pi-kernel-install` | invoke | contract | — | 0 | `maker-ipc/pi-kernel.ts` |
+| `maker:agent:pi-kernel-state` | invoke | contract | — | 2 | `maker-ipc/pi-kernel.ts` |
 | `maker:agent:status` | invoke | contract | — | 13 | `maker-ipc/statusHandlers.ts` |
 | `maker:android:get-config` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/androidHandlers.ts` |
 | `maker:android:prepare-adb` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |

@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "餘資",
+      "allowanceCredits": "{{remaining}} / {{total}} 點數",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期限額所餘",
       "apiKey": "API Key",
       "subscription": "訂閱",
@@ -3383,7 +3385,13 @@
         "busy": "已有 Pi 更新方行。",
         "installFailed": "Pi 安裝未成，仍用原版。請察網路與磁碟空間後再試。",
         "openFailed": "未能啟更新說明。",
-        "restartRequired": "Pi {{version}} 已裝，重啟 Cindy 後可用。"
+        "restartRequired": "Pi {{version}} 已裝，重啟 Cindy 後可用。",
+        "verifying": "正核安裝之果…",
+        "selectedRestart": "已擇 {{version}}，重啟 Cindy 乃行",
+        "notApplied": "Pi {{version}} 未裝，仍用原版，可再試。",
+        "notNewer": "已用此版或更新之 Pi，毋庸升級。",
+        "versionUnknown": "今未能明 Pi 之版，少頃再試。",
+        "selectionInvalid": "所選 Pi 版本不可用，請安裝一版以復原。"
       },
       "autoUpdateWindowLabel": "自動更新之時辰",
       "autoUpdateWindowDescription": "唯於所定時段內，且機閒無方行差事時，方自重啟更新。",
@@ -12905,7 +12913,32 @@
       "back": "歸",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "尚無進度詳情"
+      "noProgress": "尚無進度詳情",
+      "serviceRunning": "常役 · 方行",
+      "exitCode": "終碼 {{code}}",
+      "duration": "歷時 {{duration}}",
+      "startedAt": "始於",
+      "endedAt": "終於",
+      "lastOutput": "近出",
+      "ago": "{{time}} 前",
+      "outputSize": "所出之量",
+      "runsOn": "行於 {{name}}",
+      "serviceUrlHint": "自所出中所識之本機址",
+      "openInSidebar": "於側欄啟之",
+      "command": "令",
+      "output": "所出",
+      "outputUpdated": "{{time}} 前更",
+      "finalOutput": "終果",
+      "wrap": "自折行",
+      "revealOutput": "於卷夾中示全出",
+      "truncated": "唯示末 {{limit}} · 全出 {{size}}",
+      "jumpToLatest": "歸於最新",
+      "locateInChat": "於言談中定之",
+      "viewInChat": "於言談中觀之",
+      "hintWork": "畢則 {{appName}} 自續此差事",
+      "hintService": "常役長行，不自止",
+      "hintEnded": "{{appName}} 已得此果",
+      "outputUnavailableTitle": "暫不可見所出"
     },
     "resourceUsage": {
       "sections": {
@@ -16963,6 +16996,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此窗暫不可收回接管。",
+      "desktopOnly": "接管與收回，惟桌面執行模式可用。",
+      "bindingUnavailable": "暫無法得知接管狀態。",
       "remoteUser": "遠方之人",
       "channels": {
         "feishu": "飛書"
@@ -18188,6 +18224,35 @@
       "stopping": "方止…",
       "remoteStopUnsupported": "遠方之機所裝 {{appName}} 版本過舊，暫不能於此止後臺差事，請升級後再試",
       "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
+    },
+    "backgroundCommands": {
+      "title": "後臺指令",
+      "viewTooltip": "觀後臺指令",
+      "workingCount_one": "{{count}} 道方作",
+      "workingCount_other": "{{count}} 道方作",
+      "serviceCount_one": "常役 {{count}} 件",
+      "serviceCount_other": "常役 {{count}} 件",
+      "openInPanel": "於欄中觀之",
+      "groupWork": "方作",
+      "groupService": "常役",
+      "service": "常役",
+      "outputAgo": "{{time}} 前有所出",
+      "stalled": "{{time}} 無新出",
+      "expand": "展其詳",
+      "collapse": "斂其詳",
+      "stop": "止此令",
+      "copyCommand": "錄其令",
+      "copyOutput": "錄其所出",
+      "copied": "已錄",
+      "openService": "於側欄覽器啟 {{url}}",
+      "serviceOnOtherComputer": "此址在行令之機上，此處不可啟",
+      "footerWork": "令畢，{{appName}} 自續此差事",
+      "footerMixed": "作令畢則 {{appName}} 自續；常役長行，不用可止之",
+      "footerService": "差事已畢，常役猶行。不用則止之，以釋其端口與資",
+      "outputUnavailable": "今未能讀此令之所出",
+      "outputUnavailableRemote": "彼機之所出暫不可見，彼處 {{appName}} 或舊，更之則可見",
+      "outputUnavailableEnded": "令已畢，此番所出已不可讀",
+      "outputCleaned": "所出之卷已除"
     },
     "interruptedBanner": {
       "text": "差事行至半途，應用退出，已被中斷。",
@@ -20724,6 +20789,13 @@
           "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
           "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "綱目",
+          "ariaLabel": "文稿綱目",
+          "toggleAria": "啟閉文稿綱目",
+          "showTooltip": "展綱目",
+          "hideTooltip": "斂綱目"
         }
       },
       "sessionTabs": {
@@ -23350,7 +23422,10 @@
       "emptyRepo": "儲存庫尚無任何提交，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "detachedHead": "分離 HEAD · {{sha}}",
       "directDetached": "將逕於 {{project}} 之 {{branch}} 修之",
-      "loadFailed": "無從讀案之目錄。"
+      "loadFailed": "無從讀案之目錄。",
+      "remoteUnsupported": "未能核實遠機支持 Worker 項目之設，未建 Worker。",
+      "fallbackDefault": "仍可於 Lead 默認目錄建 Worker。",
+      "useDefault": "改用 Lead 默認目錄"
     },
     "editWorker": {
       "title": "修 Worker",

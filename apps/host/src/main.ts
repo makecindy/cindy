@@ -138,6 +138,7 @@ import {
   writePeerUsageCacheFile,
 } from '../../desktop/src/main/usage/peerUsageSync.js';
 import { getCurrentDbClientUserId } from '../../desktop/src/main/localDb/client/current.js';
+import { resolveHelperSurface } from '../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
 import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
 import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
@@ -232,9 +233,10 @@ import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
+import { captureAssembledGithubReplyScope, isGithubConnectedEvent } from './assembly/git-github.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
-import { createHostAssemblyContext } from './assembly/context.js';
+import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -314,6 +316,8 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
+import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
+import { isImBindingReadChannel, isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -1678,6 +1682,40 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     getSession: id => agentGraph?.maker.getSession(id),
     // The input queue acquires the task's send lock after entering its command chain.
     restoreSession: (id, check) => inputQueue.restoreSession(id, check),
+    pluginDevices: {
+      getLocalDeviceId: () => currentDeviceId ?? 'local',
+      deviceLabel: id => deviceLink?.getKnownDeviceName(id) ?? id,
+      captureCaller: context => {
+        const id = context.sessionId!;
+        const inputId = inputQueue.acceptedInputProvenance(id)?.clientId;
+        const groupInput = inputQueue.activeGroupInput(id);
+        return () => {
+          if (!toolOwnerCurrent() || !inputId || inputQueue.acceptedInputProvenance(id)?.clientId !== inputId ||
+              inputQueue.activeGroupInput(id) !== groupInput ||
+              (groupInput && !hostGroupTools.readOwnerSource(id, groupInput)) ||
+              !inputQueue.canSettleTurnControls() || !inputQueue.isActiveInputAccountScoped(id) ||
+              agentGraph?.maker.getSession(id)?.instanceId !== context.sessionInstanceId) {
+            throwIpcError('PERMISSION_DENIED', 'Plugin management requires the account owner’s task input');
+          }
+        };
+      },
+      captureTarget: id => {
+        if (!deviceLink) throwIpcError('PRECONDITION_FAILED', 'Device Link is unavailable');
+        return deviceLink.captureRemoteAgentAccess(id);
+      },
+      invoke: (id, _channel, args, guards) => {
+        if (!deviceLink) throwIpcError('PRECONDITION_FAILED', 'Device Link is unavailable');
+        return deviceLink.invokePluginManagement(id, args, guards);
+      },
+      async withAccountAccess(sessionId, work) {
+        const database = getCurrentDbClientSnapshot();
+        if (!sessionId || !database || await resolveHelperSurface(database.client, sessionId) === 'restricted' ||
+            database !== getCurrentDbClientSnapshot()) {
+          throwIpcError('PERMISSION_DENIED', 'Account data is unavailable for this task');
+        }
+        return work();
+      },
+    },
     requestHostPermission: async (id, instance, request, signal) => {
       const session = agentGraph?.maker.getSession(id);
       if (!session || session.instanceId !== instance) return null;
@@ -2971,13 +3009,30 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
     ownerStamp: getActiveDataOwnerPushStamp() }),
 });
 
+const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
+const imBindingReads = createHostImBindingReads({
+  readOwner: readSessionOwnerStamp,
+  readDisplayName: () => projectAuthState().user?.name ?? null,
+});
+
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
-const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable });
+const hostAssemblyContext = createHostAssemblyContext({
+  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  imBindings: { getImBindingReads: () => imBindingReads },
+  github: {
+    owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
+    profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
+    realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
+  },
+});
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration),
+  captureReplyScope: channel => isImBindingReadChannel(channel)
+    ? imBindingReads.captureReplyScope()
+    : captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
+      ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {
@@ -3138,6 +3193,17 @@ const ipcRoute = createSkillhubHostIpcRoute({
         return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
       },
       isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    agentBinaries: {
+      piKernel: () => agentGraph?.piKernel ?? null,
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      assertWritable: assertHostIpcWritable,
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
     },
     getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
     getCurrentUserId: () => runtime.owner ?? null,
@@ -3382,7 +3448,8 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
-  readSessionOwnerStamp: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  requiresNativeOwnerEvent: (event: HostAssemblyEvent) => isGithubConnectedEvent(event) || isNativeImBindingChange(event),
+  readSessionOwnerStamp,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,

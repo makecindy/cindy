@@ -156,7 +156,9 @@ describe('plugin tab maximize memory', () => {
     sessionId?: string | null;
   }) {
     const [maximized, setMaximized] = useState(false);
-    const memory = useRememberedPluginMaximize({ sessionId, maximized, setMaximized, canMaximize });
+    const memory = useRememberedPluginMaximize({ sessionId, maximized, setMaximized,
+      sidebarPresent: true, collapsed: !canMaximize,
+    });
     useRightSidebarMaximizeEscape(maximized, memory.exitMaximize);
     return <>
       <ActiveTabReporter sessionId={sessionId} tabId={tabId} onChange={memory.onActiveTabChange} />

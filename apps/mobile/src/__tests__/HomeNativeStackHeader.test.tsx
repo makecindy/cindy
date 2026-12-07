@@ -90,6 +90,18 @@ vi.mock('@/theme', async () => {
     typeScale: tokens.typeScale,
   };
 });
+vi.mock('@/session/useHomeSessionResume', () => ({ useHomeSessionResume: () => {} }));
+vi.mock('@/session/useHomeMode', () => ({ useHomeMode: () => ({ hydrated: true }) }));
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 72 }));
+vi.mock('@/session/SessionHeaderNativeControls', () => ({ SessionHeaderNativeBlur: () => el('i', { 'data-route-blur': true }) }));
+vi.mock('@/session/HomeSurface', () => ({ MobileHome: () => el(HomeNativeStackHeader, {
+  displayA11y: 'Display', displayActions: [], menuA11y: 'Open menu', onDisplayAction: vi.fn(),
+  onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Desktop', showRemoteGuide: false,
+  title: 'QA device', titleA11y: 'Select device',
+}) }));
+import HomeScreen from '../../app/devices/index';
+import { AppWallpaperContext, useAppWallpaper } from '@/theme/wallpaper';
+import { compositeFill, contrastRatio } from './wallpaperContrast';
 import { HomeNativeStackHeader } from '@/platform/chrome/HomeNativeStackHeader';
 import { AnimationVisibilityProvider } from '@/hooks/useLoopingAnimation';
 
@@ -129,6 +141,24 @@ it.each([false, true])('uses a plain display menu icon and reads the archive sta
   expect(menu.getAttribute('data-icon')).toBe('plain-ellipsis');
   expect(menu.getAttribute('data-rendering')).toBe('template');
   expect(menu.getAttribute('aria-label')).toBe('Display settings, Archived');
+});
+
+it.each(['light', 'dark'] as const)('backs the home device selector with one header material in %s mode', async mode => {
+  h.dark = mode === 'dark';
+  function Home({ visibility, selected }: { visibility: number; selected: 'custom' | 'none' }) {
+    const defaults = useAppWallpaper();
+    return <AppWallpaperContext.Provider value={{ ...defaults, selected, appearance: { visibility, blur: 0 } }}><HomeScreen /></AppWallpaperContext.Provider>;
+  }
+  for (const [selected, visibility] of [['custom', 100], ['custom', 0], ['none', 100]] as const) {
+    await act(async () => root.render(<Home selected={selected} visibility={visibility} />));
+    expect(node.textContent).toContain('QA device');
+    const visible = selected === 'custom' && visibility > 0;
+    expect(h.options.headerBlurEffect).toBe(visible ? (h.dark ? 'systemMaterialDark' : 'systemMaterialLight') : undefined);
+    expect(!!node.querySelector('[data-route-blur]')).toBe(!visible);
+    if (visible) {
+      expect(contrastRatio(h.options.headerTintColor, compositeFill(h.options.headerStyle.backgroundColor, h.dark ? '#ffffff' : '#000000'))).toBeGreaterThanOrEqual(4.5);
+    } else expect(h.options.headerStyle.backgroundColor).toBe('transparent');
+  }
 });
 
 async function renderTitleWidth(props: { statusRowReserve?: number; remoteDesktop: boolean; keepMenuTopLeft?: boolean }) {

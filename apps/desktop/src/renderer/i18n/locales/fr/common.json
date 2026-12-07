@@ -1843,6 +1843,8 @@
     },
     "detail": {
       "balanceCaption": "Solde",
+      "allowanceCredits": "{{remaining}} / {{total}} crédits",
+      "allowanceTokens": "{{remaining}} / {{total}} jetons",
       "quotaCaption": "Quota restant",
       "apiKey": "Clé API",
       "subscription": "Abonnement",
@@ -3469,7 +3471,13 @@
         "busy": "Une autre mise à jour de Pi est en cours.",
         "installFailed": "Échec de l'installation de Pi. La version précédente reste sélectionnée. Vérifiez votre connexion et l'espace disque disponible, puis réessayez.",
         "openFailed": "Impossible d'ouvrir les notes de version.",
-        "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi."
+        "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi.",
+        "verifying": "Vérification du résultat…",
+        "selectedRestart": "{{version}} sélectionnée. Redémarrez Cindy pour l'utiliser",
+        "notApplied": "Pi {{version}} n'a pas été installé. La version précédente reste sélectionnée. Vous pouvez réessayer.",
+        "notNewer": "Cette version de Pi ou une plus récente est déjà utilisée.",
+        "versionUnknown": "Impossible de confirmer la version actuelle de Pi pour le moment. Réessayez dans un instant.",
+        "selectionInvalid": "La version sélectionnée est indisponible. Installez une version pour récupérer."
       },
       "autoUpdateWindowLabel": "Plage de mise à jour automatique",
       "autoUpdateWindowDescription": "Redémarre pour appliquer les mises à jour uniquement pendant cette plage lorsque l'ordinateur est inactif et sans tâche en cours.",
@@ -13087,7 +13095,32 @@
       "back": "Retour",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} jetons",
-      "noProgress": "Aucun détail de progression"
+      "noProgress": "Aucun détail de progression",
+      "serviceRunning": "Service · en cours d'exécution",
+      "exitCode": "Code de sortie {{code}}",
+      "duration": "Durée {{duration}}",
+      "startedAt": "Début",
+      "endedAt": "Fin",
+      "lastOutput": "Dernière sortie",
+      "ago": "il y a {{time}}",
+      "outputSize": "Taille de la sortie",
+      "runsOn": "En cours d'exécution sur {{name}}",
+      "serviceUrlHint": "Adresse locale trouvée dans la sortie",
+      "openInSidebar": "Ouvrir dans la barre latérale",
+      "command": "Commande",
+      "output": "Sortie",
+      "outputUpdated": "mise à jour il y a {{time}}",
+      "finalOutput": "résultat final",
+      "wrap": "Retour à la ligne",
+      "revealOutput": "Afficher la sortie complète dans le dossier",
+      "truncated": "Seuls les derniers {{limit}} · sortie complète {{size}}",
+      "jumpToLatest": "Aller au plus récent",
+      "locateInChat": "Afficher dans la conversation",
+      "viewInChat": "Voir dans la conversation",
+      "hintWork": "Une fois terminé, {{appName}} poursuivra la tâche automatiquement",
+      "hintService": "Les services restent en cours d'exécution et ne s’arrêtent pas d’eux-mêmes",
+      "hintEnded": "{{appName}} a reçu ce résultat",
+      "outputUnavailableTitle": "Sortie indisponible"
     },
     "resourceUsage": {
       "sections": {
@@ -17205,6 +17238,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "La reprise du contrôle est indisponible dans cette fenêtre.",
+      "desktopOnly": "La prise et la reprise de contrôle sont disponibles en mode bureau.",
+      "bindingUnavailable": "Le statut de la prise de contrôle est temporairement indisponible.",
       "remoteUser": "Utilisateur distant",
       "channels": {
         "feishu": "FeiShu"
@@ -18446,6 +18482,37 @@
       "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard",
       "bashWorkStatus_many": "Travail en arrière-plan en cours ({{count}} commandes)…",
       "bashServiceStatus_many": "{{count}} services en arrière-plan en cours d'exécution"
+    },
+    "backgroundCommands": {
+      "title": "Commandes en arrière-plan",
+      "viewTooltip": "Voir les commandes en arrière-plan",
+      "workingCount_one": "{{count}} en cours",
+      "workingCount_other": "{{count}} en cours",
+      "workingCount_many": "{{count}} en cours",
+      "serviceCount_one": "{{count}} service",
+      "serviceCount_other": "{{count}} services",
+      "serviceCount_many": "{{count}} services",
+      "openInPanel": "Voir dans le panneau",
+      "groupWork": "En cours",
+      "groupService": "Services",
+      "service": "Service",
+      "outputAgo": "Sortie il y a {{time}}",
+      "stalled": "Aucune nouvelle sortie depuis {{time}}",
+      "expand": "Afficher les détails",
+      "collapse": "Masquer les détails",
+      "stop": "Arrêter cette commande",
+      "copyCommand": "Copier la commande",
+      "copyOutput": "Copier la sortie",
+      "copied": "Copié",
+      "openService": "Ouvrir {{url}} dans le navigateur latéral",
+      "serviceOnOtherComputer": "Cette adresse se trouve sur l’ordinateur où la commande est en cours d'exécution et ne peut pas être ouverte ici",
+      "footerWork": "Une fois la commande terminée, {{appName}} reprendra cette tâche automatiquement",
+      "footerMixed": "{{appName}} reprend automatiquement quand les commandes de travail se terminent ; les services restent en cours d'exécution jusqu’à ce que vous les arrêtiez",
+      "footerService": "La tâche est terminée, mais le service est toujours en cours d'exécution. Arrêtez-le quand vous n’en avez plus besoin pour libérer le port et les ressources",
+      "outputUnavailable": "Impossible de lire la sortie de cette commande pour le moment",
+      "outputUnavailableRemote": "La sortie de l’autre ordinateur n’est pas disponible. Son {{appName}} est peut-être obsolète ; mettez-le à jour pour la voir ici",
+      "outputUnavailableEnded": "La commande est terminée et sa sortie ne peut plus être lue",
+      "outputCleaned": "Le fichier de sortie a été supprimé"
     },
     "interruptedBanner": {
       "text": "Cette tâche a été interrompue car l'application s'est fermée pendant son exécution.",
@@ -21108,6 +21175,13 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "outline": {
+          "title": "Plan",
+          "ariaLabel": "Plan du document",
+          "toggleAria": "Afficher ou masquer le plan du document",
+          "showTooltip": "Afficher le plan",
+          "hideTooltip": "Masquer le plan"
         }
       },
       "sessionTabs": {
@@ -23757,7 +23831,10 @@
       "emptyRepo": "Ce dépôt n'a encore aucun commit, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
       "detachedHead": "HEAD détachée · {{sha}}",
       "directDetached": "Les modifications seront apportées directement dans {{project}} à {{branch}}",
-      "loadFailed": "Impossible de lire le répertoire du projet."
+      "loadFailed": "Impossible de lire le répertoire du projet.",
+      "remoteUnsupported": "Impossible de confirmer la prise en charge des projets Worker sur l’ordinateur distant. Aucun Worker n’a été créé.",
+      "fallbackDefault": "Vous pouvez toujours créer le Worker dans le dossier par défaut du Lead.",
+      "useDefault": "Utiliser le dossier par défaut du Lead"
     },
     "editWorker": {
       "title": "Modifier le Worker",

@@ -780,6 +780,13 @@ describe('OrcaLifecycleService', () => {
     ]);
   });
 
+  it('forwards the first Worker project and worktree to the same creation boundary', async () => {
+    const { deps, service } = createDeps();
+    const fields = { workingDir: '/project', worktree: { sourceBranch: 'feature' } };
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', ...fields })).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining(fields), undefined, expect.any(Function));
+  });
+
   it('uses and saves the explicitly selected preference for the first UI-created Worker', async () => {
     const { deps, service } = createDeps();
 

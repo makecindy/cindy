@@ -594,6 +594,9 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:project-automation:remove-schedule',
   // —— Orca 协同(Lead 控多 Worker;在被控端进程内编排)——
   'maker:worker:create',
+  // Same-account controllers may read the Lead computer's project context; directory and
+  // worktree reads are already admitted in this trust domain. Project labels stay local-only.
+  'maker:worker:project-context',
   'maker:worker:dispatch-ui-assignment',
   'maker:worker:list',
   'maker:worker:switch-focus',

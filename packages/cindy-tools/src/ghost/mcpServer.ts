@@ -49,8 +49,14 @@ const ghostNamespaceInput = z
  *
  * 这里只解析 ghost_call.args 这一个字段一次，随后仍交给原来的 record 校验：
  * 不是字符串原样透传，坏 JSON 也原样交给 record 报原本的错，不吞坏数据。
+ *
+ * null → `{}`：宿主侧实测（issue #16235），空对象 `args: {}` 到 MCP 入口时可能变成
+ * null，被 record 层以 `-32602 expected record` 拒掉；null 与省略对消费方同义
+ * （`handleGhostCall` 都按 `args ?? {}` 处理），统一归一成 `{}`。只认非字符串的
+ * null，字符串 "null" 仍交给 record 报错。
  */
 function parseStringifiedGhostCallArgs(value: unknown): unknown {
+  if (value === null) return {};
   if (typeof value !== "string") return value;
   try {
     return JSON.parse(value);
@@ -1483,6 +1489,20 @@ export function createCindyGhostsMcpServer(
       } catch { return textResult({ ok: false, errorCode: "UPDATE_UNAVAILABLE" }, true); }
     },
   );
+
+  if (deps.uninstallPlugin) server.registerTool("ghost_plugin_uninstall", {
+    description: "Uninstall one installed Cindy plugin, including disabled plugins, when the user requests removal. The Host asks the user to confirm the exact instance and computer before removing it and clearing its private state. If GHOST_AMBIGUOUS lists candidates, match the user's intended instance before calling again. For REMOTE_RESULT_UNKNOWN, call ghost_plugin_operation with the original device and operation_id before retrying.",
+    annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      ...pluginTarget,
+      namespace: pluginTarget.namespace.optional().describe("Exact namespace from the installation: null for confirmed public, local for development, or the organization slug. Omit only if the id is unique or instance_id identifies the installation."),
+      instance_id: z.string().min(1).max(256).optional().describe("Exact installed instance ID from a Host result, useful for disambiguating same-name or legacy installations."),
+      device: pluginTarget.device.describe("Omit for this computer, or pass the exact device ID from list_machines."),
+    },
+  }, async ({ ghost_id, namespace, instance_id, device }, extra) => {
+    const result = await deps.uninstallPlugin!({ ghostId: ghost_id, namespace, instanceId: instance_id, device }, extra.signal);
+    return textResult(result, result.ok === false);
+  });
 
   if (deps.pluginSettings) server.tool(
     "ghost_plugin_settings",

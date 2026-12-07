@@ -1,3 +1,4 @@
+import { useWallpaper } from '@/theme/wallpaper';
 import { Pressable, StyleSheet } from 'react-native';
 import { Plus } from 'lucide-react-native';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -29,10 +30,12 @@ export function AutomationsNativeHeader({
   onBack,
   onCreate,
 }: AutomationsNativeHeaderProps) {
+  const wallpaper = useWallpaper();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   return (
     <SimpleStackHeader
+      wallpaper={wallpaper}
       title={title}
       titleTestID="automations.title"
       backTestID="automations.back"

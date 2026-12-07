@@ -255,19 +255,29 @@ test('Host serves plugin management to certified controllers and binds package c
       .run(taskId, instanceKey);
   }
   const operationId = randomUUID();
-  const uninstall = { kind: 'uninstall', operationId, expectedInstalledApproval: approval };
+  assert.equal((await read(desk, 'snapshot', { read: 'capabilities' })).agentPluginUninstall, true);
+  const uninstall = { kind: 'agent-write', operationId, agentRequest: {
+    kind: 'uninstall', target: { ghostId: first.manifest.id, instanceId: first.instanceKey },
+  } };
+  const pending = await read(desk, 'begin', uninstall);
+  assert.equal(pending.phase, 'confirmation');
+  assert.equal(pending.uninstallTarget.instance_id, first.instanceKey);
+  assert.equal(seenCleanup.length, 0, 'uninstall waits for scoped confirmation');
+  const answer = { operationId, requestId: pending.writeConfirmationId, confirmed: true };
+  assert.equal((await phone.management('answer', answer)).ok, false);
   let lost = false;
   desk.suppress(frame => {
     if (frame.kind !== 'invoke-result') return false;
     lost = true;
     return true;
   });
-  void desk.management('begin', uninstall, first.instanceKey).catch(() => {});
+  void desk.management('answer', answer).catch(() => {});
   await until(() => lost);
   desk.suppress(() => false);
   const verdict = await until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
   assert.equal(verdict.phase, 'succeeded', JSON.stringify(verdict));
-  assert.deepEqual(await read(desk, 'begin', uninstall, first.instanceKey), verdict);
+  assert.equal(verdict.value.status, 'uninstalled');
+  assert.deepEqual(await read(desk, 'begin', uninstall), verdict);
   assert.equal((await phone.management('operation', { operationId })).ok, false);
   assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
   assert.deepEqual(seenCleanup, [first.instanceKey]);
