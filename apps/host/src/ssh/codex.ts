@@ -16,8 +16,6 @@ import type { createHostSshPool } from './pool.js';
 
 type Pool = ReturnType<typeof createHostSshPool>;
 
-// This temporary RPC reads account and model state. Never persist diagnostic
-// payloads from a remote process in the local profile.
 const quiet: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => quiet };
 
 export function createHostSshCodex(pool: Pool) {
@@ -38,7 +36,6 @@ export function createHostSshCodex(pool: Pool) {
     });
   }
 
-  // A short-lived session used for account verification and optional catalog reads.
   async function withSignedInDaemon<T>(
     host: RemoteHost, socketPath: string, assertCurrent: () => void, signal: AbortSignal | undefined,
     consume: (request: <R>(method: string, params: unknown) => Promise<R>) => Promise<T>,

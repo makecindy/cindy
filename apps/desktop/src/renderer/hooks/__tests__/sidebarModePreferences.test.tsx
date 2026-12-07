@@ -37,7 +37,6 @@ it('restores the row style and ordered fields of each sidebar mode across edits 
   menu.unmount();
   row.unmount();
 
-  // Read from durable storage, bypassing both hooks' in-memory snapshots.
   expect(loadSidebarMainViewMode('tasks')).toBe('list');
   expect(loadTaskInfoFields('tasks')).toEqual(['worktree']);
   expect(loadSidebarMainViewMode('inbox')).toBe('text');

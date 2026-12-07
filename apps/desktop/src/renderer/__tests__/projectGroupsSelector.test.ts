@@ -1,8 +1,3 @@
-/**
- * Alias regression: the production memoized selector must refresh its displayed name when only
- * the host snapshot changes. Existing option cases never passed a remote alias map. One unchanged
- * remote session plus rename/delete snapshots reproduces the stale-cache bug. Pure unit tier.
- */
 import { describe, expect, it } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { groupSessions, type GroupSessionsOptions } from '@/features/cc-agent/lib/projectGrouping';
@@ -22,9 +17,6 @@ function fixtures(): Session[] {
 }
 
 describe('project grouping structural reuse', () => {
-  // Unit regression: list refresh may expose a draft before its create response.
-  // Previously only row changes were covered; an unchanged row stayed in the
-  // unclassified section even after the new-task page claimed its identity.
   it('regroups an unchanged row when provisional draft identity changes', () => {
     const select = createProjectGroupsSelector();
     const rows = [{ ...fixtures()[1], userSendAt: null, _count: { messages: 0 } }];
@@ -238,7 +230,6 @@ describe('project grouping projection', () => {
       expect(select(rows, options)).toEqual(groupSessions(rows, options));
   });
 
-  // Main's structural reuse must not retain old project names when only the host snapshot changes.
   it('refreshes a remote project name without requiring its session rows to change', () => {
     const rows = [session('a', { deviceLinkDeviceId: 'device', workingDir: '/repo' })];
     const select = createProjectGroupsSelector();
@@ -265,8 +256,6 @@ describe('project grouping projection', () => {
     expect(select(rows, { remoteProjectAliases, projectAliasMembers: rows }).projects[0].displayName).toBe('Local alias');
   });
 
-  // #7469, unit: equal-sized alias arrays can change identity even when the
-  // displayed rows do not. Existing coverage only added/removed members.
   it.each<Partial<Session>>([
     { remoteHostId: null },
     { workingDir: '/elsewhere' },

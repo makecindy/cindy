@@ -41,7 +41,6 @@ export async function waitForAction<T>(
   }
 }
 
-/** Snapshot the verified connection and the config graph used to select it. */
 export async function captureSshActionTarget(pool: ReturnType<typeof createHostSshPool>, host: RemoteHost) {
   const config = host.config;
   const assertConfigured = await pool.captureActionTarget(config);

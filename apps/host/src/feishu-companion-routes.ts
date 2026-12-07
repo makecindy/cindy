@@ -97,7 +97,6 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
   };
 }
 
-// Only canonical and the supported personal/official Feishu channel lanes can start a bot.
 export function isHostFeishuCompanionLane(link: { role: string | null; routeKey: string | null }) {
   return link.role === 'canonical' || link.role === 'channel' && link.routeKey?.startsWith('im:feishu:') === true;
 }

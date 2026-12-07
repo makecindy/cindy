@@ -1,13 +1,8 @@
-/** Shared roster geometry and state precedence for Desktop, iOS and Android. */
-// Keep this module dependency-free so lightweight tooling (e.g. ES2022 scripts/device-link)
-// can import it without pulling in heavier group-chat modules.
-// Keep touch targets independent of the portrait; the inset also holds corner dots and selection rings.
 export const TEAMMATE_AVATAR = { strip: 36, stripTarget: 48, row: 44, dot: 10, border: 2, gap: 8 } as const;
 export type TeammateStatus = 'awaiting' | 'error' | 'running' | 'done' | 'unread' | 'idle';
 export interface TeammateActivity { phase: string }
 export const TEAMMATE_STATUS_ORDER: readonly TeammateStatus[] = ['awaiting', 'error', 'running', 'done', 'unread', 'idle'];
 
-/** Whether a group member's work belongs to this account (owned companion or self-requested group Cindy). */
 export function isOwnBotGroupWork(
   member: { assistant?: boolean; isOwned?: boolean } | undefined,
   isSelfRequested: boolean,
@@ -15,7 +10,6 @@ export function isOwnBotGroupWork(
   return !!member && (member.assistant === true ? isSelfRequested : member.isOwned === true);
 }
 
-/** Whether a group speaker/execution belongs to this account's own agent (owned companion or self-requested group Cindy). */
 export function isOwnBotGroupSpeaker(
   group: { serverBacked?: boolean; members: readonly { botId: string; assistant?: boolean; isOwned?: boolean }[] },
   speaker: { botId: string; executionId?: string; isSelfRequested?: boolean; activity: string },
@@ -29,7 +23,6 @@ export function aggregateTeammateStatus(states: readonly TeammateStatus[]): Team
   return TEAMMATE_STATUS_ORDER.find(state => states.includes(state)) ?? 'idle';
 }
 
-/** Read state only acknowledges a delivered result; it never dismisses a pending decision. */
 export function resolveTeammateStatus(input: {
   activities?: readonly (TeammateActivity | null | undefined)[];
   waiting?: boolean; failed?: boolean; working?: boolean; unread?: boolean;
@@ -45,8 +38,6 @@ export function resolveTeammateStatus(input: {
   return input.unread ? 'unread' : 'idle';
 }
 
-/** Group plans remain actionable until the owner answers, including between steps.
- *  In-progress group executions stay inside the chat and do not project a running state outside. */
 export function teammateGroupActivity(group: {
   teammateActivity?: TeammateActivity;
   archived?: boolean;
@@ -70,8 +61,6 @@ export function teammateGroupActivity(group: {
   return { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' };
 }
 
-/** Server groups use the same actionable and completion states on desktop and mobile;
- *  in-progress executions stay inside the group chat. */
 export function teammateChatActivity(input: {
   executions: readonly {
     status: string;
@@ -97,9 +86,6 @@ export function teammateChatActivity(input: {
     || input.plans.some(plan => plan.status === 'proposed' || plan.status === 'waiting')) return { phase: 'needs-interaction' };
   const recent = input.executions.filter(row => row.updated_at && Number.isFinite(Date.parse(row.updated_at))
     && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
-  // Ending an arrangement retires its alert, not its failed-step history. Require
-  // a matching terminal plan: an absent plan or a failure in another lane is not
-  // evidence of disposal. Pending decisions above remain independently actionable.
   const closedPlans = new Set(input.plans.filter(plan => plan.id
     && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
   if (recent.some(row => row.status === 'failed' && (!row.plan_id || !closedPlans.has(row.plan_id)))) return { phase: 'error' };

@@ -26,7 +26,6 @@ export function createHostIpcLogger(logger: {
   warn(message: string, event: LogEvent): void;
 }) {
   return (event: LogEvent) => {
-    // A catalog probe must leave the profile unchanged, even on failure.
     if (event.channel === 'maker:remote-ssh:list-codex-models'
         || event.channel === INSTALL_CHANNEL || event.channel === PREPARE_CHANNEL) return;
     if (event.outcome === 'ok') logger.debug('ipc call', event);

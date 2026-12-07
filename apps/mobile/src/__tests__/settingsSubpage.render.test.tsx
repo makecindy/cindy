@@ -182,7 +182,6 @@ describe('SettingsSubpage', () => {
 
   it('renders as the wide-window detail column without touching the native header', () => {
     act(() => root.render(<SettingsPaneProvider value>{page}</SettingsPaneProvider>));
-    // The split screen owns navigation and wallpaper; the column only draws its title row.
     expect(h.nativeHeaders).toEqual([]);
     expect(byTestID('wallpaper')).toBeNull();
     expect(byTestID('settings.pane.back')).toBeNull();

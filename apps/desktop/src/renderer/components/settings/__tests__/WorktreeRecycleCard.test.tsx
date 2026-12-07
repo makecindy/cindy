@@ -30,7 +30,6 @@ it('collapses paused recycle failures into a summary row, expands details on dem
   Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list, control }, openPath }, configurable: true });
   render(<WorktreeRecycleCard />);
   await screen.findByText('settings.worktreeRecycle.attentionTitle');
-  // Details are collapsed by default so failed worktrees do not flood the Storage page.
   expect(screen.queryByText('fixture')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
   await screen.findByText('settings.worktreeRecycle.reason.integrity', { exact: false });
@@ -92,15 +91,6 @@ describe('retained directories', () => {
   });
 });
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: WorktreeRecycleCard remote pending worktree management in Settings → Storage.
- * - Bug/rule basis: when remote precreated worktree cleanup was deterministically refused, users had no UI
- *   visibility into remote-precreated-worktree-ledger records and no way to retry or unblock without editing files.
- * - Existing coverage gap: WorktreeRecycleCard tests previously covered only local worktreeRecycle rows.
- * - Minimal failing inputs: a pending remote ledger record failing with dirty refusal on retry, followed by
- *   confirmed keep-and-unblock calling remotePrecreatedWorktreeLedger.forget.
- */
 describe('remote pending worktrees', () => {
   it('displays remote pending records, reports specific retry failure reasons, and unblocks after confirmation', async () => {
     let records: PendingRemotePrecreatedWorktree[] = [{
@@ -169,13 +159,6 @@ describe('remote pending worktrees', () => {
   });
 });
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: WorktreeRecycleCard P2 "Worktree storage" auto-cleanup policy & cross-repo overview in Settings → Storage.
- * - Bug/rule basis: users had no global view of idle worktrees across repos and no opt-in auto-cleanup toggle.
- * - Existing coverage gap: WorktreeRecycleCard.test.tsx only tested failed recycle queue rows.
- * - Minimal failing inputs: toggling auto-cleanup switch calls worktreeSetAutoCleanupPolicy; clicking Clean all safe invokes worktreeCleanupIdle and refreshes.
- */
 describe('worktree storage governance (P2)', () => {
   it.each([undefined, 0, 1])('distinguishes an empty scan from an incomplete scan (unavailableCount: %s)', async (unavailableCount) => {
     const overview = vi.fn().mockResolvedValue({
@@ -257,11 +240,9 @@ describe('worktree storage governance (P2)', () => {
     expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
     expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
 
-    // Toggle auto-cleanup policy ON
     fireEvent.click(screen.getByTestId('settings-worktree-auto-clean-switch'));
     await waitFor(() => expect(setPolicy).toHaveBeenCalledWith({ enabled: true }));
 
-    // Clean all safe idle worktrees
     fireEvent.click(screen.getByTestId('settings-clean-all-safe-btn'));
     await waitFor(() =>
       expect(cleanIdle.mock.calls).toEqual([

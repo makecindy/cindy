@@ -59,8 +59,6 @@ function sameNameNamespaceHarness(rootInstalled = true) {
 }
 
 describe('PluginMarketLedger', () => {
-  // PB97, unit: list projection repeats three ledger reads per plugin. A scan
-  // snapshot must keep precise namespace/invalid semantics and detect changes.
   it('shares source facts for one listing and detects ledger changes before publication', () => {
     const { filePath, ledger } = sameNameNamespaceHarness();
     const read = vi.spyOn(fs, 'readFileSync');
@@ -81,8 +79,6 @@ describe('PluginMarketLedger', () => {
       expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
     } finally { read.mockRestore(); }
   });
-  // Unit/performance: one synchronous registry scan must not read three ledgers
-  // per installed plugin. The next scan must still observe a changed ledger.
   it('shares migration ledger reads within a scan without retaining stale authority', () => {
     const { filePath, ledger } = sameNameNamespaceHarness();
     const read = vi.spyOn(fs, 'readFileSync');
@@ -428,8 +424,6 @@ describe('PluginMarketLedger', () => {
     ).toBe(false);
   });
 
-  // An explicit market reinstall re-subscribes only the installing user to that one
-  // Plugin; other users' and other Plugins' uninstall opt-outs must survive the write.
   it('clears only the installing user opt-out for that Plugin on an explicit reinstall', () => {
     const { ledger } = harness();
     const other = record({ pluginId: `c${'c'.repeat(24)}`, ghostId: 'cindy-other' });
@@ -446,8 +440,6 @@ describe('PluginMarketLedger', () => {
     expect(ledger.isDefaultInstallSuppressed('user-a', other.pluginId)).toBe(true);
   });
 
-  // Historical installed + opt-out repair is a compare-and-write: an uninstall that
-  // lands after the reconciliation captured the record re-writes the opt-out and wins.
   it.each([
     ['still installed', false, true],
     ['uninstalled after capture', true, false],
@@ -620,11 +612,8 @@ describe('PluginMarketLedger', () => {
   it('recovers installations from .bak instead of reading a missing file as empty', () => {
     const h = harness();
     h.ledger.upsertInstallation(record({ ghostId: 'cindy-kept' }));
-    // 模拟 Windows 备份交换与回滚都失败:主文件缺失,.bak 是唯一有效快照。
     fs.renameSync(h.filePath, `${h.filePath}.bak`);
 
-    // 读取入口必须恢复 .bak;否则这里读成空账本,下面的写入会把唯一快照覆盖掉,
-    // 已安装插件的溯源记录永久丢失。
     expect(h.ledger.read().installations['cindy-kept']).toMatchObject({
       ghostId: 'cindy-kept',
       installed: true,
@@ -648,29 +637,16 @@ describe('PluginMarketLedger', () => {
       }),
     );
 
-    // 主账本文件不得出现旧版本不认识的 source:旧版 validRecord 是封闭枚举,
-    // 会把它们过滤并重写落盘,自定义安装的溯源随降级永久丢失。
     const main = JSON.parse(fs.readFileSync(h.filePath, 'utf8'));
     expect(Object.keys(main.installations)).toEqual(['cindy-server']);
     const custom = JSON.parse(fs.readFileSync(customPath, 'utf8'));
     expect(Object.keys(custom.installations)).toEqual(['cindy-custom']);
-    // 合并读仍是完整视图。
     expect(Object.keys(h.ledger.read().installations).sort()).toEqual([
       'cindy-custom',
       'cindy-server',
     ]);
   });
 
-  /* 测试价值（契约 V2.10，PR #12731：「操作号相等 ⇒ 当前包就是那次操作装的」）
-   * - 生产入口与可观察结果：PluginMarketLedger 的四条沿用旧记录写回的路径（标记卸载、断开路由的恢复、同发行重新
-   *   提交包、模拟器路由迁移）与换装失败的原样恢复，写回后记录上的 remoteOperationBinding／sourceIdBinding。
-   * - 缺口：这些路径原来整条复制旧记录，会把旧操作证据带过去，卸载后恢复或重新提交包都会让旧操作号复活，
-   *   原控制端随后仍被判成「是我那次装的」。
-   * - 最小失败输入：带两种绑定的已装记录各走一次这四条路径；以及标记卸载后原样恢复。
-   * - 改前失败：四条各自失败（写回后仍带 remoteOperationBinding）；原样恢复一条改前即通过（覆盖既有行为）。
-   *   远程操作的新证据改为整次安装成功后经 attachRemoteOperationBinding 补写，另有一条断言它只补进提交时写下的那条记录。
-   * - tier：unit。
-   */
   describe('remote operation evidence on ledger rewrites (V2.10)', () => {
     const operation = { operationId: 'op-0000000000000001', controller: 'AbCdEfGhIjKlMnOpQrStUv', keyId: 'AbCdEfGhIjKl',
       rawManifestSha256: 'd'.repeat(64) };
@@ -691,7 +667,6 @@ describe('PluginMarketLedger', () => {
     it('does not bring the evidence back when a disconnected server route is reconnected', () => {
       const { ledger } = harness();
       ledger.upsertInstallation(bound());
-      // Reconnect the exact record as captured before removal (the strongest case for resurrection).
       const disconnected = { ...ledger.installationForGhost('cindy-test')!, installed: false };
       ledger.upsertInstallation(disconnected);
       expect(ledger.restoreDisconnectedInstallation(disconnected, 'user-a')).toBe(true);
@@ -704,7 +679,6 @@ describe('PluginMarketLedger', () => {
       const { ledger } = harness();
       const previous = bound({ manifestDigest: 'c'.repeat(64) });
       ledger.upsertInstallation(previous);
-      // Same raw manifest bytes: the binding digest would still match, so only dropping it prevents a false 'self'.
       expect(ledger.replaceManifestIdentityAfterPackageCommit(previous, 'c'.repeat(64), 'd'.repeat(64))).toBe(true);
       expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
     });
@@ -713,7 +687,6 @@ describe('PluginMarketLedger', () => {
       const { ledger } = harness();
       const legacy = bound({ ghostId: 'baguette-simulator' });
       ledger.upsertInstallation(legacy);
-      // Whatever binding `next` carries is inherited and dropped (an interrupted-migration repair copies the old record).
       expect(ledger.migrateSimulatorInstallation(legacy, { ...legacy, ghostId: 'cindy-simulator', namespace: null }))
         .toBe(true);
       const migrated = ledger.installationForGhost('cindy-simulator');
@@ -728,20 +701,15 @@ describe('PluginMarketLedger', () => {
       const evidence = { ...operation, approval: 'approved:00000000-0000-4000-8000-000000000001' };
       expect(ledger.attachRemoteOperationBinding(written, evidence)).toBe(true);
       expect(ledger.installationForGhost('cindy-test')?.remoteOperationBinding).toEqual(evidence);
-      // Never twice, never over someone else's evidence.
       expect(ledger.attachRemoteOperationBinding(written, { ...evidence, operationId: 'op-0000000000000009' })).toBe(false);
-      // A later rewrite (reinstall, another operation) makes the commit's record disappear: nothing is attached.
       const rewritten = record({ rawManifestSha256: 'd'.repeat(64), updatedAt: '2026-11-26T07:00:01.000Z' });
       ledger.upsertInstallation(rewritten);
       expect(ledger.attachRemoteOperationBinding(written, evidence)).toBe(false);
       expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
-      // Removed in between: nothing is attached either.
       ledger.markRemovedRecord(rewritten, null);
       expect(ledger.attachRemoteOperationBinding(rewritten, evidence)).toBe(false);
     });
 
-    // 自审（推送前）：证据在安装成功收尾后才补写，恰在补写前捕获记录的比较并写入不能因此永久失败（否则卸载、
-    // 默认安装退订、迁移、信任补写都会落空）。改前失败。
     it('does not let a late attach defeat compare-and-write on a record captured just before it', () => {
       const { ledger } = harness();
       const written = record({ rawManifestSha256: 'd'.repeat(64) });
@@ -764,13 +732,6 @@ describe('PluginMarketLedger', () => {
     });
   });
 
-  /* 测试价值（PR #12731：账本只增可选字段 sourceIdBinding，存量兼容红线）
-   * - 生产入口与可观察结果：PluginMarketLedger 读写 custom-ledger.v1.json 后的记录。validRecord 与 main 相同
-   *   （未改），所以这里的行为也就是旧版本读到新字段时的行为。
-   * - 缺口：新字段若触发读取校验失败，整条安装记录会在下一次写入时被过滤掉，插件变成「本地冲突项」。
-   * - 最小失败输入：带 sourceIdBinding 的自定义记录；以及该字段形状损坏的记录。
-   * - tier：unit。
-   */
   it('keeps custom records carrying the optional source id binding, well-formed or not, across a rewrite', () => {
     const h = harness();
     const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
@@ -779,7 +740,6 @@ describe('PluginMarketLedger', () => {
       sourceKey: 'k', rawManifestSha256: 'c'.repeat(64), sourceIdBinding: binding }));
     h.ledger.upsertInstallation(record({ ghostId: 'broken', pluginId: 'custom:team-lib/broken', source: 'git-market',
       sourceKey: 'k2', sourceIdBinding: 42 as unknown as typeof binding }));
-    // An unrelated write rewrites both files; both records and the field survive as they were.
     h.ledger.upsertInstallation(record({ ghostId: 'cindy-server', source: 'market' }));
     const reread = new PluginMarketLedger(h.filePath);
     expect(reread.installationForGhost('bound')).toMatchObject({ installed: true, sourceIdBinding: binding });
@@ -799,8 +759,6 @@ describe('PluginMarketLedger', () => {
       }),
     );
 
-    // 模拟降级后的旧版本写入:旧版 read() 只保留 market/legacy-adopted,
-    // 任意一次写入都会把过滤后的主账本整份重写。
     const main = JSON.parse(fs.readFileSync(h.filePath, 'utf8'));
     main.installations = Object.fromEntries(
       Object.entries(main.installations).filter(([, value]) =>
@@ -809,7 +767,6 @@ describe('PluginMarketLedger', () => {
     );
     fs.writeFileSync(h.filePath, JSON.stringify(main));
 
-    // 再升级:自定义溯源在独立文件里,原样还在,不会被投影成本地冲突项。
     expect(h.ledger.read().installations['cindy-custom']).toMatchObject({
       source: 'local-market',
       sourceKey: 'local:/tmp/team-lib',
@@ -820,9 +777,6 @@ describe('PluginMarketLedger', () => {
   it('does not let a stale custom record shadow a newer server record for the same ghostId', () => {
     const h = harness();
     const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
-    // 降级窗口:新版装过自定义 X(记录在 custom 账本)→ 降级后旧版卸载它并从
-    // 服务端装了同 ghostId(只写主账本)→ 升级回来。custom 账本里的陈旧记录若
-    // 无条件覆盖,服务端安装会被错误归属给自定义来源,并允许该来源提供更新。
     fs.mkdirSync(path.dirname(h.filePath), { recursive: true });
     fs.writeFileSync(
       customPath,
@@ -856,7 +810,6 @@ describe('PluginMarketLedger', () => {
 
     expect(h.ledger.read().installations['cindy-x']).toMatchObject({ source: 'market' });
 
-    // 反向仍成立:custom 记录更新(正常使用中主账本残留陈旧 server 记录)时 custom 胜。
     fs.writeFileSync(
       h.filePath,
       JSON.stringify({
@@ -878,7 +831,6 @@ describe('PluginMarketLedger', () => {
   it('migrates stray custom records out of the main ledger on the next write', () => {
     const h = harness();
     const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
-    // 早期开发版把自定义记录直接写进了主账本。
     fs.mkdirSync(path.dirname(h.filePath), { recursive: true });
     fs.writeFileSync(
       h.filePath,
@@ -895,7 +847,6 @@ describe('PluginMarketLedger', () => {
       }),
     );
 
-    // 读取兼容合并;任意一次写入即按 source 归位。
     expect(h.ledger.read().installations['cindy-custom']).toBeDefined();
     h.ledger.upsertInstallation(record({ ghostId: 'cindy-server', source: 'market' }));
 
@@ -1064,15 +1015,6 @@ it('keeps a pending local uninstall valid after reporting-root backfill without 
   expect(ledger.installationForPlugin(captured)).toMatchObject({ installed: false, serverRoot: 'https://original' });
 });
 
-/* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：账本内容验正解析复用，不跳过读盘且立即感知外部篡改/损坏/删除）
- * - 生产入口与可观察结果：PluginMarketLedger.lookupInstallationForAuthorization 重复读同一账本时仍新鲜读盘、但复用已验正的解析结果
- *   （JSON.parse 次数不再增长）；同长度原地篡改、写坏 JSON 或删除文件时立即失效并反映最新磁盘状态；返回记录深度冻结不可被外部污染。
- * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3（绝不凭 mtime/inode/时间窗口跳过验盘）。
- * - 现有覆盖缺口：此前无账本解析复用与同长度篡改即时失效断言。
- * - 最小失败输入：连续读取同一账本两次，随后执行冻结后写路径、同长度改写 releaseId、写坏 JSON、删除账本文件。
- * - tier：unit（临时目录，毫秒级）。
- * - 实测耗时：~1.2s（整个 ledger.test.ts 墙钟，单条用例 < 20ms）。
- */
 it('reuses content-verified parsed ledger files without skipping disk reads and invalidates on same-length tamper, corruption, or deletion', () => {
   const { ledger, filePath } = harness();
   ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
@@ -1093,7 +1035,6 @@ it('reuses content-verified parsed ledger files without skipping disk reads and 
     expect(readSpy).toHaveBeenCalled();
     expect(parseSpy).not.toHaveBeenCalled();
 
-    // 缓存命中返回深度冻结记录后，紧接着执行真实写路径不能因冻结对象抛出 TypeError。
     expect(ledger.backfillServerRoot(first.record, 'https://market.example')).toBe(true);
     const afterBackfill = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
     expect(afterBackfill.kind).toBe('found');
@@ -1103,7 +1044,6 @@ it('reuses content-verified parsed ledger files without skipping disk reads and 
     ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
     parseSpy.mockClear();
 
-    // 同长度原地改写文件（保持字节长度不变）：必须立即感知并重新解析。
     const raw = fs.readFileSync(filePath, 'utf8');
     const tampered = raw.replace('rel-1000', 'rel-2000');
     expect(tampered.length).toBe(raw.length);
@@ -1114,11 +1054,9 @@ it('reuses content-verified parsed ledger files without skipping disk reads and 
     if (afterTamper.kind === 'found') expect(afterTamper.record.releaseId).toBe('rel-2000');
     expect(parseSpy).toHaveBeenCalledTimes(1);
 
-    // 写坏文件：必须立即返回 invalid，不得沿用旧缓存。
     fs.writeFileSync(filePath, '{corrupt', 'utf8');
     expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
 
-    // 删除文件：必须立即返回 absent。
     fs.rmSync(filePath, { force: true });
     expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'absent' });
   } finally {
@@ -1127,9 +1065,6 @@ it('reuses content-verified parsed ledger files without skipping disk reads and 
   }
 });
 
-// Production ledger persistence/projection, configuration-and-overrides §2.
-// Existing tests lack optional default policy facts. Minimal input: an old installed row.
-// Unit: isolated temp ledger, no network; timing recorded in delivery report.
 it('persists default-install changes without changing release identity and snapshots account opt-outs', () => {
   const { ledger, filePath } = harness();
   const old = record({ namespace: null });
@@ -1150,7 +1085,6 @@ it('persists default-install changes without changing release identity and snaps
   fs.writeFileSync(filePath, JSON.stringify(raw));
   expect(snapshot.isCurrent()).toBe(false);
   expect(snapshot.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);
-  // The uninstall captured the row before the policy-only flip.
   expect(ledger.markRemovedRecordIfUnchanged(current, 'account')).toBe(true);
   expect(ledger.installationForPlugin(old)).toMatchObject({ installed: false, defaultInstall: false });
   expect(ledger.isDefaultInstallSuppressed('account', old.pluginId)).toBe(true);

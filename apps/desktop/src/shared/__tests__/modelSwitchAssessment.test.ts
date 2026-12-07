@@ -65,7 +65,7 @@ describe('assessModelSwitchContext', () => {
   it('below 70% → ok', () => {
     expect(
       assessModelSwitchContext({ contextTokens: 139_000, targetContextWindow: 200_000 }),
-    ).toEqual({ level: 'ok', projectedPct: 70 }); // 69.5% ratio < 0.7, pct rounds to 70
+    ).toEqual({ level: 'ok', projectedPct: 70 });
   });
 
   it('70% up to danger threshold → warn', () => {
@@ -74,7 +74,7 @@ describe('assessModelSwitchContext', () => {
     ).toEqual({ level: 'warn', projectedPct: 70 });
     expect(
       assessModelSwitchContext({ contextTokens: 179_000, targetContextWindow: 200_000 }),
-    ).toEqual({ level: 'warn', projectedPct: 90 }); // 89.5% < default 90 threshold
+    ).toEqual({ level: 'warn', projectedPct: 90 });
   });
 
   it('danger threshold (default 90) up to 100% → danger', () => {
@@ -96,7 +96,6 @@ describe('assessModelSwitchContext', () => {
   });
 
   it('uses user auto-compact threshold as the danger boundary', () => {
-    // 75% 阈值: 150K/200K 恰好命中 danger
     expect(
       assessModelSwitchContext({
         contextTokens: 150_000,
@@ -104,7 +103,6 @@ describe('assessModelSwitchContext', () => {
         autoCompactThresholdPct: 75,
       }),
     ).toEqual({ level: 'danger', projectedPct: 75 });
-    // 同占用在默认 90 阈值下只是 warn
     expect(
       assessModelSwitchContext({ contextTokens: 150_000, targetContextWindow: 200_000 }),
     ).toEqual({ level: 'warn', projectedPct: 75 });

@@ -177,9 +177,6 @@ function creditUsageFixture(available = '7') {
   };
 }
 
-// Unit, engineering-conventions §3.2 & server-channel-review: acquire -> real collector -> balance read.
-// Existing tests only checked 429 vs 404, missing 503/5xx/network amplification where a failing
-// server got hit twice per rebuild (/credit-usage then /balance). Only 404/405/501 may fall back.
 it.each([
   { statusCode: 429, fallback: false },
   { statusCode: 503, fallback: false },
@@ -208,11 +205,8 @@ it.each([
   } finally { release(); }
 });
 
-// Unit, server-channel-review: production 503 storm on ios12-mac_mini_m1 sent 10 rounds (20 GETs)
-// in 32s because failed balance reads set no cooldown while usage broadcasts kept triggering rebuilds.
-// Minimal failing input: one 503 followed by repeated usage broadcasts within 32s, then backoff & recovery.
 it('backs off exponentially with jitter after 503 and resets cooldown after recovery', async () => {
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5); // +10% jitter -> 33s, 66s
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
   mocks.auth.user.membershipKind = 'personal';
   mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
     readUsage: async () => null, activities: () => [],
@@ -227,39 +221,32 @@ it('backs off exponentially with jitter after 503 and resets cooldown after reco
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.balanceFetch.mock.calls.map(([path]) => path)).toEqual(['/api/model-access/credit-usage']);
 
-    // Simulate 9 more rebuild triggers across 30s (within the 33s first backoff window).
     for (let i = 0; i < 9; i++) {
       await vi.advanceTimersByTimeAsync(2_600);
       await triggerUsageRebuild();
     }
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
 
-    // Advance past 33s first backoff -> 2nd attempt fires and gets 503 -> backs off 66s.
     await vi.advanceTimersByTimeAsync(6_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
 
-    // Still inside 66s second backoff at +60s -> blocked.
     await vi.advanceTimersByTimeAsync(60_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
 
-    // Advance past 66s -> 3rd attempt succeeds, populating balance and resetting backoff.
     mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('12'));
     await vi.advanceTimersByTimeAsync(6_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(3);
     expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
 
-    // After normal closed freshness expires (10 min), a new 503 starts fresh at 33s (not 132s)
-    // and keeps showing the last known balance while backed off.
     mocks.balanceFetch.mockRejectedValueOnce(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(4);
     expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
 
-    // Inside fresh 33s window -> skipped; past 33s -> retries (proving backoff reset on recovery).
     await vi.advanceTimersByTimeAsync(30_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(4);
@@ -273,7 +260,6 @@ it('backs off exponentially with jitter after 503 and resets cooldown after reco
   }
 });
 
-// Unit, server-channel-review: a server Retry-After longer than local backoff must govern cooldown.
 it('respects a server Retry-After longer than local balance backoff', async () => {
   const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
   mocks.auth.user.membershipKind = 'personal';
@@ -304,10 +290,8 @@ it('respects a server Retry-After longer than local balance backoff', async () =
   }
 });
 
-// Unit, PR #14306 Codex review: repeated explicit refreshes rejected locally by the shared
-// Retry-After gate never hit the server and must not escalate local exponential backoff.
 it('does not escalate balance backoff on transport-gated manual refreshes or shared deadlines', async () => {
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // 30s -> 60s -> 120s ...
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
   mocks.auth.user.membershipKind = 'personal';
   mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
     readUsage: async () => null, activities: () => [],
@@ -318,7 +302,6 @@ it('does not escalate balance backoff on transport-gated manual refreshes or sha
   };
   const release = overview.acquire();
   try {
-    // 1. Initial physical 503 with 45s Retry-After sets failures=1 and retryAt=+45s.
     const deadline = Date.now() + 45_000;
     mocks.balanceFetch.mockRejectedValueOnce(
       Object.assign(new Error('请求失败 (503)'), { statusCode: 503, retryAt: deadline }),
@@ -326,7 +309,6 @@ it('does not escalate balance backoff on transport-gated manual refreshes or sha
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
 
-    // 2. Five repeated manual refreshes during the 45s window are transport-gated before HTTP.
     mocks.balanceFetch.mockRejectedValue(
       Object.assign(new Error('Credit usage is temporarily unavailable'), {
         statusCode: 503, retryAt: deadline, transportGated: true,
@@ -339,16 +321,12 @@ it('does not escalate balance backoff on transport-gated manual refreshes or sha
     }
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(6);
 
-    // 3. Ordinary rebuild right after the 45s Retry-After expires must immediately retry
-    // (previously the 5 gated refreshes escalated retryAtMs up to the 10-minute cap).
     mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('14'));
     await vi.advanceTimersByTimeAsync(20_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(7);
     expect(overview.latest()?.input.sources.filter(source => source.kind === 'balance')).toHaveLength(1);
 
-    // 4. Symmetric path: first encounter is transport-gated by another reader's 15s Retry-After.
-    // Wait only the 15s server deadline, and keep failure count at 0 until a physical failure occurs.
     const sharedDeadline = Date.now() + 10 * 60_000 + 15_000;
     mocks.balanceFetch.mockRejectedValueOnce(
       Object.assign(new Error('Credit usage is temporarily unavailable'), {
@@ -359,7 +337,6 @@ it('does not escalate balance backoff on transport-gated manual refreshes or sha
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(8);
 
-    // Blocked at +10s, probes at +15s (not +30s). If that physical probe fails, next backoff is 30s (step 1).
     await vi.advanceTimersByTimeAsync(10_000);
     await triggerUsageRebuild();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(8);
@@ -379,9 +356,8 @@ it('does not escalate balance backoff on transport-gated manual refreshes or sha
   }
 });
 
-// Unit: concurrent callers for the same account share one in-flight read and one backoff step.
 it('coalesces concurrent balance reads and increments backoff only once per failed attempt', async () => {
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // 30s for 1st failure, 60s for 2nd
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
   mocks.auth.user.membershipKind = 'personal';
   let rejectFetch!: (error: Error) => void;
   mocks.balanceFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFetch = reject; }));
@@ -392,7 +368,6 @@ it('coalesces concurrent balance reads and increments backoff only once per fail
     rejectFetch(Object.assign(new Error('请求失败 (503)'), { statusCode: 503 }));
     expect(await Promise.all([first, second])).toEqual([null, null]);
 
-    // Still backed off at +29s, retries at +30s (proving failure count is 1, not 2).
     expect(await overview['readBalance'](false, Date.now() + 29_000)).toBeNull();
     expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
     mocks.balanceFetch.mockResolvedValueOnce(creditUsageFixture('8'));
@@ -404,7 +379,6 @@ it('coalesces concurrent balance reads and increments backoff only once per fail
   }
 });
 
-// Unit: account/realm/endpoint switch, sign-out and manual refresh must not stay stuck in old cooldown.
 it.each(['account', 'realm', 'endpoint', 'sign-out', 'manual-refresh'] as const)(
   'clears or bypasses balance 503 cooldown immediately on %s',
   async trigger => {
@@ -452,8 +426,6 @@ it.each(['account', 'realm', 'endpoint', 'sign-out', 'manual-refresh'] as const)
   },
 );
 
-// Same public collection path: a generation change during credit reading must
-// stop the old collection before it asks /balance using the newer account state.
 it('does not fall back to balance after the account generation changes during a credit read', async () => {
   mocks.auth.user.membershipKind = 'personal';
   let reject!: (reason: Error) => void;
@@ -472,7 +444,6 @@ it('does not fall back to balance after the account generation changes during a 
   } finally { release(); }
 });
 
-// Unit (#13776): pausing an account changes its pool without changing the engine catalog.
 it('removes a paused plugin account from the live overview on its pool notification', async () => {
   const providerId = 'acp-plugin:agy:agy';
   mocks.pluginEngines = [{ key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
@@ -495,8 +466,6 @@ it('removes a paused plugin account from the live overview on its pool notificat
   expect(mocks.pluginAccountListeners.size).toBe(0);
 });
 
-// Unit #14837: the real overview collector must repaint on evidence alone, even though
-// the reserved lease already exists and neither the task list nor usage accounting emits.
 it('coalesces plugin model evidence notifications into one overview and widget update', async () => {
   const providerId = 'acp-plugin:multi:pool';
   mocks.pluginEngines = [{ key: 'multi:pool', providerId, ghostId: 'multi', harnessId: 'pool', name: 'MultiPool',
@@ -528,11 +497,6 @@ it('coalesces plugin model evidence notifications into one overview and widget u
   expect(mocks.pluginQuotaModelListeners.size).toBe(0);
 });
 
-// #10110 review, unit: real native refresh message -> overview -> collector ->
-// panel/widget. A cached DTO alone never exercises the explicit-refresh path;
-// runtime.test.ts separately covers the real 30s/180s cache and native reads.
-// #10405 extends the same user entry to a named target; readPool only accepts kinds,
-// so the old overview gate discarded it before the collector could show its accounts.
 it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the native refresh button', async providerId => {
   mocks.pool = { providerId, kind: 'openai', configured: true, strategy: 'rotate', accounts: [{
     id: 'extra', paused: false, limit: 4, weight: 1, directory: '/fixture/extra', running: 0,
@@ -560,9 +524,6 @@ it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the 
   service.stop();
 });
 
-// #10110, unit: the real overview -> collector -> panel/widget projection must react to
-// account changes. Earlier tests mocked the collector and only covered ledger invalidation.
-// Minimal input: one pooled account changes its quota, then is removed during a read.
 it('refreshes pooled quota in panel and widgets and rejects a read overtaken by account removal', async () => {
   mocks.pool = { providerId: 'openai', configured: true, strategy: 'rotate', accounts: [{
     id: 'extra', paused: false, limit: 4, weight: 1, directory: '/fixture/extra', running: 0,
@@ -601,7 +562,6 @@ it('refreshes pooled quota in panel and widgets and rejects a read overtaken by 
   expect(mocks.poolListeners.size).toBe(0);
 });
 
-// Unit: unread updates bypass slow usage collection, survive rebuilds and detach on stop.
 it('updates the native count immediately while a usage rebuild is still pending', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   const collected = emptyMenubarInputs(Date.now(), 'Fixture');
@@ -635,7 +595,6 @@ function activity(sessionId: string): AgentIslandSessionSnapshot {
   };
 }
 
-// Unit: the old count-only subscription misses content changes and cannot route remote companions.
 it('updates same-count unread content immediately and opens through the island handoff', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [activity('remote-companion')];
@@ -656,7 +615,6 @@ it('updates same-count unread content immediately and opens through the island h
   service.stop();
 });
 
-// Unit: privacy applies to live message previews as well as the older usage list.
 it('masks companion names and message bodies in privacy mode', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [{ ...activity('companion'), companion: { name: 'Private name', hue: 'blue', glyph: 'P', glyphIsInitial: true } }];
@@ -672,12 +630,9 @@ it('masks companion names and message bodies in privacy mode', async () => {
   service.stop();
 });
 
-/** Who the last published view says is controlling this computer, as its device rows name them. */
 const controllingNames = () => (mocks.publish.mock.lastCall?.[0] as MenubarView | undefined)?.devices
   ?.filter(row => row.controlling).map(row => row.name);
 
-// Unit regression: dev builds forced the native indicator on with no controllers.
-// Existing coverage only used packaged builds; exercise the published state in both modes.
 it.each([true, false])('lights only for active controllers and clears on exit (packaged=%s)', async (isPackaged) => {
   mocks.app.isPackaged = isPackaged;
   const service = new MenubarService({ openNewTask() {}, overview });
@@ -710,17 +665,10 @@ it.each([true, false])('lights only for active controllers and clears on exit (p
   expect(mocks.publish).not.toHaveBeenCalled();
   subscriptions.clearController('mac');
   service.refreshControlState();
-  // No directory was read and nothing controls this computer: no device chip.
   expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, devices: [] }));
   service.stop();
 });
 
-// 2026-12-05 owner request (the remote-control strip leaves the overview for a header device chip),
-// unit: real QuotaPanelController -> overview -> device directory. The chip and its page list the
-// account's devices from the directory the overview already reads for shared quota, so they add no
-// server read; another person's share device stays out, and Hide personal information names each
-// device by its kind. Minimal input: this computer, a phone, an offline PC and a share host; then
-// every directory read failing for half an hour.
 it('lists the account devices from the directory the overview already reads', async () => {
   overview = new QuotaOverviewService();
   mocks.deviceLink = true;
@@ -728,7 +676,6 @@ it('lists the account devices from the directory the overview already reads', as
     deviceId, name, platform: 'darwin', appVersion: null, lastSeenAt: null, online: true, busy: false,
     remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
   });
-  // Phones and tablets report no model (mobile hello has no deviceInfo); only names tell a tablet.
   const devices = [
     device('pc', 'Office PC', { platform: 'win32', online: false, lastSeenAt: new Date(Date.now() - 3_600_000).toISOString() }),
     device(providerShareHostPeer('share-one', 'host'), 'Friend’s Mac'),
@@ -753,15 +700,12 @@ it('lists the account devices from the directory the overview already reads', as
     expect.objectContaining({ id: 'ipad', name: 'Kitchen', kind: 'tablet', system: 'iPadOS' }),
     expect.objectContaining({ id: 'pc', name: 'Office PC', system: 'Windows', online: false, lastSeenAtMs: Date.now() - 3_600_000 }),
   ]);
-  // 2026-12-05 owner report: the page ignored the icons chosen in Cindy. A push from the main window
-  // reaches the open panel at once, without waiting for the next build.
   const phoneIcon = () => published.at(-1)?.devices?.find(row => row.id === 'phone')?.icon;
   expect(phoneIcon()).not.toBe('preset:rocket');
   acceptMenubarDeviceIconPrefs({ dataOwnerId: 'owner', ownerGeneration: 1, icons: { phone: 'rocket' }, cloudIds: [] }, { dataOwnerId: 'owner', generation: 1 });
   refreshQuotaPanelsControlState();
   expect(phoneIcon()).toBe('preset:rocket');
   expect(published.at(-1)?.deviceIcons?.['preset:rocket']).toMatch(/^<svg /);
-  // A new picture keeps the row's key (`image:phone`); only the icon table changes.
   for (const fill of ['A', 'B']) {
     const picture = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw${fill.repeat(44)}`;
     acceptMenubarDeviceIconPrefs({ dataOwnerId: 'owner', ownerGeneration: 1, icons: { phone: picture }, cloudIds: [] }, { dataOwnerId: 'owner', generation: 1 });
@@ -774,14 +718,10 @@ it('lists the account devices from the directory the overview already reads', as
   expect(published.at(-1)?.devices?.map(row => row.kind)).toEqual(['computer', 'phone', 'tablet', 'tablet', 'computer']);
   expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC|Kitchen|Galaxy/);
   expect(mocks.listDevices).toHaveBeenCalledTimes(1);
-  // Review (2026-12-05): a cached directory whose source window had already ended (budget 0) was
-  // stamped as freshly read and shown for another 20 minutes.
   mocks.listDevices.mockResolvedValue({ devices, stale: true, displayBudget: { remainingMs: 0 } });
   await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
   expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
   expect(published.at(-1)?.devices).toEqual([]);
-  // Review (2026-12-05): the remainder is what is left when the read returns; counting it from the
-  // request start hid a directory whose read took longer than its remaining window.
   let slowReadPublish = -1;
   mocks.listDevices.mockImplementation(() => new Promise(resolve => {
     setTimeout(() => {
@@ -792,12 +732,9 @@ it('lists the account devices from the directory the overview already reads', as
   await vi.advanceTimersByTimeAsync(11 * 60_000);
   expect(slowReadPublish).toBeGreaterThan(0);
   expect(published[slowReadPublish]?.devices).toHaveLength(5);
-  // The slow read moved the overview's next read to its next 5-minute build past the interval.
   mocks.listDevices.mockResolvedValue({ devices });
   await vi.advanceTimersByTimeAsync(15 * 60_000);
   expect(published.at(-1)?.devices).toHaveLength(5);
-  // Review (2026-12-05): reads failing for good (this computer offline) kept republishing the last
-  // directory, so the chip went on counting devices as online. Past two closed-panel reads it goes.
   const calls = mocks.listDevices.mock.calls.length;
   mocks.listDevices.mockRejectedValue(new Error('offline'));
   await vi.advanceTimersByTimeAsync(31 * 60_000);
@@ -865,8 +802,6 @@ it('rebuilds when finite quota arrives after invalidation cached a temporary nul
   service.stop();
 });
 
-// Regression: the widgets only had data while the macOS panel ran, so other platforms and a
-// disabled panel answered nothing. A request alone now collects, then stops after its lease.
 it('answers a widget request with no panel running and stops collecting when the lease ends', async () => {
   mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
   const pending = readUsageWidgetSnapshot();
@@ -877,7 +812,6 @@ it('answers a widget request with no panel running and stops collecting when the
   expect(getQuotaOverviewService().latest()).toBeNull();
 });
 
-// Regression: a build is the account's data; after a switch a phone must get nothing rather than it.
 it('never serves a build read for the previous account', async () => {
   mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
   const pending = readUsageWidgetSnapshot();
@@ -896,13 +830,6 @@ it('never serves a build read for the previous account', async () => {
   }
 });
 
-// #11277 review (hidden card kept reading), engineering-conventions §8.3, unit: real
-// QuotaPanelController -> overview -> collector and share reader. The Windows tray card shows
-// nothing while closed, yet it held the overview from prewarm on, so quota and received shares
-// were read for as long as the app ran; cases above only cover the always-visible macOS item.
-// Minimal input: start a closed card, wait, open, close. The low-quota alert is raised from
-// background builds, so it is the one reader a closed card has. Without a hold there is no build,
-// which a token refresh used to take for an owner change and blank the first frame.
 it.each([{ lowAlert: false }, { lowAlert: true }])('a closed hover card reads for its first frame, then only while open or for the alert (lowAlert $lowAlert)', async ({ lowAlert }) => {
   mocks.settings = { lowAlert };
   overview = new QuotaOverviewService();
@@ -927,11 +854,6 @@ it.each([{ lowAlert: false }, { lowAlert: true }])('a closed hover card reads fo
   panel.stop();
 });
 
-// #11277 review (hover re-requests the server), server-channel-review, unit: real
-// QuotaPanelController -> overview -> share reader and reader of the other computers. The card
-// opens when the pointer rests on the tray icon, and every opening refreshed all sources, so
-// sweeping the pointer along the taskbar set the request rate. Minimal input: five openings a
-// few seconds apart, then one a minute later. Openings inside a minute must reuse the readings.
 it('refreshes a hover card at most once a minute however often the pointer reopens it', async () => {
   mocks.settings = { lowAlert: false };
   overview = new QuotaOverviewService();
@@ -961,9 +883,6 @@ it('refreshes a hover card at most once a minute however often the pointer reope
   panel.stop();
 });
 
-// 2026-11-16 user decision: received shares are a standard overview source, so the panel,
-// phone widgets and model groups read one copy. Real panel -> overview -> reader; the old
-// contract kept them panel-only, which left the widget and model-group routing without them.
 it('collects authorized shared quota into the overview for every consumer and drops a revoked share at once', async () => {
   const response = { version: 1, capabilities: { quota: true, usage: false },
     status: { quota: 'ready', usage: 'disabled' }, usage: null,
@@ -978,7 +897,6 @@ it('collects authorized shared quota into the overview for every consumer and dr
   const service = new MenubarService({ openNewTask() {}, overview });
   service.init();
   await vi.advanceTimersByTimeAsync(0);
-  // Collected with the panel closed, into the overview itself.
   expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
   expect(overview.latest()?.input.sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', providerId: 'anthropic' }));
   expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '82' }));
@@ -987,12 +905,10 @@ it('collects authorized shared quota into the overview for every consumer and dr
   });
   expect(buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources)
     .toContainEqual(expect.objectContaining({ id: 'share:share-one', logo: 'claude' }));
-  // Background cadence matches the other computers' reads, not the old 5s panel poll.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
-  // Opening the panel reads at once; a refresh keeps the detail mounted until the reply.
   mocks.onHelperMessage?.({ type: 'panel', open: true });
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(3);
@@ -1001,30 +917,24 @@ it('collects authorized shared quota into the overview for every consumer and dr
   const beforeRefresh = mocks.publish.mock.calls.length;
   mocks.onHelperMessage?.({ type: 'refresh' });
   await vi.advanceTimersByTimeAsync(400);
-  // The helper resets .detail to .main if any intermediate publication removes this id.
   for (const [view] of mocks.publish.mock.calls.slice(beforeRefresh)) {
     expect(view.details['share:share-one']).toBeDefined();
   }
   finishRefresh(response);
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.publish.mock.lastCall?.[0].details['share:share-one']).toBeDefined();
-  // Revocation removes it from the overview and the panel without waiting for a collection.
   mocks.sharedRead.mockRejectedValueOnce(new Error('access denied'));
   mocks.sharedAccessEpoch++;
   mocks.sharedChanged?.();
   expect(overview.latest()?.input.sources).not.toContainEqual(expect.objectContaining({ id: 'share:share-one' }));
   expect(mocks.publish.mock.lastCall?.[0].details['share:share-one']).toBeUndefined();
   service.stop();
-  // Released overview: no listener, no further reads.
   expect(mocks.sharedChanged).toBeNull();
   const calls = mocks.sharedRead.mock.calls.length;
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(calls);
 });
 
-// #10851 review (P1): a model group starting the overview cold took the first collection,
-// published before the share batch, so that one pick ranked the share as unknown. The same
-// bounded wait now covers the share batch; a reply slower than the wait still returns on time.
 it.each([[500, true], [5_000, false]])('waits for the share batch within the fresh() limit (reply %ims)', async (delayMs, included) => {
   mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
   mocks.sharedRead.mockImplementation(() => new Promise(done => setTimeout(() => done({ version: 1,
@@ -1041,9 +951,6 @@ it.each([[500, true], [5_000, false]])('waits for the share batch within the fre
   await vi.advanceTimersByTimeAsync(60_000);
 });
 
-// Unit regression for provider-sharing §7.5: the reader cleared memory on auth changes,
-// but a null overview suppressed the native update. Hold an old collection unresolved.
-// A pending boundary always starts with the real invalidation signal ('session-invalidated').
 it.each(['logout', 'owner', 'session-invalidated'])('clears the presented share immediately on %s while overview is unavailable', async kind => {
   const collected = emptyMenubarInputs(Date.now(), 'Fixture');
   mocks.collect.mockResolvedValue(collected);
@@ -1065,7 +972,6 @@ it.each(['logout', 'owner', 'session-invalidated'])('clears the presented share 
     await vi.advanceTimersByTimeAsync(400);
     expect(finishOverview).toBeDefined();
     if (kind === 'session-invalidated') {
-      // Real synchronous boundary signal: no synthetic auth/share notification or owner change.
       const reads = mocks.sharedRead.mock.calls.length;
       releaseBoundary = beginAppSessionBoundary();
       expect(mocks.sharedRead).toHaveBeenCalledTimes(reads);
@@ -1093,9 +999,6 @@ it.each(['logout', 'owner', 'session-invalidated'])('clears the presented share 
   }
 });
 
-// Unit: QuotaOverviewService must collect plugin engine usage, bypass its cache on explicit
-// refresh, react to engine changes, project into widget snapshots, and preselect the plugin
-// engine when the panel's detail CTA is clicked.
 it('collects, refreshes and launches plugin engine quota sources through the overview and panel controller', async () => {
   mocks.pluginEngines = [{
     key: 'dsh:dsh',
@@ -1153,10 +1056,6 @@ it('collects, refreshes and launches plugin engine quota sources through the ove
   expect(mocks.pluginEngineListeners.size).toBe(0);
 });
 
-/* 测试价值：QuotaOverviewService 此前未订阅供应商展示名变更，设置页重命名供应商后菜单栏仍停留在旧的邮箱前缀。
- * 真实入口：MenubarService + QuotaOverviewService -> collectMenubarInputs -> buildMenubarView / buildUsageWidgetSnapshot。
- * 可观察结果：触发 onProviderPresentationChanged 后菜单栏与小组件立即从邮箱前缀切换为自定义名称，恢复默认后回到邮箱前缀，停止后退订监听。
- * 最小失败输入：单账号池 pricky@gmail.com 重命名供应商为 Work OpenAI 再恢复默认。tier：unit。 */
 it('rebuilds menu bar and widget labels immediately when a subscription provider is renamed or reset', async () => {
   mocks.pool = {
     providerId: 'openai',
@@ -1220,10 +1119,6 @@ it('rebuilds menu bar and widget labels immediately when a subscription provider
   expect(mocks.presentationListeners.size).toBe(0);
 });
 
-/* 测试价值：面板关闭时远端电脑与接收分享的配额缓存长达 10 分钟，撞配额横幅需要按 maxRemoteAgeMs 同时刷新两类远端读数而不重复打余额接口，且 updateShared 与并发重建期间不得丢弃 routing 快照。
- * 真实入口：QuotaOverviewService.acquire -> isRemoteStale / fresh(timeoutMs, { maxRemoteAgeMs }) -> SharedQuotaReader + collectMenubarInputs。
- * 可观察结果：初始读入分享后 build.routing 含 share:share-one；2 分钟后 isRemoteStale(60_000) 为 true；fresh(..., { maxRemoteAgeMs: 60_000 }) 同时刷新远端设备列表与接收分享、不重打 balanceFetch，并在有非覆盖重建进行中时仍触发覆盖刷新。
- * 最小失败输入：开启 Device Link + 1 个有效接收分享，推进 2 分钟后分别测试空闲与重建进行中调用 fresh(2_000, { maxRemoteAgeMs: 60_000 })。tier：unit。 */
 it('refreshes stale remote peers and received shares via fresh({ maxRemoteAgeMs }) without invalidating warm balance cache and preserves routing', async () => {
   const sharePayload = (remainingPercent: number) => ({
     version: 1,
@@ -1276,7 +1171,6 @@ it('refreshes stale remote peers and received shares via fresh({ maxRemoteAgeMs 
       { id: 'share:share-one', windows: [{ usedPercent: 100 }] },
     ]);
 
-    // While a non-override rebuild is already in flight, fresh({ maxRemoteAgeMs }) queues an immediate follow-up override rebuild.
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     mocks.sharedRead.mockResolvedValueOnce(sharePayload(50));
     let releaseSlowCollect!: () => void;
@@ -1301,13 +1195,6 @@ it('refreshes stale remote peers and received shares via fresh({ maxRemoteAgeMs 
   }
 });
 
-// 2026-12-06 auto triage (fingerprint 84885d813b13dea5), unit: real overview -> remote reader ->
-// device-link invoke, and the route catalog refresh the panel's merged providers come from. With the
-// panel closed all night, every background rebuild (usage broadcasts from running tasks) asked the
-// other computers for their model catalogs again once a minute, and a computer that stayed online
-// but unreadable was re-read every minute; the Mac Studio sent ~2,500 such reads and logged 3.8 MB
-// in 12 hours. Minimal input: one online computer whose catalog read times out, a usage broadcast
-// every 20s, then the panel opening and closing.
 const QUOTA_PEER: DeviceLinkDeviceView = {
   deviceId: 'peer', name: 'Peer', platform: 'darwin', appVersion: '0.0.0', lastSeenAt: null, online: true, busy: false,
   remoteControlEnabled: true, controlEnabled: true, isSelf: false,
@@ -1339,7 +1226,6 @@ it('backs off remote reads that keep failing and reads other computers at the cl
   try {
     await vi.advanceTimersByTimeAsync(0);
     expect(peerCatalogReads()).toBe(1);
-    // 1, 2, 4, 8 minutes, then the closed-panel cadence; broadcasts inside a window read nothing.
     const readsAt = [] as number[];
     for (let minute = 1; minute <= 60; minute++) {
       const before = peerCatalogReads();
@@ -1347,11 +1233,9 @@ it('backs off remote reads that keep failing and reads other computers at the cl
       if (peerCatalogReads() > before) readsAt.push(minute);
     }
     expect(readsAt).toEqual([2, 4, 8, 16, 26, 36, 46, 56]);
-    // Every background rebuild accepts route catalogs as old as the closed-panel cadence.
     expect(routeAges.length).toBeGreaterThan(100);
     expect(new Set(routeAges)).toEqual(new Set([10 * 60_000]));
 
-    // Opening the panel reads at once and retries at the panel's one-minute cadence while it stays open.
     routeAges.length = 0;
     const opened = peerCatalogReads();
     overview.setInteractive(true);
@@ -1360,7 +1244,6 @@ it('backs off remote reads that keep failing and reads other computers at the cl
     await vi.advanceTimersByTimeAsync(3 * 60_000 + 1_000);
     expect(peerCatalogReads()).toBe(opened + 4);
     expect(new Set(routeAges)).toEqual(new Set([60_000]));
-    // Closing it resumes the backoff where it was rather than starting over at a minute.
     overview.setInteractive(false);
     const closed = peerCatalogReads();
     await broadcastUsageFor(9 * 60_000);
@@ -1382,7 +1265,6 @@ it('restarts the remote backoff on an explicit refresh and stops retrying once a
     await vi.advanceTimersByTimeAsync(0);
     await broadcastUsageFor(16 * 60_000 + 2_000);
     expect(peerCatalogReads()).toBe(5);
-    // Explicit refresh: reads now and the next retry is a minute away again.
     routeAges.length = 0;
     overview.refresh(true);
     await vi.advanceTimersByTimeAsync(0);
@@ -1391,7 +1273,6 @@ it('restarts the remote backoff on an explicit refresh and stops retrying once a
     await vi.advanceTimersByTimeAsync(61_000);
     expect(peerCatalogReads()).toBe(7);
 
-    // The computer answers: the retry ends and the next read waits for the closed-panel cadence.
     mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
       channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
     await vi.advanceTimersByTimeAsync(121_000);
@@ -1401,14 +1282,12 @@ it('restarts the remote backoff on an explicit refresh and stops retrying once a
     await broadcastUsageFor(2 * 60_000);
     expect(peerCatalogReads()).toBe(9);
 
-    // A release while a failed read waits for its retry leaves nothing behind.
     mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
     await broadcastUsageFor(9 * 60_000 + 30_000);
     expect(peerCatalogReads()).toBe(10);
     release();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(peerCatalogReads()).toBe(10);
-    // Collecting again (or for another account) starts without the old backoff.
     release = overview.acquire();
     await vi.advanceTimersByTimeAsync(0);
     expect(peerCatalogReads()).toBe(11);
@@ -1422,7 +1301,6 @@ it('reads at once when another computer\'s quota resets inside the backoff, keep
   mocks.deviceLink = true;
   mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
   mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
-  // A computer still shown from its last reading, whose weekly window resets 20 minutes from now.
   const resetsAtMs = Date.now() + 20 * 60_000;
   registerMenubarRouteCatalogRefresh(async () => undefined);
   mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
@@ -1439,11 +1317,9 @@ it('reads at once when another computer\'s quota resets inside the backoff, keep
   try {
     await vi.advanceTimersByTimeAsync(0);
     await broadcastUsageFor(16 * 60_000 + 2_000);
-    // 0, 2, 4, 8, 16 minutes; the next retry is due at 26.
     expect(peerCatalogReads()).toBe(5);
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(peerCatalogReads()).toBe(6);
-    // Still failing: the reset read counted as one more failure, so the next retry is 10 minutes on.
     await vi.advanceTimersByTimeAsync(8 * 60_000);
     expect(peerCatalogReads()).toBe(6);
     await vi.advanceTimersByTimeAsync(3 * 60_000);
@@ -1462,7 +1338,6 @@ it('does not carry a read that settles after collection stops into the next coll
     await vi.advanceTimersByTimeAsync(0);
     await broadcastUsageFor(8 * 60_000 + 2_000);
     expect(peerCatalogReads()).toBe(4);
-    // The 16-minute retry hangs; collection stops before it settles as another failure.
     let settle!: (reply: unknown) => void;
     mocks.remoteInvoke.mockImplementationOnce(() => new Promise((done) => { settle = done; }));
     await vi.advanceTimersByTimeAsync(8 * 60_000);
@@ -1470,7 +1345,6 @@ it('does not carry a read that settles after collection stops into the next coll
     release();
     settle({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
     await vi.advanceTimersByTimeAsync(0);
-    // Collecting again reads at once and retries a minute later, not inside the stopped collection's window.
     release = overview.acquire();
     await vi.advanceTimersByTimeAsync(0);
     expect(peerCatalogReads()).toBe(6);

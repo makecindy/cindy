@@ -30,7 +30,6 @@ export function captureHostSshReplyIdentity(ports: HostSshTrustPorts) {
   };
 }
 
-/** Bind each operation to the owner runtime and the hold generation at its start. */
 export function createHostSshAdmission(ports: HostSshTrustPorts) {
   const assertOwner = captureHostSshReplyIdentity(ports);
   return () => {

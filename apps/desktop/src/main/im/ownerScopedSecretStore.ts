@@ -13,8 +13,6 @@ const SECRET_REVISION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}
 const DISCORD_TOKEN = 'discord-bot-token';
 const DISCORD_OWNER = 'discord-owner-user-id';
 const DISCORD_KEY = /^(.*)discord-(?:bot-token|owner-user-id)$/;
-// The old reader can hash the v2 envelope. This non-base64 marker cannot
-// decrypt to a usable token, so a downgraded app starts unbound.
 const DISCORD_LEGACY_TOKEN_MARKER = '!';
 
 interface ImSecretStorePorts {
@@ -35,7 +33,6 @@ interface SecretFile {
 }
 
 function readSecretFile(contents: string): { encrypted: string; versioned: boolean } {
-  // Pre-versioned files contain only base64 ciphertext.
   if (!contents.startsWith('{')) return { encrypted: contents, versioned: false };
   const value = JSON.parse(contents) as Partial<SecretFile> | null;
   if (value?.version !== 2 || typeof value.revision !== 'string' || !SECRET_REVISION.test(value.revision)
@@ -56,7 +53,6 @@ function removeSecretFiles(target: string): void {
   unlinkIfPresent(target);
 }
 
-/** The Desktop and Node backend keep the same owner-scoped records and revision format. */
 export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
   function scopedSecretPath(name: string): string | null {
     if (!SAFE_SECRET_NAME.test(name)) return null;
@@ -70,8 +66,6 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     return target;
   }
 
-  // This record commits the token, recipient and offline flag together. The
-  // per-key format is still readable for profiles without a committed record.
   function readTelegramBinding(file: string): { raw: string; values: TelegramBinding } | null {
     const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!stat) return null;
@@ -99,7 +93,7 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
       check();
       renameSyncWithRetry(temp, file, true);
     } finally {
-      try { unlinkIfPresent(temp); } catch { /* Cleanup cannot change the commit result. */ }
+      try { unlinkIfPresent(temp); } catch { }
     }
   }
 
@@ -122,8 +116,6 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     return true;
   }
 
-  // The old writer replaces this same file on rebind, so upgrading again
-  // reads that legacy pair after the combined ciphertext has been replaced.
   function discordRecord(name: string) {
     const match = DISCORD_KEY.exec(name);
     const target = match && scopedSecretPath(match[1] + DISCORD_TOKEN);
@@ -223,7 +215,7 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
           return record ? { token: record.token, ownerUserId: record.ownerUserId }
             : { token: readLegacySecret(prefix + DISCORD_TOKEN), ownerUserId: readLegacySecret(prefix + DISCORD_OWNER) };
         }
-      } catch { /* An unreadable pair cannot authorize a connection. */ }
+      } catch { }
       return { token: null, ownerUserId: null };
     },
     prepareDiscordBinding(prefix, token, ownerUserId) {
@@ -261,7 +253,6 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
         const target = prepareSecretPath(name);
         if (target) removeKey(name, target);
       } catch {
-        // Legacy callers request best-effort removal.
       }
     },
     removeConfirmed(name) {
@@ -279,7 +270,6 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
   return {
     secrets,
     scopedSecretPath,
-    /** A legacy record keeps its existing outbox identity until its next write. */
     revision(name: string): string {
       const target = scopedSecretPath(name);
       if (!target) throw new Error('IM_ACCOUNT_SCOPE_UNAVAILABLE');

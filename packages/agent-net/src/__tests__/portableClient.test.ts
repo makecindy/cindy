@@ -1,9 +1,3 @@
-/** Production PortableAgentNetClient + native media range reader with real Web
- * Streams and signed fixture identities. Rule: media cancellation/timeout lasts
- * through body consumption, not only headers. The native crypto integration
- * never stalls a Fetch response, so it cannot catch detached abort wiring.
- * Unit tier: no network, disk or native process; fake time only for the deadline.
- */
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -16,8 +10,6 @@ import type { NativeEnginePort } from '../nativeTransport.js';
 
 afterEach(() => vi.useRealTimers());
 
-// App routing protocol, unit: real portable signing/WS handshake and presence
-// serializer. Media tests never sent presence, so dropping metadata was invisible.
 it('sends the App label in portable presence and accepts additive directory metadata', async () => {
   const identity = generateIdentity('app-controller'), { bootstrap } = createPrivateNetwork('App metadata', identity);
   let receive: BinarySocket['onmessage'] = null, ready!: () => void;
@@ -41,8 +33,6 @@ it('sends the App label in portable presence and accepts additive directory meta
   } finally { uplink.close(); }
 });
 
-// 2026-12-01 F1-C: both Node AgentNetClient and PortableAgentNetClient previously rejected >128 delegationRequests
-// with UNTRUSTED_DELEGATION_REQUEST. Verify 129..512 are accepted and 513 is still rejected.
 it('accepts >128 up to 512 delegationRequests in both node and portable clients and rejects >512', async () => {
   const identity = generateIdentity('host-owner'), { bootstrap } = createPrivateNetwork('Delegation batch', identity);
   const now = Date.now();
@@ -70,7 +60,6 @@ it('accepts >128 up to 512 delegationRequests in both node and portable clients 
   const batch513 = Array.from({ length: 513 }, (_, i) => makeRequest(i));
   const devices = [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: false, capabilities: [] }];
 
-  // Portable client validation
   const portable = new PortableAgentNetClient('https://relay.example.test', { identity,
     sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 19).toString('base64url') },
     bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
@@ -79,7 +68,6 @@ it('accepts >128 up to 512 delegationRequests in both node and portable clients 
   expect(portable.trustedDirectory(devices, [], batch200)).toBe(true);
   expect(portable.trustedDirectory(devices, [], batch513)).toBe(false);
 
-  // Node AgentNetClient connect() validation via injected in-memory WebSocket
   const openWith = (delegationRequests: DelegationRequest[]) => {
     const ws = Object.assign(new EventEmitter(), {
       readyState: 1, bufferedAmount: 0,
@@ -158,9 +146,6 @@ it.each(['portable', 'node'] as const)('keeps the %s media deadline armed while 
   } finally { value.stop(); await outcome; }
 });
 
-// #10142 review: real native range consumer on both client transports. Unit tier,
-// fake clock + Web Streams: existing stalled-body tests missed steady slow bytes
-// and direct storage. Three header chunks over 80 seconds are the smallest input.
 const mediaRoutes = (['portable', 'node'] as const).flatMap(kind => [false, true].map(direct => ({ kind, direct })));
 it.each(mediaRoutes)('keeps $kind media alive on slow bytes (direct=$direct)', async ({ kind, direct }) => {
   vi.useFakeTimers();
@@ -218,9 +203,6 @@ it('also cancels an upload acknowledgement whose JSON body stalls after headers'
   } finally { value.stop(); await outcome; }
 });
 
-// Directory fallback receives SDK errors, not ApiError. Previous media coverage
-// never exercised raw Fetch failures or the control request's 10-second deadline.
-// Unit: real request/signing/JSON path with injected Fetch, no I/O or real waits.
 const requestCases = (['portable', 'node'] as const).flatMap(kind => (['headers', 'body'] as const).map(stage => ({ kind, stage })));
 it.each(requestCases)('classifies a $kind network failure during $stage as an unavailable request', async ({ kind, stage }) => {
   const requestFetch = vi.fn<typeof fetch>(async () => {
@@ -288,8 +270,6 @@ it('keeps an owner change terminal when Fetch fails at the same time', async () 
   await expect(value.api.request('GET', '/directory')).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
 });
 
-// Unit: signed PUTs, an in-memory relay and fake time. Existing upload tests missed busy admission,
-// late storage errors, cancellation during backoff and a second peer writing in the same interval.
 it.each([
   [429, 'MEDIA_UPLOAD_BUSY', '1', 1000],
   [503, 'SERVER_CLOSING', 'Wed, 07 Oct 2026 06:00:10 GMT', 1500],
@@ -352,10 +332,6 @@ it.each([
   expect(vi.getTimerCount()).toBe(0);
 });
 
-// Direct media transfer, unit: the relay grants presigned storage requests and the portable client (mobile) must
-// send each chunk to the storage with the Content-MD5 it was granted, confirm progress through the relay (a lost
-// storage reply is not a lost write), read ranges from the storage, and go back to the relay when a cached read
-// is refused. Minimal input: two 5-byte chunks and one 4-byte range. Stub Fetch, no network.
 function directFixture(withMd5 = true,
   intercept?: (url: URL, init: RequestInit, stored: Map<string, Buffer>) => Response | void | Promise<Response | void>) {
   const identity = generateIdentity('direct-owner'), { bootstrap } = createPrivateNetwork('Direct media', identity);
@@ -418,8 +394,6 @@ function directFixture(withMd5 = true,
     block() { blocked = true; }, blockedCalls: () => blockedCalls, relayedReads: () => relayedReads };
 }
 
-// Unit: a grant cannot append. After a storage rejection only the relay's measured offset distinguishes a full,
-// missing or partial append. A failed commit leaves the result unknown. One five-byte chunk after a known prefix.
 it.each([
   ['upload', 429, 0, 'upload upload storage commit', 'helloworld', undefined],
   ['storage', 503, 0, 'upload storage commit upload storage commit', 'helloworld', undefined],
@@ -448,8 +422,6 @@ it.each([
   expect(value.stored.get(id)?.toString()).toBe(bytes);
 });
 
-// Unit: delay just the storage headers. A range must arrive through the relay at 6 s while an upload
-// still has its original 60 s budget. The existing slow-body cases cover progress after headers arrive.
 it.each(['read', 'write'] as const)('bounds the direct %s header wait independently of body progress', async operation => {
   vi.useFakeTimers();
   let storageSignal: AbortSignal | undefined, release!: () => void;
@@ -506,7 +478,6 @@ it('keeps media working through the relay when this network cannot reach the sto
   await expect(upload.api.putMediaChunk(created.id, 5, Buffer.from('world'))).resolves.toEqual({ received: 10, complete: true });
   expect(upload.stored.get('object-1')!.toString()).toBe('helloworld');
   expect(upload.blockedCalls()).toBe(1);
-  // Later uploads from this client do not offer direct transfer for a while.
   await upload.api.createMedia('recipient', 10);
   expect(upload.offers).toEqual([true, false]);
   const download = directFixture();
@@ -526,15 +497,6 @@ it('keeps media on the relay when the client cannot bind chunks with MD5', async
   expect(value.calls).toEqual(['POST relay.example.test/api/agent-net/media', 'PUT relay.example.test/api/agent-net/media/object-1']);
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：PortableAgentNetClient.connect 返回的手机端中转 WebSocket 上行（PortableUplink.send / close）。
- *   底层发送缓冲持续排不空满 1 秒后丢弃新的中转 UDP 封装包（不再往半开连接里堆积）；满 45 秒仍未排空且无新消息排空时主动关闭并上报
- *   close(1006)，交由 AgentNetSocket 重建中转连接；中途缓冲排空则清除卡死计时、连接保留。
- * - Bug／规则依据：React Native 的 WebSocket 没有控制帧 ping，而 Agent-Net 中转服务端（server.ts）拒绝除 presence 以外的客户端文本帧。
- *   对齐桌面端 DatagramSendQueue（1 秒丢包）与 AGENT_NET_UPLINK_KEEPALIVE（45 秒超时）。
- * - 现有覆盖缺口：已有测试只覆盖媒体流超时与握手文本帧，未覆盖 WebSocket 发送缓冲长期不排空的半开保护与恢复。
- * - 最小失败输入：一条已握手的 PortableUplink、两次相隔 1.1 秒的发包，以及 20 秒排空恢复／45 秒未排空关闭两分支。
- * - tier：unit，真实签名握手与二进制封装，内存 BinarySocket + 假计时器；约 10 毫秒。 */
 it.each([
   ['verifies a stalled request against a silent relay', 'probe-silent'],
   ['keeps the relay after a probe reply', 'probe-answered'],
@@ -583,7 +545,7 @@ it.each([
         expect(closed).toHaveBeenCalledTimes(mode === 'probe-silent' ? 1 : 0);
         return;
       }
-      expect(send).not.toHaveBeenCalled(); // Earlier relays only accept presence frames.
+      expect(send).not.toHaveBeenCalled();
       uplink.send('peer-a', Uint8Array.of(1, 2, 3));
       await vi.advanceTimersByTimeAsync(0);
       expect(send).toHaveBeenCalledTimes(1);
@@ -636,16 +598,6 @@ it.each([
     }
   });
 
-/** 测试价值（弱网优化 PR-5：移动端中转 WebSocket 自适应握手超时、空闲周期保活与 CLOSING 僵尸防死锁）
- * - 生产入口与可观察结果：`PortableAgentNetClient.connect()` 与 `PortableUplink`（iOS/Android Agent-Net 中转 WS 客户端）。
- *   验证：1) 连续 2 次 10s 握手超时后第 3 次放宽至 20s 并在 15s 慢 hello 到达时成功建链，成功后复位回 10s；
- *   2) `relayProbe: true` 时每 25s 自动发 `relay-probe`，收到 `relay-pong` 保持在线，静默 15s（总计 40s）后关闭并触发 1006；
- *   3) 握手后 `ws.onerror` 使 RN WebSocket 停在 `readyState = 2 (CLOSING)` 且永不触发 `onclose` 时仍触发一次 1006 关闭，不泄露计时器。
- * - Bug／规则依据：2026-12-07 航班弱网 iPhone 全程 0 条 agent-net 日志；根因包含固定 10s 握手超时、无空闲周期保活及 CLOSING 假死。
- * - 现有覆盖缺口：已有测试仅覆盖显式调 `probeRelay()` 与同步 `readyState = 3` 的 `onerror`。
- * - 最小失败输入：15s 到达的 hello；空闲 40s 无回包；`readyState = 2` 且 `close()` 不调 `onclose` 的 `onerror`。
- * - tier：unit（纯假时钟）。
- */
 it('widens handshake timeout after consecutive timeouts, probes idle sockets periodically, and closes CLOSING zombies on error', async () => {
   vi.useFakeTimers();
   try {
@@ -655,7 +607,7 @@ it('widens handshake timeout after consecutive timeouts, probes idle sockets per
     const makeSocket = () => {
       let receive: BinarySocket['onmessage'] = null;
       const send = vi.fn();
-      const close = vi.fn(() => { ws.readyState = 2; }); // Simulate RN CLOSING without synchronous onclose.
+      const close = vi.fn(() => { ws.readyState = 2; });
       const ws: BinarySocket = {
         readyState: 1,
         bufferedAmount: 0,
@@ -690,7 +642,6 @@ it('widens handshake timeout after consecutive timeouts, probes idle sockets per
       delegations: [],
     });
 
-    // Attempts 1 and 2 time out at 10s.
     const attempt1 = api.connect().catch((e: Error) => e.message);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await attempt1).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
@@ -699,7 +650,6 @@ it('widens handshake timeout after consecutive timeouts, probes idle sockets per
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await attempt2).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
 
-    // Attempt 3 widens handshake budget to 20s and succeeds when slow hello arrives at 15s.
     const attempt3 = api.connect();
     await vi.advanceTimersByTimeAsync(15_000);
     const s3 = sockets[2]!;
@@ -708,7 +658,6 @@ it('widens handshake timeout after consecutive timeouts, probes idle sockets per
     const closed = vi.fn();
     uplink.once('close', closed);
 
-    // Periodic keepalive sends relay-probe after 25s idle; relay-pong keeps it alive.
     await vi.advanceTimersByTimeAsync(24_999);
     expect(s3.send).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -717,19 +666,16 @@ it('widens handshake timeout after consecutive timeouts, probes idle sockets per
     await vi.advanceTimersByTimeAsync(15_000);
     expect(closed).not.toHaveBeenCalled();
 
-    // Next 25s idle triggers probe #2; 15s without pong detects half-open socket and closes with 1006.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(s3.send).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
     expect(vi.getTimerCount()).toBe(0);
 
-    // After success, handshake timeout resets back to 10s.
     const attempt4 = api.connect().catch((e: Error) => e.message);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await attempt4).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
 
-    // Post-handshake ws.onerror leaving RN socket stuck in CLOSING (readyState = 2, no onclose) must still emit close(1006).
     const attempt5 = api.connect();
     await vi.advanceTimersByTimeAsync(0);
     const s5 = sockets[4]!;

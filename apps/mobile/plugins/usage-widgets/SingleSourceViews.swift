@@ -1,8 +1,6 @@
 import SwiftUI
 import WidgetKit
 
-/// The panel's detail arc: the visible stroke including both round caps spans exactly
-/// 0...progress; a full ring uses butt caps so two caps never meet (`RingArc` on the Mac).
 struct RingArc: Shape {
   let progress: Double
   let lineWidth: CGFloat
@@ -24,7 +22,6 @@ struct RingArc: Shape {
   }
 }
 
-/// Nested rings with the big value in the middle, sized like the Mac detail page.
 struct DetailRings: View {
   let detail: WidgetDetail
   let size: CGFloat
@@ -116,7 +113,6 @@ struct DetailLegend: View {
   }
 }
 
-/// One source: the Mac detail ring instead of a lone tube in an empty row.
 struct SingleSourceView: View {
   let source: WidgetSource
   let detail: WidgetDetail
@@ -172,7 +168,6 @@ struct SingleSourceView: View {
     }
   }
 
-  /// "1天5时后重置" from the live countdown, falling back to the panel's own text.
   private var resetLine: String {
     source.resetsAtMs == nil ? source.when : format.s("resetsIn", ["duration": format.when(source)])
   }

@@ -220,7 +220,6 @@ describe('isolatedGitExec', () => {
     });
 
     await isolatedGitExec(['status', '--porcelain=v1', '-z'], '/repo');
-    // Simulate another process adding a filter driver to .git/config mid-operation.
     configVersion = 2;
     await isolatedGitExec(['add', '-A'], '/repo');
 

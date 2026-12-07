@@ -43,7 +43,6 @@ function PlanFlyoutScene({ mode }: { mode: string }) {
         </p>
       </div>
 
-      {/* Mirror CCAgentSessionView's bottom absolute composer overlay structure. */}
       <div className="pointer-events-none absolute bottom-0 left-10 right-10 flex flex-col items-center">
         <div className="pointer-events-none h-8 w-full">
           <div className="wallpaper-composer-fade h-full w-full bg-gradient-to-t from-[hsl(var(--content-area))] to-transparent" />

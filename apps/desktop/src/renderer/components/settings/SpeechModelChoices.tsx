@@ -15,7 +15,6 @@ export interface SpeechModelChoice {
   manual?: boolean;
 }
 
-/** Shared by new connections and additions to one existing API-key connection. */
 export function SpeechModelChoices({
   choices,
   onToggle,

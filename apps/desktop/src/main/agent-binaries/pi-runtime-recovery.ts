@@ -1,9 +1,7 @@
 import type { PrepareResult } from './types.js';
 
-/** Startup preparation is optional; an unavailable Pi must not block the other agents. */
 export async function prepareOptionalPiRuntime(options: {
   prepare: () => Promise<PrepareResult>;
-  /** True when Pi is registered, or registration can wait for Maker construction. */
   register: () => boolean;
 }): Promise<{ status: 'passed' | 'failed'; path?: string; error?: string }> {
   try {
@@ -11,9 +9,6 @@ export async function prepareOptionalPiRuntime(options: {
     if (!result.ready || !result.path) {
       return { status: 'failed', error: result.error ?? 'pi binary not available' };
     }
-    // IM or plugins may have constructed Maker before Pi became ready. Reuse
-    // the idempotent registration path; if Maker does not exist yet, its normal
-    // construction will pick up the prepared binary instead.
     if (!options.register()) {
       return { status: 'failed', error: 'registration_failed' };
     }
@@ -23,10 +18,8 @@ export async function prepareOptionalPiRuntime(options: {
   }
 }
 
-/** Timer delays after consecutive optional Pi runtime recovery failures. */
 export const PI_RUNTIME_RECOVERY_RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000] as const;
 
-/** Retry transient prepare errors and registration failures after successful prepare. */
 export function isRetryablePiPrepareError(error?: string): boolean {
   return (
     error === 'manifest_failed' ||
@@ -49,22 +42,12 @@ export interface PiRuntimeRecoveryOptions {
 }
 
 export interface PiRuntimeRecovery {
-  /** Mark the startup prepare as unavailable and begin background recovery. */
   markUnavailable(error?: string): void;
-  /** Try recovery immediately; returns true only when Pi was registered. */
   retryNow(reason?: string): Promise<boolean>;
-  /** Stop future retries during app shutdown or test cleanup. */
   dispose(): void;
   isDisabled(): boolean;
 }
 
-/**
- * Owns the small recovery state machine for an optional Pi runtime.
- *
- * The CDN policy remains unchanged: every retry calls the managed prepare path,
- * so a local runtime is accepted only after the manifest and verification rules
- * have succeeded. Concurrent focus/timer signals share one prepare promise.
- */
 export function createPiRuntimeRecovery(options: PiRuntimeRecoveryOptions): PiRuntimeRecovery {
   const retryDelaysMs: readonly number[] =
     options.retryDelayMs === undefined
@@ -133,8 +116,6 @@ export function createPiRuntimeRecovery(options: PiRuntimeRecoveryOptions): PiRu
         return Promise.resolve(false);
       }
 
-      // An immediate trigger supersedes the pending timer without resetting the
-      // consecutive timer-failure backoff. Its result schedules the next timer.
       if (reason !== 'timer') cancelRetryTimer();
 
       const attempt = (async (): Promise<boolean> => {

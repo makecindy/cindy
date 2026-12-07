@@ -1,7 +1,4 @@
 /** @vitest-environment jsdom */
-// Test value: a Host that refuses destructive SkillHub management must surface the
-// localized failure in the window, not reject silently. The real hook/dialog callbacks
-// and the real market error mapping run; only IPC, confirm, auth and toasts are faked.
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 

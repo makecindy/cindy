@@ -1,7 +1,3 @@
-/** Unit: exercise the real SQLite runtime commit and JSON binding on the next send.
- * A restart or a failed unlink after that commit must preserve effort, retry settlement
- * and keep ordinary automatic routing independent of the earlier choice (#14225).
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import fs from 'node:fs';
@@ -102,14 +98,10 @@ afterEach(() => {
   if (db.open) db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
-// #16159: the same commit that switches the route preserves previous providers
-// across restart, including repeated switches and a return to local execution.
 it('persists outstanding Worker providers with the route change', async () => {
   open();
   db.prepare("UPDATE sessions SET agent_device_id='A', orca_remote_lead=? WHERE id=?")
     .run(JSON.stringify({ leadDeviceId: 'lead', leadSessionId: 'task', workerLabel: 'worker' }), sid);
-  // A may have accepted open before the acknowledgement was lost. The startup
-  // retry and its replay land B without going through a manual agent switch.
   await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b' });
   await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b2' });
   const readPrevious = () => JSON.parse(db.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(sid) as string);
@@ -259,8 +251,6 @@ it('an already detached task returns false without a write failure', () => {
   expect(write).not.toHaveBeenCalled();
 });
 
-// An old receipt has no effort policy. Only an explicit reset may erase the
-// previous policy on an unchanged route; exercise the no-runtime-switch commit.
 it.each(['legacy', 'reset'] as const)('settles an unchanged route with a %s receipt', async (mode) => {
   const { store, ports } = open();
   expect(
@@ -293,10 +283,6 @@ it.each(['legacy', 'reset'] as const)('settles an unchanged route with a %s rece
   expect(readDisk().bindings[sid].taskEffortLevel).toBe(mode === 'legacy' ? 'high' : undefined);
 });
 
-// Regression (unit): when a scheduled model override leaves scheduled_model_baseline set,
-// a user's deferred smart-route choice must still resolve on normal send and atomically
-// clear the obsolete baseline (both switched and unchanged paths), while scheduled runs
-// with an active override keep skipping pre-send routing and preserve the deferred choice.
 it.each(['switch', 'unchanged', 'scheduled-override'] as const)(
   'handles deferred route choice with scheduled_model_baseline (%s)',
   async (mode) => {

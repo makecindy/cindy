@@ -65,7 +65,6 @@ describe('codexHostUsesSmartSubagentRouting', () => {
 
   it('never applies it to a shared-provider guest host: no catalog, no spawn model overrides', () => {
     expect(codexHostUsesSmartSubagentRouting(enabled, { deviceHostedGuestProviderId: 'xd' })).toBe(false);
-    // The host skips preparation, so the spawn arguments stay empty and the routing profile default.
     expect(buildCodexSubagentSpawnArgs(enabled, undefined)).toEqual([]);
     expect(resolveCodexSubagentRoutingProfile(enabled, undefined)).toBe('default');
   });

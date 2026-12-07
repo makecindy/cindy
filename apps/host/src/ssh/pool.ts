@@ -42,7 +42,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     return () => { lifetime.signal.throwIfAborted(); assertAdmitted(); };
   };
   const trust = createHostSshTrustStore(ports);
-  // Catalog probes share the pool without writing diagnostics or opening prompts.
   const catalogProbe = new AsyncLocalStorage<boolean>();
   const log = (level: keyof PoolDeps['logger']): PoolDeps['logger']['info'] => (...args) => {
     if (!catalogProbe.getStore()) ports.logger[level](...args);
@@ -63,9 +62,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
   async function captureConfiguredTarget(config: HostConfig, changed: () => Error) {
     const revisions = new Map<string, string | null>();
-    // Compare effective fields once before credential I/O. The last guard
-    // verifies that the same config graph and pin still apply, using bounded
-    // metadata checks instead of a second async parse before dialing.
     const observe = (file: string) => {
       if (revisions.has(file)) return;
       if (revisions.size >= 256) throw changed();
@@ -109,8 +105,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       return typeof answer === 'string' && answer.length <= 4096 ? answer : null;
     },
   });
-  // An alias's in-flight callers share a generation. Disconnect aborts that
-  // generation before touching the pool, including callers still reading config.
   const connecting = new Map<string, { abort: AbortController; callers: number; interactive: boolean }>();
 
   async function connect(id: string, signal: AbortSignal, assertAdmitted: () => void, interactive: boolean) {
@@ -118,8 +112,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     check();
     const config = await readTarget(id);
     check();
-    // A read or dial for one alias must leave accepted work on every other
-    // connection alone. A removed alias is refused on its own next admission.
     const existing = pool.get(id);
     if (existing && connectionFieldsChanged(existing.config, config)) {
       const status = existing.getStatus();

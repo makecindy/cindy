@@ -18,7 +18,6 @@ export function usesAutomaticImModel(settings: ImDefaultSettings): boolean {
   return !settings.agents[settings.agentKind].model.trim();
 }
 
-/** Shared by personal bots, official hooks and settings. No draft/last-used preference is read. */
 export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
   settings: T,
   providers: readonly ProviderView[],
@@ -36,8 +35,6 @@ export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
   const selectedProviders = options.providerId
     ? providers.filter((p) => p.id === options.providerId)
     : providers;
-  // Filter both recommendation and fallback; the latter permits catalog-hidden models
-  // when an entire provider is hidden, which must not override explicit visibility here.
   const scoped = options.isModelEnabled
     ? selectedProviders.map((provider) => ({
         ...provider,
@@ -68,7 +65,6 @@ export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
         providerId: tuple.providerId,
       }
     : null;
-  // Custom providers and catalogs without a factory recommendation use the same fallback as new tasks.
   if (!route) {
     for (const agentKind of agents) {
       const candidate = resolveNewTaskDefaultRoute({ providers: scoped, agent: agentKind });
@@ -99,7 +95,6 @@ export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
   };
 }
 
-/** Automatic defaults depend on the catalog too. A raw settings fingerprint must trigger re-resolution. */
 export function resolvedImDefaultFingerprint(
   rawFingerprint: string,
   resolved: ImDefaultSettings,

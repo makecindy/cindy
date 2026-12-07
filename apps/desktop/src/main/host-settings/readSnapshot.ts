@@ -10,7 +10,6 @@ import { readKnownWorkspaces } from './readKnownWorkspaces.js';
 import { projectSettingsSnapshotV2 } from './snapshotProjectionV2.js';
 import type { ReadonlySettingsInspection } from './readTypes.js';
 
-/** 领域失败由各读取器隔离；缺失/重复接线则阻断报告，不能用默认值补齐。 */
 export function collectSettingsInspection(readers: readonly (() => ReadonlySettingsInspection)[], assertCurrent: () => void): ReadonlySettingsInspection {
   const combined: ReadonlySettingsInspection = { fields: {}, collections: {} };
   for (const read of readers) {
@@ -30,12 +29,10 @@ export function collectSettingsInspection(readers: readonly (() => ReadonlySetti
   return combined;
 }
 
-/** 一次完整读取后才构造公开报告；任何身份/profile变化都会使整次采样作废。 */
 export function readSettingsSnapshotV2() {
   const context = getSettingsReadContext();
   if (!context || context.mode === 'signed-out') throw new Error('SETTINGS_OWNER_CHANGED');
   const assertCurrent = () => assertSettingsReadContext(context);
-  // 与官方渠道现有本地分区算法一致；只用于本机查找，绝不传进投影或上传。
   const officialAccountFingerprint = context.isAuthenticated
     ? createHash('sha256').update(`${CURRENT_CINDY_REGION}\0${context.dataOwnerId}`).digest('base64url').slice(0, 22) : null;
   const inspection = collectSettingsInspection([

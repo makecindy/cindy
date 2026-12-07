@@ -2,8 +2,6 @@ import Intents
 import UIKit
 import UserNotifications
 
-/// Native communication notifications for teammate replies and group messages.
-/// No network or access to the app's account storage.
 final class NotificationService: UNNotificationServiceExtension {
   private let completionLock = NSLock()
   private var handler: ((UNNotificationContent) -> Void)?
@@ -87,7 +85,6 @@ final class NotificationService: UNNotificationServiceExtension {
     if let fallback { finish(fallback) }
   }
 
-  /// Donation can finish concurrently with expiry. Deliver exactly once in either case.
   private func finish(_ content: UNNotificationContent) {
     completionLock.lock()
     let callback = handler

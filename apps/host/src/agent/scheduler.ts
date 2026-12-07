@@ -96,18 +96,13 @@ export interface HostSchedulerPorts extends TaskPorts {
   }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
-  /** Project scheduling is available only with the companion owner and model ports. */
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
   };
-  /** Optional dedicated-session provisioning callback for `schedule_create({ dedicatedSession })`. */
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
-  /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
-  /** Active owner's plugin skill projection target (`<approvalStateRoot>/agent-skills/skills` + confirmed registry lookup). */
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
-  /** Group chat service for Cindy group scheduled delivery. */
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
   listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];
 }
@@ -115,7 +110,6 @@ export interface HostSchedulerPorts extends TaskPorts {
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
 const unsupported = (feature: string): never =>
   throwIpcError('UNSUPPORTED_CAPABILITY', unsupportedScheduleMessage(feature));
-// Older Desktop has no capability flag, so omission must retain its desktop default.
 const supportsScheduleDesktopNotification = false;
 
 function assertPublicScheduleSource(input: unknown, updating: boolean) {
@@ -132,8 +126,6 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if ((schedule.agentDeviceId || schedule.modelAgentDeviceId) && (!supportsAgentLocation || (schedule.source ?? 'user') !== 'user'))
     return formatScheduleUnsupportedMessage('agent-location');
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
-  // A persistent schedule will acquire a bound task on its first run. Reject
-  // the temporary model scope up front, including before that binding exists.
   if ((schedule.targetSessionId || schedule.persistentSession) && schedule.modelAgentKind)
     return formatScheduleUnsupportedMessage('bound-model-selection');
   if (schedule.scriptConfig?.capabilities.some(capability =>
@@ -146,7 +138,6 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
 
-/** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
   const projects = ports.teammateProjects;
@@ -168,8 +159,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   const restoreScheduledTarget = createScheduledTargetRestorer({
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
-    // The Host does not have Desktop's managed-worktree recovery. Existing
-    // directories are usable; a missing managed worktree fails closed.
     async getManagedWorktreeReadinessForSession(_id, workingDir) {
       try { return (await fs.stat(workingDir)).isDirectory() ? 'ready' : 'retry'; }
       catch { return 'retry'; }
@@ -239,8 +228,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     return {
       fire(schedule, ctx) {
         if (schedule.source !== 'project') return runner.fire(schedule, ctx);
-        // Rows saved by an older Host may still carry the portable desktop
-        // flag. Mask delivery on that device even before the next reconcile.
         const local = schedule.notify.desktop
           ? { ...schedule, notify: { ...schedule.notify, desktop: false } }
           : schedule;
@@ -251,9 +238,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   const host = createSchedulerHost({
     createStorage(db) {
       const assertOwner = captureScheduledOwnerGuard();
-      // Request-scoped writes (Host IPC) re-check owner, disconnect and profile
-      // hold at the real statement boundary. A fire whose run row is already
-      // durable detaches from the request and follows main's lifecycle semantics.
       const storage = new DrizzleScheduleStorage(
         () => guardDrizzleWriteSession(db(), assertScheduleWriteAdmitted),
         (...args) => {
@@ -262,9 +246,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         },
         undefined,
         assertScheduleWriteAdmitted,
-        // The Feishu grant ledger is written beside the database, so the delete's
-        // file cleanup rechecks owner, disconnect and hold even after the SQL row
-        // is gone. A refused cleanup is finished by the bounded orphan sweep.
         () => {
           assertOwner();
           assertScheduleFileCleanupAdmitted();
@@ -272,8 +253,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           if (held) throw holdError(held);
         },
       );
-      // Durable acceptance: from here the run is a background lifecycle, so a
-      // caller disconnect no longer cancels its remaining writes.
       const insertRun = storage.insertRun.bind(storage);
       storage.insertRun = async run => {
         const stored = await insertRun(run);
@@ -282,13 +261,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       };
       return storage;
     },
-    // Pause/delete check admission before writing anything; the paused decision is
-    // persisted under the request's own guard before any run is cancelled.
     assertMutationAdmitted() {
       assertScheduleWriteAdmitted();
     },
-    // Once that decision is durable, settling the cancelled runs belongs to the
-    // plan: a disconnect or hold must not split the decision from the stop.
     noteMutationCommitted() {
       noteScheduleMutationAccepted();
     },
@@ -298,8 +273,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertOwner();
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       };
-      // Run history and Device Link events are emitted by the engine. System and IM
-      // notification delivery is wired separately from the scheduler runtime.
       const notifier = { async notify() {} };
       return {
         notifier,
@@ -338,8 +311,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               throw error;
             }
           },
-          // Profile release rebuilds the input runtime. A later fire must not
-          // retain the coordinator or callback registry from before the hold.
           get schedulerQueue() { return ports.schedulerQueue(); },
           notifier,
           projectForNewTask,
@@ -387,7 +358,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           async beginFeishuDelivery(plan, id, signal, load, kind) {
             const { beginScheduledFeishuDelivery } = await import('../../../desktop/src/main/scheduler-host/feishuDelivery.js');
             assertFireWritable();
-            // This launcher masks desktop notifications during fire. Authorize against the persisted setting.
             const saved = await load();
             assertFireWritable();
             if (!saved) return;
@@ -444,7 +414,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           releaseWorktree: releaseCancelledScheduledWorktree,
           isManagedScheduledTarget,
           restoreScheduledTarget,
-          // A desktop's move fence outlives the desktop: the copy it moved away stays read-only here.
           taskMoveBlock: (sessionId) => {
             const moved = readTaskMoveStateSafely(sessionId);
             return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
@@ -497,9 +466,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     wrapInterruptedRunner: guardTeammateProject,
     canManageAutomaticSchedule: schedule => (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule, !!ports.agentLocation),
     assertScheduleAvailable(schedule) {
-      // The shared runner checks availability again after the claim, before
-      // bootstrap. A hold at that edge must use the same deferred receipt as a
-      // hold observed in bootstrap; CRUD still reports the ordinary hold error.
       if (fireProviders.getStore()) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
@@ -507,15 +473,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertActive();
         if (!projects && schedule.source === 'project' && importingCompanionAutomation.getStore() === true) return;
       }
-      // Existing controllers recognize INVALID_PARAMS as a denial before writing.
       if (!projects && schedule.source === 'project')
         throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
       assertSupportedSchedule(schedule);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
-      // A profile hold that appears after claim is deferred by the runner,
-      // before a task exists. Throwing here would finalize this Once as failed.
       return () => {
         assertOwner();
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
@@ -529,8 +492,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       async validateScheduleModel(schedule) {
         if (schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
           schedule.model?.trim() || (!schedule.targetSessionId && !schedule.persistentSession)) return;
-        // Any inherited route would override the task's selection. Generic
-        // edits must enforce the same limit as the project definition writer.
         const assertOwner = captureScheduledOwnerGuard();
         const inherits = await host.getProjectAutomationLoader()
           .followsTeammateModel(schedule.workingDir, schedule.projectConfigId);
@@ -628,10 +589,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     async <T>(operation: (services: ScheduleServices) => Promise<T>): Promise<T> => {
       const assertOwner = captureScheduledOwnerGuard();
       try {
-        // A caller can arrive while this owner's scheduler is starting or stopping.
-        // Match Desktop's bounded readiness wait, then return a retryable code. The
-        // wait aborts as soon as the IPC client disconnects, so a write cannot land
-        // after its window is gone.
         const scheduler = await waitForSchedulerReady({
           isStopping: () => stopping,
           current: () => host.getSchedulerIfInitialized(),
@@ -644,8 +601,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         }
         assertOwner();
         throwIfScheduleCallAborted();
-        // Every persist point inside the operation re-checks this guard, including
-        // writes that happen after the operation's own awaits.
         const result = await runWithScheduleWriteGuard({
           assertOwner,
           assertHold: () => {
@@ -664,7 +619,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertOwner();
         return result;
       } catch (error) {
-        // Keep the plain abort marker so the IPC route answers ABORTED (499).
         if (currentScheduleSignal()?.aborted) throw error;
         rewrapSchedulerError(error);
       }
@@ -677,11 +631,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     broadcast: ports.publish,
     warn: message => ports.logger.warn?.(message),
   });
-  // Local trusted desktop windows (Host IPC route): same operations, Desktop's local
-  // semantics. Reads stay available (and write nothing) while a desktop holds the
-  // profile; writes re-check the hold after the bounded readiness wait, right before
-  // the operation can touch SQLite. Owner and readiness guards are identical to the
-  // remote path, which keeps its own assertPublicScheduleSource rule.
   const localOperationsFor = (enforceHold: boolean) => {
     const withScheduler = createWithScheduler(enforceHold);
     const getService = () => ports.getGroupChatService?.();
@@ -705,9 +654,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     return {
       ...local,
       ...groupDeliveryUi,
-      // The window's automation form has no desktop-notification control and
-      // always sends its Desktop default. Save the routes this Host delivers,
-      // as project rows do, instead of refusing the whole automation.
       'maker:schedule:create': async (input: unknown) => {
         const schedule = input as Partial<CreateScheduleInput> & Pick<Schedule, 'source'> | null;
         if (!schedule || typeof schedule !== 'object' || schedule.source === 'project' || !schedule.notify?.desktop)
@@ -747,8 +693,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const loader = host.getProjectAutomationLoader();
       return {
         loadProjectSchedules: loader.loadProjectSchedules.bind(loader),
-        // Preserve moved teammate project definitions and pause state. The regular
-        // Host scheduler's admission still governs running and RPC edits.
         upsertSchedule: (...args: Parameters<typeof loader.upsertSchedule>) =>
           importingCompanionAutomation.run(true, () => loader.upsertSchedule(...args)),
         removeSchedule: (...args: Parameters<typeof loader.removeSchedule>) =>

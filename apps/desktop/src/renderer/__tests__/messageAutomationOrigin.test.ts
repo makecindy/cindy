@@ -9,7 +9,6 @@ import {
 } from '@/lib/messageAutomationOrigin';
 
 describe('toMessageAutomationOrigin', () => {
-  // 回归：系统合批没有唯一发送方任务，不能跳转首个 Worker（unit）。
   it.each([undefined, 'worker-1'])('keeps batch count without a single-worker link (%s)', senderSessionId => {
     expect(toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'A', senderSessionId,
       autoBridge: true, autoBridgeBatchCount: 2 })).toEqual({
@@ -55,8 +54,6 @@ describe('toMessageAutomationOrigin', () => {
     });
   });
 
-  // bot-group-chat.md §10: a member's words from a task card's Thread have no sending task, yet
-  // must still name the speaker and group (not the redacted "another task" label).
   it('keeps the speaker and group of words passed in from a task card Thread', () => {
     const groupThread = { groupId: 'g1', groupName: 'Launch', speakerId: 'm1', speakerName: 'Ann' };
     expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '', displayText: 'hi',
@@ -64,8 +61,6 @@ describe('toMessageAutomationOrigin', () => {
       kind: 'session', senderBotId: 'bot-1', senderBotName: 'Cindy', groupThread });
   });
 
-  // bot-group-chat.md「群里的 Cindy」: a request to the group's Cindy has no sending task either; the
-  // bubble names the group and the speaker, as the model's [消息来源] does.
   it('keeps the group and speaker of a request to the group Cindy', () => {
     const groupRequest = { groupId: 'g1', groupName: 'Launch', speakerId: 'm1', speakerName: 'Chris' };
     expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '', displayText: 'hi', groupRequest }))
@@ -76,7 +71,6 @@ describe('toMessageAutomationOrigin', () => {
     expect(
       toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-1' }),
     ).toEqual({ kind: 'session', orca: true, senderSessionId: 'lead-1', orcaSenderLabel: 'Lead' });
-    // 老数据 / 访客视图没有发送方任务：仍保留角色名给卡片标题，但不会出可跳转标签。
     expect(toMessageAutomationOrigin({ kind: 'orca', senderLabel: ' 前端 ' })).toEqual({
       kind: 'session',
       orca: true,
@@ -136,7 +130,6 @@ describe('toMessageAutomationOrigin', () => {
       messageClientId: 'worker-turn-3',
     });
 
-    // Redacted Orca origin (no senderSessionId) and auto-bridge batch must never carry senderMessageClientId.
     expect(
       toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'secret-turn' }),
     ).toEqual({ kind: 'session', orca: true, orcaSenderLabel: 'QA' });

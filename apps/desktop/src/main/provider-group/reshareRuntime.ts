@@ -1,10 +1,3 @@
-/**
- * 供应商组与供应商分享之间的接线(组所在电脑这一边)：
- *  - 转分享(provider-sharing.md §4.3)：组里分享来的电脑的拥有者逐人同意本机分享出去的人，结果按账号放在内存里
- *    (reshare.ts)；组或分享的人变化时重新报给那台；
- *  - 原分享被删除或已退出(provider-groups.md §3)：已收到的分享名单完整可信时，把组里指向它的电脑移出组。
- * 两者都只看本机自己的组；按调用时的账号转发，换账号后另起一份。
- */
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -85,7 +78,6 @@ function reshareForActiveOwner(): ProviderGroupReshare {
   return reshare;
 }
 
-/** 转分享：给 guestRelay、设置页与组的变化用的门面(每次按当前账号转发)。 */
 export const providerGroupReshare = {
   allows: (agentDeviceId: string, reshareKey: string | undefined) => reshareForActiveOwner().allows(agentDeviceId, reshareKey),
   needsUpdate: (agentDeviceId: string) => reshareForActiveOwner().needsUpdate(agentDeviceId),
@@ -134,7 +126,6 @@ function pruneSoon(): void {
   });
 }
 
-/** 启动时接上：分享快照与已收到的分享变化时，重新报转分享、移出已不在的分享。 */
 export function registerProviderGroupReshare(): void {
   if (registered) return;
   registered = true;

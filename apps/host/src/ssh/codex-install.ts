@@ -12,7 +12,6 @@ const installed = () => ({
   ok: true as const,
   result: { agentKind: 'codex' as const, ready: true as const, installed: true as const,
     installedVersion: PINNED_CODEX_RELEASE_VERSION,
-    // Keep the existing window envelope while redacting remote paths and diagnostics.
     nodeReady: false as const, nodeVersion: null, installDir: '', binaryPath: null, error: null },
 });
 
@@ -23,7 +22,6 @@ function isPinnedVersion(version: string | null) {
   return version?.trim().split(/\s+/).at(-1) === PINNED_CODEX_RELEASE_VERSION;
 }
 
-/** One explicit action per verified endpoint in this owner runtime. */
 export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPool>) {
   const installing = new Map<string, SharedAction<boolean>>();
 
@@ -83,8 +81,6 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       }
       return true;
     } catch (error) {
-      // A same-owner hold can reject a dispatch, but cannot make an already
-      // dispatched write safe to retry. The route separately fences the owner.
       if (isIpcError(error) && error.code === 'RESULT_UNKNOWN') throw error;
       if (!sent) assertAdmitted();
       if (error instanceof RemoteCodexInstallPreflightError) {

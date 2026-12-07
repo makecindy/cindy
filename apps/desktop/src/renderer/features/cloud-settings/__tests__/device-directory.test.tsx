@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-// Settings → Remote connections → My devices: cloud instance operations on their device cards.
-// Production entry: CloudDeviceDirectory + the real MyDevicesPanel,
-// in a data router as in the app. Guards admission (no CIS request or extra controls outside the
-// allowlist), the hidden directory delete for CIS-managed instances, CIS-only rows, the card's
-// actions in the card's ⋯ menu and its state subtitle, and the one-shot policy read (the list
-// carries no policy). Unit tier; ~2 s.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { transferableAbortController } from 'node:util';
@@ -23,7 +17,6 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'en' },
   }),
 }));
-// The first instance read can take longer than 1 s on a loaded CI runner.
 const FIRST_LOAD = { timeout: 3000 };
 const mock = vi.hoisted(() => ({
   access: 'allowed',
@@ -64,7 +57,6 @@ const view = (deviceId: string, extra: Partial<CloudInstanceView> = {}): CloudIn
   runtimeState: 'running', ready: true, version: '0.1.121-cloud.10', imageId: null,
   updateAvailable: false, latestVersion: null, upgradeState: 'idle', observedAtMs: null,
   manualUpgrade: true,
-  // Main's list projection never carries the policy; only instanceRead does.
   maintenance: null,
   ...extra,
 });
@@ -124,23 +116,18 @@ function renderDevices(unified = false) {
 }
 const row = (deviceId: string) =>
   document.querySelector<HTMLElement>(`li[data-device-id="${deviceId}"]`)!;
-/** The card's ⋯ menu (the card's only actions layout), named Manage. */
 const manage = (deviceId = CLOUD) =>
   within(row(deviceId)).getByRole('button', { name: 'cloudSettings.instance.manage' });
-/** Opens the card's ⋯ menu and returns its items. */
 const openMenu = async (deviceId = CLOUD) => {
   fireEvent.keyDown(manage(deviceId), { key: 'Enter' });
   return screen.findAllByRole('menuitem');
 };
 const item = (items: HTMLElement[], key: string) =>
   items.find((element) => element.textContent?.startsWith(key))!;
-/** Runs one of the card's actions from its ⋯ menu. */
 const run = async (key: string, deviceId = CLOUD) => {
   fireEvent.click(item(await openMenu(deviceId), key));
 };
 
-// React Router builds Node Requests; their signal must come from the same realm (as in
-// botSettingsDrawer.test.tsx), or jsdom's AbortController rejects every navigation.
 const nativeAbortController = transferableAbortController();
 
 beforeEach(() => {
@@ -183,13 +170,11 @@ describe('cloud instances on My devices cards', () => {
   it.each(['allowed', 'checking', 'hidden'])('adds instance operations only for admitted accounts (%s)', async (access) => {
     mock.access = access;
     renderDevices();
-    // An admitted account loads the instance operations on first use; the card is drawn again.
     if (access === 'allowed') await waitFor(() => expect(api.instanceList).toHaveBeenCalled(), FIRST_LOAD);
     const cloudRow = row(CLOUD);
     if (access !== 'allowed') {
       expect(within(cloudRow).getByRole('button', { name: 'settings.devices.delete' })).toBeTruthy();
       expect(within(cloudRow).queryByRole('button', { name: 'cloudSettings.instance.manage' })).toBeNull();
-      // The directory's own status stays; nothing is added between the header and the switches.
       expect(within(cloudRow).getByText(/settings\.devices\.status\.online/)).toBeTruthy();
       expect(cloudRow.querySelector('[data-cloud-instance]')).toBeNull();
       expect(row(PENDING)).toBeNull();
@@ -198,20 +183,14 @@ describe('cloud instances on My devices cards', () => {
       expect(api.instanceRead).not.toHaveBeenCalled();
       return;
     }
-    // CIS state replaces the directory's online / last seen in the subtitle; no separate state row.
     await within(cloudRow).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
     expect(within(cloudRow).queryByText(/settings\.devices\.status\.online/)).toBeNull();
-    // Running and signed in: the actions are in the ⋯ menu, nothing under the header.
     expect(manage()).toBeTruthy();
     expect(cloudRow.querySelector('[data-cloud-instance]')).toBeNull();
-    // Other devices keep the directory's status and gain no instance rows.
     expect(within(row('mac-1')).getByText(/settings\.devices\.status\.online/)).toBeTruthy();
     expect(row('mac-1').querySelector('[data-cloud-instance]')).toBeNull();
-    // The directory delete would only drop a record the running instance re-creates.
     expect(within(cloudRow).queryByRole('button', { name: 'settings.devices.delete' })).toBeNull();
     expect(within(row('mac-1')).getByRole('button', { name: 'settings.devices.delete' })).toBeTruthy();
-    // Cloud instances are pinned with this computer, outside the collapsible list: the
-    // directory's instance first, then a CIS-only instance waiting for login.
     const pending = row(PENDING);
     expect(within(pending).getByRole('button', { name: 'cloudSettings.onboarding.initialize' })).toBeTruthy();
     const pinned = screen.getByRole('list', { name: 'cloudSettings.instance.title' });
@@ -220,8 +199,6 @@ describe('cloud instances on My devices cards', () => {
     expect(api.instanceList).toHaveBeenCalledTimes(1);
   });
 
-  // Maintenance is a dialog, not a form inside the card: the switch saves as it changes and only
-  // 完成 closes it, never asking.
   it('saves maintenance as it changes in the dialog, and closes without asking', async () => {
     api.instancePolicy = vi.fn(async () => withPolicy(CLOUD, false).maintenance);
     const router = renderDevices();
@@ -230,7 +207,6 @@ describe('cloud instances on My devices cards', () => {
     const trigger = manage();
     await run('cloudSettings.instance.updates');
     const dialog = await screen.findByRole('dialog', { name: 'cloudSettings.instance.updates' });
-    // Versions and maintenance only; sleep stays on the card itself.
     await within(dialog).findByText(/0\.1\.121-cloud\.10/);
     expect(within(dialog).queryByRole('button', { name: /cloudSettings\.instance\.sleep/ })).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'cloudSettings.instance.save' })).toBeNull();
@@ -238,15 +214,12 @@ describe('cloud instances on My devices cards', () => {
     await waitFor(() => expect(document.activeElement).toBe(autoUpdate));
     fireEvent.click(autoUpdate);
     await waitFor(() => expect(api.instancePolicy).toHaveBeenCalledTimes(1));
-    // The scrim does not close it.
     fireEvent.pointerDown(document.querySelector('.modal-scrim')!);
     expect(screen.getByRole('dialog')).toBeTruthy();
-    // Esc is 完成: it closes at once and focus returns to the card's ⋯.
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(mock.confirm).not.toHaveBeenCalled();
-    // Nothing is held: leaving the page needs no answer.
     await router.navigate('/settings?tab=general');
     expect(mock.confirm).not.toHaveBeenCalled();
     expect(api.instancePower).not.toHaveBeenCalled();
@@ -262,7 +235,6 @@ describe('cloud instances on My devices cards', () => {
     expect(mock.confirm).not.toHaveBeenCalled();
   });
 
-  // Upgrading stops the instance for a while, like sleep: it asks first, above the dialog.
   it('asks before upgrading and submits only after confirming', async () => {
     api.instanceList!.mockResolvedValue([
       view(CLOUD, { updateAvailable: true, latestVersion: '0.1.126-cloud.3-cn-amd64' }),
@@ -286,8 +258,6 @@ describe('cloud instances on My devices cards', () => {
     await waitFor(() => expect(api.instanceUpgrade).toHaveBeenCalledTimes(1));
   });
 
-  // "There is an update": a dot on the ⋯ glyph and the mark on the menu's Updates item; the
-  // trigger keeps its name.
   it.each([
     [{ updateAvailable: true, latestVersion: '0.1.126-cloud.3-cn-amd64' }, true],
     [{}, false],
@@ -301,7 +271,6 @@ describe('cloud instances on My devices cards', () => {
     expect(updates.textContent).toBe(
       marked ? 'cloudSettings.instance.updatescloudSettings.instance.updateBadge' : 'cloudSettings.instance.updates',
     );
-    // The list's polling never reads the policy; only the dialog does.
     const polls = timer.mock.calls.filter(([, ms]) => ms === 30_000).map(([poll]) => poll as () => void);
     expect(polls.length).toBeGreaterThan(0);
     await act(async () => polls.forEach((poll) => poll()));
@@ -320,7 +289,6 @@ describe('cloud instances on My devices cards', () => {
       within(cloudRow).getByRole<HTMLButtonElement>('button', { name: 'remoteDesktop.title' }).disabled,
     ).toBe(true);
     const items = await openMenu();
-    // Why settings wait, on the item itself.
     const settings = item(items, 'cloudSettings.onboarding.openSettings');
     expect(settings.textContent).toContain('cloudSettings.instance.settingsWakeFirst');
     expect(settings.hasAttribute('data-disabled')).toBe(true);
@@ -341,8 +309,6 @@ describe('cloud instances on My devices cards', () => {
     expect(settings.textContent).not.toContain('cloudSettings.instance.settingsNotRunning');
   });
 
-  // "Available once running" reads wrong during an upgrade, so upgrading has its own reason; an
-  // instance that is only starting keeps the generic one.
   it('keeps the generic reason for an instance that is starting', async () => {
     api.instanceList!.mockResolvedValue([view(CLOUD, { runtimeState: 'starting', ready: false })]);
     renderDevices();
@@ -352,8 +318,6 @@ describe('cloud instances on My devices cards', () => {
     expect(settings.textContent).not.toContain('cloudSettings.instance.settingsUpgrading');
   });
 
-  // During an upgrade DeviceLink is offline while CIS can still report running/ready from an
-  // observation made before the upgrade began; the card must not say "running".
   it.each([
     ['an active operation', { upgradeOperation: { operationId: 'op', phase: 'backup-running', active: true, updatedAtMs: 2_000 } }],
     ['a finished operation newer than the last observation', { observedAtMs: 1_000, upgradeOperation: { operationId: 'op', phase: 'completed', active: false, updatedAtMs: 2_000 } }],
@@ -374,7 +338,6 @@ describe('cloud instances on My devices cards', () => {
       s.devices = s.devices!.map((d) => (d.deviceId === CLOUD ? { ...d, online: true } : d));
     }
   });
-  // The same stale record with the runtime back on DeviceLink is simply running.
   it('keeps a finished upgrade running once DeviceLink has the instance again', async () => {
     api.instanceList!.mockResolvedValue([
       view(CLOUD, { observedAtMs: 1_000, upgradeOperation: { operationId: 'op', phase: 'completed', active: false, updatedAtMs: 2_000 } }),
@@ -383,9 +346,6 @@ describe('cloud instances on My devices cards', () => {
     await within(row(CLOUD)).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
   });
 
-  // Regression: the card offers no explicit refresh, so an unknown sleep/wake result must not stay
-  // unsettled indefinitely. It re-reads on its own with a capped backoff until the state is clear,
-  // and never resubmits.
   it('re-reads an unconfirmed power result on its own until the state is clear', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -396,10 +356,8 @@ describe('cloud instances on My devices cards', () => {
       const cloudRow = row(CLOUD);
       await within(cloudRow).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
       await run('cloudSettings.instance.sleep');
-      // Unknown: the card shows it under way while it reads back.
       await within(cloudRow).findByText(/· cloudSettings\.instance\.state\.stopping$/);
       const reads = api.instanceList!.mock.calls.length;
-      // The instance turns out to be asleep after all: a later read settles it.
       api.instanceList!.mockResolvedValue([
         view(CLOUD, { desiredState: 'stopped', runtimeState: 'stopped', ready: false }),
       ]);
@@ -408,7 +366,6 @@ describe('cloud instances on My devices cards', () => {
       });
       await within(cloudRow).findByText(/· cloudSettings\.instance\.state\.asleep$/);
       expect(api.instanceList!.mock.calls.length).toBeGreaterThan(reads);
-      // The next poll finds it settled: wake is on offer again.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
@@ -420,7 +377,6 @@ describe('cloud instances on My devices cards', () => {
   });
 });
 
-// The card's actions sit in one ⋯ menu in the header row, before remote desktop.
 describe('the card ⋯ menu', () => {
   const cloudRow = () => row(CLOUD);
   it('opens settings, the updates dialog and the sleep confirmation', async () => {
@@ -430,7 +386,6 @@ describe('the card ⋯ menu', () => {
     const dialog = await screen.findByRole('dialog', { name: 'cloudSettings.instance.updates' });
     fireEvent.click(await within(dialog).findByRole('button', { name: 'cloudSettings.instance.done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    // Focus is back on ⋯.
     await waitFor(() => expect(document.activeElement).toBe(manage()));
     await run('cloudSettings.instance.sleep');
     await waitFor(() => expect(mock.confirm).toHaveBeenCalledTimes(1));
@@ -448,7 +403,6 @@ describe('the card ⋯ menu', () => {
     ]);
     renderDevices();
     await within(cloudRow()).findByText(/· cloudSettings\.instance\.cardUpdating$/);
-    // An upgrade in progress is not an available update: no dot on ⋯.
     expect(manage().querySelector('.bg-\\[var\\(--status-bar-accent\\)\\]')).toBeNull();
     const items = await openMenu();
     expect(items.map((element) => element.textContent)).toEqual([
@@ -458,7 +412,6 @@ describe('the card ⋯ menu', () => {
     ]);
     expect(items.map((element) => element.hasAttribute('data-disabled'))).toEqual([true, false, true]);
   });
-  // Entered by a sliders icon named Manage, before remote desktop.
   it('is a sliders icon named Manage, before remote desktop and rename', async () => {
     api.instanceList!.mockResolvedValue([view(CLOUD, { updateAvailable: true })]);
     renderDevices();
@@ -470,7 +423,6 @@ describe('the card ⋯ menu', () => {
     const labels = [...cloudRow().querySelectorAll('button')].map((button) => button.getAttribute('aria-label'));
     expect(labels.indexOf('cloudSettings.instance.manage')).toBeLessThan(labels.indexOf('remoteDesktop.title'));
   });
-  // The cloud slot is the cloud card's only: any other card renders exactly as without it.
   it('leaves another device card byte for byte as without the slot', async () => {
     mock.access = 'hidden';
     renderDevices();
@@ -481,7 +433,6 @@ describe('the card ⋯ menu', () => {
     await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
     expect(row('mac-1').outerHTML).toBe(before);
   });
-  // The ⋯ stays ⋯; what is in progress spins on its own item.
   it('spins on Updates, not on ⋯, while upgrading, and Updates still opens the dialog', async () => {
     api.instanceList!.mockResolvedValue([
       view(CLOUD, { upgradeOperation: { operationId: 'op', phase: 'backup-running', active: true, updatedAtMs: 1 } }),
@@ -495,8 +446,6 @@ describe('the card ⋯ menu', () => {
     fireEvent.click(updates);
     await screen.findByRole('dialog', { name: 'cloudSettings.instance.updates' });
   });
-  // Once it is installing CIS no longer offers the release, but the instance's image already is
-  // that release: the dialog names its version, never the image id.
   it('names the version being installed, not the image id, once CIS stops offering it', async () => {
     api.instanceList!.mockResolvedValue([
       view(CLOUD, {
@@ -518,16 +467,12 @@ describe('the card ⋯ menu', () => {
     renderDevices();
     await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.stopping$/);
     const power = (await openMenu()).at(-1)!;
-    // Only the user's own sleep or wake spins.
     expect(power.querySelector('.animate-spinner')).toBeNull();
     expect(power.hasAttribute('data-disabled')).toBe(true);
   });
 
-  // Between confirming sleep (or clicking wake) and CIS listing the request, the card already shows
-  // it under way, also with the menu closed.
   const asleep = () => view(CLOUD, { desiredState: 'stopped', runtimeState: 'stopped', ready: false });
   const running = () => view(CLOUD);
-  // before → shown, then under way, then CIS lists after → settled.
   const powerCases = [
     { action: 'sleep', before: running, shown: 'running', under: 'stopping', after: asleep, settled: 'asleep' },
     { action: 'wake', before: asleep, shown: 'asleep', under: 'starting', after: running, settled: 'running' },
@@ -546,15 +491,12 @@ describe('the card ⋯ menu', () => {
         renderDevices();
         await within(cloudRow()).findByText(subtitle(shown));
         await run(`cloudSettings.instance.${action}`);
-        // While the request is still on its way.
         await within(cloudRow()).findByText(subtitle(under));
         expect(dot()).toContain('--remote-status-disconnected');
-        // Accepted, and CIS still lists the old state: still under way.
         const reads = api.instanceList!.mock.calls.length;
         await act(async () => accept());
         await waitFor(() => expect(api.instanceList!.mock.calls.length).toBeGreaterThan(reads));
         expect(within(cloudRow()).getByText(subtitle(under))).toBeTruthy();
-        // CIS lists the new state: the card shows it.
         api.instanceList!.mockResolvedValue([after()]);
         await act(async () => {
           await vi.advanceTimersByTimeAsync(5_000);
@@ -566,8 +508,6 @@ describe('the card ⋯ menu', () => {
       }
     },
   );
-  // A failed request has an unknown result: it is read back, never sent again, and when CIS still
-  // lists the old state the card returns to it and says it did not happen, with a retry.
   it.each(powerCases)(
     'returns to the state CIS lists when the $action request fails',
     async ({ action, before, shown, under }) => {
@@ -599,8 +539,6 @@ describe('the card ⋯ menu', () => {
 
 describe('no claiming and refusals on the card', () => {
   const cloudRow = () => row(CLOUD);
-  // Claiming new cloud instances is closed: an admitted owner with none sees no claim row, and one
-  // with an instance below the limit CIS reports sees no 「再领取一台」 or count.
   it('offers no claim without an instance, nor another one below the limit', async () => {
     api.instanceList!.mockResolvedValue([]);
     renderDevices();
@@ -631,14 +569,11 @@ describe('no claiming and refusals on the card', () => {
     );
     expect(getRemoteResource).not.toHaveBeenCalled();
     expect(within(cloudRow()).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
-    // Nothing changed: the card shows the state CIS lists, not one under way.
     await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.asleep$/);
     expect(api.instancePower).toHaveBeenCalledTimes(1);
   });
 });
 
-// The real device card must distinguish CIS runtime state from directory presence, and
-// distinguish a missing Pi collection on older Hosts from an operational error.
 describe('Pi versions on cloud device cards', () => {
   const cloudRow = () => row(CLOUD);
 

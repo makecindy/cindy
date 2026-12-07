@@ -6,8 +6,6 @@ import { normalizeTaskTeammateSelection, taskTeammateKey, taskTeammateOptions, p
 import type { RemoteSession } from '@/session/types';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
-// Unit: missing mobile attribution/old-host lanes. Exercise the real reader and batch
-// transport with one ordinary task, canonical chat, routine and channel; no timers.
 const task = (id: string, patch: Partial<RemoteSession> = {}) => ({ id, title: id, status: 'active', source: 'cc', ...patch } as RemoteSession);
 const bot = (id = 'cindy-default') => ({ ref: { collectionId: 'teammates', kind: 'bot', id },
   revision: '1', display: { title: 'Cindy', avatar: { kind: 'asset', value: 'cindy://avatar/preset/cindy', fallbackText: 'C' } },
@@ -80,8 +78,6 @@ describe('mobile teammate task list', () => {
   });
 });
 
-// Unit / review4390134794: one ordinary task + a cached channel + a pending
-// history response. The production callback must publish without awaiting it.
 it('publishes ordinary rows and cached lane ownership before optional history completes', async () => {
   let finish!: (value: unknown) => void;
   const pending = new Promise(resolve => { finish = resolve; });
@@ -98,8 +94,6 @@ it('publishes ordinary rows and cached lane ownership before optional history co
   expect(initial?.[0].taskTeammate?.id).toBe('cindy-default');
 });
 
-// Unit regression: serial bot-delegations:list stretched Home's mutation-epoch fence
-// across N sequential round-trips. Fan out with bounded concurrency (4) and keep order.
 it('reads bot delegations with bounded concurrency while keeping deterministic attribution and current fencing', async () => {
   let active = 0;
   let peak = 0;
@@ -174,7 +168,6 @@ it('propagates delegation revocation before slow peers finish and skips queued r
   expect(requests).toEqual(['0', '1', '2', '3']);
 });
 
-// Unit: wire/cache parsing must preserve group membership without guessing missing ownership.
 it('keeps owner-project membership across mobile parsing and rejects unresolved ownership', () => {
   const companion = parseTaskCompanion({ id: 'buddy', role: 'group', taskProjectDir: '/buddy/workspace' });
   expect(companion?.taskProjectDir).toBe('/buddy/workspace');

@@ -3,8 +3,6 @@ import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { formatRunningTokenCount } from './lib/runningTokenUsage';
 
-/** Own interpolation in the text leaf: animation frames must not re-render the
- * status bar, its popover/chart, or a token count that is not being displayed. */
 export function RunningTokenCount({ tokenUsage }: { tokenUsage: number }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();

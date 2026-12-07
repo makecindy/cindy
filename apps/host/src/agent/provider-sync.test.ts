@@ -1,7 +1,3 @@
-/*
- * Provider sync as the Node Host assembles it. Tier: Host unit, through the Host's own
- * factory, with a chat server kept in memory and real files in a temporary profile.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,7 +23,6 @@ function profile(t: TestContext) {
   const rows = new Map<string, { value: unknown; revision: number }>();
   const calls: string[] = [];
   const state = { online: true, signedIn: true, held: false };
-  /** One Host process on this profile, talking to the same in-memory chat server. */
   const host = () => createHostProviderSync({
     facts: () => ({ owner: 'cloud:owner-a:1', realm: 'cn', endpoint: ENDPOINT, signedIn: state.signedIn, deviceId: 'host-device' }),
     async request(baseUrl, route, _signal, method = 'GET', body, _actorId, assertCurrent) {
@@ -78,7 +73,6 @@ test('stays off until started, then saves through the chat server and keeps a wa
   assert.ok(p.calls.length > 0 && p.calls.every(call => call === `GET ${ENDPOINT}/preferences` || call === `POST ${ENDPOINT}/preferences`));
   p.state.online = false;
   assert.deepEqual(await first.submit(addApi), { status: 'queued' });
-  // Kept under the account's own directory, one file for this chat server.
   assert.equal(p.files().length, 1);
   first.stop();
 
@@ -96,7 +90,6 @@ test('stays off until started, then saves through the chat server and keeps a wa
   assert.equal(second.snapshot().fresh, true);
   assert.deepEqual(Object.keys((p.rows.get(LIST)?.value as { entries: object }).entries), ['api']);
 
-  // Signed out: nothing of the account is shown any more.
   p.state.signedIn = false;
   assert.equal(second.snapshot().phase, 'off');
   assert.deepEqual(second.snapshot().index.order, []);
@@ -108,7 +101,6 @@ test('does not write its file while the profile is held for the desktop', async 
   p.state.held = true;
   const sync = p.host();
   sync.start();
-  // It can be neither sent nor saved here, so it is not reported as waiting, and it is not kept.
   assert.deepEqual(await sync.submit(addApi), { status: 'rejected', reason: 'storage-failed' });
   assert.equal(sync.snapshot().pending, 0);
   assert.deepEqual(p.files(), []);
@@ -135,10 +127,8 @@ test('asks the chat server the way the shared core expects', async () => {
   const [baseUrl, route, signal, method, body, actorId, guard] = seen[0] ?? [];
   assert.deepEqual([baseUrl, route, method, body, actorId], [ENDPOINT, '/preferences', 'POST', { key: 'k' }, undefined]);
   assert.ok(signal instanceof AbortSignal);
-  // The caller's last look at the account travels with the request.
   assert.equal(guard, assertCurrent);
 
-  // The core recognises a lost race by this code.
   failure = new ChatResponseError('REVISION_CONFLICT', 409);
   await assert.rejects(request('/preferences', { method: 'POST', body: {} }),
     (error: unknown) => error instanceof AccountPreferenceError && error.code === 'REVISION_CONFLICT' && error.status === 409);

@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：HOST_IPC_ENTRIES / hostIpcFingerprint / checkHostIpcArgs / checkHostIpcValue；
- *   窗口与 Host 通过指纹判断同一通道的参数与返回形状是否一致，Host 用同一校验器拒绝非法参数。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md 第 1a 批「已登记通道是跨版本合同」；
- *   窗口与 Host 版本可以长期并存，悄悄改签名会让旧窗口拿到它不认识的形状。
- * - 现有覆盖缺口：新模块，没有相邻测试。
- * - 最小失败输入：改动已登记条目的 params/result/contractVersion 而不换通道名；空白会话 id；
- *   新条目追加在末尾而不是按名排序（多个 PR 同时登记会落在同一行冲突）；可选字段缺失或取值越界。
- * - tier：unit（纯数据与纯函数）。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -21,12 +10,6 @@ import {
   type HostIpcEntry,
 } from '../hostIpcRegistry';
 
-/**
- * Locked contracts. A failure here means a registered channel's arguments,
- * result shape or meaning changed: older windows and Hosts keep talking to each
- * other for as long as a task runs, so register a new channel name instead of
- * editing this table. Keys stay sorted (checked below).
- */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
   'binding:list-attached': '250dd675cb37438c',
   'binding:resolve-session': 'f590945c3a4ed832',
@@ -321,25 +304,19 @@ describe('host IPC registry', () => {
       expect(actual[channel], `${channel}: registered signature changed; use a new channel name or keep it compatible`)
         .toBe(fingerprint);
     }
-    // New entries must be locked here too, so the next edit to them is caught.
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
-    // Local audience only on the generic route; read and write entries both have defined replay rules.
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
   it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
-    // Desktop waits for the run's terminal state, but the wait stays finite and
-    // below Node fetch's five-minute response-header limit (reviewer-2 round 9 P1).
     expect(runNow.timeoutMs).toBe(270_000);
     expect(runNow.timeoutMs!).toBeLessThan(300_000);
     expect(runNow.awaitsAcceptedWork).toBe(true);
-    // Waiting policy is not part of the wire contract.
     expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
-    // Sorted lists put parallel additions in different places instead of all at the end.
     expect(Object.keys(HOST_IPC_FAMILIES)).toEqual(sorted(Object.keys(HOST_IPC_FAMILIES)));
     for (const [family, entries] of Object.entries(HOST_IPC_FAMILIES)) {
       const channels = entries.map((entry) => entry.channel);
@@ -368,13 +345,11 @@ describe('host IPC registry', () => {
 
   it('checks arguments like the embedded handler and result shapes strictly', () => {
     const entry = findHostIpcEntry('maker:side-chat:list:v1')!;
-    // Same acceptance as requireString(): blank ids are rejected, not looked up.
     expect.soft(checkHostIpcArgs(entry, ['parent-1'])).toBeNull();
     for (const args of [[], ['a', 'b'], [''], ['   '], [42], 'parent-1']) {
       expect.soft(checkHostIpcArgs(entry, args), JSON.stringify(args)).toMatch(/argument|args/);
     }
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1' }])).toBeNull();
-    // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
   });
@@ -385,7 +360,6 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1 }])).toBeNull();
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1, [identity]: true }]))
       .toBe('argument 1 has a field that is not part of the contract');
-    // Known keys are contract names and stay in the position of a nested problem.
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
@@ -464,7 +438,6 @@ describe('host IPC registry', () => {
 
   it('accepts absent optional fields and refuses values outside a closed set', () => {
     const entry = findHostIpcEntry('maker:session-background-tasks:list')!;
-    // Same acceptance as the embedded `typeof` check: any string, including empty.
     expect(checkHostIpcArgs(entry, [''])).toBeNull();
     expect(checkHostIpcArgs(entry, [undefined])).toMatch(/argument 1/);
     expect(checkHostIpcValue(entry.result, { tasks: [], pendingContinuations: 0 })).toBeNull();
@@ -498,11 +471,9 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(writeEntry.result, undefined)).toBeNull();
     expect(checkHostIpcValue(writeEntry.result, null)).toBe('value must be undefined');
     expect(checkHostIpcValue(writeEntry.result, {})).toBe('value must be undefined');
-    // Nullable changes the contract shape, so it must change the fingerprint.
     const nonNullable: HostIpcEntry = { ...writeEntry, params: [{ type: 'string', nonBlank: true }] };
     expect(hostIpcFingerprint(nonNullable)).not.toBe(hostIpcFingerprint(writeEntry));
 
-    // Optional + nullable object property accepts absent, undefined, null, or valid string.
     const optionalNullableObj = {
       type: 'object' as const,
       properties: { note: { type: 'string' as const, optional: true, nullable: true } },
@@ -513,7 +484,6 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(optionalNullableObj, { note: 'ok' })).toBeNull();
     expect(checkHostIpcValue(optionalNullableObj, { note: 1 })).toBe('value.note must be a string');
 
-    // Nullable array items allow null elements while rejecting undefined or wrong types.
     const nullableItems = { type: 'array' as const, items: { type: 'string' as const, nullable: true } };
     expect(checkHostIpcValue(nullableItems, ['a', null])).toBeNull();
     expect(checkHostIpcValue(nullableItems, [undefined])).toBe('value[0] must be a string');
@@ -548,7 +518,6 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(mapSchema, { 'a:b:c': true, 'd:e:f': false })).toBeNull();
     expect(checkHostIpcValue(mapSchema, [])).toBe('value must be an object');
     expect(checkHostIpcValue(mapSchema, { a: true, b: true, c: true })).toBe('value has too many entries');
-    // Key names are user data and must never appear in error strings.
     const badValueErr = checkHostIpcValue(mapSchema, { 'secret-key': 'nope' });
     expect(badValueErr).toBe('value[*] must be a boolean');
     expect(badValueErr).not.toContain('secret-key');
@@ -573,7 +542,6 @@ describe('host IPC registry', () => {
     const opaque = { type: 'json' as const };
     expect(checkHostIpcValue(opaque, { nested: { any: ['json', 1, null, true] } })).toBeNull();
     expect(checkHostIpcValue(opaque, null)).toBeNull();
-    // A shared, non-cyclic reference is JSON; only ancestors count as a cycle.
     const shared = { value: 1 };
     expect(checkHostIpcValue(opaque, { first: shared, second: shared })).toBeNull();
     const cyclic: Record<string, unknown> = {};
@@ -582,7 +550,6 @@ describe('host IPC registry', () => {
       new Date(), new Map(), cyclic]) {
       expect(checkHostIpcValue(opaque, invalid)).toBe('value must be JSON data');
     }
-    // Depth is bounded so an adversarial nesting cannot exhaust the stack.
     const nest = (levels: number) => {
       let value: unknown = 'leaf';
       for (let i = 0; i < levels; i += 1) value = { value };

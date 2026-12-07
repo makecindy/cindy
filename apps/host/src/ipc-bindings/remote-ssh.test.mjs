@@ -32,8 +32,6 @@ import { createHostIpcLogger } from './remote-ssh.ts';
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
 const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: true };
-// ssh2 can truncate Ed25519 keys whose public key starts with a zero byte.
-// These fixtures exercise SSH behavior independently of the key algorithm.
 const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
@@ -64,7 +62,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
     const hold = queue.profileHoldReason();
     if (hold) throw holdError(hold);
   };
-  // Desktop registration and SSH persistence are observed independently.
   const desktopProfile = path.join(root, 'desktop-registration');
   const registry = path.join(desktopProfile, '.dev-instances');
   await fs.mkdir(registry, { recursive: true });
@@ -234,8 +231,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
           userDataDir: desktopProfile, state: 'ready', startedAtMs: Date.now(),
         }));
       }
-      // Real bearer+instance WebSocket and RPC. The window adapter has its own
-      // Desktop test with Electron dialog stand-ins.
       const socket = windowSocket = new WebSocket(`ws://${url}/control/platform/socket`, {
         headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': INSTANCE },
       });
@@ -249,7 +244,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
             return { id: 'fixture-window', pid: process.pid, protocol: 1, frozen: false,
               ...(supportsConfirmation && { sshWindowRegistrationId: registrationId }) };
           }
-          // A bare response allows the same fixture to serve as the pre-fix control.
           if (operation.method !== 'ssh.window-confirmation') return answer(operation, signal);
           assert.equal(operation.registrationId, registrationId);
           assert.equal(operation.ownerId, OWNER.dataOwnerId);
@@ -258,8 +252,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
         },
       });
       await identified.promise;
-      // The server finishes attaching on receipt of the identity reply. An
-      // authenticated status probe provides the same transport boundary as Desktop.
       for (let remaining = 20; remaining > 0; remaining--) {
         await fetch(`http://${url}/control/attachment`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
         if (bridge.status().attached) return;
@@ -277,8 +269,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
 
 }
 
-// Integration: real SSH handshake behind the production Host route/proxy and
-// authenticated platform request. No trust file before the explicit yes.
 test('first fingerprint requires approval, persists only after yes, and accepted SSH work survives window close',
   { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -373,8 +363,6 @@ for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
     });
 }
 
-// Integration: suspend production resolveAuth at its private-key read and
-// observe new dials and the terminal state on the loopback SSH server.
 for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
   test(`reconnect rechecks ${change} target after resolving credentials`, { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -413,7 +401,6 @@ for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
       releaseKey.resolve();
     }
     const snapshot = await outcome.promise;
-    // Let the reconnect rejection handler decide whether to schedule again.
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.connects.length - before, change === 'unchanged' ? 1 : 0);
     assert.equal(snapshot.status, change === 'unchanged' ? 'ready' : 'failed');
@@ -572,7 +559,6 @@ test('disconnect invalidates a connect waiting on SSH config without dialing', {
   });
   const dials = f.connects.length;
   const connecting = f.connect();
-  // Always release the fixture even on the red run.
   try {
     await Promise.race([
       started.promise,
@@ -638,16 +624,6 @@ test('SSH task creation is explicitly rejected before opening a runtime', async 
 });
 
 
-/*
- * 测试价值
- * - 生产入口：Desktop Host IPC 代理 → Host HTTP 路由、SSH binding 和 pool →
- *   ssh2 回环 → 生产 Codex transport 与模拟 daemon 的原生 JSON-RPC。
- * - 依据／缺口：原目录走安装路径；Host 目录必须在现有 daemon 上只读，
- *   晚到的探测与模型结果不能跨 hold 或账号边界。
- * - 最小失败输入：未信任的 SSH key / 已加密的私钥 / 本机 hold / 三种缺失
- *   状态 / daemon 停机 / 暂停 model/list 后 A→B→A。
- * - tier：进程内联调，临时密钥与 profile，TCP/HTTP/SSH 均为回环。
- */
 async function codexFixture(t, { bootstrapState = 'ready' } = {}) {
   let state = 'ready';
   let beforeModelPage;
@@ -694,7 +670,6 @@ async function codexFixture(t, { bootstrapState = 'ready' } = {}) {
     pauseModelPage(callback) { beforeModelPage = callback; },
     async exec(channel, command) {
       const reply = (exitCode, stdout = '') => { channel.exit(exitCode); channel.end(stdout); };
-      // Preparation uses the managed install probe and an independent gated stdin script.
       if (command === 'bash -s --' || command.startsWith("bash -s -- 'codex' ")) {
         const chunks = [];
         channel.on('data', chunk => chunks.push(chunk));
@@ -830,8 +805,6 @@ test('a borrowed catalog connection rejects endpoint or pin changes without disc
   assert.deepEqual(remote.calls, []);
 });
 
-// Integration: exercise logger wiring through the same binding and HTTP
-// route. A production-style profile sink still receives neighbouring actions.
 test('SSH catalog diagnostics leave the profile unchanged while connect remains logged', { timeout: 20_000 }, async t => {
   const remote = await codexFixture(t);
   const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
@@ -920,8 +893,6 @@ test('late SSH model pages after A→B→A are rejected on the production HTTP r
   assert.equal(remote.calls.filter(call => call.method === 'model/list').length, 1);
 });
 
-// Explicit install shares the real Host HTTP/SSH path. The remote fixture
-// receives the actual streamed script and returns controlled receipts.
 function remoteInstaller(state = 'missing') {
   const calls = [];
   let onProbe;
@@ -958,12 +929,6 @@ function remoteInstaller(state = 'missing') {
   };
 }
 
-/*
- * Test value: a single explicit IPC action through the production proxy,
- * HTTP router, SSH family and window confirmation. Minimal inputs are
- * duplicate requests, a paused reply or exec acknowledgement, and a lost
- * receipt. The remote endpoint is a loopback ssh2 server, with no downloader.
- */
 test('Host explicit Codex install merges two requests and returns only display data', { timeout: 20_000 }, async t => {
   const remote = remoteInstaller();
   const f = await fixture(t, { onRemoteExec: remote.exec });
@@ -1148,12 +1113,6 @@ test('Host explicit Codex install preserves the receipt when hold cycles after s
   assert.equal(remote.installs.length, 1);
 });
 
-/*
- * Integration regressions from the independent review. Each case uses the production
- * proxy, HTTP route, SSH family and pool, with a loopback SSH peer. Explicit gates
- * separate dispatch, receipt and delivery. Shell cases run the shared installer with
- * a disposable synthetic remote home and a local replacement for the release download.
- */
 function whenInstallTargetChecked(t, pool) {
   const borrowed = Promise.withResolvers();
   const capture = pool.captureActionTarget;
@@ -1419,12 +1378,6 @@ test('Install r2: host key identities with the same address do not share a recei
   assert.equal(remote.installs.length, 2);
 });
 
-/*
- * Test value: explicit daemon preparation uses assembly, production HTTP and
- * SSH, and the real app-server client. The minimal failing inputs are a stopped
- * daemon, a pending exec acknowledgement or a delayed account reply. Only the
- * remote CLI and daemon are fixtures.
- */
 test('Host explicit daemon preparation uses an existing daemon without bootstrapping', { timeout: 20_000 }, async t => {
   const remote = await codexFixture(t);
   const f = await fixture(t, { onRemoteExec: remote.exec });
@@ -1681,8 +1634,6 @@ async function isolatedDaemonShell(t, { linux = false } = {}) {
   const simulateLinux = linux && process.platform === 'darwin';
   let linuxPreamble = '';
   if (simulateLinux) {
-    // Substitute the Linux process table on macOS, keeping real shell execution
-    // and the local kernel lock. Linux runs the same assertions with native /proc.
     const boot = path.join(root, 'proc', 'sys', 'kernel', 'random');
     const namespace = path.join(root, 'proc', 'self', 'ns');
     const liveProcess = path.join(root, 'proc', String(process.pid));
@@ -1828,8 +1779,6 @@ for (const recorded of ['another lock domain', 'unverified legacy owner']) {
       const [pid] = (await fs.readFile(path.join(first.install, reservation), 'utf8')).split('\n');
       const seenFromSecond = path.join(second.install, reservation);
       await fs.mkdir(path.dirname(seenFromSecond));
-      // Separate guard inodes model local-only kernel locks over one logical reservation.
-      // A different start identity makes the local PID table look safe to reclaim.
       const otherStart = process.platform === 'darwin' ? 'Sun Jan  1 00:00:00 2023' : 'foreign-boot:100';
       const owner = `${pid}\n${otherStart}\n${recorded === 'another lock domain' ? 'foreign-domain\n' : ''}`;
       await fs.writeFile(seenFromSecond, owner);
@@ -1864,7 +1813,6 @@ test('Host explicit daemon preparation preserves a malformed start identity in i
       record: await fs.readFile(owner, 'utf8'),
     }, { status: 73, starts: 0, record: invalid });
 
-    // The live PID can still be reclaimed against a valid, different identity.
     const oldStart = process.platform === 'darwin'
       ? 'Sun Jan  1 00:00:00 2023' : start.replace(/:[0-9]+$/, ':0');
     await fs.writeFile(owner, `${process.pid}\n${oldStart}\n${domain}\n`);
@@ -1899,9 +1847,6 @@ for (const { tick, valid } of [
     });
 }
 
-// A fake Codex executable at the managed path lets the actual guarded shell
-// action observe a daemon that came up, or a version that changed, after the
-// earlier SSH probe. Neither case may run the bootstrap command.
 test('Host explicit daemon preparation shell rechecks remote races before bootstrap', { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
   const bash = resolvePosixShell('bash');
   assert.ok(bash);

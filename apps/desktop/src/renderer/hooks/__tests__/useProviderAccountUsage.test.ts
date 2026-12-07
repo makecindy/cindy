@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// PR #7031: unit/jsdom coverage through the real hook. Existing service tests cannot
-// catch renderer results surviving an engine/connection change or a disabled query.
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
@@ -137,8 +135,6 @@ const opencodeGoReady: ProviderAccountUsageResult = {
   status: 'ready', stale: false, snapshot: { kind: 'opencode-go-quota', fetchedAt: 10,
     windows: [{ id: 'weekly', usedPercent: 35, limited: false, resetsAt: null }] },
 };
-// Unit/jsdom: same provider id on two computers must not borrow local quota or trust
-// malformed remote values. No live network or credentials are used.
 it('reads only the selected remote Kimi account and rejects malformed remote quota', async () => {
   const invoke = vi.fn().mockResolvedValueOnce(kimiReady).mockResolvedValueOnce({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: 10, windows: [{ id: 'limit_5h', usedPercent: 'bad' }] } });
   Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -168,8 +164,6 @@ it('reads OpenCode Go quota from the selected computer on its own allowlisted ch
   expect(fetchUsage).not.toHaveBeenCalled();
 });
 
-// #13984 P3, unit/jsdom: a structural push must replace the remote snapshot,
-// including while a read for the same mounted account is pending.
 it.each(['provider-group:changed', 'maker:provider:changed'])(
   'reloads remote quota once for a burst of %s notifications from the current host',
   async channel => {
@@ -211,8 +205,6 @@ it.each(['provider-group:changed', 'maker:provider:changed'])(
   },
 );
 
-// Unit r4480935567: pooling automatic live reads must not change explicit
-// refresh's existing newer-request-wins behavior for a mounted observer.
 it('keeps an explicit OpenCode refresh newer than an automatic pending read', async () => {
   let finish!: (value: ProviderAccountUsageResult) => void;
   const fresh = { ...opencodeGoReady, snapshot: { ...opencodeGoReady.snapshot, fetchedAt: 99 } } as ProviderAccountUsageResult;
@@ -239,9 +231,6 @@ it('clears Kimi quota when the host broadcasts a credential change on the same c
   expect(fetchUsage).toHaveBeenCalledTimes(2);
 });
 
-// Unit: live pending coalescing must survive StrictMode's observation replay;
-// ordinary cancellation tests do not retain the first pending request. Minimal
-// input: one pending read during replay, followed by a successful fresh read.
 it('settles live Kimi quota after StrictMode replays the observation', async () => {
   let finish!: (result: ProviderAccountUsageResult) => void;
   fetchUsage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

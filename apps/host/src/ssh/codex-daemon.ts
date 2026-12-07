@@ -41,7 +41,6 @@ async function startStoppedDaemon(host: RemoteHost, check: () => void, signal: A
   }
 }
 
-/** Explicit action scoped to one admitted SSH connection and managed Codex installation. */
 export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createHostSshPool>, verifyLogin: VerifyLogin) {
   const inFlight = new Map<string, SharedAction<{ dispatched: boolean; error?: Error }>>();
 
@@ -53,7 +52,6 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
     });
     let dispatched = false;
     try {
-      // Login and socket checks can settle a sent startup during a hold.
       const check = () => {
         pool.assertReplyIdentity();
         signal.throwIfAborted();
@@ -84,8 +82,6 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
     } catch (error) {
       pool.assertReplyIdentity();
       if (isIpcError(error) && error.code === 'RESULT_UNKNOWN') throw error;
-      // Once startup may have happened, target invalidation is a lost outcome.
-      // The route separately rejects changes of the authenticated owner.
       if (dispatched) {
         try { assertTarget(); } catch { throw unknownReceipt(); }
       }

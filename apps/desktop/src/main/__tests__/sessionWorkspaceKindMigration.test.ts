@@ -1,8 +1,6 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
-// Production keeps migration helpers CommonJS; Vitest loads the TS helper through
-// its transformer and consumes the CommonJS default export.
 const { default: migration } = (await import('../../../drizzle/scripts/0024_ensure_session_workspace_kind')) as {
   default: { run: (db: Database.Database) => void };
 };

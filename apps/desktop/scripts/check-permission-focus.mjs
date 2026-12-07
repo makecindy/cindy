@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Isolated production-component layout regression; no Electron or device connections.
-// Run: node apps/desktop/scripts/check-permission-focus.mjs [Chromium executable] [screenshot directory]
-// --split-only isolates dual-mounted requests; --expect-split-broken checks their pre-fix failure.
-// --cards-only checks all six decision-card consumers; --expect-cards-broken records the baseline.
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync as fsWrite } from 'node:fs';
 import os from 'node:os';
@@ -26,8 +22,6 @@ const cardsBaseline = process.argv.includes('--expect-cards-broken');
 const filesBaseline = process.argv.includes('--expect-files-broken');
 const splitBaseline = process.argv.includes('--expect-split-broken');
 if (screenshots) mkdirSync(screenshots, { recursive: true });
-// Stub host data only. Rows, cards, masonry, menus, permissions, keyboard guards
-// and theme styles are production code; the surrounding page is a synthetic shell.
 const stubs = {
   '@/contexts/AuthContext':
     'export const useAuth=()=>({dataOwnerId:"synthetic",isAuthenticated:true});export const useOptionalAuthDeviceId=()=>null;export const useOptionalAuthUser=()=>null;export const useOptionalDataOwnerGeneration=()=>0;',
@@ -86,7 +80,6 @@ try {
           build.onResolve({ filter: /.*/ }, (args) =>
             stubs[args.path] ? { path: args.path, namespace: 'fixture-stub' } : undefined,
           );
-          // Asset URL imports (e.g. the PDF worker) are irrelevant to keyboard focus.
           build.onResolve({ filter: /\?url$/ }, (args) => ({ path: args.path, namespace: 'fixture-url' }));
           build.onLoad({ filter: /.*/, namespace: 'fixture-url' }, () => ({
             contents: 'export default "about:blank";',
@@ -169,7 +162,6 @@ try {
           await page.screenshot({
             path: path.join(screenshots, `${baseline ? 'before' : 'after'}-${theme}-${layout}.png`),
           });
-        // Control case: blank chat click releases the stale navigation focus.
         if (baseline) {
           await page.locator('.fixture-chat>p').click();
           await page.keyboard.press(key);
@@ -185,7 +177,6 @@ try {
       await page.locator('[data-session-id="B"]').waitFor();
     };
     const responses = () => page.evaluate(() => window.permissionFocus.responses);
-    // Browser Tab traversal and native button activation, not a synthetic keyDown.
     await open();
     await page.locator('[data-session-id="B"]').click();
     const deny = page.getByRole('button', { name: /^拒绝/ });
@@ -247,7 +238,6 @@ try {
     for (const modifier of ['Control', 'Meta', 'Shift']) {
       await open();
       await page.locator('[data-session-id="B"]').click({ modifiers: [modifier] });
-      // macOS maps Control-click to a context menu; preserve that native path too.
       const nativeContextMenu = modifier === 'Control' && process.platform === 'darwin';
       if (nativeContextMenu) await page.getByRole('menu').waitFor();
       await page.keyboard.press('Escape');
@@ -369,7 +359,6 @@ try {
   let wrongCardResponses = 0;
   if (cardsOnly) {
     const kinds = ['plan', 'ask', 'permission', 'issue', 'rename', 'ghost'];
-    // IssueConfirmCard only handles keys targeted inside the card (never BODY).
     const windowKinds = kinds.filter((kind) => kind !== 'issue');
     for (const theme of ['light', 'dark']) {
       for (const order of ['A,B', 'B,A']) {

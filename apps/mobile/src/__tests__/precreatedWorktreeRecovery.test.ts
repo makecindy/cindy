@@ -56,7 +56,6 @@ describe('precreated worktree recovery ledger', () => {
       },
       isSessionClaimed: async () => false,
     });
-    // The original create is delivered after cancellation's ACK, without a create ACK on mobile.
     if (!cancelled.has(RESERVATION.sessionId)) directories.add(RESERVATION.sessionId);
     expect(result).toMatchObject({ recovered: 1 });
     expect(discardPrecreated).not.toHaveBeenCalled();
@@ -150,7 +149,6 @@ describe('precreated worktree recovery ledger', () => {
       registerPendingPrecreatedWorktree(ACCOUNT, RESERVATION),
     ).resolves.toBe(true);
 
-    // 清掉所有进程内镜像，模拟 App 被系统杀掉后重新启动。
     __testing.resetVolatileLedgers();
     await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([
       RESERVATION,
@@ -209,7 +207,6 @@ describe('precreated worktree recovery ledger', () => {
       }),
     ).resolves.toBe(false);
 
-    // App 退出会丢掉带 path 的 volatile 镜像；磁盘上的首次 reservation 仍可恢复。
     __testing.resetVolatileLedgers();
     await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([
       RESERVATION,
@@ -286,7 +283,6 @@ describe('precreated worktree recovery ledger', () => {
     ).resolves.toBe(false);
     expect(storage.size).toBe(0);
 
-    // 下一次显式读取从 volatile ledger 找回 obligation，并在存储恢复后补写。
     await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([
       RECORD,
     ]);

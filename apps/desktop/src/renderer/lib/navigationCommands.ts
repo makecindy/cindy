@@ -12,10 +12,6 @@ const SLASH_COMMAND_REGEX = /^\/(\S+)(?:\s+(.*))?$/s;
 
 export const NAVIGATION_COMMAND_NAMES = new Set<string>([JUMP_SESSION_COMMAND]);
 
-/**
- * 同步判断 message 是否是某个本地导航命令(给"新建界面"的同步 handleSend 入口用,
- * 以便在进入 createSession 前就短路)。命中返回命令名,否则 null。正则只此一处定义。
- */
 export function matchNavigationCommandName(message: string): string | null {
   const name = message.match(SLASH_COMMAND_REGEX)?.[1]?.toLowerCase();
   return name && NAVIGATION_COMMAND_NAMES.has(name) ? name : null;
@@ -31,11 +27,8 @@ export async function tryHandleNavigationCommand(
   deps: {
     navigate: (to: string) => void;
     t: TFunction;
-    /** sidebar-embedded 内容视图消费命令但不解析/改变窗口路由。 */
     allowNavigation?: boolean;
-    /** split-pane 在改变窗口路由前报告来源 pane 的替换意图。 */
     onSessionNavigate?: (targetSessionId: string, routeOwnerSessionId?: string) => void;
-    /** split-pane 来源 pane 卸载或切换后使仍在途的异步导航失效。 */
     isNavigationCurrent?: () => boolean;
   },
 ): Promise<boolean> {

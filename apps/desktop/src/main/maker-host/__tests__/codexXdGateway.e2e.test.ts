@@ -1,8 +1,3 @@
-/**
- * Real proxy/socket regression for XD gateway tool lowering and replay.
- * Set CINDY_TEST_CODEX_BINARY to also exercise the real Codex process.
- * The upstream and credentials are synthetic; no developer account is used.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
