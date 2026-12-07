@@ -106,6 +106,11 @@ export default {
       about: 'The model provider list cannot be read: the local catalog notice under the title with a retry',
       data: { shown: true, providersUnreadable: true },
     },
+    'providers-reading': {
+      about:
+        'A current instance: the new providers page shows its header while the list is read, and the title stays in place once it is',
+      data: { shown: true, currentInstance: true },
+    },
     'header-default-name': {
       about: 'An instance with the default name: the page notice names it once',
       data: { defaultName: true },
@@ -148,8 +153,24 @@ export default {
       await notice
         .getByRole('button', { name: await ui.t('settings.providers.catalogRecovery.retry'), exact: true })
         .waitFor();
+      // Under the page's title.
+      const title = page.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true });
+      await title.waitFor();
+      assert.ok((await title.boundingBox()).y < (await notice.boundingBox()).y);
       assert.equal(await page.getByText('DEVICE_LINK_TIMEOUT').count(), 0);
       await ui.capture('providers-unreadable');
+      return;
+    }
+    if (ui.data.currentInstance) {
+      await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
+      const title = page.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true });
+      await title.waitFor();
+      const reading = await title.boundingBox();
+      await ui.capture('providers-reading');
+      await page.evaluate(() => window.__uiReleaseProviderList());
+      await page.getByText('Cloud provider', { exact: true }).first().waitFor();
+      assert.deepEqual(await title.boundingBox(), reading);
+      await ui.capture('providers-read');
       return;
     }
     if (ui.data.shown) {
