@@ -1,6 +1,6 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
-import { companionWallpaperKey } from '@/theme/wallpaper';
+import { companionWallpaperKey, useWallpaper, wallpaperReadingSurface } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
@@ -46,30 +46,23 @@ import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
 
-/** Presence dot before the subtitle, as in the 1:1 header. */
 const PRESENCE_DOT = 6;
-/** Reply geometry of the 1:1 chat: 28pt portrait, 10pt to the text. */
 const REPLY_AVATAR_GAP = 10;
-/** Load the previous page once the reader is this close to the top. */
 const LOAD_OLDER_THRESHOLD_PX = 120;
 const STICK_TO_BOTTOM_PX = 48;
 const NO_MENTIONS: readonly string[] = [];
-/** Room attachments are signed server files; nothing in this room lives on a computer. */
 const noRemoteMedia = async (): Promise<never> => { throw new Error('REMOTE_MEDIA_UNAVAILABLE'); };
 
 type Notice = 'noTargets' | 'devicesFailed' | null;
 
-/**
- * 伙伴的主力电脑离线时，手机上的云端对话（docs/product-rules/cloud-companions.md §3.1）：只读显示
- * 1:1 房间里的对话层，横幅「主力电脑「名字」离线」+「换一台电脑继续」。选中电脑后服务器改主力电脑，
- * 那台电脑自动接手；手机等它在伙伴列表里出现后，像普通点按一样打开那台电脑上的伙伴。
- */
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
 }) {
   useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const { selected, appearance } = useWallpaper();
+  const readingSurface = wallpaperReadingSurface(selected, colors.surface, mode, appearance);
   const { width, barEdge } = useAdaptiveWindow();
   const nativeHeader = Platform.OS === 'ios' && barEdge === 'none';
   const nativeHeaderHeight = useHeaderHeight();
@@ -99,7 +92,6 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     try { return actor?.avatar ? chatHttpsUrl(actor.avatar) : null; } catch { return null; }
   }, [actor?.avatar]);
 
-  // Computer names seen in the latest device list (conflict / waiting copy).
   const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map([[deviceId, deviceName]]));
   const deviceLabel = (id: string | null) => (id && names.get(id)) || t('devices.cloudCompanion.unknownDevice');
   const homeName = currentHome === deviceId ? deviceName || deviceLabel(currentHome) : deviceLabel(currentHome);
@@ -154,14 +146,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     }
   };
 
-  // The roster re-reads on focus, foreground and presence changes; it polls only while a new main
-  // computer is getting ready.
   const waiting = switching.phase === 'waiting';
   const roster = useTeammateRoster(true);
   const rosterRef = useRef(roster); rosterRef.current = roster;
   const openTeammate = useRef(navigation.openTeammate); openTeammate.current = navigation.openTeammate;
   const tick = useCallback(() => {
-    // Only a read of that computer made while waiting counts; a cached row is not the arrival.
     const { state, arrived } = cloudSwitchTick(switchingRef.current, rosterRef.current.items, botId, Date.now(),
       row => rosterRef.current.isOnline(row.host));
     if (arrived) {
@@ -170,12 +159,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       void openTeammate.current(arrived, { replace: true, leaving: { botId, deviceId } });
     } else if (state !== switchingRef.current) setSwitching(state);
   }, [botId, deviceId]);
-  // Every roster change may be the arrival; the interval re-reads the roster and enforces the timeout.
   useEffect(() => { if (waiting) tick(); });
-  // The cloud view is only the fallback: once this phone reads the companion live from its main
-  // computer again (it came online, or allowed control), open that chat instead (2026-11-10).
-  // Only when opened from the list: a cloud view opened from that chat (messages not reaching the
-  // computer) stays until the owner leaves it.
   const stackNavigation = useNavigation();
   const handedBack = useRef<boolean | null>(null);
   if (handedBack.current === null) {
@@ -195,7 +179,6 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     return () => clearInterval(timer);
   }, [tick, waiting]);
 
-  // Timeline: newest at the bottom; older pages load near the top.
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
@@ -210,8 +193,6 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     };
     const previous = previousScroll.current;
     previousScroll.current = metrics;
-    // Controller and accessibility scrolling can move the native ScrollView without
-    // drag callbacks. Upward movement in an unchanged scroll range is not layout growth.
     const movedUp = previous !== null && previous.contentHeight === metrics.contentHeight
       && previous.viewportHeight === metrics.viewportHeight && metrics.offsetY < previous.offsetY;
     const userMoved = duringGesture || movedUp;
@@ -298,7 +279,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         const continued = index > 0 && messages[index - 1]!.fromCompanion;
         return <View key={message.id} style={[styles.replyRow, continued && styles.replyRowContinued]} testID="cloudCompanion.message.companion">
           {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>{avatar(BOT_GROUP_MESSAGE_AVATAR_SIZE)}</View>}
-          <View style={styles.replyColumn}>
+          <View style={[styles.replyColumn, readingSurface]}>
             {!message.text ? null : hasRichAnswer(message.text)
               ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} />
               : <BotGroupMarkdownText content={message.text} />}
@@ -354,12 +335,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   flex: { flex: 1 },
   subtitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   presenceOff: { width: PRESENCE_DOT, height: PRESENCE_DOT, borderRadius: radius.pill, backgroundColor: colors.borderStrong },
-  // Card shell (mobile guide §4): elevated surface, 1px border, container radius, 16 padding.
   banner: { marginHorizontal: spacing.lg, marginBottom: spacing.sm, padding: spacing.lg, gap: spacing.xs, backgroundColor: colors.surfaceElevated,
     borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container },
-  // Row title role: 16/22 medium.
   bannerTitle: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
-  // Explanation role: 13/18 regular secondary.
   bannerCopy: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   statusBlock: { gap: spacing.xs },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
@@ -369,9 +347,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   timeline: { flexGrow: 1, justifyContent: 'flex-end', gap: spacing.lg, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   olderSlot: { alignItems: 'center' },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end' },
-  // Full row width, so the bubble's 86% cap resolves against a definite width instead of its own content.
   userColumn: { flex: 1, minWidth: 0, alignItems: 'flex-end', gap: spacing.xs },
-  // The 1:1 user bubble: up to 86% wide, padding 12.
   userBubble: { maxWidth: '86%', backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, padding: spacing.md },
   replyRow: { flexDirection: 'row', alignItems: 'flex-start', gap: REPLY_AVATAR_GAP },
@@ -379,7 +355,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   avatarSlot: { marginTop: 2 },
   avatarSpacer: { width: BOT_GROUP_MESSAGE_AVATAR_SIZE },
   replyColumn: { flex: 1, minWidth: 0, gap: spacing.xs },
-  // Where the composer would be: a quiet, disabled-looking strip with the explanation.
   footer: { marginHorizontal: spacing.lg, marginTop: spacing.xs, marginBottom: spacing.sm, minHeight: 44, justifyContent: 'center',
     paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: radius.pill, backgroundColor: colors.surfaceChip },
   footerText: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },

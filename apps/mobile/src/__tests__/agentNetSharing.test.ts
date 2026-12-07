@@ -1,10 +1,3 @@
-/** Unit: production mobile sharing API, public root pins and secure seed store.
- * Agent-Net independent relay parity: the old official account-fence tests
- * never exercised a private invitation or native signer. Minimal failures:
- * a private service receives Bearer, a late join survives logout, a new root
- * replaces an existing pin, or re-admission reuses a retired transport key.
- * Only native OS/storage/HTTP boundaries are memory fakes; SDK signing, parsing
- * and routing are real. No real user data or network. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { identityFromSeed, signature, verifyRequestProof, generateIdentity, createPrivateNetwork } from '../../../../packages/agent-net-relay/src/index.js';
@@ -35,7 +28,6 @@ import { bindMobileAgentNetSharing, joinMobileAgentNetSharedTask, requestMobileA
   setMobileAgentNetPrivateSharingSupport, stopMobileAgentNetSharing } from '@/device-link/agentNetSharing';
 let receipt: NonNullable<ReturnType<typeof parseAgentNetSharingInvitation>>['receipt'];
 const context = { deviceId: 'phone', apiFetch: fake.card };
-/** Account-service identity card shape: a JWT whose iat/exp the client reads for its lifetime. */
 const UNIT_CARD_SIGNATURE = 'unit-limited-card';
 function unitIdentityCard() {
   const iat = Math.floor(Date.now() / 1000), exp = iat + 300;
@@ -57,8 +49,6 @@ const link = () => buildAgentNetSharingInvitation(receipt, 'https://friend.examp
 const admitted = () => Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
 const book = () => JSON.parse([...fake.storage.values()][0]);
 
-// #11276: one new private admission must leave the existing v2 book readable by old clients.
-// Unit through the production join and storage path, with native signing/storage isolated.
 it('keeps the legacy book readable after saving a v3 admission', async () => {
   fake.http.mockImplementation(async () => admitted());
   await joinMobileAgentNetSharedTask(link(), 'Guest', context);
@@ -71,8 +61,6 @@ it('keeps the legacy book readable after saving a v3 admission', async () => {
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).resolves.toMatchObject({ sharedTaskId: receipt.resourceId });
 });
 
-// shared-task-mode and #11276: the same network certificate makes a desktop-hosted task owned on the phone.
-// Unit through the production list and join, with one v3 member response and no guest admission.
 it('lists a paired desktop’s sharing as owned and rejects its own invitation', async () => {
   const base = 'https://friend.example.test';
   const identity = generateIdentity(context.deviceId), { bootstrap } = createPrivateNetwork('Paired device', identity);
@@ -102,9 +90,6 @@ it('lists a paired desktop’s sharing as owned and rejects its own invitation',
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).rejects.toMatchObject({ code: 'SHARED_TASK_SELF_JOIN' });
   expect(fake.http.mock.calls.some(([url]) => String(url).endsWith('/join'))).toBe(false);
 });
-// Region/account is one identity. Equal raw IDs from different issuers cannot
-// suppress Guest admission during list recovery. Existing join tests only use
-// one region; public mobile list + real SDK signing, memory I/O; unit.
 it('recovers a cross-region guest even when the remote owner has the same raw account ID', async () => {
   receipt.region = 'cn'; fake.http.mockResolvedValueOnce(admitted());
   await joinMobileAgentNetSharedTask(link(), 'Guest', context);

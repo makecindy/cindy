@@ -30,8 +30,6 @@ const config = () => ({
 });
 afterEach(() => vi.useRealTimers());
 
-// Unit: the flat-config tests did not exercise the actual video answer
-// selection or protect a bad partition from exposing all its TURN nodes.
 it("uses the allowed region by name, not index, and keeps the flat file contract", async () => {
   const body = {
     ...config(),
@@ -116,8 +114,6 @@ it("preserves a genuinely flat service or self-hosted 404 unless an offer names 
   );
 });
 
-// Unit: verifies per-group/top-level iceTransportPolicy parsing, fail-closed rejection,
-// and route overrides ('direct' / 'relay' / 'all') including no-TURN safety guard.
 it("applies server iceTransportPolicy and explicit route overrides safely", async () => {
   const grouped = await resolveDesktopVideoIceConfig(async () => ({
     ...config(),
@@ -139,8 +135,6 @@ it("applies server iceTransportPolicy and explicit route overrides safely", asyn
     iceTransportPolicy: "all",
     hasTurn: true,
   });
-  // Relaxing 'all' preserves a group's own STUN without mixing public STUN,
-  // but appends fallback STUN when the selected group/flat list is TURN-only.
   expect(selectDesktopAnswerIce(grouped, "sg-accel", "all")).toEqual({
     kind: "grouped",
     iceServers: [servers[0]],
@@ -205,7 +199,6 @@ it("applies server iceTransportPolicy and explicit route overrides safely", asyn
     hasTurn: true,
   });
 
-  // Never force relay without TURN credentials (STUN-only / empty config).
   const stunOnly = await resolveDesktopVideoIceConfig(async () => ({
     iceServers: [],
     expiresAt: null,

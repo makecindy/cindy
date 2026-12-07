@@ -24,8 +24,6 @@ import {
 
 afterEach(cleanup);
 
-// 用户截图回归（unit）：真实 MarkdownRenderer 以前只认识 ASCII 列表符号。
-// 最小输入是引用块中的一项有序列表和一个缩进的 ◦ 子项，无论回复是否仍在生成都应保留层级。
 it.each([false, true])('renders pasted mixed list markers in a quote (streaming: %s)', (isStreaming) => {
   const content = [
     '整理后的消息：',
@@ -71,8 +69,6 @@ it('does not split a loose pasted list while streaming or change literal bullets
   expect(container.querySelectorAll('pre')[1]?.textContent).toContain('• 缩进代码');
 });
 
-// PR #15508: the first parse cannot see a Unicode parent nor Mobile's em-space indentation.
-// Exercise the renderer, not the normalizer, so the result must be a real nested list.
 it.each([
   { content: '• 父项\n\n    ◦ 子项', selector: '.msg-markdown > ul', line: 3 },
   { content: '• 父项\n\n\u2003◦ 子项', selector: '.msg-markdown > ul', line: 3 },
@@ -214,7 +210,6 @@ describe('splitStreamingMarkdownChunks', () => {
   });
 
   it('块级 HTML 出现时保留整篇解析上下文；多个标题照常分片', () => {
-    // 标题 id 由渲染后统一分配（见下方「流式标题 id」），多标题长文不必整篇重解析。
     expect(splitStreamingMarkdownChunks('# Same\n\nbody\n\n# same').length).toBeGreaterThan(1);
 
     for (const htmlBlock of [
@@ -345,7 +340,6 @@ describe('StreamingMarkdownChunk', () => {
     expect(state.sourceStateByKey.size).toBeGreaterThan(1);
     for (const key of completedKeys) state.timeline.settled.add(key);
 
-    // 引用式链接定义会反向影响前文，晚到时整篇回退解析。
     view.rerender(<Harness markdown={`${initial}\n\n[guide]: https://example.com\n\nSecond`} />);
 
     const secondFrame = Array.from(
@@ -362,19 +356,6 @@ describe('StreamingMarkdownChunk', () => {
   });
 });
 
-/**
- * 流式标题 id 的回归（docs/design-rules/chat-surfaces.md「Stream pacing」；不变量见 streamingHeadingIds.ts）。
- *
- * 测试价值
- * - 生产入口与可观察结果：真实 MarkdownRenderer，流式（分片解析）与终版（整篇解析）
- *   渲染出的标题 id 列表必须完全相同——文内锚点、目录链接在流式期间不指错。
- * - Bug／规则依据：PR #12892 review 两次报出分片后 id 与终版不一致：引用／列表里的
- *   标题、`$$` 公式块里的 `#` 行。根因是从源码猜标题；现在 id 来自真实解析结果。
- * - 现有覆盖缺口：分片切分用例只看切分边界，不看渲染后的 id。
- * - 最小失败输入：`# Same\n\n$$\n# Same\n$$\n\nbody\n\n# Same\n\ntail`，按源码预置
- *   计数时流式 id 多出一个 -1 后缀。
- * - tier：unit（jsdom）。
- */
 describe('流式标题 id（MarkdownRenderer）', () => {
   const headingIds = (root: ParentNode) =>
     Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'), (heading) => heading.id);
@@ -404,7 +385,6 @@ describe('流式标题 id（MarkdownRenderer）', () => {
   it('多标题长文分片解析，各种标题写法下 id 都与终版整篇解析一致', () => {
     expect(renderedIds(CASES[0], false)).toEqual(['same', 'bold-code-heading', 'same-1', 'same-2', 'bold-code-heading-1']);
     for (const markdown of CASES) {
-      // 确实走了分片（否则一致是平凡的）。
       expect(splitStreamingMarkdownChunks(normalizeMarkdownRendererContent(markdown)).length, markdown).toBeGreaterThan(1);
       const finalIds = renderedIds(markdown, false);
       expect(finalIds.length, markdown).toBeGreaterThan(0);
@@ -424,7 +404,6 @@ describe('流式标题 id（MarkdownRenderer）', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.map((c) => c.content).join('')).toBe(fencedMarkdown);
 
-    // 围栏外的真实 HTML 块或引用链接定义（含行首内联反引号串之后）仍需整篇上下文。
     const outsideHtml = '# Section 1\n\n<div class="raw">hello</div>\n\n# Section 2';
     expect(splitStreamingMarkdownChunks(outsideHtml)).toHaveLength(1);
     const outsideRefAfterInlineCode = '[link][ref]\n\n```inline```\n\n[ref]: https://example.com';

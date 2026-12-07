@@ -9,7 +9,6 @@ vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({ normalizeRecentWorkdirPa
 vi.mock('../../sidebarSettingsStore.js', () => ({ restoreLocalProjectVisibility: async () => {} }));
 vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: () => ({}) }));
 vi.mock('../../worktree/WorktreeManager.js', async () => ({ detectCwd: (await import('../../worktree/detectCwd.js')).detectCwd }));
-// Keep the real memory helpers without loading the unrelated agent harness barrel.
 vi.mock('@cindy/maker-core', async () => {
   const [manager, storage, types, resolver] = await Promise.all([
     import('../../../../../../packages/maker-core/src/memory/manager.js'),
@@ -33,13 +32,6 @@ import { legacyTeammateProjectMemoryDir, teammateProjectMemoryDir, teammateWorks
 import { gitExec } from '../../worktree/gitExec.js';
 import { createShadowSavepoint } from '../../git-snapshot/gitSnapshotService.js';
 
-/*
- * #10216: prepareBotProjectWorkspace must recover a failed first commit, keep files/config,
- * register the project on failure, and leave committed or damaged repositories alone.
- * Existing unit tests replace snapshots and report Git unavailable, so cannot catch this.
- * Minimal failure: git init succeeds without an identity, then the same workspace is retried
- * after setting a repository-local identity. Real Git/ref/index semantics require git-integration.
- */
 describe('buddy repository initialization (#10216)', () => {
   let root: string;
   const prepare = (botId: string) => prepareBotProjectWorkspace({ botId, displayName: 'Test buddy', ownerRoot: root });
@@ -95,9 +87,6 @@ describe('buddy repository initialization (#10216)', () => {
     expect(await fs.readFile(path.join(workspace, '.git'), 'utf8')).toBe('broken metadata\n');
   });
 
-  // PR #10251: opening settings must not trust a foreign-owned repository globally.
-  // Existing status cases use owned repositories and miss gitExec's automatic repair.
-  // Real Git ownership rejection plus isolated global config require git-integration.
   it('reports foreign ownership without changing Git trust or repository files', async () => {
     const workspace = teammateWorkspaceDir(root, 'foreign_owner');
     await fs.mkdir(workspace, { recursive: true });
@@ -118,10 +107,6 @@ describe('buddy repository initialization (#10216)', () => {
     }
   });
 
-  // 2026-11-21 teammate project review: `.env`, `.venv` and worktrees entered teammate versions, and
-  // an untracked venv (15k files measured) made every automatic snapshot exceed its file limit.
-  // Unit tests check the appended text; only real Git shows how the entries are read: env templates
-  // stay versioned (their exceptions follow `.env.*`), and an already committed file stays tracked.
   it('completes an older .gitignore so Git ignores credentials, environments and worktrees', async () => {
     const workspace = teammateWorkspaceDir(root, 'old_ignore');
     await fs.mkdir(workspace, { recursive: true });
@@ -142,11 +127,6 @@ describe('buddy repository initialization (#10216)', () => {
     expect(await fs.readFile(path.join(workspace, '.env'), 'utf8')).toBe('COMMITTED=1\n');
   });
 
-  // Maintainer review 2026-11-24: when an older project's .gitignore could not be completed, the
-  // upgrade went on to record a version, so an untracked token.json entered the history before the
-  // next start could add the rule. Minimal failure: committed old .gitignore made read-only, an
-  // untracked token.json, then the first preparation; then the file is writable again on the next start.
-  // The old file already has the memory entries (as every project after the memory move does).
   it.skipIf(process.getuid?.() === 0)('records no version while the .gitignore cannot be completed, and completes it on the next start', async () => {
     const workspace = teammateWorkspaceDir(root, 'readonly_ignore');
     await fs.mkdir(workspace, { recursive: true });
@@ -167,17 +147,11 @@ describe('buddy repository initialization (#10216)', () => {
       expect(await fs.readFile(ignore, 'utf8')).toBe(before);
     } finally { await fs.chmod(ignore, 0o644); }
 
-    // Next start, writable again: the rules are completed and the credential stays out of Git.
     await prepare('readonly_ignore');
     await expect(gitExec(['check-ignore', '-q', 'token.json'], workspace)).resolves.toBeDefined();
     expect(await versioned()).toBe(false);
   });
 
-  // Maintainer review 2026-11-24 (06:37): a first-time teammate (no project-memory-move.json) whose
-  // old .gitignore has neither list. Read-only: the memory move wrote the same file again and its
-  // EACCES stopped the preparation. A link: the memory move counted it as unchanged and wrote its
-  // receipt, so once a regular file was back only the credential rules were added and the memory's
-  // derived files stayed versionable. Nothing is prefilled; the retry uses a writable regular file.
   async function firstPreparationWithUnwritableIgnore(botId: string, kind: 'read-only' | 'link'): Promise<'skipped' | void> {
     const workspace = teammateWorkspaceDir(root, botId);
     await fs.mkdir(workspace, { recursive: true });
@@ -205,12 +179,10 @@ describe('buddy repository initialization (#10216)', () => {
     if (kind === 'read-only') await fs.chmod(ignore, 0o444);
     try {
       await expect(prepare(botId)).resolves.toMatchObject({ workingDir: workspace });
-      // Not interrupted: the memory moved in; no version took the untracked credential.
       expect(await fs.readFile(path.join(teammateProjectMemoryDir(workspace), 'project_launch.md'), 'utf8')).toBe('Launch on Friday\n');
       expect(await versioned()).toBe(false);
     } finally { if (kind === 'read-only') await fs.chmod(ignore, 0o644); }
 
-    // Next start with a writable regular file: both lists are completed, still nothing versioned.
     if (kind === 'link') { await fs.rm(ignore); await fs.writeFile(ignore, 'node_modules/\n'); }
     await expect(prepare(botId)).resolves.toMatchObject({ workingDir: workspace });
     for (const file of ['token.json', '.cindy/memory/fts.db', '.cindy/memory/meta.json']) {
@@ -229,10 +201,6 @@ describe('buddy repository initialization (#10216)', () => {
     if (await firstPreparationWithUnwritableIgnore('linked_first', 'link') === 'skipped') ctx.skip();
   });
 
-  // Maintainer review 2026-11-24 (07:18, 08:03): lines were compared trimmed and as a set. Git reads
-  // ` token.json` (leading space) as another pattern, exceptions written above `.env.*` are
-  // overridden by it, and a later `!*.json` lets token.json back in; each counted as present and the
-  // receipt let versions go ahead. The old rules stay at the start; the block goes below them.
   async function preparedWithOldRules(botId: string, rules: string) {
     const workspace = teammateWorkspaceDir(root, botId);
     await fs.mkdir(workspace, { recursive: true });
@@ -262,14 +230,10 @@ describe('buddy repository initialization (#10216)', () => {
     await preparedWithOldRules('early_exceptions', '!.env.example\n!.env.sample\n!.env.template\n.env\n.env.*\n');
   });
 
-  // Maintainer review 2026-11-24 (08:03): a later rule of the owner's matched the file the other way.
   it('keeps token.json out when an old .gitignore lets JSON back in below it', async () => {
     await preparedWithOldRules('json_back_in', 'token.json\n!*.json\n');
   });
 
-  // Review rounds 2026-11-24: each round found one more Git ignore rule our own reading of an old
-  // .gitignore got wrong. The block now goes at the end; Git itself checks the outcome for old files
-  // written to defeat it (later negations, spacing, order, line endings, our block not last).
   it.each([
     ['a later !*.json', 'token.json\n!*.json\n'],
     ['a negated token.json', '!token.json\n'],
@@ -296,11 +260,7 @@ describe('buddy repository initialization (#10216)', () => {
     }
   });
 
-  // Codex review 2026-11-24 (07:28): while a teammate project's .gitignore cannot take the entries
-  // (here: a folder) preparation goes on, so an ordinary turn's savepoint (GitSnapshotCoordinator →
-  // createShadowSavepoint, also the pre-rollback one) stored the untracked token under refs/cindy.
   it('takes no savepoint of a teammate project before its .gitignore is complete', async () => {
-    // The layout the host gives a teammate project: <userData>/owners/<account>/bots/<teammate>/workspace.
     const workspace = teammateWorkspaceDir(path.join(root, 'owners', 'test-owner'), 'savepoint_gate');
     await fs.mkdir(path.join(workspace, '.gitignore'), { recursive: true });
     await gitExec(['init'], workspace);
@@ -315,16 +275,12 @@ describe('buddy repository initialization (#10216)', () => {
 
     await expect(turnStart()).rejects.toThrow();
     expect(await versioned()).toBe(false);
-    // A regular file again: the next turn completes the rules first, then the savepoint leaves the token out.
     await fs.rm(path.join(workspace, '.gitignore'), { recursive: true });
     await fs.writeFile(path.join(workspace, '.gitignore'), 'node_modules/\n');
     await expect(turnStart()).resolves.toMatchObject({ commit: expect.any(String) });
     expect(await versioned()).toBe(false);
   });
 
-  // Codex review 2026-11-24 (09:13): the startup upgrade (prepareBotProjectWorkspace) and a task's
-  // savepoint (createShadowSavepoint) completing the same old project at once could lose the owner's
-  // rules and let a credential into the savepoint. Both production entries run together here.
   it('keeps the owner\'s rules and the credential out when preparation and a savepoint complete together', async () => {
     const ownerRoot = path.join(root, 'owners', 'race-owner');
     const workspace = teammateWorkspaceDir(ownerRoot, 'race_buddy');
@@ -360,9 +316,6 @@ describe('buddy repository initialization (#10216)', () => {
     expect(await fs.readFile(refFile, 'utf8')).toBe(badRef);
   });
 
-  // Greptile P1 (git-integration): an existing V2 teammate project with a v1 project-gitignore.json
-  // receipt still has `.cindy/memory/MEMORY.md` ignored; ensureTeammateProjectIgnored upgrades it
-  // once so MEMORY.md enters Git versions while credentials stay ignored.
   it('upgrades a v1 teammate .gitignore receipt so core MEMORY.md is no longer ignored', async () => {
     const workspace = teammateWorkspaceDir(root, 'legacy_v1_ignore');
     await fs.mkdir(workspace, { recursive: true });

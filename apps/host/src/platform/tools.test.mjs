@@ -1,7 +1,3 @@
-// Integration tier: production Host tools, MCP server and browser router. Only
-// the extension transport/OS facts are faked; no real Chrome, input or credentials.
-// Regression: rebuilding a UI must not rebuild targets, and a stale owner must
-// not start or receive work. Missing platform ports never force another backend.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -79,9 +75,6 @@ test('new MCP attachment sees the same browser target without recreating the bac
   assert.equal(f.tools.clientHandoffReady, false);
 });
 
-// Integration, #9825 / architecture-invariants §5: the upstream Node platform
-// providers must also reach the plugin gateway. Existing tests only attached an
-// Agent client. One approved browser call must use that same retained target.
 test('plugin gateway and Agent attachment share the supplied Node browser provider', async t => {
   const f = await fixture(t);
   const ghost = { enabled: true, dir: '/fixture/browser', approvedHostToolGroups: ['browser'],
@@ -121,8 +114,6 @@ test('owner boundary drops an in-flight browser result and refuses later dispatc
   assert.equal(result.isError, true);
   assert.doesNotMatch(JSON.stringify(result), /private-result/);
   assert.equal((await tabs(a)).isError, true);
-  // This operation bypasses runtime.call: protecting only page dispatch leaves
-  // old MCP attachments able to mutate the new account's browser preferences.
   const switched = await a.callTool({ name: 'call_tool', arguments: {
     name: 'browser', args: { action: 'setBackend', backend: 'external' },
   } });
@@ -163,15 +154,11 @@ test('Host refuses foreground and background writes before opening a native driv
 });
 
 
-// Production closeSession previously cleaned only an unused Host-side driver.
-// A delegated task must release its actual client session, and an old account
-// must not send cleanup into the new account's executor.
 test('delegated computer cleanup never waits for or reaches a replacement client', async t => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   t.after(() => gate.close());
   const calls = [];
   const f = await fixture(t, 'user-browser', gate);
-  // No client, no computer use: close is a no-op, not an undispatched request.
   await f.tools.closeSession('unused');
   assert.equal(gate.status().waiting, 0);
   const identity = { id: 'client-a', pid: 42 };
@@ -192,8 +179,6 @@ test('delegated computer cleanup never waits for or reaches a replacement client
   await assert.rejects(f.tools.closeSession('new-account-task'), /OWNER_CHANGED/);
 });
 
-// Real service + production browser controller/MCP. A settings response must
-// change the executor used by the very next task, not just a settings file.
 test('Host browser settings change the active task backend and reject stale owners', async t => {
   const f = await fixture(t, 'rsb-webview');
   const service = createHostService({ browserBackend: (handler, payload) => f.tools.browserSettings[handler](undefined, payload) });
@@ -213,8 +198,6 @@ test('Host browser settings change the active task backend and reject stale owne
   assert.equal(createBrowserBackendSettingsStore(() => f.profileDir).readBrowserBackendSettings().kind, 'user-browser');
 });
 
-// Production controller + dispatch gate: switching backend disposes its actual
-// executor, and disconnect/replacement never redirects disposal into a new one.
 test('embedded backend disposal follows the executing window without waiting for replacements', async t => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   t.after(() => gate.close());
@@ -238,8 +221,6 @@ test('embedded backend disposal follows the executing window without waiting for
   assert.equal(gate.status().waiting, 0);
 });
 
-// Same production gate for actions and probes: disposal must revoke every
-// pending generation before an attach/resume can wake it (old code replayed it).
 for (const frozen of [false, true]) for (const probe of [false, true]) {
   test(`disposed browser generation cannot dispatch after ${frozen ? 'resume' : 'attach'} (${probe ? 'probe' : 'call'})`, { timeout: 5000 }, async t => {
     const gate = createPlatformClientHandoff({ assertCurrent() {} });

@@ -1,7 +1,3 @@
-/** Opt-in public, read-only experiment. Runs the real MCP/runtime on an already
- * authorized Cindy browser tab; candidate files live in a disposable directory.
- * Measures tool text and browser calls, not provider billing or model reasoning.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -98,8 +94,6 @@ try {
   };
   const store = browserExperienceStore(path.join(temp, 'recipes'));
   let version = 0;
-  // The live harness isolates recipe storage; the production host writer/loader
-  // is separately exercised by its filesystem tests. Reload JSON on every call.
   const savedFile = path.join(temp, 'candidates.json');
   const readRecipes = async () => {
     try {
@@ -217,11 +211,7 @@ try {
   report.checks.preciseAndRecipeEqual = true;
   report.checks.changedInputsAndEmpty = true;
 
-  // A separate public flow has no bundled recipe: observe twice across fresh
-  // MCP instances. Both use the same real host experience file.
   const quoteUrl = 'https://quotes.toscrape.com/page/{{page}}/';
-  // Deferred candidates compose known read primitives, not authored JS or
-  // form interactions. Selectors were observed on this public listing.
   const draft = {
     id: 'live-quote-list',
     access: 'read',
@@ -290,7 +280,6 @@ try {
   report.checks.candidateSavedWithoutReplayAndPromotedNextSession = true;
   report.experiences = await store.list('quotes.toscrape.com');
 
-  // Fail one candidate guard, then do the permitted repair. Never write to the website.
   const broken = {
     ...draft,
     id: 'live-quote-broken',
@@ -392,8 +381,6 @@ try {
   report.error = err.stack ?? String(err);
   process.exitCode = 1;
 } finally {
-  // Reporting and every cleanup are independent: one failure must not leak
-  // the remaining connection, Vite server or temporary candidate directory.
   const cleanupErrors = [];
   for (const clean of [
     () => fs.writeFile(output, JSON.stringify(report, null, 2)),

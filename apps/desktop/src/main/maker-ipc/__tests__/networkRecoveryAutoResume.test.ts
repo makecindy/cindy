@@ -1,4 +1,3 @@
-// Standard tier: pure state machine, real atomic ledger in tmpdir, and real coordinator wiring.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -268,18 +267,15 @@ describe('NetworkRecoveryAutoResume', () => {
     ).toBe(true);
     expect(h.service.waitingCount).toBe(2);
 
-    // Step 0: 15s -> single shared probe for both sessions.
     await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
     expect(probeConnectivity).toHaveBeenCalledTimes(1);
     expect(h.deps.continueSession).not.toHaveBeenCalled();
 
-    // Step 1: 30s -> still offline.
     await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[1] - 1);
     expect(probeConnectivity).toHaveBeenCalledTimes(1);
     await h.advanceBy(1);
     expect(probeConnectivity).toHaveBeenCalledTimes(2);
 
-    // Network returns; step 2 (60s) detects recovery and stagger-wakes session-1 then session-2.
     online = true;
     await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[2]);
     expect(probeConnectivity).toHaveBeenCalledTimes(3);
@@ -304,7 +300,6 @@ describe('NetworkRecoveryAutoResume', () => {
       expect.objectContaining({ reason: NETWORK_RECOVERY_AUTO_RESUME_REASON }),
     );
     expect(h.service.waitingCount).toBe(0);
-    // Zero idle background timers after queue drains.
     expect(h.activeTimers()).toHaveLength(0);
   });
 
@@ -326,14 +321,12 @@ describe('NetworkRecoveryAutoResume', () => {
       ),
     ).toBe(true);
 
-    // Even before first 15s backoff, remote device comes online -> wakes within 500ms without probing internet.
     remoteOnline = true;
     h.service.notifyRemoteDeviceOnline('device-b');
     await h.advanceBy(500);
     expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
 
-    // Network-change event wakes a network wait after the short settle debounce.
     const t2 = h.nextToken();
     await h.service.onRecoverableError('net-session', { message: 'ECONNREFUSED' }, t2);
     h.service.notifyNetworkChanged('system-resume');
@@ -351,8 +344,6 @@ describe('NetworkRecoveryAutoResume', () => {
 
     h.service.notifyConnectivityConfirmed();
     await h.advanceBy(300);
-    // Continuous healthy output confirms connectivity again while the first probe
-    // is already due in 200ms; the earlier wake must stay scheduled.
     h.service.notifyConnectivityConfirmed();
     await h.advanceBy(201);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
@@ -370,8 +361,6 @@ describe('NetworkRecoveryAutoResume', () => {
     await h.advanceBy(500);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
 
-    // Resuming consumed the durable record; the surviving budget lives in memory. Quitting
-    // during the follow-up backoff must carry it instead of restarting a fresh 24h window.
     const budget = h.service.getRecoveryBudget('session-1');
     expect(budget).toEqual({
       firstFailedAt: armedAt,
@@ -441,7 +430,6 @@ describe('NetworkRecoveryAutoResume', () => {
       probeConnectivity: vi.fn(async () => true),
     });
 
-    // 1. 24-hour expiry preserved via restore().
     const restoredToken = h.nextToken();
     const expiredAt = h.getNow() + 10_000;
     expect(
@@ -452,7 +440,6 @@ describe('NetworkRecoveryAutoResume', () => {
         onlineAttempts: 0,
       }),
     ).toBe(true);
-    // Jump clock past 24h cap (e.g. laptop slept for 2 days) before probe fires.
     h.setNow(expiredAt + 60_000);
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     expect(h.deps.continueSession).not.toHaveBeenCalled();
@@ -474,7 +461,6 @@ describe('NetworkRecoveryAutoResume', () => {
     ).toBe(false);
     expect(h.deps.cancel).toHaveBeenCalledWith('flaky-session', blockedTok);
 
-    // Substantive progress resets the budget.
     h.service.noteProgress('flaky-session');
     const freshTok = h.nextToken();
     expect(
@@ -500,7 +486,6 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
     expect(h.service.hasWaitingSession('sched-session')).toBe(false);
 
-    // User takeover clears wait and stops probing.
     const tok2 = h.nextToken();
     await h.service.onRecoverableError('user-session', { message: 'ECONNREFUSED' }, tok2);
     h.service.noteUserAction('user-session');
@@ -553,12 +538,10 @@ describe('createNetworkRecoveryStore', () => {
     expect(restarted.blocksStartupQueueResume(record.sessionId)).toBe(true);
     expect(restarted.blocksStartupQueueResume('other-task')).toBe(false);
 
-    // Owner isolation.
     owner = 'owner-b';
     expect(store.readAll()).toEqual([]);
     owner = 'owner-a';
 
-    // Single-consumer atomic claim.
     const claimed = await Promise.all([
       makeStore().take('session-1', 'nw-1'),
       makeStore().take('session-1', 'nw-1'),
@@ -566,7 +549,6 @@ describe('createNetworkRecoveryStore', () => {
     expect(claimed.sort()).toEqual([false, true]);
     expect(restarted.blocksStartupQueueResume(record.sessionId)).toBe(false);
 
-    // Corrupt file is preserved rather than overwritten on tolerant read.
     writeFileSync(join(root, 'owner-a.json'), '{corrupt');
     expect(makeStore().readAll()).toEqual([]);
     expect(restarted.blocksStartupQueueResume(record.sessionId)).toBe(true);
@@ -654,7 +636,6 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
 
 type StartupInterruptedEntry = Record<'online' | 'offline', (id: string) => Promise<boolean>>;
 
-/** Runs register.ts's startup continuation (online) and network-wait park (offline) with test bindings. */
 function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const start = source.indexOf('function buildStartupContinueQueuedItem(');
@@ -764,8 +745,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     }
   });
 
-  // Before this, every interrupted Worker stayed red after a restart (and lit its Lead's row) until
-  // someone continued it by hand. Workers continue only through their Lead's dispatch lifecycle.
   it.each(['local', 'held after enqueue', 'user took over', 'rejected', 'other computer', 'ended team', 'queued input'] as const)('classifies startup continuation through the Lead: %s', async (placement) => {
     const sessionId = 'interrupted-worker';
     const dispatched = vi.fn();
@@ -816,7 +795,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
     });
 
-    // The network wait would replay a plain continuation without the Worker's identity.
     expect(await entry.offline(sessionId)).toBe(false);
     expect(saved.size).toBe(0);
     const admitted = placement === 'local' || placement === 'held after enqueue';
@@ -952,7 +930,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       reason: 'remote-device',
     });
 
-    // Reusing existing cancelUsageLimitWait() without token cancels networkRecoveryWait while preserving Retry.
     const afterCancel = coordinator.cancelUsageLimitWait('s-remote');
     expect(afterCancel.networkRecoveryWait).toBeNull();
     expect(afterCancel.recovery).toEqual({ kind: 'queue-head', clientId: 'c1' });
@@ -1002,7 +979,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(outcome).toBe('resumed');
     await vi.waitFor(() => expect(dispatchedTexts).toHaveLength(1));
     expect(dispatchedTexts[0]).toContain('[UI_ACTION_TRIGGER]');
-    // Ordinary trailing queue item stays paused behind queuePausedByRestore.
     expect(coordinator.getProjection('s-restore').queuePaused).toBe(true);
     expect(coordinator.getProjection('s-restore').pendingQueue.map((q) => q.clientId)).toEqual([
       'c-trailing',
@@ -1041,7 +1017,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const original = makeQueuedItem('c-backoff', 'long task');
     await coordinator.enqueue(sessionId, original);
     await vi.waitFor(() => expect(dispatched).toBe(true));
-    // Flush drain continuation after sendToAgent resolves so dispatchLifecycle reaches 'dispatched'.
     await Promise.resolve();
     await Promise.resolve();
 
@@ -1114,14 +1089,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       }),
     );
 
-    // Turn 1 hits a non-quota error -> creates an unarmed state.usageLimitWait candidate.
     await coordinator.enqueue('s-stale-wait', makeQueuedItem('c1', 'first message'));
     await vi.waitFor(() => expect(sendCalls).toBe(1));
     await Promise.resolve();
     await Promise.resolve();
     coordinator.onTurnEvent('s-stale-wait', 'error', 'Invalid API key');
 
-    // Turn 2 supersedes Turn 1 and hits a pre-accept proxy outage -> stale usageLimitWait must NOT block network recovery.
     await coordinator.enqueue('s-stale-wait', makeQueuedItem('c2', 'second message'));
     await vi.waitFor(() => expect(onNetworkRecoverableError).toHaveBeenCalledTimes(1));
     expect(onNetworkRecoverableError.mock.calls[0][1].message).toContain('ECONNREFUSED');
@@ -1156,7 +1129,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     let eligibleCalls = 0;
     const isEligible = vi.fn(() => {
       eligibleCalls += 1;
-      // Call 1 = onRecoverableError(token=1); Call 2 = fire(token=1); Call 3 = onRecoverableError(token=2).
       if (eligibleCalls === 2) {
         return new Promise<boolean>((resolve) => {
           resolveFireEligible = resolve;
@@ -1190,27 +1162,23 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       await mgr.onRecoverableError('s-race', { message: 'connect ECONNREFUSED 127.0.0.1:54620' }, 1),
     ).toBe(true);
 
-    // device-link-connected must still probe outboundFetch (not skip probe because local proxy may still be down).
     mgr.notifyNetworkChanged('device-link-connected');
     now += 1_500;
     await vi.advanceTimersByTimeAsync(1_500);
     expect(probeConnectivity).toHaveBeenCalledTimes(1);
     expect(continueSession).not.toHaveBeenCalled();
 
-    // Now probe succeeds and fire(token=1) pauses inside isEligible (call #2).
     probeConnectivity.mockResolvedValue(true);
     mgr.notifyNetworkChanged('network-change');
     now += 1_500;
     await vi.advanceTimersByTimeAsync(1_501);
     expect(isEligible).toHaveBeenCalledTimes(2);
 
-    // While fire(token=1) is awaiting isEligible, a newer wait (token=2) replaces it.
     expect(
       await mgr.onRecoverableError('s-race', { message: 'connect ECONNREFUSED 127.0.0.1:54620' }, 2),
     ).toBe(true);
     expect(mgr.hasWaitingSession('s-race')).toBe(true);
 
-    // Stale fire(token=1) resolves -> must NOT wipe token=2 from this.waits!
     resolveFireEligible(true);
     await Promise.resolve();
     await Promise.resolve();

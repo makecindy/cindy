@@ -37,10 +37,6 @@ export type PlanChangeCandidate = {
   providers: Array<'alipay' | 'stripe'>;
   available?: boolean;
   unavailableReason?: BillingCatalogOfferUnavailableReason | null;
-  /**
-   * UI hint only; the server quote is authoritative. Null means the product
-   * level is missing, so the client hides the direction instead of guessing.
-   */
   direction: 'UPGRADE' | 'SAME_LEVEL' | 'DOWNGRADE' | null;
 };
 
@@ -138,8 +134,6 @@ export function PlanChangeTargetDialog({
   }
   const sortedPlans = [...plans.values()]
     .map((plan) => {
-      // The current contract keeps its own price. Targets use only offers that
-      // this subscription can switch to, regardless of transient refresh state.
       const available = candidates.filter(
         (candidate) =>
           candidate.product.code === plan.product.code && candidate.available !== false,
@@ -684,8 +678,6 @@ export function PlanChangeStatusDialog({
                   {t('billing.actions.refresh')}
                 </Button>
               )}
-              {/* A stale snapshot must never be confirmable; the refresh action
-                  above (plus background polling) re-reads the server first. */}
               {state.phase === 'QUOTE_READY' && change?.status === 'QUOTED' && !state.stale && (
                 <Button variant="cta" size="lg" type="button" onClick={onConfirm}>
                   {t('billing.planChange.confirm')}

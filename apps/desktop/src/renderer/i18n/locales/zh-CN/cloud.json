@@ -4,7 +4,7 @@
       "introOnHost": "连接后，你发给该微信连接的私聊消息会进入 {{name}} 上的 Cindy。授权网页由腾讯提供，页面中可能显示 OpenClaw。"
     },
     "devices": {
-      "deleteCloudMessage": "这是一台云端 Cindy。删除后它会与账号断开，无法远程使用，直到主人在 Cindy 里重新登录这台云端 Cindy；任务和文件会保留。"
+      "deleteCloudMessage": "这是一台云端 Cindy。删除后它会与账号断开，无法远程使用，直到账号本人在 Cindy 里重新登录这台云端 Cindy；任务和文件会保留。"
     }
   },
   "login": {
@@ -92,9 +92,12 @@
     "authDisconnected": "未连接",
     "cliDetect": {
       "groupLabel": "检测到云端 Cindy 上的 CLI",
+      "groupLabelDevice": "检测到这台电脑上的 CLI",
       "action": "使用它的账号",
       "hintLoggedIn": "检测到 {{cli}} 已登录，可使用它的账号接入",
-      "hintInstalled": "检测到已安装 {{cli}}"
+      "hintInstalled": "检测到已安装 {{cli}}",
+      "hintLoggedInDevice": "检测到 {{cli}} 已登录，可使用它的账号接入",
+      "hintInstalledDevice": "检测到已安装 {{cli}}"
     },
     "mcpCredentials": "授权设置",
     "mcpCredentialsAfterSave": "保存后可在「授权设置」中填写凭证。",

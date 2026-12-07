@@ -1,11 +1,3 @@
-/**
- * PluginEventSourceFields — 自动化「事件」触发选择插件提供的事件（收到消息、新邮件等）。
- * ---------------------------------------------------------------------------
- * 只列本机已启用、声明了事件的插件；任务里保存的插件后来不可用时仍保留显示，不悄悄去掉。
- * 勾选插件 = 全部事件；也可以只勾其中几种。「只看」条件按插件声明的字段筛选（例如只看某个会话或某个人），
- * 同一插件内的条件全部满足才触发。
- * 规则见 docs/product-rules/plugin-event-triggers.md。颜色只用语义 token，Light / Dark 自动适配。
- */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -32,7 +24,6 @@ import {
 
 const hintClass = 'text-12 leading-relaxed text-[var(--text-secondary)]';
 
-/** 本机可选的插件事件来源；装上、更新、启停或卸载插件时跟着刷新。 */
 export function usePluginEventSources(enabled = true): GhostEventSourceCandidate[] | null {
   const [sources, setSources] = useState<GhostEventSourceCandidate[] | null>(null);
   useEffect(() => {
@@ -40,7 +31,6 @@ export function usePluginEventSources(enabled = true): GhostEventSourceCandidate
     let alive = true;
     const ghosts = window.electronAPI.ghosts;
     const refresh = () => {
-      // Remote-control windows and older preloads may not expose the local listing.
       if (typeof ghosts?.listEventSources !== 'function') {
         setSources([]);
         return;
@@ -60,7 +50,6 @@ export function usePluginEventSources(enabled = true): GhostEventSourceCandidate
   return sources;
 }
 
-/** 「只看」条件：字段 + 等于 / 包含 / 不等于 + 值。空值的条件不保存。 */
 function PluginFilterRows({
   fields,
   filters,

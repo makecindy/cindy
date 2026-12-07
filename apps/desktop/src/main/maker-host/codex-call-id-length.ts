@@ -9,11 +9,8 @@ function callId(item: unknown): string | undefined {
   }
 }
 
-/** Project a self-contained Responses replay onto the 64-character wire contract. */
 export function shortenCodexCallIds(body: unknown): Record<string, unknown> | null {
   if (!body || typeof body !== 'object' || !('input' in body) || !Array.isArray(body.input)) return null;
-  // With server-side history, an output may refer to a call held only by the upstream.
-  // Preserve that reference. A length rejection can fall back to a full HTTP replay.
   if ('previous_response_id' in body && body.previous_response_id) return null;
 
   const reserved = new Set<string>();
@@ -54,7 +51,6 @@ export const shortenOpenAiReplayCallIds: RequestTransform = (body, ctx) => {
   return profile?.id === 'openai' || profile?.id === 'openai-apikey' ? shortenCodexCallIds(body) : null;
 };
 
-// A custom Responses gateway can confirm the same wire limit in its own rejection.
 export const responsesCallIdLengthRule: RecoveryRule = {
   id: 'responses_call_id_length',
   enabled: () => true,
@@ -64,8 +60,6 @@ export const responsesCallIdLengthRule: RecoveryRule = {
     try { parsed = JSON.parse(body.toString('utf8')); } catch { return null; }
     const next = shortenCodexCallIds(parsed);
     if (!next || !Array.isArray(next.input)) return null;
-    // Recover both local identifier fields on the sole retry. Stored references
-    // still address upstream items and cannot be renamed by this replay.
     const referencedIds = new Set<unknown>();
     for (const item of next.input) {
       if (item?.type === 'item_reference') referencedIds.add(item.id);
@@ -103,7 +97,6 @@ function decodeCallIdError(body: Buffer, encoding: string | undefined): string |
   }
 }
 
-/** Learn from final errors delivered to Codex, including the result of an attachment retry. */
 export function createResponsesCallIdLimitObserver(
   remember: (threadId: string, model: string, upstreamBase: string) => void,
 ): ResponseObserver {

@@ -48,7 +48,6 @@ export interface ResolvedPreviewFile {
   protectLocalFile?(): () => void;
 }
 
-/** The caller authorizes each open. URLs remain transport references, never share payloads. */
 export function RemoteAttachmentPreview(props: {
   name: string;
   imageComparison?: ImageLightboxComparison;
@@ -393,7 +392,6 @@ function remove(uri: string) {
     const file = new File(uri);
     if (file.exists) file.delete();
   } catch {
-    /* OS may already have reclaimed the cache. */
   }
 }
 const styles = StyleSheet.create({

@@ -75,8 +75,6 @@ describe('schedule model', () => {
       { id: 'r2', scheduleId: 'a', status: 'failed' },
     ]);
 
-    // 前置检查(preRunHook)拦截的轮次:skipped 必须原样保留,
-    // 不得落进未知值 → 'failed' 兜底(手机端会把安静跳过显示成失败)
     expect(normalizeScheduleRuns([
       { id: 'r3', scheduleId: 'a', status: 'skipped' },
     ])).toEqual([

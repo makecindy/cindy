@@ -59,10 +59,6 @@ function getHighlight(name: string): MockHighlight | undefined {
 }
 
 describe('FindInPageBar', () => {
-  // #8232, unit tier: the real global search must live in the
-  // foreground preview and count its document, not the covered chat. Existing
-  // cases only exercise an unobstructed page; actual stacking is also checked
-  // by the markdown-preview-find Electron fixture (unit cannot hit-test CSS).
   it('searches only the foreground document and closes search before its preview', async () => {
     const page = document.createElement('main');
     page.textContent = 'apple in the covered chat';

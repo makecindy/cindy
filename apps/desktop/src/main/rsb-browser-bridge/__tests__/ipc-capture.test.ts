@@ -1,13 +1,3 @@
-// Verifies the toolbar screenshot IPC handler (`capture-screenshot`):
-//  - happy path: capturePage → clipboard.writeImage → {ok:true}
-//  - unknown / dead tab → [NOT_FOUND]
-//  - webview not hosted by the sender → [INVALID_PARAMS](防跨 renderer 抓图)
-//  - capturePage throws → [INTERNAL]
-//  - empty capture → [INTERNAL](不写空图进剪贴板)
-// And the browser-comment variant (`capture-screenshot-data`):
-//  - happy path: capturePage → toPNG bytes 返回、不碰剪贴板
-//  - 与 capture-screenshot 共用的安全门 / 空图错误路径
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => {
@@ -33,7 +23,6 @@ import {
 import { registerRsbBrowserBridgeIpc, _resetRsbBrowserBridgeIpcForTests } from '../ipc.js';
 import type { TabRegistry } from '../registry.js';
 
-/** 只实现 capture 路径会碰到的 registry 面;其余方法不会被调用。 */
 function fakeRegistry(overrides: { getWebContentsByTabId?: (tabId: string) => unknown }) {
   return {
     getWebContentsByTabId: overrides.getWebContentsByTabId ?? (() => null),
@@ -169,8 +158,6 @@ describe('capture-screenshot handler', () => {
     );
   });
 
-  // Regression (P0-2): capturePage() on a hidden guest webview can hang forever without timeout.
-  // Production entry: RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_CHANNEL IPC handler (unit tier, fake timers).
   it('rejects with INTERNAL timeout when capturePage hangs', async () => {
     vi.useFakeTimers();
     try {

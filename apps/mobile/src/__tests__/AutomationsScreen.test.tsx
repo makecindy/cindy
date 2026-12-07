@@ -6,14 +6,6 @@ import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/sche
 import AutomationsScreen from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 
-/**
- * Behavioral component tests for `AutomationsScreen`:
- * - Protects multi-computer loading with partial failure isolation (offline/failing peer never
- *   hides healthy peers' automations).
- * - Protects status filtering, pause-with-inflight confirmation, run-now, run history drilldown
- *   to `/sessions/[sessionId]` with read receipt, create form submission, and delete confirmation.
- */
-
 const h = vi.hoisted(() => ({
   push: vi.fn(),
   alert: vi.fn(),
@@ -185,6 +177,27 @@ vi.mock('@/components/ErrorNotice', async () => {
   return {
     ErrorNotice: ({ message, testID }: { message: string; testID?: string }) =>
       createElement('div', { 'data-testid': testID ?? 'error-notice' }, message),
+  };
+});
+
+vi.mock('@/scheduler/AutomationModelPickerSheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
+      draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
+    AutomationModelPickerSheet: ({ visible, onChange, onClose }: {
+      visible: boolean;
+      onChange(patch: Record<string, unknown>): void;
+      onClose(): void;
+    }) => (visible
+      ? createElement('button', {
+          'data-testid': 'automations.form.modelSheet.pickSample',
+          onClick: () => {
+            onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
+            onClose();
+          },
+        }, 'Pick GPT-5.5')
+      : null),
   };
 });
 
@@ -398,7 +411,8 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (e: unknown) =
 vi.mock('@/auth/AuthContext', () => ({
   useAuth: () => ({ accountGeneration: 1, apiFetch: vi.fn() }),
 }));
-vi.mock('@/auth/authOwnerGeneration', () => ({
+vi.mock('@/auth/authOwnerGeneration', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/auth/authOwnerGeneration')>(),
   getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'u1', generation: 1 }),
   isMobileAuthOwnerCurrent: () => true,
 }));
@@ -515,11 +529,9 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Both schedules from mac-1 render despite win-2 failing.
     expect(container.querySelector('[data-testid="automations.row.sched-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.row.sched-2"]')).not.toBeNull();
 
-    // Status filter narrows to paused only.
     const pausedFilter = container.querySelector('[data-testid="automations.filter.paused"]') as HTMLButtonElement;
     await act(async () => pausedFilter.click());
     expect(container.querySelector('[data-testid="automations.row.sched-1"]')).toBeNull();
@@ -528,7 +540,6 @@ describe('AutomationsScreen', () => {
     const allFilter = container.querySelector('[data-testid="automations.filter.all"]') as HTMLButtonElement;
     await act(async () => allFilter.click());
 
-    // Toggling off an active schedule with 2 inflight runs must prompt confirmation before pausing.
     const sw = container.querySelector('[data-testid="automations.switch.sched-1"]') as HTMLInputElement;
     await act(async () => sw.click());
     await flush();
@@ -536,20 +547,17 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).not.toHaveBeenCalledWith('mac-1', 'maker:schedule:pause', ['sched-1']);
     expect(h.alert).toHaveBeenCalledTimes(1);
 
-    // Confirming the alert invokes pause.
     const buttons = h.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;
     await act(async () => buttons[1]?.onPress?.());
     await flush();
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:pause', ['sched-1']);
 
-    // Opening row detail loads runs, triggers Run now, and navigates to session on run tap.
     const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
     await act(async () => row.click());
     await flush();
     expect(container.querySelector('[data-testid="automations.detailSheet"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.run.run-1"]')).not.toBeNull();
 
-    // Delete button sits directly after Edit inside the top management action card (above runs).
     const editAction = container.querySelector('[data-testid="automations.detail.edit"]')!;
     const deleteAction = container.querySelector('[data-testid="automations.detail.delete"]')!;
     const firstRun = container.querySelector('[data-testid="automations.run.run-1"]')!;
@@ -593,23 +601,19 @@ describe('AutomationsScreen', () => {
     await flush();
     expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
 
-    // Select the second computer via the dropdown instead of flat chips.
     const deviceDropdown = container.querySelector('[data-testid="automations.form.deviceDropdown"]') as HTMLDivElement;
     await act(async () => deviceDropdown.click());
     const pcOption = container.querySelector('[data-testid="automations.form.device.pc-2"]') as HTMLDivElement;
     expect(pcOption).not.toBeNull();
     await act(async () => pcOption.click());
 
-    // Choose weekdays via menu-driven preset dropdown, then pick 18:30 via the single-row time picker.
     const presetDropdown = container.querySelector('[data-testid="automations.form.preset"]') as HTMLDivElement;
     expect(presetDropdown).not.toBeNull();
     await act(async () => presetDropdown.click());
     const weekdaysOption = container.querySelector('[data-testid="automations.form.preset.weekdays"]') as HTMLDivElement;
     expect(weekdaysOption).not.toBeNull();
     await act(async () => weekdaysOption.click());
-    // Timezone selector aligns with iOS and stays available for clock-based presets (daily/weekdays/custom).
     expect(container.querySelector('[data-testid="automations.form.timezone"]')).not.toBeNull();
-    // No redundant quick-clock preset chip row above the time selector (mirrors iOS single-row layout).
     expect(container.querySelector('[data-testid="automations.form.clockPreset.18:00"]')).toBeNull();
 
     const timePickerRow = container.querySelector('[data-testid="automations.form.timePicker"]') as HTMLDivElement;
@@ -688,12 +692,10 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Open detail sheet for the long-prompt schedule.
     const row = container.querySelector('[data-testid="automations.row.sched-pr"]') as HTMLDivElement;
     await act(async () => row.click());
     await flush();
 
-    // Long prompt starts collapsed at 4 lines and expands/collapses on toggle.
     const promptEl = container.querySelector('[data-testid="automations.detail.prompt"]') as HTMLDivElement;
     expect(promptEl.getAttribute('data-number-of-lines')).toBe('4');
     const toggleBtn = container.querySelector('[data-testid="automations.detail.togglePrompt"]') as HTMLDivElement;
@@ -703,12 +705,10 @@ describe('AutomationsScreen', () => {
     await act(async () => toggleBtn.click());
     expect(promptEl.getAttribute('data-number-of-lines')).toBe('4');
 
-    // Initial run-history fetch requests compact page (15) and auto-loads next page on pull-up/endReached.
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 15]);
     const endReachedBtn = container.querySelector('[data-testid="automations.detailSheet.scroll.endReached"]') as HTMLButtonElement;
     expect(endReachedBtn).not.toBeNull();
 
-    // Reaching the end increments page size (15 -> 40) and hides load-more once exhausted (22 < 40).
     await act(async () => endReachedBtn.click());
     await flush();
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 40]);
@@ -716,10 +716,6 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.detail.loadMoreRuns"]')).toBeNull();
   });
 
-  // Basis: a slow or flaky computer must never block fast computers from rendering, and retry must target only failed peers.
-  // Gap: existing test rejected win-2 immediately; it did not cover an in-flight slow peer or targeted failed-peer retry.
-  // Minimal failing input: mac-1 resolves immediately while win-2 stays pending, then fails, then succeeds on retry.
-  // Tier: unit/component (real AutomationsScreen + useAutomationsData).
   it('renders fast computer items immediately while a slow peer is still syncing, and retries only failed computers', async () => {
     let rejectSlowPeer!: (err: Error) => void;
     let slowPeerAttempt = 0;
@@ -759,13 +755,11 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Fast computer's schedule renders immediately while Workstation is still in flight.
     expect(container.querySelector('[data-testid="automations.row.fast-1"]')).not.toBeNull();
     const syncingNotice = container.querySelector('[data-testid="automations.syncingDevices"]');
     expect(syncingNotice).not.toBeNull();
     expect(syncingNotice?.textContent).toContain('Workstation');
 
-    // When the slow peer times out, healthy items stay visible and targeted retry only hits the failed peer.
     await act(async () => rejectSlowPeer(new Error('timeout')));
     await flush();
     expect(container.querySelector('[data-testid="automations.syncingDevices"]')).toBeNull();
@@ -780,7 +774,6 @@ describe('AutomationsScreen', () => {
     await act(async () => retryBtn.click());
     await flush();
 
-    // Targeted retry must not redundantly re-query healthy mac-1.
     const macListCallsAfter = h.invoke.mock.calls.filter(
       (call) => call[0] === 'mac-1' && call[1] === 'maker:schedule:list',
     ).length;
@@ -789,11 +782,6 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.partialLoadError"]')).toBeNull();
   });
 
-  // Basis: directory lists with 1,000+ automations request `summaryOnly: true`, render progressively
-  // in pages of 50, and hydrate full config via `maker:schedule:get` before showing prompt or editing.
-  // Gap: prior tests rendered <=2 full schedules and never exercised list pagination or summary hydration.
-  // Minimal failing input: 120 `summaryOnly: true` schedules returned without `prompt`.
-  // Tier: unit/component (real AutomationsScreen + useAutomationsData + AutomationDetailSheet + AutomationFormSheet).
   it('requests summaryOnly list projection, paginates large lists on scroll, and hydrates full schedule on detail/edit', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
@@ -829,22 +817,18 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Directory list opts into tunnel summary projection.
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list', [null, { summaryOnly: true }]);
 
-    // First progressive page renders 50 items and offers load-more for the remaining 70.
     expect(container.querySelector('[data-testid="automations.row.sched-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.row.sched-50"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.row.sched-51"]')).toBeNull();
     expect(container.querySelector('[data-testid="automations.list.loadMore"]')).not.toBeNull();
 
-    // Reaching list end loads the next 50 items (50 -> 100).
     const listEnd = container.querySelector('[data-testid="automations.list.endReached"]') as HTMLButtonElement;
     await act(async () => listEnd.click());
     expect(container.querySelector('[data-testid="automations.row.sched-100"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.row.sched-101"]')).toBeNull();
 
-    // Opening a summaryOnly row hydrates the full prompt via maker:schedule:get and pre-fills Edit.
     const firstRow = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
     await act(async () => firstRow.click());
     await flush();
@@ -860,10 +844,6 @@ describe('AutomationsScreen', () => {
     expect(promptInput?.value).toBe('Full hydrated prompt for sched-1');
   });
 
-  // Basis: non-iOS directory rows and detail run rows align with iOS swipe actions (run-now, delete schedule, delete run).
-  // Gap: prior tests only triggered run-now/delete from detail buttons and never exercised row swipe actions.
-  // Minimal failing input: one online active schedule with one deletable finished run.
-  // Tier: unit/component (real AutomationsScreen + AutomationsDirectoryView + AutomationDetailSheet).
   it('supports directory swipe run-now/delete and detail run swipe delete', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
@@ -905,14 +885,12 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Directory row right-swipe triggers Run Now directly.
     const swipeRun = container.querySelector('[data-testid="automations.swipeRun.sched-1"]') as HTMLDivElement;
     expect(swipeRun).not.toBeNull();
     await act(async () => swipeRun.click());
     await flush();
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:run-now', ['sched-1']);
 
-    // Detail run row left-swipe deletes that run.
     const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
     await act(async () => row.click());
     await flush();
@@ -922,7 +900,6 @@ describe('AutomationsScreen', () => {
     await flush();
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete-run', ['run-1']);
 
-    // Directory row left-swipe opens delete confirmation and deletes on confirm.
     const swipeDelete = container.querySelector('[data-testid="automations.swipeDelete.sched-1"]') as HTMLDivElement;
     expect(swipeDelete).not.toBeNull();
     await act(async () => swipeDelete.click());
@@ -934,11 +911,6 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['sched-1']);
   });
 
-  // Basis: AutomationsScreen must hold its own focused `sessions` subscriptions per online
-  // computer and release them on blur/offline/unmount without depending on Home.
-  // Gap: prior tests never asserted subscribe/unsubscribe lifecycle across focus and presence changes.
-  // Minimal failing input: direct mount with two online computers, one goes offline, then screen blurs.
-  // Tier: unit/component (real AutomationsScreen + useAutomationsData + startFocusedTopicSubscription).
   it('acquires focused sessions subscriptions for online computers and releases them on offline/blur', async () => {
     h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [];
@@ -952,7 +924,6 @@ describe('AutomationsScreen', () => {
     expect(h.subscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:win-2:focus:/), 'win-2', ['sessions']);
     expect(h.subscribe).toHaveBeenCalledTimes(2);
 
-    // Going offline on win-2 releases only win-2 without churning mac-1.
     h.presence.set('win-2', false);
     h.presenceVersion = 2;
     await act(async () => root.render(<AutomationsScreen />));
@@ -961,7 +932,6 @@ describe('AutomationsScreen', () => {
     expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:win-2:focus:/), 'win-2', ['sessions']);
     expect(h.subscribe).toHaveBeenCalledTimes(2);
 
-    // Blurring the screen releases the remaining mac-1 subscription.
     h.focused = false;
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
@@ -969,11 +939,6 @@ describe('AutomationsScreen', () => {
     expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:mac-1:focus:/), 'mac-1', ['sessions']);
   });
 
-  // Basis: background presenceVersion updates on another computer must never reset form input,
-  // selected computer, or saving state while AutomationFormSheet is open.
-  // Gap: prior tests kept presenceVersion constant while editing the form.
-  // Minimal failing input: user types name + selects pc-2 + begins saving, then presenceVersion increments.
-  // Tier: unit/component (real AutomationsScreen + AutomationFormSheet).
   it('preserves form draft, computer selection, and saving state across background presence updates', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
@@ -1015,7 +980,6 @@ describe('AutomationsScreen', () => {
       promptInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
-    // Simulate another peer presence flap while typing -> draft and selected computer must stay intact.
     h.presence.set('mac-1', false);
     h.presenceVersion = 2;
     await act(async () => root.render(<AutomationsScreen />));
@@ -1024,7 +988,6 @@ describe('AutomationsScreen', () => {
     expect((container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement).value).toBe('Keep My Draft');
     expect((container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement).value).toBe('Run nightly audit');
 
-    // Start saving and trigger another presence flip mid-save -> submit must stay disabled (saving: true).
     const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLDivElement;
     await act(async () => submitBtn.click());
     await flush();
@@ -1045,11 +1008,6 @@ describe('AutomationsScreen', () => {
     );
   });
 
-  // Basis: when desktop updates a schedule (`updatedAt` advances) and detail reload fails,
-  // mobile must not treat stale cached config as complete or open Edit with stale prompt.
-  // Gap: prior hydration test only tested first-time load with no prior cached version.
-  // Minimal failing input: cached detail at updatedAt=1000, refreshed summary at updatedAt=2000, failing schedule:get.
-  // Tier: unit/component (real AutomationsScreen + useAutomationsData + mergeHydratedSchedule).
   it('blocks opening edit with stale cached config when desktop updatedAt advanced and detail refresh fails', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
@@ -1093,30 +1051,25 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Open detail once to populate cache at updatedAt=1000.
     const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
     await act(async () => row.click());
     await flush();
     expect(container.querySelector('[data-testid="automations.detail.prompt"]')?.textContent).toBe('Old cached prompt');
 
-    // Desktop edits schedule -> updatedAt advances to 2000, and schedule:get fails.
     listVersion = 2;
     failGet = true;
     await act(async () => {
       remoteScheduleEventStore.apply('mac-1', { type: 'changed', scheduleId: 'sched-1' });
     });
-    // Trigger immediate refresh by toggling focus off and back on.
     h.focused = false;
     await act(async () => root.render(<AutomationsScreen />));
     h.focused = true;
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
 
-    // Stale cached prompt must not be shown as current; error notice must appear instead.
     expect(container.querySelector('[data-testid="automations.detail.prompt"]')).toBeNull();
     expect(container.querySelector('[data-testid="automations.detail.configError"]')).not.toBeNull();
 
-    // Tapping Edit must attempt fresh schedule:get and alert instead of opening stale config.
     const editBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLDivElement;
     await act(async () => editBtn.click());
     await flush();
@@ -1124,11 +1077,6 @@ describe('AutomationsScreen', () => {
     expect(h.alert).toHaveBeenCalledWith('automations.title', 'automations.detail.loadConfigError');
   });
 
-  // Basis: a run event arriving on another computer during the selected computer's 800ms
-  // debounce window must not cancel the selected computer's scheduled run-history refresh.
-  // Gap: prior tests did not test cross-device run events while a detail sheet was open.
-  // Minimal failing input: open detail on mac-1, emit run event on mac-1, then emit run event on win-2 after 200ms.
-  // Tier: unit/component (real AutomationsScreen + remoteScheduleEventStore).
   it('does not let another computer run event cancel the selected computer debounced runs refresh', async () => {
     vi.useFakeTimers();
     try {
@@ -1165,12 +1113,10 @@ describe('AutomationsScreen', () => {
       ).length;
       expect(initialRunsCalls).toBe(1);
 
-      // Computer A emits a run event -> schedules 800ms debounced refresh.
       await act(async () => {
         remoteScheduleEventStore.apply('mac-1', { type: 'completed', scheduleId: 'sched-a', runId: 'run-a' });
       });
 
-      // 200ms later, unrelated computer B emits a run event -> must NOT cancel computer A's timer.
       await act(async () => {
         vi.advanceTimersByTime(200);
       });
@@ -1178,7 +1124,6 @@ describe('AutomationsScreen', () => {
         remoteScheduleEventStore.apply('win-2', { type: 'completed', scheduleId: 'sched-b', runId: 'run-b' });
       });
 
-      // Remaining 650ms elapses -> computer A's refresh fires cleanly.
       await act(async () => {
         vi.advanceTimersByTime(650);
       });

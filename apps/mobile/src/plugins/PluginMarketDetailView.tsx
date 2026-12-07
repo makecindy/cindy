@@ -17,11 +17,9 @@ import type { PluginMarketDetailState, PluginMarketModel } from "./usePluginMark
 export interface PluginMarketDetailViewProps {
   detail: PluginMarketDetailState;
   market: PluginMarketModel;
-  /** iOS: the page's notice of unfinished plugin operations, as this native list's first row (see PluginDetailView). */
   pageNotice?: PluginNoticeProps;
 }
 
-/** Android market detail: the installed detail's hierarchy, with Install in place of the switch. */
 export function PluginMarketDetailView({ detail, market }: PluginMarketDetailViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -89,7 +87,6 @@ export function PluginMarketDetailView({ detail, market }: PluginMarketDetailVie
       {detail.loading ? <ActivityIndicator testID="plugins.market.detailLoading" color={colors.textSecondary} /> : null}
       {tools.length ? (
         <View style={styles.section} testID="plugins.market.tools">
-          {/* Same heading row and disclosure as the installed detail: title fills, toggle on the right. */}
           <View style={styles.inline}>
             <Text style={[styles.heading, styles.fill]}>{t("plugins.detail.tools") + " · " + tools.length}</Text>
             {toolsOverflow ? (
@@ -100,7 +97,6 @@ export function PluginMarketDetailView({ detail, market }: PluginMarketDetailVie
           <PluginToolChips key={item.pluginId} tools={tools} expanded={toolsExpanded} onOverflowChange={setToolsOverflow} />
         </View>
       ) : null}
-      {/* "After you tap Install…" does not apply while Install is unavailable here (the note above says why). */}
       {state.kind !== "sourceUnverified" ? (
         <View style={styles.section} testID="plugins.market.security">
           <Text style={styles.heading}>{t("plugins.market.securityTitle")}</Text>

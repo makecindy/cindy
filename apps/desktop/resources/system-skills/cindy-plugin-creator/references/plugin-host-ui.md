@@ -285,7 +285,7 @@ insertText 不超过 32768 字符，description 可选且不超过 2000 字符�
 仅用户本次选取、拖入或粘贴的附件进入此入口，不扫描已有草稿和消息。没有贡献时不订阅或请求。
 多个匹配提供者按声明目录顺序尝试，首个 `handled:true` 结束，`handled:false` 交给下一个。
 
-工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将主人本次主动添加、匹配声明的附件
+工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将用户本次主动添加、匹配声明的附件
 直接交给同一插件实例，不再询问文件权限、不写永久 grant，也不套用 Agent 的权限档位。
 本次输入来自浏览器 File 或粘贴 Blob 已有的字节，Host 校验真实大小；原生附件入口不接受绝对路径或缓存 URL 请求主机读盘。
 Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体寄存并放入 `attachments` 哈希参数；

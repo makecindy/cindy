@@ -6,8 +6,6 @@ import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 export async function saveImageAs(src: string) {
-  // The save dialog accepts plain base64 data URLs. Preserve original bytes
-  // for URL-encoded images and images with extra MIME parameters as well.
   if (/^data:image\//i.test(src) && !/^data:image\/[a-z0-9+.-]+;base64,/i.test(src)) {
     const { base64, mimeType } = await loadImageSourceBase64(src);
     src = `data:${mimeType};base64,${base64}`;

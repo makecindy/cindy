@@ -9,13 +9,11 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconStroke, spacing, textStyles, typeScale } from '@/theme/tokens';
 
 const PHONE = { width: 132, height: 128, fadeFrom: 94 };
-// Home Screen grid: four columns of app icons; the Cindy widget takes a 2 x 2 block.
 const GRID = { columns: [15, 42, 69, 96], rows: [30, 57, 84, 111], icon: 21 };
 const appIcons = GRID.rows.flatMap((y, row) => GRID.columns.slice(row < 2 ? 2 : 0).map(x => ({ x, y, faded: row === 3 })));
 const quotaTubes = [21, 15, 10];
 const trendBars = [8, 13, 10, 17];
 
-/** The top of a phone, fading out below the part that shows where widgets sit. */
 function PhoneTop({ id, children }: { id: string; children: ReactNode }) {
   const { colors } = useTheme();
   const fade = (name: string, color: string) =>
@@ -58,7 +56,6 @@ function LockScreenPhone() {
     <Rect x={54} y={83} width={17} height={4} rx={2} fill={accent} fillOpacity={0.6} />
     <Rect x={54} y={91} width={11} height={4} rx={2} fill={accent} fillOpacity={0.32} />
     <Circle cx={101} cy={89} r={15} fill={accent} fillOpacity={0.16} />
-    {/* Quota ring: its band is drawn as a stroke, so the width is figure geometry (registered). */}
     <Circle cx={101} cy={89} r={9.5} fill="none" stroke={accent} strokeOpacity={0.26} strokeWidth={3.5} />
     <Circle cx={101} cy={89} r={9.5} fill="none" stroke={accent} strokeWidth={3.5} strokeLinecap="round"
       strokeDasharray={[ring * 0.68, ring]} transform="rotate(-90 101 89)" />
@@ -66,7 +63,6 @@ function LockScreenPhone() {
   </PhoneTop>;
 }
 
-/** `lockScreenHint` is set where the system also offers these widgets on the Lock Screen. */
 export function UsageWidgetGuide({ visible, instructions, lockScreenHint, onClose }: {
   visible: boolean; instructions: string; lockScreenHint?: string; onClose(): void;
 }) {

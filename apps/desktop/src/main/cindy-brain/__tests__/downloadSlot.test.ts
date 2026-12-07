@@ -85,22 +85,17 @@ it('admits 8 GiB archives and rejects an extra byte before invoking the download
     await slot.handle('p',{...request,id:'too-large',bytes:request.bytes+1});
     await slot.handle('p',{...request,id:'null-size',bytes:null});
     expect(download).toHaveBeenCalledOnce();
-    // An omitted size keeps the 8 GiB ceiling but leaves the exact size to the response.
     const { bytes: _bytes, ...withoutSize } = request;
     await slot.handle('p',{...withoutSize,id:'unknown'});
     expect(download.mock.calls[1]).toEqual([expect.objectContaining({expectedSize:undefined,maxBytes:8*1024**3})]);
   } finally { await fs.rm(root,{recursive:true,force:true}); }
 });
-// 测试价值：生产入口 PluginDownloadSlot.handle + 真实下载器；插件不给 bytes 时（ElyOffice 签名清单只有
-// SHA-256，查大小要调用会被限流的 GitHub API），以响应头声明的大小预留缓存后才写盘，没有声明大小的响应在写盘前拒绝。
-// 现有用例都带 bytes，覆盖不到这条分支。最小失败输入：start 请求省略 bytes。tier：unit（内存 fake 网络 + 临时目录）。
 it('learns an omitted size from the response before writing and rejects a response without one', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'download-unknown-size-')));
   const body = 'signed-artifact';
   const sha256 = createHash('sha256').update(body).digest('hex');
   const events: any[] = [];
   const reserve = vi.spyOn(PluginDownloadCache.prototype, 'reserve');
-  // '/overflow' declares 3 bytes, then keeps streaming: only a pull-based body shows how far it was read.
   let overflowPulls = 0;
   const overflowing = () => new ReadableStream<Uint8Array>({
     pull(c) { if (++overflowPulls > 100) c.close(); else c.enqueue(new Uint8Array([0x61])); },
@@ -124,7 +119,6 @@ it('learns an omitted size from the response before writing and rejects a respon
       .toMatchObject({ loaded: body.length, total: body.length, percent: 100 });
     expect(await slot.handle('p', { kind: 'start', id: 'unsized', url: 'https://github.com/unsized', sha256 }))
       .toMatchObject({ ok: false });
-    // A body longer than its declared size stops at that size instead of filling the 8 GiB ceiling.
     expect(await slot.handle('p', { kind: 'start', id: 'overflow', url: 'https://github.com/overflow', sha256 }))
       .toMatchObject({ ok: false });
     expect(overflowPulls).toBeLessThan(10);
@@ -214,7 +208,7 @@ it('a destroyed caller cannot enter Node after a delayed lease, even if the plug
       () => active,
     );
     expect(acquire).toHaveBeenCalledOnce();
-    active = false; // runtime.stop destroys the caller before broker.stopAndWait.
+    active = false;
     finish();
     expect(await request).toMatchObject({ ok: false });
     expect(run).not.toHaveBeenCalled();
@@ -521,7 +515,6 @@ it('sends plugin downloads through the SSRF guard without credentials and stops 
         expect.any(Function),
       );
       enabled = false;
-      // Owner revoked between DNS resolution and dispatch: final, not a retryable NETWORK error.
       expect(() => dispatchChecks[0]()).toThrow(expect.objectContaining({ code: 'URL_POLICY' }));
       throw new Error('stop');
     },

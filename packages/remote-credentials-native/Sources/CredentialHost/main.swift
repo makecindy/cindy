@@ -4,8 +4,6 @@ import DesktopNativeCaller
 
 #if os(macOS)
 import AppKit
-/// The parent process is authenticated before arguments, storage or network are
-/// touched. Only fixed errors are emitted; no diagnostic may echo a payload.
 @main
 @MainActor
 struct CredentialHostMain {
@@ -33,7 +31,7 @@ struct CredentialHostMain {
               if case .dropped = continuation.yield(line) { exit(77) }
             }
           }
-        } catch { /* EOF and pipe errors both close the security owner. */ }
+        } catch { }
         continuation.finish()
       }
     }
@@ -89,8 +87,6 @@ struct CredentialHostMain {
       let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
       let method = value?["method"] as? String
       if let method, ["configure", "relayHeaders", "begin", "receive", "viewerConfigure", "viewerBegin", "viewerPassword", "viewerBiometric"].contains(method) {
-        // Setup and OS unlock await independently. Status and close must remain
-        // serviceable while an authentication attempt is awaiting loginwindow.
         guard networkJobs.count < 8 else {
           try? emit(["id": value?["id"] as? String ?? "", "error": CredentialError.unavailable.rawValue])
           continue

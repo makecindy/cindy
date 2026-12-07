@@ -1,11 +1,3 @@
-/**
- * #9546: real dependency wiring -> confirmation choices and shared My Issues readiness.
- * Pure submitter tests inject readiness and missed physical root PAT keys / CLI-only login.
- * Minimum failure: only the root instance has a saved PAT, or approved gh-cli with no PAT.
- * unit: in-memory installation/secret/dispatcher ports; no real credentials, CLI or network.
- * Short health-probe failure must not block a valid identity response within its real timeout.
- * Same fixture also protects legacy installs, instance isolation and revoked permissions.
- */
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
@@ -220,7 +212,6 @@ describe('GitHub identity wiring', () => {
       resolveSubmissionChoices: workdir => resolveGithubIssueSubmissionChoices(deps, workdir),
       confirm: async (_session, draft, _env, choices) => {
         expect(choices).toEqual(personal);
-        // A replacement can keep the same login; only a matching install may submit.
         const over: Partial<InstalledGhost> = change === 'revision'
           ? { approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' } }
           : change === 'directory' ? { dir: path.join('/other', 'cindy-github'), instanceKey: '_root__cindy-github' }

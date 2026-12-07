@@ -25,7 +25,6 @@ function createOpts() {
   return { id: 'session-1', agentKind: 'codex', workingDir: '/tmp/work' } as never;
 }
 
-/** Mirrors a launch where the account restore commits after handler registration. */
 function starterOk() {
   return vi.fn<Starter>(async options => ({
     session: { id: options.id } as never,
@@ -34,21 +33,16 @@ function starterOk() {
 
 describe('createScheduledSessionBootstrap', () => {
   beforeEach(() => {
-    // No public reset for the module state: committing signed-out returns the
-    // process to the same pre-login owner the app boots with.
     commitActiveAppSession('signed-out');
   });
 
   it('bootstraps with the owner active at fire time, not the one seen at registration', async () => {
     const starter = starterOk();
-    // Registration happens before the app session commit restores the account.
     const bootstrap = createScheduledSessionBootstrap(starter);
     commitActiveAppSession('cloud', 'owner-a');
 
     await expect(bootstrap(createOpts())).resolves.toEqual({ id: 'session-1' });
 
-    // The snapshot is per fire, so the same holder keeps working after the account
-    // commits again: a holder that cached the first snapshot would fail here.
     commitActiveAppSession('cloud', 'owner-b');
     await expect(bootstrap(createOpts())).resolves.toEqual({ id: 'session-1' });
     expect(starter).toHaveBeenCalledTimes(2);
@@ -67,7 +61,6 @@ describe('createScheduledSessionBootstrap', () => {
 
   it('fails closed when the owner switches while the bootstrap is in flight', async () => {
     const bootstrap = createScheduledSessionBootstrap(async (options, assertAccess) => {
-      // An account switch lands between the funnels's awaits.
       commitActiveAppSession('cloud', 'owner-b');
       assertAccess?.();
       return { session: { id: options.id } as never };
@@ -101,10 +94,6 @@ describe('createScheduledSessionBootstrap', () => {
     expect(opts.providerId).toBe('provider-from-group');
   });
 
-  // Unit regression for merged legacy subscriptions: the existing startup tests
-  // never exercised account preparation. A per-fire task has no durable row yet;
-  // it must use the admitted source, while the saved schedule remains unchanged.
-  // Retry is safe only once the failed runtime is proven stopped.
   it.each(['known-failure', 'learned-at-startup', 'healthy', 'cleanup-pending', 'unclassified', 'no-alternative', 'retry-exhausted'] as const)(
     'starts a fresh scheduled task using account admission (%s)', async mode => {
       const saved = { ...createOpts() as Record<string, unknown>, providerId: 'openai-old' };

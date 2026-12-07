@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-/** WorktreeContext 只共享快照与 active 任务的探测结果；创建/回收按 sessionId 增量更新。 */
-
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -187,7 +185,7 @@ describe('WorktreeContext recycle refresh', () => {
     expect(view.getByTestId('sidebar-open').querySelector('svg.lucide-folders')).not.toBeNull();
     expect(view.getByTestId('sidebar-open').querySelector('button')).toBeNull();
     expect(view.getByTestId('active').textContent).toBe('/tmp/observed/open');
-    expect(view.getByTestId('ids').textContent).toBe(''); // never added to managed registry
+    expect(view.getByTestId('ids').textContent).toBe('');
     view.rerender(content(false));
     expect(view.getByTestId('sidebar-open').getAttribute('data-path')).toBe('/tmp/observed/open');
 
@@ -343,7 +341,6 @@ describe('WorktreeContext recycle refresh', () => {
     expect(mocks.findLinkedWorktree).toHaveBeenCalledOnce();
     expect(mocks.worktreeDetectCwd).not.toHaveBeenCalled();
 
-    // A fallback workingDir is never telemetry evidence.
     mocks.recentGitDir.mockResolvedValue({ source: 'workingDir', workdir: '/repo', head: null });
     await act(async () => emitToolMessage());
     expect(mocks.worktreeDetectCwd).not.toHaveBeenCalled();
@@ -362,7 +359,6 @@ describe('WorktreeContext recycle refresh', () => {
     expect(mocks.findLinkedWorktree).toHaveBeenCalledOnce();
     expect(mocks.worktreeDetectCwd).toHaveBeenCalledTimes(40);
 
-    // Returning to main does not forget an earlier live observed worktree.
     mocks.recentGitDir.mockResolvedValue({ source: 'telemetry', workdir: '/repo', head: null });
     mocks.worktreeDetectCwd.mockImplementation(async ({ cwd }) => ({
       isInsideWorktree: cwd === '/tmp/new',
@@ -687,7 +683,6 @@ describe('WorktreeContext recycle refresh', () => {
       expect(view.getByTestId('active').textContent).toBe(restoredPath);
       expect(view.getByTestId('ids').textContent).toBe(`open:${restoredPath}`);
 
-      // A conclusive result for the new metadata must still update both views.
       await act(async () => {
         window.dispatchEvent(new Event('focus'));
       });
@@ -1024,7 +1019,6 @@ describe('WorktreeContext recycle refresh', () => {
   });
 
   it('still mounts when the push channel is unavailable', async () => {
-    // 老 preload / 非 Electron 宿主下 onWorktreeChanged 可能缺失，不能让 Provider 崩。
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: { worktreeListAll: mocks.worktreeListAll },

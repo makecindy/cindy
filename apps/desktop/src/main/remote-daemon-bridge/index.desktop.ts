@@ -135,11 +135,6 @@ function isIndependentDaemonRoot(rootDir: string): boolean {
   }
 }
 
-/**
- * Resolve an independent Node.js runtime OUTSIDE the Cindy Electron app bundle.
- * NEVER falls back to Electron's `process.execPath` (which has RunAsNode=false
- * in packaged builds and holds an install-directory file lock during upgrades).
- */
 export function resolveIndependentNodeExecutable(explicitPath?: string): string | null {
   const appInstallDir = packagedAppInstallDirectory();
   const resolveCandidate = (candidate: string | undefined): string | null => {
@@ -162,7 +157,6 @@ export function resolveIndependentNodeExecutable(explicitPath?: string): string 
   if (configured) return configured;
   const currentNode = !process.versions.electron ? resolveCandidate(process.execPath) : null;
   if (currentNode) return currentNode;
-  // Look up system `node` on PATH (outside Electron's app install directory).
   try {
     const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
     const out = execFileSync(cmd, ['node'], {
@@ -176,15 +170,10 @@ export function resolveIndependentNodeExecutable(explicitPath?: string): string 
       if (candidate) return candidate;
     }
   } catch {
-    /* ignore lookup failure */
   }
   return null;
 }
 
-/**
- * Locate the bundled `@cindy/remote-daemon` release directory shipped inside
- * `resources/remote-daemon` (packaged) or `apps/remote-daemon/dist/release/<ver>` (dev).
- */
 export async function resolveBundledRemoteDaemonRelease(options: {
   packagedDir?: string;
   devDir?: string;
@@ -214,7 +203,6 @@ export async function resolveBundledRemoteDaemonRelease(options: {
         candidates.push(path.join(devReleaseBase, ver));
       }
     } catch {
-      /* optional dev release dir */
     }
   }
 
@@ -241,18 +229,10 @@ interface DesktopBridgeOptions {
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState | null) => void;
   onDelegationChanged?: (delegated: boolean) => void;
   getSettings?: () => RemoteDaemonSettings;
-  /** Build revocable, remote-connection-only edge authorization (never refreshToken). */
   getEdgeConfig?: () => Promise<RemoteDaemonEdgeConfig | null>;
-  /** Automatically stage a newer bundled daemon release for idle-only upgrade once attached. */
   bundledRelease?: BundledRemoteDaemonRelease | null;
 }
 
-/**
- * Connect Cindy Desktop (Electron) to an already-running independent Cindy Remote Daemon.
- * Opt-in when `CINDY_REMOTE_DAEMON_MODE=1` or `CINDY_REMOTE_DAEMON_ROOT` is set.
- * Returns false (keeping embedded Desktop remote-desktop untouched) when not enabled
- * or no independent daemon is running.
- */
 export async function attachToIndependentRemoteDaemon(options: DesktopBridgeOptions): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
     return false;
@@ -413,16 +393,6 @@ async function connectDesktopBridge(
   return client;
 }
 
-/**
- * Full Desktop startup helper:
- *   1. Connects to an already-running independent Remote Daemon if present.
- *   2. Otherwise (when `autoStart` is true and a bundled release exists),
- *      atomically installs the release into `<root>/versions/<ver>` + `current`
- *      symlink, launches it in an independent detached process group (or OS
- *      supervisor when `registerService` is true), and attaches.
- *   3. Syncs initial remote-control / remote-desktop / revoked-controllers
- *      settings and stages any newer bundled daemon release for idle-only upgrade.
- */
 export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
@@ -544,7 +514,6 @@ export function sendPushViaRemoteDaemon(
   return true;
 }
 
-/** Phone system notification delivered on the daemon-owned edge. */
 export function sendNotifyViaRemoteDaemon(payload: NotifyPayload): boolean {
   if (!activeClient || !activeClient.isConnected) return false;
   return activeClient.sendNotify(payload);
@@ -587,14 +556,6 @@ export function notifyRemoteDaemonNetworkChanged(): void {
   activeClient?.notifyNetworkChanged();
 }
 
-/**
- * Called right before Cindy Desktop quits to apply an app upgrade.
- * 1. Signals the independent Remote Daemon to keep host remote desktop sessions
- *    100% alive while Cindy Desktop restarts.
- * 2. If Cindy Desktop is currently viewing another computer over remote desktop,
- *    persists a non-secret, 5-minute TTL, owner-scoped resume hint so the upgraded
- *    Cindy can automatically offer/restore the viewer session on relaunch.
- */
 export function prepareRemoteDaemonForDesktopUpgrade(targetAppVersion: string): void {
   const attached = Boolean(activeClient && activeClient.isConnected);
   if (attached && activeClient) {
@@ -614,7 +575,6 @@ export function prepareRemoteDaemonForDesktopUpgrade(targetAppVersion: string): 
   try {
     const viewerTarget = activeViewerTargetProvider?.();
     if (viewerTarget && viewerTarget.ownerKey && viewerTarget.deviceId) {
-      // Write synchronously so `app.exit(0)` immediately after cannot drop the hint.
       saveViewerUpgradeResumeHintSync(viewerResumeHintPath(), {
         ownerKey: viewerTarget.ownerKey,
         deviceId: viewerTarget.deviceId,

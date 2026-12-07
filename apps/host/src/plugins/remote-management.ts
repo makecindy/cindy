@@ -110,6 +110,7 @@ export function createHostRemotePluginManagement(options: {
     captureReceipt: options.captureReceipt,
     async setEnabled(id, enabled, approval, check) { await runtime.setEnabled(id, enabled, approval, check); },
     uninstall: (id, approval, check) => runtime.uninstall(id, approval, check),
+    prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     ...(takePackage ? { installFile } : {}),
   });
   async function onLink<T>(peer: string, run: () => Promise<T>): Promise<T> {

@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：AgentNetMembership（Desktop 与 Node Host 共用），交给 Agent-Net 连接的规则与读设备列表的次数。
- * - Bug／规则依据：Device Link 里删掉的设备要重新登录才能再连；官方 Agent-Net 不看那条删除记录，被删的电脑照样能经
- *   Agent-Net 建会话（docs/dev-rules/protocol-compatibility/agent-net-device-removal.md）。
- * - 现有覆盖缺口：新模块。连接层只认规则（socket.integration.test.ts），规则怎么来、多久读一次列表没有覆盖。
- * - 最小失败输入：名册里有、列表里没有的设备；本机刚删的设备和删除前开始读的列表；读失败；一直掉线重连的被删设备；
- *   别的电脑上删掉的设备（这台没有任何通知，2026-11-17 review：原来名册不变就永远不再读）；第一次读失败后的退避重试。
- * - tier：unit，假时钟，读列表用注入的端口。
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PeerRule } from '@cindy/agent-net';
 import { AgentNetMembership, MEMBERSHIP_PERIODIC_MS, MEMBERSHIP_READ_MIN_INTERVAL_MS, MEMBERSHIP_RECHECK_INTERVAL_MS,
@@ -38,7 +28,6 @@ it('refuses a directory member missing from the device list and lets it back onc
   await vi.waitFor(() => expect(membership.hasDeviceList()).toBe(true));
   expect(accepts(applied.at(-1)!, 'back')).toBe(false);
   expect([...membership.excluded()]).toEqual(['back']);
-  // Directory updates of known members do not read again; a new unlisted member waits for the interval.
   membership.noteDirectory(members('self', 'kept', 'back'));
   membership.noteDirectory(members('self', 'kept', 'back', 'new'));
   expect(reads).toHaveBeenCalledTimes(1);
@@ -74,7 +63,6 @@ it('keeps the previous rule when the list cannot be read, and accepts everyone b
 });
 
 it('rechecks a refused device that keeps coming back online at most once a minute', async () => {
-  // Only the directory-driven rechecks here; the background reads while connected are covered below.
   const { membership, reads } = setup([['self']], { active: false });
   membership.noteDeviceList(['self']);
   membership.noteDirectory(members('self', 'gone'));
@@ -95,7 +83,6 @@ it('keeps reading in the background while connected, so a device removed on anot
   membership.noteDirectory(members('self', 'other'));
   await vi.waitFor(() => expect(membership.hasDeviceList()).toBe(true));
   expect(accepts(membership.rule(), 'other')).toBe(true);
-  // Removed on another computer: nothing tells this one, the directory does not change.
   await vi.advanceTimersByTimeAsync(MEMBERSHIP_PERIODIC_MS);
   expect(reads).toHaveBeenCalledTimes(2);
   expect(accepts(membership.rule(), 'other')).toBe(false);
@@ -113,7 +100,6 @@ it('retries a failed first read with backoff instead of waiting for the periodic
   await vi.advanceTimersByTimeAsync(2 * MEMBERSHIP_RETRY_FIRST_MS);
   expect(reads).toHaveBeenCalledTimes(3);
   expect(membership.rule().allowed).toEqual(['self']);
-  // Read: back to the periodic interval.
   await vi.advanceTimersByTimeAsync(MEMBERSHIP_PERIODIC_MS / 2);
   expect(reads).toHaveBeenCalledTimes(3);
 });

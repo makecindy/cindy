@@ -6,7 +6,10 @@ import {
   MODEL_FAVORITES_APPLY,
   MODEL_FAVORITES_CHANGED,
   MODEL_FAVORITE_TEXT_MAX_LENGTH,
+  MODEL_GROUP_FAVORITE_PROVIDER_ID,
+  MODEL_GROUP_FAVORITE_WIRE_AGENT,
   PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
+  isModelGroupFavoriteProviderId,
   agentDeviceFavoriteSource,
   parseAgentDeviceFavoriteSource,
   providerShareFavoriteSource,
@@ -66,7 +69,6 @@ it("encodes another computer's source into the favorite provider id and round-tr
   const key = agentDeviceFavoriteSource({ deviceId, providerId: "anthropic" });
   expect(key.length).toBeLessThanOrEqual(MODEL_FAVORITE_TEXT_MAX_LENGTH);
   expect(parseAgentDeviceFavoriteSource(key)).toEqual({ deviceId, providerId: "anthropic" });
-  // The encoded source travels through the existing wire validation unchanged.
   expect(parseModelFavorites([{ ...item, providerId: key }])[0]!.providerId).toBe(key);
   expect(parseAgentDeviceFavoriteSource("anthropic")).toBeNull();
   expect(parseAgentDeviceFavoriteSource("agent-device-favorite:[\"only-one\"]")).toBeNull();
@@ -96,11 +98,6 @@ it("encodes a shared provider favorite with the same share and member identity D
   expect(() => providerShareFavoriteSource({ ...source, shareId: "" })).toThrow("Invalid shared favorite source");
 });
 
-// 生产入口：parseModelFavorites / parseModelFavoriteMutation 与 PLUGIN_ENGINE_FAVORITE_WIRE_AGENT。
-// 规则依据：protocol-compatibility/plugin-harnesses.md「插件引擎模型收藏」— 旧客户端只认 cc/codex/pi，
-// 插件引擎收藏必须经该占位 agent 与既有 acp-plugin: / 复合来源键完整往返且不触发整表校验失败。
-// 覆盖缺口：此前仅测试内置 providerId，未覆盖插件引擎本地、远端电脑与分享三种收藏键的 wire 往返。
-// 最小失败输入与 tier：unit；acp-plugin: 本地/远端/分享三条收藏，若 agent 写成 'acp' 则整表抛错。
 it("round-trips local, remote-computer, and shared plugin engine favorites with the wire-compatible agent", () => {
   const engineProvider = "acp-plugin:dsh-plugin:dsh";
   const remoteKey = agentDeviceFavoriteSource({ deviceId: "studio-mac", providerId: engineProvider });
@@ -121,4 +118,24 @@ it("round-trips local, remote-computer, and shared plugin engine favorites with 
     item: { providerId: engineProvider, modelId: "pro", agent: "cc", effort: "high" },
   });
   expect(() => parseModelFavorites([{ ...pluginItems[0]!, agent: "acp" }])).toThrow();
+});
+
+it("round-trips custom smart route favorites with MODEL_GROUP_FAVORITE_PROVIDER_ID", () => {
+  expect(isModelGroupFavoriteProviderId(MODEL_GROUP_FAVORITE_PROVIDER_ID)).toBe(true);
+  expect(isModelGroupFavoriteProviderId("anthropic")).toBe(false);
+  const routeFavorite = {
+    uid: "fav-route-1",
+    providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID,
+    modelId: "route-daily",
+    agent: MODEL_GROUP_FAVORITE_WIRE_AGENT,
+  };
+  expect(parseModelFavorites([routeFavorite])).toEqual([routeFavorite]);
+  expect(parseModelFavoriteMutation({ kind: "add", item: routeFavorite })).toMatchObject({
+    kind: "add",
+    item: {
+      providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID,
+      modelId: "route-daily",
+      agent: MODEL_GROUP_FAVORITE_WIRE_AGENT,
+    },
+  });
 });

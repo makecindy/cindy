@@ -1,8 +1,3 @@
-// Desktop E2E: real renderer, settings IPC, local persistence and title dispatcher.
-// With this checkout’s Desktop Dev renderer running (pnpm dev:desktop:remote):
-//   node apps/desktop/scripts/auxiliary-model.e2e.mjs
-// Launches its own Electron against the compiled Dev entry, with an empty HOME,
-// a unique local profile and mock keychain. Never attaches to an existing app.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
@@ -114,7 +109,7 @@ try {
       if (event.notify) window.auxiliaryE2ENotices++;
     });
   });
-  assert.equal((await title()).title, null); // Local-only profile: no Cindy AI plan or session-agent fallback.
+  assert.equal((await title()).title, null);
   assert.deepEqual(await health(), []);
   assert.equal(await notices(), 0);
 
@@ -186,7 +181,6 @@ try {
   assert.equal((await title(otherSessionId)).title, null);
   await banner.waitFor();
 
-  // Use the real retry interval. Sleeping does not trigger any model request.
   replies.set(primary, 'success');
   const pausedCount = requests.length;
   await delay(Math.max(0, Math.max(...rows.map(r => r.lastErrorAt)) + 60_100 - Date.now()));

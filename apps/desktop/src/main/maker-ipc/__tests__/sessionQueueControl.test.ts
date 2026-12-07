@@ -78,7 +78,6 @@ describe('session queue control service', () => {
       remove: vi.fn(),
     };
     const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-    // The adapter is shared by the Lead-side and Worker-side queue controls (orcaQueueHostDeps).
     const start = source.indexOf('    removeQueuedMessage:', source.indexOf('  const orcaQueueHostDeps ='));
     const adapter = source.slice(start, source.indexOf('    mergeQueuedMessages:', start));
     const mutations = new Function('inputCoordinator', ts.transpileModule(`return ({${adapter}});`, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(inputCoordinator);
@@ -174,7 +173,6 @@ describe('session queue control service', () => {
       .resolves.toEqual({ ok: true, queuedMessageId: item.clientId, position: 2 });
 
     moveQueuedMessage.mockReturnValueOnce(null);
-    // resolve 读一次,停点边界在实际移动前再读一次最新队列,最后 classifyLostRace 读一次。
     getSnapshot.mockResolvedValueOnce({ pendingQueue: [item], consumingClientIds: [] })
       .mockResolvedValueOnce({ pendingQueue: [item], consumingClientIds: [] })
       .mockResolvedValueOnce({ pendingQueue: [], consumingClientIds: [item.clientId] });
@@ -189,8 +187,6 @@ describe('session queue control service', () => {
     expect(steerQueuedMessage).toHaveBeenCalledOnce();
   });
 
-  // 重启后尚未打开的任务在内存里没有队列：不先装载就清除，会报成功却什么都没清，
-  // 快照一装载旧停点又回来（插件能解尚未打开的任务）。
   it('loads the target queue before clearing its stop point', async () => {
     let restored = false;
     const releaseQueueHold = vi.fn(() => {
@@ -212,8 +208,6 @@ describe('session queue control service', () => {
     expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
   });
 
-  // 宿主把停点写在持久化闸门里（先暂停、写快照、再放行）：服务必须等它收口
-  // 再报成功，否则保存失败时调用方以为解掉了，队列却还在暂停。
   it('waits for an asynchronous release to settle before reporting success', async () => {
     let settled = false;
     const service = createSessionQueueControlService({
@@ -250,8 +244,6 @@ describe('session queue control service', () => {
     await expect(service.releaseHold({ sessionId: 's' })).resolves.toEqual({ ok: true, released: true });
     expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
 
-    // 权限守卫必须随停点请求传进宿主持久化闸门:入口断言拦不住「排队等压缩
-    // /发送让完之后再撤销」的窗口,闸门内重断言才是最后一道。
     const gate = { assertAuthorized: vi.fn() };
     await expect(service.hold({ ...params, beforeMutation: gate.assertAuthorized }))
       .resolves.toEqual({ ok: true, queuedMessageId: item.clientId });
@@ -260,7 +252,6 @@ describe('session queue control service', () => {
       .resolves.toEqual({ ok: true, released: true });
     expect(releaseQueueHold).toHaveBeenLastCalledWith('s', { assertAuthorized: gate.assertAuthorized });
 
-    // 挂不上时必须判失败:coordinator 对「刚好开始投递」是静默无操作的。
     const stuck = createSessionQueueControlService({
       getSnapshot: async () => ({ pendingQueue: [queued()], consumingClientIds: [] }),
       replaceQueuedMessage: vi.fn(),
@@ -271,7 +262,6 @@ describe('session queue control service', () => {
     await expect(stuck.hold({ ...params, authorize: () => ({ ok: false, message: 'no' }) }))
       .resolves.toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
 
-    // 异步回答在队列界面上没有行、没有「继续」入口:必须说明原因,不能报成「正在投递」。
     const hiddenId = 'question-reply:answered:q1';
     const hidden = createSessionQueueControlService({
       getSnapshot: async () => ({ pendingQueue: [queued(hiddenId)], consumingClientIds: [] }),
@@ -300,7 +290,6 @@ describe('queue reorder adapter', () => {
       getQueueControlSnapshot: () => ({ pendingQueue: queue }),
       getProjection: () => ({ queueEditLocks: editLocks, steeringQueueClientIds: steering }),
       move: vi.fn((_sessionId: string, clientId: string, targetIndex: number) => {
-        // Mirrors AgentInputCoordinator.move: insert before original index targetIndex.
         const from = queue.findIndex((entry) => entry.clientId === clientId);
         const next = [...queue];
         const [entry] = next.splice(from, 1);
