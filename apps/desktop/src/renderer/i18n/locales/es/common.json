@@ -15533,7 +15533,7 @@
       "summaryTotal_one": "{{count}} tarea reciente",
       "summaryTotal_other": "{{count}} tareas recientes",
       "summaryTotal_many": "{{count}} tareas recientes",
-      "summaryIdle": "Sin tareas activas",
+      "summaryIdle": "No hay tareas en progreso",
       "emptyTitle": "Aún no hay tareas",
       "emptyHint": "Las tareas delegadas aparecerán aquí para ver su progreso o responder sin salir del chat.",
       "showMoreCount_one": "Mostrar {{count}} más",

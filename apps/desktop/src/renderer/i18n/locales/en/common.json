@@ -15394,7 +15394,7 @@
       "summaryInProgress_other": "{{count}} in progress",
       "summaryTotal_one": "{{count}} recent task",
       "summaryTotal_other": "{{count}} recent tasks",
-      "summaryIdle": "No active tasks",
+      "summaryIdle": "No tasks in progress",
       "emptyTitle": "No tasks yet",
       "emptyHint": "Tasks handed off to this buddy appear here so you can watch progress or reply without leaving chat.",
       "showMoreCount_one": "Show {{count}} more",
