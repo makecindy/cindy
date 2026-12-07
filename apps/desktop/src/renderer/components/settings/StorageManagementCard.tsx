@@ -198,6 +198,14 @@ export function StorageOverviewView({
       segment.bytes !== null && segment.bytes > 0,
   );
   const showCompositionBar = usagePercent === undefined && totalBytes !== null && totalBytes > 0;
+  const compositionValueText = showCompositionBar
+    ? `${formatBytes(totalBytes)} (${activeSegments
+        .map((segment) => {
+          const pct = Math.round((segment.bytes / totalBytes) * 100);
+          return `${segment.label} ${formatBytes(segment.bytes)} (${pct}%)`;
+        })
+        .join(', ')})`
+    : undefined;
 
   return (
     <div
@@ -261,10 +269,18 @@ export function StorageOverviewView({
       <div
         id={storageManagementCardSettings.aboutStorageDatabaseSectionTitle.targetId}
         role="progressbar"
-        aria-label={usageLabel ?? t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey)}
+        aria-label={
+          usageLabel ??
+          (showCompositionBar
+            ? typeof title === 'string'
+              ? title
+              : t('settings.about.storage.overviewTitle')
+            : t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey))
+        }
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={overviewPercent ?? undefined}
+        aria-valuetext={compositionValueText}
         className="flex h-2.5 items-stretch gap-0.5 overflow-hidden rounded-full bg-[var(--settings-theme-card-border)] p-px"
       >
         {showCompositionBar ? (

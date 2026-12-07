@@ -1005,6 +1005,9 @@ describe('StorageManagementCard database cleanup', () => {
     await waitFor(() => {
       expect(bar.querySelectorAll('span').length).toBe(4);
     });
+    expect(bar.getAttribute('aria-label')).toBe('settings.about.storage.overviewTitle');
+    expect(bar.getAttribute('aria-valuetext')).toContain('6.16 GB');
+    expect(bar.getAttribute('aria-valuetext')).toContain('4.00 GB');
     expect(screen.getAllByText('120.0 MB').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('40.0 MB').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('150.0 MB')).toBeTruthy();
