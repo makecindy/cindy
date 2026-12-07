@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/features/cc-agent/sidebar/ProjectIcon', () => ({ ProjectIcon: () => null }));
+const projectIcon = vi.hoisted(() => vi.fn(() => null));
+vi.mock('@/features/cc-agent/sidebar/ProjectIcon', () => ({ ProjectIcon: projectIcon }));
 vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({ useProjectInfo: () => undefined }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -407,4 +408,20 @@ describe('FolderPickerPopover wheel routing', () => {
     fireEvent.wheel(heading, { deltaY: 24, cancelable: false });
     expect(list.scrollTop).toBe(24);
   });
+});
+
+it('uses static folder icons only for the opt-in Worker picker and retains the ordinary project picker', () => {
+  projectIcon.mockClear();
+  const props = { open: true, onOpenChange: vi.fn(), onSelect: vi.fn(), projectOptions: manyProjects };
+  const view = render(<FolderPickerPopover {...props} staticProjectIcons browseLabel="Specify folder…">
+    <button type="button">trigger</button>
+  </FolderPickerPopover>);
+  expect(screen.getByRole('button', { name: 'Specify folder…' })).toBeTruthy();
+  expect(projectIcon).not.toHaveBeenCalled();
+
+  view.rerender(<FolderPickerPopover {...props}>
+    <button type="button">trigger</button>
+  </FolderPickerPopover>);
+  expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
+  expect(projectIcon).toHaveBeenCalled();
 });

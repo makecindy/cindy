@@ -190,6 +190,9 @@ interface FolderPickerPopoverProps {
   projectOptions?: readonly FolderPickerOption[];
   allowDialogue?: boolean;
   allowRemove?: boolean;
+  /** Use a folder icon without fetching per-project icon data. */
+  staticProjectIcons?: boolean;
+  browseLabel?: string;
   /**
    * 非空 = 项目区列的是这台对端设备的项目(本机时不传)。只用于空态文案与「浏览文件夹」
    * 的目标设备,行本身的归属仍看每个 option 的 remoteDevice。
@@ -217,6 +220,8 @@ export function FolderPickerPopover({
   projectOptions,
   allowDialogue = true,
   allowRemove = true,
+  staticProjectIcons = false,
+  browseLabel,
   deviceScope,
   onRemoveRemoteProject,
   onAddRemoteProject,
@@ -392,7 +397,7 @@ export function FolderPickerPopover({
           )}
         >
           <span aria-hidden="true" className={cn('shrink-0', project.missing && 'opacity-50')}>
-            <PickerProjectIcon project={project} />
+            {staticProjectIcons ? <Folder size={24} className="text-[var(--folder-item-icon)]" /> : <PickerProjectIcon project={project} />}
           </span>
           <div className="flex min-w-0 flex-1 flex-col items-start">
             <span
@@ -753,11 +758,11 @@ export function FolderPickerPopover({
             <FolderPlus size={20} className="shrink-0 text-[var(--folder-item-icon)]" />
             {/* CJK label 视觉重心比 icon 偏高,nudge 1px 居中。与 chip 上 "对话" 同样处理。 */}
             <span className="relative top-px text-sm font-medium text-[var(--folder-item-name)]">
-              {onCreateProject
+              {browseLabel ?? (onCreateProject
                 ? t('projectSettings.createTitle')
                 : isProjectPicker
                   ? t('newChat.folderPicker.browseProjectFolder')
-                  : t('newChat.folderPicker.browseFolder')}
+                  : t('newChat.folderPicker.browseFolder'))}
             </span>
           </button>
 

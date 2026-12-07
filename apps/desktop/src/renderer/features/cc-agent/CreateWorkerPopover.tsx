@@ -38,8 +38,11 @@ import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, CircleAlert, Folder, Plus, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
+import { FolderPickerPopover, type FolderPickerOption, type FolderPickerDeviceScope } from '@/components/new-chat/FolderPickerPopover';
+import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
+import { getProjectPickerDisplayName, useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import {
   connectedProvidersForAgent,
   effectiveSourceIdForModel,
@@ -406,6 +409,8 @@ function CreateWorkerPopoverForm({
   const [requestedRemoteDirMode, setRemoteDirMode] = useState<'dialogue' | 'path'>('dialogue');
   const [remoteDir, setRemoteDir] = useState('');
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
+  const [directoryPickerInitialMode, setDirectoryPickerInitialMode] = useState<'existing' | 'browse'>('existing');
+  const [executionProjectSnapshot, setExecutionProjectSnapshot] = useState<ExecutionProjectSnapshot>();
   const directoryTargetRef = useRef<{ deviceId: string | null; open: boolean; pickerOpen: boolean }>({ deviceId: null, open, pickerOpen: false });
   // Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑。没有手动记忆时跟 Lead。
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(null);
@@ -431,7 +436,18 @@ function CreateWorkerPopoverForm({
     && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId));
   // Keep the selection and its route, but detach every catalogue/directory reader
   // until that execution computer becomes readable again. Never read the Lead as a fallback.
-  directoryTargetRef.current = { deviceId: executionDeviceId, open, pickerOpen: directoryPickerOpen && !executionDeviceUnavailable };
+  directoryTargetRef.current = { deviceId: executionDeviceId, open: open && !executionDeviceUnavailable, pickerOpen: directoryPickerOpen && !executionDeviceUnavailable };
+  // Only the selected readable computer participates in the recent-project read.
+  const executionProjectScope = JSON.stringify([owner, executionDeviceId]);
+  const readExecutionProjects = open && !!executionDeviceId && !executionRunsHere && !executionDeviceUnavailable;
+  const executionProjects = readExecutionProjects && executionProjectSnapshot?.scope === executionProjectScope
+    ? executionProjectSnapshot
+    : { projects: [], status: readExecutionProjects ? 'loading' as const : 'idle' as const, loading: readExecutionProjects };
+  const executionProjectRows = useMemo(() => executionProjects.status === 'error' ? [] : executionProjects.projects.map(project => ({
+    path: project.path,
+    name: project.name,
+    exists: !project.missing,
+  })), [executionProjects.projects, executionProjects.status]);
   useEffect(() => { setDirectoryPickerOpen(false); }, [executionDeviceId, executionDeviceUnavailable, open]);
   const agentDevices = executionRunsHere
     ? localExecutionAgentDevices ?? []
@@ -1090,6 +1106,7 @@ function CreateWorkerPopoverForm({
     }
     setMoreSettingsOpen(false);
     setExecutionDeviceId(null);
+    setExecutionProjectSnapshot(undefined);
     setRemoteDirMode('dialogue');
     setRemoteDir('');
     setPrefsRestored(true);
@@ -1196,6 +1213,7 @@ function CreateWorkerPopoverForm({
       setModelGroup(null);
       setModelGroupOrigin(null);
       setExecutionDeviceId(next);
+      setExecutionProjectSnapshot(undefined);
       setSelectedBotKey((prev) => {
         if (!prev) return null;
         const expectedPrefix = next ? `${next}:` : 'local:';
@@ -2238,9 +2256,10 @@ function CreateWorkerPopoverForm({
   const thisComputerLabel = t('settings.remoteControl.v2.node.thisComputer');
   const executionDeviceLabel = (device: ExecutionDeviceOption) =>
     leadDeviceId && device.deviceId === controllerDeviceId ? `${device.name} · ${thisComputerLabel}` : device.name;
-  const pickExecutionDirectory = async () => {
+  const pickExecutionDirectory = async (initialMode: 'existing' | 'browse' = 'existing') => {
     if (executionDeviceUnavailable) return;
     if (!executionRunsHere) {
+      setDirectoryPickerInitialMode(initialMode);
       setDirectoryPickerOpen(true);
       return;
     }
@@ -2260,6 +2279,14 @@ function CreateWorkerPopoverForm({
       }
     }
   };
+  const selectExecutionProject = (path: string, option?: FolderPickerOption) => {
+    const current = directoryTargetRef.current;
+    if (!isDataOwnerGenerationCurrent(owner) || !current.open || current.deviceId !== executionDeviceId) return;
+    if (option && (executionRunsHere ? option.remoteDevice !== undefined : option.remoteDevice?.deviceId !== executionDeviceId)) return;
+    setRemoteDir(path);
+    setRemoteDirMode(path ? 'path' : 'dialogue');
+  };
+
   const hasMoreSettings = projectEnabled || executionDevices.length > 0;
   // 需要用户处理的问题(项目目录读不到 / 已不存在、其他电脑上的目录无效)不能藏在收起的分区里。
   const moreSettingsNeedsAttention =
@@ -2810,7 +2837,9 @@ function CreateWorkerPopoverForm({
                     allowDirectoryPath={executionDirectoryPathAllowed}
                     onDirModeChange={setRemoteDirMode}
                     dir={remoteDir}
-                    onPickDirectory={() => void pickExecutionDirectory()}
+                    onPickDirectory={(initialMode) => void pickExecutionDirectory(initialMode)}
+                    onSelectProject={selectExecutionProject}
+                    projects={executionProjects}
                     dirInvalid={remoteDirInvalid && trimmedRemoteDir.length > 0}
                   />
                 ) : null}
@@ -2836,19 +2865,34 @@ function CreateWorkerPopoverForm({
       </Dialog.Overlay>
       </Dialog.Portal>}
     </Dialog.Root>
+    {readExecutionProjects && executionDeviceId && (
+      <RemoteExecutionProjectReader
+        key={executionProjectScope}
+        scope={executionProjectScope}
+        deviceId={executionDeviceId}
+        deviceName={executionDevice?.name ?? null}
+        onChange={setExecutionProjectSnapshot}
+      />
+    )}
     {open && executionRunsHere && agentLocationSelectable
       ? <LocalExecutionAgentDevices onChange={setLocalExecutionAgentDevices} />
       : null}
-    {executionDeviceId && !executionRunsHere && !executionDeviceUnavailable ? <AddRemoteProjectDialog
+    {open && directoryPickerOpen && executionDeviceId && !executionRunsHere && !executionDeviceUnavailable ? <AddRemoteProjectDialog
       open={open && directoryPickerOpen}
       onOpenChange={setDirectoryPickerOpen}
       initialDeviceId={executionDeviceId}
       fixedDeviceId={executionDeviceId}
+      initialMode={directoryPickerInitialMode}
+      existingDeviceProjects={{
+        deviceId: executionDeviceId,
+        loading: executionProjects.loading,
+        rows: executionProjectRows,
+      }}
       title={t('orca.createWorker.remoteDirLabel', { device: executionDevice?.name })}
       confirmText={t('newChat.folderPicker.selectFolder')}
       onProjectAdded={(target) => {
         const current = directoryTargetRef.current;
-        if (!current.open || !current.pickerOpen || target.kind !== 'device-link' || target.deviceId !== current.deviceId) return;
+        if (!isDataOwnerGenerationCurrent(owner) || !current.open || !current.pickerOpen || target.kind !== 'device-link' || target.deviceId !== current.deviceId) return;
         setRemoteDir(target.path);
         setRemoteDirMode('path');
       }}
@@ -2897,6 +2941,8 @@ function ExecutionDeviceField({
   onDirModeChange,
   dir,
   onPickDirectory,
+  onSelectProject,
+  projects,
   dirInvalid,
 }: {
   devices: ExecutionDeviceOption[];
@@ -2910,11 +2956,21 @@ function ExecutionDeviceField({
   allowDirectoryPath: boolean;
   onDirModeChange: (mode: 'dialogue' | 'path') => void;
   dir: string;
-  onPickDirectory: () => void;
+  onPickDirectory: (initialMode?: 'existing' | 'browse') => void;
+  onSelectProject: (path: string, option?: FolderPickerOption) => void;
+  projects: ExecutionProjectRead;
   dirInvalid: boolean;
 }) {
   const { t } = useTranslation();
   const selected = devices.find((d) => d.deviceId === selectedId) ?? null;
+  const pathAllowed = selected?.supported && canReadDevice(selected.deviceId) && allowDirectoryPath;
+  const localProjectsAvailable = pathAllowed && executionRunsHere
+    && !!window.electronAPI.localDb?.recentWorkdirs?.list
+    && !!window.electronAPI.localDb?.projectAliases?.list
+    && !!window.electronAPI.localDb?.projectAliases?.onChanged;
+  const remoteProjectsAvailable = pathAllowed && !executionRunsHere
+    && (projects.status === 'loading' || projects.status === 'ready');
+  const pickerProps = { dir, dirMode, dirInvalid, onSelectProject };
   return (
     <div className="mb-4 grid gap-3" data-testid="worker-execution-device">
       <div>
@@ -2951,7 +3007,21 @@ function ExecutionDeviceField({
             : t('orca.createWorker.executionDeviceHint')}
         </p>
       </div>
-      {selected ? (
+      {selected && localProjectsAvailable ? (
+        <LocalExecutionProjectPicker key={selected.deviceId} {...pickerProps} />
+      ) : selected && remoteProjectsAvailable ? (
+        <ExecutionProjectPicker
+          key={selected.deviceId}
+          {...pickerProps}
+          options={projects.projects}
+          deviceScope={{
+            deviceId: selected.deviceId,
+            deviceName: selected.name,
+            status: projects.status === 'loading' ? 'loading' : 'ready',
+          }}
+          onBrowse={() => onPickDirectory('browse')}
+        />
+      ) : selected ? (
         <div>
           <div className={NAMED_FIELD_LABEL_CLASS}>
             {t('orca.createWorker.remoteDirLabel', { device: selected.name })}
@@ -2994,7 +3064,7 @@ function ExecutionDeviceField({
               aria-label={t('orca.createWorker.remoteDirLabel', { device: selected.name })}
               disabled={!canReadDevice(selected.deviceId)}
               aria-invalid={dirInvalid}
-              onClick={onPickDirectory}
+              onClick={() => onPickDirectory()}
             >
               <Folder size={16} className="shrink-0 text-[var(--text-secondary)]" />
               <span className="min-w-0 truncate">{dir || t('newChat.folderPicker.selectFolder')}</span>
@@ -3017,4 +3087,88 @@ function ExecutionDeviceField({
       ) : null}
     </div>
   );
+}
+
+type ExecutionProjectPickerProps = {
+  dir: string;
+  dirMode: 'dialogue' | 'path';
+  dirInvalid: boolean;
+  onSelectProject: (path: string, option?: FolderPickerOption) => void;
+  options: readonly FolderPickerOption[];
+  deviceScope?: FolderPickerDeviceScope;
+  onBrowse?: () => void;
+};
+
+function LocalExecutionProjectPicker(props: Omit<ExecutionProjectPickerProps, 'options'>) {
+  const options = useProjectPickerOptions();
+  return <ExecutionProjectPicker {...props} options={options} />;
+}
+
+function ExecutionProjectPicker({
+  dir, dirMode, dirInvalid, onSelectProject, options, deviceScope, onBrowse,
+}: ExecutionProjectPickerProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const Icon = dirMode === 'dialogue' ? MessageCircle : Folder;
+  const label = dirMode === 'dialogue'
+    ? t('newChat.folderPicker.dialogue')
+    : getProjectPickerDisplayName(dir, options, deviceScope?.deviceId) ?? t('newChat.folderPicker.selectFolder');
+  return (
+    <div>
+      <div className={NAMED_FIELD_LABEL_CLASS}>{t('orca.workerProject.label')}</div>
+      <FolderPickerPopover
+        open={open}
+        onOpenChange={setOpen}
+        onSelect={(path, _source, option) => onSelectProject(path, option)}
+        projectOptions={options}
+        deviceScope={deviceScope}
+        allowDialogue
+        allowRemove={false}
+        staticProjectIcons
+        browseLabel={t('orca.createWorker.remoteDirPath') + '…'}
+        onAddRemoteProject={onBrowse}
+        align="start"
+      >
+        <button
+          type="button"
+          aria-label={t('orca.workerProject.label')}
+          aria-invalid={dirInvalid}
+          className={cn(
+            'flex min-h-8 max-w-full items-center gap-2 rounded-full border px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
+            dirInvalid ? 'border-[var(--error-fg)]' : 'border-[var(--border-default)]',
+          )}
+        >
+          <Icon size={14} className="shrink-0" />
+          <span className="truncate">{label}</span>
+          <ChevronDown size={12} className="shrink-0" />
+        </button>
+      </FolderPickerPopover>
+      {dirInvalid && (
+        <p role="status" className="mt-1.5 text-11 leading-snug text-[var(--error-fg)]">
+          {t('orca.createWorker.remoteDirInvalid', { device: deviceScope?.deviceName ?? t('orca.createWorker.thisComputer') })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+type ExecutionProjectRead = Pick<ReturnType<typeof useDeviceLinkProjects>, 'projects' | 'status' | 'loading'>;
+type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string };
+
+// Stay mounted while the selected computer is readable, even if More Settings
+// or the project dropdown closes. Neither ordinary local Workers nor unavailable
+// devices mount this reader.
+function RemoteExecutionProjectReader({
+  scope, deviceId, deviceName, onChange,
+}: {
+  scope: string;
+  deviceId: string;
+  deviceName: string | null;
+  onChange: (snapshot: ExecutionProjectSnapshot) => void;
+}) {
+  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, true);
+  useEffect(() => {
+    onChange({ scope, projects, status, loading });
+  }, [scope, projects, status, loading, onChange]);
+  return null;
 }
