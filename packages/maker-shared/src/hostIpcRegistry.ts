@@ -6,10 +6,14 @@ import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
+import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
+export { isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
+export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
+import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
@@ -54,8 +58,10 @@ export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
+  readonly focus?: HostIpcFocusRequest;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
   readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
 }
 
@@ -113,6 +119,26 @@ export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
 export const HOST_GIT_WATCH_STREAM_HEADER = 'x-cindy-host-git-watch-stream';
+export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
+export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
+
+export interface HostIpcFocusRequest {
+  readonly generation: number;
+  readonly ticket?: string;
+}
+
+export function isHostIpcFocusTicket(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+}
+
+export function readHostIpcFocusRequest(value: unknown): HostIpcFocusRequest | undefined {
+  if (typeof value !== 'string') return;
+  const [sequence, ticket, extra] = value.split(':');
+  if (!sequence || !/^[1-9][0-9]{0,15}$/.test(sequence) || extra !== undefined
+    || (ticket !== undefined && !isHostIpcFocusTicket(ticket))) return;
+  const generation = Number(sequence);
+  if (Number.isSafeInteger(generation)) return { generation, ticket };
+}
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;
@@ -157,6 +183,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'builtin-api-key': BUILTIN_API_KEY_IPC,
   'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
+  'companion-cloud': COMPANION_CLOUD_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'ghosts': GHOSTS_IPC,
   'git-github': GIT_GITHUB_IPC,
@@ -190,6 +217,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
+  'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,

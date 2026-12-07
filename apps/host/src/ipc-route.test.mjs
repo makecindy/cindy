@@ -418,32 +418,6 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
-  agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
-  pluginAuthor: {
-    fetch: async () => ({}),
-    pluginBaseUrl: () => '',
-    authBaseUrl: () => '',
-    clientVersion: () => '0.0.0',
-    ownerKey: () => null,
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-  },
-  providerCatalog: {
-    listPresets: () => [],
-    getModelRegistry: () => ({}),
-    scanLocalCli: async () => [],
-    getPendingClaudeStartupProbe: () => undefined,
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-  },
-  agentBinaries: {
-    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
-    isOwnerCurrent: () => true,
-    isOwnerBoundaryPending: () => false,
-    assertWritable: () => {},
-    profileHoldGeneration: () => 0,
-  },
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
