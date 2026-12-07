@@ -11,8 +11,11 @@
 // - 待更新提示（AndroidUpdateSheet 可见态 / bundle-update / testflight-update）高于自动公告；
 //   待更新提示打开时会自动收起正在显示的 `post-update-notice`，反过来自动公告绝不覆盖待更新提示；
 // - 根部 MobileUpdateNoticeSheet 直接读取 StartupSplashOverlay 的实时 `splashActive`，启动图未退场前不弹出；
-// - `post-update-notice` 仅在用户主动关闭后推进 `lastSeenVersion`；`bundle-update` / `testflight-update` /
-//   `changelog` 绝不提前推进 `lastSeenVersion`。
+// - `post-update-notice` 仅在用户主动关闭后推进 `lastSeenVersion`；
+// - `bundle-update` / `testflight-update` 在结构化公告已加载展示且用户点击主更新按钮时，
+//   回调 `onPreviewUpdateConfirmed(notice.version)` 写入独立的 `previewedNoticeVersion`
+//   （点击「稍后」/ 关闭或未展示结构化公告时不写入），避免冷更完成后重复弹出同一份公告；
+// - `changelog` 绝不修改任何已读游标。
 
 import {
   isAppStoreUrl,
@@ -92,6 +95,7 @@ export interface MobileUpdateNoticeState {
 export interface MobileUpdateNoticeStoreDeps {
   client?: MobileReleaseNotesClient;
   isAndroidSheetVisible?: () => boolean;
+  onPreviewUpdateConfirmed?: (version: string) => void;
 }
 
 function isPreUpdateMode(mode: MobileUpdateSheetMode): boolean {
@@ -110,10 +114,12 @@ export class MobileUpdateNoticeStore {
   private requestEpoch = 0;
   private client: MobileReleaseNotesClient;
   private isAndroidSheetVisible: () => boolean;
+  private onPreviewUpdateConfirmed: (version: string) => void;
 
   constructor(deps: MobileUpdateNoticeStoreDeps = {}) {
     this.client = deps.client ?? mobileReleaseNotesClient;
     this.isAndroidSheetVisible = deps.isAndroidSheetVisible ?? (() => false);
+    this.onPreviewUpdateConfirmed = deps.onPreviewUpdateConfirmed ?? (() => {});
   }
 
   getSnapshot = (): MobileUpdateNoticeState => this.state;
@@ -398,6 +404,9 @@ export class MobileUpdateNoticeStore {
     if (!current) return;
     if (current.mode === 'bundle-update' || current.mode === 'testflight-update') {
       const action = current.onUpdate;
+      const previewedVersion = this.state.noticeStatus === 'loaded'
+        ? this.state.notice?.version
+        : undefined;
       this.requestEpoch += 1;
       this.setState({
         ...this.state,
@@ -405,6 +414,9 @@ export class MobileUpdateNoticeStore {
         noticeStatus: 'idle',
         notice: null,
       });
+      if (previewedVersion) {
+        this.onPreviewUpdateConfirmed(previewedVersion);
+      }
       action();
       return;
     }
@@ -553,12 +565,19 @@ export class MobileUpdateNoticeStore {
 }
 
 let androidSheetVisibilityReader: () => boolean = () => false;
+let previewedNoticeWriter: (version: string) => void = () => {};
 
 /** 由 AndroidUpdateSheet 注册可见性读取函数，避免 store 直接循环依赖 androidInstaller。 */
 export function registerAndroidUpdateSheetVisibilityReader(reader: () => boolean): void {
   androidSheetVisibilityReader = reader;
 }
 
+/** 由 MobileUpdateNoticeSheet 注册已预览版本写入函数，保持本模块零 RN/AsyncStorage 依赖。 */
+export function registerPreviewedNoticeWriter(writer: (version: string) => void): void {
+  previewedNoticeWriter = writer;
+}
+
 export const mobileUpdateNoticeStore = new MobileUpdateNoticeStore({
   isAndroidSheetVisible: () => androidSheetVisibilityReader(),
+  onPreviewUpdateConfirmed: (version) => previewedNoticeWriter(version),
 });

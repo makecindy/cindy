@@ -23,6 +23,7 @@ import { indeterminateSweepRange, presentAndroidUpdate, type AndroidUpdatePresen
 import { androidUpdateSheetFrameWidth } from './androidUpdateSheetLayout';
 import { MobileNoticeBody } from './MobileNoticeBody';
 import { mobileReleaseNotesClient, type MobileReleaseNotes } from './mobileReleaseNotes';
+import { writePreviewedNoticeVersion } from './mobileReleaseNoticeStorage';
 import {
   mobileUpdateNoticeStore,
   registerAndroidUpdateSheetVisibilityReader,
@@ -129,6 +130,19 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   }, [i18n.language, noticeVersion, version]);
 
   const inProgressPhase = state.phase === 'downloading' || state.phase === 'installing';
+  const recordPreviewedNoticeIfShown = () => {
+    if (noticeStatus === 'loaded' && structuredNotice?.version) {
+      void writePreviewedNoticeVersion(structuredNotice.version);
+    }
+  };
+  const handlePrimaryPress = () => {
+    recordPreviewedNoticeIfShown();
+    androidInstaller.retry();
+  };
+  const handleBrowserPress = () => {
+    recordPreviewedNoticeIfShown();
+    void androidInstaller.browser();
+  };
 
   return (
     <View
@@ -213,7 +227,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
             action={{
               busy: view.primary.busy,
               label: t(PRIMARY_COPY[view.primary.label]),
-              onPress: androidInstaller.retry,
+              onPress: handlePrimaryPress,
               tone: 'primary',
               testID: 'update.android.retry',
             }}
@@ -226,7 +240,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
       {view.browser ? (
         <Pressable
           accessibilityRole="button"
-          onPress={() => { void androidInstaller.browser(); }}
+          onPress={handleBrowserPress}
           style={({ pressed }) => [styles.browser, pressed && styles.pressed]}
           testID="update.android.browser"
         >
