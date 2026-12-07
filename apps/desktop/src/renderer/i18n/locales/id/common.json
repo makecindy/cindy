@@ -18808,6 +18808,13 @@
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
     },
+    "pluginRecommendation": {
+      "title": "Plugin yang disarankan",
+      "install": "Pasang {{name}}",
+      "mute": "Jangan sarankan lagi",
+      "muteNamed": "Jangan sarankan {{name}} lagi",
+      "installed": "Terpasang"
+    },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
       "legend": "Disorot = disuntikkan dari manifes Plugin · sisanya template sistem tetap",

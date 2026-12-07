@@ -18978,6 +18978,13 @@
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
     },
+    "pluginRecommendation": {
+      "title": "Plugins recommandés",
+      "install": "Installer {{name}}",
+      "mute": "Ne plus recommander",
+      "muteNamed": "Ne plus recommander {{name}}",
+      "installed": "Installé"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
       "legend": "En surbrillance = injecté depuis le manifeste du plugin · le reste est le modèle système fixe",

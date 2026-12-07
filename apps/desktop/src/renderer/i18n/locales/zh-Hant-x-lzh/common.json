@@ -18722,6 +18722,13 @@
       "locateProject": "定位其案",
       "shiftClick": "Shift+點"
     },
+    "pluginRecommendation": {
+      "title": "薦用法器",
+      "install": "置 {{name}}",
+      "mute": "勿復薦",
+      "muteNamed": "勿復薦 {{name}}",
+      "installed": "已置"
+    },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
       "legend": "高亮 = 法器注入(出自身份卡)· 餘為系統定式",
