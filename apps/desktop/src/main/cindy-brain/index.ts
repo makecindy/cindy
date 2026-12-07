@@ -3170,20 +3170,23 @@ export function setGhostAgentTurnRunner(runner: GhostAgentTurnRunner | null): vo
   getGhostAgentSlot().setRunner(runner);
 }
 
-const ghostAgentModelsCache = createGhostAgentModelsCache();
+const ghostAgentModelsCache = createGhostAgentModelsCache({ accessRevision: id => ghostPeerAccessRevision?.(id) });
 let listGhostAgentLocations: (() => Promise<GhostAgentLocationsReadResult>) | null = null;
+let ghostPeerAccessRevision: ((deviceId?: string) => string) | undefined;
 let readGhostAgentRemoteViews: ((agentDeviceId: string) => Promise<ProviderView[]>) | null = null;
 let readGhostAgentRemotePluginEngines: ((agentDeviceId: string) => Promise<readonly PluginEngineView[]>) | null = null;
 let readGhostAgentRemoteStatus: RemotePluginRouteAgentStatus | null = null;
 
 /** maker-ipc 注入设备列表与跨设备目录读取；静态 import device-link 会成环。 */
 export function setGhostAgentModelLocationSources(sources: {
+  peerAccessRevision: (deviceId?: string) => string;
   listLocations: () => Promise<GhostAgentLocationsReadResult>;
   readRemoteViews: (agentDeviceId: string) => Promise<ProviderView[]>;
   readRemotePluginEngines?: (agentDeviceId: string) => Promise<readonly PluginEngineView[]>;
   readRemoteStatus?: RemotePluginRouteAgentStatus;
 } | null): void {
   listGhostAgentLocations = sources?.listLocations ?? null;
+  ghostPeerAccessRevision = sources?.peerAccessRevision;
   readGhostAgentRemoteViews = sources?.readRemoteViews ?? null;
   readGhostAgentRemotePluginEngines = sources?.readRemotePluginEngines ?? null;
   readGhostAgentRemoteStatus = sources?.readRemoteStatus ?? null;
@@ -10600,6 +10603,7 @@ export function registerGhostIpc(
   };
   setGhostAgentModelsProvider(async (instanceId, agentDeviceId) => {
     const owner = activeOwnerScopeKey();
+    const revision = ghostPeerAccessRevision?.(agentDeviceId);
     if (!findGhostForInstanceId(instanceId)?.enabled) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     }
@@ -10609,7 +10613,7 @@ export function registerGhostIpc(
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model catalog unavailable' };
       }
       const catalog = await ghostAgentModelsCache.catalog(owner, agentDeviceId, () => readRemote(agentDeviceId));
-      if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) {
+      if (owner !== activeOwnerScopeKey() || revision !== ghostPeerAccessRevision?.(agentDeviceId) || !findGhostForInstanceId(instanceId)?.enabled) {
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
       }
       return withGhostModelDescriptions(catalog, describeGhostModel);
@@ -10641,7 +10645,7 @@ export function registerGhostIpc(
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     }
-    return { ...projected, supportsRemoteRoutes: true, ...withGroups, ...(locations ? { locations } : {}) };
+    return { ...projected, supportsRemoteRoutes: true, ...withGroups, ...(locations && revision === ghostPeerAccessRevision?.() ? { locations } : {}) };
   });
   // agent.modelPreferences:收藏读写/最近使用只读,复用 device-link 同一条 owner 围栏的
   // renderer 收藏桥(maker-ipc/modelFavoritesSync),不建第二份收藏或最近使用存储。
