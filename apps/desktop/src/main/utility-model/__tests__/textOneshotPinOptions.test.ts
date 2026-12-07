@@ -6,6 +6,7 @@ import {
   decodeCatalogPin,
   encodeCatalogPin,
   resolveOneshotCatalogModel,
+  resolveOneshotSessionRoute,
 } from '../textOneshotPinOptions';
 
 function chat(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
@@ -501,4 +502,201 @@ it.each(['xai', 'codex'] as const)('lists an independent %s account using its ow
     expect.objectContaining({ providerId: p.id, id: encodeCatalogPin(p.id, 'codex', 'gpt-5.5') }),
   ]);
   expect(buildTextOneshotPinOptions(catalogOf({ ...p, routing: { codex: { ...p.routing.codex!, disabled: true } } }), undefined)).toEqual([]);
+});
+
+describe('resolveOneshotSessionRoute', () => {
+  it('校验活跃/空闲本机任务会话的可执行 oneshot 路由，不可路由或无凭证一律回 null', () => {
+    const catalog = catalogOf(
+      provider({
+        id: 'anthropic',
+        source: 'builtin',
+        agents: ['claude-code'],
+        auth: { method: 'oauth', native: 'claude' },
+        models: { 'claude-code': [chat('claude-opus-4-6')] },
+      }),
+      provider({
+        id: 'xd',
+        source: 'builtin',
+        agents: ['codex', 'claude-code', 'pi'],
+        routing: {
+          codex: { upstream: 'https://up.example.com', authStrategy: 'api-key-header' },
+          'claude-code': { upstream: 'https://up.example.com', authStrategy: 'api-key-header' },
+          pi: { upstream: 'https://up.example.com', authStrategy: 'api-key-header' },
+        },
+        models: {
+          codex: [chat('gpt-5.5')],
+          'claude-code': [chat('claude-opus-4-6')],
+          pi: [chat('gpt-5.5')],
+        },
+      }),
+      provider({
+        id: 'openai',
+        source: 'builtin',
+        agents: ['codex'],
+        models: { codex: [chat('gpt-5.5')] },
+      }),
+    );
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'anthropic', agentKind: 'cc', model: 'claude-opus-4-6' },
+        (p) => p.id !== 'anthropic',
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'xd', agentKind: 'acp', model: 'claude-opus-4-6' },
+        () => true,
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: null, agentKind: 'codex', model: 'gpt-5.5' },
+        () => true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'xd', agentKind: null, model: 'gpt-5.5' },
+        () => true,
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'xd', agentKind: 'cc', model: 'claude-opus-4-6' },
+        () => true,
+      ),
+    ).toEqual({ providerId: 'xd', agentKind: 'claude-code', model: 'claude-opus-4-6' });
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'xd', agentKind: 'pi', model: 'gpt-5.5' },
+        () => true,
+      ),
+    ).toEqual({ providerId: 'xd', agentKind: 'pi', model: 'gpt-5.5' });
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5' },
+        () => false,
+      ),
+    ).toBeNull();
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        { disabledModels: { 'xd:claude-opus-4-6': true } },
+        { providerId: 'xd', agentKind: 'cc', model: 'claude-opus-4-6' },
+        () => true,
+      ),
+    ).toBeNull();
+  });
+
+  it('显式 Pi 会话在自定义供应商同时配置 pi 与 codex 同名模型时，绝不串到 codex 连接或密钥', () => {
+    const dualCustom = provider({
+      id: 'custom-dual',
+      source: 'user',
+      agents: ['codex', 'pi'],
+      routing: {
+        codex: { upstream: 'https://codex.example/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' },
+        pi: { upstream: 'https://pi.example/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' },
+      },
+      models: {
+        codex: [chat('shared-model')],
+        pi: [chat('shared-model')],
+      },
+    });
+    const catalog = catalogOf(dualCustom);
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'custom-dual', agentKind: 'pi', model: 'shared-model' },
+        () => true,
+      ),
+    ).toEqual({ providerId: 'custom-dual', agentKind: 'pi', model: 'shared-model' });
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'custom-dual', agentKind: 'pi', model: 'shared-model' },
+        (_p, agent) => agent === 'codex',
+      ),
+    ).toBeNull();
+
+    const piDisabledCatalog = catalogOf({
+      ...dualCustom,
+      routing: {
+        ...dualCustom.routing,
+        pi: { ...dualCustom.routing.pi!, disabled: true },
+      },
+    });
+    expect(
+      resolveOneshotSessionRoute(
+        piDisabledCatalog,
+        undefined,
+        { providerId: 'custom-dual', agentKind: 'pi', model: 'shared-model' },
+        () => true,
+      ),
+    ).toBeNull();
+  });
+
+  it('自定义供应商上的 SDK-only Pi API 路由在锁定前被拒绝，保留 HTTP 可直连模型', () => {
+    const customPi = provider({
+      id: 'custom-pi',
+      source: 'user',
+      agents: ['pi'],
+      routing: {
+        pi: { upstream: 'https://pi-gateway.example/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' },
+      },
+      models: {
+        pi: [
+          chat('vertex-model', { api: 'google-vertex' }),
+          chat('bedrock-model', { piApi: 'bedrock-converse-stream' }),
+          chat('azure-model', { api: 'azure-openai-responses' }),
+          chat('mistral-model', { api: 'mistral-conversations' }),
+          chat('http-ok-model', { api: 'openai-responses' }),
+        ],
+      },
+    });
+    const catalog = catalogOf(customPi);
+
+    for (const sdkOnlyId of ['vertex-model', 'bedrock-model', 'azure-model', 'mistral-model']) {
+      expect(
+        resolveOneshotSessionRoute(
+          catalog,
+          undefined,
+          { providerId: 'custom-pi', agentKind: 'pi', model: sdkOnlyId },
+          () => true,
+        ),
+      ).toBeNull();
+    }
+
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'custom-pi', agentKind: 'pi', model: 'http-ok-model' },
+        () => true,
+      ),
+    ).toEqual({ providerId: 'custom-pi', agentKind: 'pi', model: 'http-ok-model' });
+  });
 });
