@@ -21,6 +21,8 @@ import {
   hasRemoteActiveSessionActivity,
   reconcileRemoteSessionActivityWithHostPhase,
   removeRemoteSessionActivityEntry,
+  snapshotRemoteSessionActivityPushSeqs,
+  type RemoteHostActivityPhase,
 } from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
@@ -545,6 +547,9 @@ async function probeMissingSessionStatuses(
  */
 async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
   if (!hasRemoteActiveSessionActivity(deviceId)) return;
+  // 请求在飞期间若又收到新的活动推送,这份相位快照就过期了(被控端先拍快照、控制端
+  // 后收到新一轮)—— 先记下每条会话当前的推送序号,回来时逐条比对。
+  const pushSeqsAtRequest = snapshotRemoteSessionActivityPushSeqs(deviceId);
   let rows: unknown;
   try {
     rows = await window.electronAPI.deviceLink.invoke(
@@ -553,7 +558,10 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
       [{ summary: true, snapshotVersion: 2 }],
       { background: true },
     );
-  } catch {
+  } catch (error) {
+    // 撤销访问是语义性终态,不能像普通读失败那样吞掉 —— 否则调用方不会 handleRevoked,
+    // 会一直留着已失效的目标与镜像(同函数里其它可选读都把这条标记往上抛)。
+    if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
     // 对账读失败按未确认处理:宁可多转一会儿,也不误熄正在跑的任务。
     return;
   }
@@ -562,16 +570,19 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
     : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
       ? (rows as { sessions: unknown[] }).sessions
       : [];
-  const hostPhase = new Map<string, string>();
+  const hostActivity = new Map<string, RemoteHostActivityPhase>();
   for (const row of sessions) {
     if (!row || typeof row !== 'object') continue;
     const item = row as Record<string, unknown>;
     if (typeof item.sessionId !== 'string' || !item.sessionId) continue;
     if (typeof item.activityPhase !== 'string') continue;
-    hostPhase.set(item.sessionId, item.activityPhase);
+    hostActivity.set(item.sessionId, {
+      phase: item.activityPhase,
+      attention: item.activityAttention === true,
+    });
   }
-  if (hostPhase.size === 0) return;
-  reconcileRemoteSessionActivityWithHostPhase(deviceId, hostPhase);
+  if (hostActivity.size === 0) return;
+  reconcileRemoteSessionActivityWithHostPhase(deviceId, hostActivity, pushSeqsAtRequest);
 }
 
 async function runRefreshRemoteDeviceSessions(

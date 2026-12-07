@@ -10,7 +10,9 @@
  *  - 生产对账入口跑完后,被控端已报非活跃相位的镜像条目被删掉,侧栏行右侧回到「时间」;
  *  - 被控端仍报 running / needs-interaction → 镜像保留(不误熄正在跑的任务,#14938 的口径);
  *  - 相位拉不到 / 被控端没提到这条会话 → 镜像保留(宁可多转一会儿,也不误熄);
- *  - 未读终态(绿点 / 红点)不受对账影响。
+ *  - 未读终态(绿点 / 红点)不受对账影响;被控端报的是未读终态时补一条未读终态,别把绿点一起抹掉;
+ *  - 相位读在飞期间又来过新推送 → 那份相位快照已过期,不动镜像(评审 P1);
+ *  - 相位读撞上「访问已被撤销」→ 这一轮按 revoked 收口,不当成普通读失败(评审 P2)。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -66,12 +68,12 @@ function session(id: string): Session {
 }
 
 /** 被控端 `maker:list-active` 的行:相位就是被控端自己侧栏显示运行中的那一口径。 */
-function hostActiveRow(sessionId: string, activityPhase: string) {
+function hostActiveRow(sessionId: string, activityPhase: string, activityAttention = false) {
   return {
     sessionId,
     isTurnRunning: activityPhase === 'running',
     activityPhase,
-    activityAttention: false,
+    activityAttention,
   };
 }
 
@@ -258,5 +260,135 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
     expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('completed');
     expect(getRemoteSessionActivity('remote-task', DEVICE)?.attention).toBe(true);
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：相位读在飞期间控制端又收到同一会话的新一轮运行中推送，
+   *   这一轮对账结束后镜像条目仍在，行继续显示运行中。
+   * - 规则依据：评审 P1 —— 被控端先拍快照、控制端后收到新一轮时，那份快照已经过期，
+   *   拿它收敛会把正在跑的新一轮的运行中标记清掉（而且清掉后没有活跃条目，
+   *   后续对账连相位都不再问，那一行会一直显示成时间）。
+   * - 现有覆盖缺口：上一条只覆盖「快照回来时没有新活动」，没有覆盖「快照回来时已经有新活动」。
+   * - 最小失败输入：相位读挂起期间推一条内容完全相同的 running 帧（内容相同分不出新旧，
+   *   只能靠「有没有来过新推送」判断），再放回一份说 completed 的旧快照，
+   *   对账后镜像条目被删（行不再转圈，正在跑的任务被误熄）。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数，无网络无定时器）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('相位读在飞时又收到新一轮的运行中推送，旧相位不能把它清掉', async () => {
+    let releasePhaseRead: ((value: unknown) => void) | undefined;
+    let phaseReadStarted: (() => void) | undefined;
+    const phaseReadStartedPromise = new Promise<void>((resolve) => {
+      phaseReadStarted = resolve;
+    });
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReadStarted?.();
+        return new Promise((resolve) => {
+          releasePhaseRead = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    const refresh = refreshRemoteDeviceSessions(DEVICE);
+    await phaseReadStartedPromise;
+    // 请求在飞:被控端这份快照说的是上一轮的结束,控制端已经收到新一轮的运行中推送。
+    // 内容与上一轮完全一样 —— 光看内容分不出新旧,只能靠「有没有来过新推送」判断。
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+    releasePhaseRead?.({
+      format: 'active-sessions-v2',
+      sessions: [hostActiveRow('remote-task', 'completed')],
+    });
+    await refresh;
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+    expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：丢掉的收尾帧是「未读完成」那一帧时，对账后镜像里补上一条
+   *   未读终态，行上仍是完成绿点，而不是退回时间。
+   * - 规则依据：评审 P2 —— 被控端的相位快照里带着 attention 位（未读完成 / 未读出错），
+   *   丢掉它就等于把「任务完成了」的信号一起抹掉。
+   * - 现有覆盖缺口：没有覆盖「收尾帧丢的是未读终态」这条分支（前面的用例是未读位为 false）。
+   * - 最小失败输入：镜像 running，被控端相位 completed + activityAttention=true，
+   *   对账后条目消失（绿点没了，用户看不到远程任务已经完成）。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('被控端报未读终态时补一条未读终态，行上保留完成绿点', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('remote-task', 'completed', true)],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    const activity = getRemoteSessionActivity('remote-task', DEVICE);
+    expect(activity?.phase).toBe('completed');
+    expect(activity?.attention).toBe(true);
+    expect(remoteRowRightStatus('remote-task')).toBe('done');
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：相位读报「访问已被撤销」时，这一轮刷新按 revoked 收口
+   *   （调用方据此 handleRevoked 移除设备与镜像），而不是当成一次普通读失败。
+   * - 规则依据：评审 P2 —— ACCESS_REVOKED 是语义性终态，同函数里其它可选读都把这条标记
+   *   往上抛；吞掉它会让调用方继续留着已失效的目标。
+   * - 现有覆盖缺口：没有覆盖「对账这次读撞上撤销」这条路径。
+   * - 最小失败输入：maker:list-active 抛 [DEVICE_LINK_ACCESS_REVOKED]，
+   *   刷新结果被当成 ok（调用方不会 handleRevoked）。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('相位读报访问被撤销时按 revoked 收口', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked'));
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    const result = await refreshRemoteDeviceSessions(DEVICE);
+
+    expect(result).toBe('revoked');
   });
 });

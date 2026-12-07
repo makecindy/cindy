@@ -39,6 +39,8 @@ const EMPTY_ACTIONABLE_REMOTE_ACTIVITIES: ReadonlyMap<string, RemoteSessionActiv
 let actionableRemoteActivities: ReadonlyMap<string, RemoteSessionActivity> = EMPTY_ACTIONABLE_REMOTE_ACTIVITIES;
 type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
 const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
+const activityPushSeqByDevice = new Map<string, Map<string, number>>();
+let activityPushSeqCounter = 0;
 let revision = 0;
 
 export function remoteActionableActivityKey(sessionId: string, deviceId: string): string {
@@ -73,6 +75,35 @@ function clearSuppressionEntry(deviceId: string, sessionId: string): void {
   const map = suppressedByDevice.get(deviceId);
   if (!map?.delete(sessionId)) return;
   if (map.size === 0) suppressedByDevice.delete(deviceId);
+}
+
+function bumpActivityPushSeq(deviceId: string, sessionId: string): void {
+  activityPushSeqCounter += 1;
+  let seqs = activityPushSeqByDevice.get(deviceId);
+  if (!seqs) {
+    seqs = new Map();
+    activityPushSeqByDevice.set(deviceId, seqs);
+  }
+  seqs.set(sessionId, activityPushSeqCounter);
+}
+
+export function snapshotRemoteSessionActivityPushSeqs(deviceId: string): ReadonlyMap<string, number> {
+  const seqs = activityPushSeqByDevice.get(deviceId);
+  return seqs ? new Map(seqs) : new Map();
+}
+
+function writeRemoteSessionActivityEntry(
+  sessionId: string,
+  deviceId: string,
+  next: RemoteSessionActivity,
+): void {
+  let activityMap = activityByDevice.get(deviceId);
+  if (!activityMap) {
+    activityMap = new Map();
+    activityByDevice.set(deviceId, activityMap);
+  }
+  activityMap.set(sessionId, next);
+  emit(deviceId, sessionId);
 }
 
 function emit(deviceId?: string, sessionId?: string): void {
@@ -258,6 +289,9 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   const p = payload as Record<string, unknown>;
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
   if (!deviceId || !sessionId || !isPhase(p.phase)) return;
+  // 任何一条推送都算「来过一条活动」——内容相同也要计数：新一轮的运行中推送可能和上一轮
+  // 一模一样（同样的文案），不计数就分不出「这条还是刚才那条」。
+  bumpActivityPushSeq(deviceId, sessionId);
   const attention = p.attention === true;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
@@ -301,8 +335,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     next.attention = false;
   }
   if (current && sameActivity(current, next)) return;
-  activityMap.set(sessionId, next);
-  emit(deviceId, sessionId);
+  writeRemoteSessionActivityEntry(sessionId, deviceId, next);
 }
 
 /**
@@ -320,6 +353,12 @@ export function hasRemoteActiveSessionActivity(deviceId: string): boolean {
   return false;
 }
 
+/** 被控端给的权威相位(与 sessions:activity 推送同一口径)。 */
+export interface RemoteHostActivityPhase {
+  phase: string;
+  attention: boolean;
+}
+
 /**
  * 用被控端的权威相位收敛本机的活动镜像:被控端说这条已经不在跑,就把镜像里残留的
  * 「运行中」删掉。
@@ -334,18 +373,44 @@ export function hasRemoteActiveSessionActivity(deviceId: string): boolean {
  *
  * 只在**被控端明确报了非活跃相位**时删:被控端没提到的会话(不在活跃列表里 / 老的被控端
  * 没有相位字段)一律不动,宁可多转一会儿也不误熄正在跑的任务。
+ *
+ * `pushSeqsAtRequest` 是请求发出前抓的推送序号快照:响应回来时这条会话又来过推送,
+ * 说明这份相位快照已经过期(被控端先拍快照、控制端后收到新一轮),不能拿它收敛。
  */
 export function reconcileRemoteSessionActivityWithHostPhase(
   deviceId: string,
-  hostPhaseBySessionId: ReadonlyMap<string, string>,
+  hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase>,
+  pushSeqsAtRequest?: ReadonlyMap<string, number>,
 ): void {
   const activities = activityByDevice.get(deviceId);
   if (!activities) return;
+  const currentSeqs = activityPushSeqByDevice.get(deviceId);
   for (const [sessionId, activity] of [...activities]) {
-    if (activity.phase !== 'running' && activity.phase !== 'needs-interaction') continue;
-    const hostPhase = hostPhaseBySessionId.get(sessionId);
-    if (hostPhase === undefined) continue;
-    if (hostPhase === 'running' || hostPhase === 'needs-interaction') continue;
+    const host = hostActivityBySessionId.get(sessionId);
+    if (!host) continue;
+    // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
+    if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
+    const hostActive = host.phase === 'running' || host.phase === 'needs-interaction';
+    if (hostActive) continue;
+    const mirrorActive = activity.phase === 'running' || activity.phase === 'needs-interaction';
+    if (!mirrorActive) {
+      // 镜像里已经是未读终态,被控端说不用再提醒 → 删掉(和收到 attention=false 的收尾包同义)。
+      if (!host.attention && activity.attention) removeRemoteSessionActivityEntry(sessionId, deviceId);
+      continue;
+    }
+    if (host.attention && (host.phase === 'completed' || host.phase === 'error')) {
+      // 丢掉的正是「未读终态」那一帧:补一条未读终态(绿点 / 红点),别把未读信号一起抹掉。
+      writeRemoteSessionActivityEntry(sessionId, deviceId, {
+        ...activity,
+        phase: host.phase,
+        attention: true,
+        compactDetail: '',
+        workingPhase: undefined,
+        interactionKind: undefined,
+        completionToken: undefined,
+      });
+      continue;
+    }
     removeRemoteSessionActivityEntry(sessionId, deviceId);
   }
 }
@@ -375,18 +440,23 @@ export function removeRemoteSessionActivityEntry(
 
 export function removeRemoteSessionActivityForDevice(deviceId: string): void {
   suppressedByDevice.delete(deviceId);
+  activityPushSeqByDevice.delete(deviceId);
   if (activityByDevice.delete(deviceId)) emit(deviceId);
 }
 
 export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {
-  if (activityByDevice.size === 0 && suppressedByDevice.size === 0) return;
+  if (activityByDevice.size === 0 && suppressedByDevice.size === 0 && activityPushSeqByDevice.size === 0) return;
   if (matchesDevice) {
     for (const deviceId of new Set([...activityByDevice.keys(), ...suppressedByDevice.keys()])) {
       if (matchesDevice(deviceId)) removeRemoteSessionActivityForDevice(deviceId);
+    }
+    for (const deviceId of activityPushSeqByDevice.keys()) {
+      if (matchesDevice(deviceId)) activityPushSeqByDevice.delete(deviceId);
     }
     return;
   }
   suppressedByDevice.clear();
   activityByDevice.clear();
+  activityPushSeqByDevice.clear();
   emit();
 }
