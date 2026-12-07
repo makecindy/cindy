@@ -107,7 +107,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
           };
           try {
             const current = await readPlan();
-            if (current.status.state === 'no-worktree' || current.status.state === 'gone'
+            if (current.blockedByCurrent || current.status.state === 'no-worktree' || current.status.state === 'gone'
               || path.resolve(current.status.worktreePath) !== path.resolve(directory) || !held()) return failure;
             const record = current.record;
             if (current.status.state === 'present' && current.status.hasSnapshot === false

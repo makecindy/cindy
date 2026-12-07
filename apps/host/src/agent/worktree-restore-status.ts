@@ -74,12 +74,13 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
   return [];
 }
 
-async function readJournal(profile: string, checkoutKey: string, sessionId: string, currentOnly = false) {
+async function readJournal(profile: string, checkoutKey: string, sessionId: string) {
   const journal = path.join(profile, 'worktree-recycle');
-  if (!(await directoryExists(journal))) return null;
+  if (!(await directoryExists(journal))) return { record: null, blockedByCurrent: false };
   const id = worktreeResourceId(checkoutKey);
   let remaining = MAX_JOURNAL_BYTES;
-  return readRecycleRecordFrom(id, sessionId, {
+  let blockedByCurrent = false;
+  const record = await readRecycleRecordFrom(id, sessionId, {
     async read(name) {
       const file = path.join(journal, name);
       if (path.dirname(file) !== journal && !(await directoryExists(path.dirname(file)))) {
@@ -98,8 +99,8 @@ async function readJournal(profile: string, checkoutKey: string, sessionId: stri
       remaining -= data.length;
       return data.toString('utf8');
     },
-    async history() {
-      if (currentOnly) return [];
+    async history(current) {
+      blockedByCurrent = current.phase !== 'removed' && current.phase !== 'restored';
       const history = path.join(journal, 'history');
       if (!(await directoryExists(history))) return [];
       const names: string[] = [];
@@ -111,6 +112,7 @@ async function readJournal(profile: string, checkoutKey: string, sessionId: stri
       return names;
     },
   });
+  return { record, blockedByCurrent };
 }
 
 interface RestoreReadScope {
@@ -129,7 +131,7 @@ export async function readHostWorktreeRestoreStatus(
 export async function readHostWorktreeRestorePlan(
   profileDir: string, sessionId: string, { scope, owner, budget, checkoutAdmission }: RestoreReadScope,
   forWrite = false,
-): Promise<{ status: WorktreeRestoreStatus; record?: Awaited<ReturnType<typeof readJournal>> }> {
+): Promise<{ status: WorktreeRestoreStatus; record?: Awaited<ReturnType<typeof readJournal>>['record']; blockedByCurrent?: boolean }> {
   const row = scope.sessions.get(sessionId);
   if (!row) return { status: { state: 'no-worktree' } };
   const profile = await boundProbe(profileDir, budget, () => realpath(profileDir));
@@ -219,7 +221,8 @@ export async function readHostWorktreeRestorePlan(
     return readOnlyGitExec(args, repo, budget, { maxBuffer: 4 * 1024 * 1024 });
   };
 
-  let record: Awaited<ReturnType<typeof readJournal>> = null;
+  let record: Awaited<ReturnType<typeof readJournal>>['record'] = null;
+  let blockedByCurrent = false;
   const plan = await getWorktreeRestorePlan(sessionId, {
     getRegisteredWorktree: () => registered,
     readSessionBinding: async () => row,
@@ -227,7 +230,7 @@ export async function readHostWorktreeRestorePlan(
     pathExists: async value => value === worktree ? exists : true,
     pathIsDirectory: async () => exists,
     async readRecycleRecord() {
-      record = await boundProbe(profile, budget, () => readJournal(profile, checkout, sessionId, forWrite));
+      ({ record, blockedByCurrent } = await boundProbe(profile, budget, () => readJournal(profile, checkout, sessionId)));
       if (record && (!ownsWorktreeMeta(record.meta, scope, owner) ||
           (path.relative(record.meta.path, worktree) !== '' && path.relative(record.meta.path, checkout) !== ''))) denied();
       if (forWrite && record) {
@@ -248,5 +251,5 @@ export async function readHostWorktreeRestorePlan(
     readAttachedWorktreeBranch: async () => attached?.head?.branch ?? null,
     warn() {},
   });
-  return { status: plan.status, record };
+  return { status: plan.status, record, blockedByCurrent };
 }

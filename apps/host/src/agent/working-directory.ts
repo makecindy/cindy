@@ -55,8 +55,8 @@ export function createHostWorkingDirectory(deps: {
         if (!(await fs.stat(workingDir)).isDirectory()) return 'retry';
         const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
         const record = await readRecycleRecordById(worktreeResourceId(key));
-        if (record?.meta.sessionId === sessionId
-          && (record.phase === 'removing' || record.phase === 'removed' || record.phase === 'restoring')) return 'retry';
+        if (record?.phase === 'removing' || record?.phase === 'restoring'
+          || (record?.phase === 'removed' && record.meta.sessionId === sessionId)) return 'retry';
         return 'ready';
       } catch {
         return 'retry';

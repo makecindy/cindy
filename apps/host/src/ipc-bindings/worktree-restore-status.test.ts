@@ -20,7 +20,7 @@ import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { captureWorktreeContent, SNAPSHOT_REF_PREFIX } from '../../../desktop/src/main/worktree/contentSnapshot.js';
 import { snapshotRefForSession } from '../../../desktop/src/main/worktree/dirty.js';
-import { newRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { newRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostWorkingDirectory } from '../agent/working-directory.js';
 import { createEventHub } from '../events.mjs';
@@ -197,6 +197,65 @@ test('desktop-local Host recovery preserves a blocked snapshot and restores draf
   assert.deepEqual(await f.restore('live'), { ok: true, snapshotApplied: true });
   assert.deepEqual(fingerprint(f.root), before);
   assert.equal(f.changes(), changes);
+});
+
+test('Host restores a historical snapshot without replacing a newer occupant or recovery in progress', async t => {
+  const f = await fixture(t);
+  f.setHeld(false);
+  const draft = path.join(f.live, 'draft.txt');
+  const previous = await newRecycleRecord({ ...f.saved.meta, sessionId: 'live', name: 'live', path: f.live, branch: 'cindy/live' });
+  const next = await newRecycleRecord({ ...previous.meta, sessionId: 'successor', branch: 'cindy/successor' });
+  const previousRef = `${SNAPSHOT_REF_PREFIX}${previous.id}/11111111-1111-4111-8111-111111111111`;
+  const nextRef = `${SNAPSHOT_REF_PREFIX}${next.id}/22222222-2222-4222-8222-222222222222`;
+  fs.writeFileSync(draft, 'previous draft');
+  const previousSnapshot = await captureWorktreeContent(f.live, previousRef, { includeUntracked: true });
+  f.git('worktree', 'remove', '--force', f.live);
+  f.archive('live');
+  await writeRecycleRecord({ ...previous, phase: 'removed', snapshot: previousSnapshot });
+
+  f.git('worktree', 'add', '-b', 'cindy/successor', f.live);
+  f.add('successor', f.live);
+  fs.writeFileSync(draft, 'successor draft');
+  const nextSnapshot = await captureWorktreeContent(f.live, nextRef, { includeUntracked: true });
+  const nextRecord = { ...next, phase: 'removed' as const, snapshot: nextSnapshot };
+  await writeRecycleRecord(nextRecord);
+  assert.deepEqual(await f.invoke('live'), { state: 'restorable', worktreePath: f.live, hasSnapshot: true });
+  assert.deepEqual(await f.restore('live'), { ok: false, reason: 'git-error' });
+  assert.equal(fs.readFileSync(draft, 'utf8'), 'successor draft');
+
+  f.git('worktree', 'remove', '--force', f.live);
+  f.archive('successor');
+  await writeRecycleRecord({ ...nextRecord, phase: 'restoring', restoredGeneration: 'successor-restore', directoryIdentity: null });
+  const journal = path.join(f.journal, `${previous.id}.json`);
+  const inProgress = fs.readFileSync(journal, 'utf8');
+  assert.deepEqual(await f.restore('live'), { ok: false, reason: 'git-error' });
+  assert.equal(fs.readFileSync(journal, 'utf8'), inProgress);
+  assert.equal(fs.existsSync(f.live), false);
+
+  await writeRecycleRecord(nextRecord);
+  assert.deepEqual(await f.restore('live'), { ok: true, snapshotApplied: true });
+  assert.equal(fs.readFileSync(draft, 'utf8'), 'previous draft');
+  assert.equal(f.git('rev-parse', '--verify', nextRef), nextSnapshot.commit);
+  assert.deepEqual(await f.invoke('successor'), { state: 'restorable', worktreePath: f.live, hasSnapshot: true });
+});
+
+test('Host preflight holds borrower tasks while a managed directory is being removed or restored', async t => {
+  const f = await fixture(t);
+  const borrowerDir = path.join(f.live, 'nested');
+  const record = await newRecycleRecord({ ...f.saved.meta, sessionId: 'live', name: 'live', path: f.live, branch: 'cindy/live' });
+  fs.mkdirSync(borrowerDir);
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
+    listActiveSessions: () => [],
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  for (const [phase, ownerReady, borrowerReady] of [
+    ['removing', false, false], ['restoring', false, false], ['restored', true, true], ['removed', false, true],
+  ] as const) {
+    await writeRecycleRecord({ ...record, phase });
+    assert.equal(await checkWorkDirExists('live', f.live, 'codex'), ownerReady, phase);
+    assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), borrowerReady, phase);
+  }
 });
 
 test('local Host leaves a legacy snapshot available for embedded Desktop recovery', async t => {
