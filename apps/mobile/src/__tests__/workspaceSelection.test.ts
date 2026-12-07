@@ -54,9 +54,6 @@ it.each([
 });
 
 it('matches paths with invariant casing when the default locale folds I differently', () => {
-  // 土耳其语/阿塞拜疆语把大写 I 折叠成点下加 ı:若这里用 toLocaleLowerCase(),
-  // `D:\Istanbul` 会变成 `d:/ıstanbul`,而用户输入的 `d:/istanbul` 仍是带点 i,
-  // 永远匹配不上。路径身份与语言环境无关,所以必须用 toLowerCase()。
   const original = String.prototype.toLocaleLowerCase;
   String.prototype.toLocaleLowerCase = function (
     this: string,

@@ -1805,10 +1805,6 @@ describe('new session model', () => {
     ]);
   });
 
-  // #14657, unit: the seventh project was hidden by the old six-item projection.
-  // The production picker shows the FULL candidate list when the query is empty
-  // (quick picks take their first six by slicing the list separately) and
-  // searches it by alias, name and remote path; selection retains that path.
   it('searches older device projects across the full candidate list', () => {
     const sessions = Array.from({ length: 7 }, (_, index) => remoteSession(`project-${index}`, {
       workingDir: `/repo/project-${index}`,
@@ -1817,7 +1813,6 @@ describe('new session model', () => {
     }));
     const aliases = new Map([['device:mac-a:/repo/project-0', 'Special Alias']]);
     const all = buildRecentWorkspaceOptions(sessions, 'mac-a', Infinity, aliases);
-    // 默认视图 = 完整候选清单;显式 limit 是辅助函数自己的截断契约,生产面板不传。
     expect(filterRecentWorkspaceOptions(all, '')).toHaveLength(7);
     expect(filterRecentWorkspaceOptions(all, '', 6)).toHaveLength(6);
     for (const query of ['SPECIAL', 'project-0', '/REPO/project-0']) {
@@ -1826,8 +1821,6 @@ describe('new session model', () => {
     expect(filterRecentWorkspaceOptions(all, 'missing')).toEqual([]);
   });
 
-  // #14657, unit: a Windows host path must match the same path typed with slashes.
-  // A POSIX path may legitimately contain a backslash, so only Windows paths normalize.
   it('matches a Windows host path regardless of the separator the user typed', () => {
     const sessions = [
       remoteSession('win', { workingDir: 'D:\\work\\client', deviceLinkDeviceId: 'win-pc' }),
@@ -1842,7 +1835,6 @@ describe('new session model', () => {
     expect(filterRecentWorkspaceOptions(posix, 'weird/name')).toEqual([]);
   });
 
-  // #6916, unit: the production picker must display host metadata without changing its path.
   it('uses the selected host alias for recent workspace quick picks', () => {
     const sessions = [remoteSession('app', { projectDir: '/repo/app', workingDir: '/tmp/checkout', deviceLinkDeviceId: 'mac-a' })];
     const aliases = new Map([

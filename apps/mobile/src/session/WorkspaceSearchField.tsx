@@ -21,7 +21,6 @@ export interface WorkspaceSearchFieldProps {
   onChange(value: string): void;
 }
 
-/** React Native fallback for platforms without a public native search field. */
 export function WorkspaceSearchField(p: WorkspaceSearchFieldProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -60,7 +59,6 @@ export function WorkspaceSearchField(p: WorkspaceSearchFieldProps) {
 }
 
 const makeStyles = (c: ThemeColors) => StyleSheet.create({
-  // 与文件浏览器搜索框同一外观：胶囊 + 抬层底 + 1px 描边，44 高。
   container: {
     alignItems: 'center',
     backgroundColor: c.surfaceElevated,

@@ -147,13 +147,10 @@ function click(id: string) {
     ).click(),
   );
 }
-// #14657 / unit: older filtered projects must still select their original remote path;
-// existing sheet tests did not exercise search results or an empty result.
 it("selects a filtered project and shows an empty search result", async () => {
   const onWorkspaceSearchChange = vi.fn();
   render({ page: "workspace", workspaceQuery: "older", workspaceSearchPlaceholder: "Search", onWorkspaceSearchChange,
     workspaces: [{ title: "Older", workingDir: "D:/original" }] });
-  // 搜索入口必须真实可输入:删掉搜索框或断开 onWorkspaceSearchChange 回调时这里会红。
   const search = container.querySelector('input[aria-label="workspace search"]') as HTMLInputElement | null;
   expect(search).not.toBeNull();
   await act(async () => {
@@ -168,8 +165,6 @@ it("selects a filtered project and shows an empty search result", async () => {
   expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
 });
 
-// #14657 / unit: the host project catalog is still being read, so an empty search
-// result is a transient state, not a conclusion (Codex P2).
 it("keeps the empty search result hidden while the project catalog is pending", () => {
   render({
     page: "workspace",
@@ -181,7 +176,6 @@ it("keeps the empty search result hidden while the project catalog is pending", 
   expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
   render({ workspaceCatalogPending: true });
   expect(container.textContent).not.toContain("devices.presentation.sessionList.context.noResults");
-  // 待读期间要给加载态,不是一片空白。
   expect(container.textContent).toContain("loading");
 });
 

@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// #14657, unit: render the production empty-state component and observe the three
-// states. The catalogs are incomplete until they settle, so "no results" must not be
-// claimed while pending (Codex P2).
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
