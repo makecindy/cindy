@@ -4,6 +4,7 @@ import {
   effectiveSourceIdForModel,
   findModelRegistryRoute,
   isModelSelectableForNewRoute,
+  isModelVisible,
   isLocalOnlyProviderForAgent,
   type Catalog,
   type CatalogModel,
@@ -16,6 +17,20 @@ import {
   type OrcaWorkerProviderRoutingContext,
   type OrcaWorkerProviderSnapshot,
 } from './orcaWorkerCreationService.js';
+
+type VisibilityOverride = (agent: AgentKind, providerId: string, modelId: string) => boolean | undefined;
+
+/** Apply picker preferences to discovery without narrowing the catalog used to resume tasks. */
+export function visibleDiscoveryProviders(views: ProviderView[], override: VisibilityOverride): ProviderView[] {
+  return views.map(provider => ({
+    ...provider,
+    models: Object.fromEntries(provider.agents.map(agent => [
+      agent,
+      (provider.models[agent] ?? []).filter(model =>
+        isModelVisible(override(agent, provider.id, model.id), model.defaultEnabled)),
+    ])),
+  }));
+}
 
 /** The SSH discovery projection is native OpenAI only and already ordered by remote default. */
 export function sshCodexWorkerRoutingContext(views: ProviderView[]): OrcaWorkerProviderRoutingContext {
@@ -178,6 +193,7 @@ export function localAvailableModels(
 export async function readOrcaWorkerProviderRoutingContext(deps: {
   providerService: ProviderService;
   getCatalog: () => Catalog;
+  discoveryVisibility?: VisibilityOverride;
 }): Promise<OrcaWorkerProviderRoutingContext> {
   let postClaimCatalog: Catalog | undefined;
   const views = await deps.providerService.listProviders({
@@ -189,7 +205,10 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
     },
   });
   const catalog = postClaimCatalog ?? deps.getCatalog();
-  return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
+  return buildLocalProviderRoutingContext(
+    deps.discoveryVisibility ? visibleDiscoveryProviders(views, deps.discoveryVisibility) : views,
+    catalog.modelRegistry,
+  );
 }
 
 /**

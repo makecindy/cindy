@@ -21,7 +21,8 @@ import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-grou
 import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -335,7 +336,7 @@ export function createHostSessionHandoff(ports: {
         return { agentDeviceId: null, pluginEngines: allPluginEngines, ...routesPayload };
       }
       const pluginEngines = !request.agent ? allPluginEngines : [];
-      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(visibleDiscoveryProviders(views, readHostModelVisibility), available, request.agent),
         ...(pluginEngines.length ? { pluginEngines } : {}),
         ...routesPayload };
     },

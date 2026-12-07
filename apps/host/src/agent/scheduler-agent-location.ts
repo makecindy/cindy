@@ -78,7 +78,7 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
       const device = await readDevice(deviceId);
       const available = await readAvailableAgents(deviceId, device);
       const { invoke, assertAccess } = device;
-      const { views } = await readDeviceProviderCatalog(invoke, deviceId);
+      const { views } = await readDeviceProviderCatalog(invoke, deviceId, { visibleOnly: true });
       assertAccess();
       return deviceAvailableModelCatalog(views, available, agent);
     },
