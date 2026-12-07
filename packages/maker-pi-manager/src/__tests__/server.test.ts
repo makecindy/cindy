@@ -1,11 +1,3 @@
-/**
- * ManagerServer test suite — covers hello, guards, error mapping, notifyAll,
- * sendRequest (server→client), and disconnect cleanup.
- *
- * Uses real IPC (unix socket / Windows named pipe) via net.connect.
- * Cross-platform — named pipe on Windows, unix socket elsewhere.
- */
-
 import * as net from 'node:net';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -14,10 +6,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ManagerServer, makeServerError } from '../server.js';
 import { PROTOCOL_VERSION } from '../protocol.js';
 import { encodeMessage } from '../codec.js';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function makeIpcPath(): string {
   const uniq = `pi-mgr-test-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -36,19 +24,10 @@ function silentLogger() {
   };
 }
 
-/**
- * Read the next complete NDJSON frame from a socket.
- * Rejects on timeout, socket close, or socket error.
- */
-// 模块级 per-socket 帧缓冲:一个 chunk 可能含多帧(CI 慢时帧合并), readNextFrame
-// resolve 后若丢弃 buf 剩余帧, 下一次调用永远读不到它们(轮 40-w4 SERVER_BUSY
-// 测试踩过的坑, makeFrameReader 注释)。跨调用保留剩余帧, 保持 readNextFrame
-// 的一次取一帧形态。
 const socketFrameBuffers = new Map<net.Socket, string>();
 
 function readNextFrame(socket: net.Socket, timeoutMs = 15000, skipId?: number): Promise<any> {
   return new Promise((resolve, reject) => {
-    // 先消费上次调用残留的帧(若有)。
     let buf = socketFrameBuffers.get(socket) ?? '';
     socketFrameBuffers.delete(socket);
 
@@ -62,7 +41,6 @@ function readNextFrame(socket: net.Socket, timeoutMs = 15000, skipId?: number): 
       drain();
     }
 
-    /** 从 buf 取一帧;取完但 buf 仍有剩余帧 → 存回共享缓冲(不丢)。 */
     function drain(): void {
       const nl = buf.indexOf('\n');
       if (nl < 0) return;
@@ -76,9 +54,6 @@ function readNextFrame(socket: net.Socket, timeoutMs = 15000, skipId?: number): 
         reject(err);
         return;
       }
-      // skipId 指定时跳过该 id 的 response 帧 —— reverse-request 测试里
-      // id=2 的请求响应可能抢在 server→client 的 reverse request 前到达
-      // (真 socket 时序, Linux 慢 runner 尤甚)。只读下一帧。
       if (skipId !== undefined && frame.type === 'response' && frame.id === skipId) {
         drain();
         return;
@@ -108,17 +83,14 @@ function readNextFrame(socket: net.Socket, timeoutMs = 15000, skipId?: number): 
     socket.on('data', onData);
     socket.once('close', onClose);
     socket.once('error', onError);
-    // 上次残留帧直接消费(无需等新 data)。
     drain();
   });
 }
 
-/** Write an RPC request frame (NDJSON line). */
 function writeRequest(socket: net.Socket, id: number, method: string, params: unknown = {}): void {
   socket.write(encodeMessage({ type: 'request', id, method, params }));
 }
 
-/** Connect a raw socket and wait for the connection to be established. */
 async function connectRaw(socketPath: string): Promise<net.Socket> {
   const socket = net.connect(socketPath);
   await new Promise<void>((resolve, reject) => {
@@ -128,7 +100,6 @@ async function connectRaw(socketPath: string): Promise<net.Socket> {
   return socket;
 }
 
-/** Perform hello handshake on a raw socket. Returns the hello result payload. */
 async function doHello(socket: net.Socket, clientId?: string): Promise<any> {
   const params: any = { protocolVersion: PROTOCOL_VERSION };
   if (clientId) params.clientId = clientId;
@@ -138,16 +109,8 @@ async function doHello(socket: net.Socket, clientId?: string): Promise<any> {
   return resp.result;
 }
 
-/**
- * 常驻帧队列读取器:持续累积 data, 按 \n 切帧。与 readNextFrame 的区别是
- * 不丢合并帧 —— readNextFrame 每次临时注册 onData, 若一个 chunk 含多帧只取
- * 第一帧、其余静默丢弃(轮 40-w4 SERVER_BUSY 测试踩坑:release 后 32 帧合并
- * 进同一 chunk, 循环 readNextFrame 只收到第一帧, 其余帧永不触发 data 事件)。
- * 返回按序取帧的 async 函数。
- */
 function makeFrameReader(socket: net.Socket): () => Promise<any> {
   let buf = '';
-  // 已解析待消费的帧(一个 chunk 可含多帧, 消费方逐个取)。
   const frames: unknown[] = [];
   const waiters: Array<{
     resolve: (frame: any) => void;
@@ -166,7 +129,6 @@ function makeFrameReader(socket: net.Socket): () => Promise<any> {
         clearTimeout(w.timer);
         w.resolve(JSON.parse(line));
       } else {
-        // 帧多于消费方:缓存, 等下一个 nextFrame() 直接取(不丢帧)。
         frames.push(JSON.parse(line));
       }
     }
@@ -180,10 +142,6 @@ function makeFrameReader(socket: net.Socket): () => Promise<any> {
     });
   };
 }
-
-// ---------------------------------------------------------------------------
-// Test suite
-// ---------------------------------------------------------------------------
 
 describe('ManagerServer', () => {
   let server: ManagerServer;
@@ -203,7 +161,6 @@ describe('ManagerServer', () => {
     await server.stop();
   });
 
-  /** One isolated client per validation case; cleanup also covers failed handshakes. */
   async function requestFromClient(
     method: string,
     params: unknown = {},
@@ -221,9 +178,6 @@ describe('ManagerServer', () => {
     }
   }
 
-  // -----------------------------------------------------------------------
-  // 1. hello handshake
-  // -----------------------------------------------------------------------
   describe('hello handshake', () => {
     it('accepts correct protocolVersion and returns server info', async () => {
       const socket = await connectRaw(socketPath);
@@ -302,7 +256,6 @@ describe('ManagerServer', () => {
       expect(resp.error).toBeDefined();
       expect(resp.error.code).toBe('INVALID_PARAMS');
       expect(resp.error.message).toContain('already completed');
-      // 后续请求仍可用, clientId 未被覆盖(协议其余部分不受影响)。
       server.setHandler('test/who2', async (_params, ctx) => `You are ${ctx.clientId ?? 'unknown'}`);
       writeRequest(socket, 6, 'test/who2', {});
       const resp2 = await readNextFrame(socket);
@@ -311,9 +264,6 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 2. NOT_INITIALIZED guard
-  // -----------------------------------------------------------------------
   describe('NOT_INITIALIZED guard', () => {
     it.each([
       {
@@ -341,9 +291,6 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 3. UNKNOWN_METHOD
-  // -----------------------------------------------------------------------
   describe('UNKNOWN_METHOD', () => {
     it.each([
       {
@@ -364,14 +311,10 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 4. negative id rejection
-  // -----------------------------------------------------------------------
   describe('negative id rejection', () => {
     it('rejects requests with negative id (after hello) with INVALID_PARAMS', async () => {
       const socket = await connectRaw(socketPath);
       await doHello(socket);
-      // Send a negative-ID request after initialization
       writeRequest(socket, -1, 'pi/list', {});
       const resp = await readNextFrame(socket);
       expect(resp.error).toBeDefined();
@@ -382,8 +325,6 @@ describe('ManagerServer', () => {
 
     it('rejects negative-ID hello before NOT_INITIALIZED or hello handler',
       async () => {
-        // Even protocol/hello with negative ID should be rejected for the
-        // negative ID — NOT processed by the hello handler or NOT_INITIALIZED.
         const socket = await connectRaw(socketPath);
         writeRequest(socket, -2, 'protocol/hello', {
           protocolVersion: PROTOCOL_VERSION,
@@ -396,8 +337,6 @@ describe('ManagerServer', () => {
 
     it('negative id check fires before NOT_INITIALIZED for non-hello methods',
       async () => {
-        // A non-hello method with negative ID must get INVALID_PARAMS,
-        // not NOT_INITIALIZED.
         const socket = await connectRaw(socketPath);
         writeRequest(socket, -3, 'pi/list', {});
         const resp = await readNextFrame(socket);
@@ -419,9 +358,6 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 5. error code mapping
-  // -----------------------------------------------------------------------
   describe('error code mapping', () => {
     it.each([
       {
@@ -472,9 +408,6 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 6. notifyAll
-  // -----------------------------------------------------------------------
   describe('notifyAll', () => {
     it('delivers notification to all connected clients', async () => {
       const socket1 = await connectRaw(socketPath);
@@ -553,9 +486,6 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 7. sendRequest (server→client)
-  // -----------------------------------------------------------------------
   describe('sendRequest (server to client)', () => {
     it('resolves with client response when client replies', async () => {
       server.setHandler('test/trigger-reverse', async (_params, ctx) => {
@@ -573,14 +503,12 @@ describe('ManagerServer', () => {
 
       writeRequest(socket, 2, 'test/trigger-reverse', {});
 
-      // Read the server→client reverse request
       const reverseReq = await readNextFrame(socket, 15000, 2);
       expect(reverseReq.type).toBe('request');
       expect(reverseReq.method).toBe('client/ping');
       expect(reverseReq.params).toEqual({ foo: 'bar' });
       expect(reverseReq.id).toBeLessThan(0);
 
-      // Client responds to the reverse request
       socket.write(
         encodeMessage({
           type: 'response',
@@ -589,7 +517,6 @@ describe('ManagerServer', () => {
         }),
       );
 
-      // Read the final response to our original request
       const finalResp = await readNextFrame(socket);
       expect(finalResp.type).toBe('response');
       expect(finalResp.id).toBe(2);
@@ -599,8 +526,6 @@ describe('ManagerServer', () => {
     });
 
     it('uses decrementing negative IDs for consecutive sendRequest calls', async () => {
-      // Test that server uses id=-1, id=-2, etc. for reverse requests.
-      // We test one reverse request at a time to avoid race conditions.
       const ids: number[] = [];
 
       server.setHandler('test/one-reverse', async (_params, ctx) => {
@@ -614,7 +539,6 @@ describe('ManagerServer', () => {
         return { ok: true };
       });
 
-      // First connection: first reverse request should use id=-1
       const socket1 = await connectRaw(socketPath);
       await doHello(socket1);
       writeRequest(socket1, 2, 'test/one-reverse', {});
@@ -631,7 +555,6 @@ describe('ManagerServer', () => {
       expect(final1.result.ok).toBe(true);
       socket1.destroy();
 
-      // Second connection: still from same server, so id should continue decrementing
       const socket2 = await connectRaw(socketPath);
       await doHello(socket2);
       writeRequest(socket2, 2, 'test/one-reverse', {});
@@ -664,14 +587,10 @@ describe('ManagerServer', () => {
 
       writeRequest(socket, 2, 'test/trigger-timeout', {});
 
-      // Read the reverse request from server
       const reverseReq = await readNextFrame(socket, 15000, 2);
       expect(reverseReq.type).toBe('request');
       expect(reverseReq.method).toBe('client/slow');
 
-      // Do NOT respond — wait for timeout
-
-      // Read the handler's response (it caught the timeout error)
       const finalResp = await readNextFrame(socket);
       expect(finalResp.result.error).toContain('timed out');
       expect(finalResp.result.error).toContain('client/slow');
@@ -680,9 +599,6 @@ describe('ManagerServer', () => {
     });
 
     it('ignores cross-connection response injection (round 2 H-1)', async () => {
-      // 攻击:连接 B 猜负 id 向 pendingServerRequests 注入伪造响应。
-      // 修复后:handleServerRequestResponse 校验 entry.ctx === ctx, B 的注入
-      // 被忽略, A 的 handler 正常收到 A 自己的响应。
       server.setHandler('test/trigger-inject', async (_params, ctx) => {
         const result = await server.sendRequest(
           ctx,
@@ -700,12 +616,10 @@ describe('ManagerServer', () => {
 
       writeRequest(socketA, 2, 'test/trigger-inject', {});
 
-      // A 收到反向请求(负 id)
       const reverseReq = await readNextFrame(socketA);
       expect(reverseReq.type).toBe('request');
       expect(reverseReq.id).toBeLessThan(0);
 
-      // B 尝试注入伪造响应(同 id)
       socketB.write(
         encodeMessage({
           type: 'response',
@@ -714,7 +628,6 @@ describe('ManagerServer', () => {
         }),
       );
 
-      // A 的 handler 仍挂起 —— 注入被忽略。A 自己响应。
       socketA.write(
         encodeMessage({
           type: 'response',
@@ -760,8 +673,6 @@ describe('ManagerServer', () => {
     });
 
     it('rejects immediately on cyclic params (serialization failure) without leaking pending (round 18-U3 HIGH)', async () => {
-      // sendRequest 在 JSON.stringify(循环引用)抛错时, 必须删除 pendingServerRequests
-      // 并清 timer —— 否则 handler 挂到超时 / pending 泄漏(server.ts:210-217)。
       let capturedError: string | null = null;
       let resolveDone!: () => void;
       const done = new Promise<void>((r) => {
@@ -789,12 +700,10 @@ describe('ManagerServer', () => {
       await done;
       expect(capturedError).toContain('serialization failed');
 
-      // handler 抛错 → 服务器回 id=2 的 error 响应(先读掉)。
       const errResp = await readNextFrame(socket);
       expect(errResp.id).toBe(2);
       expect(errResp.error).toBeDefined();
 
-      // pending 已清理 → 后续同连接请求仍可正常响应(不会超时/卡死)。
       server.setHandler('test/ping-after-cyclic', async () => ({ ok: true }));
       writeRequest(socket, 3, 'test/ping-after-cyclic', {});
       const resp = await readNextFrame(socket);
@@ -805,19 +714,13 @@ describe('ManagerServer', () => {
     });
 
     it('sends reverse request and allows no-timeout (timeoutMs=0)', async () => {
-      // timeoutMs=0 disables the timer. Verify the request still arrives
-      // and the default path works (no premature timeout).
       server.setHandler('test/no-timeout', async (_params, ctx) => {
-        // Fire the reverse request; we don't await it — just verify it was sent.
-        // Clean up the pending entry by catching the eventual rejection when
-        // the socket is destroyed.
         const promise = server.sendRequest(
           ctx,
           'client/need-reply',
           {},
           { timeoutMs: 0 },
         );
-        // Attach a noop catch to prevent unhandled rejection when socket closes
         promise.catch(() => {});
         return { sent: true };
       });
@@ -827,22 +730,17 @@ describe('ManagerServer', () => {
 
       writeRequest(socket, 2, 'test/no-timeout', {});
 
-      // The server should have sent a reverse request to us
       const reverseReq = await readNextFrame(socket, 15000, 2);
       expect(reverseReq.type).toBe('request');
       expect(reverseReq.method).toBe('client/need-reply');
 
-      // And the handler returned (it didn't await the reverse request)
       const finalResp = await readNextFrame(socket);
       expect(finalResp.result).toEqual({ sent: true });
 
       socket.destroy();
-    }, 15_000); // 慢 CI 下真 socket 帧到达可超 5s, 放宽 vitest 超时
+    }, 15_000);
   });
 
-  // -----------------------------------------------------------------------
-  // 8. disconnect cleanup
-  // -----------------------------------------------------------------------
   describe('disconnect cleanup', () => {
     it('rejects pending server requests when client disconnects', async () => {
       let capturedError: string | null = null;
@@ -866,15 +764,12 @@ describe('ManagerServer', () => {
 
       writeRequest(socket, 2, 'test/disconnect-test', {});
 
-      // Read the reverse request from server
       const reverseReq = await readNextFrame(socket, 15000, 2);
       expect(reverseReq.type).toBe('request');
       expect(reverseReq.method).toBe('client/ping');
 
-      // Disconnect without responding
       socket.destroy();
 
-      // Wait for the rejection to propagate through close handler
       await done;
       expect(capturedError).toContain('disconnected');
     });
@@ -924,26 +819,22 @@ describe('ManagerServer', () => {
 
       writeRequest(socket, 2, 'test/multi-pending', {});
 
-      // Read both reverse requests (skipId=2: 先跳过 id=2 的 response 帧)
       const rev1 = await readNextFrame(socket, 15000, 2);
       const rev2 = await readNextFrame(socket);
       expect(rev1.type).toBe('request');
       expect(rev2.type).toBe('request');
 
-      // Disconnect — should reject both pending requests
       socket.destroy();
 
       await done;
       expect(errorCount).toBe(2);
-    }, 15_000); // 慢 CI 下真 socket 帧到达可超 5s, 放宽 vitest 超时
+    }, 15_000);
 
     it('stale server requests from one client do not affect another client', async () => {
       server.setHandler('test/make-pending', async (_params, ctx) => {
-        // Fire-and-forget a sendRequest — reject on disconnect
         server
           .sendRequest(ctx, 'client/no-reply', {}, { timeoutMs: 10000 })
           .catch(() => {
-            /* expected */
           });
         return { pending: true };
       });
@@ -953,30 +844,24 @@ describe('ManagerServer', () => {
       await doHello(socketA, 'client-A');
       await doHello(socketB, 'client-B');
 
-      // Trigger pending on socketA (skipId=2: 先跳过 id=2 的 response 帧)
       writeRequest(socketA, 2, 'test/make-pending', {});
       const revA = await readNextFrame(socketA, 15000, 2);
       expect(revA.type).toBe('request');
       const respA = await readNextFrame(socketA);
       expect(respA.result).toEqual({ pending: true });
 
-      // Disconnect socketA
       socketA.destroy();
       await new Promise((r) => setTimeout(r, 100));
 
-      // socketB should still work
       server.setHandler('test/still-works', async () => 'all-good');
       writeRequest(socketB, 3, 'test/still-works', {});
       const respB = await readNextFrame(socketB);
       expect(respB.result).toBe('all-good');
 
       socketB.destroy();
-    }, 15_000); // 慢 CI 下真 socket 帧到达可超 5s, 放宽 vitest 超时
+    }, 15_000);
   });
 
-  // -----------------------------------------------------------------------
-  // 9. Custom handlers and edge cases
-  // -----------------------------------------------------------------------
   describe('custom handlers', () => {
     it('honors setHandler and returns result', async () => {
       server.setHandler('echo/test', async (params) => ({ echoed: params }));
@@ -1001,7 +886,6 @@ describe('ManagerServer', () => {
 
     it('handles async handler returning undefined as valid result', async () => {
       server.setHandler('test/void', async () => {
-        /* no return */
       });
       const socket = await connectRaw(socketPath);
       await doHello(socket);
@@ -1014,24 +898,17 @@ describe('ManagerServer', () => {
     });
 
     it('rejects requests beyond per-client in-flight cap with SERVER_BUSY (round 40-w4 MEDIUM-2)', async () => {
-      // 永不 resolve 的 handler:让前 32 个请求占满 in-flight 槽位。
-      // 注意:每次调用都 push 新的 release(不能用单变量 —— 会被最后一个覆盖)。
       const releases: Array<() => void> = [];
       server.setHandler('test/hang', async () => new Promise<void>((r) => { releases.push(r); }));
       const socket = await connectRaw(socketPath);
       await doHello(socket);
-      // 常驻帧读取器:release 后 32 帧可能合并进同一 chunk, 逐次 readNextFrame
-      // 会丢合并帧 —— 用常驻队列逐帧取。
       const nextFrame = makeFrameReader(socket);
       for (let i = 0; i < 32; i += 1) writeRequest(socket, 100 + i, 'test/hang', {});
-      // 第 33 个:in-flight 已满 → 同步返回 SERVER_BUSY(是所有请求里第一个响应)。
       writeRequest(socket, 200, 'test/hang', {});
       const resp = await nextFrame();
       expect(resp.id).toBe(200);
       expect(resp.error?.code).toBe('SERVER_BUSY');
       expect(resp.error?.message).toMatch(/in-flight/);
-      // 释放挂起的 handler, 全部 32 个请求都拿到正常响应(限流不破坏既有请求,
-      // 顺序不定 —— 收集全部)。
       releases.forEach((r) => r());
       const ids = new Set<number>();
       for (let i = 0; i < 32; i += 1) {
@@ -1039,7 +916,7 @@ describe('ManagerServer', () => {
         expect(released.error).toBeUndefined();
         ids.add(released.id);
       }
-      expect(ids.size).toBe(32); // 100..131 全部响应, 无重复无丢失
+      expect(ids.size).toBe(32);
       socket.destroy();
     });
 
@@ -1069,9 +946,6 @@ describe('ManagerServer', () => {
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 10. Server lifecycle
-  // -----------------------------------------------------------------------
   describe('server lifecycle', () => {
     it('start() is idempotent', async () => {
       await server.start();
@@ -1084,7 +958,6 @@ describe('ManagerServer', () => {
     it('stop() is idempotent', async () => {
       await server.stop();
       await server.stop();
-      // Should not throw
     });
 
     it('does not accept connections after stop()', async () => {
@@ -1093,14 +966,10 @@ describe('ManagerServer', () => {
         await connectRaw(socketPath);
         expect.unreachable('should not connect after stop');
       } catch {
-        // Expected — connection refused
       }
     });
   });
 
-  // -----------------------------------------------------------------------
-  // 11. MAX_CLIENTS connection limit (退役审轮 3 M-2)
-  // -----------------------------------------------------------------------
   describe('MAX_CLIENTS connection limit', () => {
     it('accepts exactly 16 concurrent connections (at limit)', async () => {
       const sockets: net.Socket[] = [];
@@ -1110,7 +979,6 @@ describe('ManagerServer', () => {
         }
         expect(sockets).toHaveLength(16);
 
-        // All 16 should be functional — do hello on a random one
         const helloResult = await doHello(sockets[7], `client-7`);
         expect(helloResult.protocolVersion).toBe(PROTOCOL_VERSION);
       } finally {
@@ -1121,20 +989,16 @@ describe('ManagerServer', () => {
     it('rejects 17th connection — socket destroyed immediately', async () => {
       const sockets: net.Socket[] = [];
       try {
-        // Fill up to MAX_CLIENTS=16
         for (let i = 0; i < 16; i++) {
           sockets.push(await connectRaw(socketPath));
         }
 
-        // 17th connection should be destroyed immediately
         const socket17 = net.connect(socketPath);
         await new Promise<void>((resolve) => {
           socket17.on('error', () => resolve());
           socket17.on('close', () => resolve());
-          // Timeout safety net
           setTimeout(resolve, 2000);
         });
-        // Give event loop a tick
         await new Promise((r) => setTimeout(r, 50));
         expect(socket17.destroyed).toBe(true);
       } finally {
@@ -1145,19 +1009,15 @@ describe('ManagerServer', () => {
     it('accepts new connections after clients disconnect (slot reuse)', async () => {
       const sockets: net.Socket[] = [];
       try {
-        // Fill to limit
         for (let i = 0; i < 16; i++) {
           sockets.push(await connectRaw(socketPath));
         }
 
-        // Disconnect 4 clients
         for (let i = 0; i < 4; i++) {
           sockets[i].destroy();
         }
-        // Wait for server to process close events
         await new Promise((r) => setTimeout(r, 50));
 
-        // Should now accept 4 new connections
         const newSockets: net.Socket[] = [];
         for (let i = 0; i < 4; i++) {
           const s = await connectRaw(socketPath);
@@ -1165,12 +1025,10 @@ describe('ManagerServer', () => {
         }
         expect(newSockets).toHaveLength(4);
 
-        // Verify new connections work
         const helloResult = await doHello(newSockets[0], 'new-after-disconnect');
         expect(helloResult.protocolVersion).toBe(PROTOCOL_VERSION);
 
         for (const s of newSockets) s.destroy();
-        // Remove the destroyed sockets from the array to avoid double-destroy
         for (let i = 0; i < 4; i++) sockets[i] = null as any;
         for (const s of sockets) {
           if (s && !s.destroyed) s.destroy();
@@ -1185,12 +1043,10 @@ describe('ManagerServer', () => {
     it('MAX_CLIENTS applies pre-hello (raw connections count)', async () => {
       const sockets: net.Socket[] = [];
       try {
-        // Connect 16 raw sockets WITHOUT doing hello
         for (let i = 0; i < 16; i++) {
           sockets.push(await connectRaw(socketPath));
         }
 
-        // 17th should be rejected even though none have completed hello
         const socket17 = net.connect(socketPath);
         await new Promise<void>((resolve) => {
           socket17.on('error', () => resolve());
@@ -1205,22 +1061,18 @@ describe('ManagerServer', () => {
     });
 
     it('server still functional after hitting and releasing limit', async () => {
-      // Hit the limit
       const sockets: net.Socket[] = [];
       for (let i = 0; i < 16; i++) {
         sockets.push(await connectRaw(socketPath));
       }
 
-      // Disconnect all
       for (const s of sockets) s.destroy();
       await new Promise((r) => setTimeout(r, 50));
 
-      // Server should be back to normal — accept new connections
       const fresh = await connectRaw(socketPath);
       const helloResult = await doHello(fresh, 'after-limit-release');
       expect(helloResult.protocolVersion).toBe(PROTOCOL_VERSION);
 
-      // Register custom handler and use it
       server.setHandler('test/after-limit', async () => 'limit-ok');
       writeRequest(fresh, 2, 'test/after-limit', {});
       const resp = await readNextFrame(fresh);

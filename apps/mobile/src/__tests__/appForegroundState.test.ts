@@ -1,7 +1,3 @@
-// Unit: verify foreground state reconciliation when iOS UIScene leaves React Native
-// AppState stuck in "background" — covering native UIWindowScene proof, human touch
-// recovery on old binaries, background-exit settle guard, suspension watchdog expiry,
-// and real integration with createBackgroundConnection so stopped links reconnect.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppStateStatus } from 'react-native';
 
@@ -151,23 +147,19 @@ describe('appForegroundState reconciliation', () => {
       if (next === 'background') lifecycle.background();
     });
 
-    // App started in stuck "background" -> background grace stops device-link.
     lifecycle.background();
     await vi.advanceTimersByTimeAsync(3_500);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(connect).not.toHaveBeenCalled();
 
-    // User taps the screen on an old binary (no native probe) -> immediate recovery.
     expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
     expect(f.controller.getEffectiveState()).toBe('active');
     expect(connect).toHaveBeenCalledTimes(1);
     expect(connect).toHaveBeenLastCalledWith('active');
 
-    // Subsequent taps while reconciled do not emit duplicate active transitions.
     expect(f.controller.noteUserForegroundInteraction('touch')).toBe(false);
     expect(connect).toHaveBeenCalledTimes(1);
 
-    // User later leaves the app -> real inactive/background clears override and stops again.
     f.emitRaw('inactive');
     f.emitRaw('background');
     expect(f.controller.getEffectiveState()).toBe('background');
@@ -274,13 +266,10 @@ describe('appForegroundState reconciliation', () => {
     expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
     expect(seen).toEqual(['active']);
 
-    // Steady foreground reading (normal 5s timer ticks, no suspension jump) keeps active.
     await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS * 6);
     expect(f.controller.getEffectiveState()).toBe('active');
     expect(seen).toEqual(['active']);
 
-    // Simulate iOS suspending JS without firing AppState background: wall time jumps > 15s
-    // before the next watchdog tick runs upon a later background wake.
     vi.setSystemTime(Date.now() + RECONCILED_SUSPENSION_GAP_MS + 5_000);
     await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
 

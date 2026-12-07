@@ -60,8 +60,6 @@ afterEach(() => {
 });
 
 describe('shared task metadata uses only its authorized task subscription', () => {
-  // Unit regression: task-only subscriptions previously skipped activity replay,
-  // leaving the guest running after a lost terminal push or host restart.
   it('replays an idle clear after stale offline activity, only to the subscribing guest', async () => {
     const transport = client();
     __testing.setActiveClient(transport as never);
@@ -138,7 +136,6 @@ describe('shared task metadata uses only its authorized task subscription', () =
       expect(transport.sendPush).toHaveBeenCalledTimes(1);
     } else {
       expect(transport.sendPush).not.toHaveBeenCalled();
-      // Same-account clients reread turn changes on reconnect instead of replaying notices.
       expect(__testing.queuedPushesFor('own-task')).toEqual([]);
     }
   });
@@ -156,8 +153,6 @@ describe('shared task metadata uses only its authorized task subscription', () =
       workflow: null, turnGeneration: null, gracefulStopState: 'none', source: 'live',
     } satisfies AgentIslandSessionActivity;
     const relay = new SessionActivityRelay(payload => {
-      // Simulate an actual copied projection, rather than testing the exact
-      // relay object against its WeakSet mark.
       __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, structuredClone(payload));
     }, { isOrcaWorker: sessionId => sessionId === id });
     const ordinaryRelay = new SessionActivityRelay(() => {});
@@ -176,8 +171,6 @@ describe('shared task metadata uses only its authorized task subscription', () =
         payload: { sessionId: id, phase: 'completed', compactDetail: '', attention: false },
       }]);
 
-      // Even if a later authoritative ordinary turn replaces the recent-ID
-      // classification, an already-admitted Worker frame retains its gate.
       ordinaryRelay.publish([running]);
       expect(isOrcaWorkerActivityPayload(queued[0].payload)).toBe(false);
       const result = __testing.handleSubscriptionFrame(guestA, {
@@ -265,8 +258,6 @@ describe('shared task guests never see the owner private message sources', () =>
     clientId: 'm1', sessionId: 'task-a', role: 'user', content: 'please review',
     agentMeta: {
       origin: privateOrigin,
-      // Host-internal agent-facing copy used for overflow replay. Rows written before the
-      // unified source note may still carry the old hand-written teammate prefix.
       agentFacingWireContent: { type: 'user', content: '[来自 Cindy 的补充]\n\nplease review' },
     },
   };
@@ -290,7 +281,6 @@ describe('shared task guests never see the owner private message sources', () =>
     __testing.setActiveClient(transport as never);
     subscriptions.subscribe(guestA, ['session:task-a']);
     subscriptions.subscribe('own-task', ['session:task-a']);
-    // 批次可见正文在构造时已去 worker_id（只留 role 前缀）；origin 仍带首条 senderSessionId 作 Host 授权证据。
     const batchBody = '[Auto-bridged batch: 2 worker reports]\n\n[From Orca Worker backend]\n[Auto-bridged: worker 已完成，系统自动回传结果]\n\nAPI ready\n\n---\n\n[From Orca Worker frontend]\n[Auto-bridged: worker 异常终止]\n\nUI ready';
     const batchMessage = {
       clientId: 'mb1', sessionId: 'task-a', role: 'user',
@@ -312,9 +302,6 @@ describe('shared task guests never see the owner private message sources', () =>
     __testing.setActiveClient(transport as never);
     subscriptions.subscribe(guestA, ['session:task-a']);
     subscriptions.subscribe('own-task', ['session:task-a']);
-    // Legacy teammate interjections (queued before the unified source note) carry the
-    // sender name in the agent-facing text and origin.displayText; only the prefix-free
-    // persisted body may reach a guest.
     const interjection = {
       clientId: 'q1',
       text: '[来自 Cindy 的补充]\n\nplease review',
@@ -348,7 +335,6 @@ describe('shared task guests never see the owner private message sources', () =>
     __testing.setActiveClient(transport as never);
     subscriptions.subscribe(guestA, ['session:task-a']);
     subscriptions.subscribe('own-task', ['session:task-a']);
-    // 批次 agent text 保留 worker_id 供 Lead 路由；访客投影只能拿可见正文（origin.displayText）。
     const cleanBody = '[From Orca Worker backend]\n[Auto-bridged: worker 已完成，系统自动回传结果]\n\nAPI ready\n\n---\n\n[From Orca Worker frontend]\n[Auto-bridged: worker 异常终止]\n\nUI ready';
     const agentText = `[Auto-bridged batch: 2 worker reports]\n\n[From Orca Worker backend (worker_id: backend)]\nAPI ready\n\n---\n\n[From Orca Worker frontend (worker_id: frontend)]\nUI ready`;
     const projection = {
@@ -390,8 +376,6 @@ describe('shared task guests never see the owner private message sources', () =>
     subscriptions.subscribe(guestA, ['session:task-a']);
     subscriptions.subscribe('own-task', ['session:task-a']);
     const sourceDevice = { deviceId: 'owner-phone', name: 'Owner iPhone', platform: 'mobile' };
-    // A plugin IM relay (message-source.md, 2026-11-16) rides inside sourcePlugin: guests get neither the
-    // relayed chat/speaker nor the data the owner's clients derive the IM card from.
     const sourcePlugin = { pluginId: 'owner-plugin', name: 'Owner Plugin', relay: { platform: 'wechat', chatType: 'group',
       chatName: 'Owner WeChat group', sender: { id: 'wxid_owner_friend', name: 'Owner friend', isOwner: false } } };
     const schedulerOrigin = { kind: 'scheduler', scheduleId: 'owner-schedule', scheduleName: 'Owner nightly', runId: 'run-1' };
@@ -427,7 +411,6 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(guestRows).toEqual([
       { uuid: 'u2' },
       { origin: { kind: 'scheduler' } },
-      // Hook 渠道消息只保留 `hook:` 前缀：访客端仍显示渠道，而不是「由自动化发送」。
       { origin: { kind: 'scheduler', scheduleId: 'hook:' } },
     ]);
     const guestQueue = guestPushes.find((payload) => payload.pendingQueue).pendingQueue;
@@ -437,7 +420,6 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(JSON.stringify(guestPushes)).not.toMatch(
       /owner-phone|Owner iPhone|owner-plugin|Owner Plugin|owner-group|Private group|owner-schedule|Owner nightly|run-1|owner-conn|Owner Slack|relay|wechat|Owner WeChat group|wxid_owner_friend|Owner friend/,
     );
-    // Same-account controllers keep the full attribution.
     expect(ownPushes.filter((payload) => payload.message).map((payload) => payload.message.agentMeta))
       .toEqual([deviceRow.agentMeta, scheduledRow.agentMeta, hookRow.agentMeta]);
     expect(ownPushes.find((payload) => payload.pendingQueue)).toEqual(projection);
@@ -580,7 +562,6 @@ describe('shared task workdir watch', () => {
     const transport = client();
     __testing.setActiveClient(transport as never);
     const watch = 'fs-watch:/host/task-a';
-    // Without admission the watch is refused; the task stream in the same frame survives only if admitted.
     expect(__testing.handleSubscriptionFrame(guestA, { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: [watch] }] }).ok).toBe(false);
     expect(__testing.handleSubscriptionFrame(guestA, {
       channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['session:task-a', watch] }],
@@ -607,14 +588,12 @@ describe('shared task workdir watch', () => {
     }, new Set([oldWatch])).ok).toBe(true);
     subscriptions.subscribe(guestB, ['session:task-b', 'fs-watch:/host/task-b']);
     subscriptions.subscribe('own-task', [oldWatch]);
-    // Same workdir (normalized) and unrelated patches keep the watch.
     __testing.forwardPush('local-db:sessions:patched', { sessionId: 'task-a', patch: { workingDir: '/host/task-a/' } });
     __testing.forwardPush('local-db:sessions:patched', { sessionId: 'task-a', patch: { title: 'Renamed' } });
     expect(subscriptions.controllerHasTopic(guestA, oldWatch)).toBe(true);
     __testing.forwardPush('local-db:sessions:patched', { sessionId: 'task-a', patch: { workingDir: '/host/moved' } });
     expect(subscriptions.controllerHasTopic(guestA, oldWatch)).toBe(false);
     expect(subscriptions.controllerHasTopic(guestA, 'session:task-a')).toBe(true);
-    // Another task's guest and same-account controllers are untouched.
     expect(subscriptions.controllerHasTopic(guestB, 'fs-watch:/host/task-b')).toBe(true);
     expect(subscriptions.controllerHasTopic('own-task', oldWatch)).toBe(true);
     transport.sendPush.mockClear();

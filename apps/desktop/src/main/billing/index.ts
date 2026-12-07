@@ -52,9 +52,7 @@ const CODE_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 const DECIMAL_PATTERN = /^(0|[1-9]\d{0,14})(?:\.\d{1,9})?$/;
 const ID_MAX_LENGTH = 128;
 const FACE_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
-/** 礼品卡单张面额：正数、最多两位小数（与卡面和兑换入账精度一致）。 */
 const GIFT_CARD_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
-/** 收件邮箱只挡明显不是单个地址的输入（空白、逗号分隔的多个地址等）；服务端按自己的规则再校验。 */
 const SINGLE_EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const MAX_EMAIL_LENGTH = 254;
 const REFUND_REQUEST_ERROR_CODES = ['REFUND_REQUEST_NOT_AVAILABLE', 'REFUND_REQUEST_NOT_FOUND', 'NOT_FOUND'];
@@ -79,13 +77,11 @@ const TAX_ID_PATTERN = /^[0-9A-Z]{15,20}$/;
 const MAX_TAX_INVOICE_TITLE_LENGTH = 200;
 const MAX_TAX_INVOICE_CONTACT_NAME_LENGTH = 100;
 const MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH = 40;
-// 服务端按自己的上限校验署名、留言与张数；这里只挡住明显越界的输入，不复制业务规则。
 const MAX_GIFT_SENDER_LENGTH = 80;
 const MAX_GIFT_MESSAGE_LENGTH = 240;
 const MAX_GIFT_CARD_QUANTITY = 100;
 const MAX_PURCHASED_GIFT_CARD_PAGE = 50;
 const BILLING_REQUEST_TIMEOUT_MS = 20_000;
-/** 旧服务端不支持付款记录 includeGiftCards 时，多久后再试一次带参数的请求。 */
 const LEGACY_PAYMENT_HISTORY_RETRY_MS = 10 * 60_000;
 const EXTERNAL_BROWSER_LAUNCH_TIMEOUT_MS = 10_000;
 
@@ -95,9 +91,7 @@ export type BillingIpcDependencies = {
   getMainWindow: () => BrowserWindow | null;
   requirePersonalAccount: () => void;
   getBaseUrl?: () => string;
-  /** 测试用：替换当前时间（毫秒）。 */
   now?: () => number;
-  /** 当前账号区域的分享站；礼品卡领取链接拼在它的 `/gift` 下。 */
   getShareBaseUrl?: () => string;
   fetch?: ServerFetch;
   openExternal?: (url: string) => Promise<void>;
@@ -285,7 +279,6 @@ function parseCreateGiftCardOrder(raw: unknown): {
     ['offerCode', 'amount', 'quantity', 'faceCode', 'senderName', 'message', 'purchaseOptionId'],
     'request',
   );
-  // 自填面额：正数、最多两位小数；是否在范围内由服务端按价格方案校验。
   if (
     request.amount !== undefined &&
     (typeof request.amount !== 'string' || !GIFT_CARD_AMOUNT_PATTERN.test(request.amount))
@@ -324,10 +317,6 @@ function parseCreateGiftCardOrder(raw: unknown): {
   };
 }
 
-/**
- * 礼品卡领取链接：`<分享站>/gift?face=<卡面>#<兑换码>`。兑换码放在 fragment，
- * 浏览器不会把它发给分享站。分享站只接受本版本配置的 https 源；拿不到时不拼链接。
- */
 function giftCardClaimUrl(shareBaseUrl: () => string, faceCode: string, code: string): string | null {
   try {
     const base = new URL(shareBaseUrl());
@@ -363,8 +352,6 @@ export function createBillingHandlers(
 ): Record<string, BillingHandler> {
   const fetch = deps.fetch ?? serverApiFetch;
   const getBaseUrl = deps.getBaseUrl ?? (() => getClientEndpoint('modelAccessApiBaseUrl'));
-  // 旧服务端不认识付款记录的 includeGiftCards（400）：记下这个地址在一段时间内不支持，期间直接走
-  // 原来的请求，不让每次读付款记录都先白跑一趟；过期后再试一次，服务端升级后自动恢复。
   const legacyPaymentHistoryUntil = new Map<string, number>();
   const now = deps.now ?? (() => Date.now());
   const getShareBaseUrl = deps.getShareBaseUrl ?? (() => getClientEndpoint('shareBaseUrl'));
@@ -381,10 +368,6 @@ export function createBillingHandlers(
       throwBillingFetchError(error);
     }
   };
-  /**
-   * 礼品卡请求：兑换码只走请求体。服务端明确给出的卡片状态作为结果返回，由
-   * Renderer 逐一说明；其它失败沿用计费请求的统一错误。
-   */
   const giftCard = async <T extends object>(
     path: string,
     raw: unknown,
@@ -402,7 +385,6 @@ export function createBillingHandlers(
         timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
         redactErrorDetails: true,
         allowedRedactedErrorCodes: GIFT_CARD_ERROR_CODES,
-        // 403 只把「需要个人身份」当成预期结果；其它 403 仍按异常记录。
         expectedErrors: [{ status: 404 }, { status: 409 }, { status: 429 }, { status: 403, code: 'PERSONAL_ACCOUNT_REQUIRED' }],
         baseUrl: getBaseUrl,
       });
@@ -486,8 +468,6 @@ export function createBillingHandlers(
           baseUrl: getBaseUrl,
         });
       } catch (error) {
-        // 服务端还没上线礼品卡时不认识这个参数（400）：退回原来的请求，订单记录照常显示。不带参数的
-        // 请求成功了才记下「暂不支持」——别的 400（比如游标过期）回退也会失败，不能因此 10 分钟不带参数。
         if (!(error instanceof ServerApiError) || error.statusCode !== 400) throwBillingFetchError(error);
         response = await invoke<unknown>(`/api/billing/payment-history?${query}`);
         legacyPaymentHistoryUntil.set(baseUrl, now() + LEGACY_PAYMENT_HISTORY_RETRY_MS);
@@ -689,7 +669,6 @@ export function createBillingHandlers(
       }
       return projectResponse(
         await invoke<unknown>('/api/gift-cards/purchase-policy', {
-          // 旧服务端没有这个接口：按「还不能买礼品卡」处理，不当异常记录。
           expectedErrors: [{ status: 404 }],
         }),
         projectGiftCardPurchasePolicy,
@@ -760,10 +739,6 @@ export function createBillingHandlers(
         claimUrl: giftCardClaimUrl(getShareBaseUrl, payload.faceCode, code),
       } satisfies BillingPurchasedGiftCardCode;
     }),
-    /**
-     * 把一张未领取的卡发到买家填的邮箱（发信异步进行）。邮箱不合法、卡已不可发、还在冷却
-     * 作为结果返回，由界面就地说明；其它失败沿用计费请求的统一错误。
-     */
     [BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL]: protect(async (raw) => {
       const payload = requireObject(raw);
       assertOnlyKeys(payload, ['cardId', 'email'], 'payload');
@@ -812,10 +787,6 @@ export function createBillingHandlers(
         card: projectResponse(response, projectSentPurchasedGiftCard),
       } satisfies BillingSendGiftCardEmailResult;
     }),
-    /**
-     * 应用内退款申请（服务端 docs §6.4）：由 AI 运营核查处理。服务端还没上线该接口时返回
-     * UNSUPPORTED，界面退回原来的邮件申请；订单不在可退范围返回 NOT_AVAILABLE。
-     */
     [BILLING_INVOKE.CREATE_REFUND_REQUEST]: protect(async (raw) => {
       const payload = requireObject(raw);
       assertOnlyKeys(payload, ['sourceType', 'sourceId', 'reason'], 'payload');
@@ -839,7 +810,6 @@ export function createBillingHandlers(
           baseUrl: getBaseUrl,
         });
       } catch (error) {
-        // 旧服务端没有这条路由，走通用 404 兜底；界面退回邮件申请。
         if (error instanceof ServerApiError && error.statusCode === 404 && error.code !== 'REFUND_REQUEST_NOT_FOUND') {
           return { ok: false, reason: 'UNSUPPORTED' } satisfies BillingCreateRefundRequestResult;
         }
@@ -865,7 +835,6 @@ export function createBillingHandlers(
           baseUrl: getBaseUrl,
         });
       } catch (error) {
-        // 已开始退款不能撤回，或申请已不存在：界面刷新后显示最新进度。
         if (error instanceof ServerApiError && (error.statusCode === 404 || error.statusCode === 409)) {
           return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCancelRefundRequestResult;
         }
@@ -873,10 +842,6 @@ export function createBillingHandlers(
       }
       return { ok: true, request: projectResponse(response, refundRequestOf) } satisfies BillingCancelRefundRequestResult;
     }),
-    /**
-     * 提交个人/企业增值税发票申请。参数不合法、订单不可开票或旧服务端尚未上线该接口
-     * 作为结果返回，由界面就地说明或降级；其它网络/服务端失败走统一错误。
-     */
     [BILLING_INVOKE.CREATE_TAX_INVOICE]: protect(async (raw) => {
       const payload = requireObject(raw);
       assertOnlyKeys(
@@ -961,7 +926,6 @@ export function createBillingHandlers(
         invoice: projectResponse(response, projectBillingTaxInvoiceResponse),
       } satisfies BillingCreateTaxInvoiceResult;
     }),
-    /** 撤回尚未进入财务处理阶段的开票申请。 */
     [BILLING_INVOKE.CANCEL_TAX_INVOICE]: protect(async (raw) => {
       const payload = requireObject(raw);
       assertOnlyKeys(payload, ['invoiceId'], 'payload');

@@ -1,6 +1,3 @@
-/** Mobile partner glance keeps the native sheet: computers, tasks and outputs.
- * Task navigation/read state and PR status reuse the existing Home contracts.
- */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
 import { Check, ChevronDown, ChevronUp, Monitor, ScanSearch, MessageCircle, X } from 'lucide-react-native';
@@ -35,9 +32,7 @@ import { readTeammateTasks } from './readTeammateTasks';
 const TASK_PREVIEW = 5;
 const OUTPUT_PREVIEW = 3;
 const CINDY_BOT_ID = 'cindy-default';
-/** Header avatar (原型 56pt). */
 const HEADER_AVATAR = 56;
-/** Leading glyph column: rows with an icon start their text (and divider) after it. */
 const ICON_COLUMN = 26;
 const ICON_GLYPH = 22;
 const ROW_GAP = spacing.md + 2;
@@ -56,10 +51,8 @@ export function CompanionGlanceSheet({
   botId: string;
   deviceId: string;
   deviceName: string;
-  /** The teammate's conversation, whose delegations carry the outputs. */
   sessionId: string;
   online: boolean;
-  /** A cloud companion homed on this computer: another computer is chosen in the existing switch flow. */
   cloudHome: boolean;
   onOpenTask(sessionId: string, deviceId?: string): void;
   onOpenCindy(hosted: HostedRemoteCollectionItem): void;
@@ -68,7 +61,6 @@ export function CompanionGlanceSheet({
   const styles = useThemedStyles(makeStyles);
   const { accountGeneration } = useAuth();
   const [closedVersion, setClosedVersion] = useState(0);
-  // Row actions that leave the sheet run once it has closed, so nothing is presented over it.
   const pending = useRef<(() => void) | null>(null);
   const afterClose = (action: () => void) => { pending.current = action; onClose(); };
   return <CompanionSheet visible={visible} onClose={onClose} title="" contentScrolls testID="companion.glance"
@@ -86,8 +78,6 @@ export function CompanionGlanceSheet({
   </CompanionSheet>;
 }
 
-// ---------------------------------------------------------------- 分组与行（原型 inset grouped 卡片）
-
 function Section({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
   const styles = useThemedStyles(makeStyles);
   return <View style={styles.section}>
@@ -96,7 +86,6 @@ function Section({ label, children, action }: { label: string; children: ReactNo
   </View>;
 }
 
-/** Rows separated by a hairline that starts at the text column, like the system list. */
 function joinRows(rows: ReactNode[], inset: boolean, styles: ReturnType<typeof makeStyles>): ReactNode[] {
   return rows.flatMap((row, index) => index === 0 ? [row]
     : [<View key={`divider-${index}`} style={[styles.divider, inset && styles.dividerInset]} />, row]);
@@ -130,8 +119,6 @@ function FoldRow({ label, open, inset, onPress, testID }: { label: string; open:
   </Pressable>;
 }
 
-// ---------------------------------------------------------------- 电脑
-
 function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy, onSwitchHome }: {
   botId: string; deviceId: string; deviceName: string; online: boolean; cloudHome: boolean;
   onOpenCindy(hosted: HostedRemoteCollectionItem): void; onSwitchHome(): void;
@@ -140,11 +127,8 @@ function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { user, accountGeneration } = useAuth();
-  // getPresenceAvailability is stable and reads live presence; presenceVersion is what changes.
   const { status, getPresenceAvailability, presenceVersion } = useDeviceLink();
   const [showOthers, setShowOthers] = useState(false);
-  // Cindy runs a copy on each computer: the other copies come from the teammate list already read
-  // on this phone (no extra discovery); other teammates only show the computer they run on.
   const copies = useMemo(() => {
     if (cloudHome || botId !== CINDY_BOT_ID) return [];
     return readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, 'teammates')
@@ -161,7 +145,6 @@ function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy
     <Row key="current" icon={monitor('here')} title={deviceName} meta={online ? t('devices.glance.runningHere') : t('devices.glance.offline')} inlineMeta
       trailing={<Check size={iconSize.lg} strokeWidth={iconStroke.medium} color={colors.textPrimary} />} testID="companion.glance.computer.current" />,
   ];
-  // Keep recent tasks and outputs reachable even when Cindy lives on many computers.
   if (showOthers) rows.push(
     ...onlineCopies.map(copy => <Row key={copy.row.key} icon={monitor('online')} title={copy.row.host.deviceName} meta={t('devices.glance.online')} inlineMeta
       onPress={() => onOpenCindy(copy.row)} testID={`companion.glance.computer.${copy.row.host.deviceId}`} />),
@@ -175,8 +158,6 @@ function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy
     onPress={onSwitchHome} testID="companion.glance.computer.switch" />);
   return <Section label={t('devices.glance.computers')}>{joinRows(rows, true, styles)}</Section>;
 }
-
-// ---------------------------------------------------------------- 输出内容
 
 function Outputs({ botId, deviceId, sessionId, online, onOpenTask, prs }: {
   botId: string; deviceId: string; sessionId: string; online: boolean; onOpenTask(sessionId: string): void; prs: HomeSessionPrInfo[];
@@ -201,7 +182,6 @@ function Outputs({ botId, deviceId, sessionId, online, onOpenTask, prs }: {
   return <Section label={t('devices.glance.outputs')}>{joinRows(rows, true, styles)}</Section>;
 }
 
-/** Uses Home's existing teammate attribution, PR cache and live attention; owns no read state. */
 function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }: {
   botId: string; deviceId: string; deviceName: string; sessionId: string; online: boolean;
   onOpenTask(id: string, deviceId?: string): void;
@@ -212,7 +192,6 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   const { user, accountGeneration } = useAuth();
   const cloud = useCloudCompanionHome(false);
   const hosts = new Map([[deviceId, deviceName]]);
-  // The same teammate identity rules as Home determine which known computers contribute.
   const cloudIds = new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId));
   const cindyIds = new Set(cloud.cindyIds);
   const target = taskTeammateKey(botId, deviceId, cloudIds, cindyIds);
@@ -267,14 +246,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
 
 const taskKey = (task: RemoteSession) => JSON.stringify([task.deviceLinkDeviceId, task.id]);
 
-/** Read all statuses while this sheet is open; never replace Home's filtered snapshot. */
 function TaskReader({ deviceId, deviceName, receive }: {
   deviceId: string; deviceName: string; receive(host: string, rows: RemoteSession[]): void;
 }) {
   const { invoke, connectionEpoch } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const { value, cause } = useRemoteCompanionQuery<RemoteSession[]>(deviceId, 'local-db:sessions:list', [200, 'all', { fresh: true }], {
-    // Home may be filtered; keep this independent snapshot current while the sheet is open.
     refreshIntervalMs: 30_000,
   });
   useEffect(() => {
@@ -287,7 +264,6 @@ function TaskReader({ deviceId, deviceName, receive }: {
       if (!disposed) receive(deviceId, rows.map(row => ({ ...row, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName })));
     }).catch(error => {
       if (!disposed && isAccessRevokedRemoteError(error)) receive(deviceId, []);
-      // Other failures keep the last known same-account snapshot.
     });
     return () => { disposed = true; };
   }, [value, cause, invoke, accountGeneration, connectionEpoch, deviceId, deviceName, receive]);
@@ -353,7 +329,6 @@ function PrOutput({ pr }: { pr: HomeSessionPrInfo }) {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   unreadDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.statusDone },
-  // The sheet host already insets content by 16 (原型 .shbody 0 16).
   content: { paddingBottom: spacing.xxl },
   header: { flexDirection: 'row', alignItems: 'center', gap: ROW_GAP, paddingTop: spacing.sm, paddingBottom: spacing.lg, paddingHorizontal: spacing.xs },
   headerName: { flex: 1, color: colors.textPrimary, fontSize: typeScale.title, lineHeight: lineHeight.title, fontWeight: fontWeight.semibold },
@@ -362,7 +337,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold,
     paddingHorizontal: spacing.lg, paddingBottom: spacing.sm - 1,
   },
-  // Inset grouped card matching the native sheet Section, which iOS 26 rounds at 26 (registered exemption).
   card: { backgroundColor: colors.sheetActionSurface, borderRadius: 26, overflow: 'hidden' },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginLeft: spacing.lg },
   dividerInset: { marginLeft: spacing.lg + ICON_COLUMN + ROW_GAP },

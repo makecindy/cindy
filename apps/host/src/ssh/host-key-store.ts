@@ -12,7 +12,6 @@ export interface HostSshTrustPorts {
   holdGeneration(): number;
 }
 
-/** Bind each operation to the owner runtime and the hold generation at its start. */
 export function createHostSshAdmission(ports: HostSshTrustPorts) {
   const { dataOwnerId, ownerGeneration } = ports.owner();
   const db = ports.db();

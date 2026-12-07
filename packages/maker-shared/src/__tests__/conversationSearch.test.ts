@@ -17,8 +17,6 @@ import {
   type ConversationSearchResultItem,
 } from '../conversationSearch.js';
 
-// Query is the cross-device search contract. These cases distinguish literal
-// plus signs and quoted phrases from task-level conjunction (unit tier).
 describe('explicit search syntax', () => {
   it('keeps phrases intact and does not treat C++ as an operator', () => {
     expect(parseConversationSearchQuery('C++ “登录 失败” + 缓存')).toMatchObject({
@@ -79,8 +77,6 @@ function response(results: ConversationSearchResultItem[]): ConversationSearchRe
 }
 
 describe('remoteConversationSearchRequest', () => {
-  // Mixed-version hosts return OR hits. Validate each visible message separately;
-  // neither multiple messages nor title+body may prove an AND query (unit tier).
   it('filters legacy OR results without combining message snippets or titles', () => {
     const hit = (preview: string) => ({ messageId: preview, messageClientId: preview,
       role: 'user' as const, createdAt: '', snippet: null, preview, score: 1, ftsRank: 1, vectorRank: null });
@@ -218,8 +214,6 @@ describe('filterResultsByWorkingDirs', () => {
     expect(page.results.map((item) => item.session.id)).toEqual(['keep']);
   });
 
-  // 回归价值：两个公开过滤入口必须保留同目录、排除异目录；现有 POSIX 用例未覆盖
-  // Windows 大小写变体被误排除的 bug。最小失败输入为仅盘符/UNC 大小写不同的目录（unit）。
   it.each([
     {
       name: 'drive',
@@ -233,8 +227,6 @@ describe('filterResultsByWorkingDirs', () => {
       matching: '//server/share/repo',
       different: '//server/share/other',
     },
-    // #7644 (unit): remote search must keep worktrees when filtering by their base
-    // project; the earlier case-variant fixtures never varied a container name.
     {
       name: 'worktree drive',
       selected: 'c:/Work/Repo',

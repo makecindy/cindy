@@ -27,7 +27,6 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
 }) {
   const { t } = useTranslation();
   const ghosts = useInstalledGhosts();
-  // Ignore unrelated plugin notifications so a settings webview keeps its form and login state.
   const local = ghosts.find(g => marketItemMatchesInstalledGhost(item, g));
   const identity = local ? JSON.stringify([installedGhostStoragePart(local), local.manifest.version,
     ghostInstallApprovalToken(local.approval), local.enabled, Boolean(local.retirement)]) : '';

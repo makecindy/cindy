@@ -1,7 +1,3 @@
-/**
- * 2026-12-02 回归：manageAppModels(operation='customRoutes') 的 list 与 setNote 行为：
- * 读取脱敏自定义路由列表、设置与清空 note、保留其他配置字段与广播变更、路由不存在时返回 ROUTE_NOT_FOUND。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -116,8 +112,6 @@ describe('manageAppModels customRoutes', () => {
     expect(broadcastChanged).toHaveBeenCalledTimes(2);
   });
 
-  // PR #14869 (unit): two AI tasks saving different notes must both persist. The
-  // single-write test cannot catch a stale list read before an async owner check.
   it('preserves both route notes when two tasks save concurrently', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
     writeModelGroupsConfig({ routes: [
@@ -142,15 +136,6 @@ describe('manageAppModels customRoutes', () => {
   });
 });
 
-/*
-测试价值
-- 生产入口与可观察结果：manageAppModels(operation='customRoutes') 的 create / update / delete / get 与合并供应商路由的
-  createMerged / updateMerged / deleteMerged，落盘结果用 readModelGroupsConfig 读回。
-- 规则依据：与设置页「智能路由」同一套校验(ModelGroupsSection.tsx 新建默认值、重复来源、上限；ModelGroupRouteExceptions.tsx 例外规则；
-  ModelGroupsAutoRoutes.tsx 自动合成路由只能调成员顺序/开关/权重/档位、隐藏)。
-- 最小失败输入：本机目录里没有的型号、重复来源、新加账号槽位、指向自己的时段例外、第二条图片例外、隐藏中的自动路由改选法。
-- tier：unit（真实 store 写临时目录，无网络）
-*/
 describe('manageAppModels customRoutes editing', () => {
   const openai = (id: string, name: string, models = [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' }]) => ({
     id, name, connected: true, agents: ['codex'], routing: { codex: {} }, logoKind: 'openai', models: { codex: models },
@@ -205,7 +190,6 @@ describe('manageAppModels customRoutes editing', () => {
     expect(stored()).toHaveLength(1);
     expect(broadcastChanged).toHaveBeenCalledTimes(1);
 
-    // 其他电脑的来源属于那里的目录，按给的身份保存；本机插件引擎按插件引擎目录核实。
     const remote = await call({ action: 'create', name: '远端', strategy: 'order', effort: 'high', autoSwitch: false, candidates: [
       { agent: 'codex', providerId: 'openai', model: 'gpt-remote-only', agentDeviceId: 'mac-2' },
       { agent: 'acp', providerId: 'acp-plugin:ghost-a:harness', model: 'm1', effort: 'low' },
@@ -228,7 +212,6 @@ describe('manageAppModels customRoutes editing', () => {
     expect(await call({ action: 'update', routeId: 'worker' })).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_UPDATE' });
     expect(await call({ action: 'update', routeId: 'nope', name: 'x' })).toMatchObject({ ok: false, errorCode: 'ROUTE_NOT_FOUND' });
 
-    // 原来的来源此刻不在目录里了：设置页照旧列着它，整体回传时同样保留。
     providers = [openai('openai', 'OpenAI', [{ id: 'gpt-5.5', name: 'GPT-5.5' }])];
     const updated = await call({
       action: 'update', routeId: 'worker', name: '杂活', note: '批量改写', strategy: 'weighted', effort: 'xhigh', autoSwitch: false,
@@ -256,7 +239,6 @@ describe('manageAppModels customRoutes editing', () => {
     ]);
     expect(invalid.map((item) => item.errorCode)).toEqual(['DUPLICATE_EXCEPTION', 'EXCEPTION_TARGET_INVALID', 'INVALID_EXCEPTION']);
 
-    // 打开自动换来源、清空备注与例外。
     await call({ action: 'update', routeId: 'worker', autoSwitch: true, note: null, exceptions: [] });
     expect(stored()[0]).not.toHaveProperty('autoSwitch');
     expect(stored()[0]).not.toHaveProperty('note');
@@ -281,7 +263,6 @@ describe('manageAppModels customRoutes editing', () => {
     const child = detail.models[0];
     expect(child.mergedRouteId).toMatch(/^src:/);
 
-    // 自定义路由里引用合并供应商的一个模型，get 回传后整体替换仍是同一行。
     const created = await call({ action: 'create', name: '合并引用', candidates: [{ mergedRouteId: child.mergedRouteId, tier: 'fallback' }] });
     expect(stored()[0]?.candidates).toEqual([expect.objectContaining({ merged: { id: auto.id, model: expect.any(String) }, tier: 'fallback' })]);
     const roundTrip = (await call({ action: 'get', routeId: created.route.id })).route.candidates;
@@ -314,7 +295,6 @@ describe('manageAppModels customRoutes editing', () => {
     expect(await call({ action: 'updateMerged', routeId: auto.id, hidden: false, strategy: 'order' })).toMatchObject({ updated: true, route: { strategy: 'order' } });
     expect(readModelGroupsConfig().hiddenAuto ?? []).toEqual([]);
 
-    // 用户自建的合并路由：可改名、增删成员；多账号的要在设置页按账号加。
     providers.push({ ...openai('openai-pool', 'Pool'), subscriptionAccountPool: 'openai' } as ProviderView);
     const mine = await call({ action: 'createMerged', name: '我的合并', sources: [{ providerId: 'openai' }] });
     expect(mine).toMatchObject({ created: true, route: { kind: 'merged', auto: false, name: '我的合并', strategy: 'expiring' } });
@@ -334,7 +314,6 @@ describe('manageAppModels customRoutes editing', () => {
     expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === mine.route.id)).toBe(false);
   });
 
-  // 整个供应商成员读出时按此刻未暂停的账号展开；改别的路由不能把展开结果写回，否则恢复的账号永远回不到那条路由。
   it('keeps a whole-provider member stored when editing other routes while one of its accounts is paused', async () => {
     setup();
     writeModelGroupsConfig({

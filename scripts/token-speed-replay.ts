@@ -1,10 +1,3 @@
-// Replays recorded Claude Code and Codex turns through the app's speed
-// measurement and compares what the speed panel would have shown with the real
-// usage in the recording. Takes recordings from scripts/token-speed-capture.ts,
-// raw (.jsonl) or compact (.json); with no argument it replays the fixtures the
-// tests use.
-//
-// Run with: pnpm exec tsx scripts/token-speed-replay.ts [capture.jsonl | fixture.json ...]
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,26 +38,21 @@ import {
   type TokenSpeedSnapshot,
 } from '../packages/maker-shared/src/runningTokenRateHistory.js';
 
-/** One recorded message with its arrival time: an Agent SDK message or a Codex notification. */
 export interface CaptureLine {
   t: number;
   msg: Record<string, unknown>;
 }
 
-/** One model response as it really went, rebuilt from the usage it reported. */
 interface Request {
   start: number;
   end: number;
   output: number;
   thinking: number;
   thinkingSpans: [number, number][];
-  /** Arrival times and sizes of visible output; the real visible tokens are spread along them. */
   visible: [number, number][];
 }
 
-/** What measures the stream. The built-in ones run the code the app runs. */
 export interface SpeedDriver {
-  /** Feeds one message; returns true when the panel would refresh. */
   feed(line: CaptureLine): boolean;
   snapshot(now: number): TokenSpeedSnapshot | undefined;
   lastRequestRate?(): number | undefined;
@@ -169,7 +157,6 @@ const codex: Harness = {
       }
       const usage = codexUsage(line);
       if (msg.method === 'thread/tokenUsage/updated' && (usage?.outputTokens ?? 0) > 0) {
-        // A response that only called a tool streams nothing: it has output and no stream time.
         const request = open ?? { start: t, end: t, output: 0, thinking: 0, thinkingSpans: [], visible: [] };
         request.output = usage?.outputTokens ?? 0;
         request.thinking = Math.min(request.output, usage?.reasoningOutputTokens ?? 0);
@@ -259,7 +246,6 @@ export function readCapture(path: string): CaptureLine[] {
   return expandRecordedStream(recorded) as CaptureLine[];
 }
 
-/** Real output received by `now`, and the stream time (first byte to last) that carried it. */
 function truthOf(requests: Request[]) {
   const at = (now: number): { tokens: number; clockMs: number } => {
     let tokens = 0;
@@ -281,7 +267,6 @@ function truthOf(requests: Request[]) {
     }
     return { tokens, clockMs };
   };
-  /** The wall time at which the stream clock read `clockMs`. */
   const whenClock = (clockMs: number): number => {
     let remaining = clockMs;
     for (const request of requests) {
@@ -303,7 +288,6 @@ export interface ReplayResult {
   timedTokens: number;
   streamMs: number;
   qualifyingRate: number | null;
-  /** Shown value divided by the real value, at every status update while running. */
   rate: number[];
   tokens: number[];
   average: number[];
@@ -311,16 +295,10 @@ export interface ReplayResult {
   final: TokenSpeedSnapshot | undefined;
   chart: number[];
   peak: number;
-  /** Requests that produced a settled reading of their own. */
   requestReadings: number;
-  /**
-   * Each settled reading divided by the generation speed the provider reported for that
-   * request (Codex recordings with server timing): the truth the client cannot see.
-   */
   vsServer: number[];
 }
 
-/** Codex: the provider's own speed of each response, in order, from recorded timing lines. */
 function serverRates(lines: CaptureLine[]): number[] {
   const rates: number[] = [];
   let previous = 0;
@@ -334,7 +312,6 @@ function serverRates(lines: CaptureLine[]): number[] {
   return rates;
 }
 
-/** Replays without the provider's timing, to see what the client measures on its own. */
 const useServerTiming = !process.argv.includes('--no-server-timing');
 
 export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult {
@@ -342,8 +319,6 @@ export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult
   const requests = harness.requests(lines);
   const timed = requests.filter(request => request.end > request.start);
   const truth = truthOf(timed);
-  // Independent reference: whole reported output of requests with at least one second of
-  // observed stream time. The host also subtracts buffered output at the first byte.
   const qualifying = timed.filter(request => request.end - request.start >= 1_000);
   const qualifiedRate = (completed: Request[]) => {
     const ms = completed.reduce((sum, request) => sum + request.end - request.start, 0);
@@ -370,8 +345,6 @@ export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult
   const recordRequestRate = (snapshot: TokenSpeedSnapshot) => {
     const latest = snapshot.measurement?.latest;
     const request = snapshot.request;
-    // An untimed request can still show the previous reading. A correction supplies
-    // a new reading for the same request, so it replaces the entry under that index.
     const rate = measure.lastRequestRate
       ? measure.lastRequestRate()
       : latest?.kind === 'request' && latest !== previousReading ? latest.rate : undefined;
@@ -379,7 +352,6 @@ export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult
     previousReading = latest;
   };
   const firstStart = requests[0]?.start ?? 0;
-  // The Codex translator reads the clock itself: let it read the recording's.
   const realNow = Date.now;
   let clock = 0;
   Date.now = () => clock;
@@ -387,7 +359,6 @@ export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult
     for (const line of lines) {
       clock = line.t;
       const published = measure.feed(line);
-      // Capture usage settlements even inside the status refresh throttle.
       if (!published && line.msg.method !== 'thread/tokenUsage/updated') continue;
       const shown = measure.snapshot(line.t);
       if (!shown) continue;
@@ -397,8 +368,6 @@ export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult
       const latest = shown.measurement?.latest;
       const index = shown.request?.index ?? 0;
       if (index > lastRequestIndex && shown.measurement?.average != null) {
-        // Only compare settled averages with requests that had finished at this update.
-        // The reference uses first-to-last byte; a buffered first packet can still account for a difference.
         const reference = qualifiedRate(qualifying.filter(request => request.end <= line.t));
         if (reference) result.average.push(shown.measurement.average / reference);
       }

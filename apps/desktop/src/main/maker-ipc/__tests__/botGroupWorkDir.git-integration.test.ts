@@ -15,9 +15,6 @@ afterEach(async () => {
   if (cleanupRepo) await rm(cleanupRepo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-// bot-group-chat §7.4: committed step output must survive a clean Git status.
-// Keep the real Git contract in its resource tier; unit covers the merge with
-// injected Git output. This fixture needs a separate lifecycle from unit tests.
 it('counts files a step committed on the plan branch as well as uncommitted ones', async () => {
   const repo = await mkdtemp(path.join(os.tmpdir(), 'bot-group-workdir-git-'));
   cleanupRepo = repo;

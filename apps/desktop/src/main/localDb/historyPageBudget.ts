@@ -1,9 +1,5 @@
-/** Soft budget for complete history records, before the tool's small envelope.
- * A single oversized record always makes progress and remains readable in full.
- * Never slice content: callers advance their native cursor at the last kept row.
- */
 export class HistoryPageBudget {
-  private bytes = 2; // array brackets
+  private bytes = 2;
   private count = 0;
 
   get full(): boolean { return this.bytes >= 64 * 1024; }

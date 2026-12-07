@@ -3,7 +3,6 @@ import { getRemoteResource } from '@/device-link/remoteResources';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from './types';
 
-/** Presentation caches never authorize the app-owned outbox to send to a companion. */
 export async function validateOutboxResourceBinding(
   invoke: RemoteInvoke, deviceId: string, sessionId: string, ref: RemoteResourceRef, locale: string,
 ) {

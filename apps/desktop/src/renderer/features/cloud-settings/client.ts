@@ -31,10 +31,6 @@ import { extractIpcError } from '@/utils/ipcError';
 export interface CloudSettingsClient {
   instance?(): Promise<CloudInstanceView>;
   upgrade?(): Promise<CloudUpgradeOperation>;
-  /**
-   * An upgrade with an unknown result was read back and found started: the next request is a new
-   * one. Until then a retry reuses the same request ID, so a late arrival cannot start a second.
-   */
   upgradeSettled?(): void;
   power?(action: 'wake' | 'sleep'): Promise<void>;
   maintenance?(change: CloudMaintenanceEdit): Promise<CloudMaintenanceView>;
@@ -66,7 +62,6 @@ function result(raw: SettingsWebResult): SettingsWebResult {
   return parsed.data;
 }
 
-/** UI adapter only. Identity, target ownership and credentials live in Main. */
 export function createCloudSettingsClient(
   deviceId: string,
   bridge: CloudSettingsRendererApi,
@@ -106,7 +101,6 @@ export function createCloudSettingsClient(
         (CLOUD_SETTINGS_DOMAINS as string[]).includes(d) &&
         !['personalization', 'gitSafety'].includes(d),
     ),
-    // Local view flags, not a new Host wire capability. Plugin launch remains unavailable.
     ...(cap.managementV1
       ? { providerAuthorization: 1, botAuthorization: 1, mcpAuthorization: 1 }
       : {}),
@@ -215,8 +209,6 @@ export function createCloudSettingsClient(
       generation++;
       session = undefined;
       connecting = undefined;
-      // Main may already have dropped the old session (a throttled heartbeat, an expired or
-      // replaced runtime); closing it is cleanup, and the new session opens either way.
       if (old) await call(() => bridge.close({ handle: old.handle })).catch(() => {});
       return connect();
     },
@@ -245,13 +237,11 @@ export function createCloudSettingsClient(
           try {
             raw = await call(() => bridge.receipt({ handle, operationId: state.operationId! }));
           } catch (receiptError) {
-            // The write may have landed; only the receipt lookup failed.
             if (receiptError instanceof Error && receiptError.message.includes('SCOPE_CHANGED'))
               throw receiptError;
             throw new Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
           }
         }
-        // The instance answered the update itself with a refusal (for example a validation error).
         const refused = answered && settingsWebResultSchema.safeParse(raw);
         if (refused && refused.success && !refused.data.ok && refused.data.code !== 'CONFLICT')
           throw new Error('CLOUD_SETTINGS_REJECTED');
@@ -274,7 +264,6 @@ export function createCloudSettingsClient(
           );
         const [saved] = await read([state.domain]).catch((error: unknown) => {
           if (error instanceof Error && error.message.includes('SCOPE_CHANGED')) throw error;
-          // Saved, but the new revision could not be read back.
           throw new Error('CLOUD_SETTINGS_CHANGED');
         });
         if (!saved || saved.status !== 'ready' || saved.revision !== receipt.revision)
@@ -290,7 +279,6 @@ export function createCloudSettingsClient(
         check();
         void bridge.cancelAuthorizations({ handle: session.handle }).catch(() => {});
       } catch {
-        /* Main owns invalidation. */
       }
     },
     close() {

@@ -7282,7 +7282,8 @@
         "allowInboundAria": "切换是否允许 {{name}} 控制本机",
         "peerControlOff": "对方未允许远程控制",
         "masterOffHint": "需先开启上方总开关",
-        "controllingThisMac": "已连接到 Cindy"
+        "controllingThisMac": "已连接到 Cindy",
+        "identityUntrustedHint": "该设备未通过 Agent-Net 身份验证，连接已被安全拦截。请在该设备的「远程连接」中重新加入 Agent-Net；如仍被拒，可先在本页移除该设备后再重新加入。"
       },
       "toast": {
         "revoked": "已撤销该设备的访问权限",
@@ -7653,7 +7654,8 @@
           "offline": "离线"
         },
         "attention": {
-          "unresponsive": "连接无响应，正在重试"
+          "unresponsive": "连接无响应，正在重试",
+          "identityUntrusted": "Agent-Net 身份未通过验证"
         },
         "relay": {
           "official": "Cindy 中转"
@@ -7964,7 +7966,12 @@
           "agentNet": "支持端到端加密（E2EE）与局域网/P2P 直连优化，延迟更低，并可查看实时连接拓扑、延迟与最近活动。",
           "deviceLink": "始终经中转服务器转发（中转链路不提供端到端加密），适用于特殊网络排查或兼容旧版设备；切换后不展示连接拓扑。",
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
-        }
+        },
+        "refused": "这台设备的 Agent-Net 身份被拒绝，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。",
+        "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedRejoin": "重新加入 Agent-Net",
+        "refusedRejoining": "正在重新加入…",
+        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。"
       },
       "sshAccess": {
         "title": "允许我的其他设备通过 SSH 连接这台电脑",
@@ -12489,6 +12496,7 @@
       "restart": "重启",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
+      "restoreFailed": "未能恢复终端输出。",
       "remoteUnavailableTitle": "远程任务暂不可用",
       "remoteUnavailableDescription": "终端目前仅适用于在此设备上运行的任务。"
     },
@@ -19503,7 +19511,9 @@
         "version-mismatch": "与服务端协议版本不一致，请升级应用后重试",
         "unstable": "本机连接反复断开又重连，远程操作可能一直超时；请检查网络，或重启 Cindy 后重试",
         "agent-net-relay-down": "本机连不上 Agent-Net 中转，正在重连；对方电脑不是直连时，远程操作会失败"
-      }
+      },
+      "identityUntrusted": "该设备未通过 Agent-Net 身份验证，已暂停同步；请在该设备重新加入 Agent-Net",
+      "openRemoteSettings": "去设置处理"
     },
     "common": {
       "openFolderFailed": "打开文件夹失败",
@@ -19693,7 +19703,8 @@
         "deselect": "取消勾选",
         "menuTrigger": "任务范围",
         "selectedCount_one": "{{count}} 台机器",
-        "selectedCount_other": "{{count}} 台设备"
+        "selectedCount_other": "{{count}} 台设备",
+        "tasksIdentityUntrusted": "{{device}} 未通过 Agent-Net 身份验证，已拒绝连接；请在该设备的「远程连接」中重新加入 Agent-Net"
       },
       "pinned": "置顶",
       "pinnedToggleExpand": "展开置顶",
@@ -23389,7 +23400,8 @@
       "remoteDirLabel": "{{device}} 上的工作目录",
       "remoteDirChat": "对话",
       "remoteDirPath": "指定目录",
-      "remoteDirChatHint": "在 {{device}} 上创建对话任务，不绑定项目。",
+      "remoteDirChatHint": "Worker 会在 {{device}} 上用一个自己的新目录工作，不改动任何项目。",
+      "remoteDirProjectHint": "将直接在 {{device}} 的 {{project}} 里修改。其他电脑上暂不支持为 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上检查；不存在时报错，不会换成这台电脑的目录。",
       "remoteDirInvalid": "请输入 {{device}} 上的绝对路径。",
       "errors": {

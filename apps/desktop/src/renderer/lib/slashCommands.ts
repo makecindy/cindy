@@ -1,21 +1,3 @@
-/**
- * Slash command palette helper —— ChatInput `/` 三源汇总 + dispatch。
- *
- * 三源 (palette refactor) :
- *   - desktop       : main 进程 DesktopCommandRegistry, 通过 IPC 拉取
- *   - agent-builtin : agent 子类硬编码白名单, 通过 IPC 拉取
- *   - agent-skill   : agent 用户/项目目录扫描, 通过 IPC 拉取
- *
- * 三者合并成 UnifiedCommand[] 给 SlashCommandPalette 渲染。
- * dispatch 时按 cmd.kind 分流:
- *   - 'desktop'        → executeDesktopCommand IPC (main 那边广播 DESKTOP_COMMAND_TRIGGERED)
- *   - 'agent-builtin'  → 当 prompt 前缀 send 给当前 session
- *   - 'agent-skill'    → 同 agent-builtin
- *
- * 模块本身 UI-agnostic, 不依赖 React; SlashCommandPalette / ChatInput / CCAgentSessionView
- * 各自消费这里的纯函数, 方便单测。
- */
-
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
@@ -30,8 +12,6 @@ import { createLogger } from '@/lib/logger';
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 
 const log = createLogger('SlashCommands');
-// Diagnostics only: retain at most 256 name/kind conflicts per renderer lifetime.
-// Once full, suppress new conflicts too rather than evicting and repeating old warnings.
 const warnedCommandConflicts = new Set<string>();
 const shadowedUnavailableSkillsByCommands = new WeakMap<UnifiedCommand[], Set<string>>();
 
@@ -44,7 +24,6 @@ export interface HelpCardCommand {
   builtIn?: boolean;
 }
 
-/** Preserve Main-attested built-in identity when commands enter a persisted help card. */
 export function commandsForHelpCard(commands: readonly UnifiedCommand[]): HelpCardCommand[] {
   return commands.map((command) => ({
     name: command.name,
@@ -55,8 +34,6 @@ export function commandsForHelpCard(commands: readonly UnifiedCommand[]): HelpCa
 }
 
 export const PI_RUNTIME_SKILL_RETRY_DELAYS_MS = [
-  // Pi capture can take four 5s requests plus 4s, 10s and 20s backoff.
-  // Keep early cold starts responsive, then sample sparsely through the full chain.
   100, 250, 500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_000,
 ] as const;
 
@@ -83,10 +60,6 @@ export function slashCommandInvocationName(command: UnifiedCommand): string {
     : command.name;
 }
 
-/**
- * Palette / composer keep the human name (`/git`). Rewrite only at dispatch so
- * Pi receives the runtime alias (`/skill:git`) without leaking it into the UI.
- */
 export function rewriteAgentSkillInvocationForDispatch(
   message: string,
   command: UnifiedCommand | undefined,
@@ -104,7 +77,6 @@ export function rewriteAgentSkillInvocationForDispatch(
   return `${message.slice(0, leading.start)}/${command.runtimeCommandName}${message.slice(leading.end)}`;
 }
 
-/** Rewrite `/git` → `/skill:git` even when the skill is still `discovered`. */
 export function rewritePiSkillAliasFromCommand(
   message: string,
   command: UnifiedCommand | undefined,
@@ -121,7 +93,6 @@ export function rewritePiSkillAliasFromCommand(
   return `${message.slice(0, leading.start)}/${command.runtimeCommandName}${message.slice(leading.end)}`;
 }
 
-/** First-message / worktree send paths that skip SessionView dispatch. */
 export async function rewritePiSkillMessageForSend(params: {
   agentKind: AgentKind;
   message: string;
@@ -139,7 +110,6 @@ export async function rewritePiSkillMessageForSend(params: {
     : rewriteAgentSkillInvocationForDispatch(params.message, hit);
 }
 
-/** Preserve a routed built-in choice when the user changes the draft's engine or computer. */
 export async function rewriteBuiltInSkillDraftForSend(params: {
   message: string;
   intent: BuiltInSkillDraftIntent;
@@ -150,7 +120,6 @@ export async function rewriteBuiltInSkillDraftForSend(params: {
 }): Promise<string | null> {
   const leading = leadingSlashInvocation(params.message);
   if (!leading || leading.name !== params.intent.commandName) return params.message;
-  // SSH has no Cindy built-in catalog. Never resolve that task against local files.
   if (params.remoteHostId) return null;
   const commands = await loadAllCommands(params.agentKind, params.workingDir, {
     forceReload: true,
@@ -166,10 +135,6 @@ export async function rewriteBuiltInSkillDraftForSend(params: {
   return `${params.message.slice(0, leading.start)}/${slashCommandInvocationName(skill)}${params.message.slice(leading.end)}`;
 }
 
-/**
- * Rebase persisted/render-only inline ranges after the leading slash-command
- * token grows or shrinks during runtime alias rewriting.
- */
 export function rebaseInlineRangesAfterSlashCommandRewrite<T extends { start: number; end: number }>(
   ranges: readonly T[],
   originalMessage: string,
@@ -191,13 +156,11 @@ export function rebaseInlineRangesAfterSlashCommandRewrite<T extends { start: nu
   }));
 }
 
-/** First available command index, or 0 when nothing is available/present. */
 export function firstAvailableSlashCommandIndex(commands: readonly UnifiedCommand[]): number {
   const index = commands.findIndex((command) => !isSlashCommandUnavailable(command));
   return index >= 0 ? index : 0;
 }
 
-/** Move with wraparound while skipping unavailable discovered project skills. */
 export function nextAvailableSlashCommandIndex(
   commands: readonly UnifiedCommand[],
   current: number,
@@ -220,7 +183,6 @@ export interface SlashCommandRosterState {
   commands: UnifiedCommand[];
 }
 
-/** Stable empty roster for initial and cross-context renders. */
 export const EMPTY_SLASH_COMMANDS: UnifiedCommand[] = [];
 
 export function beginSlashCommandRosterLoad(
@@ -256,24 +218,6 @@ export function isSlashCommandRosterReady(
   );
 }
 
-// device-link 远程会话下 desktop 命令**全量可用**:业务语义在「会话归属设备」的命令
-// (/goal /learn /cmd)由控制端 main(commands/builtins.ts)按 ctx.deviceId 经隧道路由
-// 到被控端对应 channel(maker:goal:* / learn:* / desktop-cmd:run,均在 REMOTE_INVOKE_ALLOWLIST);
-// 纯控制端 UI 命令(/help /clear /workflows /jump-session /issue)本就与会话归属无关。
-// 正常会话由 agent-skill /learn 覆盖兼容入口；SSH 无法扫描远端 Skill 时保留 Desktop 路由。
-// 历史上这里有一张 DEVICE_LINK_UNAVAILABLE 黑名单(goal/learn,reviewer #354 / Codex #483
-// 时代控制端还没有隧道路由)—— 隧道链路打通后已删除;被控端版本过旧不支持对应 channel 时,
-// main 会广播 error: 'remote-unsupported',renderer toast 提示,不再静默剔除命令。
-
-/**
- * 合并三源 → UnifiedCommand[]。
- * 优先级 (同名时谁覆盖谁) : agent-skill > desktop > agent-builtin。
- *   - agent-skill 排第一;同名时 Main 验证过的 Cindy 内置 Skill 优先。
- *   - desktop 第二: app 内置功能 (/help, /clear)
- *   - agent-builtin 兜底: agent 自带 (/compact)
- *
- * Skill 类目内 Cindy 内置项优先，其余按 name 字母序；不同类目按上述优先级排。
- */
 export function mergeCommands(
   desktop: UnifiedCommand[],
   agentBuiltin: UnifiedCommand[],
@@ -296,7 +240,6 @@ export function mergeCommands(
   ];
   for (const tier of tiers) {
     for (const cmd of tier) {
-      // A palette selection distinguishes a window command from a same-name Agent command.
       const key = hostClientMode && isWindowSlashCommand(cmd.name)
         ? `${cmd.kind === 'desktop' ? 'desktop' : 'agent'}:${cmd.name.toLowerCase()}`
         : cmd.name;
@@ -352,25 +295,12 @@ export function hasUnavailableProjectSkillPreview(commands: UnifiedCommand[]): b
 export interface PluginSkillSetupPaletteEntry {
   skillName: string;
   description: string;
-  /** Short row tag, e.g. "needs install". */
   meta?: string;
-  /**
-   * The plugin is installed but unusable in this project, so the Skill linked from its global install
-   * would only fail here: this row takes that command's place. (A same-named Skill of the user's own is
-   * hidden from the list too, but typing its name still runs it.)
-   */
   replacesInstalled?: boolean;
 }
 
 const pluginSkillSetupCommands = new WeakMap<UnifiedCommand, string>();
 
-/**
- * Palette-only rows for plugin Skills whose plugin is not usable yet. They go
- * after every real command and, unless the entry says its installed Skill is
- * unusable here (`replacesInstalled`), only when no command of that name exists,
- * so a real Skill wins. Keep them out of the decoration roster and dispatch:
- * they are a setup entry, not a sendable command.
- */
 export function addPluginSkillSetupCommands(
   commands: UnifiedCommand[],
   entries: readonly PluginSkillSetupPaletteEntry[],
@@ -393,7 +323,6 @@ export function addPluginSkillSetupCommands(
   return extra.length > 0 ? [...commands, ...extra] : commands;
 }
 
-/** The Skill a palette row would set up, or undefined for ordinary commands. */
 export function pluginSkillSetupName(command: UnifiedCommand): string | undefined {
   return pluginSkillSetupCommands.get(command);
 }
@@ -403,7 +332,6 @@ export interface SlashCommandBuddy {
   name: string;
 }
 
-/** The host uses the sanitized folder name for the native buddy Skill namespace. */
 export function buddySkillLabel(command: UnifiedCommand, buddy?: SlashCommandBuddy): string | undefined {
   if (!buddy || command.kind !== 'agent-skill' || command.source !== 'skill') return undefined;
   const folder = teammateFolderName(buddy.id);
@@ -414,12 +342,6 @@ export function buddySkillLabel(command: UnifiedCommand, buddy?: SlashCommandBud
   return buddyName ? `${buddyName}:${skillName}` : skillName;
 }
 
-/**
- * 包含过滤(case-insensitive); 精确匹配优先,其次是前缀匹配,最后是普通包含匹配。
- *
- * `/`、`$` 两类命令都复用这套筛选，输入命令中间的关键词也能命中，
- * 与 `@` 资源面板的搜索体验保持一致。
- */
 export function filterSlashCommands(
   commands: UnifiedCommand[],
   query: string,
@@ -433,8 +355,6 @@ export function filterSlashCommands(
   };
   const filtered = commands
     .map((command, index) => {
-      // 插件指令同名时 name 带隐藏的 `/slug`,菜单只显示 label:按两者中更好的一个排序,
-      // 输入显示名算精确匹配,输入完整限定指令也照常命中。
       const ranks = [rankOf(command.name)];
       if (command.kind === 'agent-skill' && command.runtimeCommandName) {
         ranks.push(rankOf(command.runtimeCommandName));
@@ -464,7 +384,6 @@ interface PendingSkillList {
 }
 const pendingSkillLists = new WeakMap<object, Map<string, PendingSkillList>>();
 
-/** Share only outstanding reads; edits and activation changes remain live. */
 function loadPendingSkills(
   key: string,
   forceReload: boolean,
@@ -483,8 +402,6 @@ function loadPendingSkills(
     flight.queued = false;
     return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false });
   };
-  // Changes during a read need one fresh scan. Further notifications can join
-  // that scan until it starts, including when the preceding read fails.
   const flight: PendingSkillList = {
     queued: !!existing,
     result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false })).finally(() => {
@@ -495,31 +412,14 @@ function loadPendingSkills(
   return flight.result;
 }
 
-/**
- * 拉三路 IPC, 合并成 UnifiedCommand[]。
- *
- * - 任何一路失败按空列表处理(已在 main 端做 try/catch + 返回 success:false), 不阻塞 palette。
- * - workingDir 为空时 Claude 仍扫描全局 skills。
- * - SSH remote 由 opts.skipAgentSkills 显式禁用扫描,避免读取控制端本机 skills。
- */
 export async function loadAllCommands(
   agentKind: AgentKind,
   workingDir: string | null | undefined,
   opts?: {
-    /** False while an existing task is still resolving its engine and scope. */
     contextReady?: boolean;
     forceReload?: boolean;
     skipAgentSkills?: boolean;
-    /**
-     * Leave out the built-in Harness's own commands. Plugin engines (docs/plans/acp-plugin-bridge.md)
-     * read `/…` themselves, so offering Claude Code / Codex / Pi commands there would be wrong.
-     */
     skipAgentCommands?: boolean;
-    /**
-     * List the Skills the plugin engine on the listing computer expands (`maker:list-agent-skills` as
-     * `acp`, maker-core `acp/skill-invocation.ts`), listed and sent by their human name. Computers
-     * without that support return no Skills, as their engines would not expand them.
-     */
     pluginEngineSkills?: boolean;
     sessionId?: string;
     allowManagedPiPackagePreview?: boolean;
@@ -530,17 +430,12 @@ export async function loadAllCommands(
   if (opts?.contextReady === false) return [];
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
   const { maker: api, hostClientMode } = window.electronAPI;
-  // 用 unknown[] 收口三源的不同原生形状(隧道返 unknown、本地返各自命令/技能类型),
-  // 末尾统一 `as UnifiedCommand[]`(与改造前同款收口)。
   type CmdRes = {
     success: boolean;
     commands?: unknown[];
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
 
-  // device-link「以被控端为准」:agent-builtin / agent-skill 是被控端**该会话**的能力,远程时经隧道
-  // 从被控端读(channel 已 allowlist,workingDir 是被控端路径,扫描在被控端跑正确)。
-  // desktop 命令**始终本地** —— 它是控制端 app 的 UI 动作(execute-desktop-command 不可隧道,见 D2)。
   const desktopP: Promise<CmdRes> = api.listDesktopCommands(
     deviceId ? { deviceId } : undefined,
   ).catch(() => ({ success: false }));
@@ -596,9 +491,6 @@ export async function loadAllCommands(
     ? skills.filter((command) =>
         command.name.toLowerCase() !== 'learn' || !isCindyOfficialSlashCommand(command))
     : skills;
-  // Learn 已迁成可开关的官方 Skill。本地/Device Link 能读 Skill 清单时只展示
-  // 实际可用的 agent-skill；SSH 显式跳过扫描、扫描失败或尚未发现 Skill 时，
-  // 保留仍可路由 Learn host 的 Desktop 兼容入口。
   const hasAvailableLearnSkill = agentSkill.some((command) => (
     command.name.toLowerCase() === 'learn' && !isSlashCommandUnavailable(command)
   ));
@@ -609,11 +501,6 @@ export async function loadAllCommands(
   return mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
 }
 
-/**
- * A Pi runtime catalog may finish after the palette/dispatch snapshot was
- * created. Recheck desktop hits before executing them so a newly loaded
- * same-name project skill keeps command ownership.
- */
 export async function reconcilePiRuntimeCommandForDispatch(params: {
   agentKind: AgentKind;
   sessionId?: string;
@@ -645,9 +532,6 @@ export async function reconcilePiRuntimeCommandForDispatch(params: {
 export async function reconcilePiRuntimeCommandForSessionDispatch(
   params: Parameters<typeof reconcilePiRuntimeCommandForDispatchWithRetry>[0] & { prepareMissing?: boolean; onCatalogUnavailable?: () => never },
 ): Promise<{ command: UnifiedCommand | undefined; commands: UnifiedCommand[] }> {
-  // Refresh the preview first: a cold cache may not yet contain the project
-  // skill. Unknown text and ordinary Desktop commands must not start Pi just
-  // because the caller can now prepare a runtime.
   const initial = await reconcilePiRuntimeCommandForDispatch(params);
   if (params.agentKind !== 'pi' || !params.sessionId) return initial;
   if (params.runtimeCatalogSettled?.()) {
@@ -721,30 +605,14 @@ export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
   return result;
 }
 
-/**
- * Dispatch context —— 调用方(handleSend)透传 session 上下文给 main。
- * desktop 命令的 execute 拿到这些信息决定怎么响应。
- */
 export interface DispatchContext {
   sessionId?: string;
   remoteHostId?: string;
   workingDir?: string;
-  /** `/name args...` 中 name 后面的剩余文本; 没有则空串。 */
   args?: string;
-  /** device-link 远程会话的归属设备 id(本机会话缺省)。main 侧 /goal /learn /cmd
-   *  据此把业务体经隧道路由到被控端执行。 */
   deviceId?: string;
 }
 
-/**
- * Dispatch 一条命中的命令 ——
- *   - 'desktop'        → executeDesktopCommand IPC, 不 send 给 agent
- *   - 'agent-builtin'  → 调 sendToAgent 把 `/name args` 当 prompt 前缀发出去
- *   - 'agent-skill'    → 同 agent-builtin
- *
- * 返回 'handled-locally' 表示已处理(调用方应阻止默认 send 行为);
- * 返回 'forward-to-agent' 表示让调用方继续走默认 send 路径。
- */
 export type DispatchResult = 'handled-locally' | 'forward-to-agent';
 
 export async function dispatchCommand(
@@ -767,6 +635,5 @@ export async function dispatchCommand(
     }
     return 'handled-locally';
   }
-  // agent-builtin / agent-skill —— 让调用方把原文 send 出去, 自己不动
   return 'forward-to-agent';
 }

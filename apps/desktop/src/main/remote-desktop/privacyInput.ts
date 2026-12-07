@@ -35,8 +35,6 @@ export function resolveLinuxX11PrivacyInputScript(options?: {
     : path.join(options?.appPath ?? app.getAppPath(), 'native', 'remote-desktop', LINUX_X11_PRIVACY_SCRIPT);
 }
 
-/** Probe native X11 XInput2 physical-input isolation readiness. Positive probes
- * are cached for the session; failed probes retry on subsequent checks. */
 export function readLinuxX11PrivacyInputSupport(
   probe?: (script: string) => Promise<string>,
 ): Promise<boolean> {
@@ -71,11 +69,6 @@ export interface PrivacyInputMonitor {
   stop(): Promise<void>;
 }
 
-/** The existing signed helper runs in a separate, mask-owned observation mode.
- * Only fixed status words cross stdout; no key, text or pointer data leaves it.
- * Native hooks consume the initiating physical input, then fence injected input
- * before the local dialog opens. EOF/watchdog always unhooks.
- */
 export async function watchPrivacyInput(
   localInput: () => void,
   failed: () => void,
@@ -83,9 +76,7 @@ export async function watchPrivacyInput(
     resolveBinary: () => Promise<string>;
     spawn: (binary: string) => ChildProcessWithoutNullStreams;
   },
-  /** Physical pointer movement (never a lock trigger): the screen's notice brightens. */
   pointer: () => void = () => {},
-  /** Native X11 window IDs of the privacy masks (kept above popups via SubstructureNotify). */
   maskWindowIds: readonly number[] = [],
 ): Promise<PrivacyInputMonitor> {
   const effectiveRuntime = runtime ?? {
@@ -111,7 +102,6 @@ export async function watchPrivacyInput(
         : spawn(binary, ['--privacy-input'], { stdio: 'pipe', windowsHide: true }),
   };
   const child = effectiveRuntime.spawn(await effectiveRuntime.resolveBinary());
-  // Process close proves the OS has removed its hooks, unlike merely sending EOF.
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   let stopped = false;
   let buffer = '';
@@ -184,33 +174,18 @@ export async function watchPrivacyInput(
 }
 
 export interface AwayGuardInputMonitor extends PrivacyInputMonitor {
-  /** Ask the helper to lock now. Resolves true only once the OS reported the lock. */
   lock(): Promise<boolean>;
-  /** Best-effort synchronous lock request for app shutdown; the helper also locks on EOF. */
   lockOnExit(): void;
 }
 
-/** `--away-guard`: the helper itself turns physical input or a dead Main into the system
- * lock; a slow Main does not lock. `stop()` releases it without a lock (the screen is
- * already locked, or remote desktop takes over the display). `ended` runs once: on the
- * confirmed lock, or when the helper is gone. The helper stops reading input as soon
- * as the lock is up and then exits.
- */
 export async function watchAwayGuardInput(
-  /**
-   * `failure` is the helper's fixed word when it reported an unconfirmed lock, or
-   * `unconfirmed` when it was asked to lock and went away without confirming it. No
-   * failure and no lock: it went away without being asked (crashed, killed).
-   */
   ended: (locked: boolean, failure?: string) => void,
-  /** Fixed word naming what made the helper lock (key, click, heartbeat, …), for logs. */
   lockingBecause: (reason: string) => void = () => {},
   runtime = {
     resolveBinary: resolveDesktopInputBinary,
     spawn: (binary: string): ChildProcessWithoutNullStreams =>
       spawn(binary, ['--away-guard'], { stdio: 'pipe', windowsHide: true }),
   },
-  /** Physical pointer movement (never a lock trigger): the screen's notice brightens. */
   pointer: () => void = () => {},
 ): Promise<AwayGuardInputMonitor> {
   const child = runtime.spawn(await runtime.resolveBinary());
@@ -221,7 +196,6 @@ export async function watchAwayGuardInput(
   }));
   let locked = false;
   let failure: string | undefined;
-  /** Main asked for the lock; gone without confirming it, that lock failed. */
   let lockRequested = false;
   let watching = false;
   let reported = false;
@@ -263,8 +237,6 @@ export async function watchAwayGuardInput(
     while ((end = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, end).trim();
       buffer = buffer.slice(end + 1);
-      // Old Windows helpers treat unknown switches as ordinary input mode and
-      // also print ready; require a mode-specific acknowledgement before masking.
       if (line === (process.platform === 'win32' ? 'away-ready' : 'ready')) {
         settleReady?.();
       } else if (/^reason [a-z-]{1,16}$/.test(line)) {
@@ -273,7 +245,6 @@ export async function watchAwayGuardInput(
         if (!locked) pointer();
       } else if (/^lock-failed( [a-z-]{1,16})?$/.test(line)) {
         failure = line.slice('lock-failed '.length) || 'unknown';
-        // macOS exits after failure; Windows retains its physical-input fence.
         if (process.platform !== 'win32') finished = true;
       } else if (line === 'locked') {
         finished = true;
@@ -286,8 +257,6 @@ export async function watchAwayGuardInput(
       } else if (line === 'error' || line === 'released') {
         finished = true;
       }
-      // Windows lock-failed retains the helper and its input hooks; the bounded
-      // lock() call reports failure without removing them.
     }
   });
   void closed.then(() => {
@@ -297,15 +266,12 @@ export async function watchAwayGuardInput(
     report();
   });
   const finish = (command: 'lock' | 'release', timeoutMs: number): Promise<void> => {
-    // Once locked, the helper has stopped reading input and is exiting by itself.
     if (locked) return Promise.resolve();
     if (command === 'lock') lockRequested = true;
     write(command);
     let timer: ReturnType<typeof setTimeout>;
     const timedOut = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        // Windows keeps its physical-input hooks when locking fails. Killing it
-        // here would undo that protection while the desktop remains unlocked.
         if (process.platform === 'win32' && command === 'lock') resolve();
         else child.kill();
       }, timeoutMs);
@@ -315,8 +281,6 @@ export async function watchAwayGuardInput(
   };
   try {
     await readyPromise;
-    // Main can resume after the helper has already locked/exited. Do not publish
-    // that dead input shield or call ended before the caller has its monitor.
     if (finished) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
   } catch (error) {
     child.kill();
@@ -329,8 +293,6 @@ export async function watchAwayGuardInput(
     resume: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
     stop: () => finish('release', 2000),
     lock: async () => {
-      // A timeout returns failure; Windows keeps its hooks until confirmed lock.
-      // macOS tries the system lock, then the shortcut: about 5 s at worst.
       await finish('lock', 8000);
       return locked;
     },

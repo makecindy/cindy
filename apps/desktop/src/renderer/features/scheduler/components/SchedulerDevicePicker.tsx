@@ -1,13 +1,3 @@
-/**
- * SchedulerDevicePicker — 自动化页顶栏的「设备范围」选择器。
- * ---------------------------------------------------------------------------
- * 仅在存在可控远程设备（或当前作用域停在远程设备）时渲染；纯单机用户零额外噪音。
- * 外观对齐插件管理页的 PluginDevicePicker（secondary lg compact 胶囊 + DropdownMenu）：
- *   - 全部设备（聚合本机 + 所有在线可控远程设备）
- *   - 在线设备：本机 + 在线远程设备（图标 + 在线点 + 设备名 + 数量 / 同步态 / 失败）
- *   - 离线设备：独立分区、默认折叠，点击分组行展开（含离线与被拒设备），展开不关闭菜单
- */
-
 import { useState } from 'react';
 import { Ban, Check, ChevronDown, ChevronRight, Layers } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -76,7 +66,6 @@ export function SchedulerDevicePicker({
   const { t } = useTranslation();
   const [offlineExpanded, setOfflineExpanded] = useState(false);
 
-  // 无任何远程设备且当前在本机：不占位、不渲染。
   if (remoteDevices.length === 0 && scope === LOCAL_SCHEDULE_DEVICE) {
     return null;
   }
@@ -278,7 +267,6 @@ export function SchedulerDevicePicker({
               className="gap-1.5 text-12 font-medium text-[var(--text-tertiary)] focus:text-[var(--text-secondary)]"
               aria-expanded={offlineExpanded}
               onSelect={(event) => {
-                // 展开/收起离线设备分组时保持下拉菜单打开，方便继续查看或点选。
                 event.preventDefault();
                 setOfflineExpanded((prev) => !prev);
               }}

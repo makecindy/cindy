@@ -83,7 +83,6 @@ import { runVoiceConductorBenchmark } from './benchmark/index.js';
 
 const log = createLogger('voice-conversation');
 
-/** What a remote Desktop's voice settings page needs; the IPC channels stay local to this window. */
 export interface VoiceSettingsHostApi {
   selfPreference(botId: string): Promise<ReturnType<typeof selfVoicePreference>>;
   models(): ReturnType<VoiceConversationService['models']>;
@@ -112,7 +111,6 @@ export function getRemoteVoiceCallBridge(): RemoteVoiceCallBridge | null {
   return remoteVoiceBridge;
 }
 
-/** Status comes from the trusted main window; bound only what Main itself reads. */
 function readVoiceCallStatusUpdate(raw: unknown): VoiceCallStatusUpdate | null {
   const value = requireObject(raw);
   if (value.status === null) return { status: null };
@@ -175,13 +173,8 @@ export type VoiceConversationDictationCoordinator = {
   resumeFromDictation(): Promise<void>;
 };
 
-/**
- * Local top-level renderer only; the IPC channels are deliberately absent from device-link and plugin
- * allowlists. Model catalog and per-teammate preference are also served to the teammate settings host.
- */
 export function registerVoiceConversationIpc(deps: {
   createProvider(): Promise<AsrProvider>;
-  /** `onFiltered` runs each time the gate mutes someone else's speech. */
   createAudioGate(onFiltered: () => void): AudioGate | undefined;
   hasDictation(): boolean;
   getSettings(): VoiceInputSettings;
@@ -408,8 +401,6 @@ export function registerVoiceConversationIpc(deps: {
       observed.delete(sender);
       released();
     });
-    // A reload loses the renderer's controller without destroying its webContents.
-    // In-page routing is a separate event, so task navigation never reaches this.
     event.sender.on('did-navigate', released);
   };
   const handle = (
@@ -421,7 +412,6 @@ export function registerVoiceConversationIpc(deps: {
       try {
         return await action(event, ...args);
       } catch (error) {
-        // Do not log args or upstream errors: either can include text or secrets.
         log.warn('IPC operation failed', { operation: name });
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
@@ -525,7 +515,6 @@ export function registerVoiceConversationIpc(deps: {
       if (value !== undefined) {
         const selection = value === null ? null : normalizeVoiceConversationSelection(value);
         if (selection === undefined) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
-        // Validate explicit speed against Main's actual endpoint/model binding.
         if (selection?.speed !== undefined) resolveSpeechConnection(catalogDeps(), selection);
         patch.conversationSelections = updateCompanionVoicePreference(settings, botId, selection);
       }
@@ -666,8 +655,6 @@ export function registerVoiceConversationIpc(deps: {
   handle('set-preference', (_event, raw, value, sentencePlayback) =>
     writePreference(raw, value, sentencePlayback),
   );
-  // The settings page of a remote Desktop reads and writes the same preference through the
-  // teammate settings host. Calls, previews and audio stay on the IPC channels above.
   settingsApi = {
     models: () => service.models(),
     voices: (raw) => {
@@ -729,7 +716,6 @@ export function registerVoiceConversationIpc(deps: {
         value.inputGeneration,
       );
     } catch {
-      /* Untrusted or late frames are ignored; no payload is logged. */
     }
   });
   handle('promote-turn', (event, id, inputId) => service.promoteTurn(event.sender.id, boundedString(id, 'callId', 64), boundedString(inputId, 'inputId', 128)));
@@ -810,8 +796,6 @@ export function registerVoiceConversationIpc(deps: {
       boundedString(requestId, 'requestId', 128),
     ),
   );
-  // Opt-in isolated dev-only IPC for `pnpm benchmark:voice-conductor --cdp`.
-  // Never registered in packaged builds or normal dev sessions.
   if (
     process.env.XDT_ISOLATED === '1' &&
     process.env.CINDY_VOICE_BENCHMARK_IPC === '1' &&
@@ -901,10 +885,6 @@ export function registerVoiceConversationIpc(deps: {
             protocol: 'openai-realtime',
           });
         } catch (err) {
-          // Dev-only isolated benchmark allows testing internal/beta Gateway
-          // aliases (e.g. cindy/realtime-beta, cindy/realtime:qwen) before they
-          // appear in the public catalog, while enforcing the same URL/disabled
-          // guards as production `realtimeModels.ts`.
           if (
             !/^cindy\/[A-Za-z0-9._:-]{1,96}$/.test(modelId) ||
             !cDeps.gatewayAllowed ||

@@ -3,9 +3,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthRefreshBackoff } from '../authRefreshBackoff';
 
-// Execute the production admission path with a controlled in-flight network result.
-// This reproduces a relay recovery signal arriving before the old refresh fails,
-// without importing Electron or accessing real credentials.
 const source = ts.createSourceFile(
   'authManager.ts',
   readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8'),
@@ -104,8 +101,6 @@ describe('network recovery during an in-flight refresh', () => {
 });
 
 describe('runtime auth refresh backoff', () => {
-  // 2026-10-29: a fleet-wide outage must not synchronize all clients on a
-  // fixed retry interval or on the same Retry-After deadline (unit, fake time).
   it('spreads clients across the retry window, including after a common server deadline', () => {
     const clients = [0, 0.25, 0.5, 0.75, 0.999].map(
       (random) =>
@@ -198,8 +193,6 @@ describe('runtime auth refresh backoff', () => {
   });
 });
 
-// Unit: the 401 exception requires new evidence for each quick attempt, remains
-// jittered/capped, and retains its tier when the ordinary offline retry takes over.
 describe('401 quick retry deadlines', () => {
   it.each([0, 0.5, 0.999])('caps evidence-driven retries without automatically rearming them (random=%s)', fraction => {
     let now = 1_000_000;
@@ -221,8 +214,6 @@ describe('401 quick retry deadlines', () => {
       expect(backoff.serverRejectedToken(1)).toBe(false);
       expect(backoff.runtimeRemaining(1)).toBe(delay);
     }
-    // Let the last quick attempt fail, then the ordinary long retry fail. Its
-    // backoff advances normally, while the quick tier remains at the 60s cap.
     now += backoff.runtimeRemaining(1);
     backoff.startRuntimeAttempt(1);
     backoff.defer(1, undefined, true);

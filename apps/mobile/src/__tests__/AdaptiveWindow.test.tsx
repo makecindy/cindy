@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Component: Android fold bridge -> shared geometry. Existing pure geometry
-// tests cannot detect lost native events, stale bounds after rotation/IME resize,
-// or safe-area updates being overwritten by an Android snapshot.
 import { act, createElement, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -68,9 +65,6 @@ it('drops stale bounds during window resize and accepts the next local-dp snapsh
   expect(latest.regions).toEqual([rotated]);
 });
 
-// Unit regression: Duo rotation used a 320pt fallback column before the real
-// 455.5pt fold arrived. Android-only stale-bounds coverage cannot catch this.
-// Drive the real provider with both orders of the two independent native events.
 it.each(['dimensions-first', 'geometry-first'])('keeps the iOS layout snapshot coherent (%s)', (order) => {
   (Platform as any).OS = 'ios';
   render();
@@ -95,7 +89,6 @@ it.each(['dimensions-first', 'geometry-first'])('keeps the iOS layout snapshot c
   }
   expect(latest).toEqual(landscape);
   expect(sessionPaneLayout(latest).sidebarWidth).toBe(455.5);
-  // Insets arriving separately must not roll back the native chrome/regions.
   fixture.insets = { top: 44, bottom: 34, left: 0, right: 0 };
   render();
   expect(latest).toEqual(landscape);

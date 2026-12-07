@@ -1,15 +1,3 @@
-/**
- * Keys and SSH step of new-computer setup (docs/product-rules/new-device-setup-migration.md).
- *
- * Other computer (`handleSetupTransfer`): nothing is read or changed until a person there allows
- * the request; the prompt names the requesting computer, every key and server by this computer's
- * own names, and a six-digit code the new computer shows too. Keys are sealed for that request
- * only (ephemeral X25519 + HKDF-SHA256 + AES-256-GCM); SSH runs over the connections it already
- * has. The relay that routes the request remains a trust root, as for plugin sign-in.
- *
- * New computer (`requestSetupTransfer`): makes the request key, shows the code, opens the reply
- * and bounds it. Writing happens in `transferApply.ts`.
- */
 import {
   createCipheriv,
   createDecipheriv,
@@ -50,7 +38,6 @@ import {
 const INFO = 'cindy-setup-transfer-v1';
 const SKILL_GRANT_TTL_MS = 5 * 60_000;
 
-/** The six digits both computers show for one request key. */
 export function setupTransferConfirmCode(publicKey: string): string {
   const digest = createHash('sha256').update(`${INFO}:${publicKey}`).digest();
   return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, '0');
@@ -157,7 +144,6 @@ export class SetupTransferBox {
   }
 }
 
-/** What the person on the other computer is asked to allow, in that computer's own names. */
 export interface SetupTransferPrompt {
   requester: string;
   code: string;
@@ -167,19 +153,13 @@ export interface SetupTransferPrompt {
 }
 
 export interface SetupTransferSourceDeps {
-  /** Signed-in account scope; null while signed out or switching. */
   ownerKey(): string | null;
-  /** Name of the asking computer on this account, or null when it is not one of them. */
   requesterName(controllerDeviceId: string): Promise<string | null>;
-  /** Names of the items this computer actually has, for the prompt. */
   describeSecrets(request: SetupTransferSecretsRequest): Promise<string[]>;
   describeSshHosts(hosts: readonly string[]): Promise<string[]>;
-  /** Names of requested local skills this computer actually has, for the prompt. */
   describeSkills?(names: readonly string[]): Promise<string[]>;
-  /** Packs one approved local skill into a deterministic zip archive (<= 10 MiB). */
   packSkill?(name: string): Promise<{ buffer: Buffer; sha256: string }>;
   sshKeyFingerprint(publicKey: string): string | null;
-  /** Resolves true only when a person allowed it; false on refusal or after `timeoutMs`. */
   confirm(prompt: SetupTransferPrompt, timeoutMs: number): Promise<boolean>;
   collectSecrets(request: SetupTransferSecretsRequest): Promise<SetupSecretBundle>;
   authorizeSsh(request: SetupTransferSshRequest): Promise<SetupTransferSshResult[]>;
@@ -205,7 +185,6 @@ function transferError(code: string): Error {
   return new Error(code);
 }
 
-/** Other computer: one request at a time, nothing before the person's answer. */
 export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
   let pending = false;
   let activeGrant: ActiveSkillGrant | null = null;
@@ -363,7 +342,6 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
         SETUP_TRANSFER_CONFIRM_MS,
       );
       if (!allowed) throw transferError('SETUP_TRANSFER_DECLINED');
-      // The account may have changed while the prompt was open.
       if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
       clearGrant();
       const skillResults = request.skills
@@ -374,9 +352,6 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
                 : { name, outcome: 'failed', code: 'SKILL_NOT_FOUND' },
           )
         : undefined;
-      // Start the short-lived skill grant TTL only after reply() finishes (including slow SSH
-      // authorization on the source computer), and leave no dangling grant if reply() fails or
-      // the signed-in account switches while authorizing SSH.
       const transferReply = await reply(request, deps, skillResults);
       if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
       if (skills.length > 0) {
@@ -422,13 +397,10 @@ export interface SetupTransferOutcome {
   secrets: SetupSecretBundle | null;
   ssh: SetupTransferSshResult[] | null;
   skills?: SetupTransferSkillResult[] | null;
-  /** Downloads, decrypts and SHA-256-verifies one approved local skill zip archive. */
   fetchSkillArchive?(skillName: string): Promise<Buffer>;
-  /** Best-effort cleanup of the source's short-lived skill transfer grant. */
   finishSkills?(): Promise<void>;
 }
 
-/** New computer: `onCode` runs before the other computer is asked, so the code is on screen first. */
 export async function requestSetupTransfer(
   deps: SetupTransferClientDeps,
   input: {

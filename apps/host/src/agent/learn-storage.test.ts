@@ -1,8 +1,3 @@
-/*
- * Host storage ports, with the shared run store and the native SQLite client.
- * Tier: Host regression. Boundaries are crossed explicitly while fs or SQL is
- * suspended on a promise, including an A → B → A account-generation change.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

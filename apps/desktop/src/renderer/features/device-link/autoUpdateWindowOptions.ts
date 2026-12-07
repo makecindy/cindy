@@ -43,7 +43,6 @@ export function deserializeAutoUpdateWindow(value: string): AutoUpdateWindow | n
   return null;
 }
 
-/** Shared update-window picker options for Settings → About and the remote Device Update dialog. */
 export function buildAutoUpdateWindowOptions(
   t: TFunction,
   currentWindow: AutoUpdateWindow | null | undefined,

@@ -38,12 +38,6 @@ export const DEFAULT_VOICE_INPUT_REFINER_PROVIDER_KIND = DEFAULT_UTILITY_MODEL_P
 export const DEFAULT_VOICE_INPUT_REFINER_MODEL = DEFAULT_UTILITY_MODEL;
 export const DEFAULT_VOICE_INPUT_REFINER_PROVIDER_CHAIN = DEFAULT_UTILITY_MODEL_PROVIDER_CHAIN;
 
-/**
- * The auxiliary chain may contain an exact catalog pin whose model is not in
- * the static utility profile table yet (for example a newly released Cindy
- * Gateway model). Keep that pin as the runtime identity so voice refinement
- * does not silently replace it with a different model.
- */
 export type VoiceInputRefinerCatalogProviderKind = string & {
   readonly __voiceInputRefinerCatalogProviderKind: unique symbol;
 };
@@ -73,10 +67,6 @@ function catalogVoiceRefinerProfile(
   const transport: VoiceInputRefinerTransport = isCodexResponses
     ? 'codex-responses'
     : 'litellm-chat-completions';
-  // Catalog pins are intentionally kept as the runtime identity, but known
-  // models should still use the static quote already used by the matching
-  // utility transport. Unknown catalog models remain unpriced rather than
-  // pretending that a reference quote is a live Gateway price.
   const pricing = getUtilityModelProfiles().find(
     (profile) => profile.transport === transport
       && profile.model.trim().toLowerCase() === route.model.trim().toLowerCase(),

@@ -69,18 +69,26 @@ const appStatus = object({
 });
 
 const opened = object({ opened: boolean });
+const json = { type: 'json' } as const;
+const read = object({ method: enumText('get_pr_status', 'get_pr_details', 'get_pr_changes'), args: json });
+const queries = { type: 'array', items: json, maxItems: 100 } as const;
+const results = { type: 'array', items: json, maxItems: 10 } as const;
+const statusOptions = optional(object({ refresh: optional(boolean) }));
 
-/** Host-owned GitHub App/setup/token operations. All entries are local-api only. */
 export const GIT_GITHUB_IPC: readonly HostIpcEntry[] = [
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-app:access', params: [], result: appAccess, timeoutMs: 20_000 },
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-app:connect', params: [], result: opened, timeoutMs: 30_000, awaitsAcceptedWork: true },
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-app:disconnect', params: [], result: appStatus, timeoutMs: 20_000 },
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-app:install', params: [], result: opened, timeoutMs: 20_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-app:status', params: [], result: appStatus, timeoutMs: 20_000 },
+  { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-item:resolve', params: [bounded(140), integer], result: json, timeoutMs: 20_000 },
+  { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-read', params: [read], result: json, timeoutMs: 60_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-setup:cancel', params: [], result: setupState, timeoutMs: 20_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-setup:connection', params: [], result: connection, timeoutMs: 20_000 },
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-setup:start', params: [setupStart], result: setupState, timeoutMs: 20_000, awaitsAcceptedWork: true },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-setup:status', params: [], result: setupState, timeoutMs: 5_000 },
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-star:add', params: [], result: { ...boolean, nullable: true }, timeoutMs: 15_000 },
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-star:check', params: [], result: { ...boolean, nullable: true }, timeoutMs: 15_000 },
+  { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:mr-status', params: [queries, statusOptions], result: results, timeoutMs: 30_000 },
+  { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:pr-status', params: [queries, statusOptions], result: results, timeoutMs: 30_000 },
 ];

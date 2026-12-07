@@ -7,10 +7,6 @@ import { fontWeight, lineHeight, typeScale } from '@/theme/tokens';
 import { buildMobileChatErrorExplain } from './chatErrorExplain';
 import { NoticeExplainSheet } from './NoticeExplainSheet';
 
-/**
- * 未完成回复提示行（对齐桌面 FailedSamplingNotice）：点击弹出底部说明面板，
- * 解释为何保留了半截回复以及如何继续。
- */
 export function FailedSamplingNotice() {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);

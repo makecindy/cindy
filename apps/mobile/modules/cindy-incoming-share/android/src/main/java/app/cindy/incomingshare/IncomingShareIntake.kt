@@ -11,7 +11,6 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** Closing a provider stream can unblock read(); a cancelled share must not hold later shares. */
 class IncomingShareCancellation {
   private val cancelled = AtomicBoolean(false)
   private val activeStream = AtomicReference<InputStream?>(null)
@@ -34,9 +33,8 @@ class IncomingShareCancellation {
 
   private fun closeActiveStream() {
     val stream = activeStream.getAndSet(null) ?: return
-    // Provider close() may itself block; never run it on the Activity UI thread.
     Thread({
-      try { stream.close() } catch (_: Exception) { /* The worker observes cancellation. */ }
+      try { stream.close() } catch (_: Exception) { }
     }, "CindyShareClose").apply { isDaemon = true }.start()
   }
 }
@@ -64,17 +62,6 @@ sealed class IntakeResult {
   data class Failed(val reason: String) : IntakeResult()
 }
 
-/**
- * Pure, JVM-testable intake engine for Android ACTION_SEND / ACTION_SEND_MULTIPLE shares.
- *
- * Enforces:
- * - MAX_ITEMS = 20 stream limit (matching iOS & MOBILE_MAX_ATTACHMENTS)
- * - Private app-directory exfiltration fence on file:// URIs
- * - Zero network fetching of shared URLs
- * - Strict filename sanitization (no path traversal, control chars, or dot names)
- * - 64 KB streaming copy with cancellation checks and magic-byte/MIME/extension classification
- * - All-or-nothing rollback on any item failure or user cancellation
- */
 object IncomingShareIntake {
   const val MAX_ITEMS = 20
   const val MAX_COPY_BYTES = 2L * 1024 * 1024 * 1024
@@ -169,7 +156,6 @@ object IncomingShareIntake {
     val targetPath = try {
       candidate.canonicalFile.path
     } catch (_: Exception) {
-      // Fail closed when canonicalization fails on a file:// path.
       return true
     }
     for (dir in privateDirs) {
@@ -187,7 +173,6 @@ object IncomingShareIntake {
 
   fun sanitizeFileName(raw: String?): String {
     if (raw.isNullOrBlank()) return UUID.randomUUID().toString()
-    // Strip directory components (including DocumentProvider storage prefixes like "primary:docs/a.pdf").
     val afterSlash = raw.substringAfterLast('/').substringAfterLast('\\')
     val afterColon = if (afterSlash.contains(':')) afterSlash.substringAfterLast(':') else afterSlash
     val cleaned = buildString(afterColon.length) {
@@ -342,7 +327,6 @@ object IncomingShareIntake {
       try {
         dir.deleteRecursively()
       } catch (_: Exception) {
-        // Best-effort cleanup; expired orphan sweep handles anything left behind.
       }
     }
   }

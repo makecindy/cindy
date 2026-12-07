@@ -35,12 +35,6 @@ function isValidPort(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 65535;
 }
 
-/**
- * 固定远端端口拒收特权/知名服务端口 (<1024): 隧道保活的残留清理会定点
- * kill 占着固定端口的 sshd 会话, 若用户把端口配成 22 (SSH 服务) 等, 清理
- * 路径可能误杀系统 sshd 主服务 (review: PR #992 codex-connector P1)。
- * 高端口 (>=1024) 由用户显式指定、归属自担; 低端口一刀切拒收。
- */
 export function isAllowedAgentProxyRemotePort(v: unknown): v is number {
   return isValidPort(v) && (v as number) >= 1024;
 }
@@ -66,12 +60,8 @@ function normalizeAgentProxy(raw: unknown, log: PrefsLog): SshHostAgentProxyPref
     }
     return { enabled: v.enabled === true, mode: 'env', proxyUrl };
   }
-  // mode='tunnel' 或缺省 (旧数据迁移路径)。
   const localHost = typeof v.localHost === 'string' ? v.localHost.trim() : '';
   const localPort = typeof v.localPort === 'number' ? v.localPort : NaN;
-  // 引号与空白同样拒 (与 IPC normalizeAgentProxyInput / renderer 校验对齐,
-  // review: PR #715 copilot R8): 手编 prefs 的脏值不应在启动时被恢复成
-  // 可用 pref, 然后晚到 net.connect 才以难懂的方式失败。
   if (!localHost || /\s/.test(localHost) || localHost.includes("'") || localHost.includes('"')) {
     log.warn('invalid agentProxy.localHost in prefs — dropping (was it hand-edited?)', {
       localHost: '[redacted]',
@@ -179,8 +169,6 @@ function applyChange(current: RawPrefs, change: SshHostPrefsChange, log: PrefsLo
       const proxy = normalizeAgentProxy(patch.agentProxy, log);
       if (!proxy) throw new Error('invalid agentProxy pref: localHost/localPort malformed');
       const previous = next.agentProxy;
-      // Preserve opaque extension fields within the same proxy mode. A mode
-      // switch or explicit clear replaces the previous proxy configuration.
       next.agentProxy = isRecord(previous) && (previous.mode ?? 'tunnel') === proxy.mode
         ? { ...previous, ...proxy } : proxy;
     }
@@ -223,7 +211,6 @@ function resolvePrefsTarget(profileDir: string, strict: boolean): PrefsTarget {
     const relative = path.relative(profile, source);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
       if (strict) throw new Error('SSH preferences link points outside the profile');
-      // The embedded writer inherits the data, then replaces the profile link.
       return { destination, source, linkIdentity };
     }
     const owner = process.geteuid?.();
@@ -263,8 +250,6 @@ function writePrefs(profileDir: string, change: SshHostPrefsChange, log: PrefsLo
   const directory = fs.statSync(parent, { bigint: true });
   const stage = stageExclusiveFileSync(destination, JSON.stringify(current, null, 2), mode);
   try {
-    // A non-participating external editor may have changed the file during
-    // staging. Run this check and the admission fence next to publication.
     fs.chmodSync(stage, mode);
     assertTarget();
     const dir = fs.statSync(parent, { bigint: true });
@@ -274,15 +259,13 @@ function writePrefs(profileDir: string, change: SshHostPrefsChange, log: PrefsLo
       throw new SshHostPrefsConflictError();
     }
     options.assertWritable?.();
-    // A retry with this staged snapshot could overwrite an intervening edit.
     fs.renameSync(stage, destination);
   } finally {
-    try { fs.rmSync(stage, { force: true }); } catch { /* Temp cleanup is best effort. */ }
+    try { fs.rmSync(stage, { force: true }); } catch { }
   }
   return prefs;
 }
 
-/** The embedded Desktop retains its synchronous write entry until the handoff. */
 export function updateSshHostPrefsSync(profileDir: string, change: SshHostPrefsChange, log: PrefsLog,
   options: CommitOptions = {},
 ): SshHostPrefs {

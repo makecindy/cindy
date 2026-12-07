@@ -1,4 +1,3 @@
-/** 分享给我的供应商组：只读匿名状态。仅在详情可见时刷新，失败后不把旧状态当作仍可用。 */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -80,7 +79,6 @@ export function SharedProviderGroupStatus({
 
   if (snapshot.size === null && !failed) return null;
   const states = snapshot.states;
-  // The anonymous share catalog also uses "busy" for full computers.
   const ready = states?.filter((state) => state === 'available' || (!compact && state === 'busy')).length ?? 0;
   const unknown = !states || states.includes('unknown') || (compact && states.includes('busy'));
   const summary = failed ? t(`${COPY}.failed`)
