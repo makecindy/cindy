@@ -10906,27 +10906,7 @@
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} transferências",
         "usesValue": "{{value}} utilizações",
-        "usesExplanation": "Chamadas de ferramentas partilhadas acumuladas em todas as versões para o público autorizado.",
-        "author": {
-          "title": "Dispositivos ativos",
-          "average": "Média diária dos últimos 7 dias",
-          "caption": "As datas seguem o fuso UTC. Um dispositivo pode aparecer em várias categorias. O total conta cada dispositivo uma vez por dia.",
-          "kind": "Categoria",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sem dados",
-          "kinds": {
-            "total": "Total",
-            "tool": "Chamadas a ferramentas",
-            "execution": "Execuções",
-            "main-view": "Páginas do plug-in",
-            "panel": "Painéis laterais",
-            "task-view": "Páginas de tarefas",
-            "card-action": "Ações em cartões",
-            "control-point": "Pontos de controlo",
-            "engine-turn": "Turnos do motor"
-          }
-        }
+        "usesExplanation": "Chamadas de ferramentas partilhadas acumuladas em todas as versões para o público autorizado."
       },
       "contribution": {
         "unreadReview": "Novo resultado do plugin",
@@ -19067,13 +19047,6 @@
       "openInCurrentWindow": "Abrir na janela atual",
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
-    },
-    "pluginRecommendation": {
-      "title": "Plugins recomendados",
-      "install": "Instalar {{name}}",
-      "mute": "Não voltar a recomendar",
-      "muteNamed": "Não voltar a recomendar {{name}}",
-      "installed": "Instalado"
     },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",

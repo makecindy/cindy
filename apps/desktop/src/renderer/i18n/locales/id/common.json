@@ -10788,27 +10788,7 @@
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
         "usesValue": "{{value}} penggunaan",
-        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini.",
-        "author": {
-          "title": "Perangkat aktif",
-          "average": "Rata-rata harian 7 hari terakhir",
-          "caption": "Tanggal mengikuti UTC. Satu perangkat dapat muncul di beberapa kategori. Total menghitung setiap perangkat sekali per hari.",
-          "kind": "Kategori",
-          "below_minimum": "Kurang dari 5",
-          "suppressed": "Disembunyikan",
-          "unavailable": "Tidak ada data",
-          "kinds": {
-            "total": "Total",
-            "tool": "Panggilan alat",
-            "execution": "Eksekusi",
-            "main-view": "Halaman plugin",
-            "panel": "Panel samping",
-            "task-view": "Halaman tugas",
-            "card-action": "Tindakan kartu",
-            "control-point": "Titik kendali",
-            "engine-turn": "Giliran mesin"
-          }
-        }
+        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini."
       },
       "contribution": {
         "unreadReview": "Ada hasil baru",
@@ -18895,13 +18875,6 @@
       "openInCurrentWindow": "Buka di jendela saat ini",
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
-    },
-    "pluginRecommendation": {
-      "title": "Plugin yang disarankan",
-      "install": "Pasang {{name}}",
-      "mute": "Jangan sarankan lagi",
-      "muteNamed": "Jangan sarankan {{name}} lagi",
-      "installed": "Terpasang"
     },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",

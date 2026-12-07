@@ -2,7 +2,6 @@ import { readConfirmedGhostUninstall } from '../cindy-brain/confirmedGhostUninst
 import os from 'node:os';
 
 import { ipcMain } from 'electron';
-import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from './ipcError.js';
@@ -13,7 +12,6 @@ import {
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
-  PLUGIN_TASK_RECOMMENDATIONS_COLLECTION,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -23,7 +21,6 @@ import {
   setGhostUninstallLedgerPreparer,
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
-import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
@@ -38,7 +35,6 @@ import {
   type PluginMarketSnapshotOptions,
 } from './service.js';
 import type { PluginMarketRateLimitEvent } from './rateLimit.js';
-import type { PluginSceneSignals } from './sceneRecommendations.js';
 
 import { preparePluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
@@ -49,35 +45,8 @@ const REMOVAL_NOTICE_AVAILABLE_CHANNEL = 'plugin-market:removal-notice-available
 const UPDATE_CONSENT_HOLDS_CHANGED_CHANNEL = 'plugin-market:update-consent-holds-changed';
 /** Local display push for the window running an install; not on the device-link allowlist. */
 const INSTALL_PROGRESS_CHANNEL = 'plugin-market:install-progress';
-const SCENE_RECOMMENDATIONS_CHANGED_CHANNEL = 'plugin-market:scene-recommendations-changed';
 const localIconRequestGate = new LocalIconRequestGate();
 const localShareWindows = new Set<number>();
-
-function invalidateTaskPluginRecommendations(taskIds: readonly string[], ownerStamp: ReturnType<typeof getActiveDataOwnerPushStamp>): void {
-  if (!taskIds.length) return;
-  for (const taskId of taskIds) sendToTrustedAppWindows(SCENE_RECOMMENDATIONS_CHANGED_CHANNEL, { taskId, ownerStamp });
-  tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, {
-    collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION,
-    resourceRefs: taskIds.map(taskId => ({ collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, kind: 'task', id: taskId })),
-  }, ownerStamp);
-}
-
-/** Main entry after an accepted human input. Only the card identity is sent to the window. */
-export async function publishTaskPluginRecommendations(taskId: string, messageClientId: string,
-  signals: PluginSceneSignals, assertCurrent: () => void): Promise<void> {
-  const ownerStamp = getActiveDataOwnerPushStamp();
-  const batch = await service().recommendPluginsForTask(taskId, messageClientId, signals, assertCurrent);
-  if (!batch) return;
-  assertCurrent();
-  invalidateTaskPluginRecommendations([taskId], ownerStamp);
-}
-
-/** Both controllers and local windows receive the changes made by the shared mute. */
-export async function muteTaskPluginRecommendation(taskId: string, pluginId: string, assertCurrent?: () => void): Promise<void> {
-  const ownerStamp = getActiveDataOwnerPushStamp();
-  const affectedTasks = await service().muteTaskPluginRecommendation(taskId, pluginId, assertCurrent);
-  invalidateTaskPluginRecommendations(affectedTasks, ownerStamp);
-}
 
 function signalRemovalNoticeAvailable(): void {
   if (!service().hasPendingRemovalNotice()) return;
@@ -301,16 +270,6 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     const query = requireObject(input, 'query');
     return invokePluginMarket(() => service().query(query));
   });
-  ipcMain.handle('plugin-market:task-recommendations', (event, taskId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(async () => service().taskPluginRecommendations(requireString(taskId, 'taskId')));
-  });
-  ipcMain.handle('plugin-market:mute-task-recommendation', (event, taskId: unknown, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() =>
-      muteTaskPluginRecommendation(requireString(taskId, 'taskId'), requireString(pluginId, 'pluginId')),
-    );
-  });
   const activeProviderPages = new WeakMap<Electron.WebContents, symbol>();
   ipcMain.handle('plugin-market:cancel-official-model-plugins', event => {
     assertTrustedAppRendererEvent(event);
@@ -383,10 +342,6 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
-  });
-  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
   });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
