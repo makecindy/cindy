@@ -157,6 +157,7 @@ import {
 } from 'react-native';
 import { Text, TextInput } from '@/components/AppText';
 import { PendingAnswerTrailingInsetContext, usePendingQuestionScroll } from '@/session/usePendingQuestionScroll';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import Reanimated, { useAnimatedStyle } from 'react-native-reanimated';
 import { MobileAgentMark } from '@/components/MobileAgentMark';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -1334,7 +1335,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     typeof remoteSessionStore.enterSessionMessageDetail
   > | null>(null);
   const messageScreenFocusedRef = useRef(false);
-  const messageAppActiveRef = useRef(AppState.currentState === 'active');
+  const messageAppActiveRef = useRef(getEffectiveAppState() === 'active');
   // Stable: MessageRenderer re-runs its companion read acknowledgement when this changes.
   const isReadingPositionActive = useCallback(
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, []);
@@ -1361,7 +1362,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }, [deviceId, notificationResponse, sessionId]),
   );
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       const active = nextState === 'active';
       messageAppActiveRef.current = active;
       if (!active) {
@@ -2761,7 +2762,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 驻留计时器可能在没有真实前台展示的情况下(甚至后台恢复补跑时)发出 explicit
   // 回执。把 AppState 作为回执 effect 的重算信号:离开 active 立刻取消未到期的
   // 计时,回到 active 重新起满一轮 dwell。
-  const [appStateActive, setAppStateActive] = useState(AppState.currentState === 'active');
+  const [appStateActive, setAppStateActive] = useState(getEffectiveAppState() === 'active');
   useSharedTaskAccess(deviceId, sessionId, appStateActive);
   const sharedTaskExit = useLeaveSharedTask({
     deviceId, enabled: settingsOpen && !isSharedTaskAccessRevoked,
@@ -2769,7 +2770,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     onError: (message) => { setSettingsOpen(false); setError(message); },
   });
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       setAppStateActive(nextState === 'active');
     });
     return () => subscription.remove();
