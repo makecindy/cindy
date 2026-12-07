@@ -11,7 +11,7 @@
 
 ## 本机企业 BYOK 模型转发
 
-`byokModelRelay` 仅申请 BYOK 安装授权；运行时还须经 `PUT /harnesses` 上报 `hostModelRouting.protocols` 包含 `anthropic-messages`，两项缺一不可，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。要显示企业 BYOK 模型行，运行时须省略 `hostModelRouting.providers` 或在名单中包含 `byok`。`["byok"]` 只配企业 BYOK，不含个人自定义供应商或 xAI；和其他条目按并集匹配。不能逐个列企业 BYOK ID，显式空数组仍会被拒绝。
+`byokModelRelay` 仅申请 BYOK 安装授权；引擎须经 `PUT /harnesses` 上报 `available: true`，且生效的 `hostModelRouting.protocols` 包含 `anthropic-messages`。运行时路由整份覆盖静态声明，省略路由时使用静态声明，与普通宿主路由一致。插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。要显示企业 BYOK 模型行，生效的路由须省略 `providers` 或在名单中包含 `byok`。`["byok"]` 只配企业 BYOK，不含个人自定义供应商或 xAI；和其他条目按并集匹配。不能逐个列企业 BYOK ID，显式空数组仍会被拒绝。
 
 企业路由复用 `acp-plugin:<实例>:<引擎>@<供应商>`。模型更换沿用宿主路由的运行时刷新：先保存新型号，只关闭当前任务的引擎，下次启动使用同一任务原生会话 ID 和新路由；不向旧进程热切模型。包装进程退出触发原 ACP 中断处理；已有活跃轮次只发「继续」而不重放用户输入。断网续跑仍要求现有网络分类识别上报的状态，宿主不猜测外部 CLI 的报错文本。包装进程内部的 CLI 重启由插件处理，不主动断开 Cindy 的 ACP 会话。
 

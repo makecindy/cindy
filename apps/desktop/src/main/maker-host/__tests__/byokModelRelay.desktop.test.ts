@@ -5,7 +5,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvider, Provider } from '@cindy/model-providers';
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
-import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
+import type { createPluginHarnessRegistry, PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
+import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
 import type { openByokModelRelay } from '../byokModelRelay.js';
 
 type Relay = Parameters<typeof openByokModelRelay>[0];
@@ -18,6 +19,7 @@ const state = vi.hoisted(() => ({
   byokRelayApproval: true,
   pluginEnabled: true,
   runtimeMessages: true,
+  registry: undefined as ReturnType<typeof createPluginHarnessRegistry> | undefined,
   accounts: undefined as PluginHarness['accounts'],
   suspended: false,
   disabledModels: undefined as string[] | undefined,
@@ -52,8 +54,10 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => {
     hostModelRouting: { protocols: state.runtimeMessages ? ['anthropic-messages'] : ['openai-responses'], providers: state.providersAllowed },
   });
   return {
-    readPublishedPluginHarness: () => state.pluginEnabled && state.runtimeMessages ? harness() : undefined,
-    getPluginHarnessRegistry: () => ({
+    readPublishedPluginHarness: (key: string) => state.registry
+      ? state.registry.readPublished(key)
+      : state.pluginEnabled && state.runtimeMessages ? harness() : undefined,
+    getPluginHarnessRegistry: () => state.registry ?? ({
       list: () => state.pluginEnabled ? [harness()] : [],
       onChange: () => { state.beforeWatch?.(); return () => {}; },
     }),
@@ -93,11 +97,12 @@ import { installCompanyUsageCapture, installExecutionReporting } from '../../usa
 import { directCompanyTokenRoute } from '../../usage/companyTokenRoute.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { AgentStartupStoppedError } from '@cindy/maker-core';
-import { pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
+import { matchingHostRoutedPluginHarnesses, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import { createMakerSendTransaction, type MakerSendTransactionSession } from '../../maker-ipc/makerSendTransaction.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
+import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { openDesktopByokModelRelay } from '../byokModelRelay.desktop.js';
 
@@ -147,6 +152,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.byokRelayApproval = true;
     state.pluginEnabled = true;
     state.runtimeMessages = true;
+    state.registry = undefined;
     state.accounts = undefined;
     state.suspended = false;
     state.disabledModels = undefined;
@@ -370,6 +376,87 @@ describe('Desktop BYOK relay authority and accounting', () => {
     expect(admitted.current()).toBe(true);
     state.providersAllowed = ['xai'];
     expect(admitted.current()).toBe(false);
+  });
+
+  // Loopback integration: real manifest/publication projection, picker, task
+  // admission and Desktop relay. Omitting a runtime route must not revoke the
+  // static route; an explicit incompatible publication must notify the running
+  // task synchronously without waiting for another model request.
+  it('uses one effective BYOK route from selection through live revocation', async () => {
+    await setupAuthority();
+    const { createPluginHarnessRegistry } = await vi.importActual<typeof import('../../cindy-brain/pluginHarnesses.js')>(
+      '../../cindy-brain/pluginHarnesses.js',
+    );
+    const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
+    const result = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'fixture-plugin', name: 'Fixture', version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{
+        id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
+        byokModelRelay: { protocol: 'anthropic-messages' },
+        hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
+      }],
+    });
+    if (!result.ok) throw new Error(result.reason);
+    const installed: InstalledGhost = {
+      manifest: result.manifest, dir: '/fixtures/enterprise-plugin', enabled: true,
+      approval: { state: 'approved', revision: '1' }, approvedHarnesses: ['droid'], approvedByokModelRelay: ['droid'],
+    };
+    let publication: Record<string, unknown> = { id: 'droid', available: true };
+    const registry = createPluginHarnessRegistry({
+      listGhosts: () => [installed], canRelayByokModels: () => true, isAvailable: () => true,
+      readAvailability: () => ({ harnesses: [publication] }),
+      uiLocale: () => 'en', spawn: async () => { throw new Error('No native process in relay test'); },
+    });
+    state.registry = registry;
+    const publish = (patch: Record<string, unknown>) => {
+      publication = { id: 'droid', available: true, ...patch };
+      registry.reconcile();
+    };
+    const capabilities = { 'claude-code': { outboundApi: 'anthropic-messages' } };
+    const pick = (id: string, source: string) =>
+      matchingHostRoutedPluginHarnesses(registry.list(), { providerId: id, capabilities }, null, { source })
+        .map(engine => engine.key);
+    const routedProviderId = pluginEngineHostRoutedProviderId(harnessKey, providerId);
+    const admit = () => admitPluginEngineSession({
+      agentKind: 'acp' as unknown as SessionOpenBody['agentKind'], providerId: routedProviderId,
+      model: modelId, effort: '', permissionMode: 'ask', fastMode: false, workspaceKind: 'dialogue',
+    }, registry.list(), () => []);
+    const open = () => openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+    expect(pick(providerId, 'organization')).toEqual([harnessKey]);
+    expect(pick('personal-messages', 'user')).toEqual([]);
+    expect(admit()).toMatchObject({ providerId: routedProviderId, model: modelId });
+
+    for (const override of [
+      { hostModelRouting: { protocols: ['anthropic-messages'], providers: ['personal-messages'] } },
+      { hostModelRouting: { protocols: ['openai-responses'] } },
+      { available: false },
+    ]) {
+      publish({});
+      state.opened.mockImplementationOnce(actual.openByokModelRelay);
+      const relay = await open();
+      try {
+        const revoked = vi.fn();
+        relay.onRevoked?.(revoked);
+        publish({ hostModelRouting: { protocols: ['anthropic-messages'] } });
+        expect(pick('personal-messages', 'user')).toEqual([harnessKey]); // replaces the entire static list
+        publish({});
+        expect(pick('personal-messages', 'user')).toEqual([]);
+        expect(relay.byokRelay?.current()).toBe(true);
+        expect(revoked).not.toHaveBeenCalled();
+
+        publish(override);
+        expect(revoked).toHaveBeenCalledOnce();
+        expect(relay.byokRelay?.current()).toBe(false);
+        expect(pick(providerId, 'organization')).toEqual([]);
+        expect(admit).toThrow();
+        await expect(open()).rejects.toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
+      } finally {
+        await relay.close();
+      }
+    }
+    expect(state.opened).toHaveBeenCalledTimes(3);
+    expect(state.send).not.toHaveBeenCalled();
   });
 
   // Unit: a previously approved receipt alone never permits a restart after

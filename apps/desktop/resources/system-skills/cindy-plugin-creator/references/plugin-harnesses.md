@@ -39,7 +39,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 | `entry` | `node.entries` 里的一项 |
 | `locales` | 可选,按语言给 `name` / `description`;找不到时用同语言其它地区,再回到默认文案 |
 | `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages")[], providers?: string[] }`) |
-| `byokModelRelay` | 可选，仅申请企业 BYOK 使用授权；运行时另需上报 `hostModelRouting`。 |
+| `byokModelRelay` | 可选，仅申请企业 BYOK 使用授权；需要配合 `hostModelRouting`（静态声明或运行时上报均可）。 |
 
 同时支持宿主路由与自有账号或独立模型的引擎，在同一条目另外声明 `"standaloneProvider": true`，让尚未发布运行状态的引擎也保留「模型供应商」入口。运行时仍应上报自己的账号或模型。宿主只在收到 `available: true` 后启用静态路由。
 
@@ -61,7 +61,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 }
 ```
 
-运行时也可在插件的 `PUT /harnesses` 可用条目中上报 `hostModelRouting`；若上报则优先于静态声明。企业 BYOK 必须实时上报，详见 [§4.6.4.3](#4643-企业-byok-模型附加授权)。例如：
+运行时也可在插件的 `PUT /harnesses` 可用条目中上报 `hostModelRouting`；若上报路由则整份覆盖静态声明；省略路由则使用静态声明。企业 BYOK 采用同一规则，详见 [§4.6.4.3](#4643-企业-byok-模型附加授权)。例如：
 
 ```json
 {
@@ -405,9 +405,11 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 ## 4.6.4.3 企业 BYOK 模型附加授权
 
-`byokModelRelay` 只申请安装授权，插件运行时还须在 `PUT /harnesses` 中上报 `hostModelRouting.protocols` 含 `anthropic-messages`；仅在清单中静态声明路由不能代替实时上报，只满足一项不会出现在企业 BYOK 模型行，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
+`byokModelRelay` 只申请安装授权。引擎还须经 `PUT /harnesses` 上报 `available: true`，且生效的 `hostModelRouting.protocols` 包含 `anthropic-messages`。取值与普通宿主模型路由相同：上报的路由整份覆盖 `ghost.json` 的静态声明；没有上报路由时使用静态声明。插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
 
-要配对企业 BYOK 模型，运行时上报时须省略 `hostModelRouting.providers`（不限），或在名单中包含 `byok`。仅声明 `["byok"]` 时不会匹配个人自定义供应商或 xAI；企业来源、实时 Messages 声明和安装批准仍是必需条件。显式空数组仍会被拒绝。Node Host 首版不支持企业 BYOK，不匹配此类别。旧版 Cindy 接受该 slug 但只把它当精确 ID，匹配不到 `byok-<UUID>` 企业行，也不会因这个值拒绝上报。旧版只有在已存在 ID 恰好为 `byok` 的个人供应商时才可能误匹配；只允许配对企业 BYOK 的插件，必须把 `minCindyVersion` 设为首次支持 `byok` 类别的 Cindy 版本或更高版本。
+要配对企业 BYOK 模型，生效的路由须省略 `providers`（不限），或在名单中包含 `byok`。仅声明 `["byok"]` 时不会匹配个人自定义供应商或 xAI；企业来源、Messages 协议和安装批准仍是必需条件。显式空数组仍会被拒绝。Node Host 首版不支持企业 BYOK，不匹配此类别。旧版 Cindy 接受该 slug 但只把它当精确 ID，匹配不到 `byok-<UUID>` 企业行，也不会因这个值拒绝上报。旧版只有在已存在 ID 恰好为 `byok` 的个人供应商时才可能误匹配；只允许配对企业 BYOK 的插件，必须把 `minCindyVersion` 设为首次支持 `byok` 类别的 Cindy 版本或更高版本。
+
+运行中若上报 `available: false`，或上报的路由不含 `anthropic-messages`、供应商名单不再匹配企业 BYOK，宿主立即撤销转发并中止当前任务引擎。仅省略 `hostModelRouting` 会回退到静态声明；若静态路由仍匹配，不会撤权。
 
 仅当前企业市场安装的插件、以及在当前企业命名空间显式 Forge 安装的作者自测包可申请。引擎的 `harnesses[]` 清单中声明 `byokModelRelay: { "protocol": "anthropic-messages" }`；安装或权限扩大的更新由宿主显示「使用企业 BYOK 模型」并要求确认。不继承普通引擎批准。
 

@@ -681,35 +681,32 @@ describe('plugin harness registry', () => {
     });
   });
 
-  // Rebase regression (unit): an approved engine with a static Messages fallback
-  // can serve ordinary host routing, but cannot serve BYOK without a live declaration.
-  it('keeps ordinary static routing but revokes BYOK when runtime Messages is withdrawn', async () => {
+  // Unit: use the manifest parser and registry spawn to check the effective
+  // routing after a plugin omits or explicitly overrides its static declaration.
+  it('uses static Messages for BYOK unless a runtime route replaces it', async () => {
+    const staticRouting = { protocols: ['anthropic-messages'], providers: ['byok'] };
     const installed = ghost({ approvedByokModelRelay: ['dsh'] }, [{
       ...harness,
-      hostModelRouting: { protocols: ['anthropic-messages'] },
+      hostModelRouting: staticRouting,
       byokModelRelay: { protocol: 'anthropic-messages' },
     }]);
-    const r = setup([installed], { harnesses: [{ id: 'dsh', available: true,
-      hostModelRouting: { protocols: ['anthropic-messages'] },
-    }] }, 'en', { canRelayByokModels: () => true });
+    const r = setup([installed], { harnesses: [{ id: 'dsh', available: true }] },
+      'en', { canRelayByokModels: () => true });
     const key = 'dsh-plugin:dsh';
     const proxy = { url: 'http://127.0.0.1:1/v1', token: 'fixture', protocol: 'anthropic-messages' as const, modelId: 'fixture' };
     const byokProxy = { ...proxy, byokRelay: { current: () => true, revoke: vi.fn() } };
-    expect(r.registry.list()[0]).toMatchObject({ byokModelRelay: true });
+    expect(r.registry.list()[0]).toMatchObject({ byokModelRelay: true, hostModelRouting: staticRouting });
     await expect(r.registry.spawn(key, { hostModelProxy: byokProxy })).resolves.toBe(r.process);
 
-    r.publish({ harnesses: [{ id: 'dsh', available: true }] });
+    const runtimeRouting = { protocols: ['openai-responses'] };
+    r.publish({ harnesses: [{ id: 'dsh', available: true, hostModelRouting: runtimeRouting }] });
     r.registry.reconcile();
-    const after = r.registry.list()[0];
-    expect(after).toMatchObject({
-      hostModelRoutingDeclared: true,
-      hostModelRouting: { protocols: ['anthropic-messages'] },
-    });
-    expect(after).not.toHaveProperty('byokModelRelay');
+    expect(r.registry.list()[0]).toMatchObject({ hostModelRoutingDeclared: true, hostModelRouting: runtimeRouting });
+    expect(r.registry.list()[0]?.hostModelRouting).not.toHaveProperty('providers');
+    expect(r.registry.list()[0]).not.toHaveProperty('byokModelRelay');
     await expect(r.registry.spawn(key, { hostModelProxy: byokProxy })).rejects.toMatchObject({
       cause: { info: { hostStopReason: 'byok-model-relay-revoked' } },
     });
-    await expect(r.registry.spawn(key, { hostModelProxy: proxy })).resolves.toBe(r.process);
-    expect(r.deps.spawn).toHaveBeenCalledTimes(2);
+    expect(r.deps.spawn).toHaveBeenCalledOnce();
   });
 });
