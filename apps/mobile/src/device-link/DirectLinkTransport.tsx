@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, View } from 'react-native';
+import { View } from 'react-native';
+import { getEffectiveAppState } from '@/platform/appForegroundState';
 import { observeTransportAppState } from './transportAppState';
 import { WebView } from 'react-native-webview';
 import { DIRECT_LINK_RUNTIME_SOURCE, MAX_FRAME_BYTES, type createDirectRuntimeBridge } from '@cindy/device-link';
@@ -22,7 +23,7 @@ export function DirectLinkTransport({ bridge, enabled, owner }: {
 }) {
   const view = useRef<WebView>(null);
   const detach = useRef<(() => void) | undefined>(undefined);
-  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const [foreground, setForeground] = useState(getEffectiveAppState() === 'active');
   const [crashes, setCrashes] = useState(0);
   const [lifecycle, setLifecycle] = useState(0);
   const key = `${owner}:${crashes}:${lifecycle}`;
@@ -46,7 +47,7 @@ export function DirectLinkTransport({ bridge, enabled, owner }: {
     if (!activeRef.current || live.current !== key) return;
     activeRef.current = false;
     release();
-    if (AppState.currentState !== 'active') {
+    if (getEffectiveAppState() !== 'active') {
       setForeground(false);
       setLifecycle(n => n + 1);
       return;

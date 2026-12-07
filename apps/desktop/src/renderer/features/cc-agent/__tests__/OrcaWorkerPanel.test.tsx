@@ -248,6 +248,7 @@ describe('OrcaWorkerPanel settings navigation wiring', () => {
     expect(mocks.toolbarProps.onOpenSettings).toBeUndefined();
     expect(mocks.toolbarProps.onEditWorker).toBeUndefined();
     expect(mocks.createProps.pluginEnginesEnabled).toBe(false);
+    expect(mocks.createProps.projectSelectionEnabled).toBe(false);
   });
 
   // 远控 Lead 追加 Worker 开放插件引擎；归属未解析、SSH 与共享任务访客保持关闭。
@@ -260,6 +261,7 @@ describe('OrcaWorkerPanel settings navigation wiring', () => {
   ] as const)('gates CreateWorkerPopover pluginEnginesEnabled for %s lead', (_label, props, expected) => {
     render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible {...props} />);
     expect(mocks.createProps.pluginEnginesEnabled).toBe(expected);
+    expect(mocks.createProps.projectSelectionEnabled).toBe(props.deviceId !== undefined);
   });
 });
 

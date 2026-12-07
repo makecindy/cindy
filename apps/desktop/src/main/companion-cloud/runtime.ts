@@ -294,7 +294,7 @@ export function startCompanionCloud(input: {
       const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
       // Skip protected attachments before the resolver can send their stale files to room storage.
       const blockedFiles = [...blocked].filter(key => key.startsWith(COMPANION_SKILL_FILES_PREFIX));
-      return resolveCompanionSkillFiles(localValues.filter(value => !blocked.has(value.key)), {
+      return resolveCompanionSkillFiles(localValues.filter(value => !blocked.has(value.key) || value.customReview), {
         known: sha256 => state.bot(botId)?.skillFileMedia?.[sha256],
         gaps: state.bot(botId)?.skillFileGaps ?? {},
         ...(input.media ? { upload: async file => {

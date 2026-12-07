@@ -20,6 +20,11 @@ import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAck
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
 import { AppState, Platform } from 'react-native';
+import {
+  getEffectiveAppState,
+  reconcileForegroundStateFromNative,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { dispatchCredentialSwitchOutcome } from '@/session/credentialSwitchOutcome';
 import { mobileRuntimeIdentity } from '@/debug/mobileRuntimeIdentity';
@@ -1118,7 +1123,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         || connectionEpochFor(deviceId) !== connectionEpoch
         || backgroundReleaseGenerationRef.current !== releaseGeneration
         || backgroundReleaseInFlightRef.current
-        || AppState.currentState !== 'active'
+        || getEffectiveAppState() !== 'active'
         || !canUsePeerData(client, deviceId)
         || revokedDevicesStore.has(deviceId)
         || client.isOutboundExplicitlyClosed(deviceId)
@@ -1717,20 +1722,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // Desktop 版本都支持的 link-open，不增加 wire/capability 要求。
       peerFailurePolicy: 'isolate-peer',
       backoffOfflineLinkOpen: true,
-      // 手机弱网(切基站 / 弱 WiFi)下 TCP 半开假活远比桌面常见,收紧心跳把
-      // 半开检测从默认 ~60s(20s×3 tick)压到 ~20s(10s×2 tick);检测到即
-      // fail 全部 pending invoke,不让用户操作干等 30s 请求超时。仅手机端
-      // opt-in 覆盖,桌面端默认曲线不变。
+      // 手机弱网(切基站 / 弱 WiFi)下 TCP 半开假活远比桌面常见,正常网络下保持
+      // 快速半开检测(~20s = 10s×2 tick),检测到即 fail 全部 pending invoke,不让用户
+      // 干等 30s 请求超时。高 RTT(>500ms)或大包分片持续入站时,由 DeviceLinkClient
+      // 按 weakNet* 上限自适应放宽心跳容错(最多 4 miss / 50s)与默认请求超时(30s),
+      // 减少航班/卫星等高延迟弱网下的无谓自杀重连;仅手机端 opt-in,桌面端默认不变。
       timing: {
         pingIntervalMs: 10_000,
         pongMissLimit: 1,
+        weakNetPongMissLimit: 4,
         getTokenTimeoutMs: 10_000,
         handshakeTimeoutMs: 12_000,
-        // 请求超时收紧到 15s(默认 30s):被控端卡死时 30s 才失败让用户干等半分钟,
-        // 也把熔断器凑齐「连续超时」信号的时间拖长一倍。长执行通道(desktop-cmd:run /
-        // worktree:create / schedule 等)在 sendInvoke 按 invokeTimeouts 解析规则单独放宽,
-        // 与桌面控制端同一张协议契约表,不受此默认值影响。
+        // 正常网络保持 15s(默认 30s):被控端卡死时不让用户干等半分钟,也避免熔断器
+        // 信号拉长一倍;长执行通道按 invokeTimeouts 单独放宽。高 RTT(>500ms)或大包
+        // 分片入站期间自动放宽到 30s(仍在被控端默认 orphan/outbox 预算内)。
         requestTimeoutMs: 15_000,
+        weakNetRequestTimeoutMs: 30_000,
       },
     };
     const legacyOptions: DeviceLinkClientOptions = {
@@ -1879,7 +1886,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     })) : routed;
     if (sessionLinks) {
       sessionUpgrade = createMobileAgentNetSessionUpgradeController({
-        isForeground: () => AppState.currentState === 'active' && !backgroundReleaseInFlightRef.current,
+        isForeground: () => getEffectiveAppState() === 'active' && !backgroundReleaseInFlightRef.current,
         isEligiblePeer: (peer) => !disposed
           && client === clientRef.current
           && scopeCurrent()
@@ -1962,7 +1969,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       () => connectionEpochRef.current,
     );
     recoveryDiagnostics.set(client, diagnostics);
-    if (AppState.currentState === 'active') diagnostics.foreground();
+    if (getEffectiveAppState() === 'active') diagnostics.foreground();
     let networkPathChanged = false;
     let lastConnectedNetworkType: string | undefined;
     let lastLocalIpSignature: string | undefined;
@@ -2025,11 +2032,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         lastLocalIpSignature = signature;
         if (!changed || !shouldRecover) return;
         networkPathChanged = true;
+        const effectiveAppState = getEffectiveAppState();
         mobileDebugLog('info', 'device-link', 'network route changed via local ip', {
           appState: AppState.currentState,
+          ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
           addresses: ips?.length ?? 0,
         });
-        if (AppState.currentState === 'active') recoverNetwork(true);
+        if (effectiveAppState === 'active') recoverNetwork(true);
       }).catch(() => { /* Keep existing route evidence when native interface lookup fails. */ });
     };
     const offIssue = client.onConnectionIssue(setConnectionIssue);
@@ -2630,7 +2639,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       return releases;
     };
     const backgroundConnection = createBackgroundConnection({
-      isBackground: () => AppState.currentState === 'background',
+      isBackground: () => getEffectiveAppState() === 'background',
       releaseTopics: releaseHeavyTopics,
       pendingTransitions: () => [...backgroundTransitions.current],
       // 同一 client 的结果缓存跨后台保留；通知动作的 hold / reconnect 逻辑沿用主干。
@@ -2650,12 +2659,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       report: (event) => mobileDebugLog('debug', 'device-link', 'background lifecycle', event),
     });
     backgroundConnectionRef.current = backgroundConnection;
-    if (AppState.currentState) {
-      noteAppLifecycleState(AppState.currentState);
-      setMobileAppForegroundForPluginEngines(AppState.currentState === 'active');
+    const initialAppState = getEffectiveAppState();
+    if (initialAppState) {
+      noteAppLifecycleState(initialAppState);
+      setMobileAppForegroundForPluginEngines(initialAppState === 'active');
     }
     let refreshNetworkState = () => {};
-    const sub = AppState.addEventListener('change', (next) => {
+    const sub = subscribeAppForegroundState((next) => {
       // 先于下面的恢复动作记账:回前台后 rehydrate 新发的请求属于新生命周期。
       noteAppLifecycleState(next);
       setMobileAppForegroundForPluginEngines(next === 'active');
@@ -2694,7 +2704,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
         }
       }
-      if (next === 'background') enterBackground();
+      if (next === 'background') {
+        enterBackground();
+        void reconcileForegroundStateFromNative('appstate-background', { force: true });
+      }
     });
     function enterBackground() {
       diagnostics.background();
@@ -2717,7 +2730,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // 通知按钮会让 App 直接在后台启动,这时不会再收到「进入后台」事件。照后台处理:不订阅、
     // 不恢复，宽限后断开(有按钮操作在进行时由它保持到做完)，否则连接会一直留在后台，
     // 电脑还会以为手机在看任务而压掉推送。回到前台时由上面的 active 分支照常恢复。
-    if (AppState.currentState === 'background') enterBackground();
+    if (getEffectiveAppState() === 'background') {
+      enterBackground();
+      void reconcileForegroundStateFromNative('device-link-init', { force: true });
+    }
 
     // Loaded inside the authenticated lifecycle; old native builds keep their
     // existing heartbeat fallback if the optional runtime module is unavailable.
@@ -2756,12 +2772,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           resetDeviceResponsivenessTracking();
         }
         previousNetwork = network;
-        mobileDebugLog('debug', 'device-link', 'network path notification', { type: network.type, connected: network.isConnected, reachable: network.isInternetReachable, appState: AppState.currentState, urgent });
+        const effectiveAppState = getEffectiveAppState();
+        mobileDebugLog('debug', 'device-link', 'network path notification', {
+          type: network.type,
+          connected: network.isConnected,
+          reachable: network.isInternetReachable,
+          appState: AppState.currentState,
+          ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
+          urgent,
+        });
+        if (effectiveAppState === 'background' && network.isConnected === true) {
+          void reconcileForegroundStateFromNative('network-path');
+        }
         // Native lookup failures can report UNKNOWN with isConnected=false.
         // They neither prove route loss nor consume an earlier confirmed loss.
         // Connected UNKNOWN on iOS (VPN/TUN) uses local interface IP changes as route evidence.
         if (!network.type || network.type === 'UNKNOWN') {
-          if (AppState.currentState === 'active') client.notifyNetworkChanged({ urgent });
+          if (effectiveAppState === 'active') client.notifyNetworkChanged({ urgent });
           if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
             inspectLocalIpRoute({ triggerRecovery: true, force: explicit, now });
           }
@@ -2779,7 +2806,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             inspectLocalIpRoute({ triggerRecovery: false, force: true, now });
           }
         }
-        if (AppState.currentState !== 'active' || network.isConnected === false) return;
+        if (effectiveAppState !== 'active' || network.isConnected === false) return;
         recoverNetwork(urgent);
       };
       networkSubscription = addNetworkStateListener((network) => onNetworkState(network, false));
@@ -2933,7 +2960,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
   const recoverWaitingPeer = useCallback(async (deviceId: string): Promise<boolean> => {
     const client = clientRef.current;
-    if (!client || AppState.currentState !== 'active' || !canUsePeerData(client, deviceId)
+    if (!client || getEffectiveAppState() !== 'active' || !canUsePeerData(client, deviceId)
       || isScopedPeer(deviceId) || revokedDevicesStore.has(deviceId)
       || presenceAvailableByDeviceRef.current.get(deviceId) !== true
       || rehydrateSuppressedDeviceIds.has(deviceId)

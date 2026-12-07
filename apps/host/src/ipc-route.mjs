@@ -176,13 +176,20 @@ export function createHostIpcRoute(deps) {
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),
       };
     },
-    /** Never logs arguments or results. */
+    /**
+     * Never logs arguments or results.
+     */
     async handle(request) {
       const started = now();
       const { mismatch, replyScopeIsCurrent, ...admitted } = await admit(request);
-      const finalizeReply = replyScopeIsCurrent && (() => replyScopeIsCurrent()
-        ? admitted
-        : reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed'));
+      const finalizeReply = replyScopeIsCurrent && (() => {
+        if (request.ownerRuntimeIsCurrent?.() === false) {
+          return reject(409, 'owner_runtime_unavailable', 'The Host account is not ready');
+        }
+        return replyScopeIsCurrent()
+          ? admitted
+          : reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+      });
       const response = finalizeReply?.() ?? admitted;
       if (!silentChannels.has(request.channel)) deps.log?.({
         channel: byChannel.has(request.channel) ? request.channel : '(unregistered)',

@@ -45,7 +45,7 @@ import {
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import { monogramLogo, providerLogo } from './logos.js';
-import type { MenubarSourceInput, MenubarTranslate } from './snapshot.js';
+import type { MenubarSourceInput, MenubarSubscriptionInput, MenubarTranslate } from './snapshot.js';
 
 export interface MenubarRouteModelRef {
   id: string;
@@ -315,14 +315,40 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
   return (poolAccountId(source) ?? 'default') === member.accountId;
 }
 
+/**
+ * Gemini model refs used as the default quota focus for an Antigravity (Google Gemini) account.
+ * Shared by routing trees (#15939) and flat tubes/widgets so both read the same Gemini pool.
+ */
+export function antigravityGeminiModels(
+  source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand' | 'windows'>,
+): MenubarRouteModelRef[] | null {
+  if (
+    (source.family !== 'plugin' && source.family !== 'shared')
+    || !isAntigravityProviderId(source.providerId, source.brand)
+  ) {
+    return null;
+  }
+  const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
+  const models = ids
+    .filter((id) => modelBrand({ id })?.key === 'google')
+    .map((id) => ({ id, name: formatModelShort(id) }));
+  return models.length ? models : [{ id: 'gemini', name: 'Gemini' }];
+}
+
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
-  const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
-    if (source.kind !== 'subscription' || source.family !== 'plugin' || !isAntigravityProviderId(source.providerId, source.brand)) return [];
-    const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
-    const models = ids.filter((id) => modelBrand({ id })?.key === 'google').map((id) => ({ id, name: formatModelShort(id) }));
-    return [[source.id, models.length ? models : [{ id: 'gemini', name: 'Gemini' }]] as const];
+  // Qianfan stays in the Providers view but never matches a route member.
+  const routable = new Set(host.routable);
+  const visibleRoutable = host.visible.filter(source => routable.has(source));
+  const liveAntigravityGeminiModels = new Map(host.visible.flatMap((source) => {
+    if (source.kind !== 'subscription') return [];
+    const models = antigravityGeminiModels(source);
+    if (!models) return [];
+    // Only focus Antigravity default tubes (standalone, pooled, and merged auto:antigravity
+    // leaves without explicit candidate models) onto Gemini when live Gemini windows actually
+    // match; otherwise fall back to the account's own reading so Providers matches flat sources and widgets.
+    return host.read(source, models).cell.fill !== null ? [[source.id, models] as const] : [];
   }));
-  if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
+  if (host.visible.length === 0 || (routes.length === 0 && liveAntigravityGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;
   const nodes: Record<string, MenubarRouteNode> = {};
   const builtById = new Map<string, Built>();
@@ -585,8 +611,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         matchedSources.push(source);
         const models = item.models?.length
           ? item.models
-          : options.geminiProvider
-            ? standaloneGeminiModels.get(source.id)
+          : options.geminiProvider && !item.partial && source.kind === 'subscription' && antigravityGeminiModels(source)
+            ? liveAntigravityGeminiModels.get(source.id)
             : item.models;
         accounts.push(leaf(`${prefix}/a:${source.id}`, source, models));
       }
@@ -631,7 +657,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       // account signed in on two computers is one source here, and its second member is not missing.
       const connections = [...byConnection].flatMap(([key, members]) =>
         memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
-          sources: host.visible,
+          sources: visibleRoutable,
           listUnread: false,
           parentName: routeName,
           geminiProvider: route.id === 'auto:antigravity',
@@ -645,7 +671,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       }
       for (const item of route.members) {
         if (item.partial) continue;
-        for (const source of host.visible) if (matches(source, item)) covered.add(source.id);
+        for (const source of visibleRoutable) if (matches(source, item)) covered.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
       // A single connection with several accounts: the route's next layer is those accounts.
@@ -687,7 +713,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
-  const standaloneModels = (source: MenubarSourceInput) => standaloneGeminiModels.get(source.id);
+  const standaloneModels = (source: MenubarSourceInput) => liveAntigravityGeminiModels.get(source.id);
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
     const built = leaf(`a:${source.id}`, source, standaloneModels(source));
     loose.push(built);
@@ -791,7 +817,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const top = [...mergedBuilt, ...loose].sort((a, b) => a.order - b.order);
     scopes.push(scope('merged', t('routing.scopeMerged'), top));
   }
-  if (routeBuilt.length > 0 || standaloneGeminiModels.size > 0) {
+  if (routeBuilt.length > 0 || liveAntigravityGeminiModels.size > 0) {
     if (scopes.length === 0) {
       // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
       const top = [...loose].sort((a, b) => a.order - b.order);

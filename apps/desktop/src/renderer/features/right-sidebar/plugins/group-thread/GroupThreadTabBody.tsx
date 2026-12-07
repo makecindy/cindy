@@ -397,6 +397,10 @@ export function GroupThreadListTabBody({
       filter={filter}
       onFilterChange={handleFilterChange}
       syncing={group.threadsSyncing === true}
+      serverIndexed={group.supportsGroupThreadIndex === true}
+      historyRevision={group.historyRevision}
+      threadReadSignature={group.threadReadSignature}
+      threadMutationSignature={group.threadMutationSignature}
       onOpenThread={handleOpenThread}
       onLocateRoot={handleLocateRoot}
       onRefresh={() => void reload()}
