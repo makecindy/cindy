@@ -463,6 +463,43 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).not.toHaveBeenCalled();
   });
 
+  it.each(['hot', 'cold'] as const)('rebuilds a shared %s ACP task via clean DB handoff to strip prior private account memory briefing', async (mode) => {
+    const deps = makeDeps([
+      msg('user', 'Summarize the public API design', 'u1'),
+      msg('assistant', 'Here is the API summary.', 'a1'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+      contextTokens: 500,
+    });
+    const liveRuntime = { isTurnRunning: () => false };
+    const getRuntimeSession = vi.fn(() => (mode === 'hot' ? liveRuntime : undefined));
+    const needsSharedAccountIndexRebuild = vi.fn(() => true);
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession,
+      needsSharedAccountIndexRebuild,
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(needsSharedAccountIndexRebuild).toHaveBeenCalledWith('s1', expect.objectContaining({ agentKind: 'acp', sdkSessionId: 'acp-private-native-1' }));
+    if (mode === 'hot') {
+      expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    } else {
+      expect(deps.closeSession).not.toHaveBeenCalled();
+    }
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Here is the API summary.'),
+      expect.objectContaining({ reason: 'native-session-recovery', sourceAgentKind: 'acp' }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.setPendingHandoff.mock.calls[0][0]).toBe('s1');
+    expect(deps.setPendingHandoff.mock.calls[0][1]).toContain('Here is the API summary.');
+  });
+
   it.each(['cc', 'pi'])('recovers a full %s companion through the ordinary Session guard, retaining outcomes without replay', async (agentKind) => {
     const deps = makeDeps([
       msg('user', 'Keep the game keyboard accessible', 'u1'),

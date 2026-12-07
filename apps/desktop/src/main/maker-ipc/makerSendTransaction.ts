@@ -1435,6 +1435,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         );
       }
+      // 普通任务共享后 (有活跃共享或访客来信), 在发送前健康检查之前先登记「别人也能说话」:
+      // ACP / Codex 把记忆索引写进原生会话历史, 必须让 prepareUnhealthySession 趁此时按
+      // DB 历史重建、清掉旧 sdkSessionId, 避免重启后仍按旧原生会话恢复私人索引
+      // (docs/product-rules/cindy-memory.md §7)。
+      const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
+      const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
+      if (isSharedTask) {
+        noteSharedChannelSession(sessionId);
+      }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
       await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
@@ -1467,18 +1476,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
         sess = undefined;
       }
-      // 普通任务共享后 (有活跃共享或访客来信), 登记为「别人也能说话」; 若运行中会话启动时仍
-      // 带着账号级记忆索引, 先按 runtime-refresh 回收再按 lazy bootstrap 重建去掉索引
-      // (docs/product-rules/cindy-memory.md §7)。
-      const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
-      const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
-      if (isSharedTask) {
-        noteSharedChannelSession(sessionId);
-        if (createOpts && sess && !sess.isTurnRunning() && sharedSessionCarriesAccountIndex(sessionId, true)) {
-          await deps.closeSessionIfCurrent(sessionId);
-          deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
-          sess = undefined;
-        }
+      // Claude Code / Pi (每次启动重写系统提示词) 以及尚未落盘 sdkSessionId 的预热会话:
+      // 若运行中会话启动时仍带着账号级记忆索引, 按 runtime-refresh 回收再按 lazy bootstrap
+      // 重建去掉索引 (docs/product-rules/cindy-memory.md §7)。
+      if (createOpts && sess && !sess.isTurnRunning() && sharedSessionCarriesAccountIndex(sessionId, isSharedTask)) {
+        await deps.closeSessionIfCurrent(sessionId);
+        deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
+        sess = undefined;
       }
       if (sess?.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);

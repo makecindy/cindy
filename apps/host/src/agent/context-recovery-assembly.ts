@@ -40,6 +40,7 @@ import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConvers
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
 import { MESSAGE_METADATA_REFRESH } from '../events.mjs';
 import { explicitPorts } from './explicit-ports.ts';
+import { sharedNativeSessionNeedsAccountIndexScrub } from '../../../desktop/src/main/im/shared/channelSessionLanes.ts';
 
 type Log = ContextOverflowRolloverDeps['log'];
 
@@ -140,9 +141,11 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     // - a subscription account change that needs a native session handoff: the Host has no
     //   subscription account handoff before a send yet (release table, row 30), so none is reported.
     needsNativeSessionHandoff: undefined,
-    // - the any-engine runtime lookup for an account handoff: getLiveSession below already returns
-    //   every engine's runtime here, and the Host runs no plugin engine accounts.
-    getRuntimeSession: undefined,
+    // Shared conversations on ACP / Codex must retire any native history started with the owner's
+    // account-memory index before resuming (docs/product-rules/cindy-memory.md §7).
+    needsSharedAccountIndexRebuild: (id, row) => sharedNativeSessionNeedsAccountIndexScrub(id, row, false),
+    // Any-engine runtime lookup so ACP tasks can also be closed cleanly during pre-send rebuild.
+    getRuntimeSession: sessionId => host.getMaker().getSession(sessionId),
     // A cold Pi runtime resumed only to read its context for a smaller window: the same binding the
     // model change uses (register.ts binds one function into both, as here).
     rehydrateColdPiRuntimeForWindowVerification: host.rehydrateColdPiRuntimeForWindowVerification,

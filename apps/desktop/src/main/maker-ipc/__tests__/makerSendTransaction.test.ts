@@ -5040,18 +5040,30 @@ describe('message source notes', () => {
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
   });
 
-  it('states shared-task member authorship', async () => {
-    const { session, transaction } = setup();
-    await transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
-      persistUserMessage: {
-        clientId: 'm-1',
-        content: 'hello',
-        sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-1' } as never,
-      },
+  it('states shared-task member authorship and marks shared before prepareUnhealthySession runs', async () => {
+    const { isSharedChannelSession, forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    forgetNotedChannelSessionsForTest();
+    let sharedDuringPrepare: boolean | undefined;
+    const { session, deps, transaction } = setup();
+    deps.prepareUnhealthySession = vi.fn(async (id: string) => {
+      sharedDuringPrepare = isSharedChannelSession(id);
+      return false;
     });
-    expect(sentText(session)).toBe(
-      `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
-    );
+    try {
+      await transaction.sendToAgentAccepted('session-shared-order', 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'm-1',
+          content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-shared-order' } as never,
+        },
+      });
+      expect(sharedDuringPrepare).toBe(true);
+      expect(sentText(session)).toBe(
+        `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
+      );
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
   });
 
   it('skips the source note for hidden host instructions and automatic continuations', async () => {

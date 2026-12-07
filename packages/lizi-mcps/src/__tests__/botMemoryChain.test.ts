@@ -791,6 +791,44 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     expect(await stored()).toEqual({ user: ['user_concise.md'], project: [] });
   });
 
+  // 评审 (Greptile P1): 跨范围合并期间另一份里的来源被并发修改, 必须按读取时的 updatedAt 校验,
+  // 保留新版来源、不误删。
+  it('跨范围合并:另一份里的来源在读取后被并发修改时,保留新版来源而不删除', async () => {
+    await call('memory_write', entry('feedback', 'concise-here', { body: 'old project note' }));
+    await call('memory_write', entry('feedback', 'concise-everywhere', { scope: 'user', body: 'old user note' }));
+
+    const userStore = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    const projectStore = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
+    const origConsolidate = userStore.consolidate.bind(userStore);
+    const spy = vi.spyOn(userStore, 'consolidate').mockImplementationOnce(async (opts) => {
+      // 模拟并发任务在读取 project 来源之后、跨范围删源之前更新了 project 来源
+      await projectStore.write({
+        ...entry('feedback', 'concise-here', { body: 'newer concurrent project note' }),
+        type: 'feedback',
+        mode: 'update',
+      });
+      return origConsolidate(opts);
+    });
+
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['feedback_concise-here.md', 'feedback_concise-everywhere.md'],
+        target: entry('user', 'concise', { body: 'merged old content' }),
+      });
+      expect(data(merged)).toMatchObject({
+        scope: 'user',
+        filename: 'user_concise.md',
+        deletedSources: ['feedback_concise-everywhere.md'],
+        retainedSources: ['feedback_concise-here.md'],
+      });
+      expect(await stored()).toEqual({ user: ['user_concise.md'], project: ['feedback_concise-here.md'] });
+      expect(data(await call('memory_read', { filename: 'feedback_concise-here.md', scope: 'project' })))
+        .toMatchObject({ body: expect.stringContaining('newer concurrent project note') });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   // 评审 (Greptile P1): 目标在两份里都有又没指明 scope 时, 不替调用方挑一份去覆盖。
   it('合并的目标在两份里都有同名文件:不传 scope 报 INVALID_PARAMS 且什么都不动,指明 scope 后照常', async () => {
     await call('memory_write', entry('feedback', 'style', { body: 'project copy' }));

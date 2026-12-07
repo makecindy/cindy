@@ -72,7 +72,22 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
     expect(opts.makerMemoryIndexSnapshot).toContain('[project_arch.md]');
     expect(opts.makerMemoryIndexSnapshot).not.toContain('home-address');
     expect(opts.makerMemoryIndexSnapshot).toContain('memory_list');
-    expect(noteStart).toHaveBeenCalledWith('task-1', false);
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false });
+  });
+
+  it('passes resumed: true when restarting an existing native session so ACP/Codex scrub tracks it accurately', async () => {
+    const opts: SharedConversationMemoryOpts = { workingDir, resumeSessionId: 'native-1' };
+    await run(opts, true);
+
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: true });
+  });
+
+  it('treats explicitly disabled memory as not including the account index', async () => {
+    const opts: SharedConversationMemoryOpts = { workingDir, makerMemoryEnabled: false };
+    await run(opts, false);
+
+    expect(opts.makerMemoryIndexSnapshot).toBeUndefined();
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false });
   });
 
   it('leaves the owner\'s own tasks to load the full index as before', async () => {
@@ -80,7 +95,7 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
     await run(opts, false);
     expect(opts.makerMemoryIndexSnapshot).toBeUndefined();
     // 渠道据此知道: 这个任务以后要是被接管到群里, 得先重启。
-    expect(noteStart).toHaveBeenCalledWith('task-1', true);
+    expect(noteStart).toHaveBeenCalledWith('task-1', true, { resumed: false });
   });
 
   it('does not touch a teammate task, which carries its own memory', async () => {
@@ -91,7 +106,7 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
     const botScope: SharedConversationMemoryOpts = { workingDir, makerMemoryScopeKey: 'bot:helper' };
     await run(botScope, true);
     expect(botScope.makerMemoryIndexSnapshot).toBeUndefined();
-    expect(noteStart).toHaveBeenCalledWith('task-1', false);
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false });
   });
 
   it('starts with an empty index, not the full one, when the index cannot be read', async () => {

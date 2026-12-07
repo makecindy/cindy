@@ -9,6 +9,7 @@
  */
 
 import { z } from 'zod';
+import { MemoryError, type MakerMemoryStore } from '@cindy/maker-core';
 
 import { shardNameSchema, memoryProjectArg, memoryScopeArg, findStoreHolding, storeForNew, withStore, type MemoryScopeName } from './_shared.js';
 import type { MemoryMcpDeps } from '../types.js';
@@ -51,23 +52,62 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
         const existing = wanted ? null : await findStoreHolding(ctx, targetFile, undefined, target.type);
         const dest = existing ?? await storeForNew(ctx, wanted, target.type);
         const other = await ctx.open(dest.scope === 'user' ? 'project' : 'user', { createIfMissing: false });
-        // 源文件在结果那一份里的走原子合并; 只在另一份里的, 合并成功后再从那一份删掉。
+        // 源文件在结果那一份里的走原子合并; 只在另一份里的, 记录读取时的 updatedAt,
+        // 合并成功后按版本校验从那一份删掉 (另一任务并发改过时保留新版, 不误删)。
+        const readIfPresent = async (store: MakerMemoryStore, filename: string) => {
+          try {
+            return await store.read(filename);
+          } catch (e) {
+            if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+            return null;
+          }
+        };
         const own: string[] = [];
-        const foreign: string[] = [];
+        const foreign: Array<{ filename: string; expectedUpdatedAt: string }> = [];
+        const seenForeign = new Set<string>();
         for (const source of sources) {
-          const inDest = await dest.store.read(source).then(() => true, () => false);
-          const inOther = !inDest && other ? await other.read(source).then(() => true, () => false) : false;
-          (inOther ? foreign : own).push(source);
+          const inDest = await readIfPresent(dest.store, source);
+          if (inDest) {
+            own.push(source);
+            continue;
+          }
+          const inOther = other ? await readIfPresent(other, source) : null;
+          if (inOther) {
+            if (!seenForeign.has(inOther.filename)) {
+              seenForeign.add(inOther.filename);
+              foreign.push({
+                filename: inOther.filename,
+                expectedUpdatedAt: inOther.frontmatter.updatedAt,
+              });
+            }
+          } else {
+            own.push(source);
+          }
         }
         const merged = await dest.store.consolidate({ sources: own, target: { ...target } });
         written = merged;
+        const retainedSources: string[] = [];
         for (const source of foreign) {
-          await other!.delete(source);
-          merged.deletedSources.push(source);
+          try {
+            await other!.delete(source.filename, source.expectedUpdatedAt);
+            merged.deletedSources.push(source.filename);
+          } catch (e) {
+            if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+            if (e instanceof MemoryError && e.code === 'not-found') continue;
+            if (e instanceof MemoryError && e.code === 'version-conflict') {
+              retainedSources.push(source.filename);
+              continue;
+            }
+            throw e;
+          }
         }
         // 合并进另一个项目时回执不带 scope (理由见 memory_write)。
         if (ctx.scopes.user && !(project && dest.scope === 'project')) writtenScope = dest.scope;
-        return { ...merged, scope: dest.scope };
+        return {
+          ...merged,
+          scope: dest.scope,
+          ...(retainedSources.length > 0 ? { retainedSources } : {}),
+        };
       }, { project: project as string | undefined, createIfMissing: false, mutating: true });
       if (!result.isError && written) saved?.({ key: written.filename, title: target.title, action: 'updated',
         ...(writtenScope ? { scope: writtenScope } : {}) });

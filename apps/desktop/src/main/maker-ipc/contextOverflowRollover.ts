@@ -475,6 +475,12 @@ export interface ContextOverflowRolloverDeps {
   } | null>;
   /** An idle runtime may need a fresh context when its subscription account was paused. */
   needsNativeSessionHandoff?(sessionId: string, row: NonNullable<Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>>): Promise<boolean>;
+  /**
+   * Shared conversation whose native history (ACP turn-1 briefing / Codex rollout) may still
+   * retain the owner's account-memory index from before it became shared. Returning true retires
+   * the native session and hands off clean DB history (docs/product-rules/cindy-memory.md §7).
+   */
+  needsSharedAccountIndexRebuild?(sessionId: string, row: NonNullable<Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>>): boolean | Promise<boolean>;
   /** 发送前只读复核：旧错误不能把已经恢复健康的新线程再次重建。 */
   classifyCodexHistory?(threadId: string): Promise<'oversized' | 'healthy' | 'unknown'>;
   resolveVerifiedWindow?(
@@ -1207,7 +1213,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     // pre-send probes before bootstrap must not append duplicate context rebuild cards.
     if (!sessionRow.sdkSessionId && !runtime) return false;
     const accountHandoff = await deps.needsNativeSessionHandoff?.(sessionId, sessionRow) ?? false;
-    if (!sessionRow.sdkSessionId && !accountHandoff) return false;
+    const sharedMemoryScrub = await deps.needsSharedAccountIndexRebuild?.(sessionId, sessionRow) ?? false;
+    const forcedHandoff = accountHandoff || sharedMemoryScrub;
+    if (!sessionRow.sdkSessionId && !forcedHandoff) return false;
     // All companion lanes use the ordinary Session recovery boundary. Healthy
     // contexts stay with the harness; age and companion identity do not rotate them.
     const botChat = isBotChatContext(sessionRow);
@@ -1256,7 +1264,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       bytes: piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
-    if (action !== 'rebuild' && !accountHandoff) return false;
+    if (action !== 'rebuild' && !forcedHandoff) return false;
     let lastUser: OverflowSourceMessage | undefined;
     let lastUserIndex = -1;
     for (let i = source.length - 1; i >= 0; i -= 1) {
@@ -1271,8 +1279,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       lastUser = (await deps.findLatestUser?.(sessionId)) ?? undefined;
       lastUserIndex = -1;
     }
-    if (!lastUser && (!accountHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
-    const rebuildReason: ContextRebuildReason = accountHandoff ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
+    if (!lastUser && (!forcedHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
+    const rebuildReason: ContextRebuildReason = forcedHandoff ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
       ? 'pi-prompt-timeout'
       : 'context-overflow';
     // 待发出/失败的 user 还会由本次 send 或 Retry 再 wire 一次，交接里不能带。
@@ -1288,7 +1296,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : -1;
     // The same pending input will be sent normally. An input that is no longer
     // in the durable history cannot authorize replay of a newer suffix.
-    if (pendingOutbound && pendingIndex < 0) return false;
+    // Shared-conversation memory scrubbing still retires the native session to
+    // strip the owner's account-memory index rather than aborting.
+    if (pendingOutbound && pendingIndex < 0 && !sharedMemoryScrub) return false;
     const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
       .filter((message) => message.role !== 'error');
     // 关掉当前 live handle。调用方必须在解析发送目标之前调用 prepare,

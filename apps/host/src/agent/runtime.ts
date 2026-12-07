@@ -18,7 +18,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { readHostMemorySettings } from './memory-settings.js';
 import { withholdAccountMemoryIndexInSharedConversation } from '../../../desktop/src/main/maker-host/shared-conversation-memory.js';
-import { isSharedChannelSession } from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
+import { isSharedChannelSession, noteSessionStartAccountIndex } from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
 import { ClaudeCodeAgent } from '@cindy/maker-core/agents/claude-code';
 import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
@@ -675,6 +675,7 @@ export function createHostMakerLifecycleHooks(
       if (options.makerMemory) {
         await withholdAccountMemoryIndexInSharedConversation(id, opts, {
           isSharedSession: isSharedChannelSession,
+          noteStart: noteSessionStartAccountIndex,
           manager: options.makerMemory,
           warn: (message, fields) => LOGGER.warn(message, fields),
         });

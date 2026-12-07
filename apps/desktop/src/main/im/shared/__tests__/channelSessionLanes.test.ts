@@ -24,10 +24,12 @@ vi.mock('../../../ownerContext.js', async () => {
 
 const {
   forgetNotedChannelSessionsForTest,
+  isNativeSessionCleanOfAccountIndex,
   isSharedChannelSession,
   isSharedChannelTurn,
   noteSessionStartAccountIndex,
   noteSharedChannelSession,
+  sharedNativeSessionNeedsAccountIndexScrub,
   sharedSessionCarriesAccountIndex,
 } = await import('../channelSessionLanes');
 
@@ -104,5 +106,38 @@ describe('channel shared sessions', () => {
   it('withholds while the account folder is not available yet', () => {
     state.dir = '';
     expect(isSharedChannelSession('any-task')).toBe(true);
+    expect(isNativeSessionCleanOfAccountIndex('any-task')).toBe(false);
+  });
+
+  it('requires scrubbing shared ACP / Codex native sessions until started fresh without the account index', () => {
+    const acpRow = { agentKind: 'acp', sdkSessionId: 'acp-native-1', remoteHostId: null };
+    const codexRow = { agentKind: 'codex', sdkSessionId: 'thread-1', remoteHostId: null };
+    const ccRow = { agentKind: 'cc', sdkSessionId: 'cc-1', remoteHostId: null };
+
+    // Private task: never scrubbed.
+    noteSessionStartAccountIndex('priv-acp', true);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
+
+    // Becomes shared while hot: ACP and Codex must rebuild native history; Claude Code only restarts process.
+    noteSharedChannelSession('priv-acp');
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(true);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', codexRow)).toBe(true);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', ccRow)).toBe(false);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', { ...acpRow, sdkSessionId: null })).toBe(false);
+
+    // Resuming the same native session in a shared start does NOT mark it clean.
+    noteSessionStartAccountIndex('priv-acp', false, { resumed: true });
+    expect(isNativeSessionCleanOfAccountIndex('priv-acp')).toBe(false);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(true);
+
+    // Cold after app restart (memory cleared): still fails closed and requires scrub.
+    forgetNotedChannelSessionsForTest();
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(true);
+
+    // After rebuild clears sdkSessionId and starts a brand-new native session without account index: clean across restart.
+    noteSessionStartAccountIndex('priv-acp', false, { resumed: false });
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
+    forgetNotedChannelSessionsForTest();
+    expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
   });
 });
