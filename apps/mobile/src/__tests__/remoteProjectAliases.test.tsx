@@ -164,9 +164,6 @@ it('rejects late old-account/device replies and clears old-account names immedia
   expect(view.size).toBe(0);
 });
 
-// #14657, unit: the search empty state must wait for the alias catalog too — a query
-// that matches only a saved alias is indistinguishable from "no results" until the
-// read lands (Codex P2).
 let settledView: boolean;
 function SettledProbe({ ids = ['a'] }: { ids?: string[] }) {
   settledView = useRemoteProjectAliasesState(ids).settled;
@@ -200,7 +197,6 @@ it('settles after the retry budget is exhausted instead of pending forever', asy
   h.invoke.mockRejectedValue(new Error('timeout'));
   await act(async () => root.render(createElement(SettledProbe)));
   expect(settledView).toBe(false);
-  // 前 3 次读失败会各排一次 2s 重试;预算用完后必须给出结论,不能一直挂着加载态。
   await act(async () => {
     await vi.runAllTimersAsync();
   });
@@ -210,8 +206,6 @@ it('keeps the last good alias snapshot when the retry budget runs out after a su
   await act(async () => root.render(createElement(SnapshotProbe)));
   expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
   expect(settledView).toBe(true);
-  // 之后一次后台刷新连续失败:重试预算用完也不能用空清单盖掉上一次的好结果,
-  // 否则项目名会退回、只按别名命中的搜索会报「没有结果」(Codex P2)。
   h.invoke.mockRejectedValue(new Error('timeout'));
   await act(async () => {
     h.push?.('a');

@@ -22,9 +22,6 @@ const EMPTY: RemoteProjectAliasIndex = new Map();
 
 export interface RemoteProjectAliasesState {
   aliases: RemoteProjectAliasIndex;
-   * 每个可达设备的别名清单都至少读完过一次（成功，或确认老被控端没有这个
-   * channel）。可达设备在首次读落定前仍在排队 / 重试时是 false —— 此时清单可能
-   * 还缺别名，搜索「只按别名命中」的查询不能据此断言没有结果。
   settled: boolean;
 }
 
@@ -111,9 +108,6 @@ export function useRemoteProjectAliasesState(
                 );
                 return;
               }
-              // 重试用完仍失败:设备已有快照时保留它(别用空清单盖掉上一次的好
-              // 结果),只有从没读成功过的设备才记成空清单 —— 否则 settled 永远
-              // 是 false,搜索空态会一直挂着加载态。
               aliases = undefined;
             }
           }
@@ -180,7 +174,6 @@ export function useRemoteProjectAliasesState(
           aliases.set(key, alias);
       }
     }
-    // 与 effect 实际读取的设备集合一致:不可达 / 正在恢复的设备不参与判定。
     const reachable = JSON.parse(reachableKey) as string[];
     const settled =
       state.owner === accountGeneration &&
@@ -189,7 +182,6 @@ export function useRemoteProjectAliasesState(
   }, [state, accountGeneration, idsKey, reachableKey]);
 }
 
-/** Display-only snapshots; no writes, shared-connection resets or persistent storage. */
 export function useRemoteProjectAliases(
   deviceIds: readonly string[],
 ): RemoteProjectAliasIndex {

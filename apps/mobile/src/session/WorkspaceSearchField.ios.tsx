@@ -21,13 +21,9 @@ export interface WorkspaceSearchFieldProps {
   onChange(value: string): void;
 }
 
-/** Native SwiftUI search field for the workspace picker. */
 export function WorkspaceSearchField(p: WorkspaceSearchFieldProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  // 组字输入(拼音/假名)期间 onTextChange 是异步的:原生控件已比 JS 值新,不能按
-  // 「JS 值不同就回写」同步 —— 会把旧文本塞回控件、提前提交组字。useNativeTextDraft
-  // 用 typed ref 区分输入回传与外部替换,输入中只由原生控件决定文本。
   const draft = useNativeTextDraft(p.value, p.onChange);
   const clear = () => {
     draft.text.set('');

@@ -839,8 +839,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
     [selectedDeviceId, sessions],
   );
-  // 搜索要走完整候选列表(不截断到 6 项):面板默认只显示最近 6 个项目,但用户要能
-  // 搜到第 7 个及以后的项目 —— 截断后的列表里根本没有那些项可搜。
   const allWorkspaces = useMemo(
     () => buildRecentWorkspaceOptions(
       workspaceSessions,
@@ -853,15 +851,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const liveWorkspaces = useMemo(() => allWorkspaces.slice(0, 6), [allWorkspaces]);
   const recentWorkspaces = liveWorkspaces.length ? liveWorkspaces : cachedWorkspaces ?? liveWorkspaces;
   const [workspaceQuery, setWorkspaceQuery] = useState('');
-  // 冷启动快照里只有 6 项,没有实时会话时只能就它搜索。
   const workspaceSearchPool = liveWorkspaces.length ? allWorkspaces : (cachedWorkspaces ?? allWorkspaces);
   const visibleWorkspaces = useMemo(
     () => filterRecentWorkspaceOptions(workspaceSearchPool, workspaceQuery, workspaceQuery.trim() ? undefined : 6),
     [workspaceSearchPool, workspaceQuery],
   );
-  // 登记目录和别名清单都还没落定时,候选清单是不完整的(只从会话推导的项目覆盖不到
-  // 「任务全归档」的项目,只按别名命中的项目也还没有名字)。这时的空结果不是结论,
-  // 不能先告诉用户「没有匹配的项目」。
   const workspaceCatalogPending = !registeredProjects.settled || !projectAliasesSettled;
   useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
