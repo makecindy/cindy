@@ -199,9 +199,7 @@ function RemoteFileBrowserContent() {
   const [searchMode, setSearchMode] = useState<'name' | 'content'>('name');
   const [query, setQuery] = useState('');
   const [allFiles, setAllFiles] = useState<string[] | null>(null);
-  const [searchLoading, setSearchLoading] = useState(false);
   const [nameSearchFailed, setNameSearchFailed] = useState(false);
-  const [searchRetry, setSearchRetry] = useState(0);
   const [contentSearch, setContentSearch] = useState<{
     key: string;
     result: Awaited<ReturnType<MobileMakerTransport['fileBrowser']['searchCollect']>> | null;
@@ -215,11 +213,8 @@ function RemoteFileBrowserContent() {
     ? t('files.browser.contentSummary', { matches: contentResult.totalMatches, files: contentResult.totalFiles })
       + (contentResult.truncated ? t('files.browser.contentSummaryTruncated') : '')
     : null;
-  const searchReady = status === 'online' && localNetworkStatus !== 'unavailable'
+  const searchReady = Boolean(deviceId && workdir) && status === 'online' && localNetworkStatus !== 'unavailable'
     && !showCachedHistoryNotice && !deviceUnresponsive;
-  const searchPauseHint = t(showCachedHistoryNotice
-    ? 'message.queue.networkRecoveryRemoteDeviceAutoContinue' : 'message.queue.networkRecoveryAutoContinue');
-  const retrySearch = useCallback(() => setSearchRetry((attempt) => attempt + 1), []);
 
   const loadSeqRef = useRef(0);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
@@ -723,13 +718,10 @@ function RemoteFileBrowserContent() {
   const hasFileIndexRef = useRef(hasFileIndex);
   hasFileIndexRef.current = hasFileIndex;
   useFocusEffect(useCallback(() => {
-    if (!searchOpen || searchMode !== 'name' || !searchReady || !deviceId || !workdir) return;
+    if (!searchOpen || searchMode !== 'name' || !searchReady) return;
     let cancelled = false;
     const silent = hasFileIndexRef.current;
-    if (!silent) {
-      setNameSearchFailed(false);
-      setSearchLoading(true);
-    }
+    if (!silent) setNameSearchFailed(false);
     void withTransientRemoteRetry(async () => {
       if (cancelled) return null;
       await openLink(deviceId);
@@ -740,14 +732,9 @@ function RemoteFileBrowserContent() {
       if (cancelled || silent) return;
       setNameSearchFailed(true);
       setError(formatRemoteError(err));
-    }).finally(() => {
-      if (!cancelled && !silent) setSearchLoading(false);
     });
-    return () => {
-      cancelled = true;
-      if (!silent) setSearchLoading(false);
-    };
-  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
+    return () => { cancelled = true; };
+  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, workdir]));
 
   const searchMatches = useMemo(
     () => (searchOpen && searchMode === 'name' && allFiles ? filterFileNameMatches(allFiles, query) : []),
@@ -755,7 +742,7 @@ function RemoteFileBrowserContent() {
   );
 
   useFocusEffect(useCallback(() => {
-    if (!searchOpen || searchMode !== 'content' || !searchReady || !deviceId || !workdir || searchQuery.length < 2) return;
+    if (!searchOpen || searchMode !== 'content' || !searchReady || searchQuery.length < 2) return;
     let cancelled = false;
     setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : null);
     const timer = setTimeout(() => {
@@ -777,7 +764,7 @@ function RemoteFileBrowserContent() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, searchRetry, workdir]));
+  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, workdir]));
 
   // fs-watch:聚焦时订阅当前 workdir 的文件树变更,变更去抖后静默刷新;
   // 失焦/退出释放订阅(被控端 watch 引擎由订阅计数驱动启停)。
@@ -891,13 +878,12 @@ function RemoteFileBrowserContent() {
       )}
       {searchOpen ? (
         <SearchHeader
-          loading={searchReady && (searchMode === 'content' ? searchQuery.length >= 2 && !currentContent : searchLoading)}
+          loading={searchReady && (searchMode === 'content' ? searchQuery.length >= 2 && !currentContent : !hasFileIndex && !nameSearchFailed)}
           mode={searchMode}
           onCancel={() => {
             setSearchOpen(false);
             setQuery('');
             setContentSearch(null);
-            setSearchLoading(false);
           }}
           onChangeMode={setSearchMode}
           onChangeQuery={setQuery}
@@ -962,17 +948,14 @@ function RemoteFileBrowserContent() {
           data={contentMatches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match, index) => `${match.relPath}:${match.lineNumber}:${index}`}
-          ListEmptyComponent={
-            <Text style={styles.searchHint} testID="files.contentSearchHint"
-              accessibilityRole={searchReady && currentContent?.result === null ? 'button' : undefined}
-              onPress={searchReady && currentContent?.result === null ? retrySearch : undefined}>
+          ListEmptyComponent={searchReady || contentResult || searchQuery.length < 2 ? (
+            <Text style={styles.searchHint} testID="files.contentSearchHint">
               {searchQuery.length < 2 ? t('files.browser.contentSearchMinChars')
                 : contentResult ? t('files.browser.noContentMatch')
-                : !searchReady ? searchPauseHint
-                : currentContent ? t('devices.resources.retry')
+                : currentContent ? t('devices.resources.loadFailed')
                 : t('files.browser.searchingContent')}
             </Text>
-          }
+          ) : undefined}
           ListFooterComponent={
             (contentMatches.length > 0 && contentSummary ? (
               <Text style={styles.footerText}>{contentSummary}</Text>
@@ -992,17 +975,14 @@ function RemoteFileBrowserContent() {
           data={searchMatches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match) => match.relPath}
-          ListEmptyComponent={
-            <Text style={styles.searchHint} testID="files.searchHint"
-              accessibilityRole={searchQuery && searchReady && !hasFileIndex && nameSearchFailed ? 'button' : undefined}
-              onPress={searchQuery && searchReady && !hasFileIndex && nameSearchFailed ? retrySearch : undefined}>
+          ListEmptyComponent={searchReady || hasFileIndex || !searchQuery ? (
+            <Text style={styles.searchHint} testID="files.searchHint">
               {!searchQuery ? t('files.browser.nameSearchPrompt')
                 : hasFileIndex ? t('files.browser.noNameMatch')
-                : !searchReady ? searchPauseHint
-                : nameSearchFailed ? t('devices.resources.retry')
+                : nameSearchFailed ? t('devices.resources.loadFailed')
                 : t('files.browser.indexing')}
             </Text>
-          }
+          ) : undefined}
           ListFooterComponent={
             (searchMatches.length > 0 ? (
               <Text style={styles.footerText}>{t('files.browser.nameResultSummary', { n: searchMatches.length })}</Text>

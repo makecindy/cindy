@@ -26,7 +26,7 @@ const useShowConnectionBanner = new Function(
   hookCode + '\nreturn useShowConnectionBanner;',
 )(isBlockingConnectionIssue, resolveConnectionBannerVisibility, resolveVisibleConnectionError, () => 'unknown');
 let visibility: ts.Expression | undefined, cachedNotice: ts.Expression | undefined, render: ts.Expression | undefined, footer: ts.Expression | undefined;
-let contentEffect: ts.Expression | undefined, contentHint: ts.Expression | undefined, nameHint: ts.Expression | undefined, pauseHint: ts.Expression | undefined;
+let contentEffect: ts.Expression | undefined, contentHint: ts.Expression | undefined, nameHint: ts.Expression | undefined;
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showConnectionBanner') visibility = node.initializer;
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showCachedHistoryNotice') cachedNotice = node.initializer;
@@ -34,9 +34,10 @@ function visit(node: ts.Node) {
   if (ts.isJsxExpression(node) && node.expression?.getText(page).includes("t('files.browser.footerOnline')")) footer = node.expression;
   if (ts.isCallExpression(node) && node.expression.getText(page) === 'useFocusEffect'
     && node.getText(page).includes('maker.fileBrowser.searchCollect(')) contentEffect = node;
-  if (ts.isJsxElement(node) && node.openingElement.getText(page).includes('testID="files.contentSearchHint"')) contentHint = node;
-  if (ts.isJsxElement(node) && node.openingElement.getText(page).includes('testID="files.searchHint"')) nameHint = node;
-  if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'searchPauseHint') pauseHint = node.initializer;
+  if (ts.isJsxAttribute(node) && node.name.getText(page) === 'ListEmptyComponent' && node.initializer && ts.isJsxExpression(node.initializer)) {
+    if (node.initializer.getText(page).includes('testID="files.contentSearchHint"')) contentHint = node.initializer.expression;
+    if (node.initializer.getText(page).includes('testID="files.searchHint"')) nameHint = node.initializer.expression;
+  }
   ts.forEachChild(node, visit);
 }
 visit(page);
@@ -54,6 +55,9 @@ describe('mobile files page connection banner noise budget', () => {
     ['online', null, null, true, true, false],
     ['online', null, null, false, false, true],
     ['stopped', null, { kind: 'auth-failed' }, false, true, true],
+    ['stopped', null, { kind: 'device-removed' }, false, true, true],
+    ['stopped', null, { kind: 'version-mismatch' }, false, true, true],
+    ['stopped', null, { kind: 'too-many-connections' }, false, true, true],
     ['stopped', null, { kind: 'replaced' }, false, true, false],
     ['stopped', null, null, false, true, false],
     ['connecting', null, null, false, false, false],
@@ -88,18 +92,12 @@ describe('mobile files page connection banner noise budget', () => {
   });
 });
 
-it.each([false, true])('uses paused copy in both search modes while no request can run (confirmed offline=%s)', (showCachedHistoryNotice) => {
-  const t = (key: string) => key;
-  const searchPauseHint = evaluate(pauseHint, { showCachedHistoryNotice, t });
-  const expected = showCachedHistoryNotice ? 'message.queue.networkRecoveryRemoteDeviceAutoContinue' : 'message.queue.networkRecoveryAutoContinue';
-  expect(searchPauseHint).toBe(expected);
+it('does not add a loading or recovery claim when the connection cannot run a search', () => {
   for (const hint of [nameHint, contentHint]) {
-    const element = evaluate(hint, {
-      React, Text: 'text', styles: {}, t, searchQuery: 'needle', searchReady: false, searchPauseHint,
-      currentContent: null, contentResult: undefined, hasFileIndex: false, nameSearchFailed: false, retrySearch: vi.fn(),
-    });
-    expect(element.props.children).toBe(expected);
-    expect(element.props.onPress).toBeUndefined();
+    expect(evaluate(hint, {
+      React, Text: 'text', styles: {}, t: (key: string) => key, searchQuery: 'needle', searchReady: false,
+      currentContent: null, contentResult: undefined, hasFileIndex: false, nameSearchFailed: false,
+    })).toBeUndefined();
   }
 });
 
@@ -127,19 +125,18 @@ it('does not report no content matches after a timeout and retries the same quer
         return effect;
       },
       connectionEpoch, contentKey, searchReady: true, searchOpen: true, searchMode: 'content', searchQuery: 'needle',
-      deviceId: 'mac', workdir: '/project', searchRetry: 0, openLink, maker, setContentSearch, setError,
+      deviceId: 'mac', workdir: '/project', openLink, maker, setContentSearch, setError,
       withTransientRemoteRetry: (operation: () => Promise<unknown>) => operation(),
       formatRemoteError: (error: Error) => error.message,
     });
-    const retrySearch = vi.fn();
     const hint = () => evaluate(contentHint, {
       React, Text: 'text', styles: {}, t: (key: string) => key, searchQuery: 'needle',
-      searchReady: true, retrySearch, currentContent, contentResult: currentContent?.result,
+      searchReady: true, currentContent, contentResult: currentContent?.result,
     });
     connect(1);
     await vi.advanceTimersByTimeAsync(450);
     expect(setError).toHaveBeenCalledWith(timeout.message);
-    expect(hint().props).toMatchObject({ children: 'devices.resources.retry', onPress: retrySearch });
+    expect(hint().props.children).toBe('devices.resources.loadFailed');
     cleanup?.();
     connect(2);
     expect(hint().props.children).toBe('files.browser.searchingContent');
