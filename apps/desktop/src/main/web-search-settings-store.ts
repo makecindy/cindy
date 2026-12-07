@@ -57,6 +57,9 @@ const store = createOverrideSettingsFile<WebSearchSettings>({
   normalize,
   log,
   label: 'web search',
+  // A custom template can carry a private search host or a token in its query; keep it out of logs.
+  logLoadedValue: false,
+  logReadErrorDetails: false,
 });
 
 export class WebSearchSettingsError extends Error {

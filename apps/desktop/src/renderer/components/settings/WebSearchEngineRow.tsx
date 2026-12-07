@@ -11,9 +11,10 @@ import { useSettingDefinition } from './useSettingDefinition';
  * macOS 的右键菜单是「查询」而不是网页搜索,本行在 macOS 不渲染。
  */
 
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -48,16 +49,28 @@ export function WebSearchEngineRow() {
     setError(null);
   }, []);
 
+  // 草稿是否有未保存的编辑:Agent 改设置后重读时,不能把用户正在输入的内容冲掉。
+  const editingRef = useRef(false);
+  useEffect(() => {
+    editingRef.current = pendingCustom || (state !== null && draft.trim() !== state.customUrlTemplate);
+  }, [draft, pendingCustom, state]);
+
+  // Agent 通过 update/reset_app_settings 改了 web-search 时重读,页面与右键菜单保持一致。
+  const settingsRevision = useAppSettingsRevision('web-search');
   useEffect(() => {
     if (hidden || !api) return;
     let active = true;
     void api.getSettings()
-      .then((next) => { if (active) apply(next); })
+      .then((next) => {
+        if (!active) return;
+        if (!editingRef.current) apply(next);
+        else setState(next);
+      })
       .catch(() => {
         // main 不可用时保持未加载;菜单仍按默认引擎搜索。
       });
     return () => { active = false; };
-  }, [api, apply, hidden]);
+  }, [api, apply, hidden, settingsRevision]);
 
   const save = useCallback(async (patch: { engine?: WebSearchEngineId; customUrlTemplate?: string }) => {
     setSaving(true);
