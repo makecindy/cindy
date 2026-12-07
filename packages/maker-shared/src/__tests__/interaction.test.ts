@@ -133,6 +133,27 @@ describe('interaction shared model', () => {
     expect(multi.items[0]).toMatchObject({ status: 'answered', answerItems: ['A', 'B'] });
   });
 
+  it('decodes choice plus note only for options shown on the question card', () => {
+    const other = { label: 'Other (please specify)' };
+    const keep = { label: 'Keep' };
+    const questions = [
+      { question: 'Filtered', options: [other] },
+      { question: 'Mixed', options: [keep, other] },
+      { question: 'Visible', options: [keep, other] },
+      { question: 'Constrained', options: [other], answerConstraints: { required: true, choices: [other.label] } },
+    ];
+    const otherWithNote = JSON.stringify([other.label, 'note']);
+    const keepWithNote = JSON.stringify([keep.label, 'note']);
+    const card = classifyAskUserCard({
+      status: 'answered', questions,
+      answers: { Filtered: otherWithNote, Mixed: otherWithNote, Visible: keepWithNote, Constrained: otherWithNote },
+    });
+    expect(card.answeredCount).toBe(4);
+    expect(card.items.map(item => item.answerItems)).toEqual([
+      [otherWithNote], [otherWithNote], [keep.label, 'note'], [other.label, 'note'],
+    ]);
+  });
+
   // Unit regression: existing question presentation tests only covered prose.
   // Bug: review questions hid the only way to open their evidence.
   // exercise the shared presentation entry, including punctuation and unsafe links.
