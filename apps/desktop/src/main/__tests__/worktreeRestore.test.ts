@@ -29,6 +29,7 @@ const copyClaudeSiviDirsMock = vi.fn();
 let dbFailure = false;
 let dbWorktreePath: string | null = null;
 let dbWorkingDir: string | null = null;
+let dbWorktreeUsers: Array<{ id: string; workingDir: string | null }> = [];
 let dbBindingRows: Array<{
   workingDir: string | null;
   worktreePath: string | null;
@@ -71,6 +72,7 @@ vi.mock('../localDb/client/current', () => ({
         from: () => ({
           where: () => {
             if (dbFailure) throw new Error('database temporarily unavailable');
+            if ('id' in selection && 'workingDir' in selection) return dbWorktreeUsers;
             if ('id' in selection) return dbOwnerRows;
             if (dbBindingRows.length > 0) return [dbBindingRows.shift()!];
             return dbWorktreePath === undefined
@@ -111,6 +113,7 @@ describe('worktree restore', () => {
     dbBindingRows = [];
     dbFailure = false;
     dbOwnerRows = [];
+    dbWorktreeUsers = [{ id: 's1', workingDir: wtPath }];
     gitExecMock.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
     storeSetMock.mockReset().mockResolvedValue(undefined);
     storeGetMock.mockReset().mockReturnValue(null);
@@ -1247,6 +1250,8 @@ describe('worktree restore', () => {
   });
 
   describe('send-time fresh start and failure reporting', () => {
+    const freshResult = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
+
     /** Rebuild `xdt/wt1` from its local branch; the Store returns what restore registered. */
     function rebuildable(options: { addFails?: () => boolean } = {}) {
       let registered: { branch: string } | null = null;
@@ -1264,8 +1269,10 @@ describe('worktree restore', () => {
 
     it('moves a merged branch to the latest base after a send-time rebuild and tells the next message once', async () => {
       rebuildable();
-      const notice = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
-      refreshMergedTaskBranchMock.mockResolvedValue(notice);
+      refreshMergedTaskBranchMock.mockImplementation(async ({ readWorkingDirectories }) => {
+        expect(await readWorkingDirectories()).toEqual([wtPath]);
+        return freshResult;
+      });
       const listener = vi.fn();
       mod.setWorktreeFreshStartListener(listener);
 
@@ -1274,7 +1281,7 @@ describe('worktree restore', () => {
 
       expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
       expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith({
-        baseRepo, worktreePath: wtPath, branch: 'xdt/wt1', workingDirectories: [wtPath, wtPath],
+        baseRepo, worktreePath: wtPath, branch: 'xdt/wt1', readWorkingDirectories: expect.any(Function),
       });
       expect(storeSetMock).toHaveBeenLastCalledWith(
         's1',
@@ -1284,30 +1291,44 @@ describe('worktree restore', () => {
       );
       expect(listener).toHaveBeenCalledOnce();
       expect(listener).toHaveBeenCalledWith('s1', wtPath, {
-        worktreePath: wtPath, branch: 'xdt/wt1', baseLabel: 'origin/main', head: notice.head, previousHead: notice.previousHead,
+        worktreePath: wtPath, branch: 'xdt/wt1', baseLabel: 'origin/main', head: freshResult.head, previousHead: freshResult.previousHead,
       });
     });
 
-    it('protects both working directories and notifies the owner when a borrower triggers the rebuild', async () => {
+    it.each([true, false])('guards a borrower joining an owner restore and sends notes only if the branch moved (base preserves cwd: %s)', async (preserved) => {
       rebuildable();
       const borrowerCwd = path.join(wtPath, 'packages', 'app');
       dbOwnerRows = [{ id: 's1', worktreePath: wtPath, status: 'active' }];
-      dbBindingRows = [{ workingDir: borrowerCwd, worktreePath: null }];
-      const notice = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
-      refreshMergedTaskBranchMock.mockImplementation(async () => {
+      const refreshStarted = Promise.withResolvers<void>();
+      const continueRefresh = Promise.withResolvers<void>();
+      const ownerLookup = Promise.withResolvers<void>();
+      storeGetAllMock.mockImplementation(() => {
+        ownerLookup.resolve();
+        return [];
+      });
+      refreshMergedTaskBranchMock.mockImplementation(async ({ readWorkingDirectories }) => {
         fsSync.mkdirSync(borrowerCwd, { recursive: true });
-        return notice;
+        refreshStarted.resolve();
+        await continueRefresh.promise;
+        expect(await readWorkingDirectories()).toEqual([wtPath, borrowerCwd]);
+        return preserved ? freshResult : { refreshed: false, reason: 'working-directory-not-in-base' };
       });
       const listener = vi.fn();
       mod.setWorktreeFreshStartListener(listener);
 
-      await expect(mod.getManagedWorktreeReadinessForSession('borrower', borrowerCwd)).resolves.toBe('ready');
-      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+      const owner = mod.getManagedWorktreeReadinessForSession('s1', wtPath);
+      await refreshStarted.promise;
+      dbWorktreeUsers.push({ id: 'borrower', workingDir: borrowerCwd });
+      dbBindingRows = [{ workingDir: borrowerCwd, worktreePath: null }];
+      const borrower = mod.getManagedWorktreeReadinessForSession('borrower', borrowerCwd);
+      await ownerLookup.promise;
+      continueRefresh.resolve();
+      await expect(Promise.all([owner, borrower])).resolves.toEqual(['ready', 'ready']);
 
-      expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith(expect.objectContaining({ workingDirectories: [wtPath, borrowerCwd] }));
-      expect(listener.mock.calls.map(([sessionId, workingDir]) => [sessionId, workingDir])).toEqual([
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
+      expect(listener.mock.calls.map(([sessionId, workingDir]) => [sessionId, workingDir])).toEqual(preserved ? [
         ['s1', wtPath], ['borrower', borrowerCwd],
-      ]);
+      ] : []);
     });
 
     it('never moves the branch for an explicit restore or an existing directory', async () => {

@@ -86,11 +86,18 @@ function squashMergeUpstream(file: string, content: string) {
   return git(seed, 'rev-parse', 'HEAD');
 }
 
+function refresh(task: ReturnType<typeof taskWorktree>, directories = [task.worktreePath]) {
+  return refreshMergedTaskBranch({
+    baseRepo: task.repo, worktreePath: task.worktreePath, branch: task.branch,
+    readWorkingDirectories: async () => directories,
+  });
+}
+
 it('moves a squash-merged, clean task branch to the freshly fetched default branch', async () => {
   const t = taskWorktree('feature-a');
   const latestMain = squashMergeUpstream('feature-a', `task ${path.basename(t.worktreePath)}`);
 
-  const result = await refreshMergedTaskBranch({ baseRepo: t.repo, worktreePath: t.worktreePath, branch: t.branch, workingDirectories: [t.worktreePath] });
+  const result = await refresh(t);
 
   expect(result).toMatchObject({
     refreshed: true,
@@ -111,7 +118,7 @@ it('keeps a branch whose work is not in the default branch', async () => {
   const t = taskWorktree('feature-b');
   squashMergeUpstream('unrelated-b', 'someone else');
 
-  const result = await refreshMergedTaskBranch({ baseRepo: t.repo, worktreePath: t.worktreePath, branch: t.branch, workingDirectories: [t.worktreePath] });
+  const result = await refresh(t);
 
   expect(result).toEqual({ refreshed: false, reason: 'not-merged' });
   expect(git(t.worktreePath, 'rev-parse', 'HEAD')).toBe(t.taskCommit);
@@ -123,7 +130,7 @@ it('keeps a merged branch that has uncommitted or untracked files', async () => 
   squashMergeUpstream('feature-c', `task ${path.basename(t.worktreePath)}`);
   fs.writeFileSync(path.join(t.worktreePath, 'notes.txt'), 'not committed');
 
-  const result = await refreshMergedTaskBranch({ baseRepo: t.repo, worktreePath: t.worktreePath, branch: t.branch, workingDirectories: [t.worktreePath] });
+  const result = await refresh(t);
 
   expect(result).toEqual({ refreshed: false, reason: 'uncommitted-changes' });
   expect(git(t.worktreePath, 'rev-parse', 'HEAD')).toBe(t.taskCommit);
@@ -135,7 +142,7 @@ it('keeps the branch when the worktree is not on the expected task branch', asyn
   squashMergeUpstream('feature-d', `task ${path.basename(t.worktreePath)}`);
   git(t.worktreePath, 'checkout', '--detach');
 
-  const result = await refreshMergedTaskBranch({ baseRepo: t.repo, worktreePath: t.worktreePath, branch: t.branch, workingDirectories: [t.worktreePath] });
+  const result = await refresh(t);
 
   expect(result).toEqual({ refreshed: false, reason: 'head-not-on-branch' });
   expect(git(t.repo, 'rev-parse', t.branch)).toBe(t.taskCommit);
@@ -146,7 +153,7 @@ it('keeps the branch when merge-tree would depend on a repository-defined merge 
   squashMergeUpstream('feature-driver', `task ${path.basename(t.worktreePath)}`);
   git(t.repo, 'config', 'merge.custom.driver', 'true');
 
-  const result = await refreshMergedTaskBranch({ baseRepo: t.repo, worktreePath: t.worktreePath, branch: t.branch, workingDirectories: [t.worktreePath] });
+  const result = await refresh(t);
 
   expect(result).toEqual({ refreshed: false, reason: 'not-merged' });
   expect(git(t.worktreePath, 'rev-parse', 'HEAD')).toBe(t.taskCommit);
@@ -163,9 +170,35 @@ it('keeps a merged branch when the new base no longer has the sender working dir
   git(seed, 'push', 'origin', 'main');
   const cwd = path.join(t.worktreePath, 'project');
 
-  const result = await refreshMergedTaskBranch({ baseRepo: t.repo, worktreePath: t.worktreePath, branch: t.branch, workingDirectories: [t.worktreePath, cwd] });
+  const result = await refresh(t, [t.worktreePath, cwd]);
 
   expect(result).toEqual({ refreshed: false, reason: 'working-directory-not-in-base' });
   expect(git(t.worktreePath, 'rev-parse', 'HEAD')).toBe(t.taskCommit);
   expect(fs.statSync(cwd).isDirectory()).toBe(true);
+});
+
+it.each([
+  ['ignored-exact', 'ignored-exact', false],
+  ['ignored-parent/config', 'ignored-parent', false],
+  ['ignored-child', 'ignored-child/config', false],
+  ['ignored-safe', 'upstream-safe', true],
+])('preserves ignored %s when the refreshed base tracks %s', async (localFile, targetFile, canRefresh) => {
+  const task = taskWorktree('feature-ignored-' + localFile.split('/')[0]);
+  const taskName = path.basename(task.worktreePath);
+  squashMergeUpstream('feature-ignored-' + localFile.split('/')[0], 'task ' + taskName);
+  const localPath = path.join(task.worktreePath, localFile);
+  const excludePath = git(task.repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude');
+  fs.appendFileSync(excludePath, '\n/' + localFile.split('/')[0] + '\n');
+  fs.mkdirSync(path.dirname(localPath), { recursive: true });
+  fs.writeFileSync(localPath, 'local data');
+  fs.mkdirSync(path.dirname(path.join(seed, targetFile)), { recursive: true });
+  const latestMain = commit(seed, targetFile, 'upstream data');
+  git(seed, 'push', 'origin', 'main');
+  expect(git(task.worktreePath, 'status', '--porcelain')).toBe('');
+
+  const result = await refresh(task);
+
+  expect(result).toMatchObject(canRefresh ? { refreshed: true } : { refreshed: false, reason: 'ignored-file-collision' });
+  expect(git(task.worktreePath, 'rev-parse', 'HEAD')).toBe(canRefresh ? latestMain : task.taskCommit);
+  expect(fs.readFileSync(localPath, 'utf8')).toBe('local data');
 });

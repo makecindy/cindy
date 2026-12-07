@@ -43,6 +43,7 @@ export type MergedBranchRefreshSkipReason =
   | 'already-current'
   | 'not-merged'
   | 'working-directory-not-in-base'
+  | 'ignored-file-collision'
   | 'git-error';
 
 async function text(args: readonly string[], cwd: string): Promise<string> {
@@ -90,6 +91,26 @@ async function baseContainsWorkingDirectory(baseRepo: string, base: string, root
   return await optionalText(['cat-file', '-t', `${base}:${treePath}`], baseRepo) === 'tree';
 }
 
+async function wouldOverwriteIgnoredFiles(worktreePath: string, head: string, base: string): Promise<boolean> {
+  const { stdout } = await gitExec(
+    ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], worktreePath, localOpts,
+  );
+  const normalize = (file: string) => file.replace(/\/$/, '').normalize('NFC').toLowerCase();
+  const ignored = new Set(stdout.split('\0').filter(Boolean).map(normalize));
+  if (!ignored.size) return false;
+  const changes = await gitExec(['diff', '--no-renames', '--name-only', '-z', head, base, '--'], worktreePath, localOpts);
+  const changed = new Set(changes.stdout.split('\0').filter(Boolean).map(normalize));
+  const hasAncestorIn = (file: string, paths: ReadonlySet<string>): boolean => {
+    for (let end = file.lastIndexOf('/'); end > 0; end = file.lastIndexOf('/', end - 1)) {
+      if (paths.has(file.slice(0, end))) return true;
+    }
+    return false;
+  };
+  for (const file of ignored) if (changed.has(file) || hasAncestorIn(file, changed)) return true;
+  for (const file of changed) if (hasAncestorIn(file, ignored)) return true;
+  return false;
+}
+
 /**
  * 调用方须持有该会话的 worktree 恢复互斥（restore.ts 在同一次自愈里调用），保证没有
  * 并发发送在此期间启动 Agent。网络 fetch 不占 worktree 资源锁；检查与移动分支在锁内完成。
@@ -98,7 +119,7 @@ export async function refreshMergedTaskBranch(input: {
   baseRepo: string;
   worktreePath: string;
   branch: string;
-  workingDirectories: readonly string[];
+  readWorkingDirectories: () => Promise<readonly string[] | null>;
   fetchBudgetMs?: number;
 }): Promise<MergedBranchRefreshResult> {
   const { baseRepo, worktreePath, branch } = input;
@@ -125,10 +146,15 @@ export async function refreshMergedTaskBranch(input: {
       if (!(await contentAlreadyInBase(baseRepo, previousHead, base))) {
         return { refreshed: false, reason: 'not-merged' } as const;
       }
-      for (const cwd of new Set(input.workingDirectories)) {
+      const workingDirectories = await input.readWorkingDirectories();
+      if (!workingDirectories?.length) return { refreshed: false, reason: 'working-directory-not-in-base' } as const;
+      for (const cwd of new Set(workingDirectories)) {
         if (!(await baseContainsWorkingDirectory(baseRepo, base, worktreePath, cwd))) {
           return { refreshed: false, reason: 'working-directory-not-in-base' } as const;
         }
+      }
+      if (await wouldOverwriteIgnoredFiles(worktreePath, previousHead, base)) {
+        return { refreshed: false, reason: 'ignored-file-collision' } as const;
       }
       await gitExec(['reset', '--keep', base], worktreePath, localOpts);
       // 旧上游指向已合并的远端分支：保留它会让状态显示「已分叉」、推送被拒。新工作推送时再设。
