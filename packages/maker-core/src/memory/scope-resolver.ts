@@ -160,7 +160,7 @@ function resolveLocalScopeKey(
   const execGit = deps?.execGit;
   const now = deps?.now ?? (() => Date.now());
   const signal = deps?.signal;
-  const cacheKey = process.platform === 'win32' ? workingDir.toLowerCase() : workingDir;
+  const cacheKey = localMemoryPathIdentity(workingDir);
   const hit = scopeKeyCache.get(cacheKey);
   if (hit && hit.expiresAt > now()) return attachInFlightCaller(cacheKey, hit, signal);
 
@@ -174,13 +174,16 @@ function resolveLocalScopeKey(
   entry.value = (async (): Promise<LocalScopeResolution> => {
     try {
       if (controller.signal.aborted) return { scopeKey: workingDir, inGitRepo: false };
-      if (!execGit && !(await hasGitMarkerUpward(path.normalize(workingDir)).catch(() => true))) {
+      const cwd = path.normalize(workingDir);
+      const hasMarker = execGit ? undefined : await hasGitMarkerUpward(cwd);
+      if (hasMarker === false || controller.signal.aborted) {
         return { scopeKey: workingDir, inGitRepo: false };
       }
+      const resolved = await canonicalizeLocalWorkdir(workingDir, execGit ?? defaultExecGit, controller.signal)
+        .catch(() => null);
+      if (resolved?.inGitRepo) return resolved;
       if (controller.signal.aborted) return { scopeKey: workingDir, inGitRepo: false };
-      const probe: GitProbe = execGit ?? ((args, cwd, sig) => defaultExecGit(args, cwd, sig));
-      return await canonicalizeLocalWorkdir(workingDir, probe, controller.signal)
-        .catch(() => ({ scopeKey: workingDir, inGitRepo: false }));
+      return { scopeKey: workingDir, inGitRepo: hasMarker ?? await hasGitMarkerUpward(cwd) };
     } finally {
       entry.inFlight = undefined;
       if (controller.signal.aborted && scopeKeyCache.get(cacheKey) === entry) {
@@ -295,9 +298,11 @@ async function callerSpelledRoot(workingDir: string, cwd: string, root: string):
   } else {
     for (const _segment of rel.split(path.sep)) dir = path.dirname(dir);
   }
-  if (!outsideRoot) return dir;
-  const realRoot = await fs.realpath(dir).catch(() => null);
-  return realRoot && samePath(realRoot, root) ? dir : root;
+  if (outsideRoot) {
+    const realRoot = await fs.realpath(dir).catch(() => null);
+    if (!realRoot || !samePath(realRoot, root)) return root;
+  }
+  return process.platform === 'win32' ? path.normalize(dir) : dir;
 }
 
 function resolveGitDirOutput(raw: string, cwd: string): string | null {
@@ -318,8 +323,12 @@ async function resolveMainWorktreeRoot(
   return resolveGitDirOutput(line.slice('worktree '.length), cwd);
 }
 
+export function localMemoryPathIdentity(value: string): string {
+  return process.platform === 'win32' && path.isAbsolute(value) ? path.resolve(value).toLowerCase() : value;
+}
+
 function samePath(a: string, b: string): boolean {
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return localMemoryPathIdentity(a) === localMemoryPathIdentity(b);
 }
 
 async function walkOutermostSuperproject(

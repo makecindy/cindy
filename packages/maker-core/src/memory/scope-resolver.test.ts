@@ -122,7 +122,7 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
   });
 
   it.each([
-    ['普通 clone 的根', '/fake/checkout/.git', '/fake/checkout', '/fake/checkout'],
+    ['普通 clone 的根', '/fake/checkout/.git', '/fake/checkout', path.normalize('/fake/checkout')],
     ['普通 clone 的子目录', '/fake/checkout/.git', '/fake/checkout/apps/a', path.normalize('/fake/checkout')],
     ['separate-git-dir checkout 的子目录', '/some/storage/.git', '/fake/checkout/apps/a', path.normalize('/fake/checkout')],
   ])('%s → 仓库根 (toplevel)', async (_label, gitDir, cwd, expected) => {
@@ -285,6 +285,12 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
     expect(calls).toBe(4);
   });
 
+  it.skipIf(process.platform !== 'win32')('Windows 仓库根与子目录使用同一种路径分隔符', async () => {
+    const probe = probeFor('C:/repo', 'C:/repo/.git', 'C:/repo/.git');
+    expect(await resolveMemoryScopeKey('C:/repo', null, { execGit: probe })).toBe('C:\\repo');
+    expect(await resolveMemoryScopeKey('C:\\repo\\sub', null, { execGit: probe })).toBe('C:\\repo');
+  });
+
   it.skipIf(process.platform !== 'win32')(
     'Windows 风格路径: git 正斜杠输出 + 反斜杠 cwd 混合归一化',
     async () => {
@@ -438,6 +444,13 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', (
 
   it('仓库根后面跟着大量连续分隔符: 去干净, 仍是同一把钥匙', async () => {
     expect(await resolveMemoryScopeKey(`${repoRoot}${path.sep.repeat(20_000)}`)).toBe(repoRoot);
+  });
+
+  it('Git 探测失败且工作目录有 Git 标记时不回落到其他项目', async () => {
+    const probe: GitProbe = async () => { throw new Error('git probe timed out'); };
+    const options = { execGit: probe, projectDir: repoRoot };
+    expect(await resolveMemoryScopeKey(sub, null, options)).toBe(sub);
+    expect(await resolveMemoryScopeKey(sub, null, options)).toBe(sub);
   });
 
   it('非 Git workingDir 归属于 Git projectDir 时回落到 projectDir 的主仓库根; Git workingDir 绝不被覆盖', async () => {

@@ -1041,6 +1041,20 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect((await store.list()).map((r) => r.filename)).toEqual(['project_ab.md']);
   });
 
+  it('Windows 路径别名复用已经打开的记忆存储', async () => {
+    const dir = path.join(rootA, 'RepoCase');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const store = await manager.getStore(dir);
+      const alias = dir.toLowerCase().split(path.sep).join('/');
+      expect(await manager.getStore(alias)).toBe(store);
+      expect(manager.getState().activeWorkdirs).toEqual([dir]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('Windows 路径大小写不同时仍把旧子目录记忆并入仓库根', async () => {
     const { execFileSync } = await import('node:child_process');
     const repoBase = await mkdtemp(path.join(tmpdir(), 'cindy-win-case-'));
@@ -1055,7 +1069,8 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     }
 
     const legacy = createManager();
-    await (await legacy.getStore(subDir)).write(record('project', 'from-upper-sub'));
+    const legacyPath = subDir.split(path.sep).join('/');
+    await (await legacy.getStore(legacyPath)).write(record('project', 'from-upper-sub'));
     legacy.dispose();
 
     const originalPlatform = process.platform;
