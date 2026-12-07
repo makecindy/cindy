@@ -296,9 +296,6 @@ describe('Goal restore fresh startup prompt', () => {
   });
 
   it('重建被栅栏软关的实例：重新终读后重建并接线', async () => {
-    // 终读与建会话之间落进的保存会让发布点栅栏软关新实例，而目标模式直发
-    // 不重建（评审 PRRT_kwDOTgdRUs6_1EYL）：返回前发现已关停则重新终读并
-    // 重建一次，接线与返回都指向重建后的健康实例。
     const stale = {
       ...fakeSession(),
       hasStartedClosing: vi.fn().mockReturnValue(true),

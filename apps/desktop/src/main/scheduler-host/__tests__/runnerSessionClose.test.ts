@@ -316,7 +316,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     await firePromise;
 
     expect(created).toEqual([retired.session, rebuilt.session]);
-    // 重建请求带重读后的最新值，不是首轮捕获的旧代数
     expect((maker.createSession as ReturnType<typeof vi.fn>).mock.calls[1]?.[0]).toMatchObject({
       userPrompt: 'PROMPT-V2',
       startupUserPromptGeneration: 41,
@@ -342,14 +341,12 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       return retired.session;
     });
 
-    // 第一轮 fire：主创建 + 重建各一次，都返回同一个 retired 会话
     const first = runner.fire(baseSchedule(), createFireContext());
     await vi.waitFor(() => expect(retired.session.send).toHaveBeenCalled());
     retired.emit({ type: 'done', data: {} });
     await first;
     expect(created.length).toBe(2);
 
-    // 读失败：放弃本轮 fire，不留下「无提示词+新代数」的谎报会话
     fail = true;
     await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow(
       /SCHEDULE_STARTUP_PROMPT_READ_FAILED/,

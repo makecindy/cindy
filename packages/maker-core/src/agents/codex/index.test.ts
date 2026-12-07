@@ -2026,7 +2026,6 @@ function installFakeHost(
       };
     }
     if (method === Method.ThreadInjectItems) {
-      // Native history injections (teammate guide / refreshed user prompt) succeed silently.
       return {};
     }
     if (method === Method.ThreadResume) {
@@ -7175,8 +7174,6 @@ describe('CodexAgent.startSession developerInstructions', () => {
       items: Array<{ type: string; role: string; content: Array<{ type: string; text: string }> }>;
     };
 
-    // The resume override alone is ignored by Codex (observed on 0.145/0.166), so the
-    // refreshed value must also reach the history as a developer item.
     expect(resumeParams.developerInstructions).toContain('REFRESHED USER PROMPT');
     expect(injectParams).toBeDefined();
     expect(injectParams.threadId).toBe('resume-thread-id');
@@ -7208,8 +7205,6 @@ describe('CodexAgent.startSession developerInstructions', () => {
     });
 
     expect(host.request.mock.calls.some(([method]) => method === Method.ThreadInjectItems)).toBe(true);
-    // historyHasProductPrompt=false keeps the sweep verdict pending so the next
-    // resume retries the injection instead of trusting a delivery that never happened.
     expect(handle.codexProductPromptDelivery).toEqual({
       threadId: 'resume-thread-id',
       historyHasProductPrompt: false,

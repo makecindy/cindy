@@ -760,8 +760,6 @@ describe('Maker user prompt generation fence', () => {
     maker.advanceLocalUserPromptRuntimeGeneration();
     started.resolve(handle);
 
-    // 不拒绝在途启动：发布成功、sdkSessionId 照常落库，随后以 runtime-refresh
-    // 延迟退役（闲置会话立即关闭），在途发送不受影响。
     const session = await creating;
     expect(session.id).toBe('local-cx');
     await vi.waitFor(() =>
@@ -789,8 +787,6 @@ describe('Maker user prompt generation fence', () => {
       startupUserPromptGeneration: 0,
     });
     expect(session.id).toBe('local-cx-stale-hook');
-    // 发布点栅栏退役陈旧启动时，宿主回调同步触发（引擎专属收尾，如清 Codex
-    // 冷恢复标记）；回调抛错不影响退役。
     await vi.waitFor(() => expect(onStaleStartupPromptRetired).toHaveBeenCalledWith(session));
     await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
   });
@@ -812,7 +808,6 @@ describe('Maker user prompt generation fence', () => {
       botRuntimeProfile: {} as never,
     });
     expect(session.id).toBe('local-bot');
-    // 不进栅栏：bot 启动照常完成（healthy active），绝不因代际推进被关闭。
     await vi.waitFor(() => expect(session.getStatus()).toBe('active'));
     expect(handle.close).not.toHaveBeenCalled();
   });
@@ -843,7 +838,6 @@ describe('Maker user prompt generation fence', () => {
       logger: createLogger(),
     });
     const latest = await maker.readLatestStartupUserPrompt(() => 'stale preflight snapshot');
-    // 预检横跨一次保存：代数在读取前推进（readLatest 先捕获后读值，安全方向）。
     maker.advanceLocalUserPromptRuntimeGeneration();
     expect(latest.generation).toBe(0);
     const session = await maker.createSession({
@@ -855,7 +849,6 @@ describe('Maker user prompt generation fence', () => {
       startupUserPromptGeneration: latest.generation,
     });
     expect(session.id).toBe('local-cx-preflight');
-    // 发布后延迟退役（闲置会话立即关闭）：预检窗内旧值启动不漏接。
     await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
     await vi.waitFor(() => expect(maker.listActiveSessions()).toEqual([]));
   });

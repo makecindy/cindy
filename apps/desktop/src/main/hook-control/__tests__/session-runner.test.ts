@@ -1375,7 +1375,6 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(outcome.status).toBe('ok');
     expect(readLatest).toHaveBeenCalled();
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
-    // 重建请求带重读后的最新值，不是 fenceRetired 触发时的旧值
     expect(fakeMaker.createSession.mock.calls[1]?.[0]).toMatchObject({
       userPrompt: 'HOOK-PROMPT-V2',
       startupUserPromptGeneration: 7,

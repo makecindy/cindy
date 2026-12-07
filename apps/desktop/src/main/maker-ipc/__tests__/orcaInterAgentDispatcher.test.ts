@@ -424,7 +424,6 @@ describe('sender-chosen steering into an active turn', () => {
     });
     expect(session.send).not.toHaveBeenCalled();
     expect(closeAfterCurrentTurn).toHaveBeenCalledWith({ soft: true });
-    // null 落到外层 lazy 重建路径（sendToInternal），不在旧启动快照 runtime 上直发
     expect(h.deps.sendToSessionInternal).toHaveBeenCalled();
   });
   it.each(['cancelled', 'throw', 'accepted-then-error'] as const)('only stamps proven report rejection: %s', async mode => {
