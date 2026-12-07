@@ -343,7 +343,9 @@ export function useOrcaWorkerSelection({
             initialTask: form.initialTask || undefined,
           });
           setCreateOpen(false);
-          await refresh();
+          // Creation has succeeded. A stale/slow list refresh is not a reason
+          // to keep the form submitting or report the creation as failed.
+          void refresh().catch(() => undefined);
           return;
         } catch (err) {
           if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
