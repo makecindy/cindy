@@ -9003,6 +9003,10 @@
         "globalOccupied": "Already in use by another app. Choose a different combination."
       },
       "items": {
+        "show-main-window": {
+          "label": "Show main window",
+          "description": "Bring {{appName}} to the front from any app"
+        },
         "region-screenshot": {
           "label": "Screenshot",
           "description": "Take a screenshot in any app, then annotate it, pin it to the screen, or send it to {{appName}}"

@@ -45,7 +45,7 @@ describe('settings read catalog independent coverage anchors', () => {
   });
   it('classifies all shortcuts including hidden and platform-only definitions', () => {
     expect([...SETTINGS_READ_SHORTCUT_IDS].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
-    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(60);
+    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(61);
     for (const shortcut of APP_SHORTCUT_DEFINITIONS) {
       const field = SETTINGS_READ_CATALOG[`shortcuts.${shortcut.id}`];
       expect(field.platforms).toEqual(shortcut.platforms ?? ['darwin', 'win32', 'linux']);

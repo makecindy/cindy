@@ -9099,6 +9099,10 @@
         "globalOccupied": "Déjà utilisée par une autre application. Choisissez une autre combinaison."
       },
       "items": {
+        "show-main-window": {
+          "label": "Afficher la fenêtre principale",
+          "description": "Ramenez {{appName}} au premier plan depuis n’importe quelle application"
+        },
         "region-screenshot": {
           "label": "Capture d'écran",
           "description": "Faites une capture d'écran dans n'importe quelle application, puis annotez-la, épinglez-la à l'écran ou envoyez-la à {{appName}}"

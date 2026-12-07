@@ -67,6 +67,7 @@ export const APP_SHORTCUT_IDS = [
   'session-history-forward',
   'open-settings',
   'shortcut-cheatsheet',
+  'show-main-window',
   'region-screenshot',
   'archive-or-complete-task',
   'snooze-task',
@@ -340,6 +341,17 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     rebindable: true,
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
+  },
+  {
+    id: 'show-main-window',
+    scope: 'global',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.show-main-window.label',
+    descriptionKey: 'settings.shortcuts.items.show-main-window.description',
+    rebindable: true,
+    platforms: ['darwin', 'win32', 'linux'],
+    linuxX11Only: true,
+    getDefaultCombos: () => [],
   },
   // 全局框选截图: 保持既有键位与行为不动；Linux 仅在原生 X11 会话开放, 默认键与 Windows
   // 相同 (Alt+Shift+A): GNOME / 常见 IM 的 Linux 版不占用; Ctrl+Shift+A 被 Chrome 标签搜索、

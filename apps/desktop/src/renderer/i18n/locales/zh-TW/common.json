@@ -8942,6 +8942,10 @@
         "globalOccupied": "已被其他應用程式佔用，請換一個組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯示主視窗",
+          "description": "使用其他應用程式時，也能將 {{appName}} 主視窗切到前景"
+        },
         "region-screenshot": {
           "label": "截圖",
           "description": "在任何應用程式中截圖，可以加上標註、釘選到螢幕，或交給 {{appName}} 處理"

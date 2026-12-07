@@ -7,8 +7,31 @@ export default {
   real: 'KeyboardShortcutsSection, shortcut registry and renderer store, buttons and tooltips',
   notCovered: 'Main process persistence, OS shortcut registration and physical accessories',
   stubs: { 'src/renderer/features/bots/botStore': './companion-roster.ts' },
-  cases: { companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' }, default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} } },
+  cases: {
+    companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' },
+    default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} },
+    'show-main-window': { about: 'Find, bind, rebind and clear the global shortcut for the main window' },
+  },
   async check(page, ui) {
+    if (ui.case === 'show-main-window') {
+      if (ui.role === 'before') return;
+      const name = await ui.t('settings.shortcuts.items.show-main-window.label');
+      await page.getByRole('textbox').fill(name);
+      const row = page.locator('#settings-shortcut-show-main-window');
+      const edit = row.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
+      const remove = row.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name }) });
+      assert.ok(await remove.isDisabled());
+      for (const key of ['J', 'K']) {
+        await edit.click();
+        await page.keyboard.press(`Control+Alt+Shift+${key}`);
+        assert.match(await edit.innerText(), new RegExp(`${key}$`));
+      }
+      await page.mouse.move(0, 0);
+      await ui.capture('configured');
+      await remove.click();
+      assert.ok(await remove.isDisabled());
+      return;
+    }
     if (ui.case === 'companions') {
       if (ui.role === 'before') return;
       const record = async (name, combo) => {

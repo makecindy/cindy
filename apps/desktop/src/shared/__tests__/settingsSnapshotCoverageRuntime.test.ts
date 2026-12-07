@@ -190,6 +190,7 @@ describe('production reader to v2 coverage seam', () => {
         'shortcuts.session-next-attention',
         'shortcuts.session-prev',
         'shortcuts.shortcut-cheatsheet',
+        'shortcuts.show-main-window',
         'shortcuts.snooze-task',
         'shortcuts.switch-split-pane',
         'shortcuts.toggle-fast-mode',

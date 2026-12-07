@@ -8942,6 +8942,10 @@
         "globalOccupied": "已为他应用程序所占，请另择组合键"
       },
       "items": {
+        "show-main-window": {
+          "label": "显主窗",
+          "description": "虽用他器，亦可使 {{appName}} 主窗居前"
+        },
         "region-screenshot": {
           "label": "截图",
           "description": "于任一应用程序中截图，可加标注、钉于屏幕，或交 {{appName}} 处置"

@@ -17,6 +17,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Previous / Next task (history)** — macOS: ⌘[ / ⌘]; Windows / Linux: Alt+← / Alt+→
 - **Quick switch to visible tasks 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
+- **Show main window** (macOS, Windows, and Linux X11) — unset by default. Bind a key combination to bring Cindy to the front from any app while Cindy is running. Your current task and draft stay in place. Pressing it again keeps the window visible.
 - **Open settings** — ⌘, (macOS)
 
 **Task Actions:**

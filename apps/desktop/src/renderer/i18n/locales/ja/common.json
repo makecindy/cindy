@@ -8942,6 +8942,10 @@
         "globalOccupied": "他のアプリで使用中です。別の組み合わせを選んでください"
       },
       "items": {
+        "show-main-window": {
+          "label": "メインウィンドウを表示",
+          "description": "ほかのアプリを使用中でも {{appName}} を最前面に表示します"
+        },
         "region-screenshot": {
           "label": "スクリーンショット",
           "description": "どのアプリでもスクリーンショットを撮り、注釈を付けたり、画面に固定したり、{{appName}} に送ったりできます"

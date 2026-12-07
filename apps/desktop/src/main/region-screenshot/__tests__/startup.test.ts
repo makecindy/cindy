@@ -40,8 +40,9 @@ vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../app-shortcuts', () => ({
   getAppShortcutStore: () => ({
     subscribe: () => () => {},
-    getEffectiveCombos: () => ['screenshot'],
+    getEffectiveCombos: (id: string) => id === 'region-screenshot' ? ['screenshot'] : [],
   }),
+  isAppShortcutRecordingActive: () => false,
   setGlobalShortcutRegistrationFailures: vi.fn(),
   subscribeAppShortcutRecording: () => () => {},
 }));
@@ -81,11 +82,13 @@ vi.mock('../session', () => ({
     }
   },
 }));
-import { initRegionScreenshot, stopRegionScreenshot } from '../index';
+import { registerGlobalAppShortcuts } from '../../app-shortcuts/registerGlobalAppShortcuts';
+import { initRegionScreenshot, startRegionScreenshot, stopRegionScreenshot } from '../index';
 
 // 测试价值：从真实快捷键启动入口验证失败和晚到 helper 的释放，填补原先启动编排零覆盖。
 // 最小失败输入为 capture reject 早于 helper resolve；tier: unit，假定时器和内存依赖。
 describe('screenshot startup cleanup', () => {
+  let stopShortcuts: () => void;
   const helper = {
     capture: mocks.nativeCapture,
     dispose: mocks.dispose,
@@ -102,8 +105,10 @@ describe('screenshot startup cleanup', () => {
     mocks.start.mockResolvedValue(helper);
     mocks.capture.mockResolvedValue([]);
     initRegionScreenshot();
+    stopShortcuts = registerGlobalAppShortcuts({ showMainWindow: vi.fn(), captureRegion: startRegionScreenshot });
   });
   afterEach(() => {
+    stopShortcuts();
     stopRegionScreenshot();
     vi.useRealTimers();
     vi.unstubAllGlobals();
