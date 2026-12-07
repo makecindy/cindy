@@ -71,8 +71,8 @@ export interface CompanionReadAdmission {
 }
 
 type ActorAuthority = { key: string };
-type ResourceAuthority = { readers: number; denied: boolean; revision: number; lastDenialRevision: number };
-type ResourceRead = { isCurrent(): boolean; lastDenialRevision: number };
+type ResourceAuthority = { readers: number; denied: boolean; revision: number; denialEpoch: number };
+type ResourceRead = { isCurrent(): boolean; lastDenialEpoch: number };
 export function createHostCompanionAuthority() {
   return {
     key: '', revision: 0, capability: '', capabilityRevision: 0,
@@ -170,10 +170,13 @@ export function startHostCompanionRuntime(ports: {
   function scopeResource(key: string, read: RoomRead | undefined) {
     let guard = read?.resources.get(key);
     if (read?.registerReplyCheck && read.onReplyFinished && !guard) {
-      const proof = authority.rooms.get(key) ?? { readers: 0, denied: false, revision: 0, lastDenialRevision: 0 };
+      const proof = authority.rooms.get(key) ?? { readers: 0, denied: false, revision: 0, denialEpoch: 0 };
       authority.rooms.set(key, proof);
       proof.readers++;
-      const captured = { isCurrent: captureReplyIdentity(() => proof.revision), lastDenialRevision: proof.lastDenialRevision };
+      const captured = {
+        isCurrent: captureReplyIdentity(() => proof.revision, () => proof.denialEpoch),
+        lastDenialEpoch: proof.denialEpoch,
+      };
       guard = captured;
       read.resources.set(key, captured);
       read.registerReplyCheck(() => captured.isCurrent());
@@ -183,16 +186,29 @@ export function startHostCompanionRuntime(ports: {
     }
     return (denied: boolean) => {
       const proof = authority.rooms.get(key);
-      if (!proof || (!denied && guard?.lastDenialRevision !== proof.lastDenialRevision)) return;
-      if (proof.denied !== denied) {
-        proof.denied = denied;
+      if (!proof) return;
+      if (denied) {
+        proof.denialEpoch++;
+        if (!proof.denied) {
+          proof.denied = true;
+          proof.revision++;
+        }
+        if (guard) {
+          guard.lastDenialEpoch = proof.denialEpoch;
+          guard.isCurrent = captureReplyIdentity(() => proof.revision);
+        }
+        return;
+      }
+      if (!guard || guard.lastDenialEpoch !== proof.denialEpoch) {
+        if (guard) guard.isCurrent = () => false;
+        return;
+      }
+      if (proof.denied) {
+        proof.denied = false;
         proof.revision++;
-        if (denied) proof.lastDenialRevision = proof.revision;
       }
-      if (guard) {
-        guard.lastDenialRevision = proof.lastDenialRevision;
-        guard.isCurrent = captureReplyIdentity(() => proof.revision);
-      }
+      guard.lastDenialEpoch = proof.denialEpoch;
+      guard.isCurrent = captureReplyIdentity(() => proof.revision, () => proof.denialEpoch);
     };
   }
   function scopeRoom(route: string, read: RoomRead | undefined) {

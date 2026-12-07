@@ -642,6 +642,25 @@ for (const held of [false, true]) {
   });
 }
 
+test('a repeated denial fences a successful reply started after the first denial', async t => {
+  const f = await fixture(t);
+  f.setMessageStatus(403);
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+
+  f.setMessageStatus(200);
+  const gate = f.beforeFinalReply();
+  const pending = assert.rejects(f.request('transcript', 'known'), /OWNER_CHANGED/);
+  await gate.entered;
+
+  f.setMessageStatus(403);
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  assert.equal(f.replies.at(-1), 403);
+
+  gate.release();
+  await pending;
+  assert.equal(f.replies.at(-1), 409);
+});
+
 for (const change of ['changeDb', 'disableCloud'] as const) {
   test(`a business error rechecks companion scope at HTTP write (${change})`, async t => {
     const f = await fixture(t);
