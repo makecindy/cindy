@@ -609,13 +609,17 @@ export function KeyboardShortcutsSection({
     (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
   );
   const matchedQuickSwitchDefs = quickSwitchDefs.filter(matchesDefFilter);
-  const showQuickSwitchRow =
-    matchedQuickSwitchDefs.length > 0 ||
-    (filterMode === 'all' &&
-      searchTerms.length > 0 &&
-      `${t('settings.shortcuts.quickSwitchRange.label')} ${t('settings.shortcuts.quickSwitchRange.description')}`
-        .toLowerCase()
-        .includes(normalizedSearch));
+  const matchesQuickSwitchRange =
+    filterMode === 'all' &&
+    searchTerms.length > 0 &&
+    `${t('settings.shortcuts.quickSwitchRange.label')} ${t('settings.shortcuts.quickSwitchRange.description')}`
+      .toLowerCase()
+      .includes(normalizedSearch);
+  const quickSwitchSlots =
+    matchedQuickSwitchDefs.length === 0 && matchesQuickSwitchRange
+      ? quickSwitchDefs
+      : matchedQuickSwitchDefs;
+  const showQuickSwitchRow = quickSwitchSlots.length > 0;
   const quickSwitchOpen = quickSwitchExpanded || (isFiltering && matchedQuickSwitchDefs.length > 0);
 
   const groupedSections = useMemo(() => {
@@ -1005,7 +1009,6 @@ export function KeyboardShortcutsSection({
   const renderQuickSwitchRangeBlock = () => {
     const firstCombo = getAppShortcutCombos('switch-session-1')[0];
     const lastCombo = getAppShortcutCombos('switch-session-9')[0];
-    const slotsToRender = isFiltering ? matchedQuickSwitchDefs : quickSwitchDefs;
 
     return (
       <div
@@ -1052,7 +1055,7 @@ export function KeyboardShortcutsSection({
         {quickSwitchOpen && (
           <div className="mx-4 mb-3.5 rounded-lg border border-[var(--settings-theme-card-border)] bg-[var(--perm-code-bg)] p-2">
             <div className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-3">
-              {slotsToRender.map((slotDef) => {
+              {quickSwitchSlots.map((slotDef) => {
                 const slotNum =
                   (SWITCH_SESSION_SHORTCUT_IDS as readonly AppShortcutId[]).indexOf(slotDef.id) + 1;
                 const slotRecording = recordingId === slotDef.id;
