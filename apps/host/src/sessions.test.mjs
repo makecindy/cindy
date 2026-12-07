@@ -17,7 +17,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests, ghostCards } from '../../desktop/src/main/localDb/schema.ts';
 
 const row = (id, extra = {}) => ({ id, title: id, agentKind: 'claude-code', model: 'm', workDir: `/w/${id}`, updatedAt: 1, ...extra });
 
@@ -475,7 +475,7 @@ test('native session writes and clears belong to the engine which opened the tas
 for (const discard of [false, true]) {
   test(`Host clear recovery cleans user history and media (discard=${discard})`, async t => {
     const { sqlite, db } = sessionListDb(t);
-    for (const table of [mediaRefs, sessionPrRefs, migrationMeta]) {
+    for (const table of [mediaRefs, sessionPrRefs, migrationMeta, ghostCards]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -648,7 +648,7 @@ test('Host history reads a task longer than the full-row scan budget', async t =
  */
 function prRefsDb(t) {
   const database = sessionListDb(t);
-  for (const table of [sessionPrRefs, migrationMeta]) {
+  for (const table of [sessionPrRefs, migrationMeta, ghostCards]) {
     database.sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
       .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }

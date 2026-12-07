@@ -834,6 +834,7 @@ import {
   toGhostSessionContextSnapshot,
 } from '../../shared/ghost.js';
 import type { PrRef } from '../git-context/prRefExtractor.js';
+import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { setTaskChangeListener } from '../localDb/taskEvents.js';
 import {
   GhostExternalLinkGate,
@@ -4164,6 +4165,8 @@ async function applyGhostAssistantRenderCard(
     });
   });
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
+  // 出口钩子卡在 assistant 消息落库之后才写,消息那次登记看不到它,这里补登卡片声明的 PR。
+  trackCardPrRefs({ sessionId, html: sanitized.html });
   broadcastGhostWindowPush(
     GHOST_CARD_UPDATED_CHANNEL,
     {
