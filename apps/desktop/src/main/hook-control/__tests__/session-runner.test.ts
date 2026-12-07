@@ -832,6 +832,22 @@ describe('hook task model selection on next send', () => {
     expect(newSessionRejected.errorMessage).not.toContain('CODEX_ACCOUNT_SERVICE_UNREACHABLE');
     expect(newSessionRejected.errorMessage).not.toContain('secret=tok');
     expect(newSessionRejected.errorMessage).toMatch(/Codex|账号服务|unreachable|connect/i);
+
+    // ImAccountScopeClosedError thrown inside pre-dispatch fallback or pool switch must propagate
+    // without swallowing into a localized subscription-limit reply or cascading into further account ops.
+    const { ImAccountScopeClosedError } = await import('../../im/accountBoundary.js');
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockRejectedValueOnce(new ImAccountScopeClosedError());
+    h.prepareBot.mockRejectedValueOnce(quotaErr);
+    await expect(runner.run(req)).rejects.toBeInstanceOf(ImAccountScopeClosedError);
+
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+    h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+    h.prepareUnhealthy.mockRejectedValueOnce(new ImAccountScopeClosedError());
+    h.tryChannelModelGroupOverloadFallback.mockClear();
+    h.prepareBot.mockRejectedValueOnce(quotaErr);
+    await expect(runner.run(req)).rejects.toBeInstanceOf(ImAccountScopeClosedError);
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
   });
 
   it('runs default following under the send lock before reading metadata', async () => {

@@ -32,6 +32,7 @@ import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.j
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { refineCreatedTaskTitle } from '../maker-ipc/createdTaskTitles.js';
 import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelToolScope.js';
+import { isImAccountScopeClosedError } from '../im/accountBoundary.js';
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
@@ -2820,6 +2821,7 @@ export function createMakerHookSessionRunner(
               });
               if (fallbackResult.outcome === 'switched') return 'switched';
             } catch (fallbackErr) {
+              if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
               log.warn(
                 `hook pre-dispatch Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
               );
@@ -2832,6 +2834,7 @@ export function createMakerHookSessionRunner(
             const switched = await activeSessionControl.prepareUnhealthySessionForSend(req.sessionId);
             if (switched) return 'account-switched';
           } catch (accountErr) {
+            if (isImAccountScopeClosedError(accountErr)) throw accountErr;
             log.warn(
               `hook pre-dispatch subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
             );
@@ -2861,6 +2864,7 @@ export function createMakerHookSessionRunner(
               });
               if (fallbackResult.outcome === 'switched') return 'switched';
             } catch (fallbackErr) {
+              if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
               log.warn(
                 `hook pre-dispatch companion fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
               );
@@ -2874,6 +2878,7 @@ export function createMakerHookSessionRunner(
         try {
           blocked = await ports.prepareBotSessionForImSend(req.sessionId, req.cancelSignal);
         } catch (err) {
+          if (isImAccountScopeClosedError(err)) throw err;
           let finalErr: unknown = err;
           const recovery = await tryPreDispatchRecovery(err, true);
           if (recovery === 'switched') {
@@ -2883,6 +2888,7 @@ export function createMakerHookSessionRunner(
               blocked = await ports.prepareBotSessionForImSend(req.sessionId, req.cancelSignal);
               finalErr = null;
             } catch (retryErr) {
+              if (isImAccountScopeClosedError(retryErr)) throw retryErr;
               const botFallbackRecovery = await tryPreDispatchRecovery(retryErr, false);
               if (botFallbackRecovery === 'switched') {
                 finalErr = null;
@@ -2927,6 +2933,7 @@ export function createMakerHookSessionRunner(
       try {
         release = await acquireSwitch();
       } catch (err) {
+        if (isImAccountScopeClosedError(err)) throw err;
         let finalErr: unknown = err;
         const recovery = await tryPreDispatchRecovery(err, true);
         if (recovery !== 'none') {
@@ -2934,6 +2941,7 @@ export function createMakerHookSessionRunner(
             release = await acquireSwitch();
             finalErr = null;
           } catch (retryErr) {
+            if (isImAccountScopeClosedError(retryErr)) throw retryErr;
             if (recovery === 'account-switched') {
               const botFallbackRecovery = await tryPreDispatchRecovery(retryErr, false);
               if (botFallbackRecovery === 'switched') {
@@ -2941,6 +2949,7 @@ export function createMakerHookSessionRunner(
                   release = await acquireSwitch();
                   finalErr = null;
                 } catch (afterBotErr) {
+                  if (isImAccountScopeClosedError(afterBotErr)) throw afterBotErr;
                   finalErr = afterBotErr;
                 }
               } else {
