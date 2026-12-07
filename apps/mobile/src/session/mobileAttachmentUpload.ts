@@ -203,6 +203,24 @@ const PUT_RETRY_DELAY_MS = 800;
 const uploadAbortedMessage = () => i18n.t('composer.upload.cancelled');
 const uploadTimeoutMessage = () => i18n.t('composer.upload.timeout');
 
+type RetryableUploadErrorCode = 'REQUEST_TIMEOUT' | 'NETWORK_UNAVAILABLE' | 'UPLOAD_RETRYABLE_HTTP';
+
+function createRetryableUploadError(
+  message: string,
+  reason: RetryableUploadErrorCode,
+  cause?: unknown,
+): Error {
+  const err = new Error(message) as Error & {
+    retryable: true;
+    retryableReason: RetryableUploadErrorCode;
+    cause?: unknown;
+  };
+  err.retryable = true;
+  err.retryableReason = reason;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
 interface UploadRecoveryOptions {
   signal?: AbortSignal;
   assertCurrent?(): void;
@@ -237,7 +255,7 @@ async function putAttachmentWithRecovery(
       // Reject the JS wait independently of native cancellation. Some native calls
       // never settle even after cancelAsync; their late result cannot win this attempt.
       const expire = () => {
-        rejectWait(new Error(uploadTimeoutMessage()));
+        rejectWait(createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT'));
         controller.abort();
       };
       // fetch 没有进度事件，保留完整单次预算；原生上传有进度，只在字节停滞时判超时，
@@ -264,8 +282,12 @@ async function putAttachmentWithRecovery(
       } catch (error) {
         if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
         lastError = controller.signal.aborted
-          ? new Error(uploadTimeoutMessage())
-          : new Error(i18n.t('composer.upload.failedNetwork', { detail: summarizeTransportError(error) }));
+          ? createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT', error)
+          : createRetryableUploadError(
+              i18n.t('composer.upload.failedNetwork', { detail: summarizeTransportError(error) }),
+              'NETWORK_UNAVAILABLE',
+              error,
+            );
         result = { status: 0 };
       } finally {
         settled = true;
@@ -280,11 +302,15 @@ async function putAttachmentWithRecovery(
       }
       if (result.status !== 0) {
         const code = extractOssErrorCode(result.body);
-        lastError = new Error(i18n.t('composer.upload.failedHttp', {
+        const retryableHttp = result.status === 408 || result.status === 429 || result.status >= 500;
+        const message = i18n.t('composer.upload.failedHttp', {
           status: result.status, code: code ? ` (${code})` : '',
-        }));
+        });
+        lastError = retryableHttp
+          ? createRetryableUploadError(message, 'UPLOAD_RETRYABLE_HTTP')
+          : new Error(message);
         // 权限、签名和内容错误不会因重试恢复；仅自动恢复临时传输/服务错误。
-        if (result.status !== 408 && result.status !== 429 && result.status < 500) throw lastError;
+        if (!retryableHttp) throw lastError;
       }
       if (attempt + 1 < UPLOAD_TRANSPORT_ATTEMPTS) {
         await new Promise<void>((resolve) => setTimeout(resolve, PUT_RETRY_DELAY_MS));

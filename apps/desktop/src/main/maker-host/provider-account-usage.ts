@@ -1,4 +1,4 @@
-import { COPILOT_USAGE_ENDPOINT, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
+import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
 import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
@@ -539,7 +539,7 @@ export function resolveProviderAccountUsage(
     const runtime = agent ?? PROVIDER_ACCOUNT_USAGE_AGENTS.find(value => isCopilotUsageProvider(provider, value));
     const credential = copilotCredentialReader(provider);
     return runtime && credential
-      ? { integrationId: 'copilot-quota-v1', endpoint: COPILOT_USAGE_ENDPOINT, agent: runtime, ...credential }
+      ? { integrationId: 'copilot-quota-v1', endpoint: provider.auth.oauth ? copilotUsageEndpoint(provider.auth.oauth) : COPILOT_USAGE_ENDPOINT, agent: runtime, ...credential }
       : null;
   }
   if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;

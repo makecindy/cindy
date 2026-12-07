@@ -29,6 +29,7 @@ import {
 } from '@/session/newSession';
 import {
   buildPluginEngineGroups,
+  CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
@@ -38,6 +39,7 @@ import {
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
   isPureHostRoutedPluginEngine,
+  loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
   loadPluginEngines,
   prefetchControlledPluginEngineIcons,
@@ -48,6 +50,7 @@ import {
   pluginEngineChoiceKey,
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
+  resetControlledPluginEnginesBackoff,
   resolveMobilePluginEngineFavorite,
   resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
@@ -965,6 +968,226 @@ describe('a task running on a plugin engine', () => {
       expect(listPluginEngines).toHaveBeenCalledTimes(2);
       expect(getCachedPluginEngines('desk-push')).toEqual([updatedEngine]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('retries a returning source after an evicted read times out (cached: %s)', async (cached) => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const catalogMock = vi.fn().mockResolvedValue(offeredReply);
+      const catalogInvoke = catalogMock as unknown as RemoteInvoke;
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations })
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      if (cached) await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+
+      let rejectStale!: (reason: unknown) => void;
+      catalogMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStale = reject; }));
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { force: true });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      rejectStale(Object.assign(new Error('slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      await staleRead;
+
+      await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('ignores a late successful catalog read after the source disappears and returns', async () => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      let resolveStale!: (reply: unknown) => void;
+      const catalogInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Old name' });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      const freshRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Studio Mac' });
+      resolveStale(offeredReply);
+      await Promise.all([staleRead, freshRead]);
+
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toMatchObject([{ deviceName: 'Studio Mac' }]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：loadControlledPluginEngines / prefetchControlledPluginEngineIcons /
+  //   loadControlledPluginEngineLocations / resetControlledPluginEnginesBackoff / invalidateControlledPluginEnginesCache；
+  //   验证弱网连续瞬时失败按 5s → 10s → 20s → 60s（封顶）指数退避并按 peer/路由隔离、窗口内复用缓存且不轰炸通道、
+  //   force: true 穿透、成功后清零、重连/显式失效重置且在途过期失败不污染新状态、永久错误语义不变。
+  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:model-catalog:read 出现 91 次慢调用（56 次 ok=false），
+  //   原实现瞬时失败后不写退避状态，每次重渲/预取立即重发；server-channel-review.md 失败退避要求。
+  // - 现有覆盖缺口：原有单测仅验证单次 timeout 保留缓存与 PRECONDITION_FAILED 逐出，未覆盖连续瞬时失败退避与各类重置边界。
+  // - 最小失败输入：连续 5 次 DEVICE_LINK_TIMEOUT 后窗口内重复非强制调用、同 host 不同 peer 隔离、force: true 穿透、重连后在途旧超时落回。
+  // - tier：unit（vi.useFakeTimers() 确定性假时钟，无原生依赖）。
+  it('backs off transient maker:model-catalog:read failures per peer/route with force bypass and reset on success, reconnect and invalidation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-catalog-backoff');
+    try {
+      const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+
+      // Seed existing cached catalog so we verify backoff retains it during transient outages.
+      const seedInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', seedInvoke, { deviceName: 'Studio', force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      // Move past the 15s fresh-read TTL so non-forced reads actually hit the wire.
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      // 1) Consecutive transient failures follow 5s -> 10s -> 20s -> 60s -> 60s (capped).
+      const failingMock = vi.fn(async () => { throw timeoutError(); });
+      const failingInvoke = failingMock as unknown as RemoteInvoke;
+      const expectedSteps = [...CONTROLLED_CATALOG_FAILURE_BACKOFF_MS, CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!];
+      for (let i = 0; i < expectedSteps.length; i++) {
+        const callsBefore = failingMock.mock.calls.length;
+        await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+        expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
+        // Existing cached engines remain intact across transient failures.
+        expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+        const stepMs = expectedSteps[i]!;
+        await vi.advanceTimersByTimeAsync(stepMs - 1);
+        // Suppressed inside backoff window (both direct load and icon prefetch).
+        await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+        await prefetchControlledPluginEngineIcons('host-a', 'studio', failingInvoke);
+        expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
+
+        // Exactly at deadline, next non-forced read is permitted.
+        await vi.advanceTimersByTimeAsync(1);
+      }
+
+      // 2) Per-route / per-peer isolation: host-a/studio backoff must not block host-a/laptop or host-b/studio.
+      await loadControlledPluginEngines('host-a', 'studio', failingInvoke); // now backed off for 60s
+      const otherRouteInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'laptop', otherRouteInvoke);
+      await loadControlledPluginEngines('host-b', 'studio', otherRouteInvoke);
+      expect(otherRouteInvoke).toHaveBeenCalledTimes(2);
+
+      // 3) force: true penetrates the active 60s backoff window; success resets failure streak back to 5s.
+      const recoverInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', recoverInvoke, { force: true });
+      expect(recoverInvoke).toHaveBeenCalledTimes(1);
+
+      // Move past fresh-read TTL and fail once -> backoff must start at 5s again (not 60s).
+      await vi.advanceTimersByTimeAsync(16_000);
+      const resetCheckInvoke = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4_999);
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(2);
+
+      // 4) Explicit invalidation and reconnect reset clear backoff immediately.
+      invalidateControlledPluginEnginesCache('host-a', 'studio');
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(3);
+
+      // Source push invalidation also clears controlled routes targeting that source.
+      invalidatePluginEnginesCache('studio');
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(4);
+
+      // Reconnect reset clears backoff and prevents an already in-flight failure from re-poisoning backoff.
+      let rejectStale!: (reason?: unknown) => void;
+      const inFlightInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((_res, rej) => { rejectStale = rej; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+      resetControlledPluginEnginesBackoff('host-a');
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', inFlightInvoke, { force: true });
+      resetControlledPluginEnginesBackoff('host-a');
+      rejectStale(timeoutError());
+      await staleRead;
+      // Stale pre-reconnect timeout did not install backoff -> immediate non-forced read proceeds.
+      await loadControlledPluginEngines('host-a', 'studio', inFlightInvoke);
+      expect(inFlightInvoke).toHaveBeenCalledTimes(2);
+
+      // 5) Permanent error still evicts cache immediately and does not leave transient backoff behind.
+      const permInvoke = vi.fn(async () => {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] revoked'), { code: 'PRECONDITION_FAILED' });
+      }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', permInvoke, { force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      // Invalidating after permanent error immediately allows a fresh read (no lingering transient backoff).
+      invalidateControlledPluginEnginesCache('host-a', 'studio');
+      const afterPermInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', afterPermInvoke);
+      expect(afterPermInvoke).toHaveBeenCalledTimes(1);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      // 6) loadControlledPluginEngineLocations follows the same capped backoff, cache retention, force bypass, isolation and reset.
+      const locReply = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
+      const locSeed = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      expect(await loadControlledPluginEngineLocations('host-loc-a', locSeed, true)).toEqual([
+        { agentDeviceId: 'studio', name: 'Studio Mac' },
+      ]);
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      const locFailMock = vi.fn(async () => { throw timeoutError(); });
+      const locFail = locFailMock as unknown as RemoteInvoke;
+      for (const stepMs of CONTROLLED_CATALOG_FAILURE_BACKOFF_MS) {
+        const before = locFailMock.mock.calls.length;
+        // Transient failure returns the cached locations instead of clearing them.
+        expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
+          { agentDeviceId: 'studio', name: 'Studio Mac' },
+        ]);
+        expect(locFailMock).toHaveBeenCalledTimes(before + 1);
+        await vi.advanceTimersByTimeAsync(stepMs - 1);
+        expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
+          { agentDeviceId: 'studio', name: 'Studio Mac' },
+        ]);
+        expect(locFailMock).toHaveBeenCalledTimes(before + 1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      // Peer isolation: host-loc-b is unaffected while host-loc-a is in 60s backoff.
+      await loadControlledPluginEngineLocations('host-loc-a', locFail);
+      const locOther = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-b', locOther);
+      expect(locOther).toHaveBeenCalledTimes(1);
+
+      // force: true penetrates locations backoff and success resets streak back to 5s.
+      const locRecover = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-a', locRecover, true);
+      expect(locRecover).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(16_000);
+      const locAfterRecoverFail = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
+      expect(locAfterRecoverFail).toHaveBeenCalledTimes(1);
+      // Reconnect reset clears locations backoff immediately.
+      resetControlledPluginEnginesBackoff('host-loc-a');
+      await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
+      expect(locAfterRecoverFail).toHaveBeenCalledTimes(2);
+
+      // Permanent error evicts cached locations immediately.
+      const locPerm = vi.fn(async () => {
+        throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' });
+      }) as unknown as RemoteInvoke;
+      expect(await loadControlledPluginEngineLocations('host-loc-a', locPerm, true)).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
       vi.useRealTimers();
     }
   });

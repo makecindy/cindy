@@ -17,6 +17,7 @@ export function bindImRuntimeFixture(
       return getModelVisibilityOverride;
     },
     getTaskDefaults: () => undefined,
+    resolveDeviceName: () => null,
     translate: key => t(key),
     enqueueDurableWrite: (_id, _label, write) => write(),
     redactToolInputForUntrustedBoundary,

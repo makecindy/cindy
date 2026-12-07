@@ -376,9 +376,16 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     }
     const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
     const deadline = performance.now() + waitMs;
+    let connectTriggered = false;
     while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
       // 连上了、过了宽限期仍没有会话：是没有会话层的 Agent-Net 旧版，不再等。
       if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+      // 对端已在 V1 上签名证明开着 Agent-Net，但本机尚未与它建立 Agent-Net 连接（例如弱网重连退避中或更高 deviceId 正在等对方拨号）：
+      // 主动触发一次非阻塞 connectSession（唤醒中转重连并拨号），仍严格共享同一 deadline，不拉长旧版回落耗时。
+      if (!connectTriggered && this.options.connect && this.options.connectedAt?.(dst) == null) {
+        connectTriggered = true;
+        try { void this.options.connect(dst).catch(() => false); } catch { /* Best-effort session wake. */ }
+      }
       await this.awaitSession(dst, Math.min(100, deadline - performance.now()));
       options?.preSend?.();
     }

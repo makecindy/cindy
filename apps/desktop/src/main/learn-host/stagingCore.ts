@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { isIgnoredSkillPackagePath } from '../skillhub/packageIgnore';
 import type { ProposalFile } from './stagingValidation.pure';
 
@@ -34,8 +35,108 @@ export interface ScanStagingResult {
   candidates: Array<{ dirName: string; absPath: string; files: ProposalFile[]; violations: string[] }>;
 }
 
+export async function collectLearnProposalFiles(rootDir: string): Promise<{ files: ProposalFile[]; violations: string[] }> {
+  const out: ProposalFile[] = [];
+  const violations: string[] = [];
+  // 累计帽:超过提案上限就停止读盘(validateProposal 反正会拒绝)。不设的话,
+  // agent 把整个 repo/docs 树误拷进 staging 时,每轮 done/rescan/apply 都要
+  // 全量读几百 MB~GB,main 进程被白白拖住(Codex review)。
+  let acceptedFileCount = 0;
+  let acceptedTotalBytes = 0;
+  let capExceeded = false;
+  const root = await fs.promises.realpath(rootDir).catch(() => null);
+  if (!root) return { files: out, violations };
+  const realRoot = root;
+
+  const recordCapViolation = (relPath: string): void => {
+    if (capExceeded) return;
+    capExceeded = true;
+    violations.push(relPath);
+  };
+
+  async function walk(dir: string): Promise<void> {
+    let entries: fs.Dirent[];
+    try {
+      entries = (await fs.promises.readdir(dir, { withFileTypes: true })).sort((a, b) => {
+        if (a.name === 'SKILL.md') return -1;
+        if (b.name === 'SKILL.md') return 1;
+        return a.name.localeCompare(b.name);
+      });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      const relForCheck = path.relative(rootDir, full).split(path.sep).join('/');
+      // 审查集与安装集必须一致(review 修正):
+      //   - 噪声/敏感/打包忽略路径 → 不进审查,apply 落盘时同样剥除
+      //   - 非常规条目(symlink/socket/fifo)→ 记违规,校验层直接拒绝提案
+      if (NOISE_ENTRIES.has(e.name) || isIgnoredSkillPackagePath(relForCheck)) continue;
+      if (capExceeded) continue;
+      if (e.isSymbolicLink() || (!e.isDirectory() && !e.isFile())) {
+        violations.push(relForCheck);
+        continue;
+      }
+      if (e.isDirectory()) {
+        await walk(full);
+        continue;
+      }
+      const rel = relForCheck;
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.lstat(full);
+      } catch {
+        violations.push(rel);
+        continue;
+      }
+      if (!stat.isFile()) {
+        violations.push(rel);
+        continue;
+      }
+      // 单文件超过提案总量上限:不读(整读会把 main 进程内存顶爆,>2GiB 直接
+      // 抛 ERR_FS_FILE_TOOLARGE),记违规交校验层拒绝 —— 这种文件本来也过不了
+      // 总量校验,提前拒绝还能避免每轮重扫都白读一遍(自查)。
+      if (stat.size > MAX_PROPOSAL_TOTAL_BYTES) {
+        recordCapViolation(relForCheck);
+        continue;
+      }
+      if (
+        acceptedFileCount + 1 > MAX_PROPOSAL_FILES ||
+        acceptedTotalBytes + stat.size > MAX_PROPOSAL_TOTAL_BYTES
+      ) {
+        recordCapViolation(relForCheck);
+        continue;
+      }
+      acceptedFileCount += 1;
+      acceptedTotalBytes += stat.size;
+      try {
+        const file = await readBoundedFileNoFollowWithStat(full, stat.size, {
+          containWithin: realRoot, nonBlocking: true,
+        });
+        if (!file || file.bytes.length !== stat.size) {
+          violations.push(rel);
+          continue;
+        }
+        out.push({
+          relPath: rel,
+          size: file.bytes.length,
+          text: stat.size <= TEXT_READ_MAX && !file.bytes.includes(0) ? file.bytes.toString('utf8') : null,
+          contentHash: crypto.createHash('sha256').update(file.bytes).digest('hex'),
+          executable: (file.stat.mode & 0o100n) !== 0n,
+        });
+      } catch {
+        violations.push(rel);
+      }
+    }
+  }
+
+  await walk(rootDir);
+  return { files: out, violations };
+}
+
 interface LearnStagingDeps {
   root(): string;
+  dirForRun(runId: string): string;
   mutations: {
     mkdir(directory: string, options: { recursive: true }): Promise<unknown>;
     rm(file: string, options: { recursive: true; force: true }): Promise<void>;
@@ -54,7 +155,7 @@ export function createLearnStaging(deps: LearnStagingDeps) {
   }
 
   function stagingDirForRun(runId: string): string {
-    return path.join(stagingRoot(), runId);
+    return deps.dirForRun(runId);
   }
 
   async function createStagingDir(runId: string): Promise<string> {
@@ -96,101 +197,11 @@ export function createLearnStaging(deps: LearnStagingDeps) {
       if (!e.isDirectory()) continue;
       if (NOISE_ENTRIES.has(e.name) || e.name.startsWith('.')) continue;
       const absPath = path.join(root, e.name);
-      const { files, violations } = await collectFiles(absPath);
+      const { files, violations } = await collectLearnProposalFiles(absPath);
       if (!files.some((f) => f.relPath === 'SKILL.md')) continue;
       candidates.push({ dirName: e.name, absPath, files, violations });
     }
     return { candidates };
-  }
-
-  async function collectFiles(rootDir: string): Promise<{ files: ProposalFile[]; violations: string[] }> {
-    const out: ProposalFile[] = [];
-    const violations: string[] = [];
-    // 累计帽:超过提案上限就停止读盘(validateProposal 反正会拒绝)。不设的话,
-    // agent 把整个 repo/docs 树误拷进 staging 时,每轮 done/rescan/apply 都要
-    // 全量读几百 MB~GB,main 进程被白白拖住(Codex review)。
-    let acceptedFileCount = 0;
-    let acceptedTotalBytes = 0;
-    let capExceeded = false;
-
-    const recordCapViolation = (relPath: string): void => {
-      if (capExceeded) return;
-      capExceeded = true;
-      violations.push(relPath);
-    };
-
-    async function walk(dir: string): Promise<void> {
-      let entries: fs.Dirent[];
-      try {
-        entries = (await fs.promises.readdir(dir, { withFileTypes: true })).sort((a, b) => {
-          if (a.name === 'SKILL.md') return -1;
-          if (b.name === 'SKILL.md') return 1;
-          return a.name.localeCompare(b.name);
-        });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        const full = path.join(dir, e.name);
-        const relForCheck = path.relative(rootDir, full).split(path.sep).join('/');
-        // 审查集与安装集必须一致(review 修正):
-        //   - 噪声/敏感/打包忽略路径 → 不进审查,apply 落盘时同样剥除
-        //   - 非常规条目(symlink/socket/fifo)→ 记违规,校验层直接拒绝提案
-        if (NOISE_ENTRIES.has(e.name) || isIgnoredSkillPackagePath(relForCheck)) continue;
-        if (capExceeded) continue;
-        if (e.isSymbolicLink() || (!e.isDirectory() && !e.isFile())) {
-          violations.push(relForCheck);
-          continue;
-        }
-        if (e.isDirectory()) {
-          await walk(full);
-          continue;
-        }
-        const rel = relForCheck;
-        let stat: fs.Stats;
-        try {
-          stat = await fs.promises.stat(full);
-        } catch {
-          continue;
-        }
-        // 单文件超过提案总量上限:不读(整读会把 main 进程内存顶爆,>2GiB 直接
-        // 抛 ERR_FS_FILE_TOOLARGE),记违规交校验层拒绝 —— 这种文件本来也过不了
-        // 总量校验,提前拒绝还能避免每轮重扫都白读一遍(自查)。
-        if (stat.size > MAX_PROPOSAL_TOTAL_BYTES) {
-          recordCapViolation(relForCheck);
-          continue;
-        }
-        if (
-          acceptedFileCount + 1 > MAX_PROPOSAL_FILES ||
-          acceptedTotalBytes + stat.size > MAX_PROPOSAL_TOTAL_BYTES
-        ) {
-          recordCapViolation(relForCheck);
-          continue;
-        }
-        acceptedFileCount += 1;
-        acceptedTotalBytes += stat.size;
-        let text: string | null = null;
-        let contentHash: string | undefined;
-        try {
-          // 全量读取参与内容指纹:二进制/超上限文件不进 text(不做 redaction 扫描),
-          // 但必须留 sha256 —— 指纹只记 size 的话,同尺寸换字节可以绕过 apply 的
-          // "reviewed == installed" 校验(Codex review)。单文件上限受提案总量
-          // 20MB 校验约束,一次性 readFile 可接受。
-          const buf = await fs.promises.readFile(full);
-          if (stat.size <= TEXT_READ_MAX && !buf.includes(0)) {
-            text = buf.toString('utf8');
-          } else {
-            contentHash = crypto.createHash('sha256').update(buf).digest('hex');
-          }
-        } catch {
-          text = null;
-        }
-        out.push({ relPath: rel, size: stat.size, text, ...(contentHash ? { contentHash } : {}) });
-      }
-    }
-
-    await walk(rootDir);
-    return { files: out, violations };
   }
 
   /**
@@ -282,7 +293,7 @@ export function createLearnStaging(deps: LearnStagingDeps) {
   async function collectProposalFiles(
     rootDir: string,
   ): Promise<{ files: ProposalFile[]; violations: string[] }> {
-    return collectFiles(rootDir);
+    return collectLearnProposalFiles(rootDir);
   }
 
   /**

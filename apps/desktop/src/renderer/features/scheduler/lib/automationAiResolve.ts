@@ -22,6 +22,8 @@ import { buildSessionDeepLink } from '@/lib/deepLink';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 
 export interface AutomationFailureContext {
+  deviceId?: string | null;
+  deviceName?: string | null;
   scheduleId?: string;
   scheduleName?: string;
   runId: string;
@@ -44,13 +46,18 @@ function formatFailureEntry(
   const lines: string[] = [];
   const label = item.scheduleName?.trim() || item.scheduleId || item.runId;
   lines.push(`- ${label}`);
+  if (item.deviceId) {
+    lines.push(`  device: ${item.deviceName ? `${item.deviceName} (${item.deviceId})` : item.deviceId}`);
+  }
   if (item.scheduleId) lines.push(`  scheduleId: ${item.scheduleId}`);
   lines.push(`  runId: ${item.runId}`);
   if (item.firedAt && Number.isFinite(item.firedAt)) {
     lines.push(`  firedAt: ${new Date(item.firedAt).toISOString()}`);
   }
   if (item.sessionId) {
-    lines.push(`  session: ${buildSessionDeepLink(item.sessionId)}`);
+    lines.push(
+      `  session: ${buildSessionDeepLink(item.sessionId, item.deviceId ? { deviceId: item.deviceId } : undefined)}`,
+    );
   }
   lines.push(`  category: ${item.reasonCategory}`);
   if (item.resetAtMs !== undefined) {

@@ -53,6 +53,10 @@ import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli
 import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
 import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
+import {
   reportSubagentModelDiagnostics,
   resolveSubagentModelDefault,
   type ResolveSubagentModelDefaultResult,
@@ -4180,7 +4184,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             ? { toolGuards: remoteToolGuards }
             : {}),
           systemPrompt: (() => {
-            const appendText = buildClaudeSystemPromptAppend({
+            const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
@@ -4192,6 +4196,31 @@ export class ClaudeCodeAgent extends BaseAgent {
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
               userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+            };
+            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            this.deps.logger.info('session startup context footprint', {
+              ...buildStartupContextFootprint({
+                engine: 'claude-code',
+                sessionMode: deriveContextSessionMode({
+                  reviewMode,
+                  remoteHostId: opts.remoteHostId,
+                  isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+                  hostedGuest: hosted?.guest === true,
+                }),
+                systemBlocks: {
+                  answerDelivery: appendParts.answerDeliveryPrompt,
+                  botProfile: appendParts.botProfilePrompt,
+                  botProfileContext: appendParts.botProfileContextPrompt,
+                  botUserProfile: appendParts.botUserProfilePrompt,
+                  deviceHostedNote: appendParts.deviceHostedNote,
+                  ghostRoster: appendParts.ghostRosterPrompt,
+                  hostSystem: appendParts.hostSystemPrompt,
+                  makerMemoryIndex: appendParts.makerMemoryIndex,
+                  makerMemoryRules: appendParts.makerMemoryRules,
+                  userPrompt: appendParts.userPrompt,
+                },
+                mcpServerNames: Object.keys(remoteMcpServers ?? {}),
+              }),
             });
             return {
               type: 'preset' as const,
@@ -4800,7 +4829,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           //                                    每次 startSession 透传, 优先级最高)
           // 空段被 .filter 跳过 (.md 文件为空 / userPrompt 为空 = 不 append).
           systemPrompt: (() => {
-            const appendText = buildClaudeSystemPromptAppend({
+            const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
@@ -4812,6 +4841,31 @@ export class ClaudeCodeAgent extends BaseAgent {
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
               userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+            };
+            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            this.deps.logger.info('session startup context footprint', {
+              ...buildStartupContextFootprint({
+                engine: 'claude-code',
+                sessionMode: deriveContextSessionMode({
+                  reviewMode,
+                  remoteHostId: opts.remoteHostId,
+                  isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+                  hostedGuest: hosted?.guest === true,
+                }),
+                systemBlocks: {
+                  answerDelivery: appendParts.answerDeliveryPrompt,
+                  botProfile: appendParts.botProfilePrompt,
+                  botProfileContext: appendParts.botProfileContextPrompt,
+                  botUserProfile: appendParts.botUserProfilePrompt,
+                  deviceHostedNote: appendParts.deviceHostedNote,
+                  ghostRoster: appendParts.ghostRosterPrompt,
+                  hostSystem: appendParts.hostSystemPrompt,
+                  makerMemoryIndex: appendParts.makerMemoryIndex,
+                  makerMemoryRules: appendParts.makerMemoryRules,
+                  userPrompt: appendParts.userPrompt,
+                },
+                mcpServerNames: Object.keys(mcpServers ?? {}),
+              }),
             });
             return {
               type: 'preset' as const,
@@ -5300,6 +5354,18 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (oldest !== undefined) bashCommandByToolUseId.delete(oldest);
       }
     }
+    // 最近结束的后台任务输出文件(按 taskId,有界):命令结束后任务登记即出表,任务卡与
+    // 后台任务面板仍要读得到它的最终输出。只记路径不读内容;超限丢最老的。
+    const endedBackgroundTaskOutputFiles = new Map<string, string>();
+    const ENDED_BACKGROUND_TASK_OUTPUT_LIMIT = 32;
+    function rememberEndedBackgroundTaskOutput(taskId: string, outputFile: string): void {
+      endedBackgroundTaskOutputFiles.delete(taskId);
+      endedBackgroundTaskOutputFiles.set(taskId, outputFile);
+      if (endedBackgroundTaskOutputFiles.size > ENDED_BACKGROUND_TASK_OUTPUT_LIMIT) {
+        const oldest = endedBackgroundTaskOutputFiles.keys().next().value;
+        if (oldest !== undefined) endedBackgroundTaskOutputFiles.delete(oldest);
+      }
+    }
     // SDK task progress can race behind its terminal notification. Once a task
     // is terminal within the current Query generation, a late running/progress
     // patch must not resurrect it into runningBackgroundTasks and manufacture
@@ -5655,6 +5721,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           pendingBashContinuationBehindTurn = turnInFlight;
           pendingBashContinuationUntil = turnInFlight ? 0 : performance.now() + WAKE_CONTRACT_GRACE_MS;
         }
+        const endedOutputFile =
+          typeof data?.outputFile === 'string' && data.outputFile ? data.outputFile : prev?.outputFile;
+        if (endedOutputFile) rememberEndedBackgroundTaskOutput(taskId, endedOutputFile);
         runningBackgroundTasks.delete(taskId);
         terminalBackgroundTaskIds.add(taskId);
         const claim = activeContinuationClaim();
@@ -8189,6 +8258,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(info.outputFile ? { outputFile: info.outputFile } : {}),
           ...(info.commandKind ? { backgroundCommandKind: info.commandKind } : {}),
         }));
+      },
+
+      findBackgroundTaskOutputFile(taskId: string) {
+        // 运行中的任务以登记为准;已结束的取最近结束记录(有界)。会话关闭后不再提供。
+        if (closed) return undefined;
+        return runningBackgroundTasks.get(taskId)?.outputFile ?? endedBackgroundTaskOutputFiles.get(taskId);
       },
 
       countPendingWakeContinuations() {

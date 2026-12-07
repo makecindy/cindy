@@ -590,7 +590,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     }
     setUserBrowserSetupBusy(true);
     try {
-      await runPluginInPlace({ ghostId: RECOMMENDED_PAGE_CONTROL_PLUGIN_ID, namespace: null }, {
+      await runPluginInPlace({ ghostId: RECOMMENDED_PAGE_CONTROL_PLUGIN_ID, namespace: null, installSource: 'computer_use_guide' }, {
         onReady: refreshUserBrowserHealth,
       });
     } finally {

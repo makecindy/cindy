@@ -346,7 +346,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
           ghostId: pluginEngine?.ghostId, providerId: share.providerId, name: share.providerLabel, iconDataUrl: pluginEngine?.iconDataUrl,
         }}/> : undefined}
         usageStatus={taskHeader.usageStatus}
-        actions={<>{noteOwner.dataOwnerId && (
+        actions={<>{!source?.readOnly && noteOwner.dataOwnerId && (
               <ReceivedShareNoteButton
                 key={JSON.stringify([noteOwner.dataOwnerId, noteOwner.generation, share.shareId])}
                 owner={noteOwner}
@@ -361,7 +361,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
                   : STATUS_LABEL_KEY[status],
               )}
             </span>
-            <Button
+            {(source?.allows?.('leave') ?? !source?.readOnly) && <Button
               variant="secondary"
               size="md"
               loading={leaving}
@@ -372,7 +372,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
               onClick={() => void leave()}
             >
               {t('providerShare.received.leave')}
-            </Button></>}
+            </Button>}</>}
         overflowMenu={taskHeader.overflowOnly}
         overflowOnlyWhenCollapsed
       />
@@ -405,7 +405,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
         <div className="ml-auto flex shrink-0 items-center">
           <Switch
             checked={credentialConsent.skip === true}
-            disabled={credentialConsent.skip === null || credentialConsent.saving}
+            disabled={!(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
             aria-label={t('providerShare.received.credentialConsent.ariaLabel', {
               name: share.owner.displayName,
               provider: share.providerLabel,

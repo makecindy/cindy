@@ -92,7 +92,14 @@ export function projectCreationDirectoryPreview(
   if (!root) return folder;
   const windows = platform === "win32";
   const separator = windows ? "\\" : "/";
-  const base = windows ? root.replace(/[\\/]+$/, "") : root.replace(/\/+$/, "");
+  let baseEnd = root.length;
+  while (
+    baseEnd > 0 &&
+    (root.charCodeAt(baseEnd - 1) === 47 || (windows && root.charCodeAt(baseEnd - 1) === 92))
+  ) {
+    baseEnd -= 1;
+  }
+  const base = root.slice(0, baseEnd);
   return base + separator + folder;
 }
 

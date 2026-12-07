@@ -9,6 +9,7 @@
  *  · 镜像回流始终 fire-and-forget,且排在定性之后。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../shared/orca-worker-project';
 
 const refreshRemoteDeviceSessions = vi.fn().mockResolvedValue('ok');
 vi.mock('@/features/device-link/refreshRemoteSessions', async (importOriginal) => ({
@@ -71,6 +72,57 @@ describe('enableRemoteCollabForSession', () => {
     expect(enableOrca).toHaveBeenCalledWith('lead-1', expect.objectContaining({ agentDeviceId: 'office' }));
   });
 
+  it('passes the execution computer and directory through the existing capability-checked handoff', async () => {
+    const options = {
+      workerAgent: 'codex' as const, executionDeviceId: 'work-pc', workingDir: '/worker',
+      modelGroup: 'remote-group', agentDeviceId: 'model-pc',
+    };
+    getCapabilities.mockResolvedValue({
+      supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerAgentDevice: true,
+    });
+    await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toThrow('DEVICE_LINK_CHANNEL_NOT_ALLOWED');
+    expect(enableOrca).not.toHaveBeenCalled();
+    getCapabilities.mockClear().mockResolvedValue({
+      supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerAgentDevice: true, supportsOrcaWorkerModelGroup: true,
+    });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1' });
+    await expect(enableRemoteCollabForSession({ ...params, options })).resolves.toEqual({ focusWorkerSessionId: 'worker-1' });
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
+  });
+
+  it.each([undefined, false, 'true', 'failure'])('refuses remote project fields without current host capability: %s', async capability => {
+    if (capability === 'failure') getCapabilities.mockRejectedValue(new Error('offline'));
+    else getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: capability });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1' });
+    const options = { ...params.options, workingDir: '/project', projectPath: '/project', worktree: { sourceBranch: 'main' } };
+    await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toThrow('Could not confirm Worker project capability');
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+    expect(enableOrca).not.toHaveBeenCalled();
+  });
+  it('checks the project, model group and agent location in the same read and preserves the project fields', async () => {
+    getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true,
+      supportsOrcaWorkerModelGroup: true, supportsOrcaWorkerAgentDevice: true });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1' });
+    const options = { ...params.options, workingDir: '/project', projectPath: '/project',
+      worktree: { sourceBranch: 'main' }, modelGroup: 'group', agentDeviceId: 'agent-pc' };
+    await expect(enableRemoteCollabForSession({ ...params, options })).resolves.toEqual({ focusWorkerSessionId: 'worker-1' });
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
+  });
+
+  it.each([
+    ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable,
+    ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing,
+  ])('preserves the authoritative project rejection of the first Worker: %s', async message => {
+    const error = new Error(`[INVALID_PARAMS] ${message}`);
+    getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true });
+    enableOrca.mockRejectedValueOnce(error);
+    const options = { ...params.options, workingDir: '/project', worktree: { sourceBranch: 'main' } };
+    await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toBe(error);
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
+    expect(listWorkersByLead).not.toHaveBeenCalled();
+  });
   it('成功路径:回传 worker session,并 fire-and-forget 刷镜像', async () => {
     enableOrca.mockResolvedValue({
       workerSessionId: 'worker-1',

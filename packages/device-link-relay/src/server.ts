@@ -151,7 +151,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     logger.info('device admitted', { platform: device.platform ?? 'unknown' });
     hub.announce(device);
   });
-  const publicUrl = options.publicUrl?.replace(/\/+$/, '');
+  const publicUrl = options.publicUrl === undefined
+    ? undefined
+    : (() => {
+        let end = options.publicUrl.length;
+        while (end > 0 && options.publicUrl.charCodeAt(end - 1) === 47) end -= 1;
+        return options.publicUrl.slice(0, end);
+      })();
 
   function externalBase(req: IncomingMessage): string {
     if (publicUrl) return publicUrl;

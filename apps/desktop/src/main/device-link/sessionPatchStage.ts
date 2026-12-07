@@ -29,6 +29,8 @@ export class SessionPatchStage {
     this.schedule();
   }
 
+  get size(): number { return this.pending.size; }
+
   take(sessionId: string): SessionPatch | undefined {
     const item = this.pending.get(sessionId);
     this.pending.delete(sessionId);

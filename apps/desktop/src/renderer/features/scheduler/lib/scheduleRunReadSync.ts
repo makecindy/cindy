@@ -16,13 +16,19 @@
  * main 侧广播语义保持不变(仍只在真实更新时发,其他窗口/消费方照旧)。
  */
 
-import { refreshRemoteDeviceSessions } from '../../device-link/refreshRemoteSessions';
+import {
+  refreshRemoteScheduleMirror,
+  type RefreshResult,
+} from '../../device-link/refreshRemoteSessions';
+import { remoteProjectsStore } from '../../device-link/remoteProjectsStore';
 
 type Listener = () => void;
+type DeviceListener = (deviceId: string | null) => void;
 
 const listeners = new Set<Listener>();
+const deviceListeners = new Set<DeviceListener>();
 
-/** 订阅"刚发生了一次标记已读动作"。返回退订函数。 */
+/** 订阅"本机刚发生了一次标记已读动作"。返回退订函数。 */
 export function subscribeScheduleRunReadSync(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
@@ -30,15 +36,53 @@ export function subscribeScheduleRunReadSync(listener: Listener): () => void {
   };
 }
 
-function emit(): void {
-  for (const listener of [...listeners]) listener();
+/** 订阅"本机或某台远程设备刚发生了一次标记已读动作"，回调收到归属 deviceId（null = 本机）。 */
+export function subscribeDeviceScheduleRunReadSync(listener: DeviceListener): () => void {
+  deviceListeners.add(listener);
+  return () => {
+    deviceListeners.delete(listener);
+  };
 }
+
+function emitLocal(): void {
+  for (const listener of [...listeners]) listener();
+  for (const listener of [...deviceListeners]) listener(null);
+}
+
+function emitRemote(deviceId: string): void {
+  for (const listener of [...deviceListeners]) listener(deviceId);
+}
+
+export type RemoteScheduleRefreshFailure = Exclude<RefreshResult, 'ok'>;
 
 export interface MarkScheduleRunsReadResult {
   processed: string[];
   failed: string[];
   /** First write or mirror-refresh error; failed only counts failed run writes. */
   firstError?: string;
+  /** Structured remote mirror refresh failure when the refresh itself caused `firstError`. */
+  refreshResult?: RemoteScheduleRefreshFailure;
+}
+
+function parseRemoteScheduleRefreshFailure(error: string | undefined): RemoteScheduleRefreshFailure | undefined {
+  if (!error) return undefined;
+  const match = /^Remote schedule refresh: (superseded|gave-up|revoked)$/.exec(error);
+  if (match) return match[1] as RemoteScheduleRefreshFailure;
+  if (error.includes('DEVICE_LINK_ACCESS_REVOKED')) return 'revoked';
+  if (error.includes('DEVICE_UNRESPONSIVE')) return 'gave-up';
+  return undefined;
+}
+
+/** Map internal remote mirror refresh outcomes to localized user-facing reasons. */
+export function formatScheduleReadSyncError(
+  t: (key: string, options?: Record<string, unknown>) => string,
+  result: Pick<MarkScheduleRunsReadResult, 'failed' | 'firstError' | 'refreshResult'>,
+): string {
+  const refresh = result.refreshResult ?? parseRemoteScheduleRefreshFailure(result.firstError);
+  if (refresh === 'superseded') return t('ccAgent.layout.markAllReadRefreshReason.superseded');
+  if (refresh === 'gave-up') return t('ccAgent.layout.markAllReadRefreshReason.gaveUp');
+  if (refresh === 'revoked') return t('ccAgent.layout.markAllReadRefreshReason.revoked');
+  return result.firstError ?? result.failed[0] ?? String(result.failed.length);
 }
 
 /**
@@ -54,6 +98,7 @@ export async function markScheduleRunsReadAndSync(
   const processed: string[] = [];
   const failed: string[] = [];
   let firstError: string | undefined;
+  let refreshResult: RemoteScheduleRefreshFailure | undefined;
   if (runIds.length > 0) {
     const results = await Promise.allSettled(
       runIds.map((runId) => deviceId
@@ -77,18 +122,39 @@ export async function markScheduleRunsReadAndSync(
     // A successful write (including no-op) is not enough: Done needs a current mirror.
     // Keep the write counts truthful and report refresh failure through the same error result.
     try {
-      const refresh = await refreshRemoteDeviceSessions(deviceId, undefined, { scope: 'schedule' });
-      if (refresh !== 'ok') firstError ??= `Remote schedule refresh: ${refresh}`;
+      let refresh = await refreshRemoteScheduleMirror(deviceId);
+      // A brief reconnect or epoch replacement while the device is already back online
+      // should self-heal once before surfacing a failure to the user.
+      if (refresh.result === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
+        refresh = await refreshRemoteScheduleMirror(deviceId);
+      }
+      if (refresh.result !== 'ok' && firstError === undefined) {
+        const { error } = refresh;
+        firstError = error === undefined
+          ? refresh.result === 'gave-up' ? 'DEVICE_UNRESPONSIVE' : `Remote schedule refresh: ${refresh.result}`
+          : error instanceof Error ? error.message : String(error);
+        refreshResult = refresh.result;
+      }
     } catch (error) {
       firstError ??= error instanceof Error ? error.message : String(error);
+    } finally {
+      // Only notify device-scoped subscribers for the owning remote device; keep local-only
+      // listeners (subscribeScheduleRunReadSync) isolated from remote reads.
+      emitRemote(deviceId);
     }
-  } else emit();
-  return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
+  } else emitLocal();
+  if (firstError === undefined) return { processed, failed };
+  return refreshResult === undefined
+    ? { processed, failed, firstError }
+    : { processed, failed, firstError, refreshResult };
 }
 
 /** 单条版本(run 历史卡片用)。 */
-export async function markScheduleRunReadAndSync(runId: string): Promise<void> {
-  await markScheduleRunsReadAndSync([runId]);
+export async function markScheduleRunReadAndSync(
+  runId: string,
+  deviceId?: string | null,
+): Promise<void> {
+  await markScheduleRunsReadAndSync([runId], deviceId ?? undefined);
 }
 
 /**
@@ -100,6 +166,6 @@ export async function markAllScheduleRunsReadAndSync(): Promise<number> {
   try {
     return await window.electronAPI.maker.schedule.markAllRunsRead();
   } finally {
-    emit();
+    emitLocal();
   }
 }

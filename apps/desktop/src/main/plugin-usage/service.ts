@@ -13,6 +13,13 @@ import type {
 import { PluginUsageBuckets } from './buckets.js';
 import type { PluginUsageReporting } from './reporting.js';
 
+const MAX_AWAITING_OUTCOMES = 4096;
+
+interface PendingOutcome {
+  subjectId: string;
+  report(failed?: 0 | 1): void;
+}
+
 export interface PluginUsageServiceDeps {
   client: DbClient;
   /** Must recheck the owner AND client epoch before every database operation. */
@@ -33,14 +40,17 @@ export class PluginUsageService {
   private readonly pendingClears = new Map<string | null, number>();
   private readonly now: () => number;
   private readonly reporter?: PluginUsageBuckets;
+  private readonly awaitingOutcomes = new Map<string, PendingOutcome>();
+  private lastReportingAdmission: number | null = null;
 
   constructor(private readonly deps: PluginUsageServiceDeps) {
     this.now = deps.now ?? Date.now;
     if (deps.reporting) {
       const reporting = deps.reporting;
+      const scope = () => !this.stopped && deps.isCurrent() ? reporting.scope() : null;
       this.reporter = new PluginUsageBuckets({
-        scope: () => !this.stopped && deps.isCurrent() ? reporting.scope() : null,
-        resolveFormat: reporting.resolveFormat,
+        scope,
+        resolveEncoding: reporting.resolveEncoding,
         send: reporting.send,
       });
     }
@@ -139,11 +149,15 @@ export class PluginUsageService {
   }
 
   captureReporting(): number | null {
-    return this.reporter?.admit() ?? null;
+    const admission = this.reporter?.admit() ?? null;
+    if (admission !== this.lastReportingAdmission) this.dropAwaitingOutcomes(null);
+    this.lastReportingAdmission = admission;
+    return admission;
   }
 
   invalidateReporting(): void {
     this.reporter?.invalidate();
+    this.dropAwaitingOutcomes(null);
   }
 
   accept(
@@ -155,6 +169,7 @@ export class PluginUsageService {
     entryKind: PluginUsageEntryKind = 'tool',
     admission = this.captureReporting(),
     source: PluginUsageSource = 'unspecified',
+    observeOutcome = false,
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
     void this.enqueue(async () => {
@@ -173,10 +188,15 @@ export class PluginUsageService {
       // Refresh only future captures after a cross-instance clear. Never replay this call.
       this.assertCurrent();
       if (
-        refreshed?.recorded && target && handle.identity.releaseId &&
-        !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId)
+        refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
+        !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId) && admission === this.captureReporting()
       ) {
-        this.reporter?.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt, entryKind, source);
+        const key = observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
+          this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES ? this.outcomeKey(handle, callId) : undefined;
+        // Reserve the original batch now. Late outcomes still update local history.
+        const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt,
+          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); });
+        if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
       }
       const current = this.handles.get(handle.identity.ghostId);
       if (
@@ -191,7 +211,27 @@ export class PluginUsageService {
   settle(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
     void this.enqueue(async () => {
       await this.tx({ action: 'settle', handle, callId, outcome });
+      this.completeOutcome(handle, callId, outcome);
     }).catch(() => undefined);
+  }
+
+  private outcomeKey(handle: PluginUsageHandle, callId: string): string {
+    return JSON.stringify([handle.subjectId, handle.historyGeneration, callId]);
+  }
+
+  private completeOutcome(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
+    const key = this.outcomeKey(handle, callId);
+    const pending = this.awaitingOutcomes.get(key);
+    if (!pending) return;
+    this.awaitingOutcomes.delete(key);
+    pending.report(outcome === 'succeeded' ? 0 : outcome === 'failed' || outcome === 'timed-out' ? 1 : undefined);
+  }
+
+  private dropAwaitingOutcomes(subjectId: string | null): void {
+    for (const [key, pending] of this.awaitingOutcomes) {
+      if (subjectId !== null && pending.subjectId !== subjectId) continue;
+      this.awaitingOutcomes.delete(key);
+    }
   }
 
   async detach(ghostId: string): Promise<void> {
@@ -204,6 +244,7 @@ export class PluginUsageService {
   async clear(subjectId: string | null): Promise<void> {
     // A detached installation can still have an accepted call awaiting its SQLite receipt.
     this.pendingClears.set(subjectId, (this.pendingClears.get(subjectId) ?? 0) + 1);
+    this.dropAwaitingOutcomes(subjectId);
     if (subjectId === null) this.reporter?.invalidate();
     else this.reporter?.clearSubject(subjectId);
     const affected = [...this.handles.values()].filter(
@@ -296,6 +337,7 @@ export class PluginUsageService {
   async close(budgetMs = 2_000): Promise<void> {
     this.stopped = true;
     this.reporter?.stop();
+    this.dropAwaitingOutcomes(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([

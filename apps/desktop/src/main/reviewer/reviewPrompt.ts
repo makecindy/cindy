@@ -128,13 +128,13 @@ function inlineWarning(value: string): string {
 
 function artifactContent(value: string): string {
   return value.replace(/<\/?untrusted-artifact-content>/gi, (tag) =>
-    tag.replace('<', '&lt;').replace('>', '&gt;'),
+    `&lt;${tag.slice(1, -1)}&gt;`,
   );
 }
 
 function reviewFocusContent(value: string): string {
   return clip(value, 4_000).replace(/<\/?untrusted-review-focus>/gi, (tag) =>
-    tag.replace('<', '&lt;').replace('>', '&gt;'),
+    `&lt;${tag.slice(1, -1)}&gt;`,
   );
 }
 

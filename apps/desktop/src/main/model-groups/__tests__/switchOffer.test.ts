@@ -183,6 +183,46 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(auto?.accountId).toBeUndefined();
   });
 
+  // Production entry: computeModelGroupSwitchOffer excludes the specified unavailable device.
+  // Gap: when a remote computer is offline, skipping only one provider still tried other providers on the same dead device. Tier: unit.
+  it('skips every candidate on an offline remote location in one hop without affecting local locations', async () => {
+    const multiLocationRoute: ModelGroupRoute = {
+      id: 'r1', name: '多机路由', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'offline-mini' },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt', agentDeviceId: 'offline-mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus' },
+      ],
+    };
+    const facts = [fact('Mini Claude', used(10)), fact('Mini Codex', used(10)), fact('Local Claude', used(10))];
+    const d = deps({
+      config: { routes: [multiLocationRoute] }, facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'offline-mini' },
+      pickedKey: modelGroupCandidateKey(multiLocationRoute.candidates[0]),
+    });
+    const recorded: string[] = [];
+    const offer = await computeModelGroupSwitchOffer(d, 's1', {
+      current: multiLocationRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: true,
+      unavailableDeviceId: 'offline-mini',
+      recordUnavailable: (c) => recorded.push(`${c.agentDeviceId ?? 'local'}:${c.providerId}:${c.model}`),
+    });
+    expect(offer).toMatchObject({ providerId: 'anthropic', model: 'opus' });
+    expect(offer?.agentDeviceId).toBeUndefined();
+    expect(recorded).toContain('offline-mini:openai:gpt');
+
+    // An offline remote device must never exclude other local providers.
+    const localOffer = await computeModelGroupSwitchOffer(deps(), 's1', {
+      current: CANDIDATES[0],
+      visited: new Set(),
+      accountUnavailable: true,
+      unavailableDeviceId: 'offline-mini',
+      recordUnavailable: vi.fn(),
+    });
+    expect(localOffer).toMatchObject({ providerId: 'acct-b' });
+  });
+
   it.each(['high', undefined])('keeps the route effort only when the fallback supports it: %s', async effort => {
     const d = deps({
       config: { routes: [{ ...route('order'), effort: 'high' }] },

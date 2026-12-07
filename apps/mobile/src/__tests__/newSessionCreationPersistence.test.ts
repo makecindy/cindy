@@ -9,7 +9,7 @@ import type { MobileMakerTransport, MobileWorktreeCreateResult } from '../device
 import { isDurableCreationDraft, isInterruptedCreationDraft, needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 import type { MobileLocalAttachmentUploadCandidate } from '../session/mobileLocalAttachmentUpload';
 import { retainOutboxFile, durableOutboxUploadUri, removeRetainedOutboxFiles } from '../session/durableOutboxFiles';
-import { cancelledCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
+import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
 import { buildOutboxItem } from '../session/sessionOutbox';
 import { persistNewSessionCreationDraft, persistNewSessionDraftEdit } from '../session/persistNewSessionCreationDraft';
 import { returnNewSessionToEdit } from '../session/returnNewSessionToEdit';
@@ -759,6 +759,48 @@ it.each(['active', 'archived'] as const)('resumes the restored draft only when t
   if (status === 'archived') expect(stored).toEqual(saved);
   else expect(stored).toMatchObject({ state: 'queued', suspended: false,
     creation: { editReady: undefined }, item: saved.item });
+});
+
+it('resubmits or removes a deleted-session draft without leaving stale worktree ownership', async () => {
+  const first = await saveDraftFixture();
+  const started = await mobileDurableOutbox.update(first, {
+    state: 'failed',
+    creation: {
+      ...first.creation!,
+      needsHostCreation: true,
+      hostCreateStarted: true,
+      failureKind: 'worktree',
+      draft: { ...first.creation!.draft, workingDir: '/repo/.cindy-worktrees/wt-1' },
+      worktree: {
+        workingDir: '/repo',
+        recoveryKey: 'rk-deleted-2',
+        worktreeAccountId: getMobileAuthOwner().accountKey,
+        createStarted: true,
+        createdPath: '/repo/.cindy-worktrees/wt-1',
+      },
+    },
+  });
+  const retired = await mobileDurableOutbox.update(started, deletedSessionCreationDraft(started));
+  const { bindings } = harness(retired);
+  vi.mocked(bindings.maker.getSession).mockResolvedValueOnce({ id: retired.item.sessionId, status: 'deleted' } as never);
+  const reserved = await reserveNewSessionCreation({
+    ...bindings,
+    onHoldDurableCreation: vi.fn(),
+    onHoldPrecreatedRegistration: vi.fn(),
+  });
+  expect(reserved?.sessionId).toBeTruthy();
+  expect(reserved?.sessionId).not.toBe(retired.item.sessionId);
+  const [resubmitted] = getCurrentMobileOutboxRecords();
+  expect(resubmitted?.item.sessionId).toBe(reserved?.sessionId);
+  expect(resubmitted?.storageSessionId).toBe(retired.item.sessionId);
+  expect(resubmitted?.uploads).toHaveLength(1);
+
+  // Removing a retired deleted-session draft must also succeed without worktreeCleanupPending.
+  const second = await mobileDurableOutbox.update(resubmitted!, deletedSessionCreationDraft(resubmitted!));
+  const remove = vi.fn(async () => undefined);
+  await withNewSessionCreationRemoval(second.item.sessionId, 'pc', 'deleted', remove);
+  expect(remove).not.toHaveBeenCalled();
+  expect(getCurrentMobileOutboxRecords()).toHaveLength(0);
 });
 
 // Unit: archiving before the runner starts must retire automatic delivery,

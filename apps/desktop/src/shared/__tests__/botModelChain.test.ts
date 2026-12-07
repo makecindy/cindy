@@ -7,9 +7,22 @@ import {
   normalizeBotModelChain,
   normalizeBotProfileModelChain,
   primaryBotModelRoute,
+  selectBotFallbackRoute,
 } from '../botModelChain';
 
 describe('Bot model chain', () => {
+  it('skips all backup models on a failed location but keeps the same provider available elsewhere', () => {
+    const primary = {
+      harness: 'pi' as const, model: 'primary', agentDeviceId: 'offline', providerId: 'provider', effort: '' as const, fastMode: false,
+    };
+    const otherModel = { ...primary, model: 'backup', providerId: 'different-provider' };
+    const online = { ...primary, agentDeviceId: 'online' };
+    const chain = [primary, otherModel, online];
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined).route).toMatchObject(otherModel);
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined, undefined, 'offline').route)
+      .toMatchObject(online);
+  });
+
   it('keeps a legacy single-model Bot as a one-route chain', () => {
     expect(
       normalizeBotModelChain(undefined, {

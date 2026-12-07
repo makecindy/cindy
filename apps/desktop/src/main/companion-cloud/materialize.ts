@@ -20,7 +20,7 @@ import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
 import { readCompanionRows, storedValueHash, type CompanionStore } from './store.js';
-import { errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
+import { errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
@@ -102,7 +102,7 @@ export interface CompanionMaterializeHost {
    */
   /** IDs and safe reason codes for definitions that could not restore here. */
   applyAutomations?: (botId: string, rows: Array<{ id: string; value: unknown }>, fence: CompanionWriteFence) =>
-    Promise<ReadonlyMap<string, CompanionAutomationRestoreIssue> | void>;
+    Promise<ReadonlyMap<string, CompanionAutomationRestoreResult> | void>;
   /**
    * Merging a copy: its project rules are added to this teammate's own under a heading naming
    * where they came from; rules already included write nothing.
@@ -290,7 +290,7 @@ export async function materializeCompanion(input: {
   const profileRow = prefs.get(COMPANION_PROFILE_KEY);
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
   const failedKeys = new Set<string>();
-  const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreIssue>();
+  const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreResult>();
   const apply = async (kind: string, keys: readonly string[], run: () => Promise<void>) => {
     try { await run(); } catch (error) {
       if (errorCode(error) === 'OWNER_CHANGED') throw error;

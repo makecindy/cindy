@@ -2477,7 +2477,7 @@ describe('new session worktree wiring (source locks)', () => {
 
   it('settles an unowned cleanup obligation before creating another worktree', () => {
     const recovery = newSource.indexOf(
-      'const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {',
+      'const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {',
     );
     const pendingGuard = newSource.indexOf(
       '!recovery.storageReadable',
@@ -2511,7 +2511,7 @@ describe('new session worktree wiring (source locks)', () => {
     const ownerCapture = newSource.indexOf('const authOwnerAtCreate = getMobileAuthOwner();');
     const ownerCheck = newSource.indexOf('captureNewSessionOwner(', ownerCapture);
     const recovery = newSource.indexOf(
-      'const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {',
+      'const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {',
       ownerCheck,
     );
     const recoveryFence = newSource.indexOf('isCurrent: isCurrentOwner,', recovery);
@@ -2635,6 +2635,25 @@ describe('new session worktree wiring (source locks)', () => {
     expect(newSource).not.toContain('return false;\n            }\n          },\n          shouldDefer:');
   });
 
+  it('keeps delete available when back-to-edit cleanup fails', () => {
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
+    const actionsEnd = sessionSource.indexOf('return (', actionsStart);
+    const interruptedEditActions = sessionSource.slice(actionsStart, actionsEnd);
+    expect(interruptedEditActions).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
+    expect(interruptedEditActions).toContain('{returningToEdit && deleteAction}');
+  });
+
+  it('picks a model group against the built-in draft instead of keeping the failed plugin', () => {
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const groupPick = sessionSource.slice(sessionSource.indexOf('const pickPendingCreationModelGroup'),
+      sessionSource.indexOf('const pendingCreationModelGroupExtra'));
+    expect(groupPick).toContain('const baseDraft = applyPluginEnginePick(previousDraft, null);');
+    expect(groupPick).toContain('...baseDraft,');
+    expect(groupPick).toContain('keptModelName: baseDraft.model');
+    expect(groupPick).toContain('permissionModeAtSend: permissionMode');
+  });
+
   it('applies the protocol timeout override map to mobile invokes (worktree:create needs 300s)', async () => {
     // 2026-07-29 与 main 合并后,移动端逐通道超时统一走 invokeTimeouts 的
     // resolveMobileInvokeTimeoutMs(mobile 专属表 → 协议契约表 INVOKE_TIMEOUT_OVERRIDES_MS
@@ -2676,14 +2695,12 @@ describe('submit guard catalog wiring (source locks)', () => {
   });
 
   it('every catalog rebuild in the guards passes the keepSelected exemption pair', () => {
-    // 两处守卫内的 buildRows(2 处)带 effectiveDraft 豁免对 + 渲染期(1 处)带 draft
-    // + 轮次 35 create 管线 revalidate(1 处)带 effectiveDraft 豁免对 = 4 处
-    // (轮次 36 删除了 Goal 路径的旧 authResult fresh 校验——时间序错误,guard
-    // 已用 fetchDeviceProvidersFresh 强制刷新,不再二次校验)。
+    // 三处提交守卫(快速持久直写 + 兼容 create + Goal)带 effectiveDraft 豁免对 + 渲染期(1 处)带 draft
+    // + 轮次 35 create 管线 revalidate(1 处)带 effectiveDraft 豁免对 = 5 处。
     const selectedModel = newSource.match(/selectedModelId: (effectiveDraft|draft|selected)\.model,/g) ?? [];
     const selectedProvider = newSource.match(/selectedProviderId: (effectiveDraft|draft|selected)\.providerId,/g) ?? [];
-    expect(selectedModel.length).toBe(4);
-    expect(selectedProvider.length).toBe(4);
+    expect(selectedModel.length).toBe(5);
+    expect(selectedProvider.length).toBe(5);
   });
 
   it('both guards are device-guarded through to the handoff, with ACK-gated ledger compensation after precreate', () => {

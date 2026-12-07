@@ -188,6 +188,7 @@ describe('usePluginSkillSetup', () => {
     await waitFor(() => expect(text(getDraft('s1')?.text)).toBe('/pr |fix the login bug'));
     expect(install).toHaveBeenCalledExactlyOnceWith('market-github', {
       expectedReleaseId: 'release-1',
+      installSource: 'composer_skill_setup',
       expectedManifest: { id: 'cindy-github' },
       allowSourceReplacement: false,
     });

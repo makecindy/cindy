@@ -811,4 +811,128 @@ describe('schedule sidebar index tunnel cap', () => {
       result,
     )).toEqual({ runs: [] });
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：projectInvokeResultForTunnel('maker:schedule:list-sidebar-index-runs', result, false, args)。
+  //   仅在显式携带 `{ compact: true }` 时剥离侧栏不消费字段、截断超长 errorMsg 并清空 inflightRunIds；无该选项保持全量快照兼容旧端。
+  // - Bug／规则依据：航班弱网实测单次索引 1.5–2 MiB；protocol-compatibility.md append-only 可选投影契约。
+  // - 现有覆盖缺口：原有用例仅测试 2 MiB 尾部硬截断，未覆盖 `{ compact: true }` 字段投影与旧端无参数直通。
+  // - 最小失败输入：含 workingDir / canSwitchPluginEngine / 4 KiB errorMsg / 已恢复失败的快照分别以 `[{ compact: true }]` 与 `[]` 投影。
+  // - tier：unit（纯函数，<5ms）。
+  it('applies opt-in compact projection only when requested while keeping full payload for legacy callers', () => {
+    const full = {
+      runs: [
+        {
+          runId: 'run-active-failed',
+          scheduleId: 'sched-1',
+          scheduleName: 'PR Follow-up',
+          scheduleStatus: 'active',
+          scheduleSource: 'user',
+          nextFireAt: 2_000,
+          workingDir: '/Users/dev/very/long/repo/path',
+          projectConfigId: 'proj-cfg-1',
+          sessionId: 'sess-1',
+          status: 'failed',
+          costAttribution: 'exact',
+          firedAt: 1_000,
+          finishedAt: 1_050,
+          canSwitchPluginEngine: true,
+          failureRecovered: false,
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          preRunTransientQuiet: true,
+          errorMsg: 'E'.repeat(2_000),
+          prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
+          missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+        },
+        {
+          runId: 'run-recovered',
+          scheduleId: 'sched-1',
+          scheduleName: 'PR Follow-up',
+          scheduleStatus: 'paused',
+          nextFireAt: 2_500,
+          workingDir: '/Users/dev/very/long/repo/path',
+          sessionId: 'sess-2',
+          status: 'failed',
+          firedAt: 900,
+          finishedAt: 950,
+          failureRecovered: true,
+          failureKind: 'execution',
+          errorMsg: 'stale recovered error'.repeat(100),
+          prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 1, retryAt: 2_000 },
+        },
+        {
+          runId: 'run-interrupted',
+          scheduleId: 'sched-2',
+          scheduleName: 'Hourly',
+          scheduleStatus: 'active',
+          sessionId: 'sess-3',
+          status: 'interrupted',
+          firedAt: 1_100,
+          finishedAt: 1_110,
+          failureRecovered: false,
+          failureKind: 'execution',
+          errorMsg: 'app restarted',
+        },
+      ],
+      inflightRunIds: ['run-live'],
+      inflightPolicies: [{ runId: 'run-live', sessionId: 'sess-live', silenced: false }],
+    };
+
+    for (const legacyArgs of [[], [null], [{ compact: false }]]) {
+      expect(__testing.projectInvokeResultForTunnel('maker:schedule:list-sidebar-index-runs', full, false, legacyArgs))
+        .toBe(full);
+    }
+
+    const compact = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list-sidebar-index-runs',
+      full,
+      false,
+      [{ compact: true }],
+    ) as {
+      runs: Array<Record<string, unknown>>;
+      inflightRunIds: string[];
+      inflightPolicies: unknown[];
+    };
+
+    expect(compact.inflightRunIds).toEqual([]);
+    expect(compact.inflightPolicies).toEqual(full.inflightPolicies);
+    expect(compact.runs[0]).toEqual({
+      runId: 'run-active-failed',
+      scheduleId: 'sched-1',
+      scheduleName: 'PR Follow-up',
+      scheduleStatus: 'active',
+      nextFireAt: 2_000,
+      sessionId: 'sess-1',
+      status: 'failed',
+      firedAt: 1_000,
+      finishedAt: 1_050,
+      failureKind: 'precheck',
+      preRunBlocked: true,
+      errorMsg: 'E'.repeat(512),
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
+      missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+    });
+    expect(compact.runs[1]).toEqual({
+      runId: 'run-recovered',
+      scheduleId: 'sched-1',
+      scheduleName: 'PR Follow-up',
+      scheduleStatus: 'paused',
+      sessionId: 'sess-2',
+      status: 'failed',
+      firedAt: 900,
+      failureRecovered: true,
+    });
+    expect(compact.runs[2]).toEqual({
+      runId: 'run-interrupted',
+      scheduleId: 'sched-2',
+      scheduleName: 'Hourly',
+      scheduleStatus: 'active',
+      sessionId: 'sess-3',
+      status: 'interrupted',
+      firedAt: 1_100,
+      finishedAt: 1_110,
+      failureKind: 'execution',
+    });
+  });
 });
