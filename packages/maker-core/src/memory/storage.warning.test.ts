@@ -1,9 +1,3 @@
-/**
- * MemoryStorage size 软警告的数值明细 (#891):
- * warning 枚举保持不变, warningDetail 附当前字节 / 软上限 / (分片) 硬上限,
- * 让调用方判断超了多少, 而不是盲目瘦身。
- */
-
 import { access, copyFile, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -88,7 +82,6 @@ describe('MemoryStorage · size 软警告数值明细', () => {
   });
 
   it('assessWarning: 删源后索引回落则不再报警(consolidate 删源前的写入警告失真场景)', async () => {
-    // 探针: 默认配置下量出 1 条 / 2 条时的真实索引字节
     const probe = new MemoryStorage(dir, DEFAULT_MEMORY_CONFIG);
     await probe.init(dir);
     await probe.write(writeOpts('内容 a', 'src-a'));
@@ -97,7 +90,6 @@ describe('MemoryStorage · size 软警告数值明细', () => {
     const size2 = await probe.getIndexSize();
     expect(size2).toBeGreaterThan(size1);
 
-    // 正式: 索引软上限落在两者之间 → 第二条写入报索引警告, 删掉一条后回落
     const dir2 = await mkdtemp(path.join(tmpdir(), 'memory-warning-'));
     try {
       const storage = new MemoryStorage(dir2, {
@@ -129,12 +121,6 @@ describe('MemoryStorage · size 软警告数值明细', () => {
   });
 });
 
-/**
- * 分片地址解析 (memory_write 的 name):
- * MEMORY.md 索引里的文件名 / 带 type 前缀的 slug / 纯 slug 必须命中同一个分片。
- * 回归场景: `project_project-x.md` 这种存量双前缀分片, 只传 `project_x` 会被
- * 前缀校验拒绝, 只传 `x` 又 not-found — 模型只能在三种写法里盲试。
- */
 describe('MemoryStorage · 分片地址解析', () => {
   let storage: MemoryStorage;
 
@@ -149,7 +135,6 @@ describe('MemoryStorage · 分片地址解析', () => {
 
   const legacy = 'project_project-widget-cache.md';
 
-  /** 存量双前缀分片: 先把正常文件写出来, 再改成历史上写坏的名字 */
   async function seedLegacyShard(): Promise<void> {
     await storage.write(opts('widget-cache'));
     await rename(path.join(dir, 'project_widget-cache.md'), path.join(dir, legacy));
@@ -161,7 +146,6 @@ describe('MemoryStorage · 分片地址解析', () => {
       () => true,
     );
 
-  /** 建议值必须能直接重发, 否则提示是死链 (#10274 review P1) */
   async function suggestionOf(name: string): Promise<string> {
     const err = await storage.write(opts(name)).catch((e: unknown) => e);
     expect(String(err)).toMatch(/invalid-slug/);
@@ -181,7 +165,6 @@ describe('MemoryStorage · 分片地址解析', () => {
 
     expect((await storage.read(legacy)).body).toContain('v2');
     expect((await storage.read(legacy)).body).toContain('v3');
-    // 没有顺手造出第二个分片
     expect(await missing('project_widget-cache.md')).toBe(true);
   });
 
@@ -200,7 +183,6 @@ describe('MemoryStorage · 分片地址解析', () => {
   });
 
   it('工具描述里给出的示例 project_foo.md 能直接写入', async () => {
-    // 描述里的示例值就是模型照着发的值: 示例本身不可用等于又把调用方骗一次 (#10274 review)
     await expect(storage.write(opts('project_foo.md'))).resolves.toMatchObject({ filename: 'project_foo.md' });
   });
 
@@ -252,7 +234,6 @@ describe('MemoryStorage · 分片地址解析', () => {
     expect(restored.filename).toBe('project_project-note.md');
     expect((await storage.read('project_project-note.md')).body).toBe('restored');
     expect((await storage.read('project_note.md')).body).toBe('v1');
-    // 两份同 key 分片共存后, 裸 slug 不再自动选址
     await expect(storage.write(opts('note', 'v2', 'update'))).rejects.toThrow(/ambiguous-address/);
   });
 

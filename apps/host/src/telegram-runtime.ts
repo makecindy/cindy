@@ -84,7 +84,6 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   publish(event: Record<string, unknown>): void;
   official?: OfficialTelegramPorts;
   onStatusInvalidated?(provider: 'telegram' | 'feishu' | 'discord'): void;
-  /** Replace FeishuIM in production-entry loopback tests. */
   feishuCompanions?: FeishuCompanionPorts;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
@@ -99,11 +98,6 @@ function safeInitializationFailure(error: unknown): string {
     : error instanceof RangeError ? 'RangeError' : error instanceof Error ? 'Error' : 'Unknown';
 }
 
-/**
- * The model-visibility port the IM runtime hands to both the settings projection and the real
- * default resolution (resolveImSessionDefaults): the Host account's mirror, with the catalog
- * default while the mirror is not ready yet.
- */
 export const hostImModelVisibilityPort = async (
 ): Promise<typeof readHostModelVisibility> => readHostModelVisibility;
 
@@ -223,15 +217,12 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       }
     },
     listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
-    // One visibility policy for the settings projection and the actual default resolution: the
-    // Host account's model mirror (before it is ready the catalog default applies, as on the desktop).
     prepareModelVisibility: hostImModelVisibilityPort,
     readDefaults: channel => { assertCurrent(); return defaults.readImDefaultSettings(channel); },
     sessionControl: {
       ...selection.imSessionControl,
       acquirePendingAgentSwitchForDirectSend: id => acquireForSend(id),
       acquirePendingAgentSwitchForImSend: (id, sync) => acquireForSend(id, sync),
-      // Provider pools are refused by the native task start admission.
       canSwitchTaskAccount: async () => false,
       prepareUnhealthySessionForSend: id => input.contextRecoveryRollover()?.prepareUnhealthySession(id) ?? Promise.resolve(false),
       wireSessionToIpcExternal: session => input.wireHostSession(session),
@@ -443,7 +434,6 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         return ports.official?.isCurrent() ? official?.status() : undefined;
       },
       start() {
-        // A profile-release callback may run after sign-out begins or the hold returns.
         if (!ports.isCurrent()) return;
         try { ports.assertWritable(); } catch { return; }
         activateImAccountBoundary();

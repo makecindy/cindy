@@ -1,14 +1,3 @@
-/**
- * ACP tool-call classification and normalization for Cindy Auto-Review and MCP approval policy.
- *
- * Keeps external ACP harnesses aligned with Claude Code, Codex, and Pi:
- * - Mounted Cindy MCP tools are matched strictly by delimited server prefix (longest match wins),
- *   never by ambiguous single-underscore prefixes that an unmounted server could spoof.
- * - Native ACP tool calls (`execute`, `edit`, `delete`, `move`, `read`, `search`, `fetch`, `other`)
- *   translate into normalized `ReviewableAction` values with realpath verification for local writes
- *   and credential-path detection for reads/searches.
- */
-
 import { isSensitiveCredentialPath, type ReviewableAction } from '../shared/auto-review.js';
 import { toolAutoReviewAction } from '../shared/auto-review-decision.js';
 import { asNonEmptyString, asRecord, type AcpToolCallFields } from './protocol.js';
@@ -41,15 +30,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * Resolves an ACP tool call to a mounted Cindy MCP server for approval policy lookup.
- *
- * Strictly checks `toolCall.name` when present (falling back to `toolCall.title` only when
- * `name` is absent), and matches only unambiguously delimited formats (`mcp__<server>__<tool>`,
- * `mcp:<server>:<tool>`, and `<server>___<tool>`) against `acceptedMcpServers` (longest first).
- * Single-underscore `mcp_<server>_<tool>` is intentionally excluded here because an unmounted
- * server named `cindy_browser_evil` would collide with trusted `cindy_browser`.
- */
 export function resolveAcpMcpApprovalTarget(
   toolCall: Pick<AcpToolCallFields, 'name' | 'title'>,
   acceptedMcpServers: readonly string[],
@@ -126,9 +106,6 @@ export interface NormalizeAcpToolCallContext {
   deviceHosted: boolean;
 }
 
-/**
- * Translates an ACP `session/request_permission` tool call into a Cindy `ReviewableAction`.
- */
 export async function normalizeAcpToolCallForAutoReview(
   ctx: NormalizeAcpToolCallContext,
 ): Promise<ReviewableAction> {
@@ -211,7 +188,6 @@ export async function normalizeAcpToolCallForAutoReview(
         const normalizedLib = normalizeAcpLocalPath(libraryRoot, cwd);
         const realLib = normalizedLib ? ((await resolveAcpWriteTargetPath(normalizedLib)) ?? normalizedLib) : null;
         if (realLib && isAcpPathInsideRoot(resolvedPath, realLib)) {
-          // Never statically auto-approve writes inside the read-only plugin library root.
           resolvedPath = null;
         }
       }
@@ -223,7 +199,6 @@ export async function normalizeAcpToolCallForAutoReview(
       };
     }
     if (toolCall.kind === 'edit') {
-      // Multi-file edit: expose all concrete paths without bloating review payloads with file bodies.
       return {
         kind: 'other',
         description: JSON.stringify({ toolName: displayName, kind: 'edit', paths }),
@@ -289,8 +264,6 @@ export async function normalizeAcpToolCallForAutoReview(
         kind: 'network',
         target,
         ...(operation ? { operation } : {}),
-        // Keep the destination separate for deterministic SSRF checks while giving
-        // the reviewer the method, headers, and body of the actual ACP request.
         ...(rawInput !== undefined ? { request: JSON.stringify(rawInput) } : {}),
       };
     }

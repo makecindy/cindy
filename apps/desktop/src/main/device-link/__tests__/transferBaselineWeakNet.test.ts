@@ -1,21 +1,3 @@
-/**
- * 测试价值（engineering-conventions.md §3.2）：
- * - 生产入口与可观察结果：
- *   1) `buildWeakNetFixture` / `buildDeterministicPngDataUrl` 与真实生产消费端（`parseAutomaticProjectIcon`、
- *      `createGhostComposerListHandlerCore`、`RemoteResourceRegistry`、`RemoteDesktopController`、
- *      `createControlledModelCatalogReader`、`runningLiveScreens`/`taskLiveScreens`）联合校验；
- *   2) `INFLIGHT_WEAK_NETWORK` + `LinkShaper` + `WireMeter` + `createDropOnceReliableResultRule` 在
- *      `vi.useFakeTimers()` 下的确定性时序、耗时换算、重传归因与断链清理；
- *   3) `readHarnessSwitches` / `resolveNetworkProfile` 的参数解析与非法输入拒绝。
- * - Bug / 规则依据：2026-12-07 航班弱网日志暴露基准对 6 条高流量通道长期使用空 stub、缺少弱网链路整形与
- *   重传观测；本单测把确定性 fixture 形态、压缩熵特征、iconRefs 复用对比及 LinkShaper 虚拟时钟/丢帧重传语义
- *   纳入毫秒级 CI 回归门禁。
- * - 现有覆盖缺口：此前 `apps/desktop/src/test/transfer-baseline/` 仅在手工 bench 跑完后做聚合检查，unit tier
- *   对弱网 fixture 生成器、网络 profile 与 LinkShaper 零覆盖。
- * - 最小失败输入：PNG 熵退化导致 gzip 折叠、任一通道结构偏离生产解析器、`LinkShaper` 丢帧早于 `WireMeter`
- *   导致重传漏计、或报告耗时未按倍率换算真实间隔。
- * - tier：desktop unit（纯进程内 + `vi.useFakeTimers()`，无真实等待，单文件 < 1s）。
- */
 import { EventEmitter } from 'node:events';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -69,7 +51,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     expect(first).not.toBe(other);
     expect(isProjectImageDraft(first)).toBe(true);
 
-    // Valid PNG magic header + realistic size (~195–210 KiB base64) that gzip cannot trivially collapse.
     const base64 = first.slice('data:image/png;base64,'.length);
     const rawPng = Buffer.from(base64, 'base64');
     expect(rawPng.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
@@ -82,7 +63,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     const fixture = buildWeakNetFixture(20261207);
     expect(buildWeakNetFixture(20261207)).toEqual(fixture);
 
-    // 1. maker:schedule:list-sidebar-index-runs (~220–260 KiB decoded, unread + failed + running + latest)
     const scheduleBytes = Buffer.byteLength(JSON.stringify(fixture.scheduleIndex), 'utf8');
     expect(scheduleBytes).toBeGreaterThan(180 * 1024);
     expect(scheduleBytes).toBeLessThan(350 * 1024);
@@ -93,7 +73,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     expect(mutatedSchedule.runs.at(-1)?.runId).not.toBe(fixture.scheduleIndex.runs.at(-1)?.runId);
     expect(mutatedSchedule.runs.length).toBe(fixture.scheduleIndex.runs.length);
 
-    // 2. sidebar-settings:get-project-auto-icon (4 projects × ~200 KiB valid PNG)
     let totalAutoIconBytes = 0;
     for (const key of WEAK_NET_PROJECT_KEYS) {
       const parsed = parseAutomaticProjectIcon(fixture.projectAutoIcons[key]);
@@ -103,7 +82,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     }
     expect(totalAutoIconBytes).toBeGreaterThan(700 * 1024);
 
-    // 3. ghosts:composer-list via real createGhostComposerListHandlerCore (legacy vs iconRefs/knownIcons)
     let currentPlugins = fixture.composerPlugins;
     const composerHandler = createGhostComposerListHandlerCore({
       list: () => currentPlugins,
@@ -129,7 +107,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     expect(warmWithRefs.every((entry) => entry.iconDataUrl === undefined)).toBe(true);
     expect(warmBytes).toBeLessThan(24 * 1024);
 
-    // 4. maker:remote-resources:list via real RemoteResourceRegistry
     const registry = new RemoteResourceRegistry();
     registry.register({
       collection: { id: 'plugins', resourceKind: 'plugin', title: 'Plugins' },
@@ -143,7 +120,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     const mutatedResources = mutateRemoteResources(fixture.remoteResources, 1);
     expect(mutatedResources.plugins[0].revision).not.toBe(fixture.remoteResources.plugins[0].revision);
 
-    // 5. device-link:remote-desktop:v1 via real RemoteDesktopController
     const desktopController = new RemoteDesktopController({
       authorized: () => true,
       capabilities: async () => fixture.remoteDesktop.capabilities,
@@ -166,7 +142,6 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
     expect(runningLiveScreens(screensReply)).toHaveLength(1);
     expect(taskLiveScreens(screensReply, LONG_SESSION_ID)).toHaveLength(1);
 
-    // 6. maker:model-catalog:read via real createControlledModelCatalogReader
     const readCatalog = createControlledModelCatalogReader({
       assertCaller: () => {},
       captureOwner: () => () => {},
@@ -238,8 +213,8 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
       shaper.wrap(rawSocket as unknown as WebSocket);
       rawSocket.on('message', (data: Buffer) => recvOrder.push(data.toString()));
 
-      const payloadA = 'A'.repeat(28 * 1024); // exactly 1000 ms serialization at 28 KiB/s
-      const payloadB = 'B'.repeat(14 * 1024); // exactly 500 ms serialization at 28 KiB/s
+      const payloadA = 'A'.repeat(28 * 1024);
+      const payloadB = 'B'.repeat(14 * 1024);
       rawSocket.send(payloadA);
       rawSocket.send(payloadB);
       rawSocket.emit('message', Buffer.from(payloadA), false);
@@ -249,14 +224,12 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
       expect(recvOrder).toEqual([]);
       expect(shaper.pendingCount()).toBe(4);
 
-      // Advance past both frames (1000ms + 500ms serialize + 500ms one-way = 2000ms sim).
       vi.advanceTimersByTime(Math.ceil(2_500 * timeScale));
       expect(sentOrder).toEqual([payloadA, payloadB]);
       expect(recvOrder).toEqual([payloadA, payloadB]);
       expect(shaper.pendingCount()).toBe(0);
       shaper.setStage('cancelled');
 
-      // Queue another frame and close the socket immediately: timer must be canceled.
       rawSocket.send(payloadA);
       expect(shaper.pendingCount()).toBe(1);
       rawSocket.terminate();
@@ -307,7 +280,6 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
       send: (_data: string) => {},
     });
 
-    // Exact production harness order: WireMeter.tap BEFORE LinkShaper.wrap.
     meter.tap(rawSocket as unknown as WebSocket, 'controller');
     shaper.wrap(rawSocket as unknown as WebSocket);
     meter.setStage('retransmit_stage');
@@ -317,7 +289,6 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
     const delivered: string[] = [];
     rawSocket.on('message', (data: Buffer) => delivered.push(data.toString()));
 
-    // Register request id -> channel in WireMeter via outbound invoke.
     const invokeFrames = encodeReliableFrames(
       { v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-sched-1', payload: { channel: 'maker:schedule:list-sidebar-index-runs', args: [] } },
       'ctrl-stream',
@@ -326,7 +297,6 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
     rawSocket.send(JSON.stringify(invokeFrames[0]));
     vi.advanceTimersByTime(100);
 
-    // Host sends reliable invoke-result; first arrival is dropped by shaper, duplicate retry is delivered.
     const resultFrames = encodeReliableFrames(
       { v: PROTOCOL_VERSION, kind: 'invoke-result', id: 'req-sched-1', payload: { ok: true, result: { runs: [{ runId: 'r1' }] } } },
       'host-stream',
@@ -337,7 +307,6 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
     vi.advanceTimersByTime(200);
     expect(delivered).toHaveLength(0);
 
-    // Host retransmits the same reliable frame; shaper allows the retry through.
     rawSocket.emit('message', Buffer.from(rawText), false);
     vi.advanceTimersByTime(200);
     expect(delivered).toHaveLength(1);

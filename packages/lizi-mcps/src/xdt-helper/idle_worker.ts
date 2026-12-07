@@ -1,8 +1,3 @@
-/**
- * xdt-helper/idle_worker.ts —— 主动将 worker 设为 idle 状态。
- * Idle worker 不占用 SDK 进程内存, 可被后台 idle watcher 自动释放或手动唤醒。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 

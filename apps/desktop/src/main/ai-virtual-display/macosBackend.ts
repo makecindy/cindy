@@ -344,8 +344,6 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         settled = this.findElectronDisplay(displayNumericId);
       }
       assertAuthorized?.();
-      // Synchronous post-await liveness check: if the helper exited during the
-      // final Electron settle wait, fail closed and never publish a dead display.
       if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
         throw new AiVirtualDisplayError(
           'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -478,7 +476,6 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       try {
         child.stdin.end();
       } catch {
-        // Ignore already-closed stdin.
       }
       const killTimer = setTimeout(() => {
         try {
@@ -492,7 +489,6 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         try {
           child.kill('SIGKILL');
         } catch {
-          // Ignore already-exited helper.
         }
         done();
       }, 3000);

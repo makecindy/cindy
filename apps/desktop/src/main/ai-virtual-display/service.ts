@@ -28,21 +28,10 @@ export interface AiVirtualDisplayBrowserPlacement {
 }
 
 export interface AiVirtualDisplayRequestContext {
-  /**
-   * Authorization guard re-checked inside the serialized queue turn before
-   * executing any operation (and before committing a mutation after async
-   * probes), so a controller revoked while an earlier request is in flight
-   * cannot run queued mutations.
-   */
   assertAuthorized?: () => void;
 }
 
 export interface AiVirtualDisplayServiceHooks {
-  /**
-   * Optional Browser Use integration hook: moves the managed browser window to
-   * the AI virtual display bounds without stealing main-screen focus, or checks
-   * whether the managed browser has an active window on an Xvfb display.
-   */
   routeBrowserToDisplay?: (
     display: AiVirtualDisplayInfo,
     launchEnv: AiVirtualDisplayLaunchEnv | null,
@@ -50,16 +39,6 @@ export interface AiVirtualDisplayServiceHooks {
   ) => Promise<AiVirtualDisplayRouteResult>;
 }
 
-/**
- * Persistent, independent AI Virtual Display manager.
- *
- * Design invariants:
- *  - Completely decoupled from remote-desktop `fitViewerDisplay` (temporary mirror lease).
- *  - Single-flight lifecycle serialization prevents concurrent create/destroy races.
- *  - Authorization guards are re-verified inside the serialized turn before every mutation.
- *  - Clean backend adapter boundary so future Windows IDD or remote-daemon integrations
- *    can plug in without changing IPC, protocol, or cindy_helper tools.
- */
 export class AiVirtualDisplayService {
   private operationTail: Promise<unknown> = Promise.resolve();
   private busy = false;
@@ -104,17 +83,14 @@ export class AiVirtualDisplayService {
     return next;
   }
 
-  /** Fast synchronous snapshot of the currently active virtual display (for Browser Use / Remote Desktop). */
   getActiveDisplay(): AiVirtualDisplayInfo | null {
     return this.backend.getActiveDisplay();
   }
 
-  /** Host-internal X11 DISPLAY + XAUTHORITY pair when an Xvfb virtual display is active. */
   getLaunchDisplayEnv(): AiVirtualDisplayLaunchEnv | null {
     return this.backend.getLaunchDisplayEnv?.() ?? null;
   }
 
-  /** Placement hint for Browser Use or headless child processes. */
   getBrowserPlacement(): AiVirtualDisplayBrowserPlacement | null {
     const active = this.backend.getActiveDisplay();
     if (!active) return null;
@@ -262,7 +238,6 @@ export class AiVirtualDisplayService {
     }, context);
   }
 
-  /** Unified request entry point used by both device-link dispatch and cindy_helper. */
   async handleRequest(
     raw: unknown,
     context?: AiVirtualDisplayRequestContext,
@@ -271,7 +246,6 @@ export class AiVirtualDisplayService {
       context?.assertAuthorized?.();
       const request: AiVirtualDisplayRequest = parseAiVirtualDisplayRequest(raw);
       if (this.busy && request.op !== 'status') {
-        // Still serialize cleanly; authorization is re-checked inside runExclusive.
       }
       switch (request.op) {
         case 'status':

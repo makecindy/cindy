@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import composer from '../companion-composer/ui-page.mjs';
 
-// #10114: real Chromium layout, not a CSS/dir attribute assertion. Existing
-// jsdom/Markdown tests cannot observe bidi line alignment. This UI integration
-// regression fails on a single Persian-first line in the old production UI.
 async function aligned(locator, text, side) {
   const measured = await locator.evaluate((element, { text, side }) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -17,7 +14,6 @@ async function aligned(locator, text, side) {
       if (start >= offset && start < end) range.setStart(node, start - offset);
       if (start + text.length > offset && start + text.length <= end) {
         range.setEnd(node, start + text.length - offset);
-        // Link previews include zero-size anchors; they are not text glyphs.
         const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
         const bounds = element.getBoundingClientRect();
         const style = getComputedStyle(element);
@@ -52,10 +48,6 @@ export default {
     context: { about: '#10188: attached IM replies, thread messages and group background retain paragraph direction' },
     'long-inline-code': {
       about: '#11312/#11631: unbroken inline-code tokens wrap inside the assistant bubble instead of overflowing it',
-      // The narrow column is the size #11631 reports: the long service name only
-      // exceeds the content width at 420 px (100px past the 388px column; inside
-      // it at 760). Pinned on the case so `--changed`, which runs every case,
-      // covers that size. The #11312 paragraphs overflow at both sizes.
       viewport: { width: 420, height: 900 },
     },
   },
@@ -63,18 +55,10 @@ export default {
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';
     const english = 'English paragraph: API 123 and https://example.com/docs.';
     if (ui.case === 'long-inline-code') {
-      // #11312: real Chromium layout. jsdom and class-name assertions cannot see
-      // that an unbreakable inline-code token widens the bubble and paints past
-      // its right edge; this check fails on the pre-fix component for both a
-      // long path inline among prose and a single enormous standalone token.
-      // #11631: the same has to hold for a *run* of inline-code fragments —
-      // one measurement covers every fragment, the worst one is reported.
       const section = page.getByTestId('long-inline');
       const codes = section.locator('code');
       const count = await codes.count();
       assert.ok(count >= 3, `expected inline code elements, got ${count}`);
-      // Measure per paragraph: the worst fragment of each paragraph is
-      // reported on its own, so a failure names the body it happened in.
       const paragraphs = section.locator('p');
       const paragraphCount = await paragraphs.count();
       let worst = 0;
@@ -85,25 +69,15 @@ export default {
         const fragmentCount = await fragments.count();
         for (let i = 0; i < fragmentCount; i += 1) {
           const overflows = await fragments.nth(i).evaluate((element) => {
-            // Measure the glyphs, not the chip's box: the inline-code chip
-            // carries horizontal padding (px-[0.4em]), so its border box always
-            // sticks out past the text it wraps.
             const range = document.createRange();
             range.selectNodeContents(element);
             const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
             if (rects.length === 0) return null;
-            // The edge the message body has to stay inside: the assistant
-            // bubble's content box, its padding and border excluded. The outer
-            // page box is wider than the message column (the page has its own
-            // padding), so measuring against it lets a fragment cross the
-            // message column unnoticed.
             const bubble = element.closest('[data-plugin-appearance-speaker="assistant"]');
             if (!bubble) throw Error('assistant bubble not found');
             const bubbleStyle = getComputedStyle(bubble);
             const limit = bubble.getBoundingClientRect().right
               - parseFloat(bubbleStyle.paddingRight) - parseFloat(bubbleStyle.borderRightWidth);
-            // Any painted glyph sticking out past the message content edge
-            // means the token did not wrap inside the available width.
             return Math.max(...rects.map(r => r.right)) - limit;
           });
           if (overflows === null || overflows <= worst) continue;
@@ -112,15 +86,11 @@ export default {
         }
       }
       assert.ok(worst <= 1, `inline code in 「${worstBody}」 paints ${worst.toFixed(1)}px past the container edge`);
-      // The wrapping must not swallow content: every token still present in full.
       const text = await section.textContent();
       assert.ok(text?.includes('JudgeAttributeFieldWithVeryLongName.tsx'), 'long path token must stay readable in full');
       assert.ok(text?.includes(`${'a'.repeat(220)}.tsx`), 'standalone long token must stay readable in full');
-      // #11631: the last name of the run must survive the wrapping as well.
       assert.ok(text?.includes('customer-profile'), 'last service name must stay readable in full');
       assert.ok(text?.includes('ShippingOrchestrationDispatchRegistryClientFacade'), 'long service name must stay readable in full');
-      // The fragment runs have to be laid out over several lines — a run that
-      // stayed on one line would make the overflow check above meaningless.
       const lines = await section.evaluate((element) => {
         const paragraphs = Array.from(element.querySelectorAll('p'));
         const count = (marker) => {
@@ -138,9 +108,6 @@ export default {
       return;
     }
     if (ui.case === 'context') {
-      // The real UserMessage -> HookTaskCard disclosure renders three distinct
-      // context leaves. jsdom covers their text/counts, but cannot detect this
-      // layout regression: a Persian-first context line remains left-aligned.
       const toggle = page.getByRole('button', { name: await ui.t('chat.threadContext.attachedContextCount', { count: 3 }), exact: true });
       await toggle.click();
       const replies = page.getByRole('region', { name: await ui.t('chat.threadContext.referencedMessages', { count: 2 }), exact: true });
@@ -168,16 +135,11 @@ export default {
       return;
     }
     if (ui.case === 'orca') {
-      // Orca bodies render through the chat Markdown renderer, so mixed-direction
-      // paragraphs keep their own alignment and Markdown structure is not shown raw.
-      // Existing messageLinkActions tests cover content, not browser geometry.
       assert.ok(['before', 'after'].includes(ui.role), 'ui.role missing from the check context');
       for (const role of ['Lead', 'Worker']) {
         const toggle = page.getByRole('button', { name: await ui.t(`chat.userMessage.orcaFrom${role}`), exact: true });
         await toggle.click();
         const body = toggle.locator('..').locator('[data-selection-quote-body]');
-        // Markdown structure, not raw markers: heading, bold list item, fenced code.
-        // Skipped on the compare side, which replays the old plain-text body.
         if (ui.role === 'after') {
           await body.locator('h3').first().waitFor();
           await body.locator('li strong').first().waitFor();
@@ -204,8 +166,6 @@ export default {
       return;
     }
     if (ui.case === 'lists') {
-      // Type through ChatInput's real input/key rules, then round-trip its own
-      // clipboard serializer. jsdom cannot observe marker direction or clipping.
       const editor = page.locator('.ProseMirror');
       const texts = [rtl, english, 'مرحبا، الإصدار API 123 جاهز.', 'שלום, הקובץ index.html מוכן.'];
       const decimalSpaces = [];
@@ -239,10 +199,6 @@ export default {
             `marker must have room on its item's starting side: ${JSON.stringify(layout)}`);
           if (marker === '. ' && start === 2) decimalSpaces[index] = space;
           if (marker === '、') {
-            // #10188 CI regression: the old jsdom test inspected which CSS rule
-            // contained a formula. Observe actual ChatInput geometry instead.
-            // Minimal CJK input "2、" must fit its full-width glyph and ordinal;
-            // deleting that extra space must fail even when selectors move.
             assert.ok(space >= layout.markerWidth, `CJK marker must fit: ${JSON.stringify(layout)}`);
             assert.ok(space - decimalSpaces[index] >= layout.markerWidth - layout.decimalWidth,
               `CJK marker needs additional room beyond the same ordinal: ${JSON.stringify(layout)}`);
@@ -269,7 +225,6 @@ export default {
           const range = document.createRange(), selection = window.getSelection();
           range.setStart(e.firstChild, 0); range.collapse(true);
           selection.removeAllRanges(); selection.addRange(range);
-          // Let the editor observe the browser selection before native typing.
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         });
         await page.keyboard.insertText('English ');
@@ -280,9 +235,6 @@ export default {
       return;
     }
     if (ui.case === 'sources') {
-      // These real UserMessage branches bypass the ordinary bubble. One mixed
-      // paragraph pair reproduces the missing direction; long IM text also
-      // exercises the collapse measurement mirror and selection after expansion.
       const letter = page.getByTestId('letter');
       const letterToggle = letter.getByRole('button', { expanded: false });
       await letterToggle.click();
@@ -326,12 +278,9 @@ export default {
     const rich = page.locator('[data-testid="rich"] .rich-answer-text').filter({ hasText: rtl });
     await aligned(rich, rtl, 'right');
     await aligned(rich, english, 'left');
-    // PR #10188: caption leaves were omitted from paragraph-direction handling.
-    // A Persian caption must align right without overriding explicit alignment.
     await aligned(page.locator('[data-rich-node="captioned-markdown"] .rich-answer-caption'), 'سلام، توضیح API 123.', 'right');
     await aligned(page.locator('[data-rich-node="centered-markdown"] .rich-answer-caption'), 'مرحبا، وصف API 123.', 'center');
     await aligned(page.locator('[data-rich-node="inherited-markdown"] .rich-answer-caption'), 'Container-aligned caption.', 'right');
-    // Defaults must not override explicit Markdown or inherited container alignment.
     await aligned(page.locator('[data-rich-node="centered-markdown"] h1'), 'Centered', 'center');
     await aligned(page.locator('[data-rich-node="centered-markdown"] p'), 'English paragraph', 'center');
     await aligned(page.locator('[data-rich-node="aligned-group"] .rich-answer-heading'), 'Container-aligned heading', 'right');
@@ -350,8 +299,6 @@ export default {
     await page.getByTestId('stream-next').click();
     const streamed = page.locator('[data-testid="stream"] p').filter({ hasText: '... سلام API 123.' });
     await streamed.waitFor();
-    // Streaming spans split text nodes, so measure the rendered paragraph's
-    // complete range rather than matching one word/span from the animation.
     assert.ok(await streamed.evaluate(element => {
       const range = document.createRange(); range.selectNodeContents(element);
       return Math.abs(range.getBoundingClientRect().right - element.getBoundingClientRect().right) < 2;

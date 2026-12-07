@@ -23,7 +23,6 @@ export function scanPublicationErrorCode(value: unknown, message?: unknown): Ski
   return undefined;
 }
 
-/** These processing gates can carry newer issue codes that this client cannot interpret yet. */
 export function publicationProcessingGateErrorCode(name: string): SkillhubPublishErrorCode | undefined {
   return scanPublicationErrorCode(name) ?? (
     ['package-validation', 'publication', 'publication-processing', 'upload-processing'].includes(normalizeCode(name))
@@ -32,7 +31,6 @@ export function publicationProcessingGateErrorCode(name: string): SkillhubPublis
   );
 }
 
-/** Processing failures can use an issue code or a legacy error-code gate name. */
 export function publicationProcessingErrorCode(gates: ScanGateLike[] | undefined): SkillhubPublishErrorCode | undefined {
   for (const gate of gates ?? []) {
     if (gate.status != null && !['fail', 'failed', 'quarantine', 'rejected', 'blocked', 'error'].includes(normalizeCode(gate.status))) continue;

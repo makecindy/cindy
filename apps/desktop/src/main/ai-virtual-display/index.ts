@@ -111,10 +111,6 @@ const platformBackend = createPlatformBackend();
 let managedBrowserIdentityProvider: () => ManagedBrowserIdentity =
   resolveDefaultManagedBrowserIdentity;
 
-/**
- * Registers the desktop browser runtime's live managed-browser identity reader
- * so window routing always follows the active profile and relocated CDP port.
- */
 export function setManagedBrowserIdentityProvider(
   provider: () => ManagedBrowserIdentity,
 ): void {
@@ -140,7 +136,6 @@ function broadcastStatusChanged(status: AiVirtualDisplayStatus): void {
     try {
       win.webContents.send(AI_VIRTUAL_DISPLAY_LOCAL.CHANGED, status);
     } catch {
-      // Ignore torn-down webContents.
     }
   }
 }
@@ -256,14 +251,6 @@ export interface AiVirtualDisplayRemoteHandlerDeps {
   noteControllerAccessDenied?: (deviceId: string) => void;
 }
 
-/**
- * Builds the same-account device-link entry point (invoked by dispatch.ts after
- * `isSameAccountController(src)` gate). Captures the global remote-control
- * generation and the peer's device access generation on arrival, then re-checks
- * both generations alongside live settings on entry, on queue dequeue, and at
- * every existing async checkpoint so requests queued before an off/on toggle or
- * revoke/re-authorize cycle cannot run after access is restored.
- */
 export function createAiVirtualDisplayRemoteHandler(
   deps: AiVirtualDisplayRemoteHandlerDeps,
 ): (peer: string, raw: unknown) => Promise<AiVirtualDisplayResponse> {
@@ -305,12 +292,6 @@ const defaultRemoteAiVirtualDisplayHandler = createAiVirtualDisplayRemoteHandler
   noteControllerAccessDenied,
 });
 
-/**
- * Same-account device-link entry point (invoked by dispatch.ts after
- * `isSameAccountController(src)` gate). Enforces local remote-control opt-in,
- * per-controller revocation, and captured access generations on arrival, inside
- * the serialized service turn, and at every async checkpoint.
- */
 export async function requestAiVirtualDisplay(
   peer: string,
   raw: unknown,

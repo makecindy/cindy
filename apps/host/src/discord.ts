@@ -36,7 +36,6 @@ export interface HostDiscordPorts {
   attach(im: Discord): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
   onStatusInvalidated?(): void;
-  /** Direct SDK HTTP calls to a loopback fixture. The real SDK opens the supplied Gateway URL. */
   makeRequest?: MakeRequest;
 }
 
@@ -57,7 +56,6 @@ function requestDiscord(
     method: init.method, headers: new Headers(init.headers as HeadersInit), body: init.body as RequestInit['body'],
     signal: init.signal, redirect: 'error',
   }, assertCurrent, onProxyConnectRefused);
-  // The SDK uses the response's fetch-standard methods across undici versions.
   return response as ReturnType<MakeRequest>;
 }
 
@@ -93,8 +91,6 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     log,
     { logReadErrorDetails: false },
   );
-  // Discord errors can include SDK request metadata. Only fixed messages leave
-  // the SDK/transport through Host logging and control responses.
   const safeLog: NonNullable<ImHost['createLogger']> = () => ({
     trace() {}, debug() {},
     info: () => log.info('Discord transport event'),
@@ -175,7 +171,6 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
   const listChannels = (expected: unknown): BotImDiscordChannelsPayload => {
     assertConnection(expected);
-    // Guild and channel names come from the platform and can contain arbitrary text.
     const token = secrets.read(TOKEN_KEY);
     const withoutToken = (value: string) => token ? value.replaceAll(token, '') : value;
     return {

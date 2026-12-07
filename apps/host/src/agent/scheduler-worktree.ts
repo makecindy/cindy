@@ -2,7 +2,6 @@ import * as WorktreeManager from '../../../desktop/src/main/worktree/WorktreeMan
 import { resolveFreshSourceBranch } from '../../../desktop/src/main/worktree/freshBase.js';
 import { createWorkdirResolver } from '../../../desktop/src/main/scheduler-host/workdirResolverCore.js';
 
-/** Host uses its existing Node worktree lifecycle and preserves dirty checkouts. */
 export const resolveScheduledWorkingDir = createWorkdirResolver({
   detectCwd: (...args) => WorktreeManager.detectCwd(...args),
   freshSourceBranch: (...args) => resolveFreshSourceBranch(...args),

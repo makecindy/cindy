@@ -35,12 +35,6 @@ export interface AiVirtualDisplayCallbacksDeps {
 
 type FailureResult = { ok: false; errorCode: string; message: string };
 
-/**
- * Builds the `cindy_helper` AI Virtual Display tool callbacks with strict
- * authorization re-verification across every async and queued execution
- * boundary (local serialized queue, Browser Use routing hooks, and remote
- * device-link `preSend`).
- */
 export function createAiVirtualDisplayToolCallbacks(
   deps: AiVirtualDisplayCallbacksDeps,
 ): AiVirtualDisplayToolCallbacks {

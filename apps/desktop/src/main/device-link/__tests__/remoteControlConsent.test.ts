@@ -16,9 +16,6 @@ const nativeDialog = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ dialog: { showMessageBox: nativeDialog } }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 
-// Test value: new pre-control entry had no coverage. A request must never grant access
-// without a local decision; late/replayed/foreign replies must not resume work. Unit tier,
-// injected dialog/transport with fake clocks; minimal input is one valid request.
 const id = '12345678-1234-1234-1234-123456789abc';
 function harness(app?: string | (() => string | undefined)) {
   let enabled = false, eligible = true, scope = 'owner-a';
@@ -32,8 +29,6 @@ function harness(app?: string | (() => string | undefined)) {
 const request = () => ({ version: 1, kind: 'request', id, purpose: 'Download source', ttlMs: 45_000 });
 afterEach(() => vi.useRealTimers());
 describe('remote control consent', () => {
-  // Mixed-version App routing, unit: real controller cache + consent request.
-  // Missing-app frames previously erased a known Friend and sent it a Cindy dialog.
   it('retains a known App across old presence until explicitly replaced or the owner cache resets', async () => {
     clearControllerPlatforms();
     setControllerPlatform('other', 'darwin', 'cindy-friend');
@@ -50,8 +45,6 @@ describe('remote control consent', () => {
       expect(getControllerApp('other')).toBeUndefined();
     } finally { h.consent.reset(); clearControllerPlatforms(); }
   });
-  // App routing, unit: platform-only eligibility offered Cindy consent dialogs to
-  // Friend/unknown Apps. Real request/receive must neither send nor prompt.
   it.each(['cindy-friend', 'other-app'])('does not exchange Cindy consent requests with app=%s', async app => {
     const h = harness(app);
     await expect(h.consent.request('other', 'Download source')).resolves.toBe('unavailable');
@@ -60,7 +53,6 @@ describe('remote control consent', () => {
     expect(h.prompt).not.toHaveBeenCalled();
     expect(h.enable).not.toHaveBeenCalled();
   });
-  // Regression: unparented macOS dialogs ignore AbortSignal.
   it('always parents the native dialog and never falls back to an unparented prompt', async () => {
     const parent = { isDestroyed: () => false, isMinimized: () => false, show: vi.fn(), focus: vi.fn() } as unknown as BrowserWindow;
     const abort = new AbortController();
@@ -120,7 +112,7 @@ describe('remote control consent', () => {
     h.prompt.mockImplementationOnce(() => new Promise(resolve => { decide = resolve; }));
     const incoming = h.consent.receive('other', request());
     h.consent.peerGone('other');
-    decide(true); await incoming; // the peer is eligible again by the time the user answers
+    decide(true); await incoming;
     expect(h.prompt.mock.calls[0]![2].aborted).toBe(true);
     expect(h.enable).not.toHaveBeenCalled();
     await h.consent.receive('another', request());
@@ -161,8 +153,8 @@ describe('remote control consent', () => {
     const sent = vi.spyOn(Date, 'now');
     try {
       sent.mockReturnValue(1_000_000);
-      const frame = request(); // sender's wall clock is irrelevant: only a relative lifetime travels
-      sent.mockReturnValue(1_000_000 - 600_000); // receiver is ten minutes behind
+      const frame = request();
+      sent.mockReturnValue(1_000_000 - 600_000);
       await h.consent.receive('other', frame);
       expect(h.prompt).toHaveBeenCalledOnce();
     } finally { sent.mockRestore(); }
@@ -183,20 +175,6 @@ describe('remote control consent', () => {
     h.consent.reset(); expect(await next).toBe('unavailable');
   });
 
-  /**
-   * Untracked-peer consent revocation fencing regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 createDeviceLinkSettingsStore + createExternalSettingsPoller
-   *   + RemoteControlConsent，远控关闭且控制端尚未建立任何控制链路或发起 invoke 时：
-   *   1) 旧确认框打开期间另一实例完成该设备撤权→恢复（deviceVer 0 -> 1），本机 poll 立即过期旧确认框，
-   *      用户随后点击同意也无法开启远控；恢复后发起的新确认请求仍可正常弹窗并开启远控；
-   *   2) 未及 poll 时用户点击旧确认框同样被 peerVersion 拦截拒绝开启，且恢复后新打开的确认框在迟到
-   *      poll 看到版本变化时被保留、可正常完成开启。
-   * - Bug／规则依据：PR #15378 review 6189955917。
-   * - 现有覆盖缺口：此前外部逐设备轮询仅对 dispatch 跟踪表内设备触发清理，漏掉仅有待确认请求的设备，
-   *   且 RemoteControlConsent 仅复核当前 eligible 而未校验准入时的撤权版本。
-   * - 最小失败输入：远控关闭、无链路无 invoke 下收到确认请求 -> 跨实例撤权再恢复 -> poll / 点击旧确认框
-   *   -> 验证远控仍关 -> 发新确认请求验证可完成开启。
-   */
   it('expires pre-revocation consent dialogs for untracked peers across external revoke->restore while preserving post-restore requests', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'consent-ext-revoke-'));
     try {
@@ -245,7 +223,6 @@ describe('remote control consent', () => {
         closeLink: vi.fn(),
         sendPresence: vi.fn(),
       };
-      // Deliberately NO tracked dispatch links or invokes (`getTrackedControllerIds` is empty).
       const poller = createExternalSettingsPoller({
         isOwner: () => true,
         getClient: () => fakeClient as never,
@@ -267,9 +244,6 @@ describe('remote control consent', () => {
 
       poller.refreshBaseline();
 
-      // 1) Poll sees external revoke->restore (deviceVer 0 -> 1) while old dialog is open:
-      //    old dialog aborts immediately, clicking Approve cannot enable remote control,
-      //    and a fresh post-restore request succeeds.
       const req1 = consent.receive(peer, {
         version: 1,
         kind: 'request',
@@ -313,9 +287,6 @@ describe('remote control consent', () => {
         }),
       );
 
-      // 2) User clicks Approve BEFORE local poll runs after another revoke->restore (deviceVer 0 -> 1):
-      //    old dialog is still blocked by peerVersion check; then a fresh post-restore dialog opened
-      //    before the delayed poll survives poller.poll() and completes.
       const peer2 = 'peer-consent-before-poll';
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', false);
       poller.refreshBaseline();
@@ -334,7 +305,6 @@ describe('remote control consent', () => {
         ids.filter((item) => item !== peer2),
       );
 
-      // Click Approve BEFORE poller.poll() runs -> still rejected!
       pendingPrompts[2]!.decide(true);
       await req3;
       expect(enable).toHaveBeenCalledTimes(1);
@@ -347,7 +317,6 @@ describe('remote control consent', () => {
         }),
       );
 
-      // Fresh post-restore request arrives BEFORE delayed poller.poll(), then poll runs -> dialog survives!
       const req4 = consent.receive(peer2, {
         version: 1,
         kind: 'request',
@@ -375,21 +344,6 @@ describe('remote control consent', () => {
     }
   });
 
-  /**
-   * Global remoteControlRevocationVersion + remote link-close('revoked') + evicted-floor outgoing retry
-   * consent matrix regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 createDeviceLinkSettingsStore + createExternalSettingsPoller
-   *   + RemoteControlConsent（无任何 dispatch 控制链路或 invoke）：
-   *   1) 全局远控关闭（另一实例开启后再关闭，仅递增 remoteControlRevocationVersion、逐设备版本不变）：
-   *      未建链设备的旧确认框无论在轮询前（含持锁写入回调内）还是轮询后同意都无法开启远控；关闭后发起的新确认可正常完成；
-   *   2) 对端在线状态下发来 link-close('revoked')（触发 peerRevoked）后恢复并重新建链：
-   *      旧出站请求立即结清为 unavailable、旧冷却被清除，迟到的旧 enabled 结果不会完成原请求，恢复后的新出站与入站请求均可完成；
-   *   3) 无 dispatch 跟踪且 controllerRevocationVersions 有界淘汰（仅 controllerRevocationVersionFloor 推进）时：
-   *      受理新出站 request()、收到迟到旧 result、以及外部 poll 均立即结清过期出站请求，不再被 busy 阻塞长达 47 秒。
-   * - Bug／规则依据：PR #15378 review 6190307359 #1、#2、#3。
-   * - 现有覆盖缺口：此前仅校验逐设备版本且未覆盖全局撤权版本、对端在线撤权恢复迟到结果与仅靠版本下限淘汰的出站请求。
-   * - 最小失败输入：上述三条独立撤权/淘汰路径各构造最小状态并断言旧请求失效、新请求不阻塞且可完成。
-   */
   it('fences consent across global disable, remote link-close revoked while online, and floor-only evicted outgoing retries', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'consent-matrix-'));
     try {
@@ -471,11 +425,9 @@ describe('remote control consent', () => {
         reconcileConsentAuth: () => consent.reconcileAuth(),
       });
 
-      // --- Case 1: Global disable (off -> on -> off) bumps remoteControlRevocationVersion ONLY ---
       poller.refreshBaseline();
       const peerGlobal = 'peer-global-only';
 
-      // 1a) External on->off lands while enable()'s write-lock recheck is pending (before poll):
       const reqLock = consent.receive(peerGlobal, {
         version: 1,
         kind: 'request',
@@ -491,7 +443,6 @@ describe('remote control consent', () => {
       pendingPrompts[0]!.decide(true);
       await enteredLock;
 
-      // Another instance enables and explicitly disables remote control -> remoteControlRevocationVersion 0 -> 1.
       await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', true);
       await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
       expect(storeHolder.readDeviceLinkSettings().remoteControlRevocationVersion).toBe(1);
@@ -508,8 +459,6 @@ describe('remote control consent', () => {
         expect.objectContaining({ id: 'aaaa1111-1111-1111-1111-111111111111', result: 'expired' }),
       );
 
-      // 1b) Fresh dialog opened under control=1, then external on->off (control 1 -> 2) + poller.poll():
-      //     poll aborts old dialog, late click cannot enable; new request under control=2 succeeds.
       poller.refreshBaseline();
       const reqPoll = consent.receive(peerGlobal, {
         version: 1,
@@ -544,10 +493,8 @@ describe('remote control consent', () => {
         expect.objectContaining({ id: 'aaaa3333-3333-3333-3333-333333333333', result: 'enabled' }),
       );
 
-      // --- Case 2: Remote link-close('revoked') while peer stays online -> restore & re-link ---
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', false);
       const peerRemote = 'peer-remote-revoked';
-      // Seed a prompt cooldown via a declined incoming request first.
       const declinedIncoming = consent.receive(peerRemote, {
         version: 1,
         kind: 'request',
@@ -563,15 +510,12 @@ describe('remote control consent', () => {
       const outgoingBeforeRevoke = consent.request(peerRemote, 'Need remote control');
       const oldSent = send.mock.calls[0]![1] as { id: string };
 
-      // Peer stays online, sends link-close('revoked') -> index.ts marks revokedByRemote & calls peerRevoked().
       revokedByRemote.add(peerRemote);
       consent.peerRevoked(peerRemote);
       await expect(outgoingBeforeRevoke).resolves.toBe('unavailable');
 
-      // Peer restores authorization & re-links -> revokedByRemote cleared (local device version unchanged!).
       revokedByRemote.delete(peerRemote);
 
-      // Late pre-revocation result must NOT revive or settle anything.
       await consent.receive(peerRemote, {
         version: 1,
         kind: 'result',
@@ -579,7 +523,6 @@ describe('remote control consent', () => {
         result: 'enabled',
       });
 
-      // Fresh outgoing request after restore succeeds cleanly (not 'busy').
       send.mockClear();
       const outgoingAfterRestore = consent.request(peerRemote, 'Retry after remote restore');
       const freshSent = send.mock.calls[0]![1] as { id: string };
@@ -592,7 +535,6 @@ describe('remote control consent', () => {
       });
       await expect(outgoingAfterRestore).resolves.toBe('enabled');
 
-      // Fresh incoming request after peerRevoked is NOT blocked by old cooldown.
       const incomingAfterRemoteRevoke = consent.receive(peerRemote, {
         version: 1,
         kind: 'request',
@@ -605,7 +547,6 @@ describe('remote control consent', () => {
       await incomingAfterRemoteRevoke;
       expect(storeHolder.readDeviceLinkSettings().remoteControlEnabled).toBe(true);
 
-      // --- Case 3: Untracked peer evicted from controllerRevocationVersions (floor-only detection) ---
       const peerFloor = 'peer-floor-only';
       const revokeAndRestoreAndEvict = async (tag: string) => {
         for (const target of [peerFloor, `evict-${tag}-1`, `evict-${tag}-2`, `evict-${tag}-3`]) {
@@ -622,7 +563,6 @@ describe('remote control consent', () => {
         expect(latest.controllerRevocationFloor ?? 0).toBeGreaterThan(0);
       };
 
-      // 3a) New request() settles stale evicted outgoing request immediately instead of returning 'busy'.
       poller.refreshBaseline();
       send.mockClear();
       const staleReqA = consent.request(peerFloor, 'Before floor eviction A');
@@ -642,7 +582,6 @@ describe('remote control consent', () => {
       });
       await expect(retryReqA).resolves.toBe('enabled');
 
-      // 3b) Receiving a late pre-revocation result settles the stale evicted outgoing request as 'unavailable'.
       send.mockClear();
       const staleReqB = consent.request(peerFloor, 'Before floor eviction B');
       const staleIdB = (send.mock.calls[0]![1] as { id: string }).id;
@@ -655,8 +594,6 @@ describe('remote control consent', () => {
       });
       await expect(staleReqB).resolves.toBe('unavailable');
 
-      // 3c) Poll observing only controllerRevocationVersionFloor bump (peer absent from dispatch & map)
-      //     still settles the stale outgoing request immediately.
       poller.refreshBaseline();
       const staleReqC = consent.request(peerFloor, 'Before floor-only poll');
       await revokeAndRestoreAndEvict('c');
@@ -667,23 +604,6 @@ describe('remote control consent', () => {
     }
   });
 
-  /**
-   * Delayed global-toggle poll preserving valid outgoing consent + two-peer stale dialog eviction
-   * regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 createDeviceLinkSettingsStore + createExternalSettingsPoller
-   *   + RemoteControlConsent：
-   *   1) 另一实例关闭再开启「允许被控」后，迟到全局撤权轮询通过 dropControllersBeforeRevocation 实际返回
-   *      持有旧入站链路的对端设备，只退役旧入站链路而不误取消本机发往同一对端的有效出站确认请求，对端回包
-   *      enabled 后出站请求正常完成；
-   *   2) 双设备场景：设备 A 的确认框打开期间另一实例撤销 A（含持续撤销与撤销后恢复两种形态），在下一次
-   *      轮询之前设备 B 发起确认请求，receive() 先核对共享弹窗槽位所属设备 A 的有效性与版本，立即中止
-   *      A 的过期弹窗并打开 B 的确认框（不返回 busy），用户同意 B 后正常开启远控。
-   * - Bug／规则依据：PR #15378 review 6190601495 #1 & #2。
-   * - 现有覆盖缺口：此前全局开关轮询分支仍对 dropped 调用 onControllerGone -> peerRevoked 误杀出站请求，
-   *   且 receive() 仅传 onlyPeer=B 做版本核对导致 A 的过期弹窗阻塞 B 返回 busy。
-   * - 最小失败输入：1) 全局 off->on 后发新出站请求再跑返回 [peer] 的迟到 poll；2) A 弹窗打开后外部撤权 A，
-   *   poll 前 B 发确认请求。
-   */
   it('preserves valid outgoing consent across delayed global toggle poll and lets peer B open consent before poll when peer A dialog is revoked', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'consent-global-two-peer-'));
     try {
@@ -759,8 +679,6 @@ describe('remote control consent', () => {
         reconcileConsentAuth: () => consent.reconcileAuth(),
       });
 
-      // 1) Delayed global off->on poll drops peerDual's stale inbound link,
-      //    while preserving this host's valid outgoing consent request to peerDual.
       poller.refreshBaseline();
       await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
       await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', true);
@@ -769,12 +687,10 @@ describe('remote control consent', () => {
       const outgoing = consent.request(peerDual, 'Need remote control on peerDual');
       const sentReq = send.mock.calls[0]![1] as { id: string };
 
-      // Delayed poll actually drops peerDual's pre-revocation inbound link.
       poller.poll();
       expect(dropControllersBeforeRevocation).toHaveBeenCalledTimes(1);
       expect(handleControllerOffline).toHaveBeenCalledWith(peerDual);
 
-      // Outgoing request to peerDual MUST remain live and complete when peerDual replies enabled.
       await consent.receive(peerDual, {
         version: 1,
         kind: 'result',
@@ -783,8 +699,6 @@ describe('remote control consent', () => {
       });
       await expect(outgoing).resolves.toBe('enabled');
 
-      // 2a) Two-peer test (still-revoked A): peer A dialog open -> external revoke A ->
-      //     before poll runs, peer B sends consent request -> A's dialog aborts and B opens cleanly.
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', false);
       const peerA = 'peer-stale-a';
       const peerB = 'peer-fresh-b';
@@ -824,8 +738,6 @@ describe('remote control consent', () => {
         expect.objectContaining({ id: 'cccc2222-2222-2222-2222-222222222222', result: 'enabled' }),
       );
 
-      // 2b) Two-peer test (revoked-and-restored A2): A2 is eligible again before poll,
-      //     so only version staleness marks A2's dialog dead; B2 must still evict A2 and open.
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', false);
       const peerA2 = 'peer-stale-a2';
       const peerB2 = 'peer-fresh-b2';

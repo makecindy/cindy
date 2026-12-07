@@ -41,11 +41,6 @@ const macRunning: AiVirtualDisplayStatus = {
   },
 };
 
-/**
- * Protects Desktop Settings UI lifecycle for AI Virtual Display across supported
- * macOS/Linux states, browser routing without stealing focus, push updates, and
- * fail-closed unsupported Windows / missing-dependency Linux hints.
- */
 describe('AiVirtualDisplaySetting', () => {
   it('starts, moves Agent browser, and stops the AI virtual display on macOS', async () => {
     const status = vi.fn(async () => macIdle);
@@ -96,7 +91,6 @@ describe('AiVirtualDisplaySetting', () => {
     expect(destroy).toHaveBeenCalledOnce();
     expect(screen.getByText('aiVirtualDisplay.statusIdle')).toBeTruthy();
 
-    // Push update from Main reflects immediately without polling.
     act(() => {
       listener?.(macRunning);
     });

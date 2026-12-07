@@ -3,13 +3,6 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * AI 独立虚拟屏（macOS CoreGraphics 扩展屏 / Linux Hyprland 无头输出或 Xvfb）的
- * Agent 同权工具（docs/product-rules/agent-user-parity.md）。
- *
- * 作用范围：默认本机（omit 或 `local`），也可指定 `list_machines` 返回的同账号在线电脑 ID；
- * 严禁在共享任务中由访客调用。权限由任务权限档位控制，工具层不另设 Agent 专属收窄。
- */
 export const GET_AI_VIRTUAL_DISPLAY_TOOL = 'get_ai_virtual_display';
 export const START_AI_VIRTUAL_DISPLAY_TOOL = 'start_ai_virtual_display';
 export const STOP_AI_VIRTUAL_DISPLAY_TOOL = 'stop_ai_virtual_display';

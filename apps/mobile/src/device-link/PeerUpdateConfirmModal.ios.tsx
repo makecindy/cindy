@@ -3,11 +3,6 @@ import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { PeerUpdateConfirmTarget } from './peerAppUpdateStore';
 
-/**
- * iOS:远程更新的二次确认使用系统 Alert,与删除设备的确认同一形态。
- * 正文依次是更新说明、运行中任务提醒与平台权限提示;确认后弹窗收起,等待期间由
- * 列表行 / 详情页显示「更新中」。失败时重新弹出同一确认,正文换成失败原因,可直接重试或取消。
- */
 export function PeerUpdateConfirmModal({
   target,
   submitting,

@@ -1,16 +1,5 @@
-/**
- * Migration runtime paths, injected by the host process.
- *
- * Desktop computes these from Electron (`process.resourcesPath` / its own
- * `.vite/build` location); the Node `cindy-host` computes them from the repo or
- * an installed package. Neither process should guess the other's layout, and
- * neither should import `electron` just to answer "which drizzle directory".
- */
-
 export interface MigrationRuntimeConfig {
-  /** Absolute directory holding `NNNN_*.sql` migrations and `scripts/`. */
   drizzleDir: string;
-  /** Packaged build identity (release vs development). */
   isPackaged: boolean;
 }
 

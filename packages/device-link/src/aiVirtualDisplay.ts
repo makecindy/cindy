@@ -1,18 +1,3 @@
-/**
- * AI 独立虚拟屏（macOS CoreGraphics 扩展屏 / Linux Hyprland 无头输出或 Xvfb）的
- * 同账号 device-link 协议定义与校验。
- *
- * 与既有 `device-link:remote-desktop:v1` 的临时适配比例（fitViewerDisplay）解耦：
- *  - fitViewerDisplay 是远控租约期内的临时镜像与分辨率适配；
- *  - 本通道管理持久、独立的 AI 专属工作画布，不镜像物理主屏、不抢占用户主屏焦点。
- *
- * 安全边界：
- *  - 仅限同账号授权设备（`isSameAccountController`）；严禁向共享任务访客或供应商分享受邀者开放；
- *  - 不承载像素流或原始键鼠事件（查看仍走既有 `device-link:remote-desktop:v1`）；
- *  - 旧宿主不认识该 channel 时返回 `CHANNEL_NOT_ALLOWED`，控制端经 `degradeLegacyHostAiVirtualDisplayError`
- *    优雅降级为 `UNSUPPORTED_BY_HOST`。
- */
-
 export const AI_VIRTUAL_DISPLAY_CHANNEL = "device-link:ai-virtual-display:v1";
 export const AI_VIRTUAL_DISPLAY_TIMEOUT_MS = 15_000;
 
@@ -89,9 +74,7 @@ export interface AiVirtualDisplayInfo {
   backend: AiVirtualDisplayBackendKind;
   geometry: AiVirtualDisplayGeometry;
   createdAt: number;
-  /** Linux Xvfb 后端分配的隔离 X11 DISPLAY（如 `:99`），用于无头启动浏览器或应用。 */
   x11Display?: string;
-  /** 可用于 `device-link:remote-desktop:v1` 切屏查看的显示器 ID（若当前后端支持远控查看）。 */
   remoteDesktopDisplayId?: string;
 }
 
@@ -119,7 +102,6 @@ export interface AiVirtualDisplayRouteResult {
   target: "browser" | "window";
   displayId: string;
   focusPreserved: boolean;
-  /** Linux Xvfb 等无头隔离后端返回的 DISPLAY 变量，供新启动进程定向挂载。 */
   x11Display?: string;
   detail?: string;
 }
@@ -343,18 +325,12 @@ export function extractAiVirtualDisplayErrorCode(error: unknown): AiVirtualDispl
   return match && isAiVirtualDisplayErrorCode(match[0]) ? match[0] : null;
 }
 
-/**
- * 判断远端调用错误是否源于旧宿主未注册 `device-link:ai-virtual-display:v1` 通道。
- */
 export function isLegacyHostChannelNotAllowed(error: unknown): boolean {
   if (isRecord(error) && error.code === "CHANNEL_NOT_ALLOWED") return true;
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return /\bCHANNEL_NOT_ALLOWED\b/.test(message);
 }
 
-/**
- * 控制端调用旧宿主收到 `CHANNEL_NOT_ALLOWED` 时的统一优雅降级。
- */
 export function degradeLegacyHostAiVirtualDisplayError(
   error: unknown,
 ): { ok: false; errorCode: AiVirtualDisplayErrorCode; message: string } {

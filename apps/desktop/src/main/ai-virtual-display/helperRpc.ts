@@ -26,14 +26,6 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
-/**
- * Line-delimited JSON RPC client for long-lived helper processes (macOS
- * CoreGraphics helper and Linux Hyprland helper).
- *
- * Maintains one persistent stdout reader per child process and tags every
- * request with a monotonic `reqId`, so late replies from timed-out commands are
- * drained and discarded rather than settling subsequent commands.
- */
 export class HelperRpcClient {
   private buffer = '';
   private nextReqId = 1;
@@ -108,7 +100,6 @@ export class HelperRpcClient {
 
       const pending = this.active;
       if (!pending) {
-        // Drain late/orphan output emitted while no request is waiting.
         continue;
       }
 
@@ -143,11 +134,9 @@ export class HelperRpcClient {
       const replyReqId = record.reqId;
       if (replyReqId !== undefined) {
         if (replyReqId !== pending.reqId) {
-          // Discard late reply belonging to an earlier (timed-out) request.
           continue;
         }
       } else if (this.hasTimedOut) {
-        // After any timeout, untagged replies cannot be safely correlated.
         continue;
       }
 

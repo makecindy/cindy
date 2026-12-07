@@ -17,17 +17,12 @@ function normalizePath(
 ): string | null {
   if (value.includes('\0') || value.includes('\uFFFD')) return null;
   if (platform === 'posix') {
-    // Canonical POSIX paths come from the host resolver. Preserve their literal
-    // bytes so a valid path containing spaces or backslashes cannot alias another.
     return value.startsWith('/') && !hasDotSegments(value) ? value : null;
   }
 
   if (!value) return null;
   if (windowsCaseComparison !== 'ordinal-insensitive' && windowsCaseComparison !== 'case-sensitive') return null;
   let withForwardSlashes = value.replaceAll('\\', '/');
-  // JavaScript Unicode case folding is not the Win32 ordinal comparison used
-  // by the filesystem. Until the host supplies a Win32 comparison identity,
-  // reject non-ASCII paths rather than allowing approval-key collisions.
   if (
     windowsCaseComparison === 'ordinal-insensitive' &&
     Array.from(withForwardSlashes).some((character) => (character.codePointAt(0) ?? 0) > 0x7f)
@@ -59,7 +54,6 @@ function normalizePath(
   return null;
 }
 
-/** Compare two host canonical paths with the exact platform identity used by approval keys. */
 export function piCanonicalPathsEqual(
   identity: Pick<PiProjectIdentityResolution, 'platform' | 'windowsCaseComparison'>,
   first: string,
@@ -70,7 +64,6 @@ export function piCanonicalPathsEqual(
   return left !== null && right !== null && left === right;
 }
 
-/** Check containment using the same canonical comparison identity as approval keys. */
 export function piCanonicalPathIsWithin(
   identity: Pick<PiProjectIdentityResolution, 'platform' | 'windowsCaseComparison'>,
   root: string,
@@ -271,11 +264,6 @@ function emptyDecision(
   };
 }
 
-/**
- * Decide which discovered project resources PR4 may assemble for one session.
- * This function is intentionally fail-closed and does not claim runtime
- * `loaded`; only Pi's runtime capability manifest can make that claim.
- */
 export function evaluatePiProjectTrust(input: {
   identity: PiProjectIdentityResolution;
   approval: PiProjectApprovalSnapshot | null;

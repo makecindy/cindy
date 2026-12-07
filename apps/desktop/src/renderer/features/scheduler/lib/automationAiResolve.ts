@@ -1,11 +1,3 @@
-/**
- * automationAiResolve — 自动化运行异常的「让 AI 处理」预填入口。
- *
- * 沿用 Cindy 新建对话草稿预填约定（与 errorDiagnosisPrompt 同口径）：
- * 1. 构建结构化排查指令（先查明原因、重置时间与本机可用方案，待用户一步确认后再改动配置）。
- * 2. 写入 `/cc-agent/new` 草稿（若已有未发送内容则安全追加；重复点击同一问题不重复追加），
- *    随后跳转至 `/cc-agent/new` 停留在新建对话窗口，由用户自行选择模型、按需补充说明后发送。
- */
 import type { TFunction } from 'i18next';
 import type { JSONContent } from '@tiptap/core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
@@ -75,11 +67,6 @@ function formatFailureEntry(
   return lines.join('\n');
 }
 
-/**
- * Build the structured initial prompt for the "Resolve with AI" flow.
- * Instructs the agent to investigate full causes & available alternatives first, then
- * ask the user for one-step confirmation before mutating schedules or billing routes.
- */
 export function buildAutomationResolvePrompt(
   t: TFunction,
   failures: readonly AutomationFailureContext[],
@@ -111,10 +98,6 @@ function extractPlainTextFromDoc(doc: JSONContent | null | undefined): string {
   return '';
 }
 
-/**
- * Prefill the structured troubleshooting prompt into the New Task composer (`/cc-agent/new`)
- * without auto-sending, so the user can choose the model/provider and send when ready.
- */
 export function openAutomationAiResolve(params: {
   failures: readonly AutomationFailureContext[];
   t: TFunction;

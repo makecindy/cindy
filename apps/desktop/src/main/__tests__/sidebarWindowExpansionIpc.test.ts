@@ -1,7 +1,3 @@
-/** Unit IPC boundary: the new native window operation must reject untrusted senders and
- * invalid geometry before touching a window. Existing window-control tests do not register
- * this channel; minimal failures are an untrusted frame or a non-finite width.
- */
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ handle: vi.fn(), guard: vi.fn(), from: vi.fn(), update: vi.fn(), appOn: vi.fn(), trusted: vi.fn(), windows: vi.fn(() => []) }));
 vi.mock('electron', () => ({ ipcMain: { handle: mocks.handle },

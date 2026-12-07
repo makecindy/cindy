@@ -69,22 +69,11 @@ async function defaultFindExecutable(name: string, env: NodeJS.ProcessEnv): Prom
       await fs.access(candidate, fsConstants.X_OK);
       return candidate;
     } catch {
-      // Keep scanning.
     }
   }
   return null;
 }
 
-/**
- * Linux AI virtual display backend:
- *  1. Hyprland headless output (`linux-hyprland-headless`) when running under Hyprland
- *     with `hyprctl` and `python3`: independent extended headless monitor + silent
- *     window routing via `movetoworkspacesilent` + remote-desktop visibility.
- *  2. Managed Xvfb (`linux-xvfb`) on headless servers / X11 / other Wayland desktops
- *     when `Xvfb` is installed: allocates an isolated display `:NN` with per-instance
- *     Xauthority cookie (`-nolisten tcp`), never touching the user's physical display.
- *  3. Fail-closed with `VIRTUAL_DISPLAY_DEPENDENCY_MISSING` when neither backend is ready.
- */
 export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   readonly platform = 'linux' as const;
 
@@ -157,12 +146,10 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       : null;
   }
 
-  /** Returns XAUTHORITY path for the active Xvfb display, if one was created. */
   getActiveXauthorityPath(): string | null {
     return this.authFile;
   }
 
-  /** Returns host-local X11 DISPLAY + XAUTHORITY (+ owning Xvfb PID & live verifier) for launching managed apps onto Xvfb. */
   getLaunchDisplayEnv(): AiVirtualDisplayLaunchEnv | null {
     if (this.closing || this.activeMode !== 'xvfb') return null;
     const expectedChild = this.child;
@@ -200,7 +187,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
           this.deps.verifyXvfbSocketOwner({ pid: serverPid, socketPath, lockPath }).catch(() => false),
         ]);
         if (!authPresent || !socketOwned) return false;
-        // Synchronous post-await liveness re-check so an exit during verification fails closed.
         return (
           !this.closing &&
           this.activeMode === 'xvfb' &&
@@ -471,8 +457,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       if (!/^[0-9a-fA-F]{32}$/.test(cookieHex)) {
         throw new Error('Invalid Xauthority cookie');
       }
-      // Write standard libXau binary Xauthority directly with 0o600 permissions
-      // so the MIT-MAGIC-COOKIE-1 secret never appears in any child process argv.
       const authData = encodeXauthorityRecords(
         String(displayNum),
         Buffer.from(cookieHex, 'hex'),
@@ -552,9 +536,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
             `Xvfb failed to start on ${displayStr}.`,
           );
         }
-        // Bind readiness strictly to THIS spawned Xvfb child owning both the X11
-        // lock file and listening Unix socket, so a losing concurrent instance
-        // can never claim another instance's display or transmit its cookie there.
         if (
           (await this.deps.exists(socketPath)) &&
           (await this.deps.verifyXvfbSocketOwner({ pid: childPid, socketPath, lockPath }))
@@ -573,8 +554,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         this.authFile === authFile &&
         (await this.deps.verifyXvfbSocketOwner({ pid: childPid, socketPath, lockPath }));
       assertAuthorized?.();
-      // Synchronous post-await liveness check: if Xvfb exited during the final
-      // verifyXvfbSocketOwner call, fail closed and never publish a dead display.
       if (
         !finalOwnerOk ||
         exitedEarly ||
@@ -658,7 +637,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       };
     }
 
-    // Xvfb runs an isolated X11 server; existing windows on another X server cannot be reparented live.
     throw new AiVirtualDisplayError(
       'VIRTUAL_DISPLAY_ROUTE_FAILED',
       `Xvfb runs an isolated X11 server (${active.x11Display}). Launch target apps or Browser Use with DISPLAY=${active.x11Display} instead of moving an already-open physical-screen window.`,

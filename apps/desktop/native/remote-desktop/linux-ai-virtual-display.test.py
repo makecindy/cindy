@@ -98,7 +98,6 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
 
         res = owner.move_window(pid=555)
         self.assertEqual(res, {"ok": True, "moved": True, "focusPreserved": True})
-        # The pre-existing user workspace named "CindyAI" must remain on DP-1.
         self.assertEqual(ws_map["CindyAI"], "DP-1")
         self.assertEqual(ws_map[owner.workspace_name], owner.name)
         self.assertFalse(

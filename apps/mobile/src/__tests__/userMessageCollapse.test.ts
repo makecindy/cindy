@@ -117,10 +117,8 @@ describe('mayExceedVisualLineThreshold (测量粗筛)', () => {
 describe('resolveUserMessageCollapse (实测优先,估算兜底)', () => {
   it('prefers measured line count over the estimator once available', () => {
     const longText = '改'.repeat(500);
-    // 估算认为要收起,但实测只有阈值内行数(如平板宽气泡)→ 不收起。
     expect(shouldAutoCollapseUserMessageContent(longText)).toBe(true);
     expect(resolveUserMessageCollapse(longText, 10, LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD)).toBe(false);
-    // 实测超过阈值 → 收起,无论估算怎么说。
     expect(resolveUserMessageCollapse('short', 15, LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD)).toBe(true);
   });
 
@@ -135,8 +133,6 @@ describe('resolveUserMessageCollapse (实测优先,估算兜底)', () => {
       .toBeGreaterThan(LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD);
     expect(shouldAutoCollapseUserMessageContent(PR_WATCH_EXPANDED_BLANK_FIXTURE)).toBe(true);
     expect(mayExceedVisualLineThreshold(PR_WATCH_EXPANDED_BLANK_FIXTURE)).toBe(true);
-    // 隐藏测量最多回报 threshold + 1 行;该哨兵值必须继续判长消息,
-    // 从而让用户点「展开」时进入 RN Text fallback,不再挂超高 UITextView。
     expect(resolveUserMessageCollapse(
       PR_WATCH_EXPANDED_BLANK_FIXTURE,
       LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD + 1,
@@ -151,9 +147,6 @@ describe('truncateTextToVisualLines', () => {
   });
 });
 
-// Regression: PR-watch Markdown used to mount a giant iOS UITextView after
-// expansion, causing blank content. Execute the existing collapse hooks/bubble
-// and MarkdownBody callbacks; only native surfaces and inline formatting adapt.
 function bodyStatement(name: string, functionName: string): ts.Statement {
   const statement = rendererFunction(functionName).body!.statements.find(candidate =>
     ts.isVariableStatement(candidate) && candidate.declarationList.declarations.some(declaration => {
@@ -258,8 +251,6 @@ return { BubbleHarness, MarkdownHarness };
     buildMessageContentLayout, nextSettledContentWidth,
     MarkdownBlockContent: ({ block, renderBlock }: { block: unknown; renderBlock: (block: unknown) => React.ReactNode }) => renderBlock(block),
     HighlightedCodeText: ({ text }: { text: string }) => React.createElement('code', null, text),
-    // Clipboard behavior has dedicated production-component tests; this stub only
-    // exposes action presence for the layout and share-mode assertions.
     MarkdownBlockCopyButton: ({ text }: { text: string }) => React.createElement('button', { 'data-testid': 'code-copy-stub' }, text),
     mayExceedVisualLineThreshold, resolveUserMessageCollapse,
     AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
@@ -285,7 +276,6 @@ describe('MessageRenderer bounded long-message native behavior', () => {
     act(() => nativeTextLayouts.get('measure')!({ nativeEvent: { lines: Array.from({ length: Number(measure!.getAttribute('data-max-lines')) }, () => ({ text: 'line' })) } }));
     expect(host.querySelector('[data-testid="message.collapsedBody"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="message.collapseToggle"]')).not.toBeNull();
-    // Automation inputs use the actual tighter threshold, including their native cap.
     act(() => root.render(React.createElement(BubbleHarness, { body: PR_WATCH_EXPANDED_BLANK_FIXTURE, automationOrigin: { kind: 'schedule' } })));
     expect(host.querySelector('[data-hidden="true"] [data-max-lines]')?.getAttribute('data-max-lines'))
       .toBe(String(AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD + 1));
@@ -307,7 +297,6 @@ describe('MessageRenderer bounded long-message native behavior', () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="message.collapseToggle"]')!.click());
     const markdown = () => host.querySelector('[data-testid="message.markdownBody"]')!;
     const before = markdown().getAttribute('data-style');
-    // User bubbles hug their content and do not subscribe to width measurement.
     act(() => nativeLayouts.get('message.markdownBody')?.({ nativeEvent: { layout: { width: 402 } } }));
     expect(markdown().getAttribute('data-style')).toBe(before);
     expect(JSON.parse(markdown().firstElementChild!.getAttribute('data-style')!).filter(Boolean)).toEqual([]);
@@ -320,8 +309,6 @@ describe('MessageRenderer bounded long-message native behavior', () => {
     expect(host.querySelector('[data-scroll]')).toBeNull();
   });
 
-  // Android 性能回归:二次测宽为 iOS UITextView 设计,旧实现在 Android 上也会在首次布局后
-  // 换 key 重挂 agent 正文,每条回复的原生文本挂载两遍。最小失败输入:Android + agent 正文 + 一次布局回报。
   it('mounts Android agent markdown once at the stretched width', () => {
     harnessPlatform.OS = 'android';
     act(() => root.render(React.createElement(MarkdownHarness, { text: 'agent', selectable: true, pinContentWidth: true,

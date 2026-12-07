@@ -52,7 +52,6 @@ function numberedFolder(name: string, suffix: number) {
   return suffix === 1 ? name : `${name}-${suffix}`;
 }
 
-/** Probe only immediate candidates under the host-owned root. Never enumerate its contents. */
 export async function inspectProjectFolder(
   input: unknown,
   root: string,
@@ -89,7 +88,6 @@ export interface PreparedNewProject {
   directory: string;
   cleanup(): Promise<void>;
 }
-/** Only folders reserved by this operation are eligible for cleanup; selected folders are never removed. */
 export async function prepareNewProject(
   input: {
     directory?: string;

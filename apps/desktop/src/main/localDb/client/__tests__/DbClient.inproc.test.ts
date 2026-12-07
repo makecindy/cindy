@@ -106,7 +106,6 @@ describe('DbClient in-proc fallback', () => {
     process.env.XDT_DB_INPROC = 'true';
     configureUserDataDir(userDataDir);
     configureMigrationRuntime({ drizzleDir, isPackaged: true });
-    // This fixture does not exercise vector search; use its isolated optional path.
     configureSqliteVecExtPath(path.join(userDataDir, 'optional-vec0'));
     previousResourcesPath = process.resourcesPath;
     Object.defineProperty(process, 'resourcesPath', {

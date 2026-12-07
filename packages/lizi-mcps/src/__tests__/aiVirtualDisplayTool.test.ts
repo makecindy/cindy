@@ -4,11 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createXdtHelperMcpServer, type XdtHelperMcpDeps } from '../lizi_xdtHelperMcpServer.js';
 import type { AiVirtualDisplayToolCallbacks } from '../xdt-helper/ai_virtual_display.js';
 
-/**
- * Protects cindy_helper discovery (`devices.ai-virtual-display`), agent-user parity
- * for local and cross-device AI virtual display operations, task-permission authorization,
- * and graceful UNSUPPORTED_BY_HOST propagation for legacy remote hosts.
- */
 async function connect(callbacks: AiVirtualDisplayToolCallbacks, extra: Partial<XdtHelperMcpDeps> = {}) {
   const server = createXdtHelperMcpServer(
     {

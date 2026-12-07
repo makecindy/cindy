@@ -1,10 +1,3 @@
-/*
- * Test value: exercise the exact preference writer and directory lease over
- * real files and scoped child processes. The gaps are legacy writer discovery
- * across profiles, revocation at commit, stale preference snapshots and old
- * SSH config compatibility. The minimum fixtures are a pair of profiles, one
- * SSH directory and one old registration. Unit tier, IPC latches, no dial.
- */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -166,8 +159,6 @@ test('SSH directory: pending commit re-reads under the strict lock and preserves
     let pending;
     await withSecurityBoundaryLock(f.files.preferences + '.lock', { label: 'test-older-pref-writer' }, async lock => {
       assert.ok(lock.held);
-      // commitPreferences starts while a writer holds the lock. Its snapshot
-      // has to come from inside the lock rather than from this dispatch.
       pending = lease.commitPreferences(patch('pending', { displayName: 'Pending' }), logger);
       updateSshHostPrefsSync(f.profileDir, patch('interleaved', { displayName: 'Interleaved' }), logger);
     });
@@ -226,8 +217,6 @@ test('SSH directory: reads old OpenSSH and preference files byte-for-byte, then 
   assert.deepEqual(JSON.parse(fs.readFileSync(f.files.preferences, 'utf8')), {
     'cindy-test': { ...original['cindy-test'], displayName: 'Host write' },
   });
-  // The embedded writer (also used by Desktop before the handoff) reads the
-  // same format and can still edit the alias without needing the Host lease.
   const embedded = updateSshHostPrefsSync(f.profileDir, patch('cindy-test', { autoConnect: false }), logger);
   assert.equal(embedded['cindy-test'].displayName, 'Host write');
   assert.equal(embedded['cindy-test'].autoConnect, false);
@@ -267,7 +256,6 @@ test('SSH directory: a linked preference file locks its physical destination', {
       await withSecurityBoundaryLock(actual + '.lock', { label: 'fixture physical prefs' }, async status => {
         assert.ok(status.held);
         pending = lease.commitPreferences(patch('linked', { displayName: 'Link write' }), logger);
-        // Settle the write after the current holder commits a different key.
         updateSshHostPrefsSync(local, patch('interleaved', { autoConnect: true }), logger);
       });
       await pending;
@@ -288,7 +276,6 @@ test('SSH directory: strict preferences reject a link resolving outside the prof
     const actual = path.join(f.other, 'external.json');
     const bytes = '{"fixture":{"autoConnect":true}}\n';
     fs.writeFileSync(actual, bytes);
-    // The apparent target is inside the profile, but its directory is a link.
     const alias = path.join(f.profileDir, 'dotfiles');
     fs.symlinkSync(f.other, alias);
     fs.symlinkSync(path.join('dotfiles', 'external.json'), f.files.preferences);

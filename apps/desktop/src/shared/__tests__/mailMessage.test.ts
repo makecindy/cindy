@@ -2,9 +2,6 @@ import { expect, it } from 'vitest';
 import { parseMailMessage, parseMailReader, mailMessageFields } from '@cindy/maker-shared/mail-message';
 import { validateGhostManifest } from '../ghost';
 import { validateGhostManifest as validateProtocolManifest } from '@cindy/plugin-protocol';
-// Unit: protocol and installer must reject an unusable known capability, not
-// silently accept it as a future extension (PR #6404 review). Prior tests only
-// exercised reader shape; malformed mail and cross-field links were accepted.
 it('validates mail and reader dependencies in both manifest entry points', () => {
   for (const schemaVersion of [2, 3]) for (const validate of [validateGhostManifest, validateProtocolManifest]) {
     const base = { schemaVersion, ...(schemaVersion === 2 ? { slots: ['tool'] } : { minCindyVersion: '0.1.92' }),
@@ -63,8 +60,6 @@ it('drops invalid history without losing the selected message or accepting dupli
     expect(parsed?.conversationUnavailable).toBe(true);
   }
 });
-// Provider photo metadata is optional: invalid images must not lose the mail or
-// introduce file/script/custom-protocol access in the reader (including peers).
 it('keeps only bounded, normalized email photos with credential-free HTTPS URLs', () => {
   const mail = { accountId: 'a', messageId: 'm', from: '', to: '', cc: '', bcc: '', subject: '', date: '', bodyText: 'selected', bodyHtml: '', attachments: [] };
   const photo = { email: 'person@example.test', url: 'https://photos.example.test/photo.png' };

@@ -10,7 +10,6 @@ const SOURCE_BADGE_KEYS: Record<ProjectsRootState['source'], string> = {
   default: 'settings.about.storage.projectsRootDefault',
 };
 
-/** Where "New project…" puts project folders. Unset follows the suggestion; nothing default is stored. */
 export function ProjectsRootSection() {
   const { t } = useTranslation();
   const api = window.electronAPI.projectsRoot;

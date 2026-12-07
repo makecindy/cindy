@@ -1,15 +1,4 @@
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-/**
- * 会话尾部收尾提示条(error-tail / interrupted)—— 对齐桌面 ErrorTailErrorBanner /
- * InterruptedTurnBanner 的核心语义,状态推导在 sessionTailBanner.ts(纯函数),
- * 本组件只渲染 + 回调。与实时、历史错误共用 ErrorNotice 中性卡片，
- * 渲染位置在消息列表 footer(队列区上方)。
- *
- * 操作语义(与桌面一致):
- *  - 主按钮(重试 / 继续任务)→ 父屏发隐藏续跑指令(带 [UI_ACTION_TRIGGER] 前缀,
- *    消息流不渲染,用户只看到任务继续跑);
- *  - 右上角关闭 → error-tail 持久化 dismiss / interrupted 写 ack,不再提示。
- */
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { resolveMobileErrorExplain } from './chatErrorExplain';
 import { NoticeExplainButton } from './NoticeExplainSheet';
@@ -28,9 +17,7 @@ export interface SessionTailBannerProps {
   providerId?: string | null;
   providerName?: string | null;
   onRecoverHistory?: () => void;
-  /** 展开详情后的「诊断」：上层带着错误与出错任务去新任务里排查。 */
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
-  /** 智能路由在同路由里找到的下一个可用来源：一键换过去并继续。 */
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
   onContinue(): void;
   onDismiss(): void;

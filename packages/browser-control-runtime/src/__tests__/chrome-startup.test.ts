@@ -60,16 +60,6 @@ vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (orig
   diagnoseChromeCdp: vi.fn(),
 }));
 
-// Issue #10962: launchOpenClawChrome must reject locally, not emit an unhandled
-// ENOENT, for both bootstrap and an existing profile. Existing argv/stop tests
-// never spawned Chrome. Minimal input: a child that asynchronously emits error.
-// Unit tier: in-memory filesystem/processes and virtual time; no user profiles,
-// actual executables, sockets or waits. Discovery itself is production Windows
-// discovery, not a mocked resolver (paths use the target platform's path API).
-// Review #10986 regressions additionally cover exit-before-stderr-end, retained
-// redacted diagnostics, and the real Linux OOM-wrapper preparation path. The
-// previous fake emitted all output before exit and exercised only Windows;
-// delayed stream completion and a shell exit 127 are the missing unit inputs.
 const userChrome = path.win32.join('C:\\Users\\test\\AppData\\Local', 'Google', 'Chrome', 'Application', 'chrome.exe');
 const systemChrome = path.win32.join('C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe');
 let executables: Set<string>;
@@ -208,7 +198,7 @@ describe('managed Chrome startup failures', () => {
     plans = ['ENOENT'];
     const startedAt = Date.now();
     await expect(launch()).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(Date.now()).toBe(startedAt); // Neither preferences nor CDP timeout elapsed.
+    expect(Date.now()).toBe(startedAt);
     expect(readChromeVersion).not.toHaveBeenCalled();
     expect(children[0].eventNames()).toEqual([]);
     expect(children[0].stderr.destroyed).toBe(true);
@@ -433,7 +423,6 @@ describe('managed Chrome startup failures', () => {
       plans = ['ready'];
       let unrelatedSpawnEnv: NodeJS.ProcessEnv | undefined;
       const launching = launch(undefined, undefined, false);
-      // Simulate an unrelated child process spawned concurrently during Chrome launch.
       unrelatedSpawnEnv = { ...process.env };
       const running = await launching;
       expect(running.exe.path).toBe(linuxChrome);
@@ -444,7 +433,6 @@ describe('managed Chrome startup failures', () => {
       expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':99');
       expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe('/tmp/cindy-xvfb-99/Xauthority');
 
-      // Main process.env and concurrent unrelated spawns must never inherit the Xvfb override.
       expect(unrelatedSpawnEnv.DISPLAY).toBe(':0');
       expect(unrelatedSpawnEnv.XAUTHORITY).toBe('/tmp/main-session-xauth');
       expect(process.env.DISPLAY).toBe(':0');
@@ -479,7 +467,6 @@ describe('managed Chrome startup failures', () => {
         if (!profile) throw new Error('test profile missing');
 
         const launching = launchOpenClawChrome(resolved, profile);
-        // Concurrent unrelated spawn must still observe the parent host's absent display vars.
         const unrelatedSpawnEnv = { ...process.env };
         const running = await launching;
 
@@ -490,7 +477,6 @@ describe('managed Chrome startup failures', () => {
           { env?: NodeJS.ProcessEnv },
         ];
         expect(spawnCmd).toBeTruthy();
-        // OOM wrapper passes Chrome args after `exec "$@"`; inspect the full argv.
         expect(spawnArgs).toContain('--no-startup-window');
         expect(spawnArgs).not.toContain('--headless=new');
         expect(spawnOpts.env?.DISPLAY).toBe(':99');
@@ -513,7 +499,6 @@ describe('managed Chrome startup failures', () => {
     let calls = 0;
     setBrowserLaunchDisplayEnvProvider(() => {
       calls += 1;
-      // Preflight sees active virtual display; by spawnOnce the virtual display has exited.
       if (calls === 1) {
         return {
           DISPLAY: ':99',
@@ -593,7 +578,6 @@ describe('managed Chrome startup failures', () => {
     vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
     const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
     setBrowserLaunchDisplayEnvProvider(() => {
-      // Virtual display is active during preflight and attempt 1, then exits before attempt 2.
       if (vi.mocked(spawn).mock.calls.length === 0) {
         return {
           DISPLAY: ':99',
@@ -623,9 +607,7 @@ describe('managed Chrome startup failures', () => {
     let providerCalls = 0;
     setBrowserLaunchDisplayEnvProvider(() => {
       providerCalls += 1;
-      // Call 1 (preflight): Xvfb not active yet -> returns null.
       if (providerCalls === 1) return null;
-      // Attempt 1 (before first spawn): Xvfb is now active -> returns :99.
       if (vi.mocked(spawn).mock.calls.length === 0) {
         return {
           DISPLAY: ':99',
@@ -633,7 +615,6 @@ describe('managed Chrome startup failures', () => {
           verify: async () => vi.mocked(spawn).mock.calls.length === 0,
         };
       }
-      // After attempt 1 ENOENT: Xvfb has exited -> returns null; retry must NOT fall back to :0.
       return null;
     });
     try {
@@ -723,7 +704,6 @@ describe('managed Chrome startup failures', () => {
         string[],
         { env?: NodeJS.ProcessEnv },
       ];
-      // Child env pinned to Xvfb X11 without Wayland leaks.
       expect(spawnOpts.env?.DISPLAY).toBe(':99');
       expect(spawnOpts.env?.XAUTHORITY).toBe(xvfbAuth);
       expect(spawnOpts.env?.XDG_SESSION_TYPE).toBe('x11');
@@ -732,11 +712,9 @@ describe('managed Chrome startup failures', () => {
       expect(spawnOpts.env?.OZONE_PLATFORM).toBeUndefined();
       expect(spawnOpts.env?.ELECTRON_OZONE_PLATFORM_HINT).toBeUndefined();
 
-      // Host process.env remains completely untouched.
       expect(process.env.WAYLAND_DISPLAY).toBe('wayland-0');
       expect(process.env.XDG_SESSION_TYPE).toBe('wayland');
 
-      // Overriding Ozone/display flags removed; Xvfb X11 flags pinned; unrelated extraArgs kept.
       expect(spawnArgs).not.toContain('--ozone-platform=wayland');
       expect(spawnArgs).not.toContain('--ozone-platform-hint');
       expect(spawnArgs).not.toContain('auto');
@@ -768,7 +746,6 @@ describe('managed Chrome startup failures', () => {
     const profile = resolveProfile(resolved, 'Cindy');
     if (!profile) throw new Error('test profile missing');
 
-    // 1. No managed virtual display -> host Wayland env and --ozone-platform=wayland preserved.
     await launchOpenClawChrome(resolved, profile);
     const [, firstArgs, firstOpts] = vi.mocked(spawn).mock.calls[0] as [
       string,
@@ -780,7 +757,6 @@ describe('managed Chrome startup failures', () => {
     expect(firstArgs).toContain('--ozone-platform=wayland');
     expect(firstArgs).not.toContain('--ozone-platform=x11');
 
-    // 2. Explicit launchOptions.env even while managed Xvfb exists -> caller Wayland env preserved.
     setBrowserLaunchDisplayEnvProvider(() => ({
       DISPLAY: ':99',
       XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
@@ -850,7 +826,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
   it('matches both NUL-delimited argv and Chrome 157 space-collapsed single-string /proc/<pid>/cmdline', () => {
     const userDataDir = '/tmp/cindy-xvfb/browser/Cindy/user-data';
 
-    // 1. Standard NUL-delimited Linux /proc/<pid>/cmdline
     const nulCmdline = Buffer.from(
       [
         '/opt/google/chrome/chrome',
@@ -867,7 +842,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
     expect(managedCommandHasExactArg(parsedNul!, '--remote-debugging-port=18800')).toBe(true);
     expect(managedCommandHasExactArg(parsedNul!, `--user-data-dir=${userDataDir}`)).toBe(true);
 
-    // 2. Real Linux Chrome 157 SetProcessTitleFromCommandLine single space-joined string
     const chrome157Collapsed = Buffer.from(
       `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-first-run --no-startup-window\0`,
       'utf8',
@@ -878,7 +852,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
     expect(managedCommandHasExactArg(parsedCollapsed!, '--remote-debugging-port=18800')).toBe(true);
     expect(managedCommandHasExactArg(parsedCollapsed!, `--user-data-dir=${userDataDir}`)).toBe(true);
 
-    // 3. Also works if caller passes raw 1-element collapsed argv directly
     const rawCollapsed = {
       argv: [
         `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-startup-window`,
@@ -888,7 +861,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
     expect(managedCommandHasExactArg(rawCollapsed, `--user-data-dir=${userDataDir}`)).toBe(true);
     expect(managedCommandHasExactArg(rawCollapsed, '--remote-debugging-port=18800')).toBe(true);
 
-    // 4. Space-containing userDataDir in collapsed cmdline
     const spacedDir = '/home/user/My Cindy Profile/user-data';
     const spacedCollapsed = parseLinuxProcCmdline(
       `/opt/google/chrome/chrome --remote-debugging-port=18801 --user-data-dir=${spacedDir} --no-first-run\0`,
@@ -924,7 +896,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
       false,
     );
 
-    // Valid multi-token NUL-delimited argv containing space + "--flag" must preserve its argv boundaries.
     const nulWithFlagLikeDir = parseLinuxProcCmdline(
       [
         '/opt/google/chrome/chrome',
@@ -1058,7 +1029,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
           throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
         }) as typeof fs.readFileSync);
 
-        // Both routing identity check and official unresponsive recovery must fail closed.
         expect(
           pidIsManagedChromeForProfile({ pid: siblingPid, cdpPort: 18800, userDataDir: expectedDir }),
         ).toBe(false);
@@ -1066,9 +1036,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
       }
       expect(sentSignals).toEqual([]);
 
-      // Control: a genuine Chrome 157 process with collapsed cmdline AND matching launch-time
-      // owner record (pid + kernel startTime + cdpPort + userDataDir + hostname) passes both
-      // routing verification and official unresponsive recovery, and records the new owner on relaunch.
       let alive = true;
       killMock.mockImplementation((pid: number, signal?: string | number) => {
         if (pid === siblingPid && signal === 0) {
@@ -1145,7 +1112,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
     });
     vi.mocked(execFileSync).mockImplementation(((file: string, args?: readonly string[]) => {
       if (file === 'ps' && args?.includes('command=')) {
-        // Ambiguous Darwin flat ps string where sibling directory contains " --v2".
         return `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --silent-launch\n`;
       }
       if (file === 'ps' && args?.includes('lstart=')) {
@@ -1155,7 +1121,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
     }) as typeof execFileSync);
 
     try {
-      // 1. Missing owner record -> fails closed (cannot prove ownership from flat ps string).
       vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
         throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
       }) as typeof fs.readFileSync);
@@ -1163,7 +1128,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
         pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
       ).toBe(false);
 
-      // 2. Stale recycled-PID owner record (different lstart) -> fails closed.
       vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
         if (String(target) === ownerFilePath) {
           return JSON.stringify({
@@ -1180,7 +1144,6 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
         pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
       ).toBe(false);
 
-      // 3. Matching launch-time owner record -> verified true.
       vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
         if (String(target) === ownerFilePath) {
           return JSON.stringify({

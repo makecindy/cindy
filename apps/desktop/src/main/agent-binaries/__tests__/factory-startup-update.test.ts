@@ -83,15 +83,7 @@ beforeEach(() => {
   });
 });
 
-/*
- * Production entry/result: prefetch -> prepare returns the new local path without
- * HTTP; the running runtime remains usable until then. The former startup-only
- * suite had no staged downloads. Minimal inputs are one old install plus one
- * newer archive (or one failed/corrupt archive). Tier: unit, no external IO.
- */
 describe('background downloads handed to the existing installer', () => {
-  // Offline startup regression: unlike the update tests, CDN must never be
-  // consulted, with a verified install, no install, or an unverified file. Unit.
   it.each(['verified', 'missing', 'unverified'] as const)('local startup with %s runtime never requests the network', async state => {
     const binaryPath = state === 'missing' ? undefined : installLocal('1.0.0', state === 'verified');
     mocks.fetchManifest.mockImplementation(() => new Promise(() => {}));

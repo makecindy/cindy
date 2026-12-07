@@ -85,14 +85,6 @@ function captureSnapshot(
   };
 }
 
-/**
- * Owner-side external settings synchronizer shared by desktop runtime and unit tests.
- *
- * Uses persisted monotonic revocation versions to catch cross-instance disable->re-enable
- * and revoke->restore cycles that occurred between polls, while checking each link's
- * admitted revocation version so fresh connections established after restore are never
- * torn down by a delayed poll.
- */
 export function createExternalSettingsPoller<TClient extends ExternalSettingsPollerClient & PeerLinks>(
   deps: ExternalSettingsPollerDeps<TClient>,
 ) {
@@ -132,9 +124,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     const current = captureSnapshot(prefetchedSettings ?? deps.readDeviceLinkSettings());
     appliedSnapshot = current;
 
-    // Apply the same permission boundary for an external settings write before
-    // any link teardown below, so a lost close frame cannot leave stale work
-    // running inside a previous permission generation.
     deps.syncRemoteControlAccessGeneration();
     if (!prev) return;
 
@@ -162,9 +151,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
         `remote control ${current.remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
       );
     } else if (current.remoteControlRevocationVersion > prev.remoteControlRevocationVersion) {
-      // Another instance toggled remote control off and back on before this poll saw `false`.
-      // Drop ONLY controllers whose admitted link predates the revocation version, preserving
-      // any fresh connections already admitted under the restored authorization.
       deps.cancelPendingPowerActions?.();
       const dropped = deps.dropControllersBeforeRevocation(
         client,
@@ -174,9 +160,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       for (const deviceId of dropped) {
         deps.invalidatePluginSync?.(deviceId);
         deps.handleControllerOffline(deviceId);
-        // Global remote-control toggle-off retires only stale inbound links; do not cancel
-        // valid outgoing consent requests to `deviceId` via peerRevoked when version-aware
-        // reconcileConsentAuth handles incoming consent expiry below.
         if (!deps.reconcileConsentAuth) {
           deps.onControllerGone?.(deviceId);
         }
@@ -230,7 +213,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       const prevVersion = effectiveControllerRevocationVersion(prev, deviceId);
       if (currentVersion <= prevVersion) continue;
 
-      // Sync the observed revocation version without double-bumping a fresh post-restore grant.
       deps.syncDeviceAccessGeneration(deviceId);
       bumpedDeviceVersions.set(deviceId, currentVersion);
     }
@@ -239,10 +221,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     if (bumpedDeviceVersions.size > 0) {
       const trackedIds = new Set(deps.getTrackedControllerIds());
       const bumpedDeviceIds = new Set(bumpedDeviceVersions.keys());
-      // Reuse the exact same dropControllersBeforeRevocation cleanup policy as global polling:
-      // peers holding only fresh post-restore versioned invoke state + evicted version-map
-      // unversioned topics have only their unversioned state conservatively purged without
-      // tearing down valid in-flight/cached calls or bumping remoteInvokeLinkEpoch.
       const droppedPerDevice = deps.dropControllersBeforeRevocation(
         client,
         'revoked',
@@ -262,7 +240,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
           deps.noteControllerAccessAllowed(deviceId);
           deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
         } else if (!trackedIds.has(deviceId)) {
-          // Peer had no tracked dispatch link/invoke (e.g. only consent or plugin-sync state).
           deps.invalidatePluginSync?.(deviceId);
           deps.noteControllerAccessAllowed(deviceId);
           deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
@@ -270,9 +247,6 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       }
     }
 
-    // Reconcile independent remote-control consent state across ALL revocation version bumps
-    // (global remoteControlRevocationVersion, per-device versions, and evicted-table floor),
-    // including peers with no dispatch link or invoke yet.
     const globalRevocationBumped =
       current.remoteControlRevocationVersion > prev.remoteControlRevocationVersion;
     const floorBumped = current.controllerRevocationFloor > prev.controllerRevocationFloor;

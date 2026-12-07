@@ -96,18 +96,15 @@ export async function resolveLlamaCppRelease(signal: AbortSignal): Promise<Llama
   return pickLlamaCppRelease(await res.json(), process.platform, process.arch);
 }
 
-/** Existing prefix could not be read; the owner must retain its paused download. */
 export class LlamaCppResumeReadError extends Error {
   constructor(cause: unknown) {
     super('DOWNLOAD_RESUME_READ_FAILED', { cause });
   }
 }
 
-// Own queue: a multi-GB model must never hold up app updates or other installs.
 const transfer = createDownloader();
 const log = createLogger('llamacpp-download');
 
-/** Keep the error names the service and its callers already handle. */
 function downloadFailure(error: unknown): unknown {
   if (!(error instanceof DownloadError)) return error;
   const name =
@@ -125,14 +122,6 @@ function downloadFailure(error: unknown): unknown {
 
 export type LlamaCppTransferEvents = Pick<DownloadOptions, 'onRetry' | 'onVerifying' | 'retry'>;
 
-/**
- * Verified transfer through the shared downloader (verified-downloads.md): size, SHA-256,
- * per-hop host allow-list, retries with resume, slow-link reconnects. Bytes stay in
- * `${destination}.part` until verified; nothing partial becomes an installed asset.
- *
- * `resume`: a pause (signal reason `DOWNLOAD_PAUSED`) keeps the prefix and its resume
- * record so the next call continues; any other failure or cancellation removes them.
- */
 export async function downloadLlamaCppAsset(
   asset: DownloadAsset,
   destination: string,
@@ -148,7 +137,6 @@ export async function downloadLlamaCppAsset(
     try {
       savedPrefix = (await stat(`${destination}.part`)).isFile();
     } catch (error) {
-      // An unreadable saved prefix waits for an explicit resume; it is never discarded.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         throw new LlamaCppResumeReadError(error);
     }
@@ -162,7 +150,6 @@ export async function downloadLlamaCppAsset(
       expectedSize: asset.size,
       maxBytes: asset.size,
       isUrlAllowed: (url) => allowedDownloadUrl(url, source),
-      // Same network stack as before (env proxy + Chromium/system PAC), one checked hop at a time.
       request: async (url, init) => ({
         response: await outboundFetch(url, { ...init, redirect: 'manual' }),
       }),
@@ -178,8 +165,6 @@ export async function downloadLlamaCppAsset(
       keep = resume && signal.reason === 'DOWNLOAD_PAUSED';
       throw new DOMException('Download aborted', 'AbortError');
     }
-    // A prefix that cannot be read back pauses so the bytes survive; a full disk still fails
-    // and frees the partial file, as before the shared downloader.
     const diskFull = ['ENOSPC', 'EDQUOT'].includes(
       (error instanceof DownloadError &&
         (error.cause as NodeJS.ErrnoException | undefined)?.code) ||

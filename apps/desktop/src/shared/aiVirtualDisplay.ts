@@ -3,7 +3,6 @@ import type {
   AiVirtualDisplayStatus,
 } from '@cindy/device-link';
 
-/** Local-only Renderer ↔ Main IPC channels for the AI virtual display settings/status UI. */
 export const AI_VIRTUAL_DISPLAY_LOCAL = {
   STATUS: 'ai-virtual-display:status',
   CREATE: 'ai-virtual-display:create',

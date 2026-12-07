@@ -45,11 +45,6 @@ export interface BrowserRoutingDeps {
   verifyX11WindowOnDisplay?: (params: X11WindowProbeParams) => Promise<boolean>;
 }
 
-/**
- * Fallback identity resolver reading the persisted settings and copied-logins
- * port marker directly when the desktop browser runtime provider has not been
- * registered yet.
- */
 export function resolveDefaultManagedBrowserIdentity(): ManagedBrowserIdentity {
   const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
   const runtimeDir = process.env.XDT_BROWSER_RUNTIME_DIR?.trim() ?? '';
@@ -76,9 +71,6 @@ export function resolveDefaultManagedBrowserIdentity(): ManagedBrowserIdentity {
   };
 }
 
-/**
- * Parse a Linux `/proc/<pid>/environ` NUL-delimited buffer into key/value pairs.
- */
 export function parseProcEnviron(raw: Buffer | string): Record<string, string> {
   const text = typeof raw === 'string' ? raw : raw.toString('utf8');
   const env: Record<string, string> = {};
@@ -100,12 +92,6 @@ async function defaultReadProcessEnv(pid: number): Promise<Record<string, string
   }
 }
 
-/**
- * Resolve the live PID belonging to THIS Cindy's active managed browser profile
- * (respecting relocated `Cindy-real` ports `18801..18819` and rejecting foreign
- * processes occupying `18800`). Fails closed (`null`) whenever `managedUserDataDir`
- * is missing so an unverified port owner is never moved.
- */
 export async function resolveManagedBrowserPid(
   identity: ManagedBrowserIdentity,
   deps: Pick<
@@ -147,13 +133,6 @@ export async function resolveManagedBrowserPid(
   return null;
 }
 
-/**
- * Route the active managed browser onto the given AI virtual display, or — on
- * Linux Xvfb where X11 cannot live-migrate an already-running Chrome across X
- * servers — verify BOTH the process's display/auth context AND that a viewable
- * X11 window belonging to that PID actually exists on the target X11 display.
- * Always re-verifies `assertAuthorized` after async lookups before mutating any window.
- */
 export async function routeManagedBrowserToVirtualDisplay(
   display: AiVirtualDisplayInfo,
   launchEnv: AiVirtualDisplayLaunchEnv | null,
@@ -189,11 +168,6 @@ export async function routeManagedBrowserToVirtualDisplay(
       };
     }
 
-    // Real Linux Chrome (e.g. Chrome 157) may clear DISPLAY and XAUTHORITY from
-    // its main process /proc/<pid>/environ while still running on our isolated
-    // Xvfb. Reject immediately when /proc/<pid>/environ explicitly points at a
-    // different DISPLAY or XAUTHORITY; otherwise rely on the authenticated live
-    // X11 probe against the isolated Xvfb socket to prove window ownership.
     const readEnv = deps.readProcessEnv ?? defaultReadProcessEnv;
     const procEnv = await readEnv(pid);
     assertAuthorized?.();

@@ -28,12 +28,8 @@ import {
 import { clearNotificationBadge } from './notificationBadge';
 import { buildPushTokenRegistrationBody, parseNotificationResponseDeepLink } from './pushRegistrationModel';
 
-/** APNs / FCM registration, scoped to the current account realm and lifecycle. */
 const PUSH_ENABLED_KEY = 'cindy.push.enabled';
-/** 成功或可能成功注册过 token 的区域集合，避免把注销请求发到错误区域。 */
 const PUSH_REGISTERED_KEY = 'cindy.push.registered';
-// Last registration attempt, not a delivery receipt. One bounded phone-local
-// snapshot lets support distinguish registration from the compensation marker.
 const PUSH_LAST_REGISTRATION_KEY = 'cindy.push.lastRegistration';
 
 interface PushRegistrationStatus {
@@ -52,15 +48,9 @@ function httpErrorStatus(error: unknown): number | undefined {
 }
 
 async function saveRegistrationStatus(status: PushRegistrationStatus, scope: PushStateScope): Promise<void> {
-  // No token, account identity, endpoint URL, payload, or raw error is persisted.
-  // This is registration state, independent of optional debug log recording.
   const key = pushStateStorageKeys(PUSH_LAST_REGISTRATION_KEY, scope.environment).primary;
   await AsyncStorage.setItem(key, JSON.stringify(status)).catch(() => undefined);
 }
-/**
- * 注销失败的区域集合。只允许在以后重新持有同一区域登录态时补偿，
- * 不会用 CN token 请求 Global，也不会用 Global token 请求 CN。
- */
 const PUSH_PENDING_UNREGISTER_KEY = 'cindy.push.pendingUnregister';
 const PUSH_TOKEN_PATH = '/api/device-link/push-token';
 const PUSH_REALM_STATE_VERSION = 1;
@@ -77,7 +67,6 @@ interface PushStateScope {
   legacyRealm: ClientEndpointRegion;
 }
 
-/** 一次 mutation 内冻结存储 namespace，不能在异步读写之间重新取当前环境。 */
 function capturePushStateScope(
   legacyRealm: ClientEndpointRegion = BUILD_AUTH_REGION,
 ): PushStateScope {
@@ -96,20 +85,12 @@ function pushStateStorageKeys(
   }
   return {
     primary: `${baseKey}.${environment}`,
-    // 旧 CindyDev 只连接 Dev；无环境后缀的存量状态只能归到 Dev，绝不能
-    // 在首次切到 Release 时误迁移过去。
     migrationFallback: environment === 'dev' ? baseKey : null,
   };
 }
 
-/** React effects / token listener / 设置页可能同时触发，串行化避免注册与撤销倒序。 */
 let pushMutationTail: Promise<void> = Promise.resolve();
-/**
- * 终止登录不能排在 apiFetch 后面等待，否则 apiFetch 的 terminal handler 正在
- * await 注销时会形成环。注销递增 generation，使旧生命周期的排队操作失效。
- */
 let pushLifecycleGeneration = 0;
-// Memory-only lease: rotation events cannot create a subscription during logout or bootstrap.
 let eventRegistration: { generation: number; owner: MobileAuthOwnerGeneration; agentNetScope: string | null; token: string } | null = null;
 let activePushRegistrations = 0;
 type PushTokenRead = { generation: number; owner: MobileAuthOwnerGeneration; token?: string };
@@ -118,10 +99,6 @@ let activeTokenRead: PushTokenRead | undefined;
 export function captureActivePushTokenRead(): Readonly<PushTokenRead> | undefined {
   return activeTokenRead;
 }
-/**
- * Cooldown for automatic foreground/profile recovery after persistent server-side
- * push configuration rejections (never falls back to unencrypted device-link push).
- */
 const PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS = 15 * 60_000;
 const PUSH_FAILURE_CODES = new Set([
   'AGENT_NET_NOT_READY',
@@ -163,7 +140,6 @@ function rememberPersistentPushConfigFailure(error: unknown, generation: number,
   }
 }
 
-/** Directory refresh is automatic recovery too; Settings retries intentionally bypass this check. */
 export function shouldDeferAutomaticPushRegistration(): boolean {
   return !!persistentConfigFailure
     && persistentConfigFailure.generation === pushLifecycleGeneration
@@ -198,10 +174,6 @@ function isClientEndpointRegion(value: unknown): value is ClientEndpointRegion {
   return value === 'cn' || value === 'global';
 }
 
-/**
- * v1 以前两个 key 都是 '0'/'1'。旧版没有区域字段：由仍持有登录上下文的
- * 调用方提供迁移区域，避免把历史状态错误归到安装包区域。
- */
 async function readPushRealms(
   key: string,
   scope: PushStateScope,
@@ -303,8 +275,6 @@ function deviceLinkBaseForRealm(realm: ClientEndpointRegion): string {
 }
 
 function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DELETE') {
-  // 自建中转不转发系统推送(docs/self-hosted-relay-plan.md §5.3、§7):这时不在官方 device-link
-  // 登记 token;注销仍发往官方地址(realm 缓存,不受中转覆盖),清掉以前的登记。
   const skipDeviceLink = method === 'PUT' && (getActiveSelfHostedRelay() !== null || mobileAgentNetPushSelected());
   const targets = skipDeviceLink
     ? []
@@ -312,7 +282,7 @@ function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DE
   try {
     const baseUrl = getMobileEndpointForRealm(realm, 'chatApiBaseUrl');
     if (baseUrl) targets.push({ baseUrl, path: '/v1/push-token', optional: true, service: 'chat' });
-  } catch { /* Older endpoint snapshots do not advertise chat. */ }
+  } catch { }
   return targets;
 }
 async function mutatePushTokens(apiFetch: AuthedApiFetch, realm: ClientEndpointRegion, method: 'PUT' | 'DELETE', body?: unknown, registration?: PushRegistrationStatus) {
@@ -328,15 +298,12 @@ async function mutatePushTokens(apiFetch: AuthedApiFetch, realm: ClientEndpointR
         requestBody = { ...body, ...(supported ? { taskBadgeVersion: 1 } : {}) };
       }
       const response = await apiFetch<{ deliveryConfigured?: unknown } | null>(target.path, { baseUrl: target.baseUrl, method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(requestBody ? { body: requestBody } : {}) });
-      // Older servers can accept tokens with no sending provider configured.
-      // Only an explicit capability allows Android to release the direct channel.
       const deliveryConfigured = method === 'PUT' && typeof response?.deliveryConfigured === 'boolean'
         ? response.deliveryConfigured : undefined;
       outcomes.push({ service, outcome: 'accepted', ...(deliveryConfigured === undefined ? {} : { deliveryConfigured }) });
       return { service: target.service, deliveryConfigured: deliveryConfigured === true };
     }
     catch (error) {
-      // An older chat server can roll forward independently of existing task pushes.
       const status = httpErrorStatus(error);
       if (target.optional && [404, 405].includes(status ?? 0)) {
         outcomes.push({ service, outcome: 'unsupported', ...(status ? { status } : {}) });
@@ -357,10 +324,6 @@ function pushDeleteBody(token: string | null): { token: string } | undefined {
   return token ? { token } : undefined;
 }
 
-/**
- * 清理登录态时不能走 apiFetch：401 terminal handler 可能正在等待当前清理，
- * 形成自等待。调用方必须在切换 realm / 清空旧 access token 前进入此函数。
- */
 async function deletePushTokenWithAccessToken(
   realm: ClientEndpointRegion,
   accessToken: string,
@@ -427,13 +390,6 @@ export async function writePushEnabled(enabled: boolean): Promise<void> {
   for (const listener of pushPreferenceListeners) listener();
 }
 
-/**
- * Registers the buttons a task alert can carry (iOS; Android alerts are drawn by the app's
- * own receiver and stay as they are). The push service picks a category per alert; an alert
- * without one, or an app that has not registered it, simply has no buttons. Wording is the
- * permission card's, so the alert and the app say the same thing. "Allow once" needs an
- * unlocked device (a worn, unlocked Apple Watch counts); denying and replying do not.
- */
 export async function registerNotificationActionCategories(): Promise<void> {
   if (Platform.OS !== 'ios') return;
   const background = { opensAppToForeground: false };
@@ -448,15 +404,10 @@ export async function registerNotificationActionCategories(): Promise<void> {
     textInput: { submitButtonTitle: i18n.t('message.renderer.reply'), placeholder: i18n.t('settings.notifications.actionReplyPlaceholder') },
   };
   await Notifications.setNotificationCategoryAsync(REPLY_CATEGORY, [reply]);
-  // The question card adds the option buttons when the alert is expanded; these are the buttons
-  // every question alert has.
-  // With "Reply" alone a long press goes straight to typing and never shows the expanded alert,
-  // so a question also offers to open the task.
   const open = { identifier: OPEN_ACTION, buttonTitle: i18n.t('plugins.openTask'), options: { opensAppToForeground: true } };
   await Notifications.setNotificationCategoryAsync(QUESTION_CARD_CATEGORY, [reply, open]);
 }
 
-/** Suppress a foreground banner only while its conversation and thread are visible. */
 export function configureForegroundNotificationBehavior(
   isReading: (path: string) => boolean = () => false,
   current: () => boolean = () => true,
@@ -468,11 +419,8 @@ export function configureForegroundNotificationBehavior(
       const enabled = await readPushEnabled();
       const stillCurrent = () => generation === pushLifecycleGeneration && current();
       const unread = enabled && stillCurrent() && !!route && !isReading(route);
-      // Action failures remain visible even when ordinary push previews are suppressed.
       const undelivered = stillCurrent() && notification.request.content.data?.[ACTION_RESULT_DATA_KEY] === true;
       const show = undelivered || (unread && !!route?.startsWith('/companions/groups/'));
-      // TaskBadgeBridge owns the foreground count. A push is not another task:
-      // never increment here or overwrite the projection with an older payload.
       return { shouldShowBanner: show, shouldShowList: undelivered || unread, shouldPlaySound: show, shouldSetBadge: false };
     },
   });
@@ -486,16 +434,11 @@ export type PushSyncResult =
   | 'local-only'
   | 'skipped';
 
-/** AuthContext.apiFetch 的最小形状(带 Bearer + 401 自动 refresh)。 */
 export type AuthedApiFetch = <T>(
   path: string,
   opts: Omit<ApiFetchOptions, 'token'>,
 ) => Promise<T>;
 
-/**
- * 把本机开关状态同步到当前会话区域的 server 注册表。开 → 请求权限 + 拿 APNs
- * token + PUT；关 → 曾在当前区域注册过才 DELETE。
- */
 async function syncPushRegistrationInternal(
   opts: {
     enabled: boolean;
@@ -514,14 +457,9 @@ async function syncPushRegistrationInternal(
   if (!registrationCurrent()) return 'skipped';
   const realm = stateScope.legacyRealm;
   if (opts.enabled && opts.deviceToken) {
-    // Only a token this lifecycle already registered is a duplicate. After a failed first
-    // registration there is no lease, so a later valid token event must be able to recover it;
-    // logout and account switches are fenced by registrationCurrent() instead.
     const registered = hasConfirmedPushRegistration() && eventRegistration?.token === opts.deviceToken.data;
     if (registered) return 'skipped';
   }
-  // A new registration or opt-out supersedes the previous successful state.
-  // Until it succeeds, recovery must retry even when initiated outside the bridge.
   eventRegistration = null;
 
   if (!opts.enabled) {
@@ -560,15 +498,11 @@ async function syncPushRegistrationInternal(
     return 'permission-denied';
   }
 
-  // Android direct delivery must start while the Activity is visible, without
-  // waiting for Google. iOS keeps its existing register-before-enable behavior.
   if (Platform.OS === 'android') await opts.onPermissionGranted?.();
   if (lifecycleGeneration !== pushLifecycleGeneration) return 'skipped';
 
   let deviceToken;
   registration.stage = 'device-token';
-  // iOS emits a token event for every native token read, even when unchanged.
-  // Rotation listeners must reuse the event's token instead of feeding a loop.
   try {
     if (opts.deviceToken) {
       deviceToken = opts.deviceToken;
@@ -606,8 +540,6 @@ async function syncPushRegistrationInternal(
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registering', realm,
     appVariant: body.appVariant, apnsEnv: body.apnsEnv });
 
-  // PUT 响应丢失时无法判断服务端是否提交，发出前即标记“可能已注册”；
-  // 后续只能在该区域持有有效会话时做幂等 DELETE。
   await addPushRealm(PUSH_REGISTERED_KEY, realm, stateScope);
   if (!registrationCurrent()) {
     await addPushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
@@ -630,15 +562,13 @@ async function syncPushRegistrationInternal(
         () => undefined,
       );
     } else if (!await readPushEnabled()) {
-      // A failed first enable must not leave either endpoint subscribed while
-      // Settings still shows off. DELETE both: a lost PUT response is ambiguous.
       await addPushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
       try {
         if (!registrationCurrent()) throw error;
         await mutatePushTokens(opts.apiFetch, realm, 'DELETE', { token: body.token });
         await removePushRealm(PUSH_REGISTERED_KEY, realm, stateScope);
         await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
-      } catch { /* Keep the existing same-realm compensation marker for reconnect. */ }
+      } catch { }
     }
     throw error;
   }
@@ -649,8 +579,6 @@ async function syncPushRegistrationInternal(
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
   eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token };
   persistentConfigFailure = null;
-  // Both services must explicitly report configured cloud delivery before auto
-  // mode may stop the shared native fallback. Registration alone is insufficient.
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,
     appVariant: body.appVariant, apnsEnv: body.apnsEnv });
@@ -662,9 +590,7 @@ export function syncPushRegistration(opts: {
   apiFetch: AuthedApiFetch;
   deviceToken?: Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
   tokenRead?: Readonly<PushTokenRead>;
-  /** Profile/foreground recovery can reuse a confirmed registration for this owner. */
   skipConfirmed?: boolean;
-  /** Android settings opt-in, after system permission and before token acquisition. */
   onPermissionGranted?: () => Promise<void>;
 }): Promise<PushSyncResult> {
   const lifecycleGeneration = pushLifecycleGeneration;
@@ -682,7 +608,6 @@ export function syncPushRegistration(opts: {
         return 'skipped';
       }
       if (opts.enabled && (opts.skipConfirmed || opts.deviceToken)) {
-        // A Settings opt-out may have run while this recovery was queued.
         if (opts.skipConfirmed && !await readPushEnabled()) return 'skipped';
         if (opts.skipConfirmed
           && lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)
@@ -695,8 +620,6 @@ export function syncPushRegistration(opts: {
       }
       const scope = capturePushStateScope(getActiveMobileSessionRealm());
       const registration: PushRegistrationStatus = { version: 1, at: Date.now(), realm: scope.legacyRealm, stage: 'starting' };
-      // A token-listener callback that dedupes or is fenced must not replace the evidence
-      // of the registration attempt that triggered it.
       const fromTokenEvent = !!opts.deviceToken;
       let advanced = !fromTokenEvent;
       if (opts.enabled && !fromTokenEvent) await saveRegistrationStatus(registration, scope);
@@ -713,7 +636,6 @@ export function syncPushRegistration(opts: {
         const failureStage = registration.stage;
         if (opts.enabled) rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner);
         registration.stage = `failed:${failureStage}`;
-        // Only structured, non-secret diagnostics. Never log a token, request body or raw error.
         mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed',
           ...(typeof status === 'number' ? { status } : {}),
           ...(code ? { code } : {}),
@@ -728,7 +650,6 @@ export function syncPushRegistration(opts: {
   });
 }
 
-/** User opt-in: activate Android's independent receiver as soon as permission allows. */
 export async function enablePushNotifications(opts: {
   apiFetch: AuthedApiFetch;
   onEnabled: () => void;
@@ -745,10 +666,6 @@ export async function enablePushNotifications(opts: {
   return result;
 }
 
-/**
- * 登出、终止或换账号/区域前的 best-effort 注销。realm 与 access token 都在
- * 调用开始时冻结，因此后续端点切换不会把旧 token 发到新区域。
- */
 async function unregisterPushTokenBestEffortInternal(
   realm: ClientEndpointRegion,
   accessToken: string | null,
@@ -769,8 +686,6 @@ async function unregisterPushTokenBestEffortInternal(
     await removePushRealm(PUSH_REGISTERED_KEY, realm, stateScope);
     await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
   } catch {
-    // 离线/超时/旧 token 失效不能阻断退出或切换。标记只在以后登录同一区域时
-    // 重试，绝不引入服务端互信或客户端跨区 token 发送。
     await addPushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope).catch(
       () => undefined,
     );
@@ -789,15 +704,9 @@ export function unregisterPushTokenBestEffort(
   activeTokenRead = undefined;
   if (Platform.OS === 'android') setAndroidPushAvailability('unknown');
   for (const listener of pushPreferenceListeners) listener(true);
-  // 不进入 pushMutationTail：当前 tail 可能正在 apiFetch → terminal handler →
-  // clearLocalSession → 本函数。等待 tail 会形成自等待死锁。
   return unregisterPushTokenBestEffortInternal(realm, accessToken);
 }
 
-/**
- * 只补偿“当前会话区域”的注销。历史上另一区域的标记保持不动，直到用户再次
- * 登录该区域；当前 token 永远不会被发送给 peer endpoint。
- */
 async function retryPendingUnregisterInternal(
   apiFetch: AuthedApiFetch,
 ): Promise<boolean> {
@@ -818,7 +727,6 @@ async function retryPendingUnregisterInternal(
     await removePushRealm(PUSH_REGISTERED_KEY, realm, stateScope);
     return true;
   } catch {
-    // 保留标记，通知调用方在同区域恢复连接时补偿。
     return false;
   }
 }

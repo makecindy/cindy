@@ -73,7 +73,6 @@ function reportingForOwner(ownerKey: string, ownerId: string): ReportingOwner {
   return owner;
 }
 
-/** Default installs can commit before the renderer has attached this owner's SQLite client. */
 function currentPluginUsageOperations(): PluginUsageOperations | undefined {
   const { mode, dataOwnerId } = getActiveAppSession();
   if (quitting || isAppSessionBoundaryPending() || mode !== 'cloud' || !dataOwnerId) return undefined;
@@ -84,7 +83,7 @@ function refreshForegroundAdmission(): void {
   try {
     const operations = currentPluginUsageOperations();
     if (operations && reportingOwner) reportingOwner.foregroundAdmitted = operations.admit() != null;
-  } catch { /* Session and window transitions must not depend on telemetry. */ }
+  } catch { }
 }
 
 export function initializePluginUsageForegroundAdmission(): void {
@@ -92,14 +91,12 @@ export function initializePluginUsageForegroundAdmission(): void {
   refreshForegroundAdmission();
 }
 
-/** The input listener inspects only in-memory state. Sampling still rechecks live admission. */
 export function shouldSamplePluginUsageForegroundInput(): boolean {
   const owner = reportingOwner;
   return !quitting && !isAppSessionBoundaryPending() && owner?.foregroundAdmitted === true &&
     owner.ownerKey === activeOwnerScopeKey() && owner.operations?.needsEnabledSample() === true;
 }
 
-/** A retained DbClient may use global rawDB; epoch checks cannot be replaced by reference capture. */
 export function currentPluginUsageService(): PluginUsageService | null {
   const snapshot = getCurrentDbClientSnapshot();
   const ownerKey = activeOwnerScopeKey();
@@ -134,7 +131,6 @@ export function currentPluginUsageService(): PluginUsageService | null {
   return service;
 }
 
-/** Capture admission before the mutation. The returned callback only records a committed fact. */
 export function capturePluginUsageOperationReporter() {
   try {
     const operations = currentPluginUsageOperations();
@@ -142,7 +138,7 @@ export function capturePluginUsageOperationReporter() {
     if (!operations || admission == null) return undefined;
     return (identity: PluginUsageIdentity, fact: PluginUsageOperationFact) => {
       try { operations.record(admission, identity, fact); }
-      catch { /* Managed telemetry is best effort. */ }
+      catch { }
     };
   } catch { return undefined; }
 }
@@ -161,7 +157,6 @@ export function sampleEnabledPluginsOnForegroundInput(
 export async function flushPluginUsageLifecycle(options?: { quitting: true }): Promise<void> {
   if (options?.quitting) quitting = true;
   reportingOwner?.operations?.invalidate();
-  // A failed owner handoff can reopen the same session after DB teardown.
   if (quitting) reportingOwner = undefined;
   const closing = current;
   closedEpoch = getCurrentDbClientSnapshot()?.clientEpoch ?? null;

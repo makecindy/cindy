@@ -22,8 +22,6 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   const route = getActiveSelfHostedRelay();
   const configured = route ? !!route.signing?.agentNet : !!getOfficialAgentNetApiBaseUrl();
   const value = MOBILE_VISUAL_MOCK_ENABLED ? { ...mock, ready: true } : preferences;
-  // On, but the official Agent-Net refused this phone: it runs on Device Link (agentNetRefusal.ts). Say so and offer 「重新加入」,
-  // which brings it back to Agent-Net (deviceRejoin.ts retryMobileAgentNetAfterRefusal). A self-hosted relay keeps its re-pairing.
   const refused = !MOBILE_VISUAL_MOCK_ENABLED && !route && preferences.enabled && refusedIdentity;
   useEffect(() => {
     if (!MOBILE_VISUAL_MOCK_ENABLED) void waitForMobileAgentNetPreferences().catch(() => setMessage(t('relay.agentNet.failed')));
@@ -37,7 +35,6 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
       if (patch.enabled) {
         if (!nativeAvailable || !configured || !auth.deviceId) throw new Error('AGENT_NET_UNAVAILABLE');
         const options = { deviceId: auth.deviceId, deviceName, getAccessToken: auth.getAccessToken };
-        // Signed roster first (offline: the stored one); a phone removed from the account rejoins here (deviceRejoin.ts).
         await prepareMobileAgentNetEnable({
           identity: () => ensureMobileAgentNetIdentity(options),
           refreshDirectory: async identity => writeMobileAgentNetDirectory(identity, await identity.api.directory()),
@@ -73,7 +70,6 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   return <SettingsGroup title="Agent-Net" testID="settings.agentNet"
     footer={unavailable ?? t('relay.agentNet.hint')}
     messages={[
-      // Turned off because this phone was removed from the account (agentNetRuntime.ts); turning it on again rejoins.
       !MOBILE_VISUAL_MOCK_ENABLED && !route && preferences.removed && !preferences.enabled
         ? { text: t('relay.agentNet.removedOff'), testID: 'settings.agentNet.removed' } : null,
       refused ? { text: t('relay.agentNet.refused'), testID: 'settings.agentNet.refused' } : null,

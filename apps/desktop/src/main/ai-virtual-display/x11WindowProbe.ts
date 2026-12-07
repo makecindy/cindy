@@ -38,19 +38,11 @@ async function resolvePython3Executable(env: NodeJS.ProcessEnv = process.env): P
       await fs.access(candidate, fsConstants.X_OK);
       return candidate;
     } catch {
-      // Keep scanning.
     }
   }
   return null;
 }
 
-/**
- * Verifies the live connected AF_UNIX peer credentials (`SO_PEERCRED`) on an
- * already-established `net.Socket` FD before any Xauthority bytes are written.
- * Eliminates the pre-connect path-swap TOCTOU window. Fails closed (`false`)
- * if peer credentials cannot be retrieved or do not match `expectedServerPid`
- * (and current process UID when available).
- */
 export async function isConnectedUnixSocketPeerOwnedByPid(params: {
   socket: net.Socket;
   expectedServerPid: number;
@@ -97,7 +89,6 @@ export async function isConnectedUnixSocketPeerOwnedByPid(params: {
       try {
         child.kill('SIGKILL');
       } catch {
-        // Ignore already-exited helper.
       }
       finish(false);
     }, X11_PEER_CRED_TIMEOUT_MS);
@@ -168,11 +159,6 @@ function encodeXauthorityRecord(
   return out;
 }
 
-/**
- * Encode standard libXau binary Xauthority records (`FamilyLocal` for the host
- * plus `FamilyWild` fallback) for a 16-byte `MIT-MAGIC-COOKIE-1` secret without
- * spawning `xauth` or exposing the cookie in process `argv`.
- */
 export function encodeXauthorityRecords(
   displayNumber: string,
   cookie: Buffer,
@@ -193,10 +179,6 @@ export function encodeXauthorityRecords(
   return Buffer.concat(records);
 }
 
-/**
- * Parse `/proc/net/unix` and return the socket inodes of listening (`SO_ACCEPTCON`,
- * `SOCK_STREAM`, `SS_UNCONNECTED`) Unix domain sockets bound to `socketPath`.
- */
 export function parseListeningUnixSocketInodes(procNetUnix: string, socketPath: string): Set<string> {
   const inodes = new Set<string>();
   for (const rawLine of procNetUnix.split(/\r?\n/).slice(1)) {
@@ -219,10 +201,6 @@ export function parseListeningUnixSocketInodes(procNetUnix: string, socketPath: 
   return inodes;
 }
 
-/**
- * Verify via Linux kernel `/tmp/.X<N>-lock` + `/proc/net/unix` + `/proc/<pid>/fd/*`
- * that the listening X11 Unix domain socket at `socketPath` is owned by `pid`.
- */
 export async function isX11SocketOwnedByPid(params: {
   pid: number;
   socketPath: string;
@@ -277,14 +255,9 @@ export async function isX11SocketOwnedByPid(params: {
   return false;
 }
 
-/**
- * Parse a standard binary Xauthority file and extract the MIT-MAGIC-COOKIE-1
- * entry matching `displayNumber` (e.g. `"99"` for `:99`).
- */
 export function parseXauthorityCookie(raw: Buffer, displayNumber: string): Buffer | null {
   let offset = 0;
   while (offset + 2 <= raw.length) {
-    // uint16be family
     offset += 2;
     if (offset + 2 > raw.length) break;
     const addrLen = raw.readUInt16BE(offset);
@@ -387,7 +360,6 @@ async function readX11Response(reader: SocketByteReader): Promise<{ ok: boolean;
       const extra = extraBytes > 0 ? await reader.readExact(extraBytes) : Buffer.alloc(0);
       return { ok: true, packet: Buffer.concat([head, extra]) };
     }
-    // Discard 32-byte X11 event and continue waiting for our reply/error.
   }
 }
 
@@ -396,9 +368,9 @@ function buildSetupPacket(cookie: Buffer): Buffer {
   const namePadded = pad4(authName.length);
   const dataPadded = pad4(cookie.length);
   const buf = Buffer.alloc(12 + namePadded + dataPadded);
-  buf[0] = 0x6c; // 'l' little-endian
-  buf.writeUInt16LE(11, 2); // protocol major
-  buf.writeUInt16LE(0, 4); // protocol minor
+  buf[0] = 0x6c;
+  buf.writeUInt16LE(11, 2);
+  buf.writeUInt16LE(0, 4);
   buf.writeUInt16LE(authName.length, 6);
   buf.writeUInt16LE(cookie.length, 8);
   authName.copy(buf, 12);
@@ -410,8 +382,8 @@ function buildInternAtomPacket(name: string): Buffer {
   const nameBuf = Buffer.from(name, 'ascii');
   const padded = pad4(nameBuf.length);
   const buf = Buffer.alloc(8 + padded);
-  buf[0] = 16; // InternAtom
-  buf[1] = 1; // only-if-exists = true
+  buf[0] = 16;
+  buf[1] = 1;
   buf.writeUInt16LE((8 + padded) / 4, 2);
   buf.writeUInt16LE(nameBuf.length, 4);
   nameBuf.copy(buf, 8);
@@ -428,14 +400,14 @@ function buildWindowOnlyPacket(opcode: number, windowId: number): Buffer {
 
 function buildGetCardinalPropertyPacket(windowId: number, propertyAtom: number): Buffer {
   const buf = Buffer.alloc(24);
-  buf[0] = 20; // GetProperty
-  buf[1] = 0; // delete = false
+  buf[0] = 20;
+  buf[1] = 0;
   buf.writeUInt16LE(6, 2);
   buf.writeUInt32LE(windowId >>> 0, 4);
   buf.writeUInt32LE(propertyAtom >>> 0, 8);
   buf.writeUInt32LE(X11_CARDINAL_ATOM, 12);
-  buf.writeUInt32LE(0, 16); // long-offset
-  buf.writeUInt32LE(1, 20); // long-length (1 CARD32)
+  buf.writeUInt32LE(0, 16);
+  buf.writeUInt32LE(1, 20);
   return buf;
 }
 
@@ -443,34 +415,21 @@ export interface X11WindowProbeParams {
   display: string;
   xauthority: string;
   pid: number;
-  /** Optional owning Xvfb server PID: verified against socket/lock ownership before sending the Xauthority cookie. */
   expectedServerPid?: number;
   x11SocketDir?: string;
   x11LockDir?: string;
-  /** Optional explicit IPC endpoint override (allows cross-platform tests using Windows named pipes). */
   socketPath?: string;
-  /** Optional override for pre-connect socket-ownership check (defaults to Linux kernel /proc/net/unix + lock verification). */
   verifySocketOwner?: (params: { pid: number; socketPath: string; lockPath?: string }) => Promise<boolean>;
-  /** Optional override for post-connect peer-credential check on the live socket FD (defaults to Linux SO_PEERCRED). */
   verifyConnectedPeer?: (params: {
     socket: net.Socket;
     expectedServerPid: number;
     socketPath: string;
     pythonPath?: string;
   }) => Promise<boolean> | boolean;
-  /** Optional resolved python3 executable path for SO_PEERCRED verification. */
   pythonPath?: string;
   timeoutMs?: number;
 }
 
-/**
- * Connects directly to the target X11 Unix socket using the provided XAUTHORITY
- * cookie (never mutating `process.env`) and verifies that at least one currently
- * viewable (`IsViewable`) X11 window on that display carries `_NET_WM_PID === pid`.
- * When `expectedServerPid` is supplied, verifies both pre-connect socket ownership
- * AND post-connect live socket peer credentials (`SO_PEERCRED`) BEFORE transmitting
- * any Xauthority cookie bytes. Fails closed (`false`) on any error.
- */
 export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): Promise<boolean> {
   const match = /^:(\d+)(?:\.\d+)?$/.exec(params.display.trim());
   if (!match || !Number.isSafeInteger(params.pid) || params.pid <= 0) {
@@ -535,7 +494,7 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
 
       socket.write(buildSetupPacket(cookie));
       const setupHead = await reader.readExact(8);
-      if (setupHead[0] !== 1) return false; // auth failed or rejected
+      if (setupHead[0] !== 1) return false;
       const additionalBytes = setupHead.readUInt16LE(6) * 4;
       const setupBody = await reader.readExact(additionalBytes);
       if (setupBody.length < 32) return false;
@@ -547,7 +506,6 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
       if (screen0Offset + 4 > setupBody.length) return false;
       const rootWindow = setupBody.readUInt32LE(screen0Offset);
 
-      // Intern _NET_WM_PID (only-if-exists).
       socket.write(buildInternAtomPacket('_NET_WM_PID'));
       const atomReply = await readX11Response(reader);
       if (!atomReply.ok) return false;
@@ -555,7 +513,7 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
       if (netWmPidAtom === 0) return false;
 
       const queryChildren = async (parent: number): Promise<number[]> => {
-        socket!.write(buildWindowOnlyPacket(15, parent)); // QueryTree
+        socket!.write(buildWindowOnlyPacket(15, parent));
         const treeReply = await readX11Response(reader);
         if (!treeReply.ok) return [];
         const count = treeReply.packet.readUInt16LE(16);
@@ -567,7 +525,7 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
       };
 
       const checkWindow = async (win: number): Promise<boolean> => {
-        socket!.write(buildWindowOnlyPacket(3, win)); // GetWindowAttributes
+        socket!.write(buildWindowOnlyPacket(3, win));
         const attrReply = await readX11Response(reader);
         if (!attrReply.ok || attrReply.packet.length < 27) return false;
         const mapState = attrReply.packet[26]!;
@@ -582,7 +540,6 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
         return propReply.packet.readUInt32LE(32) === params.pid;
       };
 
-      // Inspect direct root children (bare Xvfb) and 1 level of reparented frames (WM).
       const topChildren = await queryChildren(rootWindow);
       let inspected = 0;
       for (const win of topChildren) {
@@ -613,7 +570,6 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
       try {
         (socket as net.Socket).destroy();
       } catch {
-        // Ignore teardown errors.
       }
     }
   }

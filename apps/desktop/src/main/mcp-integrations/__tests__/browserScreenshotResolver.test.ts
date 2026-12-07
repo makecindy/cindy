@@ -153,7 +153,6 @@ describe('resolveBrowserScreenshot', () => {
       'Browser screenshot payload is invalid',
     );
 
-    // 合法 Base64,但内容既不是 PNG 也不是 JPEG 签名。
     const unknownMagic: BrowserControlResult = {
       ok: true,
       action: 'screenshot',

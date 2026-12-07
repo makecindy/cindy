@@ -8,13 +8,6 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-/**
- * AiVirtualDisplaySetting —— 「这台电脑」卡片内的「AI 独立虚拟屏」状态与控制入口。
- *
- * - 与远控临时适配比例（fitViewerDisplay）独立，管理持久的无头 / 扩展 AI 工作画布；
- * - 全部颜色走语义 Token，自动适配 Light / Dark 双模式；
- * - 监听主进程 `onChanged` 推送并在并发读取时合并为一次重读，不轮询。
- */
 export function AiVirtualDisplaySetting() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<AiVirtualDisplayStatus | null>(null);

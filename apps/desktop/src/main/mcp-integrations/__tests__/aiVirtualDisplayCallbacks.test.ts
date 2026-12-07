@@ -1,10 +1,3 @@
-/**
- * Tier: unit
- * Coverage: `createAiVirtualDisplayToolCallbacks` authorization re-verification across
- * queued local operations (`AiVirtualDisplayService` serialized queue) and remote
- * device-link `preSend` boundaries when task-action authorization is revoked (e.g. Plan
- * mode switch) or the active account boundary changes mid-flight.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { AI_VIRTUAL_DISPLAY_CHANNEL } from '@cindy/device-link';
 import {
@@ -75,7 +68,7 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     let stopAuthorized = true;
     let routeAuthorized = true;
     const guards = [
-      () => undefined, // start
+      () => undefined,
       () => {
         if (!stopAuthorized) throw new TaskActionAuthorizationError();
       },
@@ -95,7 +88,6 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     });
 
     const startPromise = callbacks.start({ callerSessionId: 'session-1' });
-    // Let start enter runExclusive and pause inside backend.create.
     await Promise.resolve();
     await Promise.resolve();
 
@@ -107,7 +99,6 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     });
     await Promise.resolve();
 
-    // User switches the task to Plan mode / revokes task authorization before queued turns run.
     stopAuthorized = false;
     routeAuthorized = false;
     createGate.resolve();
@@ -159,13 +150,10 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     });
     await Promise.resolve();
 
-    // Account switch starts while create is mid-flight and routeWindow is waiting in the queue.
     boundaryPending = true;
     ownerScope = 'account-b';
     createGate.resolve();
 
-    // Mid-flight start rolls back its newly created display without broadcasting active status,
-    // and queued routeWindow fails closed without executing.
     expect(await startPromise).toMatchObject({ ok: false, errorCode: 'OWNER_SCOPE_CHANGED' });
     expect(await queuedRoutePromise).toMatchObject({ ok: false, errorCode: 'OWNER_SCOPE_CHANGED' });
     expect(destroySpy).toHaveBeenCalledTimes(1);
@@ -216,7 +204,6 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
       captureRemoteControlTargetAccess: () => () => undefined,
     });
 
-    // 1. Confirm invokeRemote has been entered and suspended BEFORE revoking task authorization.
     const remoteStop = callbacks.stop({ callerSessionId: 'session-1', device: 'dev-remote' });
     await enteredInvoke.promise;
     expect(invokeRemote).toHaveBeenCalledTimes(1);
@@ -228,7 +215,6 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     });
     expect(sentFrames).toHaveLength(0);
 
-    // 2. Confirm invokeRemote has been entered and suspended BEFORE switching accounts.
     actionValid = true;
     enteredInvoke = Promise.withResolvers<void>();
     releaseSend = Promise.withResolvers<void>();
@@ -247,7 +233,6 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     });
     expect(sentFrames).toHaveLength(0);
 
-    // 3. When authorization stays intact through preSend, the remote call dispatches on AI_VIRTUAL_DISPLAY_CHANNEL.
     shouldHoldSend = false;
     enteredInvoke = Promise.withResolvers<void>();
     const okStop = await callbacks.stop({ callerSessionId: 'session-1', device: 'dev-remote' });

@@ -11,11 +11,6 @@ import {
   parseAiVirtualDisplayStatus,
 } from "../index.js";
 
-/**
- * Protects the same-account wire contract for AI virtual display management:
- * allowlist membership, bounded request validation, status parsing, and
- * graceful degradation when calling a legacy host that returns CHANNEL_NOT_ALLOWED.
- */
 describe("aiVirtualDisplay protocol", () => {
   it("registers the channel in REMOTE_INVOKE_ALLOWLIST with timeout, and never in PUSH_FORWARD_ALLOWLIST", () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(AI_VIRTUAL_DISPLAY_CHANNEL)).toBe(true);

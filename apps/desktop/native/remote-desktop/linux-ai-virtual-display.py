@@ -51,8 +51,6 @@ class AiVirtualDisplay:
     def __init__(self, run=command):
         self.run = run
         self.name = "CindyAI-" + uuid.uuid4().hex[:12]
-        # Dedicated workspace per virtual output instance so we never collide
-        # with or move a user's pre-existing workspace named "CindyAI".
         self.workspace_name = self.name
         self.created = False
 
@@ -129,8 +127,6 @@ class AiVirtualDisplay:
                     break
         if not target or not re.fullmatch(r"0x[a-f0-9]{1,16}", target.get("address", "")):
             return {"ok": False, "error": "VIRTUAL_DISPLAY_WINDOW_NOT_FOUND"}
-        # Ensure the AI workspace is bound to our headless monitor and move silently
-        # so the user's currently focused window/monitor never loses focus.
         ws_ref = f"name:{self.workspace_name}"
         move_reply = self.run(
             "dispatch",

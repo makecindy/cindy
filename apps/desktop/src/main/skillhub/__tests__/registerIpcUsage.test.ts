@@ -66,7 +66,6 @@ vi.mock('electron', () => ({
   },
 }));
 
-// Captures the remote Skills provider that registerSkillhubIpc publishes when relay is online.
 const registeredRemoteProviders = vi.hoisted(
   () => [] as Array<{ list?: (context: { controllerDeviceId: string }) => Promise<unknown> }>,
 );
@@ -79,7 +78,6 @@ vi.mock('../../device-link/remoteResourceRegistry', async (importOriginal) => ({
     },
   },
 }));
-// Remote access for that provider: control enabled, owner scope current, peer still authorized.
 vi.mock('../../device-link/settings-store.desktop', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../device-link/settings-store.desktop')>()),
   readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
@@ -313,7 +311,6 @@ describe('registerSkillhubIpc usage handlers', () => {
       expect(win.webContents.send).not.toHaveBeenCalled();
     }
 
-    // A window can navigate away between successive progress frames.
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([trusted] as never);
     isTrustedAppRendererWindow.mockReturnValue(false);
     publishServiceOptions.onProgress!(feedback);
@@ -332,8 +329,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     const builtInFile = path.join(builtInRoot, 'SKILL.md');
     fs.mkdirSync(builtInRoot, { recursive: true });
     fs.writeFileSync(builtInFile, '# Built in\n');
-    // Built-in protection compares the Main-owned physical root directly; it
-    // must not depend on generic discovery-root grant heuristics.
     isExistingSkillPathGranted.mockReturnValue(false);
     const { registerSkillhubIpc } = await import('../registerIpc');
     registerSkillhubIpc({
@@ -370,9 +365,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  // PR #12070 review: startup only warms the shared Skill preparation in the background, and
-  // that pass is rejected while a saved owner is restored. A scan must join the preparation
-  // before reading the built-in bundle, and a failed preparation must not hide the list.
   it.each([
     ['joins preparation before reading built-in Skills', false],
     ['still lists when preparation fails', true],
@@ -407,8 +399,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     );
   });
 
-  // PR #12070 review: the remote Skills list served to a phone or another computer reads the
-  // same built-in bundle, so it must join the same preparation before scanning.
   it('remote Skills list joins shared preparation before reading built-in Skills', async () => {
     const order: string[] = [];
     const { registerSkillhubIpc } = await import('../registerIpc');
@@ -437,7 +427,6 @@ describe('registerSkillhubIpc usage handlers', () => {
         .resolves.toMatchObject({ collectionId: 'skills' });
       expect(order).toEqual(['prepare', 'read-built-ins', 'scan']);
     } finally {
-      // Never let an unconsumed scan result leak into later cases.
       scanAllSkills.mockReset();
     }
   });
@@ -968,8 +957,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     )).resolves.toMatchObject({ success: false });
   });
 
-  // #15444: registered IPC must retain global/owned results while excluding denied roots.
-  // Existing ownership tests only exercised an all-or-nothing request. Unit tier, no external I/O.
   it.each([false, true])('reports denied roots without withholding available skills (mixed=%s)', async (mixed) => {
     const sender = { id: 44, on: vi.fn(), once: vi.fn() };
     const allowed = path.join(fixtureRoot, 'allowed');
@@ -1527,9 +1514,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
   });
 
-  // Unit regression: the real Windows dialog test can miss Number collisions.
-  // Keep that filesystem test; inject two distinct IDs that round to one Number
-  // through the production scan-to-IPC grant and native approval boundary.
   it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
     const original = fs.statSync;
     let inode = 9007199259163327n;

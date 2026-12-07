@@ -1,5 +1,3 @@
-/** Platform assembly for the shared service. */
-
 import {
   completeProviderGroupBindingCleanup,
   listProviderGroupBindingCleanups,

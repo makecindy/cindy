@@ -4,10 +4,6 @@ import { AiVirtualDisplayError } from './types';
 export const WINDOWS_VIRTUAL_DISPLAY_UNSUPPORTED_REASON =
   'AI virtual display on Windows requires a signed Virtual Display Driver (IDD) and is not supported yet; it is planned for a separate release.';
 
-/**
- * Windows extension point stub: explicitly fail-closed until a signed IDD
- * virtual display driver ships in a dedicated follow-up PR.
- */
 export class WindowsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   readonly platform = 'win32' as const;
 
@@ -40,6 +36,5 @@ export class WindowsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   }
 
   async destroy(): Promise<void> {
-    // Nothing allocated on Windows.
   }
 }

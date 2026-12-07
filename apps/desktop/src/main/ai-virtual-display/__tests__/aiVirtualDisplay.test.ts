@@ -51,10 +51,6 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-/**
- * Deterministic in-memory child process stub for macOS / Linux native helper tests.
- * No real child processes or wall-clock sleeps are used.
- */
 function createFakeHelper(
   onLine?: (line: string, emitOut: (obj: unknown) => void) => void,
   pid = 43210,
@@ -87,11 +83,6 @@ function createFakeHelper(
   return { proc, writes, emitOut };
 }
 
-/**
- * Protects persistent AI virtual display backends (macOS CoreGraphics, Linux Hyprland/Xvfb,
- * Windows unsupported stub), single-flight lifecycle serialization, non-focus-stealing window
- * routing, and same-account device-link dispatch isolation against shared-task guests.
- */
 describe('MacOsAiVirtualDisplayBackend', () => {
   it('creates an independent extended display, moves a window without stealing focus, and destroys cleanly', async () => {
     const displays = [
@@ -237,18 +228,15 @@ describe('MacOsAiVirtualDisplayBackend', () => {
 
     await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, vi.fn());
 
-    // Exact numeric CGWindowID selects window 202 rather than window 101 of the same PID.
     const moved = await backend.routeWindow({ pid: 4321, windowId: '202' });
     expect(moved.moved).toBe(true);
     expect(movedWindowId).toBe(202);
     expect(seenMoveCmds).toEqual([{ pid: 4321, windowId: 202 }]);
 
-    // Missing CGWindowID fails closed instead of falling back to window 101.
     await expect(backend.routeWindow({ pid: 4321, windowId: 'cg:999' })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND',
     });
 
-    // Non-numeric windowId (e.g. Hyprland hex address) is rejected before invoking the helper.
     await expect(backend.routeWindow({ pid: 4321, windowId: '0x222' })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_INVALID_PARAMS',
     });
@@ -291,11 +279,9 @@ describe('MacOsAiVirtualDisplayBackend', () => {
           } else if (cmd.op === 'move-window') {
             moveRequests.push({ pid: cmd.pid, reqId: cmd.reqId });
             if (cmd.pid === 111) {
-              // Hold reply so request A times out.
               return;
             }
             if (cmd.pid === 222) {
-              // Emit late reply for timed-out request A AND an untagged line before B's real failure.
               emit({ ok: true, moved: true, focusPreserved: true, reqId: moveRequests[0]!.reqId });
               emit({ ok: true, moved: true, focusPreserved: true });
               emit({ ok: false, error: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND', reqId: cmd.reqId });
@@ -313,20 +299,16 @@ describe('MacOsAiVirtualDisplayBackend', () => {
 
     await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, vi.fn());
 
-    // Request A times out.
     await expect(backend.routeWindow({ pid: 111 })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
     });
 
-    // An orphan late reply arriving between commands is drained silently.
     emitOutRef.emit?.({ ok: true, moved: true, reqId: moveRequests[0]!.reqId });
 
-    // Request B must receive its own WINDOW_NOT_FOUND reply, never A's late { moved: true }.
     await expect(backend.routeWindow({ pid: 222 })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND',
     });
 
-    // Request C continues to work cleanly on the same helper process.
     expect(await backend.routeWindow({ pid: 333 })).toMatchObject({ moved: true, displayId: '77' });
 
     await backend.destroy();
@@ -381,7 +363,6 @@ describe('MacOsAiVirtualDisplayBackend', () => {
     });
     expect(backend.getActiveDisplay()).toBeNull();
 
-    // Once unlocked, create succeeds and subsequent screen lock during routeWindow fails closed.
     lockCreate = false;
     const created = await backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn());
     expect(created.displayId).toBe('88');
@@ -420,7 +401,6 @@ describe('MacOsAiVirtualDisplayBackend', () => {
               emit({ ok: true, id: 91, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
             }
           });
-          // Simulate a wedged helper that ignores both stdin EOF and SIGTERM.
           vi.spyOn(helper.proc.stdin, 'end').mockImplementation(() => helper.proc.stdin);
           helper.proc.kill = vi.fn((signal?: NodeJS.Signals) => {
             signals.push(signal);
@@ -468,7 +448,6 @@ describe('MacOsAiVirtualDisplayBackend', () => {
       },
       getAllDisplays: () => displays,
       sleep: async () => {
-        // Simulate Electron enumerating the display right as the helper exits during the final sleep.
         displays.push({
           id: 92,
           bounds: { x: 1512, y: 0, width: 1280, height: 800 },
@@ -500,8 +479,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     const backend = new LinuxAiVirtualDisplayBackend({
       platform: 'linux',
       env: {},
-      // Note: xauth is NOT installed; Node writes the 0o600 binary Xauthority directly.
-      // python3 is installed for SO_PEERCRED verification of X11 socket peer identity.
       findExecutable: async (name) => (name === 'Xvfb' || name === 'python3' ? name : null),
       exists: async (target) => occupied.has(target),
       mkdtemp: async () => path.join('/tmp', 'cindy-xvfb-test'),
@@ -675,7 +652,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
               return;
             }
             if (cmd.pid === 222) {
-              // Emit stale reply for timed-out PID 111 first, then real reply for PID 222.
               emit({ ok: true, moved: true, focusPreserved: true, reqId: moveRequests[0]!.reqId });
               emit({ ok: false, error: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND', reqId: cmd.reqId });
               return;
@@ -746,7 +722,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
         removedA.push(target);
       },
       spawnProcess: () => {
-        // Winner binds :99 and takes ownership of /tmp/.X11-unix/X99 + /tmp/.X99-lock.
         existingPaths.add(x99Socket);
         existingPaths.add(x99Lock);
         socketOwners.set(x99Socket, 5001);
@@ -765,8 +740,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       platform: 'linux',
       env: {},
       findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
-      // Loser initially observes :99 as free during display allocation, then sees X99 exist
-      // (created by winner) during readiness polling while loserProc has not exited yet.
       exists: async (target) => existingPaths.has(target),
       mkdtemp: async () => '/tmp/cindy-xvfb-loser',
       writeFile: async () => undefined,
@@ -776,7 +749,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       spawnProcess: () => loserProc,
       verifyXvfbSocketOwner: async ({ pid, socketPath, lockPath }) => {
         loserPolls += 1;
-        // Even after several polls with X99 already present on disk, socket belongs to 5001 != 5002.
         if (loserPolls >= 2) {
           queueMicrotask(() => loserProc.emit('exit', 1));
         }
@@ -800,7 +772,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     }
     expect(winner.getLaunchDisplayEnv()?.serverPid).toBe(5001);
 
-    // Losing instance must fail closed, never publish :99, and clean up only its own auth dir.
     expect(loserRes.status).toBe('rejected');
     if (loserRes.status === 'rejected') {
       expect(loserRes.reason).toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
@@ -839,7 +810,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
         verifySocketOwner: async () => false,
       });
       expect(probed).toBe(false);
-      // Zero connections -> Xauthority cookie was never transmitted to the foreign socket.
       expect(onConnection).not.toHaveBeenCalled();
 
       if (process.platform === 'linux') {
@@ -870,14 +840,12 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     const server = net.createServer((sock) => {
       sock.on('data', (chunk) => {
         receivedBytes += chunk.length;
-        // Reject X11 auth immediately on positive control so probe terminates cleanly.
         sock.end(Buffer.from([0, 0, 11, 0, 0, 0, 0, 0]));
       });
     });
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
 
     try {
-      // Simulate TOCTOU: pre-check succeeded (true), but the connected peer belongs to a different PID.
       const mismatched = await hasViewableX11WindowForPid({
         display: ':99',
         xauthority: authFile,
@@ -888,11 +856,8 @@ describe('LinuxAiVirtualDisplayBackend', () => {
         ...(process.platform !== 'linux' ? { verifyConnectedPeer: async () => false } : {}),
       });
       expect(mismatched).toBe(false);
-      // Zero bytes written -> Xauthority cookie was never sent to the foreign peer!
       expect(receivedBytes).toBe(0);
 
-      // Positive control: when connected peer matches expectedServerPid, setup packet IS sent.
-      // Also verify SO_PEERCRED resolves python3 from standard system directories even under an empty PATH.
       const originalPath = process.env.PATH;
       process.env.PATH = '';
       try {
@@ -937,9 +902,7 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       },
       verifyXvfbSocketOwner: async () => {
         verifyCalls += 1;
-        // First call is inside the readiness loop; second call is the final pre-publish check.
         if (verifyCalls === 2) {
-          // Child exits asynchronously DURING the final owner check.
           spawnedChild?.emit('exit', 1);
         }
         return true;
@@ -970,7 +933,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
           const cmd = JSON.parse(line);
           if (cmd.op === 'create') {
             emit({ ok: true, id: 'hyprland:HEADLESS-9', x: 1920, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
-            // Simulate helper crashing immediately after emitting the create reply.
             helper.proc.emit('exit', 1);
           }
         }, 6200);
@@ -991,7 +953,6 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     const backend = new LinuxAiVirtualDisplayBackend({
       platform: 'linux',
       env: {},
-      // Minimal Linux host: only Xvfb is installed, python3 is absent.
       findExecutable: async (name) => (name === 'Xvfb' ? 'Xvfb' : null),
       exists: async (target) => occupied.has(target) || (spawned && target === path.join(socketDir, 'X99')),
       mkdtemp: async () => path.join(socketDir, 'auth'),
@@ -1029,13 +990,11 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       routeBrowserToDisplay: routeBrowserSpy,
     });
 
-    // Display creation still succeeds on Xvfb-only hosts.
     const created = await service.create({ width: 1280, height: 800 });
     expect(created.created).toBe(true);
     expect(created.status.active).toBe(true);
     expect(created.status.capabilities.routeBrowser).toBe(false);
 
-    // Browser routing fails closed with VIRTUAL_DISPLAY_DEPENDENCY_MISSING instead of misleading moved=false.
     await expect(service.routeWindow({ target: 'browser' })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
       message: expect.stringMatching(/python3/i),
@@ -1191,18 +1150,15 @@ describe('AiVirtualDisplayService', () => {
     };
     const service = new AiVirtualDisplayService(backend);
 
-    // An independent authorized create holds the serialized queue while a remote controller queues mutations.
     const createPromise = service.handleRequest({ op: 'create' });
     await createStarted.promise;
 
-    // Enqueue route-window and destroy while the controller is still authorized.
     const queuedRoute = service.handleRequest(
       { op: 'route-window', target: 'window', pid: 4242 },
       { assertAuthorized },
     );
     const queuedDestroy = service.handleRequest({ op: 'destroy' }, { assertAuthorized });
 
-    // Revoke controller while create is still in flight.
     authorized = false;
     createGate.resolve();
 
@@ -1220,7 +1176,6 @@ describe('AiVirtualDisplayService', () => {
   });
 
   it('aborts and cleans up Xvfb, Hyprland, and macOS display creation when authorization is revoked mid-startup', async () => {
-    // 1. Linux Xvfb: suspend during Xauthority write, revoke authorization, release -> 0 subprocesses, auth dir removed, no active display or status broadcast.
     const writeStarted = Promise.withResolvers<void>();
     const writeGate = Promise.withResolvers<void>();
     const xvfbSpawn = vi.fn();
@@ -1271,7 +1226,6 @@ describe('AiVirtualDisplayService', () => {
     expect(xvfbService.getActiveDisplay()).toBeNull();
     expect(xvfbOnChanged).not.toHaveBeenCalled();
 
-    // 2. Linux Hyprland: revoke while waiting for helper create reply -> helper torn down cleanly, no active display or broadcast.
     const hyprCmdReceived = Promise.withResolvers<void>();
     let emitHyprReply: ((obj: unknown) => void) | undefined;
     let hyprReqId: number | undefined;
@@ -1334,7 +1288,6 @@ describe('AiVirtualDisplayService', () => {
     expect(hyprService.getActiveDisplay()).toBeNull();
     expect(hyprOnChanged).not.toHaveBeenCalled();
 
-    // 3. macOS: revoke while waiting for helper create reply -> helper torn down cleanly, no active display or broadcast.
     const macCmdReceived = Promise.withResolvers<void>();
     let emitMacReply: ((obj: unknown) => void) | undefined;
     let macReqId: number | undefined;
@@ -1405,7 +1358,6 @@ describe('AiVirtualDisplayService', () => {
       useRealProfile: true,
     };
 
-    // Ignores foreign process on port 18800 and resolves verified PID on relocated port 18801.
     const resolvedPid = await resolveManagedBrowserPid(relocatedIdentity, {
       readProfileOwnerPid: () => null,
       findPortOwners: async (port) => (port === 18801 ? [8001, 8002] : [7000]),
@@ -1449,7 +1401,6 @@ describe('AiVirtualDisplayService', () => {
     };
     const launchEnv = { DISPLAY: ':99', XAUTHORITY: '/tmp/cindy-xvfb-1/Xauthority' };
 
-    // Honest moved: false when no browser is running (and never leaks XAUTHORITY path).
     const notRunning = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
       launchEnv,
@@ -1464,7 +1415,6 @@ describe('AiVirtualDisplayService', () => {
     expect(notRunning.x11Display).toBe(':99');
     expect(notRunning.detail).not.toContain('/tmp/cindy-xvfb-1/Xauthority');
 
-    // Honest moved: false when running browser is on the physical :0 display.
     const wrongDisplay = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
       launchEnv,
@@ -1478,7 +1428,6 @@ describe('AiVirtualDisplayService', () => {
     );
     expect(wrongDisplay.moved).toBe(false);
 
-    // Env matches, but no verified viewable X11 window -> moved: false.
     const envOnlyXvfb = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
       launchEnv,
@@ -1494,7 +1443,6 @@ describe('AiVirtualDisplayService', () => {
     );
     expect(envOnlyXvfb.moved).toBe(false);
 
-    // Honest moved: true ONLY when DISPLAY, XAUTHORITY, AND a viewable X11 window on :99 are all confirmed.
     const verifiedXvfb = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
       launchEnv,
@@ -1511,9 +1459,6 @@ describe('AiVirtualDisplayService', () => {
     expect(verifiedXvfb.moved).toBe(true);
     expect(verifiedXvfb.x11Display).toBe(':99');
 
-    // Real Linux Chrome 157 clears DISPLAY and XAUTHORITY from main-process /proc/<pid>/environ:
-    // must still fail closed (moved: false) before a viewable X11 window exists on :99,
-    // and return moved: true once the isolated X11 probe proves viewable window ownership on :99.
     const clearedEnvNoWindow = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
       launchEnv,
@@ -1544,7 +1489,6 @@ describe('AiVirtualDisplayService', () => {
     expect(clearedEnvVerifiedWindow.moved).toBe(true);
     expect(clearedEnvVerifiedWindow.x11Display).toBe(':99');
 
-    // Missing launchEnv XAUTHORITY fails closed without attempting an unauthenticated X11 probe.
     const probeSpy = vi.fn(async () => true);
     const missingAuth = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
@@ -1577,7 +1521,6 @@ describe('AiVirtualDisplayService', () => {
       createdAt: 1,
     };
 
-    // Missing managedUserDataDir must fail closed and never accept an unverified port owner.
     expect(
       await resolveManagedBrowserPid(
         {
@@ -1592,8 +1535,6 @@ describe('AiVirtualDisplayService', () => {
       ),
     ).toBeNull();
 
-    // Port-fallback candidate whose profile ownership cannot be proven (e.g. Darwin flat ps
-    // string without matching launch-time owner proof) must fail closed without calling routeWindow.
     const fallbackVerifySpy = vi.fn(() => false);
     await expect(
       routeManagedBrowserToVirtualDisplay(
@@ -1637,7 +1578,6 @@ describe('AiVirtualDisplayService', () => {
     ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND' });
     expect(routeWindowSpy).not.toHaveBeenCalled();
 
-    // Authorization revoked while findPortOwners is awaiting must abort before backend.routeWindow.
     let authorized = true;
     const lookupGate = Promise.withResolvers<number[]>();
     const assertAuthorized = () => {
@@ -1679,7 +1619,7 @@ describe('AiVirtualDisplayService', () => {
       const name = Buffer.from('MIT-MAGIC-COOKIE-1', 'utf8');
       const out = Buffer.alloc(2 + 2 + addr.length + 2 + num.length + 2 + name.length + 2 + data.length);
       let off = 0;
-      out.writeUInt16BE(256, off); off += 2; // FamilyLocal
+      out.writeUInt16BE(256, off); off += 2;
       out.writeUInt16BE(addr.length, off); off += 2; addr.copy(out, off); off += addr.length;
       out.writeUInt16BE(num.length, off); off += 2; num.copy(out, off); off += num.length;
       out.writeUInt16BE(name.length, off); off += 2; name.copy(out, off); off += name.length;
@@ -1717,13 +1657,12 @@ describe('AiVirtualDisplayService', () => {
               conn.write(fail);
               return;
             }
-            // Minimal X11 Success Setup reply: 8-byte header + 32-byte body + 4-byte root window.
             const body = Buffer.alloc(36);
-            body[20] = 1; // numScreens = 1
-            body[21] = 0; // numFormats = 0
-            body.writeUInt32LE(0x100, 32); // root window = 0x100
+            body[20] = 1;
+            body[21] = 0;
+            body.writeUInt32LE(0x100, 32);
             const head = Buffer.alloc(8);
-            head[0] = 1; // Success
+            head[0] = 1;
             head.writeUInt16LE(body.length / 4, 6);
             conn.write(Buffer.concat([head, body]));
             continue;
@@ -1735,13 +1674,11 @@ describe('AiVirtualDisplayService', () => {
           buf = buf.subarray(reqBytes);
           const opcode = req[0]!;
           if (opcode === 16) {
-            // InternAtom(_NET_WM_PID) -> atom 420
             const reply = Buffer.alloc(32);
             reply[0] = 1;
             reply.writeUInt32LE(420, 8);
             conn.write(reply);
           } else if (opcode === 15) {
-            // QueryTree
             const parent = req.readUInt32LE(4);
             const kids = parent === 0x100 ? windowsOnDisplay.map((w) => w.id) : [];
             const reply = Buffer.alloc(32 + kids.length * 4);
@@ -1751,7 +1688,6 @@ describe('AiVirtualDisplayService', () => {
             kids.forEach((id, idx) => reply.writeUInt32LE(id, 32 + idx * 4));
             conn.write(reply);
           } else if (opcode === 3) {
-            // GetWindowAttributes
             const win = req.readUInt32LE(4);
             const entry = windowsOnDisplay.find((w) => w.id === win);
             const reply = Buffer.alloc(44);
@@ -1760,7 +1696,6 @@ describe('AiVirtualDisplayService', () => {
             reply[26] = entry?.mapState ?? 0;
             conn.write(reply);
           } else if (opcode === 20) {
-            // GetProperty(_NET_WM_PID)
             const win = req.readUInt32LE(4);
             const entry = windowsOnDisplay.find((w) => w.id === win);
             if (!entry) {
@@ -1770,10 +1705,10 @@ describe('AiVirtualDisplayService', () => {
             } else {
               const reply = Buffer.alloc(36);
               reply[0] = 1;
-              reply[1] = 32; // format = 32
-              reply.writeUInt32LE(1, 4); // 1 extra word
-              reply.writeUInt32LE(6, 8); // CARDINAL
-              reply.writeUInt32LE(1, 16); // valueLen = 1
+              reply[1] = 32;
+              reply.writeUInt32LE(1, 4);
+              reply.writeUInt32LE(6, 8);
+              reply.writeUInt32LE(1, 16);
               reply.writeUInt32LE(entry.pid, 32);
               conn.write(reply);
             }
@@ -1807,25 +1742,21 @@ describe('AiVirtualDisplayService', () => {
           hasViewableX11WindowForPid({ ...p, socketPath }),
       };
 
-      // 1. Browser process matches env, but has NO window yet -> moved: false.
       windowsOnDisplay = [];
       expect(
         (await routeManagedBrowserToVirtualDisplay(xvfbDisplay, launchEnv, {}, baseRoutingDeps)).moved,
       ).toBe(false);
 
-      // 2. Browser window is unmapped/closed (mapState = 0) -> moved: false.
       windowsOnDisplay = [{ id: 0x201, mapState: 0, pid: 8002 }];
       expect(
         (await routeManagedBrowserToVirtualDisplay(xvfbDisplay, launchEnv, {}, baseRoutingDeps)).moved,
       ).toBe(false);
 
-      // 3. Viewable window belongs to another PID -> moved: false.
       windowsOnDisplay = [{ id: 0x202, mapState: 2, pid: 9999 }];
       expect(
         (await routeManagedBrowserToVirtualDisplay(xvfbDisplay, launchEnv, {}, baseRoutingDeps)).moved,
       ).toBe(false);
 
-      // 4. Viewable window carrying _NET_WM_PID === 8002 -> moved: true.
       windowsOnDisplay = [{ id: 0x203, mapState: 2, pid: 8002 }];
       const confirmed = await routeManagedBrowserToVirtualDisplay(
         xvfbDisplay,
@@ -1926,7 +1857,6 @@ describe('AiVirtualDisplayService', () => {
       remoteWorkingDirRejectionToIpcError: () => ({ code: 'PERMISSION_DENIED', message: 'denied' }),
     });
 
-    // Shared-task guest and provider-share guest must be rejected and never reach requestAiVirtualDisplay.
     const sharedGuest = sharedTaskGuestPeer('task-1', 'member-1', 'guest-dev-1');
     const guestResult = await dispatch.runInvoke(sharedGuest, {
       channel: AI_VIRTUAL_DISPLAY_CHANNEL,
@@ -1943,7 +1873,6 @@ describe('AiVirtualDisplayService', () => {
     expect(shareGuestResult.ok).toBe(false);
     expect(requestAiVirtualDisplay).not.toHaveBeenCalled();
 
-    // Same-account controller succeeds cleanly.
     const ownerResult = await dispatch.runInvoke('same-account-device-1', {
       channel: AI_VIRTUAL_DISPLAY_CHANNEL,
       args: [{ op: 'status' }],
@@ -1955,12 +1884,6 @@ describe('AiVirtualDisplayService', () => {
   });
 });
 
-/**
- * Target-computer entry regression (tier: unit).
- * Protects against stale queued or mid-flight remote virtual-display mutations
- * surviving a remote-control off/on toggle or per-controller revoke/re-authorize
- * cycle while an earlier operation occupies AiVirtualDisplayService's serial queue.
- */
 describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
   function createHarness() {
     const settings = {
@@ -2105,11 +2028,9 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     const h = createHarness();
     const createHold = h.holdNextCreate();
 
-    // Hold the serialized queue with an in-flight create.
     const createPromise = h.service.create({ width: 1280, height: 800 });
     await createHold.entered;
 
-    // Enqueue old remote requests under the original authorization.
     const staleRoutePromise = h.handleRemote('peer-a', {
       op: 'route-window',
       target: 'window',
@@ -2117,13 +2038,11 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     });
     const staleDestroyPromise = h.handleRemote('peer-a', { op: 'destroy' });
 
-    // Disable remote control, then re-enable it before the queue drains.
     h.settings.remoteControlEnabled = false;
     h.access.syncRemoteControlAccessGeneration();
     h.settings.remoteControlEnabled = true;
     h.access.syncRemoteControlAccessGeneration();
 
-    // Release the queue and verify both stale requests are fenced without touching the backend.
     createHold.release();
     const [created, staleRoute, staleDestroy] = await Promise.all([
       createPromise,
@@ -2142,7 +2061,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     expect(h.routeWindowSpy).not.toHaveBeenCalled();
     expect(h.destroySpy).not.toHaveBeenCalled();
 
-    // Fresh requests issued under the restored authorization succeed normally.
     const freshRoute = await h.handleRemote('peer-a', {
       op: 'route-window',
       target: 'window',
@@ -2183,7 +2101,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       pid: 6161,
     });
 
-    // Revoke peer-a and re-authorize it before the queue drains.
     h.settings.revokedControllers = ['peer-a'];
     h.access.bumpDeviceAccessGeneration('peer-a');
     h.settings.revokedControllers = [];
@@ -2216,7 +2133,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     });
     expect(h.destroySpy).not.toHaveBeenCalled();
 
-    // Fresh requests issued by peer-a after re-authorization execute normally.
     const freshPeerARoute = await h.handleRemote('peer-a', {
       op: 'route-window',
       target: 'window',
@@ -2249,7 +2165,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     });
     await probeHold.entered;
 
-    // Interrupt and restore remote control while probe() is in flight.
     h.settings.remoteControlEnabled = false;
     h.access.syncRemoteControlAccessGeneration();
     h.settings.remoteControlEnabled = true;
@@ -2275,13 +2190,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     expect(h.routeBrowserSpy).toHaveBeenCalledTimes(1);
   });
 
-  /**
-   * Cross-instance regression (tier: unit).
-   * Uses two independent DeviceLinkSettingsStore + RemoteControlAccess instances sharing the
-   * same settings directory on disk, verifying that a passive instance's disable->re-enable or
-   * revoke->restore cycle fences queued work in the connection-holding instance without relying
-   * on an intermediate snapshot or harming unaffected peers.
-   */
   it('fences queued requests across two independent instances after remote control is disabled and re-enabled externally', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-cross-global-'));
     try {
@@ -2323,8 +2231,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       });
       const staleDestroyPromise = handleRemoteHolder('peer-a', { op: 'destroy' });
 
-      // Passive instance disables and immediately re-enables remote control on shared disk;
-      // the holder never sees the intermediate `remoteControlEnabled: false` snapshot.
       await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
       accessExternal.syncRemoteControlAccessGeneration();
       await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', true);
@@ -2348,7 +2254,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       expect(h.routeWindowSpy).not.toHaveBeenCalled();
       expect(h.destroySpy).not.toHaveBeenCalled();
 
-      // Fresh requests issued under the restored authorization succeed cleanly.
       const freshRoute = await handleRemoteHolder('peer-a', {
         op: 'route-window',
         target: 'window',
@@ -2419,8 +2324,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         pid: 9001,
       });
 
-      // Passive instance revokes and immediately restores peer-a on shared disk;
-      // the holder never sees peer-a in `revokedControllers`.
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
       accessExternal.bumpDeviceAccessGeneration('peer-a');
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
@@ -2456,7 +2359,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       });
       expect(h.destroySpy).not.toHaveBeenCalled();
 
-      // Fresh requests issued by peer-a after restore succeed cleanly.
       const freshPeerARoute = await handleRemoteHolder('peer-a', {
         op: 'route-window',
         target: 'window',
@@ -2597,12 +2499,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     return { ...fake, dispatch, poller, unwire };
   }
 
-  /**
-   * Real link-admission + owner-poll regression (tier: unit).
-   * Verifies that a delayed owner poll after an external global off->on toggle drops only
-   * pre-revocation links and fences pre-revocation queued work, while preserving a newly
-   * admitted link established after restore.
-   */
   it('preserves a newly restored link on owner poll after global external off->on while dropping stale links and fencing old work', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-link-global-'));
     try {
@@ -2633,7 +2529,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
 
       try {
         poller.refreshBaseline();
-        // Admit peer-old before the external global toggle.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-old', id: 'open-old-1', payload: {} });
         expect(sendLinkAccept).toHaveBeenCalledWith('peer-old', 'open-old-1', expect.any(Object));
         expect(dispatch.getActiveControllers().map((c) => c.deviceId)).toContain('peer-old');
@@ -2647,16 +2542,13 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           args: [{ op: 'route-window', target: 'window', pid: 1001 }],
         });
 
-        // External instance disables and immediately re-enables remote control.
         await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
         await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', true);
 
-        // Before the owner poll runs, peer-new connects under the restored authorization.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-new', id: 'open-new-1', payload: {} });
         expect(sendLinkAccept).toHaveBeenCalledWith('peer-new', 'open-new-1', expect.any(Object));
         expect(dispatch.getActiveControllers().map((c) => c.deviceId)).toContain('peer-new');
 
-        // Delayed owner poll runs now: must close peer-old, but MUST NOT close peer-new!
         poller.poll();
         expect(closeLink).toHaveBeenCalledWith('peer-old', 'toggle-off', 'inbound');
         expect(closeLink).not.toHaveBeenCalledWith('peer-new', expect.anything(), expect.anything());
@@ -2673,7 +2565,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         expect(h.routeWindowSpy).not.toHaveBeenCalled();
 
-        // peer-new continues working over its restored connection without needing another reconnect.
         const freshWork = await dispatch.runInvoke('peer-new', {
           channel: AI_VIRTUAL_DISPLAY_CHANNEL,
           args: [{ op: 'route-window', target: 'window', pid: 1002 }],
@@ -2745,7 +2636,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           args: [{ op: 'route-window', target: 'window', pid: 2002 }],
         });
 
-        // External instance revokes and immediately restores both peer-a and peer-c (peer-b untouched).
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [
           ...ids,
           'peer-a',
@@ -2755,10 +2645,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ids.filter((id) => id !== 'peer-a' && id !== 'peer-c'),
         );
 
-        // Before the owner poll runs, peer-a establishes a fresh restored link; peer-c does NOT.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-2', payload: {} });
 
-        // Owner poll runs: must drop stale peer-c, and MUST keep restored peer-a & neighbor peer-b alive.
         poller.poll();
         expect(closeLink).toHaveBeenCalledWith('peer-c', 'revoked', 'inbound');
         expect(closeLink).not.toHaveBeenCalledWith('peer-a', expect.anything(), expect.anything());
@@ -2789,7 +2677,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           title: undefined,
         });
 
-        // Restored peer-a's fresh request over its newly admitted link succeeds.
         const freshPeerAWork = await dispatch.runInvoke('peer-a', {
           channel: AI_VIRTUAL_DISPLAY_CHANNEL,
           args: [{ op: 'route-window', target: 'window', pid: 2003 }],
@@ -2811,12 +2698,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Small-capacity history compaction regression (tier: unit).
-   * Verifies that evicting per-controller revocation entries advances `controllerRevocationFloor`
-   * (conservatively fencing pre-compaction unverifiable grants) and that subsequent revocations
-   * of an evicted device receive strictly higher versions from `controllerRevocationSeq`.
-   */
   it('allocates strictly monotonic versions and fences pre-compaction grants after small-capacity eviction', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-evict-'));
     try {
@@ -2845,7 +2726,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
       });
 
-      // Cycle 1: peer-a enqueues work before compaction, then is revoked, restored, and evicted.
       const createHold1 = h.holdNextCreate();
       const createPromise1 = h.service.create({ width: 1280, height: 800 });
       await createHold1.entered;
@@ -2876,7 +2756,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       });
       expect(h.routeWindowSpy).not.toHaveBeenCalled();
 
-      // Fresh request after compaction observes the raised floor and succeeds.
       const postCompactionFresh = await handleRemoteHolder('peer-a', {
         op: 'route-window',
         target: 'window',
@@ -2888,7 +2767,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         result: { moved: true, displayId: 'vd-1' },
       });
 
-      // Cycle 2: peer-a (previously evicted!) is revoked again -> receives monotonic seq=4 (never 1).
       await h.service.destroy();
       const createHold2 = h.holdNextCreate();
       const createPromise2 = h.service.create({ width: 1280, height: 800 });
@@ -2916,9 +2794,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         ok: false,
         errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
       });
-      expect(h.routeWindowSpy).toHaveBeenCalledTimes(1); // still only pid 3002
+      expect(h.routeWindowSpy).toHaveBeenCalledTimes(1);
 
-      // Fresh request after second restore succeeds cleanly.
       const freshAfterSecondRestore = await handleRemoteHolder('peer-a', {
         op: 'route-window',
         target: 'window',
@@ -2939,13 +2816,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Offline reconnect + cross-instance revoke/restore + delayed poll regression (tier: unit).
-   * Verifies that retained reconnect backlog (remembered subscriptions, offline push queue,
-   * pending invoke result outbox) carries its admitted revocation version across ordinary
-   * disconnect, is purged BEFORE admitting/flushing on reconnect after a cross-instance
-   * revoke->restore, and the newly restored link stays alive across the subsequent owner poll.
-   */
   it('purges pre-revocation offline backlog on reconnect after ordinary disconnect + cross-instance revoke->restore while preserving the new link on later poll', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-offline-reconnect-'));
     try {
@@ -2976,11 +2846,9 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
 
       try {
         poller.refreshBaseline();
-        // Legacy peer connects (subscribes to wildcard '*') under version 0.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-1', payload: {} });
         expect(sendLinkAccept).toHaveBeenCalledWith('peer-a', 'open-a-1', expect.any(Object));
 
-        // Force an invoke result into remoteInvokeResultOutbox (transient send failure).
         client.sendInvokeResult.mockImplementationOnce(() => {
           throw new Error('BACKPRESSURE');
         });
@@ -2995,18 +2863,15 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           expect(dispatch.__testing.remoteInvokeResultOutboxSize()).toBe(1);
         });
 
-        // Ordinary disconnect: removes acceptedLinkControllers entry, retains backlog.
         dispatch.handleControllerOffline('peer-a');
         expect(dispatch.getActiveControllers().map((c) => c.deviceId)).not.toContain('peer-a');
 
-        // Push while offline: lands in offlinePushQueue for peer-a's remembered subscription.
         dispatch.pushToTopicSubscribers('maker:event', {
           sessionId: 'sess-pre-revoke',
           event: { type: 'text', text: 'pre-revoke-secret' },
         });
         expect(dispatch.__testing.queuedPushesFor('peer-a').length).toBeGreaterThan(0);
 
-        // Passive instance revokes and immediately restores peer-a before any owner poll runs.
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
           ids.filter((id) => id !== 'peer-a'),
@@ -3015,8 +2880,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         client.sendInvokeResult.mockClear();
         client.sendPush.mockClear();
 
-        // Peer reconnects BEFORE poller.poll(): must purge pre-revocation outbox & offline pushes
-        // BEFORE accepting/flushing, and never deliver any pre-revocation data.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-2', payload: {} });
         expect(sendLinkAccept).toHaveBeenCalledWith('peer-a', 'open-a-2', expect.any(Object));
         expect(dispatch.__testing.remoteInvokeResultOutboxSize()).toBe(0);
@@ -3024,12 +2887,10 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         expect(client.sendInvokeResult).not.toHaveBeenCalled();
         expect(client.sendPush).not.toHaveBeenCalled();
 
-        // Subsequent owner poll MUST preserve the newly restored link.
         poller.poll();
         expect(closeLink).not.toHaveBeenCalledWith('peer-a', expect.anything(), expect.anything());
         expect(dispatch.getActiveControllers().map((c) => c.deviceId)).toContain('peer-a');
 
-        // Fresh work over the restored link succeeds cleanly.
         const freshStatus = await dispatch.runInvoke('peer-a', {
           channel: AI_VIRTUAL_DISPLAY_CHANNEL,
           args: [{ op: 'status' }],
@@ -3043,13 +2904,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * In-memory observation/bump eviction regression (tier: unit).
-   * Verifies that filling and evicting remoteControlAccessCore's in-memory per-device table
-   * while a virtual-display request is queued NEVER causes a revoked-then-restored device's
-   * generation to compare equal on dequeue — for both persisted cross-instance revocations
-   * and pure in-memory revocations.
-   */
   it('fences queued virtual-display requests even after in-memory device generation table eviction', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-mem-evict-'));
     try {
@@ -3081,14 +2935,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const createPromise = h.service.create({ width: 1280, height: 800 });
       await createHold.entered;
 
-      // peer-a enqueues work under generation 0.
       const staleQueuedPromise = handleRemoteHolder('peer-a', {
         op: 'route-window',
         target: 'window',
         pid: 4001,
       });
 
-      // Flood both idle reads and explicit local bumps well past deviceGenerationLimit (2).
       for (let i = 0; i < 6; i++) {
         accessHolder.deviceAccessGeneration(`idle-${i}`);
       }
@@ -3096,7 +2948,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       accessHolder.bumpDeviceAccessGeneration('other-2');
       accessHolder.bumpDeviceAccessGeneration('other-3');
 
-      // Passive instance revokes and immediately restores peer-a on shared disk (persisted version 1).
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
         ids.filter((id) => id !== 'peer-a'),
@@ -3110,7 +2961,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       });
       expect(h.routeWindowSpy).not.toHaveBeenCalled();
 
-      // Fresh request after restore succeeds cleanly.
       const freshResult = await handleRemoteHolder('peer-a', {
         op: 'route-window',
         target: 'window',
@@ -3122,7 +2972,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         result: { moved: true, displayId: 'vd-1' },
       });
 
-      // Also verify pure in-memory revocation followed by in-memory eviction of peer-a's entry.
       const memSettings = {
         agentNetEnabled: true,
         agentNetOnlyEncrypted: false,
@@ -3157,7 +3006,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         pid: 4003,
       });
 
-      // Bump peer-a locally, then evict peer-a's in-memory entry by bumping 2 other devices.
       accessMem.bumpDeviceAccessGeneration('peer-a');
       accessMem.bumpDeviceAccessGeneration('evict-1');
       accessMem.bumpDeviceAccessGeneration('evict-2');
@@ -3185,15 +3033,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Real reliable-transport pending-frame retirement regression (tier: unit).
-   * Uses two real DeviceLinkClient instances over an in-memory WebSocket relay
-   * wired to real createInboundDispatch: drops a pre-revocation invoke-result on
-   * the wire so it remains unacknowledged in the host's reliable pending queue,
-   * then performs a cross-instance revoke->restore and reconnects via openLink.
-   * Verifies the pre-revocation reply is NEVER replayed over the restored link
-   * while a fresh request succeeds end-to-end.
-   */
   it('retires unacknowledged inbound reliable-transport pending replies on reconnect after cross-instance revoke->restore', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-reliable-retire-'));
     try {
@@ -3394,8 +3233,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         await ctrlClient.openLink('host', linkOpenPayload);
 
-        // Drop host->ctrl invoke-result on the wire so the reply stays unacknowledged in
-        // hostRawClient's real reliable-transport pending queue behind routeSessionPeers.
         relay.dropHostInvokeResults = true;
         const preRevokeInvoke = ctrlClient.invoke(
           'host',
@@ -3405,24 +3242,20 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         await expect(preRevokeInvoke).rejects.toThrow();
         expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBeGreaterThan(0);
 
-        // Ordinary disconnect on controller + host offline notice.
         dispatch.handleControllerOffline('ctrl');
         relay.sockets.get('ctrl')?.close();
 
-        // External instance revokes and immediately restores 'ctrl'.
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'ctrl']);
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
           ids.filter((id) => id !== 'ctrl'),
         );
 
-        // Reconnect ctrl with delivery restored and re-open link through routeSessionPeers.
         relay.deliveredToCtrl.length = 0;
         relay.dropHostInvokeResults = false;
         await vi.waitFor(() => expect(ctrlClient.getStatus()).toBe('online'));
         await ctrlClient.openLink('host', linkOpenPayload);
         expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBe(0);
 
-        // Allow any reliable recovery replay pass to flush: must contain ZERO pre-revocation invoke-result frames.
         await new Promise<void>((resolve) => setImmediate(resolve));
         await new Promise<void>((resolve) => setImmediate(resolve));
         const replayedInvokeResults = relay.deliveredToCtrl.filter(
@@ -3430,7 +3263,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         );
         expect(replayedInvokeResults).toEqual([]);
 
-        // Fresh request over the restored real reliable link succeeds cleanly.
         const freshReply = await ctrlClient.invoke('host', {
           channel: AI_VIRTUAL_DISPLAY_CHANNEL,
           args: [{ op: 'status' }],
@@ -3446,11 +3278,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Background outbox retry fencing regression (tier: unit).
-   * Covers both the direct retry branch and the async Bot-authorization retry branch
-   * when an external revoke->restore happens before the queued reply is retried.
-   */
   it('drops stale outbox entries on both direct and async-Bot background retry after external revoke->restore', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-outbox-retry-'));
     try {
@@ -3477,7 +3304,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
       });
 
-      // 1) Direct retry branch.
       {
         const { client, dispatch, unwire } = createHolderDispatchAndPoller(
           storeHolder,
@@ -3514,7 +3340,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         }
       }
 
-      // 2) Async Bot-authorization retry branch.
       {
         let releaseBotAuth!: () => void;
         let markBotAuthEntered!: () => void;
@@ -3606,7 +3431,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           dispatch.__testing.flushRemoteInvokeResultOutbox();
           await botAuthEntered;
 
-          // While authorizeRemoteBotResult is awaiting, external instance revokes & restores peer-a.
           await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
           await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
             ids.filter((id) => id !== 'peer-a'),
@@ -3626,12 +3450,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Restore -> reconnect -> ordinary disconnect -> delayed poll -> reconnect regression (tier: unit).
-   * Verifies that a delayed owner poll does NOT purge post-restore retained backlog (outbox results,
-   * offline pushes, remembered subscriptions) when the controller disconnected normally after
-   * re-admitting under the restored version.
-   */
   it('preserves post-restore offline backlog across delayed owner poll in restore->reconnect->disconnect->poll->reconnect flow', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-post-restore-offline-'));
     try {
@@ -3662,13 +3480,11 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
 
       try {
         poller.refreshBaseline();
-        // External revoke + restore advances peer-a to version 1 before any poll runs.
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
           ids.filter((id) => id !== 'peer-a'),
         );
 
-        // 1. Reconnect under restored version 1 and accumulate a post-restore outbox reply.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-restored-1', payload: {} });
         expect(sendLinkAccept).toHaveBeenCalledWith('peer-a', 'open-restored-1', expect.any(Object));
         client.sendInvokeResult.mockImplementationOnce(() => {
@@ -3685,7 +3501,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           expect(dispatch.__testing.remoteInvokeResultOutboxSize()).toBe(1);
         });
 
-        // 2. Ordinary disconnect BEFORE the first owner poll runs, plus a post-restore offline push.
         dispatch.handleControllerOffline('peer-a');
         dispatch.pushToTopicSubscribers('maker:event', {
           sessionId: 'sess-post-restore',
@@ -3693,13 +3508,11 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         expect(dispatch.__testing.queuedPushesFor('peer-a').length).toBeGreaterThan(0);
 
-        // 3. Delayed owner poll runs: peer-a's retained version is ALREADY 1, so poll MUST NOT purge!
         poller.poll();
         expect(closeLink).not.toHaveBeenCalledWith('peer-a', expect.anything(), expect.anything());
         expect(dispatch.__testing.remoteInvokeResultOutboxSize()).toBe(1);
         expect(dispatch.__testing.queuedPushesFor('peer-a').length).toBeGreaterThan(0);
 
-        // 4. Second reconnect delivers BOTH the post-restore invoke result AND the post-restore push.
         client.sendInvokeResult.mockClear();
         client.sendPush.mockClear();
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-restored-2', payload: {} });
@@ -3721,17 +3534,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Reliable-transport retirement when invoke or subscribe observes restore BEFORE link-open
-   * through production routeSessionPeers + RoutedDeviceLinkClient wiring (tier: unit).
-   * - 生产入口与可观察结果：经真实 routeSessionPeers(RoutedDeviceLinkClient, AgentNetSessionLinks) +
-   *   wireInboundDispatch，先由 invoke 或 subscribe 观测到跨进程撤销→恢复时，当场清退底层未确认可靠帧，
-   *   不提前写新版本漏清可靠层；随后 link-open 零重放旧结果且新请求正常完成。
-   * - Bug／规则依据：PR #15378 review 6188138806 #1/#2。
-   * - 现有覆盖缺口：此前仅覆盖 link-open 首个到达恢复，未覆盖 invoke/subscribe 先于 link-open 观测到恢复。
-   * - 最小失败输入：丢弃撤权前 invoke-result 使 hostRawClient 可靠发送队列深度 > 0，普通断线并跨进程撤销→恢复，
-   *   在 link-open 前先发一条 restored invoke 或 subscribe，再重开 link-open。
-   */
   it.each(['invoke', 'subscribe'] as const)(
     'retires stale reliable pending frames through routeSessionPeers when %s observes restore before link-open',
     async (firstArrival) => {
@@ -3941,7 +3743,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           });
           await ctrlClient.openLink('host', linkOpenPayload);
 
-          // Drop the pre-revocation invoke-result so it remains pending in hostRawClient.
           relay.dropHostInvokeResults = true;
           await expect(
             ctrlClient.invoke('host', { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] }, 150),
@@ -3950,7 +3751,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           expect(relay.droppedHostInvokeResultIds.length).toBeGreaterThan(0);
           const preRevokeRequestId = relay.droppedHostInvokeResultIds[0]!;
 
-          // Ordinary disconnect + external revoke->restore.
           dispatch.handleControllerOffline('ctrl');
           relay.sockets.get('ctrl')?.close();
           await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'ctrl']);
@@ -3958,7 +3758,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
             ids.filter((id) => id !== 'ctrl'),
           );
 
-          // Reconnect transport, then deliver a restored invoke OR subscribe BEFORE link-open.
           relay.deliveredToCtrl.length = 0;
           retireSpy.mockClear();
           relay.dropHostInvokeResults = false;
@@ -3980,8 +3779,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
             }),
           );
 
-          // First restored admission MUST both retire the old reliable pending frame through
-          // routeSessionPeers AND reply ok:true to the new request before any link-open arrives.
           await vi.waitFor(() => {
             expect(retireSpy).toHaveBeenCalledWith('ctrl');
             expect(retireSpy.mock.results[0]?.value).toBeGreaterThanOrEqual(1);
@@ -4002,8 +3799,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
             ).toBe(true);
           });
 
-          // Subsequent link-open must replay ZERO frames for preRevokeRequestId across the entire
-          // recovery log (preserve relay.deliveredToCtrl across firstArrival AND link-open).
           await ctrlClient.openLink('host', linkOpenPayload);
           await new Promise<void>((resolve) => setImmediate(resolve));
           await new Promise<void>((resolve) => setImmediate(resolve));
@@ -4034,15 +3829,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     },
   );
 
-  /**
-   * Async Bot-authorization cached-reply re-check regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 wireInboundDispatch 命中去重缓存进入 sendAuthorizedInvokeResultSafe
-   *   异步 Bot 鉴权，鉴权挂起期间跨进程撤销→恢复，鉴权返回后准入清理旧离线保留状态、推进 epoch 并返回 null，
-   *   调用方必须复验 epoch 并丢弃旧缓存回复，不得发出任何旧结果。
-   * - Bug／规则依据：PR #15378 review 6188138806 #2。
-   * - 现有覆盖缺口：此前仅覆盖 outbox 后台重试异步 Bot 鉴权，未覆盖去重缓存回复的 sendAuthorizedInvokeResultSafe。
-   * - 最小失败输入：完成一次 invoke 写入去重缓存后普通断线，重放同 requestId 在 Bot 鉴权 await 期间外部撤销→恢复，放行鉴权。
-   */
   it('drops cached reply in sendAuthorizedInvokeResultSafe when post-auth admission retires stale retained state and returns null', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-cached-bot-auth-'));
     try {
@@ -4092,7 +3878,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       );
 
       try {
-        // 1. Complete a pre-revocation invoke so its ok:true reply is stored in completedRemoteInvokeResults.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-cache', id: 'open-1', payload: {} });
         client.emitFrame({
           v: 1,
@@ -4103,12 +3888,10 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         await vi.waitFor(() => expect(client.sendInvokeResult).toHaveBeenCalledTimes(1));
 
-        // 2. Ordinary disconnect so only retained offline state + dedup cache remain (no active link).
         dispatch.handleControllerOffline('peer-cache');
         const epochBefore = dispatch.remoteInvokeEpoch('peer-cache');
         client.sendInvokeResult.mockClear();
 
-        // 3. Replay req-cached -> hits completedRemoteInvokeResults -> suspends in sendAuthorizedInvokeResultSafe.
         gateAuth = true;
         client.emitFrame({
           v: 1,
@@ -4119,8 +3902,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         await authEnteredPromise;
 
-        // 4. External revoke->restore while Bot auth is awaiting; release auth so admission sees stale retained state
-        //    (clears cache, advances remoteInvokeLinkEpoch, and returns null).
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-cache']);
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
           ids.filter((id) => id !== 'peer-cache'),
@@ -4139,20 +3920,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Async business-error fencing + cached error drop + explicit new-request denial regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 wireInboundDispatch，
-   *   1) 慢请求返回业务错误（ok:false）期间若跨实例撤权或撤权→恢复，postAwaitInvokeResultStillAuthorized
-   *      复查持久化授权版本与 epoch 并丢弃旧业务错误，不泄漏 handler 错误消息；
-   *   2) 去重缓存中的旧失败回包（ok:false）在 sendAuthorizedInvokeResultSafe 异步鉴权微任务期间遇撤权→恢复，
-   *      准入清理推进 epoch 且返回 null 时丢弃旧失败回包；
-   *   3) 撤权/关闭后到达的新请求经直接准入通道立即收到明确 ACCESS_REVOKED / REMOTE_DISABLED。
-   * - Bug／规则依据：PR #15378 review 6188474241。
-   * - 现有覆盖缺口：此前仅覆盖 ok:true 回包，ok:false 业务错误在 postAwaitInvokeResultStillAuthorized
-   *   与 sendAuthorizedInvokeResultSafe 中被跳过。
-   * - 最小失败输入：挂起慢请求使其返回 ok:false 业务错误并跨实例撤权/恢复；缓存失败回包重放在微任务间隙跨实例撤权→恢复；
-   *   再向已撤权/已关闭主机发新 invoke 验证仍返回 ACCESS_REVOKED / REMOTE_DISABLED。
-   */
   it('drops pre-revocation async and cached ok:false business errors while returning explicit denials to new requests', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-async-error-fence-'));
     try {
@@ -4193,7 +3960,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       );
 
       try {
-        // 1) Slow invoke returns a business error (ok:false) while external instance revokes & restores.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-err', id: 'open-err-1', payload: {} });
         let releaseSlow!: () => void;
         slowHandlerGate = new Promise<void>((resolve) => {
@@ -4221,8 +3987,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(client.sendInvokeResult).not.toHaveBeenCalled();
 
-        // 2) Cached ok:false business error dropped in sendAuthorizedInvokeResultSafe when external
-        //    revoke->restore lands before the async Bot-auth microtask finishes.
         slowHandlerGate = null;
         slowHandlerEntered = null;
         failMessage = 'secret-cached-business-error';
@@ -4244,12 +4008,9 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           }),
         );
 
-        // Ordinary disconnect -> only retained offline state + failed cached reply remain.
         dispatch.handleControllerOffline('peer-err');
         client.sendInvokeResult.mockClear();
 
-        // Prepare the exact next persisted settings JSON (revoked->restored bumped controllerRevocationVersions)
-        // in a separate temp store so we can swap it onto sharedDir synchronously during the microtask boundary.
         const settingsPath = path.join(sharedDir, 'device-link-settings.json');
         const currentJson = JSON.parse(fsSync.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
         const prevSeq = Number(currentJson.controllerRevocationSeq ?? 0);
@@ -4273,8 +4034,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           id: 'req-cached-err',
           payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
         });
-        // Synchronously persist the cross-instance revoke->restore before sendAuthorizedInvokeResultSafe's
-        // await authorizeRemoteBotResult microtask resumes (also bump mtime so stat cache reloads immediately).
         fsSync.writeFileSync(settingsPath, bumpedSettingsJson, 'utf8');
         const future = new Date(Date.now() + 5_000);
         fsSync.utimesSync(settingsPath, future, future);
@@ -4284,10 +4043,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         expect(dispatch.remoteInvokeEpoch('peer-err')).not.toBe(epochBeforeCached);
         expect(client.sendInvokeResult).not.toHaveBeenCalled();
 
-        // 3) Slow invoke returning business error while peer stays revoked -> handler business error
-        //    is replaced by sanitized ACCESS_REVOKED (never leaks 'secret-revoked-in-flight-error'),
-        //    and a NEW request from the revoked peer STILL receives explicit ACCESS_REVOKED;
-        //    then when globally disabled, a NEW request STILL receives explicit REMOTE_DISABLED.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-err', id: 'open-err-3', payload: {} });
         let releaseSlowRevoked!: () => void;
         slowHandlerGate = new Promise<void>((resolve) => {
@@ -4321,7 +4076,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           'secret-revoked-in-flight-error',
         );
 
-        // New request while revoked receives explicit ACCESS_REVOKED.
         client.sendInvokeResult.mockClear();
         client.emitFrame({
           v: 1,
@@ -4340,7 +4094,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           }),
         );
 
-        // New request while globally disabled receives explicit REMOTE_DISABLED.
         client.sendInvokeResult.mockClear();
         await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
         client.emitFrame({
@@ -4367,16 +4120,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Agent-Net session-owned inbound closeLink routing regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 routeSessionPeers(RoutedDeviceLinkClient, AgentNetSessionLinks) +
-   *   真实 SessionPeer 双端，先在 Device Link 留下未确认旧回包，再由 Agent-Net 会话接管入站；
-   *   1) closeLink(peer, 'transport-timeout', 'inbound') 保留底层 Device Link 可恢复未确认帧；
-   *   2) closeLink(peer, 'revoked', 'inbound') 清退底层 Device Link 未确认旧帧，队列深度归零。
-   * - Bug／规则依据：PR #15378 review 6188474241。
-   * - 现有覆盖缺口：此前路由回归仅走 session: () => null 的 Device Link 回退分支，未覆盖 Agent-Net 已接管入站时的关闭分支。
-   * - 最小失败输入：Device Link 留 1 条未确认 invoke-result 后经 SessionPeer 接管入站，先后执行 transport-timeout 与 revoked 入站关链。
-   */
   it('preserves underlying Device Link pending frames on session-owned transport-timeout closeLink and retires them on permanent inbound closeLink', async () => {
     class InMemoryRelay {
       readonly sockets = new Map<string, RelaySocket>();
@@ -4551,7 +4294,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         expect(ctrlDlClient.getStatus()).toBe('online');
       });
 
-      // 1. Seed a real unacknowledged invoke-result in hostRawClient's Device Link reliable pending queue.
       await ctrlDlClient.openLink('host', linkOpenPayload);
       relay.dropHostInvokeResults = true;
       await expect(
@@ -4559,17 +4301,13 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       ).rejects.toThrow();
       expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBeGreaterThan(0);
 
-      // 2. Agent-Net session takes over inbound ownership for 'ctrl'.
       await ctrlSessionLinks.openLink('host', linkOpenPayload);
       expect(hostSessionLinks.ownsInbound('ctrl')).toBe(true);
 
-      // 3. Transient inbound close ('transport-timeout') MUST preserve recoverable Device Link pending frames.
       hostClient.closeLink('ctrl', 'transport-timeout', 'inbound');
       expect(hostSessionLinks.ownsInbound('ctrl')).toBe(false);
       expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBeGreaterThan(0);
 
-      // 4. Re-establish Agent-Net session inbound ownership, then perform permanent inbound close ('revoked'):
-      //    MUST retire underlying Device Link pending frames even though Agent-Net session owned inbound.
       await ctrlSessionLinks.openLink('host', linkOpenPayload);
       expect(hostSessionLinks.ownsInbound('ctrl')).toBe(true);
       hostClient.closeLink('ctrl', 'revoked', 'inbound');
@@ -4583,17 +4321,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * In-flight own-version fencing across bounded controllerRetainedStateVersion eviction (tier: unit).
-   * - 生产入口与可观察结果：无活动链路的普通控制端先发 invoke 进入在途执行，执行期间经真实 4096 次准入
-   *   淘汰 controllerRetainedStateVersion 中该控制端记录，同时跨实例撤权→恢复；在途请求完成时按条目
-   *   自身保存的准入版本直接复核并丢弃旧结果，随后新授权下的新请求仍可执行并返回 ok:true。
-   * - Bug／规则依据：PR #15378 review 6188804640 #1。
-   * - 现有覆盖缺口：此前仅测试保留状态版本仍在表内或已有缓存/离线队列时的撤权复核，未覆盖仅有在途请求且
-   *   controllerRetainedStateVersion 被有界淘汰后的跨实例撤权→恢复。
-   * - 最小失败输入：未 link-open 的控制端发慢 invoke -> 注入 4096 个不同控制端淘汰保留版本表 -> 外部撤权并恢复
-   *   -> 放行慢请求验证零发送 -> 发新 invoke 验证成功。
-   */
   it('fences an unlinked in-flight invoke with its own admitted revocation versions even after controllerRetainedStateVersion eviction', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-inflight-evict-'));
     try {
@@ -4628,7 +4355,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       );
 
       try {
-        // 1. Unlinked ordinary peer sends a slow invoke (no link-open, no subscriptions, no cached/outbox entries).
         let releaseSlow!: () => void;
         slowGate = new Promise<void>((resolve) => {
           releaseSlow = resolve;
@@ -4645,7 +4371,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         await slowEnteredPromise;
 
-        // 2. Evict 'peer-unlinked' from the bounded 4096-entry controllerRetainedStateVersion map via real admissions.
         for (let i = 0; i < 4096; i += 1) {
           client.emitFrame({
             v: 1,
@@ -4657,13 +4382,11 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         }
         client.sendInvokeResult.mockClear();
 
-        // 3. External instance revokes and restores 'peer-unlinked' while the slow invoke is still in flight.
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-unlinked']);
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
           ids.filter((id) => id !== 'peer-unlinked'),
         );
 
-        // 4. Release the slow invoke: MUST be dropped via its own captured admission versions.
         releaseSlow();
         await new Promise<void>((resolve) => setImmediate(resolve));
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -4671,7 +4394,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-unlinked'),
         ).toEqual([]);
 
-        // 5. Fresh invoke under the restored authorization executes and succeeds normally.
         slowGate = null;
         slowEntered = null;
         client.emitFrame({
@@ -4699,18 +4421,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Coalesced listing waiter denial vs restore-drop regression under desktop Bot session lookup (tier: unit).
-   * - 生产入口与可观察结果：启用 hasRemoteBotSessionLookup() === true，经真实 wireInboundDispatch 发出同参
-   *   maker:get-capabilities 主请求与独立 requestId 的合并等待者：
-   *   1) 执行期间持续撤权时，主请求与合并等待者均收到明确 ACCESS_REVOKED（不被 sendAuthorizedInvokeResultSafe
-   *      二次准入推进 epoch 吞掉，且不泄漏 handler 业务结果）；
-   *   2) 执行期间跨实例撤权并恢复时，主请求与合并等待者的旧业务回包均被丢弃。
-   * - Bug／规则依据：PR #15378 review 6188804640 #2。
-   * - 现有覆盖缺口：此前合并等待者将 postAwaitInvokeResultStillAuthorized 生成的拒绝交给
-   *   sendAuthorizedInvokeResultSafe，在启用 Bot 会话查找时二次准入推进 epoch 导致拒绝被吞。
-   * - 最小失败输入：同控制端独立 requestId 发出两条 maker:get-capabilities 形成合并等待，分别测试持续撤权与撤权→恢复。
-   */
   it('delivers explicit ACCESS_REVOKED to coalesced listing waiters on persistent revocation and drops them after revoke->restore under Bot lookup', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-coalesced-waiter-'));
     try {
@@ -4765,7 +4475,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       );
 
       try {
-        // 1) Persistent revocation: BOTH leader and coalesced waiter (independent request IDs) receive ACCESS_REVOKED.
         client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-coal', id: 'open-coal-1', payload: {} });
         client.emitFrame({
           v: 1,
@@ -4805,7 +4514,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         expect(JSON.stringify([...revokedReplies.values()])).not.toContain('secret-model');
 
-        // 2) Revoke->restore mid-flight: BOTH leader and coalesced waiter drop pre-revocation business replies.
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
           ids.filter((id) => id !== 'peer-coal'),
         );
@@ -4848,18 +4556,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Paired eviction-without-revocation vs eviction-with-revocation regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 wireInboundDispatch，同账号控制端曾被撤权并恢复（当前撤权版本 > 0），
-   *   在无活动链路下开始慢 invoke：
-   *   1) 执行期间仅淘汰 controllerRetainedStateVersion（未发生新撤权），完成时必须正常回包，且再次淘汰版本表后
-   *      同请求 ID 重试仍命中去重缓存复用原结果（不重复执行 handler）；
-   *   2) 对照：执行期间淘汰版本表且实际发生跨实例撤权→恢复，旧回包必须被丢弃。
-   * - Bug／规则依据：PR #15378 review 6189125129。
-   * - 现有覆盖缺口：此前仅测试淘汰版本表并伴随新撤权时丢弃回包，未测试当前撤权版本 > 0 时仅淘汰版本表不误杀有效调用与去重缓存。
-   * - 最小失败输入：先撤权→恢复使 deviceVer = 1，无 link-open 发起慢调用 -> 4096 次准入淘汰版本表 -> 放行并同 ID 重试；
-   *   再发起第二条慢调用 -> 4096 次准入淘汰版本表 + 外部撤权→恢复 -> 放行验证丢弃。
-   */
   it('delivers valid in-flight reply and preserves dedup reuse across version-map eviction when authorization stays valid at version > 0, while dropping on actual revocation', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-evict-valid-vs-revoked-'));
     try {
@@ -4873,7 +4569,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
-      // Advance 'peer-valid' to a non-zero persisted device revocation version (revoke -> restore).
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-valid']);
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
         ids.filter((id) => id !== 'peer-valid'),
@@ -4915,7 +4610,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       };
 
       try {
-        // 1) Eviction ONLY (no new revocation while deviceVer === 1): reply MUST be delivered.
         let releaseValid!: () => void;
         slowGate = new Promise<void>((resolve) => {
           releaseValid = resolve;
@@ -4945,7 +4639,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
         expect(executions).toBe(1);
 
-        // 2) Evict version map AGAIN, then retry the same request ID: MUST reuse dedup cache without re-running handler!
         evictRetainedVersionMap('evict-b');
         client.sendInvokeResult.mockClear();
         slowGate = null;
@@ -4966,7 +4659,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
         expect(executions).toBe(1);
 
-        // 3) Contrast: eviction + ACTUAL cross-instance revoke->restore (deviceVer 1 -> 2) MUST drop the old reply.
         let releaseRevoked!: () => void;
         slowGate = new Promise<void>((resolve) => {
           releaseRevoked = resolve;
@@ -5005,19 +4697,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Coexisting remembered-topics + slow-invoke eviction regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 wireInboundDispatch，同账号控制端曾撤权并恢复（deviceVer = 1），
-   *   建链订阅后普通断线留下 remembered topics 与离线推送积压，同时发起无活动链路慢 invoke：
-   *   1) 仅淘汰 controllerRetainedStateVersion 时，保守清理无版本订阅/离线推送积压，但保留版本仍有效的
-   *      在途请求、去重缓存及其 epoch，原请求正常回包且同请求 ID 重试复用缓存（不重复执行 handler）；
-   *   2) 对照：淘汰版本表且实际发生跨实例撤权→恢复（deviceVer 1 -> 2）时，旧回包仍被丢弃。
-   * - Bug／规则依据：PR #15378 review 6189394304。
-   * - 现有覆盖缺口：此前淘汰测试未在同一控制端上同时留存 remembered topics 与慢调用，
-   *   unversioned retained state 触发了整套 retireStaleControllerAuthorization 误杀有效回包。
-   * - 最小失败输入：deviceVer = 1 下 link-open + subscribe + handleControllerOffline 留存 remembered topics，
-   *   发慢调用 -> 4096 次 link-open 淘汰版本表 -> 放行验证回包与同 ID 重试复用；再测真实撤权→恢复验证丢弃。
-   */
   it('preserves valid slow invoke and dedup reuse when version-map eviction purges coexisting remembered topics, while dropping after real revocation', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-evict-with-subs-'));
     try {
@@ -5031,7 +4710,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
-      // Advance 'peer-sub-evict' to deviceVer = 1 (prior revoke -> restore).
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-sub-evict']);
       await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
         ids.filter((id) => id !== 'peer-sub-evict'),
@@ -5090,7 +4768,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       };
 
       try {
-        // 1) Coexisting remembered topics + offline push + slow invoke; evict version map ONLY (no new revocation).
         seedRememberedTopicsAndOfflinePush();
         const epochBeforeEvict = dispatch.remoteInvokeEpoch('peer-sub-evict');
 
@@ -5118,8 +4795,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           const replies = client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-sub-evict');
           expect(replies.length).toBe(1);
         });
-        // Unversioned offline push / remembered topics were conservatively purged, while the
-        // valid slow invoke reply was delivered and remoteInvokeLinkEpoch was NOT bumped.
         expect(dispatch.__testing.queuedPushesFor('peer-sub-evict')).toEqual([]);
         expect(dispatch.remoteInvokeEpoch('peer-sub-evict')).toBe(epochBeforeEvict);
         expect(
@@ -5127,8 +4802,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
         expect(executions).toBe(1);
 
-        // 2) Re-seed remembered topics + evict version map AGAIN, then retry the same request ID:
-        //    MUST purge only unversioned state and reuse cached dedup reply without re-executing handler!
         seedRememberedTopicsAndOfflinePush();
         evictRetainedVersionMap('evict-sub-b');
         client.sendInvokeResult.mockClear();
@@ -5151,8 +4824,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
         expect(executions).toBe(1);
 
-        // 3) Contrast: remembered topics + slow invoke + version-map eviction + ACTUAL revocation->restore
-        //    (deviceVer 1 -> 2) MUST drop the pre-revocation reply.
         seedRememberedTopicsAndOfflinePush();
         let releaseRevoked!: () => void;
         slowGate = new Promise<void>((resolve) => {
@@ -5192,25 +4863,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     }
   });
 
-  /**
-   * Delayed per-device revocation poll + active command execution attribution regression (tier: unit).
-   * - 生产入口与可观察结果：经真实 createExternalSettingsPoller + wireInboundDispatch，
-   *   1) 本机先在 deviceVer = 0 建基线，外部实例对 'peer-poll-exec' 执行撤权→恢复（deviceVer 0 -> 1）
-   *      且本机尚未 poll；该控制端以新授权建链订阅后普通断线留下 remembered topics 与离线推送，再发起
-   *      慢速执行类命令（maker:send），随后 4096 次 link-open 淘汰 controllerRetainedStateVersion，
-   *      最后才运行迟到的首次 poller.poll()：
-   *      - 仅清理无版本 remembered topics 与离线推送队列，不 closeLink、不推进 epoch；
-   *      - remoteExecutionTracker 中正在执行的命令归属（getActiveControllers / getUpdateRelaunchControllers
-   *        均保持 activity: 'executing'）不被 purgeUnversionedRetainedState 误清；
-   *      - 慢执行完成后正常回包，再次触发 handleLinkOpen 的 purgeUnversionedRetainedState 仍保留归属并命中去重缓存；
-   *   2) 对照：实际发生下一轮跨实例撤权→恢复（deviceVer 1 -> 2）后，poller.poll() 正常 closeLink、清空
-   *      remoteExecutionTracker 归属并丢弃旧执行回包。
-   * - Bug／规则依据：PR #15378 review 6189667978 #1 & #2。
-   * - 现有覆盖缺口：此前 per-device 外部轮询内联做整套 teardown 未复用 dropControllersBeforeRevocation，
-   *   且 purgeUnversionedRetainedState 误调 purgeRevokedController 清除了 remoteExecutionTracker。
-   * - 最小失败输入：deviceVer=0 建基线 -> 外部撤权恢复(deviceVer=1) -> remembered topics + 慢 maker:send
-   *   -> 4096 次 link-open 淘汰版本表 -> 迟到 poller.poll() 验证不误杀且执行归属仍在；再测真实撤权恢复(1->2)。
-   */
   it('preserves valid post-restore execution invoke and attribution across delayed per-device poll and unversioned purge, while tearing down real revocations', async () => {
     const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-delayed-poll-exec-'));
     try {
@@ -5297,10 +4949,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       };
 
       try {
-        // Baseline local poller at deviceVer = 0 BEFORE the external revoke -> restore occurs.
         poller.refreshBaseline();
 
-        // External instance revokes and restores 'peer-poll-exec' (deviceVer 0 -> 1) before local poll runs.
         await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [
           ...ids,
           'peer-poll-exec',
@@ -5309,8 +4959,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ids.filter((id) => id !== 'peer-poll-exec'),
         );
 
-        // Post-restore peer opens link, subscribes, disconnects normally (remembered topics + offline push),
-        // then sends a slow execution command (`maker:send`) admitted under deviceVer = 1.
         seedRememberedTopicsAndOfflinePush('first');
         const epochBeforePoll = dispatch.remoteInvokeEpoch('peer-poll-exec');
 
@@ -5330,7 +4978,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         });
         await validEnteredPromise;
 
-        // Verify execution attribution is live in BOTH active banner & update-relaunch blockers.
         expect(dispatch.getActiveControllers()).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
@@ -5348,16 +4995,11 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ]),
         );
 
-        // Evict 'peer-poll-exec' from controllerRetainedStateVersion, THEN run the delayed first local poll
-        // that sees per-device revocation version bump 0 -> 1.
         evictRetainedVersionMap('evict-poll-a');
         client.closeLink.mockClear();
         client.sendInvokeResult.mockClear();
         poller.poll();
 
-        // Delayed per-device poll must conservatively purge ONLY unversioned retained state:
-        // - no closeLink, no epoch bump, unversioned offline push cleared;
-        // - active command execution attribution in remoteExecutionTracker preserved!
         expect(
           client.closeLink.mock.calls.filter(([dst]) => dst === 'peer-poll-exec'),
         ).toEqual([]);
@@ -5380,7 +5022,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ]),
         );
 
-        // Finish the valid execution command -> reply delivered once & attribution stays active in grace window.
         releaseValid();
         await vi.waitFor(() => {
           const replies = client.sendInvokeResult.mock.calls.filter(
@@ -5398,9 +5039,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ]),
         );
 
-        // Re-seed remembered topics + evict version map AGAIN, then trigger handleLinkOpen's
-        // purgeUnversionedRetainedState path + retry the same request ID:
-        // attribution must survive handleLinkOpen purge and retry must reuse the dedup cache.
         seedRememberedTopicsAndOfflinePush('second');
         evictRetainedVersionMap('evict-poll-b');
         client.sendInvokeResult.mockClear();
@@ -5437,8 +5075,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         ).toMatchObject({ ok: true, result: { ok: true, sessionId: 'exec-1', run: 1 } });
         expect(executions).toBe(1);
 
-        // 2) Contrast: an ACTUAL subsequent cross-instance revoke->restore (deviceVer 1 -> 2)
-        //    MUST closeLink, clear remoteExecutionTracker attribution, and drop the stale reply.
         let releaseRevoked!: () => void;
         slowGate = new Promise<void>((resolve) => {
           releaseRevoked = resolve;
@@ -5490,7 +5126,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
   });
 });
 
-// Keep AiVirtualDisplayError referenced for type/export verification.
 expect(new AiVirtualDisplayError('VIRTUAL_DISPLAY_UNAVAILABLE', 'x').errorCode).toBe(
   'VIRTUAL_DISPLAY_UNAVAILABLE',
 );

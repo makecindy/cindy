@@ -182,7 +182,6 @@ describe('with-onnxruntime-pod-mirror config plugin', () => {
   });
 
   it('replaces managed Podfile block and cleans stale generated podspecs across incremental mode switches', () => {
-    // 1) vendor-pods -> tracked (e.g. local vendor-pods removed before non-clean prebuild)
     const fromVendor = patchPodfile(SAMPLE_PODFILE, 'vendor-pods');
     expect(fromVendor).toContain("pod 'onnxruntime-c', :path => '../vendor-pods/onnxruntime-c'");
 
@@ -195,7 +194,6 @@ describe('with-onnxruntime-pod-mirror config plugin', () => {
     expect(toTracked.match(/pod 'onnxruntime-c'/g)).toHaveLength(1);
     expect(toTracked.match(/pod 'onnxruntime-objc'/g)).toHaveLength(1);
 
-    // 2) tracked (Global) -> generated (CN) -> tracked (Global)
     const iosDir = makeTempDir('cindy-onnx-ios-switch-');
     expect(
       prepareMirroredPodspecs(MOBILE_ROOT, iosDir, { EXPO_PUBLIC_CINDY_AUTH_REGION: 'cn' }).mode,
@@ -214,7 +212,6 @@ describe('with-onnxruntime-pod-mirror config plugin', () => {
     const backToTracked = patchPodfile(toGenerated, 'tracked');
     expect(backToTracked).toBe(toTracked);
 
-    // 3) Legacy personal-build appended fallback block is replaced instead of duplicated
     const withLegacyPersonalFallback =
       SAMPLE_PODFILE +
       "\n# Local fallback for the pinned onnxruntime archive when its upstream URL is unavailable.\n" +

@@ -5,17 +5,13 @@ export const REMOTE_CONTROL_CONSENT_CHANNEL = 'device-link:remote-control-consen
 const TTL = 45_000;
 export type ConsentResult = 'enabled' | 'declined' | 'expired' | 'unavailable' | 'busy' | 'failed' | 'no_response';
 export interface ConsentAuthVersion {
-  /** Monotonic global remote-control revocation version (bumps on every local/external disable). */
   control: number;
-  /** Monotonic per-peer revocation version (includes floor when evicted from bounded table). */
   device: number;
 }
 interface Deps {
   scope(): unknown;
   eligible(peer: string): boolean;
-  /** Optional composite authorization/revocation version; bumps expire older pending consent state. */
   authVersion?(peer: string): ConsentAuthVersion;
-  /** UX routing only: these dialogs are implemented by Cindy, not other Apps. */
   app?(peer: string): string | undefined;
   enabled(): boolean;
   send(peer: string, frame: unknown): void;
@@ -23,7 +19,6 @@ interface Deps {
   enable(assertCurrent: () => void): Promise<void>;
 }
 
-/** Remote text is one bounded line; it cannot add apparent dialog sections or bidi controls. */
 export function consentDisplayText(value: string): string {
   const text = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
   const characters = Array.from(text);
@@ -34,9 +29,6 @@ export function consentDeviceName(name: string | undefined, deviceId: string): s
   return consentDisplayText(name ?? '') || deviceId.slice(0, 8);
 }
 
-/** A request can only show a local dialog. No remote frame can grant permission.
- * Pending state is scoped to this connection/account and is discarded on teardown.
- */
 export class RemoteControlConsent {
   private outgoing = new Map<
     string,
@@ -78,8 +70,6 @@ export class RemoteControlConsent {
   request(peer: string, purpose: string): Promise<ConsentResult> {
     if (!isCindyApp(this.deps.app?.(peer)) || !this.deps.eligible(peer)) return Promise.resolve('unavailable');
     if (!purpose.trim() || purpose.length > 500) return Promise.resolve('failed');
-    // Settle any expired pre-revocation outgoing request for this peer before checking 'busy'
-    // so post-restore retries never wait up to 47s for delayed polling or evicted version entries.
     this.reconcileAuth(peer);
     if ([...this.outgoing.values()].some(p => p.peer === peer)) return Promise.resolve('busy');
     const id = randomUUID();
@@ -106,8 +96,6 @@ export class RemoteControlConsent {
       const pending = this.outgoing.get(id);
       if (!pending || pending.peer !== peer || pending.scope !== this.deps.scope()) return;
       if (this.isOutgoingVersionStale(peer, pending.authVersion)) {
-        // Settle and clear stale pre-revocation outgoing request immediately so late results
-        // cannot complete it and subsequent retries are not blocked by 'busy'.
         pending.finish('unavailable');
         return;
       }
@@ -118,8 +106,6 @@ export class RemoteControlConsent {
     }
     if (frame.kind !== 'request' || typeof frame.purpose !== 'string' || !frame.purpose.trim() || frame.purpose.length > 500 ||
       typeof frame.ttlMs !== 'number' || !Number.isFinite(frame.ttlMs)) return;
-    // A relative lifetime, counted on this computer's own clock: two computers' clocks
-    // may differ by far more than the dialog lifetime.
     const now = Date.now();
     const remaining = Math.min(frame.ttlMs, TTL);
     if (remaining <= 0) return;
@@ -127,18 +113,14 @@ export class RemoteControlConsent {
     const key = `${peer}:${id}`;
     for (const [entry, expiry] of this.seen) if (expiry <= now) this.seen.delete(entry);
     if (this.seen.has(key)) return;
-    // Bounds unsolicited requests and avoids repeatedly presenting a replayed dialog.
     if (this.seen.size >= 64) return;
     this.seen.set(key, now + TTL + 5_000);
     const reply = (result: ConsentResult) => {
       if (this.deps.eligible(peer)) {
-        try { this.deps.send(peer, { version: 1, kind: 'result', id, result }); } catch { /* requester times out */ }
+        try { this.deps.send(peer, { version: 1, kind: 'result', id, result }); } catch { }
       }
     };
     if (this.deps.enabled()) { reply('enabled'); return; }
-    // Reconcile the shared incoming dialog slot (which may belong to another peer whose
-    // authorization became invalid/stale before polling) as well as this peer's cooldown
-    // before checking 'busy'.
     this.reconcileAuth();
     for (const [p, entry] of this.prompted) if (entry.expiry <= now) this.prompted.delete(p);
     if (this.incoming || this.prompted.has(peer)) { reply('busy'); return; }
@@ -154,8 +136,6 @@ export class RemoteControlConsent {
       active.abort.signal.addEventListener('abort', onAbort, { once: true });
     });
     try {
-      // Some native window failures never settle their promise. Expiry must still
-      // return a result and release admission independently of dialog completion.
       const accepted = await Promise.race([
         this.deps.prompt(peer, consentDisplayText(frame.purpose), active.abort.signal), aborted,
       ]);
@@ -205,12 +185,6 @@ export class RemoteControlConsent {
     }
   }
 
-  /**
-   * Reconciles pending consent dialogs, outgoing requests, and prompt cooldowns against the
-   * live `authVersion` (for `onlyPeer` when supplied, or across all held consent peers when
-   * omitted — covering global revocation bumps and bounded-table floor evictions).
-   * Preserves fresh post-restore entries whose admitted version matches current authorization.
-   */
   reconcileAuth(onlyPeer?: string): void {
     if (
       this.incoming &&
@@ -237,9 +211,6 @@ export class RemoteControlConsent {
     }
   }
 
-  /** Explicit revocation (local or remote `link-close('revoked')`): immediately expires
-   * any pending dialog, outgoing request, and prompt cooldown for `peer` so a later
-   * restore/re-link cannot accept a late pre-revocation result or get blocked by old cooldown. */
   peerRevoked(peer: string): void {
     this.prompted.delete(peer);
     if (this.incoming?.peer === peer) {
@@ -252,8 +223,6 @@ export class RemoteControlConsent {
     }
   }
 
-  /** The peer went offline: its dialog and pending request belong to a link that no longer exists,
-   * and a quick reconnect must not revive them. */
   peerGone(peer: string): void {
     if (this.incoming?.peer === peer) this.incoming.abort.abort();
     for (const pending of [...this.outgoing.values()]) if (pending.peer === peer) pending.finish('unavailable');
