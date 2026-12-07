@@ -84,7 +84,6 @@ vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({
 vi.mock('../../mcp-integrations/ghostSetupInteractionSurface.js', () => ({
   isHeadlessGhostSetupTurn: (sessionId: string) => state.headless === true || state.headless === sessionId,
 }));
-// The real runtime pulls the IM transports; its parser is covered by the settings-page path.
 vi.mock('../../im/shared/botImConnectionRuntime.js', () => ({
   parseBotImConnectionAddInput: (payload: Record<string, unknown>) => {
     const input = { ...payload };
@@ -282,7 +281,6 @@ describe('authorization Host live plugin policy', () => {
     const callback = state.subscribe.mock.calls[0][1];
     callback({ source: 'oauth', ref: 'B' });
     await expect(adapter.assess()).resolves.toMatchObject({ state: 'required', groups: [{ id: 'reauth:A' }] });
-    // Even an action success is insufficient while the scope suggestion remains.
     await adapter.execute({ id: 'connect:A', kind: 'oauth_connect' }, undefined);
     await expect(adapter.assess()).resolves.toMatchObject({ state: 'required', groups: [{ id: 'reauth:A' }] });
     state.assessment.mockReturnValue(ready);
@@ -305,7 +303,7 @@ describe('authorization Host live plugin policy', () => {
     const plugin = await state.deps.adapter('session', target);
     const hostTarget = { kind: 'host' as const, id: 'grok' as const };
     const host = await state.deps.adapter('session', hostTarget);
-    state.profileStatus = status; // canonical Session remains active
+    state.profileStatus = status;
     for (const [adapter, cardTarget] of [[plugin, target], [host, hostTarget]] as const) {
       await expect(state.deps.adapter('session', cardTarget)).rejects.toThrow('buddy is unavailable');
       await expect(adapter.assess()).rejects.toThrow('buddy is unavailable');
@@ -320,7 +318,7 @@ describe('authorization Host live plugin policy', () => {
   it('rechecks live visibility before assessment, credential mutation and continuation', async () => {
     const adapter = await state.deps.adapter('session', target);
     await expect(adapter.assess()).resolves.toMatchObject({ state: 'ready' });
-    state.visible = false; // plugin disabled/uninstalled or account no longer available
+    state.visible = false;
     await expect(adapter.assess()).rejects.toThrow('Plugin is unavailable');
     await expect(adapter.execute({ id: 'connect', kind: 'oauth_connect' }, undefined)).rejects.toThrow('Plugin is unavailable');
     await expect(state.deps.resume({ sessionId: 'session', target } as BotAuthorizationCard, () => {})).rejects.toThrow('Plugin is unavailable');
@@ -350,8 +348,6 @@ describe('authorization Host live plugin policy', () => {
     const saved: string[] = [];
     let resumed: BotAuthorizationCard[] = [];
     beforeEach(() => {
-      // Full-message privacy checks must not mistake incidental metadata for OWNER.
-      // CI hit createdAt=1796166424242; UUIDs can contain the same digits too.
       vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
       vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000003');
     });
@@ -395,7 +391,6 @@ describe('authorization Host live plugin policy', () => {
         expect(state.persistedCard!.snapshot.steps.find(s => s.title.endsWith('tokenLabel'))?.phase).toBe('satisfied');
         await fill(service, 'ownerUserId', OWNER);
         await vi.waitFor(() => expect(resumed).toHaveLength(1));
-        // The Host-resolved teammate, never a model-supplied identity.
         expect(state.addImConnection).toHaveBeenCalledTimes(1);
         expect(state.addImConnection).toHaveBeenCalledWith({ botId: 'bot', channel: 'telegram', token: TOKEN, ownerUserId: OWNER });
         await vi.waitFor(() => expect(state.persistedCard!.snapshot.terminal).toBe(true));
@@ -425,7 +420,6 @@ describe('authorization Host live plugin policy', () => {
         expect(state.persistedCard!.snapshot.steps.find(s => s.action?.id === 'im-telegram:ownerUserId'))
           .toMatchObject({ phase: 'failed', errorCode: 'AUTH_FAILED' });
         expect(resumed).toHaveLength(0);
-        // The values were used once: entering only the owner again cannot reconnect with the old token.
         await fill(service, 'ownerUserId', OWNER);
         expect(state.addImConnection).toHaveBeenCalledTimes(1);
         expect(state.persistedCard!.snapshot.steps.find(s => s.action?.id === 'im-telegram:token')?.phase).toBe('pending');

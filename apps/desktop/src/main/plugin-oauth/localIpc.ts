@@ -54,7 +54,6 @@ export interface LocalOauthDeps {
   trustIdentity(target: PluginOauthPeerIdentity, assertCurrent: () => void): Promise<void>;
   identity(deviceId: string, assertCurrent: () => void): Promise<PluginOauthPeerIdentity>;
 }
-/** Renderer supplies only an opaque card action and its target. No caller-supplied URL/key. */
 export async function handleAssistPluginOauth(
   deps: LocalOauthDeps,
   raw: unknown,
@@ -101,7 +100,6 @@ async function handleAuthorization(
       ghostId,
       assertCurrent,
       invoke: async (raw) => {
-        // A vanished window may send an encrypted cancellation, but never under a new owner/peer generation.
         peerCurrent();
         if (owner !== deps.owner()) throw fail();
         const result = await deps.invoke(deviceId, PLUGIN_OAUTH_CHANNEL, [raw]);
@@ -141,8 +139,6 @@ async function handleAuthorization(
             clearClipboard,
           ) ?? (() => {}),
         invoke: async (request) => {
-          // A closed/navigated window must still cancel its existing transaction.
-          // Never send cancellation under a new owner or re-established peer.
           if (request.op === 'cancel') {
             peerCurrent();
             if (owner !== deps.owner()) throw fail();
@@ -159,7 +155,6 @@ async function handleAuthorization(
   }
 }
 
-/** One-shot local input IPC. The value cannot name a storage path, key or another action. */
 export async function handleSubmitPluginSecret(
   deps: LocalOauthDeps,
   raw: unknown,
@@ -186,7 +181,6 @@ export async function handleSubmitPluginConnection(
   });
 }
 
-/** 代输入 step for a task on another computer. The submission is never logged or echoed. */
 export async function handleSubmitInputHandoff(
   deps: LocalOauthDeps,
   raw: unknown,
@@ -216,15 +210,8 @@ interface PictureExchange {
   answer(submission: InputHandoffSubmission | null): void;
   done: Promise<{ accepted: true }>;
 }
-/** Open screenshot steps by token; each is one signed exchange waiting for the owner. */
 const pictureExchanges = new Map<string, PictureExchange>();
 
-/**
- * 代输入 screenshot step for a task on another computer: runs the signed
- * exchange up to the sealed offer and hands its picture to the requesting
- * window. The exchange then waits for `handleAnswerInputHandoffPicture`.
- * The picture is returned to that window only and never stored.
- */
 export function handleOpenInputHandoffPicture(
   deps: LocalOauthDeps,
   raw: unknown,
@@ -277,7 +264,6 @@ export function handleOpenInputHandoffPicture(
   });
 }
 
-/** The owner's tap or typing on an opened screenshot step; `null` closes it without acting. */
 export async function handleAnswerInputHandoffPicture(
   raw: unknown,
   owner: number,
@@ -286,7 +272,6 @@ export async function handleAnswerInputHandoffPicture(
   const { token, submission } = raw as Record<string, unknown>;
   const entry = typeof token === 'string' ? pictureExchanges.get(token) : undefined;
   if (!entry || entry.owner !== owner) return { accepted: false };
-  // Closing waits for the exchange to wind down, so the same window can open the step again right away.
   const close = async () => {
     entry.answer(null);
     await entry.done.catch(() => undefined);

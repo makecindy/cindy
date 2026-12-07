@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-// 测试价值
-// - 生产入口与可观察结果：useLockedLaunchGate 决定登录与连接这棵树何时挂载。锁屏时被通知按钮从后台拉起的 App
-//   读不出钥匙串，一旦照常启动，读不到的设备 ID 与登录会被当成新装机或未登录。
-// - 规则依据：docs/product-rules/notification-actions.md「后台与凭证」。
-// - 现有覆盖缺口：此前 App 只会被用户亲手打开，没有「后台 + 锁屏」启动。
-// - 最小失败输入：启动时不在前台且钥匙串不可读。
-// - tier：unit，替身替换系统状态与钥匙串。
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -64,7 +57,6 @@ it('holds the tree on a locked phone, reports a pressed button as undelivered, a
 
   await act(async () => { state.onAppState?.('active'); });
   expect(seen.at(-1)).toBe(true);
-  // From here the signed-in tree owns notification responses.
   expect(state.onResponse).toBeNull();
 });
 

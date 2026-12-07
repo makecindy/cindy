@@ -27,7 +27,6 @@ describe('Search highlight contrast', () => {
       const background = color(theme, 'search-match-bg');
       expect(contrastRatio(background, color(theme, 'search-match-fg'))).toBeGreaterThanOrEqual(4.5);
       for (const surface of ['surface', 'surface-elevated']) {
-        // Regression floor for the fill, not a WCAG text-contrast claim.
         expect(contrastRatio(background, color(theme, surface))).toBeGreaterThanOrEqual(1.2);
       }
     },

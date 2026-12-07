@@ -1,4 +1,3 @@
-/** Real Claude CLI -> production routing -> local Art fixture; no account access. */
 import { promises as fs } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -119,7 +118,6 @@ describe.skipIf(!binary)('native Claude custom Grok session affinity', () => {
       await Promise.all(sessions.map(s => s.send({ type: 'user', content: 'Reply with one short line. Do not use tools.' })));
       await vi.waitFor(() => expect(events.map(e => e.some(v => v.type === 'done'))).toEqual([true, true]), { timeout: 45_000 });
       expect(events.flat().filter(e => e.type === 'error')).toEqual([]);
-      // CLI may also request titles/summaries on the same route.
       expect(received.length).toBeGreaterThanOrEqual(2);
       expect(received.every(r => r.model === 'grok-4.6' && r.key === 'fixture-art-key')).toBe(true);
       expect([...new Set(received.map(r => r.sid))].sort()).toEqual(sessions.map(s => s.sdkSessionId).sort());
@@ -143,7 +141,6 @@ describe.skipIf(!binary)('native Claude custom Grok session affinity', () => {
       expect(fork.sdkSessionId).toBe(sourceId);
       expect(fork.requestSessionId).not.toBe(sourceId);
       const requestId = fork.requestSessionId;
-      // Route a pre-acceptance bridge request without making that id durable.
       const preAcceptance = await fetch(`${proxy.url}/v1/messages`, {
         method: 'POST', headers: { 'content-type': 'application/json',
           'x-api-key': 'xdt-provider-auth-placeholder-key', 'x-claude-code-session-id': requestId },

@@ -1,10 +1,3 @@
-/**
- * Owner-bound media grant check for Feishu Local CLI handoffs.
- *
- * A profile-wide blob store is not an owner ledger: a retained cindy-media URL
- * from account A must not be copied for account B. Reuse the same ledger gates
- * as the normal ghost attachment handoff, under the initiating owner binding.
- */
 import { getDbClient } from '../localDb/client/current.js';
 import { chatAttachmentOrigin } from '../cindy-media/attachmentGrantGate.js';
 import { hasGhostToolGrant, hasRef, type LedgerDb } from '../cindy-media/ledger.js';
@@ -50,13 +43,9 @@ export async function assertManagedImageGrant(
   deps?: ManagedMediaGrantDeps,
 ): Promise<void> {
   assertOwner(binding);
-  // Capture the owner's DB after validating the binding, then keep it for the
-  // whole check; async ledger reads must not follow a later owner switch.
   const active = deps ?? defaultDeps();
   assertOwner(binding);
   if (!resolved.blobHash) {
-    // Session-image and resize-cache paths have no owner ledger entry.
-    // Only content-addressed blob refs can prove the initiating owner's grant.
     assertOwner(binding);
     throw new Error('MEDIA_NOT_GRANTED');
   }

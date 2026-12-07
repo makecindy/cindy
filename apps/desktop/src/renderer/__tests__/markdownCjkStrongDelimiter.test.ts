@@ -1,24 +1,3 @@
-/**
- * markdownCjkStrongDelimiter.test.ts
- * ---------------------------------------------------------------------------
- * CJK 全角标点相邻时 `**` 加粗定界失效的修复回归:
- *
- * CommonMark 的 emphasis 侧翼(flanking)规则把全角标点(。：，“”（）等)算作
- * 「标点」:`**` 内侧挨全角标点、外侧挨普通字符时,开/闭侧翼不成立,整对星号
- * 退化成字面量。AI 中文输出的高频写法——「**小标题：**正文」「**“术语”**」
- * 「**（注）**」——全部中招,正文里残留原始 `**`。mobile 自研 parser
- * (messageMarkdown.ts 用正则配对)不受该规则约束,desktop 是唯一例外端。
- *
- * 修复:MarkdownRenderer 两条插件链在 remarkGfm 之后注册 remarkCjkFriendly
- * (官方示例顺序),放宽侧翼判定——全角标点不再当「标点」。只影响
- * emphasis/strong 定界,不碰 `~~` 删除线与公式。
- *
- * 1. 管线级真实渲染:镜像 MarkdownRenderer 的插件配置,验证历史失败样例产出
- *    <strong>,且字面量/代码/链接/删除线/公式行为不回退。
- * 2. source-contract 锚定:grep MarkdownRenderer 源码,确保两条插件链都注册
- *    remarkCjkFriendly(静默回退时 typecheck / lint 都拦不住)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';

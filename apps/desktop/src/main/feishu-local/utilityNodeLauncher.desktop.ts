@@ -7,19 +7,12 @@ import type { FeishuLocalNodeLauncher } from '@cindy/mcps/feishu-local';
 
 const SERVICE_NAME = 'cindy-feishu-local-cli';
 
-/**
- * Desktop launches a resolved npm .cmd JS entrypoint through Electron's
- * utilityProcess. process.execPath is Cindy/Electron in packaged builds and
- * cannot run Node scripts with RunAsNode disabled.
- */
 export const launchFeishuLocalNodeWithUtilityProcess: FeishuLocalNodeLauncher = (
   entrypoint,
   argv,
   env,
   cwd,
 ) => {
-  // 只以调用方给的 env 为底(nodePort.baseEnv 已剔掉 LARKSUITE_CLI_* 等宿主终端覆盖);
-  // 绝不能从 process.env 继承,否则被上方过滤掉的键会被原样带回来。
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(pluginNodeEnvironment(SERVICE_NAME, env, false))) {
     if (typeof value === 'string') childEnv[key] = value;

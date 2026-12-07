@@ -27,7 +27,6 @@ import type {
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
-/** Grace period after SIGTERM before a CLI that ignores termination is force-killed and settled. */
 export const FEISHU_LOCAL_TERMINATION_GRACE_MS = 1_000;
 
 export interface FeishuLocalNodeLauncherChild {
@@ -44,7 +43,6 @@ export interface FeishuLocalNodeLauncherChild {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-/** Launch a resolved Node.js CLI entrypoint with the host's real Node runtime. */
 export type FeishuLocalNodeLauncher = (
   entrypoint: string,
   argv: string[],
@@ -60,10 +58,8 @@ export interface NodeFeishuLocalPortOptions {
   credentials: {
     read(): Promise<string | null>;
     write(value: string): Promise<void>;
-    /** Capture the account/owner binding before any queue wait or CLI run. */
     bind?(): BoundCredentials | null;
   };
-  /** Capture the initiating owner/session scope for one whole tool operation. */
   ownerBinding?(): FeishuLocalOperationBinding | null;
   resolveManagedImage(
     imageRef: string,
@@ -84,7 +80,6 @@ interface BoundCredentials {
   assertCurrent(): void;
 }
 
-/** A captured owner/session binding went stale before this invocation settled. */
 class OwnerBindingChangedError extends Error {}
 
 function assertBound(bound: BoundCredentials): void {
@@ -135,7 +130,6 @@ function setupRequiredCliResult(): FeishuLocalCliResult {
   return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'SETUP_REQUIRED' };
 }
 
-/** Serialize only the short credential-store critical sections, never a CLI run. */
 const credentialQueues = new Map<string, Promise<void>>();
 
 async function withCredentialQueue<T>(key: string, task: () => Promise<T>): Promise<T> {
@@ -167,8 +161,6 @@ function baseEnv(home: string, platform: string): Record<string, string | undefi
   const env: Record<string, string | undefined> = {};
   const windows = platform === 'win32';
   for (const [key, value] of Object.entries(process.env)) {
-    // Windows environment keys are case-insensitive; mixed-case terminal
-    // overrides must not survive into the owner-scoped CLI environment.
     const cliOverride = windows
       ? key.toUpperCase().startsWith('LARKSUITE_CLI_')
       : key.startsWith('LARKSUITE_CLI_');
@@ -222,8 +214,6 @@ async function archiveDir(dir: string): Promise<string | null> {
     let entries;
     try { entries = await fs.readdir(current, { withFileTypes: true }); }
     catch (error) {
-      // A missing profile root is not yet an archive, but any unreadable
-      // subtree means a partial snapshot must never replace saved credentials.
       if (current === dir && (error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
       throw error;
     }
@@ -340,9 +330,6 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     binary: string,
     assertBeforeLaunch?: () => void,
   ): Promise<string | null> {
-    // npm's cmd-shim writes "%dp0%\...\cli.js"; older pnpm shims can use
-    // "%~dp0...". Resolve the Node.js entrypoint from the fixed shim file, then
-    // let the platform launcher keep argv as an argument array.
     let raw: string;
     try {
       raw = await fs.readFile(binary, 'utf8');
@@ -424,12 +411,10 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       };
       const timer = setTimeout(() => {
         timedOut = true;
-        // A CLI may trap SIGTERM and never emit close/error. Escalate to a
-        // bounded SIGKILL and settle directly so credential cleanup can run.
-        try { child.kill('SIGTERM'); } catch { /* fall through to force kill */ }
+        try { child.kill('SIGTERM'); } catch { }
         if (settled) return;
         forceKillTimer = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* settle even if kill fails */ }
+          try { child.kill('SIGKILL'); } catch { }
           finish(-1);
         }, FEISHU_LOCAL_TERMINATION_GRACE_MS);
       }, timeoutMs);
@@ -470,7 +455,6 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           path.join(home, '.local', 'share', 'pnpm', 'bin', 'lark-cli'),
         ]
       : [
-          // pnpm 10 global bin directories have no trailing `bin` segment.
           path.join(home, '.local', 'share', 'pnpm', 'lark-cli'),
           path.join(home, 'Library', 'pnpm', 'lark-cli'),
           path.join(home, '.local', 'share', 'pnpm', 'bin', 'lark-cli'),
@@ -489,13 +473,11 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         await fs.access(candidate.path, fsConstants.X_OK);
         return candidate;
       } catch {
-        // Fixed candidates only; never enumerate PATH.
       }
     }
     return null;
   }
 
-  /** Resolve the binary only for the owner that started this invocation. */
   async function resolveBoundBinary(
     bound: BoundCredentials,
   ): Promise<{ path: string; source: 'managed' | 'fixed-path' } | null> {
@@ -505,7 +487,6 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return resolved;
   }
 
-  /** Reject late results if the owner or setup session changed during a CLI run. */
   async function spawnBoundCli(
     bound: BoundCredentials,
     binary: string,

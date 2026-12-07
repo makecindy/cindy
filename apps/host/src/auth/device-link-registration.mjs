@@ -1,12 +1,3 @@
-/**
- * After `cindy-host login`: let Device Link register this Host again.
- *
- * A device removed from the account in Device Link registers again only with a token from an explicit sign-in made after
- * the removal (the server reads the token's sign-in methods and time; refreshed tokens carry neither). `serve` always
- * starts from a refreshed token, so a removed Host could never come back, on Device Link nor on Agent-Net (which accepts
- * only devices in the Device Link list). The login command holds the freshly signed-in token in memory: it says hello once
- * with it and closes. The token is not stored or logged; a failure only means the Host stays removed, as before.
- */
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION } from '@cindy/device-link';
 import { createHostWebSocketAgent } from '../outbound.mjs';
@@ -33,7 +24,7 @@ export async function restoreDeviceLinkRegistration(options) {
     const finish = (result) => {
       if (settled) return;
       settled = true; clearTimeout(timer);
-      try { socket.close(1000); } catch { /* already closed */ }
+      try { socket.close(1000); } catch { }
       resolve(result);
     };
     const timer = setTimeout(() => finish('failed'), options.timeoutMs ?? REGISTRATION_TIMEOUT_MS);
@@ -45,7 +36,7 @@ export async function restoreDeviceLinkRegistration(options) {
       } }));
     });
     socket.on('message', (raw) => {
-      try { if (JSON.parse(String(raw))?.kind === 'hello-ack') finish('registered'); } catch { /* not a frame */ }
+      try { if (JSON.parse(String(raw))?.kind === 'hello-ack') finish('registered'); } catch { }
     });
     socket.once('close', (code) => finish(code === 4410 ? 'removed' : 'failed'));
     socket.once('error', () => finish('failed'));

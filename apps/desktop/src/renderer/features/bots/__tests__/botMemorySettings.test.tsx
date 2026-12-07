@@ -123,7 +123,6 @@ describe('BotMemorySettings', () => {
   });
 
   it('opens the full memory once and steps back to the list', async () => {
-    // Each host reply is a new object; loading it must not retrigger another read.
     api.read.mockImplementation(async () => ({ ...detail }));
     const { backRef } = renderMemory();
     await openDetail();
@@ -195,7 +194,6 @@ describe('BotMemorySettings', () => {
     expect(mocks.confirm).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: 'bots.memory.unsavedTitle' }),
     );
-    // Choosing to discard lets the user leave without writing anything.
     await act(async () => {
       expect(await leaveRef.current?.()).toBe(true);
     });

@@ -170,21 +170,17 @@ describe('remote voice call device-link contract', () => {
         speed: 1.25,
       },
     });
-    // Out-of-range or non-OpenAI speed is rejected cleanly.
-    expect(
-      parseRemoteVoiceCallRequest({
-        op: 'set-settings',
-        botId: 'bot-1',
-        selection: {
-          mode: 'realtime',
-          providerId: 'xd',
-          modelId: 'cindy/realtime',
-          voice: 'marin',
-          protocol: 'openai-realtime',
-          speed: 2.0,
-        },
-      }),
-    ).toBeNull();
+    const guided = {
+      mode: 'realtime', providerId: 'xd', modelId: 'cindy/example',
+      voice: '', protocol: 'openai-realtime', speed: 2,
+    };
+    expect(parseRemoteVoiceCallRequest({
+      op: 'set-settings', botId: 'bot-1', selection: guided,
+    })).toMatchObject({ selection: guided });
+    expect(parseRemoteVoiceCallRequest({
+      op: 'set-settings', botId: 'bot-1',
+      selection: { ...guided, providerId: 'byok', agent: 'codex', voice: 'alloy' },
+    })).toBeNull();
     expect(
       parseRemoteVoiceCallRequest({
         op: 'set-settings',

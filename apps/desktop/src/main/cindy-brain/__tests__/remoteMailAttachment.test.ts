@@ -3,8 +3,6 @@ import { parseAttachmentOssRef } from '@cindy/device-link';
 import { parseMailAttachmentUpload } from '../mailAttachmentUpload';
 import { uploadRemoteMailAttachment, REMOTE_MAIL_ATTACHMENT_MAX_BYTES } from '../remoteMailAttachment';
 
-// Unit (privacy/protocol boundary): a remote task's mail card gets only an uploaded reference that
-// its computer's existing phone-upload check accepts, never this computer's file path.
 describe('uploadRemoteMailAttachment', () => {
   it('uploads the chosen file within the mail limit and returns only its reference and name', async () => {
     const upload = vi.fn(async () => ({ key: 'u/1/report.pdf', size: 3, contentType: 'application/pdf', sha256: 'a'.repeat(64) }));

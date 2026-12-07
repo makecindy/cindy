@@ -1,13 +1,3 @@
-/**
- * Host vs desktop: the Auto-review authorization context (release table row 4).
- *
- *   Both launchers run createPluginTaskReviewResolver. The desktop loads plugin snapshots with
- *   createPluginTargetReviewLoader over the activeInput written here exactly as register.ts
- *   passes it; the Host uses apps/host/src/agent/review-context.ts. For every input that is not
- *   a plugin target, both resolve the same request (the desktop loader returns no snapshot
- *   before reading anything else, so its other dependencies throw if touched). A plugin target
- *   input fails closed on the Host, which has no plugin delivery yet.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -27,7 +17,6 @@ import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthori
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
 
-// The coordinator and Maker the desktop activeInput reads, as plain fixtures.
 const state: { input: Provenance | null; ids: string[]; activeId: string | null; running: boolean } = { input: null, ids: [], activeId: null, running: true };
 type BySession<T> = (sessionId: string) => T;
 const inputCoordinator: {
@@ -58,7 +47,6 @@ beforeAll(async () => {
     assertDelivery: untouched('assertDelivery') as () => Promise<void>,
     approvalRevision: untouched('approvalRevision'),
     permissionCeiling: untouched('permissionCeiling'),
-    // maker-ipc/register.ts createPluginTargetReviewLoader activeInput, verbatim.
     activeInput: sessionId => {
       const input = inputCoordinator.getAcceptedInputProvenance(sessionId);
       const session = maker.getSession(sessionId);
@@ -71,7 +59,6 @@ beforeAll(async () => {
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   }));
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck.
   const hostModule = '../../../../../host/src/agent/review-context.ts';
   ({ createHostReviewContextResolver } = await import(/* @vite-ignore */ hostModule) as {
     createHostReviewContextResolver: typeof createHostReviewContextResolver;
@@ -191,8 +178,6 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
   };
 }
 
-// Unit through the first-party MCP and the model delegate. The previously
-// missing route must be visible in both evidence bodies, with no extra lookup.
 it('gives both Auto reviewers the verified catalog for the exact remote Worker route', async () => {
   const submitted: unknown[] = [];
   const ordinaryInstructions = buildAutoPermissionReviewPrompt(workerReview).split('\n<review_input>\n')[0]!;
@@ -309,8 +294,6 @@ it('discards an in-flight models reply after the target catalog changed', async 
   const lookup = f.approval.catalogLookups({ ...f.deps, listAvailableModels: () => models.promise });
   const inFlight = lookup.listAvailableModels(modelQuery);
   f.frame('push', { channel: 'provider-group:changed' });
-  // Refresh the directory independently so the stale models reply alone must
-  // prevent proof. The old catalog still returns its choices to the caller.
   await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
   models.resolve(f.modelResult);
   await expect(inFlight).resolves.toMatchObject({ ok: true, codex: f.modelResult.codex });
@@ -388,12 +371,10 @@ describe('the Host resolves the Auto-review context the desktop resolves', () =>
   it('a running plugin target input fails closed on the Host', async () => {
     Object.assign(state, { input: { clientId: 'plugin-target:x' }, ids: ['plugin-target:x'], activeId: 'plugin-target:x', running: true });
     await expect(host(base)).rejects.toThrow(/not delivered on the Host/);
-    // Even where the desktop's narrower conditions would not treat it as one.
     Object.assign(state, { input: { clientId: 'plugin-target:x', autoResume: true } });
     await expect(host(base)).rejects.toThrow(/not delivered on the Host/);
   });
 
-  // The copy above is only evidence while it matches what the desktop passes.
   it('copies the desktop activeInput exactly as register.ts passes it', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
     const between = (text: string, start: string, end: string) => {
@@ -405,7 +386,7 @@ describe('the Host resolves the Auto-review context the desktop resolves', () =>
     };
     const register = read(path.resolve(__dirname, '..', 'register.ts'));
     const desktopBlock = between(register, '    activeInput: sessionId => {', '\n  });\n  setAutoReviewContextResolver(');
-    const copied = between(read(__filename), '    activeInput: sessionId => {', '\n  }));\n  // A non-literal specifier');
+    const copied = between(read(__filename), '    activeInput: sessionId => {', '\n  }));\n  const hostModule =');
     expect(desktopBlock.length).toBeGreaterThan(0);
     expect(copied).toBe(desktopBlock);
   });

@@ -1,14 +1,3 @@
-/**
- * Unit tests for SettingsReader — project plugin preference IO.
- *
- * Coverage:
- *   - Read valid project settings JSON (builtinTools key)
- *   - Tolerate bad JSON / wrong shape → empty
- *   - Missing file → null
- *   - Write + read round-trip
- *   - Cache invalidation on mtime change
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import path from 'node:path';
@@ -84,8 +73,6 @@ describe('SettingsReader — project settings', () => {
   });
 
   it('falls back to legacy xdtMaker.plugins key when builtinTools is absent', () => {
-    // round 1 (round 2 rename) 之前持久化的项目仍能被读到 — 走 settings-reader
-    // 内的 fallback 链 (builtinTools ?? plugins)。
     const settingsDir = path.join(workingDir, '.claude');
     writeFile(
       path.join(settingsDir, 'settings.json'),
@@ -95,7 +82,6 @@ describe('SettingsReader — project settings', () => {
   });
 
   it('prefers builtinTools over legacy plugins when both keys exist', () => {
-    // 防御性 test: 用户手动同时填了两个 key 时, 新 key 是 source of truth。
     const settingsDir = path.join(workingDir, '.claude');
     writeFile(
       path.join(settingsDir, 'settings.json'),
@@ -123,26 +109,21 @@ describe('SettingsReader — project settings', () => {
     expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBe(false);
 
     writeProjectSettings(workingDir, { ssh: true });
-    // Deterministically advance mtime. Sub-ms back-to-back writes can share an
-    // mtimeMs on fast filesystems, which previously made this test flaky.
     const future = new Date(Date.now() + 2000);
     fs.utimesSync(settingsPath, future, future);
     expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBe(true);
   });
 
   it('cache invalidates on content change even when mtime is unchanged (size guard)', () => {
-    // Directly exercises the same-tick gap: pin both writes to an identical mtime
-    // so the only differentiator is file size. Without the size guard the
-    // mtime-only cache would return the stale value.
     const settingsPath = path.join(workingDir, '.claude', 'settings.json');
     const pinned = new Date('2026-01-01T00:00:00Z');
 
-    writeProjectSettings(workingDir, { ssh: false }); // "enabled": false  (5 bytes)
+    writeProjectSettings(workingDir, { ssh: false });
     fs.utimesSync(settingsPath, pinned, pinned);
     expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBe(false);
 
-    writeProjectSettings(workingDir, { ssh: true }); // "enabled": true   (4 bytes)
-    fs.utimesSync(settingsPath, pinned, pinned); // same mtime as the cached entry
+    writeProjectSettings(workingDir, { ssh: true });
+    fs.utimesSync(settingsPath, pinned, pinned);
     expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBe(true);
   });
 
@@ -225,6 +206,49 @@ describe('SettingsReader — project settings', () => {
 
     expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBeNull();
     expect(reader.readProjectPluginSetting(workingDir, 'scheduler')).toBe(false);
+  });
+
+  it('serializes concurrent project and global writes so neither update is lost', async () => {
+    await Promise.all([
+      reader.writeProjectPluginSetting(workingDir, 'ssh', false),
+      reader.writeProjectPluginSetting(workingDir, 'docs', false),
+    ]);
+    expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBe(false);
+    expect(reader.readProjectPluginSetting(workingDir, 'docs')).toBe(false);
+
+    await Promise.all([
+      reader.writeGlobalPluginSetting('ssh', false),
+      reader.writeGlobalPluginSetting('docs', false),
+      reader.commitUserDefaults({ set: { feishu_bot: false } }),
+    ]);
+    expect(reader.readGlobalPluginSetting('ssh')).toBe(false);
+    expect(reader.readGlobalPluginSetting('docs')).toBe(false);
+    expect(reader.readGlobalPluginSetting('feishu_bot')).toBe(false);
+  });
+
+  it('keeps legacy plugin settings masked when the final current override is cleared', async () => {
+    const settings = { builtinTools: { docs: { enabled: false } }, plugins: { ssh: { enabled: false } } };
+    writeFile(path.join(workingDir, 'builtin-tools-settings.json'), JSON.stringify(settings));
+    writeFile(path.join(workingDir, '.claude', 'settings.json'), JSON.stringify({ xdtMaker: settings }));
+
+    await reader.clearGlobalPluginSetting('docs');
+    await reader.clearProjectPluginSetting(workingDir, 'docs');
+
+    expect(reader.readGlobalPluginSetting('docs')).toBeNull();
+    expect(reader.readProjectPluginSetting(workingDir, 'docs')).toBeNull();
+    expect(reader.readGlobalPluginSetting('ssh')).toBeNull();
+    expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBeNull();
+  });
+
+  it('refuses held writes via assertWritable before creating directories or lock files', async () => {
+    const freshProject = path.join(workingDir, 'untouched-project');
+    const holdErr = () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] profile held'), { code: 'PRECONDITION_FAILED' });
+    };
+    await expect(
+      reader.writeProjectPluginSetting(freshProject, 'ssh', false, { assertWritable: holdErr }),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(fs.existsSync(freshProject)).toBe(false);
   });
 });
 

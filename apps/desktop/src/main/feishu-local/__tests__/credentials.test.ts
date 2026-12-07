@@ -79,13 +79,6 @@ afterAll(() => {
 });
 
 describe('Feishu local CLI Desktop credentials', () => {
-  // 测试价值
-  // - 生产入口与可观察结果：getFeishuLocalDesktopPort 把 Desktop 的 utilityProcess Node launcher 注入共享端口；解析 Windows .cmd 后不会误用 Electron process.execPath。
-  // - Bug／规则依据：正式包关闭 RunAsNode；architecture-invariants.md §5 要求共用主体的新端口由两个启动器接线。
-  // - 现有覆盖缺口：原 Desktop credentials 测试只覆盖按账号隔离，未覆盖 Windows shim 的平台执行器端口。
-  // - 最小失败输入：调用 port 工厂；修复前 options 没有 nodeLauncher。
-  // - tier：unit（electron 与 launcher 均 mock，不启动真实进程）。
-  // - 实测耗时：pnpm --filter desktop exec vitest run src/main/feishu-local/__tests__/credentials.test.ts，355ms。
   it('injects the Desktop utilityProcess Node launcher for resolved Windows shims', () => {
     getFeishuLocalDesktopPort();
     expect(mocks.portOptions!.nodeLauncher).toBe(mocks.desktopNodeLauncher);

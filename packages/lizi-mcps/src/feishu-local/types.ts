@@ -44,9 +44,7 @@ export interface FeishuLocalCliResult {
   outputTruncated?: boolean;
 }
 
-/** One captured owner/session scope for an entire multi-step tool operation. */
 export interface FeishuLocalOperationBinding {
-  /** Non-secret stable fingerprint of the captured owner/session scope. */
   ownerKey: string;
   assertCurrent(): void;
 }

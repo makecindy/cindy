@@ -1,12 +1,3 @@
-/**
- * useSessionEstimatedValue — 订阅当前 Codex 订阅会话的"本会话价值"。
- *
- * 订阅价值不能写入 sessions.total_cost_usd（那是 scheduler / API 账单的真实 cost）。
- * 这里从 assistant message 的结构化 turnMoney 估算值汇总，历史初值走 main
- * 侧 SQLite 汇总，实时增量走 usage:message-turn-cost。旧 turnCostUsd 只作为
- * 历史 USD 候选；与当前会话账本币种不兼容时由统一展示投影丢弃。
- */
-
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
@@ -29,7 +20,6 @@ interface EstimatedValueStoreSnapshot {
 
 interface EstimatedValueStoreSyncResult {
   costs: Map<string, RegionalMoney[]>;
-  /** Loaded window clientIds, oldest first; the next sync uses the order. */
   storeClientIds: string[];
 }
 
@@ -37,11 +27,6 @@ interface EstimatedValueTurnCostPayload {
   clientId: string;
   turnMoney?: unknown;
   turnCostUsd?: number;
-  /**
-   * 无报价轮(main 的 recordTurnUsageOnMessage)只推 turnUsageDetails,整组金额字段
-   * 缺省 —— 与 MessageTurnCostPayload 保持一致的可选性。下面的
-   * `turnCostIsEstimate !== true` 早退本就把这类轮次挡在估值汇总之外。
-   */
   turnCostIsEstimate?: boolean;
   turnUsageDetails?: unknown;
 }
@@ -96,13 +81,6 @@ export function shouldApplyEstimatedValueEntry(
   return hasVisibleClientId(snapshot, clientId);
 }
 
-/**
- * The loaded chat window is only the newest slice of a task: it is trimmed,
- * reseeded with the latest page and replaced on reconnect. Rows that leave the
- * top of the window (older than the oldest row still loaded) remain persisted,
- * so their DB-backed value stays in the total. Explicit removals apply even
- * when the row is outside the loaded range or the display snapshot is stale.
- */
 export function syncEstimatedValueCostsFromStoreSnapshot(
   currentCosts: ReadonlyMap<string, RegionalMoney[]>,
   previousStoreClientIds: readonly string[],
@@ -199,7 +177,6 @@ export function useSessionEstimatedAmounts(
     return makerChatStore.subscribeToMessageRemovals(sessionId, (clientIds) => {
       let changed = false;
       for (const clientId of clientIds) {
-        // A history read or turn-cost push already in flight can still contain this row.
         removedClientIdsRef.current.add(clientId);
         if (displaySnapshotRef.current?.chatRealtime === false) continue;
         if (costsRef.current.delete(clientId)) changed = true;
@@ -261,7 +238,6 @@ export function useSessionEstimatedAmounts(
         applyCosts(next);
       },
     );
-    // 按会话来源路由:device-link 远程会话查被控端(本地库无该会话的行,查本机恒 0)。
     void estimatedSessionValueFor(sessionId)
       .then((snapshot) => {
         if (cancelled) return;
@@ -283,7 +259,6 @@ export function useSessionEstimatedAmounts(
         applyCosts(next);
       })
       .catch(() => {
-        // 历史汇总失败不影响实时增量；本 hook 只是展示辅助信息。
       })
       .finally(() => { updatedDuringRead = null; });
 

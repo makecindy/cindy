@@ -1,8 +1,3 @@
-/**
- * Thread presence in the main chat (docs/product-rules/bot-group-chat.md §10「Thread 预览与贴回主群」):
- * a root shows its newest replies, and a share shows the original reply in its author's
- * name with the sharer kept separate. Both open the thread; neither copies text locally.
- */
 import { useId, type ReactNode } from 'react';
 import { CornerDownRight, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +5,8 @@ import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { CHAT_BODY_CLASS } from '@/components/chat/chatChrome';
-import { formatAbsolute, useRelativeTime } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SHARE_EXCLUDE_ATTR, SHARE_MESSAGE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import type {
@@ -26,13 +22,11 @@ const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus
 
 const FLASH_CLASSES = ['ring-2', 'ring-[var(--focus-ring)]', 'rounded-xl'];
 const FLASH_MS = 1600;
-/** The rendered message with this ID, compared as a value rather than a selector. */
 export function findThreadMessageElement(container: HTMLElement | null, messageId: string) {
   return [...container?.querySelectorAll<HTMLElement>(`[${SHARE_MESSAGE_ATTR}]`) ?? []]
     .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId) ?? null;
 }
 
-/** Bring a jumped-to message into view and outline it briefly, without moving focus. */
 export function flashThreadTarget(target: HTMLElement) {
   const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   target.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
@@ -53,7 +47,6 @@ function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
   return <>{reply.attachments.length > 1 ? t(key('attachmentsSummary'), { label, name: first.name, count: reply.attachments.length }) : `${label} · ${first.name}`}</>;
 }
 
-/** Thread summary; recent replies provide the button's accessible description. */
 export function BotGroupThreadPreview({ message, members, onOpen }: {
   message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void;
 }) {
@@ -99,25 +92,20 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
   );
 }
 
-/** Who did what: the sharer stays the message author; the reply keeps its own author. */
 export function botGroupThreadShareLabel(share: BotGroupThreadShareView, t: (key: string, options?: Record<string, unknown>) => string) {
   if (share.status !== 'available') return t(key('sharedReply'));
   return share.sharedByAuthor ? t(key('alsoSent')) : t(key('sharedReplyFrom'), { name: share.authorName });
 }
 
-/** The referenced reply as the server has it now: edits show, deletions say so. */
 export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner }: {
   richScope?: string;
   corner?: ReactNode;
   share: BotGroupThreadShareView; members: readonly BotGroupMemberView[]; attachments: ReactNode;
-  /** Omitted inside the thread panel, where the quote is already the thread's root. */
   onOpenThread?: () => void;
-  /** Inside a teammate's bubble: a flat inset instead of a bordered frame. */
   inset?: boolean;
 }) {
   const { t } = useTranslation();
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
-  const relative = useRelativeTime(createdAt, { hovered: false });
   const member = memberFor(members, share.authorBotId);
   const available = share.status === 'available';
   return (
@@ -127,12 +115,11 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
       {available ? (
         <>
           <figcaption className="flex min-w-0 select-none items-center gap-2 text-12 text-[var(--text-tertiary)]">
-            {/* The message header already names someone who shared their own reply. */}
             {share.sharedByAuthor ? null : <>
               <BotAvatar size="xs" bot={{ name: share.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />
               <span className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]">{share.authorName}</span>
             </>}
-            {relative ? <time dateTime={createdAt} title={formatAbsolute(createdAt)} className="shrink-0">{relative}</time> : null}
+            {createdAt ? <time dateTime={createdAt} title={formatAbsolute(createdAt)} className="shrink-0"><MessageRelativeTimeText createdAt={createdAt} /></time> : null}
             {share.edited ? <span className="shrink-0">{t(key('edited'))}</span> : null}
           </figcaption>
           {share.content.trim() ? (
@@ -151,7 +138,6 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
           {t(key(share.status === 'loading' ? 'loadingSource' : 'sourceUnavailable'))}
         </p>
       )}
-      {/* Only a verified share leads anywhere: the card's own thread ID is not trusted. */}
       {onOpenThread && available ? <button type="button" onClick={onOpenThread} {...{ [SHARE_EXCLUDE_ATTR]: '' }}
         className={cn('-ml-1.5 inline-flex min-h-6 w-fit select-none items-center gap-1 rounded-full px-1.5 text-12 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
         <CornerDownRight size={12} aria-hidden />

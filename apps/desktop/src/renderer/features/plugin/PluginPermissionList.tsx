@@ -24,7 +24,6 @@ export interface PluginPermissionFact {
 type PageTools = NonNullable<ReturnType<typeof getPluginToolUi>>['tools'];
 type Translate = ReturnType<typeof useTranslation>['t'];
 
-/** Detail-page copy only. Approval continues to use the original permission items. */
 function pluginDetailPermissionItems(items: readonly GhostPermissionItem[], tools: PageTools | undefined, hasConversationPage: boolean) {
   return items.filter(item => {
     const name = item.labelArgs?.name;
@@ -75,7 +74,6 @@ export function usePluginDetailPermissionFacts(items: readonly GhostPermissionIt
   );
 }
 
-/** Group one consent section at a time so additions and removals remain distinguishable. */
 export function usePluginConsentPermissionFacts(
   items: readonly GhostPermissionItem[], ui?: GhostInstallUiPresentation, view: 'details' | 'overview' | 'capability' = 'details',
 ): PluginPermissionFact[] {
@@ -113,7 +111,7 @@ export function usePluginConsentPermissionFacts(
     }
     if (item.key === 'system-prompt') {
       let fragments: ReturnType<typeof parseGhostSystemPromptFragments>;
-      try { fragments = parseGhostSystemPromptFragments(JSON.parse(item.detail)); } catch { /* Preserve the exact detail for older Hosts. */ }
+      try { fragments = parseGhostSystemPromptFragments(JSON.parse(item.detail)); } catch { }
       const technicalDetails = fragments
         ? fragments.map(fragment => {
           const engines = fragment.agentKinds?.map(kind => ({ cc: 'Claude Code', codex: 'Codex', pi: 'Pi' })[kind])
@@ -221,7 +219,6 @@ export function PluginLimitedList<T>({ items, limit = 5, choiceKey, className, b
   );
 }
 
-/** Groups display facts only; the caller retains the original approval items. */
 export function PluginPermissionList({ items, showAll = false, limit = 5, compact = false, choiceKey, change }: {
   items: readonly PluginPermissionFact[];
   showAll?: boolean;

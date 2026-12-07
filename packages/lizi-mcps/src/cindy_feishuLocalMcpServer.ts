@@ -77,10 +77,6 @@ const a1Range = z.string().min(1).max(64).refine(isValidA1Range, { message: 'Exp
 const singleCell = z.string().min(1).max(32).refine(isValidSingleCell, { message: 'Expected one A1 cell.' });
 const imageRef = z.string().min(1).max(1024);
 const rowHash = z.string().min(1).max(128);
-// A signed token embeds the JSON payload in base64url. Allowed strings can occupy
-// ~3.1k UTF-16 units; JSON escaping can expand each unit to six UTF-8 bytes and
-// base64url expands bytes by 4/3, so 32 KiB covers every token this server can
-// issue for set_cell_image and clear_cells without adding persistent token state.
 const MAX_CONFIRMATION_TOKEN_LENGTH = 32 * 1024;
 const confirmationToken = z.string().min(1).max(MAX_CONFIRMATION_TOKEN_LENGTH).optional();
 const deviceId = z.string().min(1).max(256).optional();

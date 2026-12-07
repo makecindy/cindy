@@ -44,9 +44,7 @@ export interface WorktreeBranchSheetProps {
   snap: ContextSheetSnap;
   onSnapChange: (snap: ContextSheetSnap) => void;
   bottomInset: number;
-  /** True = selecting source branch for a new worktree; False = switching main repo checkout. */
   worktreeEnabled: boolean;
-  /** Whether the controlled host supports switching the main repository branch via `worktree:checkout`. */
   supportsCheckout?: boolean;
   activeBranch: string;
   remoteDefaultBranch?: string;
@@ -178,7 +176,6 @@ export function WorktreeBranchSheet({
         title={title}
       >
         <View style={styles.container}>
-          {/* Selected branch sync status + one-tap pull */}
           {showSyncCard ? (
             <View style={styles.syncCard} testID="newSession.worktreeBranchSyncCard">
               <View style={styles.syncInfo}>
@@ -236,7 +233,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Checkout feedback notice (e.g. switched with undo button) */}
           {!worktreeEnabled && checkout.notice ? (
             <View style={styles.noticeCard} testID="newSession.checkoutNotice">
               <View style={styles.noticeIconWrap}>
@@ -267,7 +263,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Checkout error / block banner */}
           {!worktreeEnabled && checkoutBannerError ? (
             <ErrorNotice
               message={checkoutBannerError}
@@ -275,7 +270,6 @@ export function WorktreeBranchSheet({
             />
           ) : null}
 
-          {/* Checkout saved stashes recovery */}
           {!worktreeEnabled && checkoutStatus?.stashes.length ? (
             <View style={styles.noticeStack}>
               {checkoutStatus.stashes.map((stash) => (
@@ -304,7 +298,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Running / idle sessions checkout notice with one-tap "Use worktree" escape hatch */}
           {!worktreeEnabled && checkoutRunningBlocked ? (
             <View style={styles.noticeCard} testID="newSession.checkoutRunningNotice">
               <View style={styles.noticeIconWrap}>
@@ -380,7 +373,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Branch search filter — shown only when the list is long enough to benefit from search */}
           {!loading && !failed && (allBranches.length > 6 || query.length > 0) ? (
             <View style={styles.searchBar}>
               <Search color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
@@ -409,7 +401,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Branch list states */}
           {loading ? (
             <View style={styles.statusRow}>
               <ActivityIndicator color={colors.textSecondary} size="small" />

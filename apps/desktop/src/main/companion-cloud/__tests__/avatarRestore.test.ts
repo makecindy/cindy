@@ -21,7 +21,6 @@ describe('restoreCloudAvatar', () => {
     expect(fetchPublicImageBytes).not.toHaveBeenCalled();
   });
 
-  // #6897: replacement values must never become an edit to the cloud identity.
   it.each([null, '', 'http://cdn.example/avatar.png', `cindy-media://blobs/${'a'.repeat(64)}.png`])(
     'marks a nonportable cloud avatar %s as a local stand-in', async avatar => {
       fetchPublicImageBytes.mockReset();
@@ -52,8 +51,6 @@ describe('restoreCloudAvatar', () => {
     await expect(restoreCloudAvatar('https://cdn.example/avatar.png', abort.signal)).rejects.toThrow('AVATAR_UNAVAILABLE');
   });
 
-  // Explicit user take-over falls back to a local-only default avatar on transient download failures
-  // instead of locking the companion demoted, while still respecting abort / owner change.
   it('falls back to a local-only default avatar on transient failures when fallbackOnTransient is enabled', async () => {
     fetchPublicImageBytes.mockRejectedValue(new Error('remote image request failed: HTTP 503'));
     await expect(restoreCloudAvatar('https://cdn.example/avatar.png', undefined, { fallbackOnTransient: true }))

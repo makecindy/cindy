@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type fs from 'node:fs';
+import path from 'node:path';
 
 import {
   getFixedDirectoryStats,
@@ -198,8 +199,10 @@ describe('openOrCreateFixedDirectory', () => {
 
 describe('getFixedDirectoryStats', () => {
   it('sums nested regular files and ignores symlinks', async () => {
+    const root = path.resolve('/cache');
+    const nested = path.join(root, 'nested');
     const readdir = vi.fn(async (directory: string) => {
-      if (directory === '/cache') {
+      if (directory === root) {
         return [
           { name: 'a.bin', isDirectory: () => false },
           { name: 'nested', isDirectory: () => true },
@@ -209,16 +212,20 @@ describe('getFixedDirectoryStats', () => {
       return [{ name: 'b.bin', isDirectory: () => false }];
     });
     const lstat = vi.fn(async (filePath: string) =>
-      filePath === '/cache'
-        ? { isDirectory: () => true, isSymbolicLink: () => false }
+      (filePath === root || filePath === nested)
+        ? { isDirectory: () => true, isSymbolicLink: (): boolean => false }
         : {
             isFile: () => filePath.endsWith('.bin'),
-            size: filePath.endsWith('a.bin') ? 3 : 5,
+            isSymbolicLink: (): boolean => path.basename(filePath) === 'link',
+            size: filePath.endsWith('a.bin') ? 3n : 5n,
+            dev: 1n,
+            ino: filePath.endsWith('a.bin') ? 2n : 3n,
+            nlink: 1n,
           },
     );
 
     const fileSystem = { readdir, lstat } as unknown as FixedDirectoryStatsFileSystem;
-    await expect(getFixedDirectoryStats('/cache', fileSystem)).resolves.toEqual({
+    await expect(getFixedDirectoryStats(root, fileSystem)).resolves.toEqual({
       bytes: 8,
       fileCount: 2,
     });

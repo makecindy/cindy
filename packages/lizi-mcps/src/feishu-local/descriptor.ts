@@ -11,13 +11,6 @@ export const FEISHU_LOCAL_CAPABILITIES = [
   'connect',
 ] as const;
 
-/**
- * First-party trusted descriptor. The shape is deliberately the one a future
- * generic local-CLI framework can consume: publisher, version range, command
- * schemas, auth requirements and a signature slot. This first PR pins the
- * descriptor in built-in code; it does not discover binaries from PATH or
- * derive commands from `--help`.
- */
 export const FEISHU_LOCAL_CLI_MANIFEST = {
   id: 'lark-cli',
   publisher: 'larksuite',
@@ -178,9 +171,6 @@ function axisCovers(
   innerFirst: number | null,
   innerLast: number | null,
 ): boolean {
-  // A null boundary means the whole axis. An unbounded read covers any target,
-  // while an unbounded target still requires an unbounded read. Row and column
-  // ranges share this predicate so neither half can drift.
   if (innerFirst === null || innerLast === null) return outerFirst === null || outerLast === null;
   if (outerFirst === null || outerLast === null) return true;
   return outerFirst <= innerFirst && outerLast >= innerLast;
@@ -328,8 +318,6 @@ function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
   if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return cell;
   if (depth > 4) return null;
   const record = cell as Record<string, unknown>;
-  // Style/formula projections wrap the same cell value in metadata. The row
-  // guard compares the value projection so include flags cannot invalidate it.
   if (Object.prototype.hasOwnProperty.call(record, 'value')) {
     return canonicalFingerprintCell(record.value, depth + 1);
   }

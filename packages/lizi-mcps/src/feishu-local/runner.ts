@@ -94,7 +94,6 @@ export interface FeishuLocalConnectRequest {
 
 type ConfirmationPayload = Record<string, string>;
 
-/** The initiating owner/session changed before this tool operation settled. */
 class OperationOwnerChangedError extends Error {}
 
 function error(reason_code: FeishuLocalReasonCode, message: string, target_device?: string): FeishuLocalError {
@@ -164,7 +163,6 @@ function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationP
 export class FeishuLocalRunner {
   constructor(private readonly port: FeishuLocalHostPort) {}
 
-  /** Capture one owner/session scope before any resource access in a tool call. */
   private operationBinding(): FeishuLocalOperationBinding {
     const binding = this.port.bindOperation
       ? this.port.bindOperation()
@@ -206,8 +204,6 @@ export class FeishuLocalRunner {
     refreshVersion: boolean,
     operation: FeishuLocalOperationBinding,
   ): Promise<BaseStatus> {
-    // Authorization is rechecked on every call. A cached snapshot can outlive
-    // setup and let a late pre-connection result survive a completed connect.
     const [deviceId, probe, auth] = await Promise.all([
       this.port.deviceId(),
       this.port.probeBinary(operation),
@@ -383,8 +379,6 @@ export class FeishuLocalRunner {
       }
       try {
         this.assertOperation(operation);
-        // Capture the handoff before the post-await owner assertion so every
-        // later exit, including an owner switch, reaches the finally cleanup.
         handoff = await this.port.resolveImage(input.image_ref, operation);
         this.assertOperation(operation);
       } catch (cause) {
@@ -573,7 +567,6 @@ export class FeishuLocalRunner {
   async connect(input: FeishuLocalConnectRequest): Promise<FeishuLocalResult<{ message: string }>> {
     try {
       const operation = this.operationBinding();
-      // Every later status/read rechecks authorization; no stale snapshot can outlive setup.
       if (!input.sessionId) {
         return error('SETUP_UNAVAILABLE', 'A native setup card is unavailable for this task.');
       }

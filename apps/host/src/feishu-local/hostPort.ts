@@ -58,8 +58,6 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
         identityUserDir: options.profileDir,
         ...(keyringApplication ? { keyringApplication } : {}),
       });
-      // Only a successful store is reusable. A transient keyring failure must
-      // not stay cached after the OS identity becomes available again.
       storePromise = pending;
       pending.catch(() => {
         if (storePromise === pending) storePromise = null;

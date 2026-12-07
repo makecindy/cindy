@@ -395,6 +395,13 @@
     "failed": "Interaktive Seiten konnten nicht aktiviert werden. Prüfe die Verbindung und die Plugin-Version und versuche es erneut."
   },
   "openLinkHost": "{{host}} öffnen",
+  "structuredStatusRunning": "Läuft",
+  "structuredStatusQueued": "In Warteschlange",
+  "structuredStatusSuccess": "Erfolgreich",
+  "structuredStatusFailure": "Fehlgeschlagen",
+  "structuredStatusWaiting": "Wartet",
+  "structuredStatusCancelled": "Abgebrochen",
+  "structuredStatusSkipped": "Übersprungen",
   "prStatus": {
     "checksFailed": "Fehlgeschlagen",
     "checksPending": "Ausstehend",
@@ -423,6 +430,18 @@
   "market": {
     "title": "Plugin-Marktplatz",
     "installDestination": "Installieren auf: {{device}}",
+    "categories": {
+      "label": "Plugins nach Kategorie filtern",
+      "all": "Alle Kategorien",
+      "productivity": "Produktivität",
+      "communication": "Kommunikation",
+      "creative": "Kreativität",
+      "knowledge": "Suche & Wissen",
+      "development": "Entwicklung",
+      "assistant": "KI-Assistenten",
+      "lifestyle": "Freizeit",
+      "other": "Sonstige"
+    },
     "filterLabel": "Plugins nach Quelle filtern",
     "filter": {
       "all": "Alle",

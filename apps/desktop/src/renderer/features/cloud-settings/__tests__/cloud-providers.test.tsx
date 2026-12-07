@@ -43,12 +43,10 @@ vi.mock('@/components/settings/useProviderSubscriptionCard', () => ({
 const localShares = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('@/features/provider-share/providerShareStore', () => ({
   useProviderSharePendingRequests: () => [],
-  // This computer's list; the cloud page must show the instance's instead.
   useProviderShareReceived: () => ({ received: localShares.list, loaded: true }),
   ensureProviderShareReceivedStarted: () => undefined,
   requestProviderShareJoin: () => undefined,
 }));
-// The cloud page must never read or write this computer's model preferences.
 vi.mock('@/state/modelVisibilityPrefs', async (original) => ({
   ...(await original<typeof import('@/state/modelVisibilityPrefs')>()),
   useModelVisibilityVersion: () => 0,
@@ -196,10 +194,9 @@ function setup(
     extraItems?: ManagementItem[];
     extraProviders?: ProviderView[];
     management?: boolean;
-    /** The list cannot be read until this returns false. */
     listFails?: () => boolean;
-    /** Organization connection status of the instance; the catalog lists `byok` with it. */
     byok?: () => Promise<unknown>;
+    deviceId?: string;
   } = {},
 ) {
   let visibility = {
@@ -295,7 +292,6 @@ function setup(
       {
         get(target, key) {
           if (key === 'deviceLink') return target.deviceLink;
-          // Account-level share reads stay on this computer; model settings never do.
           if (key === 'providerShare')
             return {
               command: async () => {
@@ -320,7 +316,7 @@ function setup(
       online
       active
       name="Cloud one"
-      deviceId="cloud-device-000000000000000000000001"
+      deviceId={options.deviceId ?? 'cloud-device-000000000000000000000001'}
       management={options.management}
     />,
   );
@@ -337,7 +333,6 @@ describe('cloud instance providers page', () => {
       .map((node) => node.textContent);
     expect(names).toEqual(['My gateway', 'OpenAI']);
     expect(screen.getByRole('switch', { name: 'm-1' }).getAttribute('aria-checked')).toBe('true');
-    // The instance's own override, not this computer's, hides m-2.
     expect(screen.getByRole('switch', { name: 'm-2' }).getAttribute('aria-checked')).toBe('false');
   });
 
@@ -354,7 +349,6 @@ describe('cloud instance providers page', () => {
         revision: 'r1',
       }),
     );
-    // The receipt carries the new state; no catalog reread is needed.
     expect(invoke.mock.calls.filter((call) => call[2][0].op === 'list')).toHaveLength(1);
   });
 
@@ -403,8 +397,6 @@ describe('cloud instance providers page', () => {
   });
 });
 
-// An unreadable list says so with its own reload. The notice is the
-// local model catalog's (LocalModelCatalogNotice), its retry reloads only the list.
 describe('a provider list that cannot be read', () => {
   it('says so under the title and reloads only the list', async () => {
     let fails = true;
@@ -550,10 +542,6 @@ describe('custom connection header on the instance', () => {
   });
 });
 
-// §8.3 / §8.7: each organization status read is a call to the instance. It stops while the
-// window is hidden, reads once when the window is back, never overlaps a slow reply and slows
-// down once the configuration settles. Before: a 5 s interval ran behind a hidden window and
-// stacked calls behind a slow reply.
 describe('organization connection status on the instance', () => {
   const org = {
     id: 'org-1',
@@ -642,7 +630,6 @@ describe('cloud model panel', () => {
 describe('instance CLI suggestions', () => {
   it('suggests the instance CLI provider and starts its sign-in on the instance', async () => {
     const { manage } = setup();
-    // The local page's "CLI on this computer" copy would name the wrong computer here.
     const suggestion = await screen.findByRole('button', { name: /cloudSettings\.cliDetect\.action/ });
     expect(screen.getByText('cloudSettings.cliDetect.groupLabel')).toBeTruthy();
     expect(screen.queryByText('settings.providers.detect.groupLabel')).toBeNull();
@@ -654,10 +641,16 @@ describe('instance CLI suggestions', () => {
       ),
     );
   });
+
+  it('names the managed desktop as this computer, not Cloud Cindy', async () => {
+    setup({ deviceId: 'desk-b' });
+    const suggestion = await screen.findByRole('button', { name: /cloudSettings\.cliDetect\.action/ });
+    expect(screen.getByText('cloudSettings.cliDetect.groupLabelDevice')).toBeTruthy();
+    expect(screen.queryByText('cloudSettings.cliDetect.groupLabel')).toBeNull();
+    expect(suggestion.title).toMatch(/^cloudSettings\.cliDetect\.hint(LoggedIn|Installed)Device/);
+  });
 });
 
-// A preview without provider management. Local-page parity is covered by the tests above,
-// which use the default.
 describe('without provider management', () => {
   it('shows the management controls by default', async () => {
     setup();
@@ -687,9 +680,6 @@ describe('without provider management', () => {
   });
 });
 
-// With provider management hidden, a model's display switch turned off and back on stays an
-// explicit override ({…: true} where it started as {}). The model panel's own restore-default
-// control must reset it through the same channel.
 describe('model panel without provider management', () => {
   it('restores a customized model display to the instance default from the panel', async () => {
     const { invoke } = setup({ management: false });
@@ -714,7 +704,6 @@ describe('model panel without provider management', () => {
     const { invoke } = setup({ management: false });
     const key = visibilityPreferenceKey('codex', 'web-1', 'm-1');
     const original = invoke.getMockImplementation()!;
-    // As the instance answers: turning it back on leaves an explicit override.
     invoke.mockImplementation(async (deviceId, channel, [request]) =>
       request.op === 'visibility-set'
         ? {

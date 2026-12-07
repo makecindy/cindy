@@ -25,8 +25,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// #10286 review: pool running-count updates must not launch account CLI reads.
-// Only this account's explicit reset invalidation may refresh; its own echo is ignored.
 it('refreshes only the named pooled reset account and ignores running-count updates', async () => {
   const scope = 'openai-account:second';
   let changed!: (event: { providerId: string; resetAccountId?: string }) => void;
@@ -55,8 +53,6 @@ it('refreshes only the named pooled reset account and ignores running-count upda
 });
 
 describe('useCodexRateLimits', () => {
-  // PR #9916: a read with no reply must release the Retry button and discard
-  // any late reply. Fake time keeps this unit regression network-free.
   it('releases a stalled read, retains usage and ignores the late response after retry', async () => {
     vi.useFakeTimers();
     try {
@@ -81,8 +77,6 @@ describe('useCodexRateLimits', () => {
     }
   });
 
-  // The same refresh callback is used after consuming a reset credit. That
-  // authoritative reread must not be dropped behind an older in-flight read.
   it('honors a post-reset refresh while a pre-reset read is still pending', async () => {
     let resolveBeforeReset!: (value: MobileCodexRateLimitsResult) => void;
     const afterReset = { ...result, rateLimitResetCredits: { availableCount: 1, credits: [] } };
@@ -100,8 +94,6 @@ describe('useCodexRateLimits', () => {
     expect(hook.result.current.snapshot).toBe(afterReset);
   });
 
-  // PR #9916: settings mounts two ordinary consumers. A newer rejection can
-  // finish first; accepting Retry must show busy even while its reread is queued.
   it('marks a manual retry busy while an older consumer read is pending', async () => {
     let finishOld!: (value: MobileCodexRateLimitsResult) => void;
     const reader = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
@@ -119,8 +111,6 @@ describe('useCodexRateLimits', () => {
     expect(card.result.current).toMatchObject({ snapshot: result, failed: false, refreshing: false });
   });
 
-  // F13 unit regression: the old hook swallowed a rejected read. Exercise the
-  // public hook with no cache and with a cache, then retry without losing data.
   it.each([false, true])('reports failed reads and recovers on retry (cached=%s)', async (cached) => {
     let finishRetry!: (value: MobileCodexRateLimitsResult) => void;
     const reader = vi.fn();
@@ -144,9 +134,6 @@ describe('useCodexRateLimits', () => {
     expect(hook.result.current).toMatchObject({ snapshot: result, failed: false, refreshing: false });
   });
 
-  // Unit regression r4362108215: a resumed live card queues behind a pending
-  // read. Existing clear/unmount tests did not have such a queue; neither may
-  // start another read after the old reply settles or restore a cleared quota.
   it.each(['clear', 'unmount'] as const)('cancels a queued live-card reread after %s', async (stop) => {
     let clear!: (payload: unknown) => void;
     let resolveOld!: (value: MobileCodexRateLimitsResult) => void;
@@ -305,37 +292,31 @@ describe('useCodexRateLimits', () => {
       expect(accountB.result.current.snapshot).toBe(b);
     });
 
-    // Catalog edits do not refresh either connected account.
     act(() => catalogChanges.forEach(changed => changed()));
     expect(reader).toHaveBeenCalledTimes(2);
 
-    // A read started with the old credentials remains in flight when re-login retires them.
     act(() => accountA.result.current.refresh());
     expect(reader).toHaveBeenCalledTimes(3);
     act(() => authStarted.get('openai-a')?.());
     act(() => accountChanges.get('openai-a')?.(null));
     expect(accountA.result.current.snapshot).toBeNull();
 
-    // Both an old usage push and a hover-triggered read can arrive before auth.json is replaced.
     act(() => accountChanges.get('openai-a')?.(a));
     act(() => accountA.result.current.refresh());
     expect(reader).toHaveBeenCalledTimes(3);
     act(() => catalogChanges.forEach(changed => changed()));
     expect(reader).toHaveBeenCalledTimes(3);
 
-    // B's provider-scoped ready is valid even though this renderer did not see its start.
     act(() => authReady.get('openai-b')?.());
     await waitFor(() => expect(accountB.result.current.snapshot).toBe(refreshedB));
     expect(reader).toHaveBeenCalledTimes(4);
     expect(accountA.result.current.snapshot).toBeNull();
 
-    // A's ready signal releases A's wait and refreshes only A.
     act(() => authReady.get('openai-a')?.());
     expect(reader).toHaveBeenCalledTimes(5);
     await waitFor(() => expect(accountA.result.current.snapshot).toBe(refreshedA));
     expect(accountB.result.current.snapshot).toBe(refreshedB);
 
-    // A stale pre-login response cannot overwrite the refreshed quota.
     await act(async () => resolveOldRead(a));
     expect(accountA.result.current.snapshot).toBe(refreshedA);
     expect(accountB.result.current.snapshot).toBe(refreshedB);
@@ -361,7 +342,6 @@ describe('useCodexRateLimits', () => {
     expect(reader).toHaveBeenCalledTimes(2);
     expect(hook.result.current.snapshot).toBeNull();
 
-    // Capability commit failed: rollback publishes start/ready after restoring credentials.
     act(() => { authStarted?.(); authReady?.(); });
     await waitFor(() => expect(hook.result.current.snapshot).toBe(original));
     expect(reader).toHaveBeenCalledTimes(3);

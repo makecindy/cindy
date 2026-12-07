@@ -10,7 +10,6 @@ export interface EnvironmentHealthStripProps {
   alerts: readonly EnvironmentHealthAlert[];
   onAction: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismiss: (fingerprint: string) => void;
-  /** Optional initial expanded state when multiple alerts exist (primarily for UI fixtures/tests). */
   defaultExpanded?: boolean;
 }
 
@@ -79,11 +78,6 @@ function SeverityIcon({ severity }: { severity: EnvironmentHealthAlert['severity
   );
 }
 
-/**
- * Compact, zero-footprint-when-healthy environment health strip for the Desktop Inbox.
- * Renders nothing when healthy; surfaces 1 actionable row directly or aggregates 2+
- * alerts into a single collapsible card without stacking banners.
- */
 export function EnvironmentHealthStrip({
   alerts,
   onAction,

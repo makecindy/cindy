@@ -135,8 +135,6 @@ describe('Bot skill tools', () => {
   });
 
   it('rejects a stray field instead of silently dropping it', async () => {
-    // registry 用 strictObject 校验:模型把 botId 塞进来必须被打回,不能静默剥掉后
-    // 当成「写进自己名下」成功返回。
     const result = await registry().call('save_teammate_skill', {
       name: 'a',
       description: 'b',

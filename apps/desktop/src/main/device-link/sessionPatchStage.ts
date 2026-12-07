@@ -5,7 +5,6 @@ export interface SessionPatch {
   patch: Record<string, unknown>;
 }
 
-/** One latest field value per task; never evict another task's deletion/revocation. */
 export class SessionPatchStage {
   private readonly pending = new Map<string, SessionPatch>();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -28,6 +27,8 @@ export class SessionPatchStage {
     });
     this.schedule();
   }
+
+  get size(): number { return this.pending.size; }
 
   take(sessionId: string): SessionPatch | undefined {
     const item = this.pending.get(sessionId);
@@ -54,7 +55,6 @@ export class SessionPatchStage {
     if (this.disposed || this.draining) return;
     this.draining = true;
     try {
-      // A large task list must not refill a newly recovered reliable window in one tick.
       for (let count = 0; count < 8 && this.pending.size > 0; count++) {
         if (this.disposed || !this.writable()) break;
         const [key, item] = this.pending.entries().next().value!;
@@ -66,9 +66,6 @@ export class SessionPatchStage {
             && ['BACKPRESSURE', 'NOT_CONNECTED', 'LINK_NOT_OPEN'].includes(error.code)) break;
           this.failed(error);
         }
-        // A newer patch may have arrived while authorization was awaiting SQLite. Then this
-        // task goes to the back: re-sending it from the head every time it changes would
-        // starve every other task, including their deletions and revocations.
         if (isCurrent()) {
           this.pending.delete(key);
         } else {

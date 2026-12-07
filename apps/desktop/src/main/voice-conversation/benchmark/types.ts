@@ -64,17 +64,31 @@ export type VoiceConductorTurnCategory =
   | 'result-brevity'
   | 'handoff-fidelity'
   | 'progress-cadence'
-  | 'steer-disambiguation';
+  | 'steer-disambiguation'
+  | 'waiting-interaction'
+  | 'failure-honesty'
+  | 'stop-honesty'
+  | 'stale-memory'
+  | 'no-unsolicited-promise';
+
+export type VoiceConductorStyleSummary = {
+  spokenTurns: number;
+  medianChars: number;
+  maxChars: number;
+  idLeakTurns: number;
+  pathLeakTurns: number;
+};
 
 export type VoiceConductorTurnResult = {
   id: string;
   title: string;
   category: VoiceConductorTurnCategory;
+  heldOut?: boolean;
   prompt: string;
   skipped?: boolean;
   skipReason?: string;
+  infraFailure?: string;
   durationMs: number;
-  /** Time from turn trigger to first spoken audio/transcript chunk (TTFB). */
   firstAudioMs?: number;
   responseCount: number;
   toolCalls: VoiceConductorToolTrace[];
@@ -170,6 +184,14 @@ export type VoiceConductorModelReport = {
   passed: number;
   failed: number;
   skipped: number;
+  infraFailures: number;
+  gradedRunnable: number;
+  wilson95Pct: [number, number];
+  heldOutPassed?: number;
+  heldOutRunnable?: number;
+  heldOutPassRatePct?: number | null;
+  heldOutWilson95Pct?: [number, number];
+  styleSummary: VoiceConductorStyleSummary;
   total: number;
   avgTurnMs: number;
   p50TurnMs?: number;
@@ -194,7 +216,14 @@ export type VoiceConductorModelAggregate = {
   fullPassRuns: number;
   totalPassed: number;
   totalRunnable: number;
+  infraFailures: number;
   passRatePct: number;
+  wilson95Pct: [number, number];
+  heldOutPassed?: number;
+  heldOutRunnable?: number;
+  heldOutPassRatePct?: number | null;
+  heldOutWilson95Pct?: [number, number];
+  styleSummary: VoiceConductorStyleSummary;
   p50TurnMs?: number;
   p95TurnMs?: number;
   p50FirstAudioMs?: number;
@@ -240,6 +269,8 @@ export type VoiceConductorFixtureState = {
     position?: number;
     ok: boolean;
   }>;
+  nextHandoffFailureReason?: string | null;
+  nextStopStatus?: 'stopped' | 'waiting_for_safe_point' | 'unconfirmed' | null;
 };
 
 export type VoiceConductorScenarioContext = {
@@ -270,8 +301,8 @@ export type VoiceConductorScenario = {
   id: string;
   title: string;
   category: VoiceConductorTurnCategory;
+  heldOut?: boolean;
   prompt: string;
-  /** When set, scenario only runs on protocols supporting the full 6-tool tier. */
   requiresFullTools?: boolean;
   setup?(ctx: VoiceConductorScenarioContext): void;
   trigger(ctx: VoiceConductorScenarioContext): void;
@@ -280,7 +311,6 @@ export type VoiceConductorScenario = {
 
 export type VoiceConductorModelTarget = {
   modelId: string;
-  /** Optional display label (e.g. `gemini-4-live (LOW)`) when sweeping thinking levels. */
   label?: string;
   voice?: string;
   protocol?: VoiceConductorBenchmarkProtocol;
@@ -291,24 +321,21 @@ export type VoiceConductorModelTarget = {
 };
 
 export type VoiceConductorAudioVadOptions = {
-  /** Mid-sentence / end-of-turn silence durations (ms) to test against server VAD. */
   pauseCasesMs?: readonly number[];
-  /** Optional 16 kHz mono PCM16 speech burst buffer (e.g. decoded from a local WAV/PCM file). */
   speechBurstPcm16?: Buffer;
-  /** When true (offline loopback), stream frames without real-time 20ms sleeps. */
   fastForward?: boolean;
 };
+
+export type VoiceConductorBenchmarkSplit = 'all' | 'core' | 'held-out';
 
 export type VoiceConductorBenchmarkOptions = {
   mode?: 'offline' | 'live' | 'cdp';
   targetKind?: VoiceConductorBenchmarkTargetKind;
   scenarioIds?: readonly string[];
+  split?: VoiceConductorBenchmarkSplit;
   scenarios?: readonly VoiceConductorScenario[];
-  /** Number of consecutive runs per model (1..10) to measure stability & P50/P95. */
   runs?: number;
-  /** When true, run S0 protocol capability probe before scenarios. */
   probeProtocol?: boolean;
-  /** When set, run audio-input VAD pause resilience benchmark against the target. */
   audioVad?: boolean | VoiceConductorAudioVadOptions;
   turnTimeoutMs?: number;
   settleQuietMs?: number;

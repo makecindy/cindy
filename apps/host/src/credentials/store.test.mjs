@@ -10,9 +10,6 @@ import { createSourceElectronTree } from '../test-support/source-electron-tree.m
 import { createCredentialStore, createPreparedLinuxCredentialStore, SafeStorageUnavailableError } from './store.mjs';
 import { decryptOsCryptPayload, deriveLinuxOsCryptKey, encryptOsCryptPayload } from './oscrypt.mjs';
 
-// Fixed synthetic keyring password: the codec is exercised without touching the
-// real user keyring, while the production path was measured separately against
-// an actual Desktop ciphertext.
 const TEST_SECRET = 'test-only-keyring-secret';
 const testKey = () => deriveLinuxOsCryptKey(TEST_SECRET);
 
@@ -69,8 +66,6 @@ test('missing Secret Service fails explicitly instead of degrading to plaintext'
 });
 
 test('payload produced here decodes with the measured Desktop parameters', () => {
-  // Guards the constants that were verified against real ciphertext: 16-byte
-  // AES-128 key from one PBKDF2-SHA1 round, 16-space IV, "v11" prefix.
   const key = testKey();
   assert.equal(key.length, 16);
   const payload = Buffer.from(encryptOsCryptPayload('x', key), 'base64');
@@ -97,9 +92,6 @@ test('projects an adopted Desktop login without exposing the refresh token', asy
   );
 });
 
-// PR #9246 native credential adapter (integration, isolated files + injected OS
-// process): existing Linux tests did not cover identity or secret transport.
-// Minimal regressions: CRLF CindyDev marker, truncated marker, helper failure.
 test('macOS and Windows retain Desktop keychain identity and pass secrets only on stdin', async (t) => {
   for (const platform of ['darwin', 'win32']) {
     const userDataDir = tempProfile(t);
@@ -126,13 +118,6 @@ test('macOS and Windows retain Desktop keychain identity and pass secrets only o
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：createCredentialStore 写/读 owner-scoped 密文时，原生 OS 加密 helper 必须使用共享 profile 根的 Keychain/DPAPI 身份。
-// - Bug／规则依据：PR #11697 P1（Windows `Local State` 与 Desktop safeStorage 互通）；docs/dev-rules/credentials-and-local-storage.md §通用存储要求。
-// - 现有覆盖缺口：上一用例只覆盖记录目录与身份目录相同，未覆盖两者分离。
-// - 最小失败输入：identityUserDir=profileDir、userDataDir=profileDir/owners/.../feishu-local-cli；修复前 helper 收到 owner-scoped 子目录。
-// - tier：unit（注入 helper 调用，不接触真实 OS 凭证）。
-// - 实测耗时：1.31s（Host `node --test` 单独运行 `src/credentials/store.test.mjs`）。
 test('keeps owner-scoped records on the profile-root OS credential identity', async (t) => {
   const profileDir = tempProfile(t);
   const recordDir = path.join(profileDir, 'owners', 'fixture-owner', 'feishu-local-cli');
@@ -177,14 +162,10 @@ test('native codec rejects an incomplete identity and does not replace a record 
   assert.deepEqual(fs.readdirSync(storageDir), ['synthetic.enc']);
 });
 
-// Source Host integration: the previous injected binary always existed. An
-// empty profile must not even read path.txt; real credential reads and writes
-// must fail closed until an executable is installed in that dependency tree.
 test('native credentials resolve Electron only for encryption or decryption and report a missing binary', async t => {
   const tree = createSourceElectronTree(tempProfile(t));
   const { createCredentialStore } = await import(pathToFileURL(path.join(tree.host, 'src/credentials/store.mjs')));
   const userDataDir = tempProfile(t);
-  // Node resolves the package directory through symlinks in the temporary path.
   const electron = fs.realpathSync(tree.electron);
   const marker = path.join(electron, 'path.txt');
   const binary = path.join(electron, 'dist', 'nested', 'electron');
