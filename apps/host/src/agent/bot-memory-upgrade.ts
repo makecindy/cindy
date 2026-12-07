@@ -7,12 +7,15 @@ import { assertBotSkillDirectory, BotSkillStoreError } from '../../../desktop/sr
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 const receiptName = '.cindy-host-memory-path-v1.json';
+// V2 recorded a whole directory. Keep that promise until its filenames can
+// be captured under write admission, including if the directory is out of range.
+type ProcessedSources = Map<string, Set<string> | null>;
 function absent(error: NodeJS.ErrnoException) {
   if (error.code !== 'ENOENT') throw error;
   return undefined;
 }
 
-function processedSources(receipt: string): Set<string> {
+function processedSources(receipt: string): ProcessedSources {
   // The atomic replacement can leave a backup on Windows. Reads may use it
   // directly and must never repair it on disk.
   for (const file of [receipt, `${receipt}.bak`]) {
@@ -20,16 +23,32 @@ function processedSources(receipt: string): Set<string> {
     if (!stat) continue;
     if (!stat.isFile()) throw new Error('Invalid companion memory migration receipt');
     const value = JSON.parse(readFileSync(file, 'utf8'));
-    // V1 proves an import happened but says nothing about which directory.
-    // Only a keyed receipt can retire a source from discovery.
-    if (value?.schemaVersion === 1) return new Set();
-    if (value?.schemaVersion !== 2 || !Array.isArray(value.sources) ||
-      value.sources.some((source: unknown) => typeof source !== 'string' || !path.isAbsolute(source))) {
-      throw new Error('Invalid companion memory migration receipt');
+    // V1 cannot identify the source. Reconcile with exclusive copies.
+    if (value?.schemaVersion === 1) return new Map();
+    const sources: unknown = value?.sources;
+    if (value?.schemaVersion === 2 && Array.isArray(sources) &&
+      sources.every(source => typeof source === 'string' && path.isAbsolute(source))) {
+      return new Map(sources.map(source => [source, null]));
     }
-    return new Set(value.sources);
+    if (value?.schemaVersion === 3 && sources && typeof sources === 'object' && !Array.isArray(sources)) {
+      const processed: ProcessedSources = new Map();
+      for (const [source, filenames] of Object.entries(sources)) {
+        if (!path.isAbsolute(source) || (filenames !== null && (!Array.isArray(filenames) ||
+          filenames.some(name => typeof name !== 'string' || !parseFilename(name))))) {
+          throw new Error('Invalid companion memory migration receipt');
+        }
+        processed.set(source, filenames === null ? null : new Set(filenames));
+      }
+      return processed;
+    }
+    throw new Error('Invalid companion memory migration receipt');
   }
-  return new Set();
+  return new Map();
+}
+
+function unprocessedFilenames(filenames: readonly string[], processed: Set<string> | null | undefined): string[] {
+  // Remember an imported filename even after the Home copy has been deleted.
+  return processed === null ? [] : filenames.filter(filename => !processed?.has(filename));
 }
 
 function verifySource(cwd: string, candidate: string, scope: string): string | undefined {
@@ -50,7 +69,6 @@ async function misplacedSources(launchDirs: readonly string[], ownerRoot: string
   const targetPhysicalPath = await fs.realpath(target).catch(absent) ?? target;
   assertBotSkillDirectory(ownerRoot, target);
   const receipt = path.join(target, receiptName);
-  const processed = processedSources(receipt);
   // The old bot path includes the full sanitized owner root, including its owner hash.
   const relative = botProfileMemoryDir(botId, ownerRoot);
   const scope = buildBotMemoryScopeKey(botId);
@@ -58,38 +76,51 @@ async function misplacedSources(launchDirs: readonly string[], ownerRoot: string
   for (const cwd of new Set(launchDirs.map(dir => path.resolve(dir)))) {
     const candidate = path.resolve(cwd, relative);
     const directory = verifySource(cwd, candidate, scope);
-    if (!directory || directory === targetPhysicalPath || processed.has(directory) || candidates.has(directory)) continue;
+    if (!directory || directory === targetPhysicalPath || candidates.has(directory)) continue;
     candidates.set(directory, { cwd, candidate, directory });
   }
-  return { target, receipt, scope, sources: [...candidates.values()] };
+  const sources = await Promise.all([...candidates.values()].map(async source => {
+    const entries = await fs.readdir(source.directory, { withFileTypes: true }).catch(absent);
+    const filenames = entries?.filter(entry => entry.isFile() && parseFilename(entry.name)).map(entry => entry.name);
+    return { ...source, filenames };
+  }));
+  return { target, receipt, scope, sources };
 }
 
 /** Check the current cwd and the known install root used by the source launchers. */
 export async function misplacedBotMemory(launchDirs: readonly string[], ownerRoot: string, botId: string) {
-  return (await misplacedSources(launchDirs, ownerRoot, botId))?.sources.map(source => source.directory) ?? [];
+  const plan = await misplacedSources(launchDirs, ownerRoot, botId);
+  if (!plan?.sources.length) return [];
+  const processed = processedSources(plan.receipt);
+  return plan.sources.flatMap(({ directory, filenames }) => {
+    const pending = unprocessedFilenames(filenames ?? [], processed.get(directory));
+    return pending.length ? [{ directory, filenames: pending }] : [];
+  });
 }
 
 export async function recoverMisplacedBotMemory(launchDirs: readonly string[], ownerRoot: string, botId: string, assertWritable: () => void) {
   const plan = await misplacedSources(launchDirs, ownerRoot, botId);
   if (!plan?.sources.length) return;
   const { target, receipt, scope, sources } = plan;
-  const records = await Promise.all(sources.map(async source => ({ ...source,
-    files: await fs.readdir(source.directory, { withFileTypes: true }).catch(absent),
-  })));
   assertBotSkillDirectory(ownerRoot, target);
   const processed = processedSources(receipt);
-  for (const { cwd, candidate, directory, files } of records) {
-    if (!files || processed.has(directory) || verifySource(cwd, candidate, scope) !== directory) continue;
+  for (const { cwd, candidate, directory, filenames } of sources) {
+    const previous = processed.get(directory);
+    const pending = unprocessedFilenames(filenames ?? [], previous);
+    if (!filenames || (previous !== null && !pending.length) || verifySource(cwd, candidate, scope) !== directory) continue;
     assertWritable();
     mkdirSync(target, { recursive: true });
-    for (const record of files) {
-      if (!record.isFile() || !parseFilename(record.name)) continue;
-      const source = path.join(directory, record.name);
+    const names = new Set(previous === null ? filenames : previous);
+    for (const filename of pending) {
+      const source = path.join(directory, filename);
       if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
-      try { copyFileSync(source, path.join(target, record.name), constants.COPYFILE_EXCL); }
+      try { copyFileSync(source, path.join(target, filename), constants.COPYFILE_EXCL); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      names.add(filename);
     }
-    processed.add(directory);
-    atomicWriteFileSync(receipt, `${JSON.stringify({ schemaVersion: 2, sources: [...processed] })}\n`, { durable: true });
+    if (previous !== null && names.size === (previous?.size ?? 0)) continue;
+    processed.set(directory, names);
+    const storedSources = Object.fromEntries([...processed].map(([source, files]) => [source, files === null ? null : [...files]]));
+    atomicWriteFileSync(receipt, `${JSON.stringify({ schemaVersion: 3, sources: storedSources })}\n`, { durable: true });
   }
 }

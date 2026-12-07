@@ -405,6 +405,70 @@ test('a version-one legacy Host memory receipt allows discovery of a second sour
     }
   });
 
+// Integration: a parent writer can add a shard after this exact legacy path
+// has been imported. A previously deleted shard is still present at the source.
+test('a parent write during rollback adds a new shard without restoring a deleted shard from the same source',
+  { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    await h.addBot(bot);
+    const cwd = h.legacyHostCwd;
+    const first = await writePreviousHostMemory(h, cwd, 'first-note', 'Before the first upgrade');
+    const deleted = await writePreviousHostMemory(h, cwd, 'discarded', 'Deleted after migration');
+    const read = (filename: string) => h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+    const list = async () => (await h.invoke<BotMemorySummary[]>('memory:list', bot)).map(item => item.filename).sort();
+
+    await h.reopen();
+    await h.migrate();
+    const revision = await read(deleted.filename);
+    await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: revision.updatedAt });
+    const added = await writePreviousHostMemory(h, cwd, 'after-rollback', 'Saved during rollback');
+    const sourceFiles = () => fs.readdirSync(first.directory).sort().map(name =>
+      [name, fs.readFileSync(path.join(first.directory, name))]);
+    const original = sourceFiles();
+    const expected = [first.filename, added.filename].sort();
+
+    await h.reopen();
+    await h.migrate();
+    assert.deepEqual(await list(), expected);
+    assert.equal((await read(added.filename)).body, 'Saved during rollback');
+    await assert.rejects(read(deleted.filename), { code: 'NOT_FOUND' });
+
+    await h.reopen();
+    const before = h.fingerprint();
+    await h.migrate();
+    assert.deepEqual(await list(), expected);
+    assert.deepEqual(h.fingerprint(), before, 'a second reopen does not copy or rewrite any shard');
+    assert.deepEqual(sourceFiles(), original);
+    assert.equal((await new MemoryStorage(added.directory).read(added.filename)).body, 'Saved during rollback');
+    assert.equal((await new MemoryStorage(deleted.directory).read(deleted.filename)).body, 'Deleted after migration');
+  });
+
+test('an old directory receipt preserves deletions while switching to filename tracking', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const deleted = await writePreviousHostMemory(h, h.legacyHostCwd);
+  await h.reopen();
+  await h.migrate();
+  const prior = await h.invoke<BotMemoryDetail>('memory:read', bot, deleted.filename);
+  await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: prior.updatedAt });
+  await fsp.writeFile(path.join(botProfileMemoryDir(h.root, bot), '.cindy-host-memory-path-v1.json'),
+    JSON.stringify({ schemaVersion: 2, sources: [await fsp.realpath(deleted.directory)] }));
+
+  await h.reopen();
+  h.hold(true);
+  const before = h.fingerprint();
+  assert.deepEqual(await h.invoke('memory:list', bot), []);
+  assert.deepEqual(h.fingerprint(), before, 'reading a v2 receipt must not upgrade it on disk');
+  h.hold(false);
+  await h.migrate();
+  const added = await writePreviousHostMemory(h, h.legacyHostCwd, 'added', 'Added after receipt conversion');
+  await h.reopen();
+  await h.migrate();
+  const memories = await h.invoke<BotMemorySummary[]>('memory:list', bot);
+  assert.deepEqual(memories.map(item => item.filename), [added.filename]);
+  await assert.rejects(h.invoke('memory:read', bot, deleted.filename), { code: 'NOT_FOUND' });
+});
+
 for (const [action, boundary] of [['update', 'hold'], ['delete', 'hold'], ['update', 'owner']] as const) {
   const expected = boundary === 'hold' ? 'returns its receipt during hold and repairs both indexes on release' : 'rejects the old receipt on owner change';
   test(`committed memory ${action} ${expected}`, { timeout: 60_000 }, async t => {

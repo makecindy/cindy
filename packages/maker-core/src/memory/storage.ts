@@ -359,13 +359,14 @@ export class MemoryStorage {
    * 列出所有 memory 分片 (含 frontmatter + body)。MEMORY.md / meta.json 自动跳过。
    * 损坏文件 (frontmatter 缺失 / type 非法) 跳过 + 不抛错 — 不让单个坏文件拖垮全量列表。
    */
-  async list(): Promise<MemoryRecord[]> {
-    let entries: string[];
-    try {
-      entries = await fs.readdir(this.dir);
-    } catch (e) {
-      if (isENOENT(e)) return [];
-      throw new MemoryError('io-error', `readdir failed: ${(e as Error).message}`);
+  async list(entries?: readonly string[]): Promise<MemoryRecord[]> {
+    if (entries === undefined) {
+      try {
+        entries = await fs.readdir(this.dir);
+      } catch (e) {
+        if (isENOENT(e)) return [];
+        throw new MemoryError('io-error', `readdir failed: ${(e as Error).message}`);
+      }
     }
     const records: MemoryRecord[] = [];
     for (const entry of entries) {

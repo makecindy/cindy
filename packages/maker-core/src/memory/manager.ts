@@ -220,28 +220,31 @@ export class MakerMemoryManager {
   }
 
   /** Use the same storage paths and parsing without opening or repairing a disk index. */
-  readStore(scope: string, projectDirs?: readonly string[], extraDirs: readonly string[] = []): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
+  readStore(scope: string, projectDirs?: readonly string[],
+    extraSources: readonly { directory: string; filenames: readonly string[] }[] = []): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
     this.ensureOwnerScope();
     const root = this.resolvedBasePath!;
     const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));
     const target = this.deps.resolveStorageDir?.(scope, root) || previous;
     const dirs = projectDirs ? [...projectDirs] : [target];
     if (!projectDirs && previous !== target && !fsSync.existsSync(path.join(target, STORAGE_MIGRATION_RECEIPT))) dirs.push(previous);
-    dirs.push(...extraDirs);
+    const sources = new Map<string, readonly string[] | undefined>(dirs.map(dir => [dir, undefined]));
+    for (const { directory, filenames } of extraSources) if (!sources.has(directory)) sources.set(directory, filenames);
     const native = this.getProjectMemoryDirectory(scope) !== undefined;
-    const readers = [...new Set(dirs)].map(dir => new MemoryStorage(dir, undefined, undefined, native));
+    const readers = [...sources].map(([dir, filenames]) => ({ storage: new MemoryStorage(dir, undefined, undefined, native), filenames }));
     const list = async () => {
       const records = new Map<string, Awaited<ReturnType<MemoryStorage['read']>>>();
-      for (const reader of readers) {
-        for (const record of await reader.list()) if (!records.has(record.filename)) records.set(record.filename, record);
+      for (const { storage, filenames } of readers) {
+        for (const record of await storage.list(filenames)) if (!records.has(record.filename)) records.set(record.filename, record);
       }
       return [...records.values()];
     };
     return {
       list,
       async read(filename) {
-        for (const reader of readers) {
-          try { return await reader.read(filename); }
+        for (const { storage, filenames } of readers) {
+          if (filenames && !filenames.includes(filename)) continue;
+          try { return await storage.read(filename); }
           catch (error) { if (!(error instanceof MemoryError && error.code === 'not-found')) throw error; }
         }
         throw new MemoryError('not-found', 'Memory not found');
