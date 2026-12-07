@@ -1,6 +1,3 @@
-// Integration (§3.2): exercise createHostPluginRuntime's mail-draft-update and
-// mail-draft-read IPC handlers against a real migrated SQLite ghost_cards table
-// and genuine installed plugin manifests, substituting only the browser process.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -190,7 +187,6 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   });
   cleanup.after(() => runtime.close());
 
-  // 1. mail: true plugin publishes a draft card and persists + broadcasts it.
   runtime.cards.registerCall('mail-call-1', { ghostId: mailId, sessionId: 'sess-1', toolUseId: null });
   const firstDraft = sampleDraft();
   const published = await runtime.callTool({
@@ -206,7 +202,6 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   assert.equal(readMailCard(stored1.html)?.draftId, 'draft-1');
   assert.ok(pushes.some(p => p.channel === 'ghosts:card-updated' && p.payload.callId === 'mail-call-1'));
 
-  // 2. mail: true plugin reads its persisted draft card back via mail-draft-read.
   const restored = await runtime.callTool({
     ghostId: mailId,
     tool: 'run',
@@ -218,7 +213,6 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   assert.equal(restored.result.draft.draftId, 'draft-1');
   assert.equal(restored.result.draft.fields[4].value, 'Draft body');
 
-  // 3. Publishing a newer view for the same draft supersedes the old persisted card.
   runtime.cards.registerCall('mail-call-2', { ghostId: mailId, sessionId: 'sess-1', toolUseId: null });
   const secondDraft = sampleDraft({ key: '22345678-1234-4234-8234-123456789abc' });
   const published2 = await runtime.callTool({
@@ -231,7 +225,6 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   assert.deepEqual(published2.result, { ok: true });
   assert.equal(readMailCard((await getGhostCard('mail-call-1')).html)?.supersededBy, 'mail-call-2');
 
-  // 4. Plugin without manifest.mail === true is cleanly rejected ({ ok: false }), never persists.
   runtime.cards.registerCall('plain-call-1', { ghostId: plainId, sessionId: 'sess-1', toolUseId: null });
   const deniedUpdate = await runtime.callTool({
     ghostId: plainId,

@@ -12,7 +12,6 @@ describe('shared guest MCP App history projection', () => {
     arguments: { private: 'input' },
   };
 
-  // R3: a shared guest needs the display name, never organization or endpoint identity.
   it('redacts private organization and connection fields while preserving public card names', () => {
     const project = (meta: unknown) => redactMessageRowForSharedGuest({ agentMeta: { mcpApp: true },
       content: { mcpApp: { ...card, tool: { ...card.tool, _meta: meta } } } }).content;

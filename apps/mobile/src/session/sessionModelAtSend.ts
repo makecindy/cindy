@@ -15,7 +15,6 @@ type TaskModelSession = Pick<
 
 export function taskModelCatalogRoutes(session: TaskModelSession | null | undefined, controlledDeviceId: string) {
   if (!session) return {};
-  // Guests only have the task-scoped host catalog, even when its agent runs on another computer.
   const deviceFor = (intent: TaskModelSession['agentSwitchIntent']) => isSharedTaskPeer(controlledDeviceId)
     ? controlledDeviceId : effectiveAgentDeviceId(session, intent) ?? controlledDeviceId;
   const running = session.model && !isPluginEngineSessionKind(session.agentKind) ? { deviceId: deviceFor(null), route: {
@@ -30,7 +29,6 @@ export function taskModelCatalogRoutes(session: TaskModelSession | null | undefi
   return { running, pending };
 }
 
-/** Check the actual next send against its execution computer's latest snapshot before consuming the draft. */
 export function blockedSessionModelAtSend(
   session: TaskModelSession,
   controlledDeviceId: string,

@@ -1,6 +1,3 @@
-// Deliberately small, version-locked integration points. These are applied to a
-// generated, self-host-only COPY of expo-updates, never to shared node_modules.
-// Every replacement must match exactly once (or its explicit expected count).
 const android = 'android/src/main/java/expo/modules/updates/';
 const ios = 'ios/EXUpdates/';
 const journal = 'expo.modules.updates.CindyOtaJournal';
@@ -233,7 +230,6 @@ function patches() {
     [ios + 'AppLauncher/AppLauncherWithDatabase.swift',
       'self.completion!(UpdatesError.appLauncherLaunchAssetNotFound(updateId: launchedUpdate.updateId), false)\n        self.completion = nil',
       'let callback = self.completion\n        self.completion = nil\n        callback?(UpdatesError.appLauncherLaunchAssetNotFound(updateId: launchedUpdate.updateId), false)'],
-    // Never silently select an unmodified prebuilt framework over the adapter.
     ['ios/EXUpdates.podspec',
       '  if !ex_updates_native_debug && !$ExpoUseSources&.include?(package[\'name\'])',
       '  if false && !ex_updates_native_debug && !$ExpoUseSources&.include?(package[\'name\'])'],

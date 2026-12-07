@@ -8,7 +8,6 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { ChatFilePathContext, MarkdownLinkActivationContext } from './chatFilePathContext';
 import { BotGroupLinkLongPressContext } from './botGroupMessageGestureContext';
 
-/** All mail providers use Host-declared link recognition; unknown/old hosts keep OS links. */
 export function MailLinkSpan({ url, children, style, SpanText }: {
   url: string; children: string; style: StyleProp<TextStyle>; SpanText: typeof Text;
 }) {
@@ -31,7 +30,6 @@ export function MailLinkSpan({ url, children, style, SpanText }: {
   );
 }
 
-/** Preserve Host recognition and auth/scope checks for every chat link carrier. */
 export function useOpenMailLink(url: string): () => void {
   const context = useContext(ChatFilePathContext);
   const activation = useContext(MarkdownLinkActivationContext);
@@ -52,7 +50,7 @@ export function useOpenMailLink(url: string): () => void {
           const resource = await getRemoteResource(invoke, { deviceId: source.deviceId, deviceName: source.deviceId },
             { collectionId: 'mail-messages', kind: 'message', id: JSON.stringify([source.sessionId, url, false]) }, undefined, ['mail-message']);
           supported = (resource.blocks?.[0]?.data as { supported?: unknown })?.supported === true;
-        } catch { /* Legacy hosts open the original link. */ }
+        } catch { }
         if (!(activation ? activation.active : current.current === source) || !isMobileAuthOwnerCurrent(owner)) return;
         if (supported) {
           router.push({ pathname: '/mail-preview', params: { deviceId: source.deviceId, sessionId: source.sessionId, url } });

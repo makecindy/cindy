@@ -143,7 +143,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'project',
     workingDir: 'F:\\XDMaker',
@@ -476,8 +475,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
-  // Scheduled input must keep both the business task and native history after
-  // restoration; the old archived-target test only covered pausing. Unit fixture.
   it.each([false, true])('restores and completes in the original task without rearchiving (persistent=%s)', async (persistentSession) => {
     const target = { status: 'archived', providerId: null, agentDeviceId: 'other-computer' };
     mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
@@ -509,9 +506,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  // A plugin-engine (ACP) task runs a linked automation on its own engine/location or via explicit
-  // modelAgentKind switch (docs/plans/acp-plugin-bridge.md). Legacy model-only overrides, SSH
-  // targets, and raw wire-peer device ids must still fail visibly before restore or switch. Unit fixture.
   it.each([
     [{}, {}, 'uses the task\'s own model'],
     [{ model: undefined }, { remoteHostId: 'ssh-host' }, 'SSH automation targets'],
@@ -712,8 +706,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(ctx.removeAbortListener).toHaveBeenCalledTimes(1);
   });
 
-  // #10161 / unit: the idle scheduler goes straight through this runner.
-  // Its generic error sanitization used to erase the safe, typed send diagnosis.
   it('keeps the dispatch intent diagnosis in an idle scheduled run', async () => {
     vi.useFakeTimers();
     const receipt = Promise.withResolvers<{ attemptId: string }>();
@@ -750,9 +742,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     }
   });
 
-  // Unit regression for the idle shared reconnect: after acceptance, a confirmed
-  // startup failure still closes out this occurrence through the normal runner.
-  // The allocator/runtime suite drives the real reconnect and token delivery.
   it('fails the scheduled occurrence once when an accepted send cannot reopen the old remote run', async () => {
     const error = new RemoteAgentRemoteError({
       name: 'AgentStartupStoppedError',
@@ -773,9 +762,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(h.listenerCount()).toBe(0);
   });
 
-  // #12353 / unit: two independent fires on one pinned Pi connection. The existing
-  // single-session recovery tests cannot detect a second upstream generation.
-  // PR #13553: the accepted notification must retain and persist a rejection even when the first atomic rename fails.
   it.each([0, 1, 2])('skips the next pinned Pi schedule after an explicit Grok billing rejection (failed writes=%i)', async writeFailures => {
     const dir = await mkdtemp(join(tmpdir(), 'cindy-billing-'));
     let owner = 1;
@@ -845,7 +831,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
       recovered?.({ ...success, data: { status: 'cancelled', result: 'partial' } });
       await expect(fire('still-waiting', 'xai')).rejects.toThrow('Waiting for credits');
       recovered?.(success);
-      // A different writer records a newer rejection before our queued recovery acquires the lock.
       const newerHold = { version: '00000000-0000-4000-8000-000000012353', notified: true };
       fs.writeFileSync(join(dir, '1', 'scheduled-billing-holds.json'), JSON.stringify({ holds: { xai: newerHold } }));
       await flushScheduledBillingWrites();
@@ -861,7 +846,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     }
   });
 
-  // #14021 / unit: capture the failed run through fire(), including its terminal-event origin.
   it.each([
     ['pi', 'peer', '404 status code (no body)', true],
     ['pi', null, '404 status code (no body)', false],
@@ -908,7 +892,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
   });
 
   it('projects tool-loop terminal errors to a safe scheduler notification', async () => {
-    // 终止原因文案随界面语言（imBot.text.shared.*），这里固定中文以核对投影内容。
     const { setMainLocale } = await import('../../i18n.desktop');
     setMainLocale('zh-CN');
     onTestFinished(() => setMainLocale('en'));
@@ -1011,8 +994,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
   });
 
   it('rebuilds a recycled runtime in place and dispatches on the rebuilt instance (direct-send degradation)', async () => {
-    // 回归(MagicLizi P1):直发降级的「漂移回收 → 就地重建 → wireSessionToIpc 重接」
-    // 分支此前零覆盖;换实例不重接会让本轮回复与工具记录不进聊天页(两次踩中的隐性契约)。
     const h = createSessionHarness(async () => ({ accepted: true }));
     const rebuilt = createSessionHarness(async () => ({ accepted: true }));
     const { runner, maker, logger, notifier } = createRunnerHarness(h.session);
@@ -1025,7 +1006,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
     const ctx = createFireContext();
     const firePromise = runner.fire(baseSchedule(), ctx);
     await vi.waitFor(() => expect(rebuilt.send).toHaveBeenCalled());
-    // accepted 后 fire 等 turn 终态:重建实例上发出 done 收口本轮。
     rebuilt.emit({ type: 'done', data: {} } as AgentEvent);
     await firePromise;
 
@@ -1034,7 +1014,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
       '[runner] project resources drifted, recycled runtime before dispatch',
       { sessionId: 'scheduler-session' },
     );
-    // 投递必须落在重建实例上;旧实例已关闭,打到它只会得到误导性的失败。
     expect(mocks.wireSessionToIpc).toHaveBeenCalledWith(rebuilt.session);
     expect(rebuilt.send).toHaveBeenCalledTimes(1);
     expect(h.send).not.toHaveBeenCalled();
@@ -1042,8 +1021,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
   });
 
   it('surfaces rebuild failure loudly after a successful recycle instead of sending to a closed instance', async () => {
-    // 回归(fe45afa803 语义):回收成功(旧实例已关)后的重建失败必须上抛原始原因,
-    // 继续用已关闭实例只会把真实原因换成误导性的「会话已关闭」。
     const h = createSessionHarness(async () => ({ accepted: true }));
     const { runner, maker, notifier } = createRunnerHarness(h.session);
     (maker.recyclePiRuntimeIfResourcesDrifted as ReturnType<typeof vi.fn>).mockResolvedValue(true);
@@ -1052,7 +1029,6 @@ describe('MakerScheduleRunner send outcome policy', () => {
       .mockRejectedValueOnce(new Error('pi startup failed: model catalog unavailable'));
     const ctx = createFireContext();
 
-    // 重建失败在 run 组装前裸上抛(不产出 failed run):大声失败正是修复语义。
     await expect(runner.fire(baseSchedule(), ctx)).rejects.toThrow(/pi startup failed/);
     expect(h.send).not.toHaveBeenCalled();
     expect(notifier.notify).not.toHaveBeenCalled();

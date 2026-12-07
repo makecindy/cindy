@@ -239,7 +239,6 @@ describe('ProviderShareGlobalHost', () => {
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'approve' }));
 
-    // main 重连后重新推送同一条申请：本次运行已弹过，不再弹。
     act(() => {
       for (const listener of bus.requested) {
         listener({ request, share: { shareId: 'share-1', providerId: 'xd', providerLabel: 'Cindy AI' } });
@@ -291,7 +290,6 @@ describe('ProviderShareGlobalHost', () => {
     );
   });
 
-  // provider-sharing.md §4.1 第 4 步：审批弹窗跟着生成链接的电脑。
   it('does not pop requests on this computer\'s share when another computer generated the link', async () => {
     currentOwner = { ...ownerState(), quietRequestIds: ['req-1'] };
     renderHost();
@@ -380,7 +378,6 @@ describe('ProviderShareGlobalHost', () => {
       const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
       expect(approve.disabled).toBe(true);
       fireEvent.click(approve);
-      // 弹窗会读本机组设置(list)，这里只确认没把同意转给那台电脑。
       expect(groupCommand).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'remote-manage' }));
       const reject = screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement;
       expect(reject.disabled).toBe(false);
@@ -571,7 +568,6 @@ describe('ProviderShareGlobalHost', () => {
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
-    // Non-shareSupported engine keeps Approve disabled.
     await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
     expect(approve.disabled).toBe(true);
 

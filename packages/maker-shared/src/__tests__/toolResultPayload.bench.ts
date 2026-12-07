@@ -1,13 +1,3 @@
-/**
- * Cost of reading every tool result of a long task as a structured payload.
- * Desktop does this for the whole visible transcript whenever a session has
- * ask-user rows (toAskQuestionContextMessages, on every 32ms streaming flush),
- * and mobile on every transcript normalization (extractPayloadTurnEndCardIds per
- * tool row). Most tool output is plain text: shell output, file reads, search
- * hits. A small share are JSON envelopes from Cindy tools.
- *
- * Run: pnpm --dir packages/maker-shared exec vitest bench --run src/__tests__/toolResultPayload.bench.ts
- */
 import { bench, describe } from 'vitest';
 
 import { extractPayloadTurnEndCardIds, parseToolResultPayload } from '../payloadSummary.js';

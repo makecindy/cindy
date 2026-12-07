@@ -133,9 +133,9 @@ describe("remote task recommendations", () => {
     const renderDevice = (state: 'idle' | 'syncing') => renderPresentation(
       isTaskSuggestionsSyncPending(['other'], owned, { other: state }), 'empty', 'account:other',
     );
-    renderDevice('idle'); // Selection render, before the passive acquisition effect.
+    renderDevice('idle');
     expect(host.textContent).toBe('loading');
-    renderDevice('syncing'); // Queued behind another peer, owner not acquired yet.
+    renderDevice('syncing');
     expect(host.textContent).toBe('loading');
     owned.add('other');
     renderDevice('syncing');
@@ -151,7 +151,7 @@ describe("remote task recommendations", () => {
         { primary: 'idle', ...(secondary ? { secondary } : {}) }),
       'empty', 'account:all',
     );
-    renderPeers(); // Primary done; secondary hydration has not started.
+    renderPeers();
     expect(host.textContent).toBe('loading');
     owned.add('secondary');
     renderPeers('syncing');
@@ -178,7 +178,6 @@ describe("remote task recommendations", () => {
     renderPresentation(false);
     renderPresentation(true);
     expect(host.textContent).toContain('电脑已连接');
-    // These outcomes all produce no candidate; they must keep their own page branch.
     renderPresentation(true, null);
     expect(host.textContent).toBe('fallback');
     renderPresentation(true);

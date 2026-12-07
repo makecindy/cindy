@@ -22,7 +22,6 @@ export function projectAcpRuntimeProfiles(
   return { baseline, effective: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline };
 }
 
-/** Reads local or remote-provider ACP task runtimes alongside catalog-backed built-in profiles. */
 export function createLocalSessionRuntimeReader(deps: {
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
   readActivity(id: string): Promise<SessionActivitySnapshot>;

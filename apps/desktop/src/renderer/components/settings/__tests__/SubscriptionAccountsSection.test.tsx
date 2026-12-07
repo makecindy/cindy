@@ -24,9 +24,6 @@ import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
 import { MergeProviderButton } from '../SubscriptionPlacement';
 import { computeSettingsAccountsPool, PoolQuotaSummaryBanner } from '../SubscriptionCapacityStrip';
 
-/* 测试价值：多账号设置页曾给每个账号另画一条周用量条，又在底部重复原用量卡，且漏掉
- * 5 小时与分模型周窗口。经真实组件验证：默认账号行放原用量卡，其他账号用同一张卡显示
- * 自己的全部窗口。tier: unit；IPC 以 mock 注入，无外网/Agent。 */
 const resetsAt = Date.now() / 1000 + 3600;
 const view: SubscriptionPoolView = {
   providerId: 'anthropic',
@@ -86,8 +83,6 @@ it.each([false, true])('uses one display mode for the settings pool value and se
     ...account, planTier: 'max_20x', usage: { claude: {
       source: 'oauth-endpoint' as const, updatedAt: now, scoped: [],
       fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3 * 3_600_000) / 1000 },
-      // Account 0's weekly resets before its 5h window: while the pool is healthy (blocked=false),
-      // its segment shows 80% with NO dashed recovery waterline.
       sevenDay: { utilization: 20, resetsAt: (now + (index === 0 ? 3_600_000 : 3 * 86_400_000)) / 1000 },
     } },
   }));
@@ -113,13 +108,10 @@ beforeEach(() => {
       command: vi.fn(async () => view),
       onChanged: vi.fn(() => () => undefined),
     },
-    // Providers an account may move to (2026-11-13); none of the same kind unless a test adds them.
     maker: { listProviders: vi.fn(async () => ({ providers: [] })) },
   };
 });
 
-// #12999, unit: leave settings and then the review dialog open past the host's ten-minute
-// receipt lifetime. Other account tests never let a reviewed login change before confirmation.
 it('reviews the current login again after idle time, without background scans or attaching an old receipt', async () => {
   vi.useFakeTimers();
   try {
@@ -152,7 +144,6 @@ it('reviews the current login again after idle time, without background scans or
   }
 });
 
-// Batch 5D, unit: the production control receives the typed Host refusal via its IPC port.
 it('hides existing login discovery when the Host does not support it', async () => {
   const api = vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] Existing logins unavailable'));
   window.electronAPI.subscriptionAccounts.existingLogins = api;
@@ -175,7 +166,6 @@ it('explains an unsupported folder selection without saying the login could not 
   info.mockRestore();
 });
 
-// A folder picked outside the discovery roots can only be verified again through the picker.
 it('keeps an expired custom folder selection on the explicit picker path', async () => {
   vi.useFakeTimers();
   try {
@@ -196,9 +186,6 @@ it('keeps an expired custom folder selection on the explicit picker path', async
   }
 });
 
-// Unit through the real placement controls with IPC fixtures. The mixed
-// command must follow source → destination and retain the existing login and
-// whole-subscription commands, which have different persistence effects.
 it.each(['subscription', 'apiKey'] as const)('merges from %s through the existing provider menu', async kind => {
   const fromSubscription = kind === 'subscription';
   const subscriptionId = fromSubscription ? 'openai-sub-12345678' : 'openai';
@@ -234,15 +221,12 @@ it.each(['subscription', 'apiKey'] as const)('merges from %s through the existin
   expect(window.electronAPI.subscriptionAccounts.command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'merge' }));
 });
 
-// Unit: the pool settings and the mixed-account directory can both report the
-// same target after a key owns native accounts. One menu row must issue the mixed command.
 it('offers a target only once and prefers the mixed merge command', async () => {
   const source = 'openai-sub-12345678';
   const target = 'fixture-key';
   vi.mocked(window.electronAPI.maker.listProviders).mockResolvedValue({ providers: [
     { id: target, name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai' },
   ] } as Awaited<ReturnType<typeof window.electronAPI.maker.listProviders>>);
-  // A billing refusal is a successful membership save, not a successful Key test.
   const command = vi.fn(async () => ({ ok: true, probe: { ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' } }));
   const onDone = vi.fn();
   Object.assign(window.electronAPI, { providerGroup: { command } });
@@ -274,10 +258,6 @@ it('continues to use the subscription placement command for same-kind providers'
 });
 
 describe('SubscriptionAccountsSection usage', () => {
-  // 2026-11-28 用户裁决(unit)：一个供应商里有几个订阅号时账号区默认展开，账号的先后就在这里直接调(每行一个拖动手柄，
-  // 键盘聚焦后按方向键挪一格)；只有一个账号时仍按 2026-11-24 的裁决默认收成一行。
-  // 覆盖缺口：此前没有用例看默认是展开还是收起，账号行也没有调先后的入口。
-  // 失效后果：两个账号仍收成一行、要多点一下才看得到各自的状态；或排了先后却没发出重排命令。最小输入：两个账号的账号池、一个账号的账号池。
   it('opens the accounts by default when there are several, and reorders them from their rows', async () => {
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     render(<SubscriptionAccountsSection providerId="anthropic" />);
@@ -300,7 +280,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(screen.queryByRole('button', { name: 'settings.providers.order.handle' })).toBeNull();
   });
 
-  // Unit: the CLI-origin row hid Remove even though it must be an ordinary pool member.
   it('allows removing the first CLI-origin account through the same menu and command', async () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     const rows = await screen.findAllByTestId('subscription-account');
@@ -311,8 +290,6 @@ describe('SubscriptionAccountsSection usage', () => {
       action: 'remove', providerId: 'anthropic', accountId: 'default',
     }));
   });
-  // Unit: a target's own API Key is a permanent part of this source. Only
-  // another, merged connection should offer the remove command.
   it('keeps testing but hides the impossible remove action on the target Key', async () => {
     const providerId = 'target-key-fixture';
     const apiAccount = (id: string, connectionId: string) => ({
@@ -335,8 +312,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.remove' })).toBeTruthy();
   });
 
-  // Unit regression: the real second-account row must expose the shared reset UI
-  // and send its own scope/key. Previously only the supplied default card had it.
   it.each([true, false])('shows and saves second-account reset preferences with quota present=%s', async hasQuota => {
     const scope = 'openai-account:cindy-owner-second';
     const autoUse = { accountKey: 'second-account-key', settings: {
@@ -365,8 +340,6 @@ describe('SubscriptionAccountsSection usage', () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(setCodexResetAutoUse).toHaveBeenCalledWith({ enabled: true }, 'second-account-key', scope));
   });
-  // Unit: independent expiry dates and the inline renewal target are observable
-  // through the real component; existing tests only exercised the overflow menu.
   it('shows each account expiry and renews only the account clicked', async () => {
     let current = { ...view, accounts: view.accounts.map((account, i) => ({
       ...account, loginExpiresAt: new Date(Date.now() + (i === 0 ? 18 : 3) * 86_400_000).toISOString(),
@@ -386,10 +359,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(command).toHaveBeenCalledWith({ action: 'login', providerId: 'anthropic', accountId: 'cindy-owner-second', loginKey: expect.any(String) });
     expect(within(rows[0]).getByText('Expires in about 18 days')).toBeTruthy();
   });
-  // Unit, 2026-11-24 Claude long-lived token (subscription-account-pools.md「Claude 长期令牌」):
-  // a row on a token must report the token, stop nagging about the ordinary sign-in it no longer
-  // depends on, and send its own commands. The expiry cases above only know the ordinary sign-in.
-  // Minimal failing input: an account view with `longLivedToken`.
   it('reports the token instead of the ordinary sign-in, and creates or stops it from the account menu', async () => {
     const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
     let current: SubscriptionPoolView = { ...view, accounts: [
@@ -414,7 +383,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(within(rows()[1]).getByText('subscriptionAccounts.longLivedToken.tag')).toBeTruthy();
     expect(within(rows()[1]).getByTestId('subscription-account-token-expiry').textContent)
       .toBe('subscriptionAccounts.longLivedToken.expiresInDays');
-    // Both ordinary sign-ins end in three days; only the row without a token still asks to renew.
     expect(within(rows()[1]).queryByRole('button', { name: 'Sign in again to second@example.test' })).toBeNull();
     expect(within(rows()[0]).getByRole('button', { name: 'Sign in again to first@example.test' })).toBeTruthy();
 
@@ -470,8 +438,6 @@ describe('SubscriptionAccountsSection usage', () => {
     await waitFor(() => expect(error).toHaveBeenCalledWith(`subscriptionAccounts.${message}`));
     expect(screen.getByText('subscriptionAccounts.loginIdentityMismatchStatus')).toBeTruthy();
   });
-  // #9517, unit: existing settings tests never exercised an account operation
-  // failure. A serialized provider-auth error must show the recovery instruction.
   it.each([
     ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
     ['UNSUPPORTED_CAPABILITY', 'subscriptionAccounts.managementUnavailable'],
@@ -503,7 +469,6 @@ describe('SubscriptionAccountsSection usage', () => {
       expect(added.getByRole('progressbar', { name })).toBeTruthy();
     expect(within(rows[0]).getByRole('progressbar', { name: 'quotaCard.fiveHourLabel' })).toBeTruthy();
   });
-  // Regression: a failed refresh kept the list and also showed the provider card below it.
   it('keeps account quotas without adding a legacy card when refresh fails', async () => {
     render(
       <SubscriptionAccountsSection
@@ -518,8 +483,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(screen.queryByTestId('original-card')).toBeNull();
     expect(screen.getAllByTestId('subscription-account-usage')).toHaveLength(2);
   });
-  // Unit regression: a first failed account read had no in-place recovery action.
-  // Unlike the refresh-failure case above, no cached account rows exist yet.
   it('retries a failed initial read in place without creating or replacing accounts', async () => {
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     command.mockRejectedValueOnce(new Error('unavailable'));
@@ -527,15 +490,12 @@ describe('SubscriptionAccountsSection usage', () => {
     await screen.findByRole('alert');
     expect(screen.getByText('This computer')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    // 读到之后账号区收成一行：名字在那一行和收起的账号列表里各有一处。
     await screen.findAllByText('first@example.test');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
     expect(screen.getAllByTestId('subscription-account')).toHaveLength(2);
   });
 
-  // Unit: a disconnected OpenAI account had no inline recovery, and a transient
-  // status-read failure must retry reads instead of starting a new login.
   it.each(['signed-out', 'unavailable'] as const)('recovers an OpenAI %s account from its own row', async status => {
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     command.mockResolvedValue({ ...view, providerId: 'openai', accounts: [{ ...view.accounts[1], status }] });
@@ -552,7 +512,6 @@ describe('SubscriptionAccountsSection usage', () => {
     if (status === 'unavailable') expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
   });
 
-  // Unit, #13769: a settings change during a slow retry must still reach the account row.
   it('refreshes the latest account view after changes arrive during a retry', async () => {
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     const unavailable = { ...view, accounts: [{ ...view.accounts[0], status: 'unavailable' as const }] };
@@ -569,7 +528,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(command).toHaveBeenCalledTimes(3);
   });
 
-  // Regression: a connected account's menu offered plain "Sign in", reading as if it were signed out.
   it.each([
     ['ready', 'subscriptionAccounts.loginAgain'],
     ['signed-out', 'subscriptionAccounts.login'],
@@ -583,8 +541,6 @@ describe('SubscriptionAccountsSection usage', () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
     expect(await screen.findByRole('menuitem', { name: label })).toBeTruthy();
   });
-  // Regression: with nothing signed in, the CLI default slot showed as "Account 1 · Needs sign-in"
-  // with a strategy picker, limit and switch, as if an account existed.
   it('lists no account and no strategy before anything signs in', async () => {
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
       ...view,
@@ -592,7 +548,6 @@ describe('SubscriptionAccountsSection usage', () => {
       accounts: [{ ...view.accounts[0], identity: undefined, status: 'signed-out' }],
     });
     render(<SubscriptionAccountsSection providerId="anthropic" />);
-    // The loading placeholder goes once the read lands.
     await vi.waitFor(() => expect(screen.queryByTestId('subscription-accounts-loading')).toBeNull());
     expect(screen.queryAllByTestId('subscription-account')).toHaveLength(0);
     expect(screen.queryByRole('radiogroup')).toBeNull();
@@ -600,10 +555,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(screen.queryByText('1')).toBeNull();
     expect(screen.getByRole('button', { name: 'subscriptionAccounts.add' })).toBeTruthy();
   });
-  // Regression (2026-11-14): switching back to a subscription provider emptied its list into a
-  // spinner, then pushed the page down again when the read landed. Within one providers page the
-  // last list stays on screen while the fresh read replaces it. Minimal input: remount with the
-  // read still pending (before the fix: no rows, only the spinner).
   it('shows the last list at once when the providers page switches back to it', async () => {
     const page = (
       <SubscriptionPoolViewCache.Provider value={new Map()}>
@@ -623,7 +574,6 @@ describe('SubscriptionAccountsSection usage', () => {
     await act(async () => { land({ ...view, accounts: [view.accounts[1]] }); });
     expect(screen.getAllByTestId('subscription-account')).toHaveLength(1);
   });
-  // An account that needs signing in again is still an account: known, busy, or beside another.
   const unknown = { ...view.accounts[0], identity: undefined, status: 'signed-out' as const };
   it.each([
     ['its identity is known', [{ ...unknown, identity: 'first@example.test' }]],
@@ -634,8 +584,6 @@ describe('SubscriptionAccountsSection usage', () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     expect(await screen.findAllByTestId('subscription-account')).toHaveLength(accounts.length);
   });
-  // 2026-11-28 用户裁决(取代 11-24 的「选法只在智能路由里改，账号区只说明现状」)：几个账号怎么分就在账号区里设置；
-  // 只有一个账号时没有可分的，不出现这个控件。
   it('offers the strategy only when there are accounts to choose between, and saves a change from here', async () => {
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
       ...view,
@@ -653,7 +601,6 @@ describe('SubscriptionAccountsSection usage', () => {
     const control = within(await screen.findByTestId('route-strategy-control'));
     Element.prototype.scrollIntoView ??= () => undefined;
     fireEvent.click(control.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
-    // 只提供「自动」「按顺序」；已经选了的旧选法(按权重)照实列着，直到用户改掉。
     expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
       'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title', 'modelGroups.strategy.weighted.title',
     ]);
@@ -661,15 +608,11 @@ describe('SubscriptionAccountsSection usage', () => {
     await waitFor(() => expect(window.electronAPI.subscriptionAccounts.command)
       .toHaveBeenCalledWith({ action: 'configure', providerId: 'anthropic', strategy: 'order' }));
     expect(screen.getAllByLabelText('providerGroup.member.weightAria')).toHaveLength(2);
-    // 2026-11-11: an unset (legacy default 4) limit reads as unlimited; a chosen limit shows its number.
     const [first, second] = screen.getAllByTestId('subscription-account');
     expect(within(first).getByText('providerGroup.member.limitUnlimited')).toBeTruthy();
     expect(within(second).getByText('providerGroup.member.limitOption')).toBeTruthy();
     expect(within(second).queryByText('providerGroup.member.limitUnlimited')).toBeNull();
   });
-  // #15309 review regression, unit: the real menu must expose the visible hooks hint as an
-  // accessible description, while preserving the concise action name, target and error toast.
-  // Previously aria-label hid that information from assistive technology; no copy is locked here.
   it('opens the account folder from the account menu and reports a failure', async () => {
     const openPath = vi.fn(async () => ({ success: false, error: 'missing' }));
     Object.assign(window.electronAPI, { openPath });
@@ -686,10 +629,6 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(screen.queryByText('/home/.claude-second')).toBeNull();
   });
 
-  /* 测试价值：订阅账号行此前无重命名与恢复默认名称入口，多账号或保留默认供应商名时无法单独改账号名。
-   * 真实入口：SubscriptionAccountsSection 账号「···」菜单 -> 重命名对话框与恢复默认名称动作。
-   * 可观察结果：提交新名称发送 configure { label }，账号行主标题显示自定义名并副显原邮箱，点击恢复默认名称发送 { label: null }。
-   * 最小失败输入：展开第一个订阅账号菜单重命名为「主力 Pro」并恢复默认。tier：unit (jsdom)。 */
   it('renames a subscription account while keeping its email visible, and restores the default name', async () => {
     let current: SubscriptionPoolView = structuredClone(view);
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async request => {
@@ -743,12 +682,6 @@ describe('SubscriptionAccountsSection usage', () => {
   });
 });
 
-/*
- * 插件引擎的账号(subscription-account-pools.md 插件引擎的账号，2026-11-23)：同一个账号区组件。
- * 生产入口：SubscriptionAccountsSection 以插件引擎的 providerId 渲染。可观察结果：账号行显示插件报告的身份、
- * 套餐与用量；只有一种浏览器登录方式时「添加账号」直接带上这种方式；插件只报告原有登录(没有登录方式)时
- * 没有「添加账号」和账号设置。最小失败输入：插件引擎 providerId 的读回结果。tier：unit(jsdom，IPC mock)。
- */
 describe('SubscriptionAccountsSection for plugin engines', () => {
   const providerId = 'acp-plugin:zcode-plugin:zcode';
   const pluginView = (methods: NonNullable<SubscriptionPoolView['pluginEngine']>['methods']): SubscriptionPoolView => ({
@@ -803,9 +736,6 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     })));
   });
 
-  // 2026-11-29: a plugin login signed in as someone else showed that other account as the row's name,
-  // and 「重新登录」 repeated the same mismatch message. Minimal input: an account-mismatch row with
-  // the account currently signed in, whose re-login is refused as signed in elsewhere.
   it('names the expected account beside the signed-in one and explains a sign-in that cannot switch', async () => {
     const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
     const mismatch = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
@@ -822,8 +752,6 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
   });
 
-  // 2026-11-29: a Google account Google wants verified showed no quota and no reason. Observable: the
-  // row names the step, opens the page on click, and checks the account again on return.
   it('names the verification step, opens its page and checks the account again on return', async () => {
     const intervals = vi.spyOn(window, 'setInterval');
     const page = 'https://accounts.google.com/v3/signin/continue?plt=example';

@@ -193,9 +193,6 @@ describe('detached voice draft persist across unmount', () => {
     expect(hasArmedDetachedVoiceDraft()).toBe(false);
   });
 
-  // Plugin creation keeps its verified built-in choice while delayed ASR
-  // appends/refines requirements after navigation. Normal silent saves alone
-  // did not cover this notifying save path (PR #6433, unit).
   it('preserves the built-in creator identity when detached voice text settles', () => {
     const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
     saveDraft('__new_maker_draft__', {

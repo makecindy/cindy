@@ -1,10 +1,3 @@
-/**
- * NetworkProtocolCard —— 「Agent 网络」协议切换卡片（设置页与主界面设备状态弹窗共用）。
- * ---------------------------------------------------------------------------
- * 用两段切换（Agent-Net / Device Link）取代旧的实验性开关，并在标题旁提供 (i) 浮层，
- * 简明说明两种协议在端到端加密、直连优化与拓扑能力上的区别。
- */
-
 import { useState } from 'react';
 import { CircleAlert, Info, Link2, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -128,7 +121,6 @@ export function NetworkProtocolCard({
     showIdentityRefused ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
-        {/* 官方 Agent-Net 拒绝了本机身份：开关保持开启，写明原因并提供「重新加入 Agent-Net」入口 */}
         <span className="mt-1.5 flex items-start gap-1.5 text-[var(--error-fg)]">
           <CircleAlert size={13} className="mt-[2px] shrink-0" aria-hidden />
           <span className="min-w-0 leading-[1.5]">
@@ -161,7 +153,6 @@ export function NetworkProtocolCard({
     ) : v2.removed && !v2.enabled ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
-        {/* 被移除过而自动切回 Device Link：切回 Agent-Net 即可重新加入 */}
         <span className="mt-1 block text-[var(--text-secondary)]">
           {t('settings.remoteControl.v2.removedOff')}
         </span>
@@ -169,7 +160,6 @@ export function NetworkProtocolCard({
     ) : v2.changedBy && v2.changedBy.enabled === v2.enabled ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
-        {/* 别的设备远程切换了这台电脑的协议时，写明是谁、几点 */}
         <span className="mt-1 block text-[var(--text-secondary)]">
           {t(
             v2.changedBy.enabled

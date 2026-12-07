@@ -64,7 +64,6 @@ export default {
     }
     await ui.capture('default');
 
-    // Expand 1-9 quick switch row and verify all 9 slots render.
     const quickSwitchBtn = page.getByRole('button', {
       name: new RegExp(await ui.t('settings.shortcuts.quickSwitchRange.label')),
     });
@@ -84,7 +83,6 @@ export default {
     await ui.capture('quick-switch-search');
     await shortcutSearch.fill('');
 
-    // Expand unset task commands, then trigger inline conflict bar on rename-task by pressing ⌘E (used by archive-or-complete-task).
     await page.locator('#settings-shortcuts-group-task button[aria-expanded="false"]').click();
     const renameEdit = page.locator('#settings-shortcut-rename-task button[data-setting-id]').first();
     await renameEdit.click();

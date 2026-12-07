@@ -1,10 +1,3 @@
-/**
- * networkSlot.test.ts — network 槽代理 fetch 单测(纯 DI,无 Electron)。
- * 覆盖:载荷校验、卡槽+详单双闸、URL 硬校验、域名白名单(精确/通配)、
- * 危险 header 剥离、凭证注入(值不回流沙箱/未配置快速失败/按域名限流向)、
- * 重定向逐跳守门、响应文本化与截断、错误折叠、在途并发闸、callId 归因。
- */
-
 import { createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 
@@ -32,7 +25,6 @@ function fakeGhost(
     id?: string;
     enabled?: boolean;
     trust?: InstalledGhost['trust'];
-    /** null = 有槽无详单(老包语义);undefined = 默认 brave+tavily 双域名。 */
     network?: GhostNetworkNeeds | null;
   } = {},
 ): InstalledGhost {
@@ -69,7 +61,6 @@ function fakeGhost(
   } as InstalledGhost;
 }
 
-/** 构造一个可控的 Response 假体(headers 用真 Headers)。 */
 function fakeResponse(params: {
   status?: number;
   headers?: Record<string, string>;
@@ -122,7 +113,6 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
     hash: 'a'.repeat(64),
     ext: '.png',
   }));
-  // 与生产 blobStore 白名单同精神的最小集(测试只需要区分"受支持/不受支持")。
   const isSupportedMediaMime = (mime: string) =>
     ['image/png', 'image/jpeg', 'video/mp4', 'audio/mpeg'].includes(mime);
   const deps: NetworkSlotDeps = {
@@ -133,11 +123,8 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
     fetchPublicImpl: fetchPublicImpl as unknown as NetworkSlotDeps['fetchPublicImpl'],
     saveGhostMedia: saveGhostMedia as unknown as NetworkSlotDeps['saveGhostMedia'],
     isSupportedMediaMime,
-    // 缺省"查无此媒体":上传套件按需覆盖。
     readGhostMedia: async () => null,
-    // 缺省"查无此票":目录上传套件按需覆盖。
     takeDirDeposit: () => null,
-    // 缺省"票据无效":下行落盘套件按需覆盖。
     writeSaveDeposit: async () => null,
     ...overrides,
   };
@@ -146,14 +133,9 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
 
 const BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search?q=hi';
 
-// #10130 / 4559022319, unit: declared direct targets previously skipped public
-// SSRF checks. Synthetic transports prove no metadata hop or WS is dispatched;
-// the same Host policy is used by Desktop and Node, without external requests.
 describe('plugin cloud metadata boundary', () => {
   it.each(['http://169.254.169.254', 'http://100.100.100.200', 'http://[fd00:ec2::254]',
     'https://169.254.169.254', 'https://[::ffff:6464:64c8]', 'https://[64:ff9b::6464:64c8]',
-    // #10130 / 4581724529: Tencent's documented metadata endpoint was not
-    // covered by the three existing literals. Same unit entry/hop matrix.
     'http://169.254.0.23', 'https://169.254.0.23', 'http://[::ffff:a9fe:17]'])
     ('rejects initial, redirected and WebSocket metadata origin %s', async origin => {
       const start = 'https://start.example.test';
@@ -184,12 +166,7 @@ describe('plugin cloud metadata boundary', () => {
     });
 });
 
-// §4: saved credentials may only be injected by the Host; the existing direct
-// key cases cannot observe reference revocation or the unused-path IO budget.
 describe('saved credential Host injection', () => {
-  // Unit, #9825 / 4546557311: exact-origin consent did not prevent ordinary
-  // keys from crossing public cleartext links. Exercise the injection entry;
-  // mock only the final WS socket transport, never send a real credential.
   it.each([
     ['http://8.8.8.8:8080', false], ['ws://8.8.8.8:8080', false],
     ['http://10.0.0.5:8080', false], ['ws://127.0.0.1:8080', false],
@@ -245,12 +222,7 @@ describe('saved credential Host injection', () => {
   });
 });
 
-// Tier 1: the public network entry must return before a stream ends, preserve
-// reconnect cursors, and revoke live sockets on an installation/owner boundary.
-// Existing buffered-fetch cases cannot observe these lifetime differences.
 describe('host network connections', () => {
-  // #10130 / 4547237937, unit: prior cases opened sockets serially and
-  // missed WS credential awaits racing three active HTTP requests for slot 4.
   async function holdThreeHttp(overrides: Partial<NetworkSlotDeps> = {}) {
     let finish!: (response: Response) => void;
     const response = new Promise<Response>(resolve => { finish = resolve; });
@@ -341,9 +313,6 @@ describe('host network connections', () => {
     } finally { slot.disposeAll(); }
   });
 
-  // #10130 / 4558948515, unit: the author contract promises NDJSON streams,
-  // but existing SSE cases did not cover application/x-ndjson. Exercise fetch
-  // and connection read, keeping buffered and binary response rules unchanged.
   it.each([
     ['application/x-ndjson; charset=utf-8', 'stream', true],
     ['application/x-ndjson', 'text', false],
@@ -382,18 +351,12 @@ describe('host network connections', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  // §4: the existing installation guard did not cover source-credential
-  // revocation after a WebSocket handshake. Both must stop later sends.
-  // #10130 / 4577903614, unit: the existing socket covered referenced keys
-  // only. Removing a directly stored key must also reject the next real send.
   it.each(['installation', 'credential', 'direct-key'] as const)('requires an exact WS origin, exchanges real frames, and closes on %s revocation', async boundary => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise<void>(resolve => server.once('listening', resolve));
     const address = server.address();
     if (typeof address !== 'object' || !address) throw new Error('missing loopback address');
     const origin = 'wss://socket.example.test';
-    // Only replace the TLS transport: policy, injection, source guards and the
-    // connection lifetime remain real. Synthetic keys never leave loopback.
     const open = HostNetworkConnections.prototype.openWebSocket;
     const transport = vi.spyOn(HostNetworkConnections.prototype, 'openWebSocket')
       .mockImplementation(function (this: HostNetworkConnections, owner, input) {
@@ -437,8 +400,6 @@ describe('host network connections', () => {
     }
   });
 
-  // #10130 / 4577903614, unit: buffered fetches and reference guards do not
-  // cover a direct key deleted after an HTTP stream has been handed off.
   it.each([
     ['user', 'removed'], ['user', 'replaced'], ['gh-cli', 'removed'], ['gh-cli', 'replaced'],
   ] as const)('closes a stream on the next read after its directly stored %s key is %s', async (source, change) => {
@@ -466,9 +427,6 @@ describe('host network connections', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  // #10130 / 4581530111, unit: deletion-only guards missed rotation to a
-  // nonempty value. Real source managers must close the old stream, while a
-  // fresh request through the same selected reference uses the replacement.
   it.each(['secret', 'connection'] as const)('closes a stream when a reused %s rotates without invalidating its reference', async kind => {
     const data = new Map<string, string>();
     const vault = {
@@ -516,8 +474,6 @@ describe('host network connections', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  // Same lifetime invariant for existing synchronous Host identity sources:
-  // a changed membership/audience/host or email must reject the next read.
   it.each(['membership', 'audience', 'host', 'login-email'] as const)('closes an identity stream after its %s changes', async change => {
     const resolution = { membershipId: 'original', audience: 'service', allowedHosts: ['api.search.brave.com'] };
     let email = 'original@example.test';
@@ -683,8 +639,6 @@ describe('network request installation binding', () => {
 });
 
 describe('networkSlot · 载荷与 URL 校验', () => {
-  // Unit, follow-up to #9825 / 4546786057: declared origins must not bypass
-  // the runtime transport boundary, even for old/unvalidated manifests.
   it.each([
     ['http://public.example:8080', false], ['http://8.8.8.8:8080', false],
     ['http://gitlab.internal:8080', false], ['http://127.attacker.example:8080', false],
@@ -732,7 +686,6 @@ describe('networkSlot · 载荷与 URL 校验', () => {
     } finally { await slot.disposeAll(); }
   });
 
-  // 第23项经生产网络入口验证 origin 批准与凭证隔离；旧覆盖只测试所有非443目标被拒，tier=unit。
   it('allows declared local origins and custom ports, with credentials scoped to that exact origin', async () => {
     const network = { hosts: ['api.search.brave.com', 'https://api.search.brave.com:8443', 'http://127.0.0.1:8080'], secrets: [
       { key: 'brave_api_key', label: 'Default TLS key', inject: { header: 'X-Default-Key', format: '{value}' } },
@@ -783,8 +736,7 @@ describe('networkSlot · 载荷与 URL 校验', () => {
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'PUT', body: 'x' })).ok).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'PATCH', body: 'x' })).ok).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'DELETE' })).ok).toBe(true);
-    expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, body: 'x' })).ok).toBe(false); // GET 带 body
-    // DELETE 带 body:少数 REST API 的既定形态(GitHub 移除 assignee/reviewer),2026-07-14 放行。
+    expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, body: 'x' })).ok).toBe(false);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, method: 'DELETE', body: 'x' })).ok).toBe(true);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, callId: '' })).ok).toBe(false);
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL, callId: 'x'.repeat(129) })).ok).toBe(false);
@@ -796,9 +748,9 @@ describe('networkSlot · 载荷与 URL 校验', () => {
     expect((await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/search' })).ok).toBe(true);
     for (const url of [
       'https://evil.com/x',
-      'https://evil-api.search.brave.com/x', // 前缀伪装
-      'https://api.search.brave.com.evil.com/x', // 后缀伪装
-      'https://tavily.com/x', // 通配不命中裸域
+      'https://evil-api.search.brave.com/x',
+      'https://api.search.brave.com.evil.com/x',
+      'https://tavily.com/x',
     ]) {
       const r = await slot.handleFetchRequest('web-search', { url });
       expect(r.ok, url).toBe(false);
@@ -913,7 +865,6 @@ describe('networkSlot · 能力资格审', () => {
     let live = true;
     const guardedFetch: NetworkSlotDeps['fetchPublicImpl'] = vi.fn(
       async (_url, _init, beforeDispatch) => {
-        // 模拟代理选择 / DNS 守门 await 期间外层 ghost_call 已经交卷。
         live = false;
         await beforeDispatch();
         throw new Error('unreachable');
@@ -984,15 +935,14 @@ describe('networkSlot · headers 消毒与凭证注入', () => {
     expect(r1.ok).toBe(true);
     const braveHeaders = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
     expect(braveHeaders['X-Subscription-Token']).toBe('BSA-secret');
-    expect(braveHeaders['X-Api-Key']).toBeUndefined(); // tavily 的 key 不进 brave 请求
+    expect(braveHeaders['X-Api-Key']).toBeUndefined();
 
     const r2 = await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/search' });
     expect(r2.ok).toBe(true);
     const tavilyHeaders = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
-    expect(tavilyHeaders['X-Api-Key']).toBe('Bearer tvly-secret'); // format 模板生效
+    expect(tavilyHeaders['X-Api-Key']).toBe('Bearer tvly-secret');
     expect(tavilyHeaders['X-Subscription-Token']).toBeUndefined();
 
-    // 凭证值不回流:返回体是响应内容,不含注入值。
     expect(JSON.stringify(r1)).not.toContain('BSA-secret');
     expect(JSON.stringify(r2)).not.toContain('tvly-secret');
   });
@@ -1012,7 +962,6 @@ describe('networkSlot · headers 消毒与凭证注入', () => {
       headers: { 'X-Subscription-Token': 'forged-value' },
     });
     const sent = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
-    // 注入头由主机独占:最终值必须是保险库的,不是沙箱报的。
     expect(sent['X-Subscription-Token']).toBe('BSA-secret');
   });
 
@@ -1023,12 +972,9 @@ describe('networkSlot · headers 消毒与凭证注入', () => {
       headers: { 'x-subscription-token': 'forged-lowercase', 'X-API-KEY': 'forged-other' },
     });
     const sent = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
-    // 该凭证头在最终对象里恰好一个键(规范大小写),值是保险库的。
     const variants = Object.keys(sent).filter((k) => k.toLowerCase() === 'x-subscription-token');
     expect(variants).toEqual(['X-Subscription-Token']);
     expect(sent['X-Subscription-Token']).toBe('BSA-secret');
-    // 另一条声明凭证(tavily 的 X-Api-Key)不在 brave 请求的注入范围内:
-    // 意识的伪造变体也要删干净,且不注入。
     expect(Object.keys(sent).some((k) => k.toLowerCase() === 'x-api-key')).toBe(false);
   });
 
@@ -1126,12 +1072,10 @@ describe('networkSlot · 重定向逐跳守门', () => {
       channel: 'session' as const,
     };
     const inFlightCallInfo = vi.fn()
-      // 入口资格、首跳资格与重定向目标预检仍在途。
       .mockReturnValueOnce(liveCall)
       .mockReturnValueOnce(liveCall)
       .mockReturnValueOnce(liveCall)
       .mockReturnValueOnce(liveCall)
-      // 真正发起第二跳前已经交卷。
       .mockReturnValue(null);
     const release = vi.fn(async () => undefined);
     const guardedFetch = vi.fn(async () => ({
@@ -1199,9 +1143,8 @@ describe('networkSlot · 响应收敛', () => {
   });
 
   it('流式响应按硬顶截断并取消流,不整体缓冲(防恶意白名单服务器 OOM 主进程)', async () => {
-    // 模拟一个"吐不完"的流:每 chunk 64KB,远超响应上限;记录 cancel 是否被调。
     let cancelled = false;
-    const chunk = new Uint8Array(64 * 1024).fill(97); // 'a'
+    const chunk = new Uint8Array(64 * 1024).fill(97);
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
         controller.enqueue(chunk);
@@ -1233,8 +1176,6 @@ describe('networkSlot · 响应收敛', () => {
   it('大文本闸:>1MB 文本读体需占全局闸,闸被占时结构化拒绝并断流;小文本不受影响;释放后可再读', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    // >1MB 的文本流(2MB 单 chunk),每次调用新建流;小请求返回缺省小 JSON。
-    // 断流(reader.cancel)语义由上面的无限流测试覆盖,这里只验闸行为。
     const bigTextResponse = () => {
       let sent = false;
       return {
@@ -1265,17 +1206,13 @@ describe('networkSlot · 响应收敛', () => {
         return { url: 'cindy-media://blobs/abc.png', hash: 'a'.repeat(64), ext: '.png' };
       }) as unknown as NetworkSlotDeps['saveGhostMedia'],
     });
-    // 媒体单占住全局闸(卡在落仓)。
     const media = slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
     await new Promise((r) => setTimeout(r, 0));
-    // 大文本:过门槛要闸,闸被占 → 结构化拒绝。
     const bigBusy = await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/big' });
     expect(bigBusy.ok).toBe(false);
     if (!bigBusy.ok) expect(bigBusy.message).toContain('正忙');
-    // 小文本(≤1MB)不碰闸:闸被占也照常成功。
     const small = await slot.handleFetchRequest('web-search', { url: 'https://api.tavily.com/small' });
     expect(small.ok && 'body' in small).toBe(true);
-    // 闸释放后大文本可读,读完闸随请求结束释放,可连续再读。
     release();
     expect((await media).ok).toBe(true);
     for (let i = 0; i < 2; i++) {
@@ -1285,9 +1222,6 @@ describe('networkSlot · 响应收敛', () => {
     }
   });
 
-  // 插件协议:网络层失败给稳定 errorCode,原因码进 message。undici 只抛 `fetch failed`,
-  // 真实原因在 cause(可能再套 AggregateError);2026-10-31 证书过期时插件只拿到
-  // 「请求失败:fetch failed」无法定位。识别不出的异常保持原文、不打码,避免误标网络错误。
   const coded = (code: string, message = '') => Object.assign(new Error(message), { code });
   const undiciFailure = (cause?: unknown) => new TypeError('fetch failed', cause === undefined ? undefined : { cause });
   it.each([
@@ -1295,7 +1229,6 @@ describe('networkSlot · 响应收敛', () => {
       'TLS_ERROR', '请求失败:HTTPS 证书或加密连接校验失败(CERT_HAS_EXPIRED: certificate has expired)'],
     ['DNS 失败', undiciFailure(coded('ENOTFOUND', 'getaddrinfo ENOTFOUND api.search.brave.com')),
       'DNS_FAILED', '请求失败:域名解析失败(getaddrinfo ENOTFOUND api.search.brave.com)'],
-    // 外层 AggregateError 不带 code,只有子错误带:验证会遍历 errors。
     ['多地址连接全被拒(AggregateError)', undiciFailure(
       new AggregateError([coded('ECONNREFUSED', 'connect ECONNREFUSED 10.0.0.1:443')], '')),
     'CONNECTION_REFUSED', '请求失败:连接被拒绝(connect ECONNREFUSED 10.0.0.1:443)'],
@@ -1879,8 +1812,6 @@ describe('networkSlot · 媒体模式(as:media,字节不进沙箱)', () => {
   });
 
   it('content-length 预检:声明超上限直接拒,不读体不落仓', async () => {
-    // 探针:precheck 拒绝路径连 response.body 属性都不该碰(ReadableStream 的
-    // pull 会被预填充机制眼下就调一次,不能当探针)。
     let bodyRead = false;
     const resp = {
       status: 200,
@@ -1917,7 +1848,7 @@ describe('networkSlot · 媒体模式(as:media,字节不进沙箱)', () => {
       }) as unknown as NetworkSlotDeps['saveGhostMedia'],
     });
     const first = slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
-    await new Promise((r) => setTimeout(r, 0)); // 让第一单进入读体/落仓段
+    await new Promise((r) => setTimeout(r, 0));
     const second = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
     expect(second.ok).toBe(false);
     if (!second.ok) expect(second.message).toContain('正忙');
@@ -1937,7 +1868,6 @@ describe('networkSlot · 媒体模式(as:media,字节不进沙箱)', () => {
     const r = await slot.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.message).toContain('磁盘写入失败');
-    // 闸已释放:下一单正常。
     const { slot: ok } = makeSlot({ fetchImpl: async () => pngResponse() });
     expect((await ok.handleFetchRequest('web-search', { url: BRAVE_URL, as: 'media' })).ok).toBe(true);
   });
@@ -1963,7 +1893,6 @@ describe('networkSlot · 在途并发闸', () => {
     const pending = Array.from({ length: GHOST_FETCH_INFLIGHT_LIMIT }, () =>
       slot.handleFetchRequest('web-search', { url: BRAVE_URL }),
     );
-    // 名额占满:第 N+1 单立即被拒。
     const overflow = await slot.handleFetchRequest('web-search', { url: BRAVE_URL });
     expect(overflow.ok).toBe(false);
     if (!overflow.ok) expect(overflow.message).toContain('上限');
@@ -1971,7 +1900,6 @@ describe('networkSlot · 在途并发闸', () => {
     release();
     const results = await Promise.all(pending);
     expect(results.every((r) => r.ok)).toBe(true);
-    // 名额释放后可再发。
     expect((await slot.handleFetchRequest('web-search', { url: BRAVE_URL })).ok).toBe(true);
   });
 });
@@ -1979,7 +1907,6 @@ describe('networkSlot · 在途并发闸', () => {
 describe('networkSlot · 登录邮箱派生凭证(source:login-email)', () => {
   const PAGES_URL = 'https://api.pages.example.com/list';
 
-  /** xd-pages 形态的详单:X-Pages-Token = pages_<登录邮箱>(inject.format 派生)。 */
   const pagesNetwork: GhostNetworkNeeds = {
     hosts: ['api.pages.example.com'],
     secrets: [
@@ -2022,7 +1949,6 @@ describe('networkSlot · 登录邮箱派生凭证(source:login-email)', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.message).toContain('不合法');
-      // 失败路径同样守"邮箱不进沙箱"不变量:message 直达第三方意识代码。
       expect(r.message).not.toContain('not-an-email');
     }
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -2100,7 +2026,6 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
     expect(readSecret).not.toHaveBeenCalled();
   });
 
-  // Unit regression: when GitHub App refresh transiently throws, still fall back to saved backup PAT.
   it('falls back to saved PAT when gh CLI is absent and GitHub App refresh fails', async () => {
     const { slot, fetchImpl } = makeGithubSlot({
       readGhCliToken: async () => null,
@@ -2159,7 +2084,6 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
     expect(unavailable.fetchImpl).not.toHaveBeenCalled();
   });
 
-  // Contract: shared gh eligibility comes from approval + declaration, not name/trust.
   it.each([null, 'local', 'acme'])('approved ordinary instance in %s can use gh without official trust', async namespace => {
     const readGhCliToken = vi.fn(async () => 'synthetic-gh-token');
     const { slot, fetchImpl } = makeGithubSlot({
@@ -2201,15 +2125,10 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
     }
   });
 
-  // Production entry: NetworkSlot.handleFetchRequest for source:'gh-cli' with SAML SSO 403 / 401.
-  // Bug/rule: x-github-sso was stripped by RESPONSE_HEADER_WHITELIST and a 5-min cached gh token
-  // stayed stale after an external `gh auth refresh`. Minimal failing input: GET receiving 403 + x-github-sso
-  // with a newly refreshed token available on re-read, plus same-token and POST non-replay cases (tier: unit).
   it('forwards x-github-sso / x-ratelimit-* headers, invalidates gh-cli cache on SAML 403, and retries GET only when token changed', async () => {
     const ssoUrl = 'https://github.com/orgs/acme/sso?authorization_request=TESTREQ123';
     const ssoHeader = `required; url=${ssoUrl}`;
 
-    // 1) Token changed externally: GET 403 SAML invalidates cache and transparently retries once with fresh token.
     {
       let currentToken = 'synthetic-old-gh-token';
       const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
@@ -2237,7 +2156,6 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
       expect((fetchImpl.mock.calls[1][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-new-gh-token');
     }
 
-    // 2) Token unchanged: invalidates cache but does NOT waste a duplicate request; forwards x-github-sso to plugin.
     {
       const invalidateGhCliToken = vi.fn();
       const readGhCliToken = vi.fn(async () => 'synthetic-same-gh-token');
@@ -2256,7 +2174,6 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     }
 
-    // 3) Non-idempotent POST: invalidates cache on SAML 403 without replaying side-effectful request.
     {
       let currentToken = 'synthetic-old-gh-token';
       const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
@@ -2283,7 +2200,6 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
   const DEPLOY_URL = 'https://api.search.brave.com/deploy';
   const VALID_TOKEN = '11111111-2222-4333-8444-555555555555';
 
-  /** 两个文件的假过户货物(read 闭包回固定字节)。 */
   function fakeDeposit() {
     const enc = (s: string) => new TextEncoder().encode(s);
     return {
@@ -2319,7 +2235,7 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
   });
 
   it('票据无效(伪造/已用/过期统一话术):结构化失败,不发请求', async () => {
-    const { slot, fetchImpl } = makeSlot(); // 缺省 takeDirDeposit → null
+    const { slot, fetchImpl } = makeSlot();
     const r = await slot.handleFetchRequest('web-search', {
       url: DEPLOY_URL,
       method: 'POST',
@@ -2335,7 +2251,7 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
     const { slot, fetchImpl } = makeSlot({ takeDirDeposit });
     const cases: Array<Record<string, unknown>> = [
       { url: DEPLOY_URL, method: 'POST', uploadDir: { token: 'not-a-uuid' } },
-      { url: DEPLOY_URL, uploadDir: { token: VALID_TOKEN } }, // GET
+      { url: DEPLOY_URL, uploadDir: { token: VALID_TOKEN } },
       { url: DEPLOY_URL, method: 'POST', body: 'x', uploadDir: { token: VALID_TOKEN } },
       {
         url: DEPLOY_URL, method: 'POST',
@@ -2359,9 +2275,6 @@ describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {
   });
 
   it('读盘期间总量超限整单拒(过户后文件被撑大也兜得住)', async () => {
-    // 单块恰好取目录通道的单文件上限(不触发单文件拒),块数按总量上限动态算,
-    // 恰好超过总限一块——只有总量分支能拦住。原用例误用媒体上传的 64MB 常量,
-    // 每块先撞单文件检查,总量分支永远走不到。
     const big = new Uint8Array(GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE);
     const count =
       Math.floor(GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES / big.byteLength) + 1;
@@ -2405,7 +2318,6 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
   const EXCHANGE_URL = 'https://aigc.example.com/api/v1/state/token';
   const API_URL = 'https://aigc.example.com/api/v1/message';
 
-  /** mivo 形态的交换型凭证详单(JSON body 模板 + tokenPath)。 */
   function exchangeNetwork(exchangeOverrides: Record<string, unknown> = {}): GhostNetworkNeeds {
     return {
       hosts: ['aigc.example.com'],
@@ -2428,9 +2340,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
   function makeExchangeSlot(params: {
     exchangeOverrides?: Record<string, unknown>;
     rawKey?: string;
-    /** 交换端点的响应序列(逐次消费,耗尽后复用最后一个)。 */
     tokenResponses?: Array<() => Response | Promise<Response>>;
-    /** 业务端点的响应序列(同上)。 */
     apiResponses?: Array<() => Response | Promise<Response>>;
   } = {}) {
     const tokenResponses = params.tokenResponses ?? [
@@ -2461,7 +2371,6 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     return { slot, fetchImpl, readSecret };
   }
 
-  /** fetchImpl 里发往交换端点 / 业务端点的调用清单。 */
   function exchangeCalls(fetchImpl: ReturnType<typeof vi.fn>) {
     return fetchImpl.mock.calls.filter((c) => c[0] === EXCHANGE_URL);
   }
@@ -2479,7 +2388,6 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     expect(ex[0][1].method).toBe('POST');
     expect(ex[0][1].headers['Content-Type']).toBe('application/json');
     expect(ex[0][1].redirect).toBe('manual');
-    // 模板占位被原始 key 填充,且是合法 JSON。
     const exchangeBody = JSON.parse(ex[0][1].body as string);
     expect(exchangeBody).toEqual({ id: '', sub: 'mivo-raw-key', name: '' });
 
@@ -2506,7 +2414,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     await slot.handleFetchRequest('web-search', { url: API_URL });
     expect(exchangeCalls(fetchImpl)).toHaveLength(1);
 
-    raw = 'key-B'; // 用户在设置页换了 key → sourceValue 失配,下一单重换
+    raw = 'key-B';
     await slot.handleFetchRequest('web-search', { url: API_URL });
     expect(exchangeCalls(fetchImpl)).toHaveLength(2);
     const lastApi = apiCalls(fetchImpl).at(-1)!;
@@ -2520,11 +2428,11 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
       await slot.handleFetchRequest('web-search', { url: API_URL });
       expect(exchangeCalls(fetchImpl)).toHaveLength(1);
 
-      vi.setSystemTime(Date.now() + 30_000); // 未过期:仍走缓存
+      vi.setSystemTime(Date.now() + 30_000);
       await slot.handleFetchRequest('web-search', { url: API_URL });
       expect(exchangeCalls(fetchImpl)).toHaveLength(1);
 
-      vi.setSystemTime(Date.now() + 31_000); // 过期:重换
+      vi.setSystemTime(Date.now() + 31_000);
       await slot.handleFetchRequest('web-search', { url: API_URL });
       expect(exchangeCalls(fetchImpl)).toHaveLength(2);
     } finally {
@@ -2563,7 +2471,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
       expect(r.status).toBe(401);
       expect(r.body).toContain('bad key');
     }
-    expect(apiCalls(fetchImpl)).toHaveLength(2); // 恰好重试一次,不无限循环
+    expect(apiCalls(fetchImpl)).toHaveLength(2);
     expect(exchangeCalls(fetchImpl)).toHaveLength(2);
   });
 
@@ -2625,13 +2533,11 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     const jsonBody = JSON.parse(exchangeCalls(json.fetchImpl)[0][1].body as string);
     expect(jsonBody.sub).toBe(trickyKey);
 
-    // $ 序列回归:字符串形态 replace 会解释 $& / $` / $',key 含 $ 必须原样进 body。
     for (const dollarKey of ['ab$&cd', 'p$`q', "$'z", 'a$1b']) {
       const d = makeExchangeSlot({ rawKey: dollarKey });
       await d.slot.handleFetchRequest('web-search', { url: API_URL });
       const body = JSON.parse(exchangeCalls(d.fetchImpl)[0][1].body as string);
       expect(body.sub, dollarKey).toBe(dollarKey);
-      // 注入头里的令牌同样不受 $ 解释影响(inject.format 函数式替换)。
       const api = apiCalls(d.fetchImpl)[0];
       expect(api[1].headers.Authorization).toBe('Bearer tok-1');
     }
@@ -2658,7 +2564,7 @@ describe('networkSlot · 凭证交换(key 换令牌二段式)', () => {
     });
     const p1 = slot.handleFetchRequest('web-search', { url: API_URL });
     const p2 = slot.handleFetchRequest('web-search', { url: API_URL });
-    for (let i = 0; i < 10; i++) await Promise.resolve(); // 让两单都走到交换等待点
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     resolveToken(fakeResponse({ body: '{"session":"tok-shared"}' }));
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(r1.ok && r2.ok).toBe(true);
@@ -2674,7 +2580,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
   const HASH_B = 'b'.repeat(64);
   const UPLOAD_URL = 'https://api.search.brave.com/api/v1/file/';
 
-  /** 两条已知媒体的假总仓:HASH_A=png 3 字节,HASH_B=mp4 5 字节;其余 null。 */
   function fakeMediaStore(): NetworkSlotDeps['readGhostMedia'] {
     return async (_ghostId: string, hash: string) => {
       if (hash === HASH_A) {
@@ -2698,7 +2603,7 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     const r = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, // 意识乱塞的 content-type 必须被覆盖
+      headers: { 'Content-Type': 'application/json' },
       upload: { hashes: [HASH_A, HASH_B] },
     });
     expect(r.ok).toBe(true);
@@ -2710,13 +2615,11 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     const boundaryMatch = /^multipart\/form-data; boundary=(----cindy-ghost-[0-9a-f-]+)$/.exec(init.headers['Content-Type']);
     expect(boundaryMatch, init.headers['Content-Type']).toBeTruthy();
     const boundary = boundaryMatch![1];
-    // 两个 part + 收尾分界符;字段名缺省 file;文件名 = 指纹前 16 位 + 总仓后缀。
     expect(text).toContain(`Content-Disposition: form-data; name="file"; filename="${HASH_A.slice(0, 16)}.png"`);
     expect(text).toContain(`Content-Disposition: form-data; name="file"; filename="${HASH_B.slice(0, 16)}.mp4"`);
     expect(text).toContain('Content-Type: image/png');
     expect(text).toContain('Content-Type: video/mp4');
     expect(text.endsWith(`--${boundary}--\r\n`)).toBe(true);
-    // 文件字节原样在体内(3 字节 png 的 \x01\x02\x03)。
     expect(Array.from(init.body).join(',')).toContain('1,2,3');
   });
 
@@ -2730,7 +2633,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     expect(r.ok).toBe(true);
     const { text, init } = bodyOf(fetchImpl);
     expect(text).toContain('name="attachment"');
-    // brave 声明凭证命中本域名:X-Subscription-Token 照常注入。
     expect(init.headers['X-Subscription-Token']).toBe('BSA-secret');
   });
 
@@ -2749,14 +2651,14 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
   it('载荷校验:非 POST/与 body 互斥/与 as:media 互斥/坏指纹/重复指纹/超条数/坏 field 一律拒', async () => {
     const { slot, fetchImpl } = makeSlot({ readGhostMedia: fakeMediaStore() });
     const bads: Array<Record<string, unknown>> = [
-      { url: UPLOAD_URL, upload: { hashes: [HASH_A] } }, // 缺省 GET
+      { url: UPLOAD_URL, upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'DELETE', upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', body: '{}', upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', as: 'media', upload: { hashes: [HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: [] } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: ['not-a-hash'] } },
-      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A.toUpperCase()] } }, // 大写拒
-      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A, HASH_A] } }, // 重复
+      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A.toUpperCase()] } },
+      { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A, HASH_A] } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: Array.from({ length: 5 }, (_, i) => String(i).repeat(64).slice(0, 64)) } },
       { url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A], field: 'bad field!' } },
       { url: UPLOAD_URL, method: 'POST', upload: 'yes' },
@@ -2779,7 +2681,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     expect(r1.ok).toBe(false);
     if (!r1.ok) expect(r1.message).toContain('单文件上限');
 
-    // 每个 60MB × 3 = 180MB > 128MB 总量顶。
     const chunk = new Uint8Array(60 * 1024 * 1024);
     const total = makeSlot({
       readGhostMedia: async () => ({ buffer: chunk, mimeType: 'image/png', ext: '.png' }),
@@ -2805,7 +2706,7 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
     const p1 = slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A] },
     });
-    for (let i = 0; i < 10; i++) await Promise.resolve(); // 让 p1 拿到闸
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     const r2 = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_B] },
     });
@@ -2814,7 +2715,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
 
     release();
     expect((await p1).ok).toBe(true);
-    // 闸已释放:再来一单成功。
     const r3 = await slot.handleFetchRequest('web-search', {
       url: UPLOAD_URL, method: 'POST', upload: { hashes: [HASH_A] },
     });
@@ -2823,7 +2723,6 @@ describe('networkSlot · 上传通道(upload,字节不进沙箱)', () => {
 });
 
 describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入)', () => {
-  /** 连接声明 + 静态白名单并存的详单(gitlab 声明由用户在设置页添加地址)。 */
   const CONN_NETWORK: GhostNetworkNeeds = {
     hosts: ['api.search.brave.com'],
     secrets: [
@@ -2837,14 +2736,12 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
       { key: 'gitlab', label: 'GitLab 实例', inject: { header: 'Private-Token', format: '{value}' } },
     ],
   };
-  /** 纯连接详单(hosts 为空——connections 在场时校验允许):动态地址是唯一放行域。 */
   const CONN_ONLY_NETWORK: GhostNetworkNeeds = {
     hosts: [],
     connections: [
       { key: 'gitlab', label: 'GitLab 实例', inject: { header: 'Private-Token', format: 'Bearer {value}' } },
     ],
   };
-  /** connections deps 假体:host → token 的固定映射(null = 未添加/token 缺失)。 */
   const connDeps = (
     tokens: Record<string, string | null>,
     inject: { header: string; format: string } = { header: 'Private-Token', format: '{value}' },
@@ -2856,9 +2753,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     },
   });
 
-  // #10130 / 4581505306, unit: the buffered connection tests cannot observe
-  // a PAT removed/replaced after stream handoff. Next read must cancel the
-  // original response; a replacement remains usable by a fresh request.
   it.each(['removed', 'replaced'] as const)('closes a dynamic PAT stream when its connection is %s', async change => {
     const tokens: Record<string, string | null> = { 'gitlab.example.com': 'synthetic-original' };
     const connections = connDeps(tokens, CONN_ONLY_NETWORK.connections![0]!.inject);
@@ -2898,9 +2792,7 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     expect(r.ok).toBe(true);
     const sent = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
     expect(sent['Private-Token']).toBe('glpat-real');
-    // 伪造值的大小写变体已被删干净(凭证头主机独占)。
     expect(sent['private-token']).toBeUndefined();
-    // 静态白名单域名照旧走 secrets 注入,不吃连接 token。
     const brave = await slot.handleFetchRequest('web-search', { url: BRAVE_URL });
     expect(brave.ok).toBe(true);
     const sentBrave = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
@@ -2915,14 +2807,13 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     });
     for (const url of [
       'https://other.example.com/x',
-      'https://sub.gitlab.example.com/x', // 连接地址不吃通配,子域不放行
+      'https://sub.gitlab.example.com/x',
       'https://evil-gitlab.example.com/x',
     ]) {
       const r = await slot.handleFetchRequest('web-search', { url });
       expect(r.ok, url).toBe(false);
       if (!r.ok) {
         expect(r.message).toContain('白名单');
-        // 带"去设置页添加连接"指引(声明了 connections 的意识专属话术)。
         expect(r.message).toContain('添加');
       }
     }
@@ -2992,7 +2883,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     expect(hop2['Authorization']).toBeUndefined();
     expect(hop2['PRIVATE-TOKEN']).toBeUndefined();
 
-    // 若 hostsFor 异步探测 glab 期间插件实例更新或账号切换，必须在读取新凭证与发网前中止。
     let releaseHosts!: (hosts: string[]) => void;
     const pendingHosts = new Promise<string[]>((resolve) => { releaseHosts = resolve; });
     const tokenFor = vi.fn(async () => ({
@@ -3016,7 +2906,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
   });
 
   it('跨连接地址重定向:逐跳重验放行域,并换注目标地址自己的 token', async () => {
-    // 与 makeSlot 内部同款宽类型(mock.calls 才能按 [url, init] 下标取参)。
     const fetchImpl: ReturnType<typeof vi.fn> = vi.fn(
       async () => fakeResponse({ status: 302, headers: { location: 'https://b.example.com/next' } }),
     );
@@ -3035,7 +2924,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     const firstHeaders = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
     const secondHeaders = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
     expect(firstHeaders['Private-Token']).toBe('token-a');
-    // 第二跳注入的是 b.example.com 自己的 token,a 的绝不跟着走。
     expect(secondHeaders['Private-Token']).toBe('token-b');
   });
 
@@ -3055,9 +2943,6 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
   });
 });
 
-// Handoff copies leave only through upload.handoff, scoped to the receiving instance.
-// Rule: plugin-security-and-authoring.md §4 handoff. Gap: third upload source.
-// Tier: unit with the real store; minimum inputs are one copy and a foreign instance.
 describe('Handoff file upload', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -3082,8 +2967,6 @@ describe('Handoff file upload', async () => {
     expect(await slot.handleFetchRequest('other', upload({ handoff: [copy!.ref] }))).toMatchObject({ ok: false, errorCode: 'HANDOFF_UNAVAILABLE' });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
-  // Codex 4431420859: the copy folder is user-visible, so its file can change after
-  // opening. Uploads read at most the stored size and refuse a grown or shortened copy.
   it('refuses a copy that grows or shrinks after it was opened', async () => {
     for (const change of ['grow', 'shrink'] as const) {
       const [changed] = await store.import('web-search', [{ name: `${change}.csv`, bytes: new TextEncoder().encode('1,2') }], () => {});
@@ -3102,7 +2985,6 @@ describe('Handoff file upload', async () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     }
   });
-  // Sliding expiry: a successful upload is a use and renews the copy for 7 days.
   it('renews the copy after a successful upload', async () => {
     const day = 24 * 60 * 60_000;
     const clock = { now: 0 };
@@ -3123,8 +3005,6 @@ describe('Handoff file upload', async () => {
   });
 });
 
-// B4/B6 production slot: the missing cases are Library streams and transport reuse.
-// tier: unit; minimum failure inputs are a two-chunk response and an over-limit header.
 describe('Library file transfer', () => {
   const libraryGhost = () => { const ghost = fakeGhost(); ghost.manifest.library = true; return ghost; };
   it('uses the normal authenticated POST for Library multipart and reports separate phases', async () => {
@@ -3167,8 +3047,6 @@ describe('Library file transfer', () => {
   });
 });
 
-// Regression for Node-held bearer + Host-granted multipart (unit/DI). Existing
-// upload tests use vault headers and do not exercise the private Node boundary.
 describe('private Node authenticated uploads', () => {
   const url = 'https://api.search.brave.com/upload';
   const token = '11111111-2222-4333-8444-555555555555';
@@ -3211,16 +3089,6 @@ describe('private Node authenticated uploads', () => {
   });
 });
 
-// 测试价值(MCP Apps 手册头)
-// - 生产入口与可观察结果：handleFetchRequest 实际发给 fetchImpl / fetchPublicImpl 的请求头；
-//   resolver 用 createMcpAppsManualResolver 的生产实现(版本号 + sha256 拼 CDN 地址)。
-// - 规则依据：plugin-network.md「MCP Apps 手册头」——按 mcpApps.ui 的模型可见工具默认带、
-//   mcpAppsManual 显式覆盖、插件自带同名头剥除、只发往 network 已声明主机(逐跳重判)、
-//   开发版 0.0.0 不带。
-// - 现有覆盖缺口：此前没有任何 Host 自动附加的非凭证请求头。
-// - 最小失败输入：app-only 工具调用、mcpAppsManual:false、插件伪造的小写同名头、
-//   302 跳到未声明主机、appVersion 0.0.0。
-// - tier：unit(纯 DI 假 fetch，无 Electron)。
 describe('networkSlot · MCP Apps 手册头', () => {
   const MANUAL = new TextEncoder().encode('# manual\n');
   const SHA = 'f'.repeat(64);

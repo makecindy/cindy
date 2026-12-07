@@ -37,16 +37,11 @@ const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOEN
 type Context = HostIpcHandlerContext;
 
 export interface SkillhubPublicationPorts extends Pick<SkillPublishPorts, 'owner' | 'canPublish' | 'policy' | 'upload'> {
-  /** Synchronous notice when the profile enters a hold; returns the unsubscribe. */
   onProfileHold?(listener: () => void): () => void;
   memberId?: () => string | null;
   ownerType?: () => string | null;
   onProgress(owner: Context['owner'], event: PublishProgressEvent): void;
   pollIntervalMs?: number;
-  /**
-   * Receives a drain that settles once the recovery running at call time has finished (a scan only
-   * waits PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS for it). Tests use it to observe the finished state.
-   */
   registerRecoveryDrain?(drain: () => Promise<void>): void;
 }
 
@@ -179,12 +174,6 @@ function isSkillNotFound(error: unknown): boolean {
 
 type GuardedFetch = ReturnType<typeof createOutboundTransport>['guardedOutboundFetch'];
 
-/**
- * Host package upload: one guarded hop to the presigned object URL, without credentials.
- * The publication's admission is checked again in the same synchronous section as the
- * fetch call, after every DNS, proxy and SSRF await, so a hold or account switch that
- * lands in between sends nothing to the object store.
- */
 export function createSkillhubPackageUpload(guardedFetch: GuardedFetch, assertWritable: () => void): SkillPublishPorts['upload'] {
   return async (url, init, check) => {
     let refusal: unknown;
@@ -216,8 +205,6 @@ export function createSkillhubPublication(
     dir?: string; controller?: AbortController; removing?: boolean; managementName?: string;
   }>();
   let recovery: { scope: string; promise: Promise<void>; managementWrites: Set<string> } | undefined;
-  // The pre-commit receipt survives holds and restarts. Deferred recovery
-  // proves the current publication through GETs only.
   const rejected = new Set<string>();
   const attemptedRecovery = new Map<string, number>();
   ports.registerRecoveryDrain?.(() => recovery?.promise ?? Promise.resolve());
@@ -254,8 +241,6 @@ export function createSkillhubPublication(
     } });
   };
 
-  // An account switch already cancels the active publication (onAppSessionInvalidated);
-  // a hold must also abort a package PUT that is still in flight.
   const upload: SkillPublishPorts['upload'] = async (url, init, check) => {
     const hold = new AbortController();
     const unsubscribe = ports.onProfileHold?.(() => hold.abort());
@@ -461,13 +446,10 @@ export function createSkillhubPublication(
       return;
     }
     const ownerCtx = detached(ctx);
-    // A scan may already have a management GET in flight when a window saves the
-    // same skill. Its earlier observation cannot drive the registry afterward.
     const managementWrites = new Set<string>();
     const managementName = operations.get(ctx.owner.dataOwnerId!)?.managementName;
     if (managementName) managementWrites.add(managementName);
     const run = async () => {
-      // Read callers under hold must not create even the journal directory.
       const check = service.beginWrite(ownerCtx);
       const work = root(ownerCtx, false, check);
       if (!work) return;
@@ -494,7 +476,6 @@ export function createSkillhubPublication(
           remoteChecks++;
           attemptedRecovery.set(dir, now);
           if ('kind' in receipt) {
-            // The parent format remains recoverable. New commands create no entry.
             const checkRecovery = () => {
               checkStage();
               if (managementWrites.has(receipt.name)) throw new Error('A management command superseded recovery');
@@ -506,7 +487,7 @@ export function createSkillhubPublication(
             const proof = await provePublished(ownerCtx, receipt);
             if (proof) await finalize(ownerCtx, dir, receipt, checkStage, proof);
           }
-        } catch { /* Keep the receipt and its exact snapshot for the next writable access. */ }
+        } catch { }
       }
     };
     const promise = run().catch(() => undefined);
@@ -583,7 +564,7 @@ export function createSkillhubPublication(
           if (parsed.data.version === version) return;
           writePublicationFile(md, matter.stringify(parsed.content, { ...parsed.data, version }), check);
         },
-        async restoreVersion() { /* Only the staged copy was edited. */ },
+        async restoreVersion() { },
         beforeCommit(receipt) {
           const { absolutePath: source, identity, project } = grant;
           current = { ...receipt, source, identity, project, previousMd: digest(original), editedVersion: Boolean(params.version), previousInstall, dispatched: false,
@@ -611,7 +592,7 @@ export function createSkillhubPublication(
       operations.delete(ownerId);
       if (!durable && operation.dir && checkStage) {
         try { retireReceipt(operation.dir, checkStage); }
-        catch { /* A later writable access removes the uncommitted stage. */ }
+        catch { }
       }
     }
   }
@@ -643,10 +624,6 @@ export function createSkillhubPublication(
     });
   }
 
-  /**
-   * Keep the completion path for journals already on disk. Capture the exact
-   * entries before dispatch and retire them only after the user's explicit action.
-   */
   function legacyVisibilitySettlement(ctx: Context, name: string, authorId: string, check: () => void) {
     const candidates: Array<(target?: { scope: PendingVisibility['previousScope'] }) => Promise<void>> = [];
     try {
@@ -669,9 +646,9 @@ export function createSkillhubPublication(
               retireReceipt(dir, checkReceipt);
             }
           });
-        } catch { /* Leave unreadable journals for publication recovery. */ }
+        } catch { }
       }
-    } catch { /* An unavailable journal cannot block remote management. */ }
+    } catch { }
     return async (target?: { scope: PendingVisibility['previousScope'] }) => {
       for (const settle of candidates) await settle(target);
     };
@@ -718,8 +695,6 @@ export function createSkillhubPublication(
       let dispatched = false;
       const current = market(ctx, {
         check,
-        // Track the physical request boundary in memory. The Hub supplies no
-        // ordering proof for a management write whose acknowledgement is lost.
         markDispatched: () => { dispatched = true; },
         updateRegistryCatalogScope: async (_, scope) => {
           try {

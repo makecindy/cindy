@@ -28,7 +28,6 @@ export interface GithubLoginDeps {
   invalidateTokenCache(): void;
 }
 let active = false;
-/** Host credential adapter: plugin tools, paths, commands and tokens are never caller inputs. */
 export async function connectGithubDevice(
   input: {
     ghost: { id: string; name: string };
@@ -59,7 +58,6 @@ export async function connectGithubDevice(
   active = true;
   input.signal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, PLUGIN_OAUTH_TTL_MS);
-  // Owner/policy changes cancel even while waiting for the next user click.
   const fence = setInterval(() => {
     try {
       assertCurrent();
@@ -134,13 +132,11 @@ export function githubDeviceLoginAvailable(): boolean {
   }
 }
 
-/** Fixed packaged helper; stdout is a private bounded protocol, never a log stream. */
 export function startGithubDeviceLogin(signal: AbortSignal): GithubLoginProcess {
   if (!githubDeviceLoginAvailable() || signal.aborted) throw fail();
   const env: NodeJS.ProcessEnv = {};
   for (const key of ['HOME', 'LANG', 'PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'])
     if (process.env[key]) env[key] = process.env[key];
-  // An environment credential must not silently take precedence over the new connection.
   for (const key of [
     'GH_TOKEN',
     'GITHUB_TOKEN',
@@ -175,7 +171,6 @@ export function startGithubDeviceLogin(signal: AbortSignal): GithubLoginProcess 
     resolveDone = y;
     rejectDone = n;
   });
-  // Later stages can fail before their consumer awaits them.
   void challenge.catch(() => {});
   void ready.catch(() => {});
   void done.catch(() => {});
@@ -186,7 +181,7 @@ export function startGithubDeviceLogin(signal: AbortSignal): GithubLoginProcess 
   };
   const terminate = () => {
     reject();
-    if (!exited) proc.kill('SIGTERM'); // helper reaps its private children and removes tmpfs state
+    if (!exited) proc.kill('SIGTERM');
   };
   const closed = new Promise<void>((resolve) => {
     proc.once('close', (code) => {
@@ -199,7 +194,7 @@ export function startGithubDeviceLogin(signal: AbortSignal): GithubLoginProcess 
   });
   proc.once('error', terminate);
   proc.stdin.on('error', terminate);
-  proc.stderr.resume(); // no raw CLI/provider output, credentials or process error in logs
+  proc.stderr.resume();
   proc.stdout.on('data', (data: Buffer) => {
     buffer += data.toString('utf8');
     if (buffer.length > 4096) {
@@ -263,7 +258,6 @@ export function startGithubDeviceLogin(signal: AbortSignal): GithubLoginProcess 
           try {
             process.kill(-proc.pid, 'SIGKILL');
           } catch {
-            /* already exited */
           }
         }
       }, 10_000);

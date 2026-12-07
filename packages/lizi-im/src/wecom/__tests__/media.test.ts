@@ -165,7 +165,6 @@ describe("WeCom media helpers", () => {
   });
 });
 
-/** Fake host staging that writes into a temp dir so discard can be observed on disk. */
 async function makeStaging() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cindy-wecom-staging-"));
   tempDirs.push(dir);

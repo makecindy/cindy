@@ -28,32 +28,10 @@ interface ProviderDefaultPolicy {
   agents: readonly AgentKind[];
   modelIds: readonly string[];
   allowOtherModels?: boolean;
-  /**
-   * The Cindy AI catalog may move a model to a single other engine (`silentSwitch`); that engine is
-   * then searched after `agents`, for flagged entries only.
-   */
   followsSilentSwitch?: boolean;
-  /**
-   * Also search Cindy-distributed pool connections, and try the Auto the server marked as this
-   * agent's new-task default before `modelIds`.
-   */
   serverMarkedAuto?: boolean;
 }
 
-/**
- * 新用户的产品默认顺序。
- *
- * Codex / Claude 订阅优先，再采用服务端指定的 Cindy Auto，最后保留 xAI 回退。
- * 出厂推荐按完整路由选择：Sol 使用 Codex，Opus 使用 Claude Code，Cindy Auto 使用 Pi。
- * 不为了提供默认值把订阅模型静默放到另一个 Harness。
- *
- * Cindy Auto 由服务端决定：模型组 Auto（`auto/<组ID>`）可能挂在 Cindy AI 或企业号池供应商下，
- * 这里在两类来源中跟随服务端的 Pi 新任务默认标记；没有标记时（旧服务端）回退预设 `auto`。
- * 只认 Auto 系列的标记：个人目录仍把旧 GLM 标为 Pi 默认，不能让它取代 Auto。
- * 这条规则同时负责把没有订阅的用户默认切到 Pi，不能删除。
- * Cindy AI 目录用 `silentSwitch` 把 Auto 指定给唯一一个其它引擎时（如成员试点把 Auto 交给 Codex），
- * 直接用那个引擎，模型 id 不变；只对带该标记的条目生效，其余模型仍不会因此默认到 Codex。
- */
 const DEFAULT_POLICIES: readonly ProviderDefaultPolicy[] = [
   {
     providerId: 'openai',
@@ -88,16 +66,11 @@ function vendorForAgent(agent: AgentKind): NewMakerDefaultTuple['vendor'] {
   return agent === 'claude-code' ? 'cc' : agent;
 }
 
-/**
- * 仅供旧草稿迁移辨认“产品曾自动写入的 tuple 身份”。这里不判断账号实时可用性，
- * 也不产生默认值；真正下放仍只能走 resolveNewMakerDefaultTuple 的实时能力门控。
- */
 export function isKnownProductDefaultTupleIdentity(args: {
   vendor: MakerVendor;
   providerId: string;
   model: string;
 }): boolean {
-  // Old automatic selections remain recognizable after the factory policy changes.
   const legacyPolicies: readonly ProviderDefaultPolicy[] = [
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6-sol', 'chatgpt/gpt-6-sol'] },
@@ -114,14 +87,12 @@ export function isKnownProductDefaultTupleIdentity(args: {
   );
 }
 
-/** Search passes in priority order: server-marked Auto, the policy's own ids, other models. */
 type ModelSearchPass = 'serverMarkedAuto' | 'serverMarkedGroupAuto' | 'preferred' | 'other';
 
 function bySortOrder(a: CatalogModel, b: CatalogModel): number {
   return (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER);
 }
 
-/** Only an Auto marker counts; other server markers (e.g. legacy GLM) are ignored. */
 function isServerMarkedAuto(model: CatalogModel, agent: AgentKind): boolean {
   return isCindyAutoModelId(model.id) && (model.newSessionDefault?.includes(agent) ?? false);
 }
@@ -139,9 +110,6 @@ function matchingModel(
   silentSwitchOnly = false,
 ) {
   const models = (provider.models[agent] ?? []).filter((model) => !silentSwitchOnly || model.silentSwitch === true);
-  // Both renderer and unattended callers keep the same-provider fallback.
-  // Without local visibility overrides, use the catalog's default visibility.
-  // Cindy Auto is an upstream route identity; do not substitute a fixed model.
   const candidates =
     pass === 'serverMarkedAuto' || pass === 'serverMarkedGroupAuto'
       ? models
@@ -162,7 +130,6 @@ function matchingModel(
   );
 }
 
-/** Missing or stale optional effort metadata does not disqualify a usable route. */
 function tupleEffort(model: CatalogModel): Effort | null {
   return model.efforts.length === 0 ? null
     : model.defaultEffort === null ? null
@@ -174,7 +141,6 @@ function isAvailableDefaultProvider(provider: ProviderView): boolean {
   return provider.connected && !provider.suspended && !provider.modelDiscoveryFailure;
 }
 
-/** 普通草稿跨 Cindy 来源校准的前提：当前引擎已有可用的服务端组默认。 */
 export function hasAvailableServerMarkedGroupAuto(
   providers: readonly ProviderView[],
   agent: AgentKind,
@@ -188,12 +154,6 @@ export function hasAvailableServerMarkedGroupAuto(
   );
 }
 
-/**
- * 为“尚未自定义”的本地新任务与伙伴按产品顺序挑选可用默认组合。
- *
- * 返回空数组表示没有足够证据给默认值：供应商仍在加载、没有可用来源，或推荐与允许的回退
- * 都不在当前账号的可用目录里。调用方此时保留连接引导/既有空态，绝不编造一个看似可发送的组合。
- */
 export function resolveNewMakerDefaultTuples(args: {
   providers: readonly ProviderView[];
   providersLoading: boolean;
@@ -215,21 +175,16 @@ export function resolveNewMakerDefaultTuples(args: {
             (policy.serverMarkedAuto === true && isCindyDistributedProvider(candidate))) &&
           isAvailableDefaultProvider(candidate),
       )
-      // 服务端每个引擎只标一个默认；管理员恰在两次拉取之间改配置时，Cindy AI 与号池可能
-      // 短暂各标一个，此时以 Cindy AI 为准，不取决于来源列表的顺序。
       .sort((a, b) => Number(isPolicyProvider(b)) - Number(isPolicyProvider(a)));
     const passes: ModelSearchPass[] = [
       ...(policy.serverMarkedAuto ? ['serverMarkedAuto' as const] : []),
       'preferred',
       ...(policy.allowOtherModels === false ? [] : ['other' as const]),
     ];
-    // Only the policy's own catalog can redirect its models to another engine.
     const searchAgents = (provider: ProviderView): readonly AgentKind[] =>
       policy.followsSilentSwitch && isPolicyProvider(provider)
         ? [...policy.agents, ...provider.agents.filter((agent) => !policy.agents.includes(agent))]
         : policy.agents;
-    // Search every account for the recommendation before falling back to other
-    // enabled models. An earlier account's fallback must not hide a later Sol.
     policySearch: for (const pass of passes) {
       for (const provider of matchingProviders) {
         for (const agent of searchAgents(provider)) {
@@ -238,7 +193,6 @@ export function resolveNewMakerDefaultTuples(args: {
           const silentSwitchTarget = !policy.agents.includes(agent);
           const model = matchingModel(provider, agent, policy.modelIds, pass, args.isModelEnabled, silentSwitchTarget);
           if (!model) continue;
-          // Same bar as the send-time switch: the flagged engine's route must be usable here.
           if (silentSwitchTarget && chatEligibleSourcesForModel([provider], model.id, agent).length === 0) continue;
           tuples.push({ vendor, providerId: provider.id, model: model.id, effort: tupleEffort(model) });
           break policySearch;
@@ -249,20 +203,12 @@ export function resolveNewMakerDefaultTuples(args: {
   return tuples;
 }
 
-/** The first candidate remains the ordinary new-task default. */
 export function resolveNewMakerDefaultTuple(
   args: Parameters<typeof resolveNewMakerDefaultTuples>[0],
 ): NewMakerDefaultTuple | null {
   return resolveNewMakerDefaultTuples(args)[0] ?? null;
 }
 
-/**
- * A remembered Cindy AI draft route whose model the latest catalog moved to another engine
- * (`silentSwitch`, a single allowed engine): returns that engine's route with the same model id,
- * so task creation uses it instead of stopping at "this engine does not offer the model".
- * Returns null when there is no such entry, the engine is not installed here, or the entry
- * cannot start a new task.
- */
 export function resolveSilentSwitchDraftTuple(args: {
   providers: readonly ProviderView[];
   providersLoading: boolean;
@@ -270,7 +216,6 @@ export function resolveSilentSwitchDraftTuple(args: {
   availableAgentsLoaded: boolean;
   vendor: MakerVendor;
   model: string;
-  /** The draft's saved source; null follows the engine default, which for Cindy AI models is Cindy AI. */
   providerId: string | null;
 }): NewMakerDefaultTuple | null {
   const { providers, availableAgents, vendor, model } = args;

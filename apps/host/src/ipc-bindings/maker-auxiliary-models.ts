@@ -1,15 +1,3 @@
-/**
- * Host IPC bindings for the `maker-auxiliary-models` registry family:
- * - `maker:auxiliary-model-health:dismiss` / `:get`
- * - `maker:auxiliary-model-route-health:get`
- * - `maker:auxiliary-model-settings:get` / `:set` / `:test`
- *
- * Delegates to the Host process's one auxiliary-model instance (agent/auxiliary-models.ts), which
- * holds the settings, the connection test and both health trackers. `test` and `set` are writes:
- * the route refuses them while held, the proxy never replays them, and the instance stops their
- * sends and save at a hold that begins while they run.
- */
-
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type {
   AuxiliaryModelHealth,

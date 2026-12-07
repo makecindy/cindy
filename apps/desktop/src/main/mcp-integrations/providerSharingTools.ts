@@ -8,7 +8,6 @@ export interface ProviderSharingPorts {
   remote(device: string, command: ProviderShareManagementCommand, assertCurrent: () => void): Promise<unknown>;
 }
 
-/** The UI's management operations, projected for both Agent and plugin callers. */
 export async function runProviderSharingRequest(request: ProviderSharingRequest, ports: ProviderSharingPorts,
   assertCurrent: () => void): Promise<Record<string, unknown>> {
   const deviceId = request.device ?? 'local';

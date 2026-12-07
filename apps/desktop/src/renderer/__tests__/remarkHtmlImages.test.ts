@@ -1,10 +1,3 @@
-/**
- * remarkHtmlImages.test.ts
- * ---------------------------------------------------------------------------
- * Regression coverage for model-authored HTML thumbnails like
- * `<img src="..." width="150">` in Markdown tables.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { Html, Image, Root } from 'mdast';
 import { unified } from 'unified';
@@ -106,9 +99,6 @@ describe('remarkHtmlImages', () => {
     expect(htmlNodesFromMarkdown(markdown)).toHaveLength(0);
   });
 
-  // Value: Markdown READMEs and reports use relative/absolute local <img src>
-  // and centered <p align="center"><img .../></p> blocks; unsafe schemes and
-  // mixed HTML must remain rejected.
   it('converts safe local img tags and image-only <p> blocks while keeping mixed HTML rejected', () => {
     const localImages = imagesFromMarkdown(
       [

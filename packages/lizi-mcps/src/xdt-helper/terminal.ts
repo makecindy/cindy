@@ -11,7 +11,6 @@ const id = z.string().min(1).max(128);
 const size = z.number().int().min(1).max(1000);
 const shell = z.enum(['auto', 'zsh', 'bash', 'fish', 'sh', 'pwsh', 'powershell', 'cmd', 'gitbash', 'wsl']);
 
-/** Native MCP and plugin Host calls use this one schema and dispatch path. */
 export function registerTerminalTools(registry: XdtHelperToolRegistry, callbacks: TerminalToolCallbacks,
   current: () => LiziMcpSessionContext): void {
   function register(name: string, description: string, inputShape: z.ZodRawShape) {

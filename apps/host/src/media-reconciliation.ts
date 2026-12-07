@@ -46,9 +46,6 @@ function hasWalHeader(file: string, expected: fs.BigIntStats): boolean {
 }
 
 function readInactiveReferences(file: string, candidates: readonly string[], seen: Set<string>): void {
-  // A normal read-only connection can write WAL/SHM even if preflight saw none.
-  // SQLite's immutable mode also ignores WAL frames. Only use it when all
-  // sidecars are absent, and discard the result if the database changes.
   const uri = pathToFileURL(file);
   uri.searchParams.set('immutable', '1');
   const source = new DatabaseSync(uri, { readOnly: true });
@@ -70,7 +67,6 @@ function readInactiveReferences(file: string, candidates: readonly string[], see
   } finally { source.close(); }
 }
 
-/** Query other ledgers only to rule out orphan candidates. Never return their rows. */
 function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb, candidates: Set<string>): Set<string> | null {
   try {
     const currentPath = ownerDatabasePath(profileDir, ownerId);
@@ -102,7 +98,6 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
       revisions.set(file + '-shm', revision(shm));
       revisions.set(file + '-journal', revision(journal));
       if (leaseShaped) continue;
-      // A rollback-mode writer can spill uncommitted pages without a sidecar.
       if (!hasWalHeader(file, main)) return null;
       readInactiveReferences(file, candidateHashes, seen);
     }
@@ -113,7 +108,6 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
     }
     return seen;
   } catch {
-    // Missing schemas, inaccessible databases and unsupported layouts give no orphan evidence.
     return null;
   }
 }
@@ -130,7 +124,6 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
   const summary = summarizeReconciliation({ ...report, orphanFiles });
   const missingSamples = report.missingFiles.flatMap(({ hash, ext }) => {
     try {
-      // The blob store accepts only a content hash and a known media extension.
       if (typeof hash !== 'string' || !/^\.[a-z0-9]+$/.test(ext)) return [];
       hostBlobStore.resolveHashRef(hash, ext);
       return [hash + ext];

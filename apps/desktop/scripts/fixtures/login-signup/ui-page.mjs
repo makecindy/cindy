@@ -22,7 +22,6 @@ export default {
     }
     if (ui.case === 'identifier') {
       await page.getByTestId('login-panel-identifier').waitFor();
-      // 扫码登录只有「已登录电脑出码、手机扫码」一个方向，电脑登录页不出码。
       assert.equal(await page.getByTestId('login-social-qr').count(), 0);
       return;
     }

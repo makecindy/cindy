@@ -1,12 +1,3 @@
-/**
- * Per-turn task note appended to the wire user message of a Cindy Make code task.
- *
- * Deliberately not in the system prompt: docs/dev-rules/maker-core-and-agent-behavior.md
- * §3.1 keeps volatile, session-specific content out of the cached prefix and §4 gates
- * every system prompt edit. Same layer and semantics as the mobile client note
- * (maker-ipc/mobileClientPromptNote.ts): only what the agent receives, never the
- * persisted or displayed user message. Fixed text with no timestamps or counters.
- */
 export function buildCindyMakeTaskNote(): string {
   return (
     '[任务说明] 以下为系统每轮自动追加的任务说明，不是用户发来的消息；' +

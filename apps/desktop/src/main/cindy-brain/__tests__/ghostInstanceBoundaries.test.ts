@@ -80,9 +80,6 @@ function harness() {
 }
 
 describe('production plugin instance boundaries', () => {
-  // The disable callback now cancels pending model picks. Inject that dependency
-  // and verify it uses the same physical installation gate as stopping runtime
-  // (plugin-security §3/§5). Existing tests previously omitted the picker fixture.
   it('rejects a confirmed close after source replacement before stopping any runtime', async () => {
     const fixture = harness();
     const confirmedApproval = ghostInstallApprovalToken(fixture.organization.approval);
@@ -138,7 +135,6 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.resolveGhostWebviewAttach('cindy-ghost-helper', 'cindy-ghost://helper/undeclared.html')).toBeNull();
   });
 
-  // D2: usage follows the original physical card owner on successful delivery only.
   it('never redirects a persisted physical card owner to a logical root after uninstall', async () => {
     const fixture = harness(), dispatcher = fixture.getGhostCardActionDispatcher();
     await expect(dispatcher.dispatch('old-card', 'continue', 'private input')).resolves.toEqual({ ok: true });
@@ -157,9 +153,6 @@ describe('production plugin instance boundaries', () => {
 });
 
 describe('usage binding instance revalidation', () => {
-  // Unit regression: a market refresh used to rescan every plugin once per
-  // binding. Read the committed target inside the lock and retain fallback for
-  // missing registry entries, without binding a same-name replacement instance.
   it('skips rebinding when the installed revision already has a usage handle', async () => {
     const { organization } = harness();
     const bind = vi.fn(async () => {});

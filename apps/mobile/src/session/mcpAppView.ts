@@ -21,7 +21,6 @@ const viewSlots = new McpAppViewSlots();
 const sdkCache = new McpAppSdkCache(text => digestStringAsync(CryptoDigestAlgorithm.SHA256, text));
 
 export const MCP_APP_DEFAULT_HEIGHT = 320;
-/** Owned by the persistent native host, not by a virtualized message/route. */
 export class McpAppView {
   readonly id = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
   readonly bridgeKey = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -37,7 +36,6 @@ export class McpAppView {
   private readonly heightCacheKey: string;
   private readonly heights = getMobileHeights();
   private hasSize = false;
-  // The execution Host sends the tool result only once during a View's lifetime.
   private resultDelivered = false;
   private pagePhase: 'static' | 'initializing' | 'ready' = 'static';
   private fallbackTimer?: ReturnType<typeof setTimeout>;
@@ -84,7 +82,6 @@ export class McpAppView {
           const result = invoke(deviceId, MCP_APPS_INVOKE, [id, request]);
           if (request.op !== 'teardown') return result;
           return result.catch(error => {
-            // Also applies to a temporary View retired during an SDK source fallback.
             if (confirmsMcpAppViewGone(error)) released();
             throw error;
           });
@@ -136,17 +133,12 @@ export class McpAppView {
         }
         if (!this.isPageSession && message.method === 'ui/notifications/size-changed' &&
             typeof message.params?.height === 'number' && Number.isFinite(message.params.height) && message.params.height > 0) {
-          // After result delivery, retain the previous height throughout a new handshake.
           if (!this.width || (this.pagePhase === 'initializing' && this.resultDelivered)) return;
           const keyboardVisible = Keyboard.isVisible?.() === true;
           if (this.measuringWithKeyboard !== keyboardVisible) {
             this.heightGuard.reset();
             this.measuringWithKeyboard = keyboardVisible;
           }
-          // WebKit rounds the layout width to whole CSS pixels. A 369⅓ pt slot
-          // showing 369 CSS px needs slightly more than one point per CSS px.
-          // Only compensate a short viewport at the current width; an App may
-          // omit width or report a preferred width unrelated to its viewport.
           const cssWidth = message.params.width;
           const needsScale = Platform.OS === 'ios' && typeof cssWidth === 'number' &&
             cssWidth > 0 && cssWidth === Math.round(this.width) && cssWidth < this.width;
@@ -267,8 +259,6 @@ export class McpAppView {
   private async closeView(): Promise<void> {
     this.closing = true;
     clearTimeout(this.fallbackTimer);
-    // Keep the same root-owned WebView and its callback alive. No RPC/HTTP
-    // teardown completion can extend the native disposal deadline indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); });
     this.controller.prepareNativeClose();
@@ -286,7 +276,6 @@ export class McpAppView {
   }
 }
 
-/** Never deliver execution-computer-only file links to a native View that cannot serve them. */
 function hasExecutionComputerFile(message: AppRpc): boolean {
   let budget = 50_000;
   const visit = (value: unknown, depth: number): boolean => {

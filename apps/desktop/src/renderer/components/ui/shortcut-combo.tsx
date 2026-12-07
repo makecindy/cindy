@@ -1,10 +1,3 @@
-/**
- * ShortcutCombo — 快捷键独立物理键帽原语（DESIGN.md 等宽快捷键规范）。
- *
- * 将组合键拆分为逐键 <kbd> 单元（如 ⌘ K、Ctrl Shift P），供设置页与快捷键速查表共用；
- * 圆角沿用 DESIGN.md §5 键帽 4px 规范，配色全部走语义 Token。
- */
-
 import * as React from 'react';
 
 import {
@@ -137,7 +130,6 @@ export function ShortcutModifierPreview({
   return <KeycapGroups groups={[{ key: 'live', tokens }]} tone="active" size={size} />;
 }
 
-/** 直接从结构化键帽单元渲染只读组合键（如语音输入、消息发送），避免反向解析文本丢失 `/`、`+` 等标点主键。 */
 export function ShortcutTokenGroups({
   groups,
   tone = 'muted',

@@ -2,7 +2,6 @@ import { projectAliasComparisonKey, resolveProjectIcon } from '@cindy/maker-shar
 import { ProjectIcon } from './ProjectIcon';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 
-/** Workspace paths are local to the selected computer, never to the phone. */
 export function ProjectPickerIcon({ deviceId, workingDir, title, remoteHostId, size = 24 }: {
   deviceId: string; workingDir: string; title?: string; remoteHostId?: string | null; size?: number;
 }) {

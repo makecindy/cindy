@@ -1,30 +1,7 @@
 #!/usr/bin/env node
-// check-test-hygiene.mjs — 单测性能与价值的静态门禁（engineering-conventions.md §3.2）。
-//
-// 跑：node scripts/check-test-hygiene.mjs            检查（CI 阻断）
-//     node scripts/check-test-hygiene.mjs --update   把基线收紧到当前计数（只降不升）
-//
-// 以下五条单测规则按基线计数，结果与机器快慢无关：
-//   reset-modules    每次 vi.resetModules() 都会让后续 import 重新求值整条模块链。
-//                    codexProxyHost.test.ts 逐用例重置时 285 条用例耗时 105s，不重置只要 7s。
 //                    新增调用必须在上一行写 `// reset-modules: <被隔离的模块状态>`。
-//                    beforeEach/afterEach 及其准备、清理 helper 不接受理由豁免。
-//   real-wait        单测里 ≥100ms 的真实 setTimeout / sleep 既拖慢 CI 又制造时序抖动；
-//                    改用 vi.useFakeTimers() 或等待真实事件。确需真实等待时上一行写
 //                    `// real-wait: <原因>`。已切换为 fake timers 的区间不计。
-//   short-real-wait  单测里 10ms–99ms 的真实 setTimeout / sleep 同样会制造时序竞态（尤其
-//                    混用 Date.now() mock 与真实短定时器时）；改用 vi.useFakeTimers() 或
 //                    显式事件/Promise gate。确需真实等待时上一行写 `// real-wait: <原因>`。
-//   source-read      普通单测读取生产源码文本做字面量断言。这类静态契约只能进对应包的
-//                    guard tier（scripts/test-workspaces.config.mjs），不接受理由豁免。
-//   non-bigint-inode 单测调用 fs.stat*/lstat*/fstat* 未显式传 `{ bigint: true }` 却读取
-//                    `.ino`。Windows NTFS 64 位 inode 会丢失 Number 精度，不接受理由豁免。
-//
-// 存量计数与已跟踪规则清单记在 scripts/test-hygiene-baseline.json，只允许减少：某文件的
-// 计数超过基线、或基线外的文件出现未豁免的命中，都会失败。门禁对照可信 Git 基准拒绝已跟踪
-// 规则的基线上调，手改 JSON 与 `--update` 均不能绕过；仅在基准提交还没有基线文件、或首次
-// 引入基准尚未登记的新规则时，才允许为该新规则登记当前实际存量。
-// 另查 apps/host 下的测试、脚本和夹具：按名称或路径结束进程直接报错，不可加入基线。
 
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -45,39 +22,22 @@ export const RULES = ['resetModules', 'realWaits', 'shortRealWaits', 'sourceRead
 const SHORT_REAL_WAIT_MIN_MS = 10;
 const REAL_WAIT_MIN_MS = 100;
 const REAL_WAIT_NAMES = new Set(['sleep', 'delay', 'wait', 'waitMs', 'pause']);
-// These exact root-runner suites own cross-file contracts that cannot execute
-// the full application in node:test. New scripts tests receive no exemption.
 const ROOT_SOURCE_CONTRACTS = new Map([
-  // TS brand identity and executable/userData names mirrored by build scripts.
   ['scripts/__tests__/brand-identity-sync.test.mjs', 'cross-runtime brand identity'],
-  // Documented commands, required CI gates and locale-aware QA artifact wiring.
   ['scripts/__tests__/dev-docs-contract.test.mjs', 'developer/CI and QA artifact contracts'],
-  // Design inventory must agree with production entry points and shared matchers.
   ['scripts/__tests__/design-inventory.test.mjs', 'design inventory cross-file contracts'],
-  // Locale declarations and diagnostic prose implement the terminology policy.
   ['scripts/__tests__/glossary-rules.test.mjs', 'locale and terminology policy contracts'],
-  // Approved design exceptions are bound to exact production declarations.
   ['scripts/__tests__/hardcoded-color-audit.test.mjs', 'design exemption and CI contracts'],
-  // Dev startup must prepare every supported Agent runtime before it can launch.
   ['scripts/__tests__/ensure-agent-binaries.test.mjs', 'runtime preparation startup wiring'],
-  // Restart scripts and app bootstrap must agree on isolation/process boundaries.
   ['scripts/__tests__/restart-desktop-remote.test.mjs', 'restart and bootstrap isolation contracts'],
-  // The Host's serve entry injects the Skill projection owner-commit refusal (release table row 25, 25b).
   ['scripts/__tests__/host-skill-projection-owner.test.mjs', 'Host projection owner-commit injection'],
-  // Host hands maker-core engines only dependency keys maker-core reads (spreads escape tsc's excess-key check).
   ['scripts/__tests__/host-agent-deps-contract.test.mjs', 'Host engine wiring and maker-core dependency keys'],
-  // Every path the Host's server.mjs answers outside the service gate is classified for a desktop hold.
   ['scripts/__tests__/host-server-hold-classification.test.mjs', 'Host server paths classified for a desktop hold'],
-  // Packaged notice generation and both application entry points must stay wired.
   ['scripts/__tests__/third-party-notices.test.mjs', 'cross-platform bundled license contracts'],
 ]);
-// This explicit DB-tier suite uses frozen companion bytes as input to real
-// hash/manifest repair, not source-spelling assertions. Keep reload/wait checks.
 const DB_SOURCE_INPUTS = new Set([
   'apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts',
 ]);
-// Reuse Desktop's declared parser to locate test/hook callbacks and local helpers.
-// No type checking or module loading is needed.
 const requireDesktop = createRequire(new URL('../apps/desktop/package.json', import.meta.url));
 let typescript;
 
@@ -88,7 +48,6 @@ function parseTestSource(ts, code) {
   return plain.parseDiagnostics.length < tsx.parseDiagnostics.length ? plain : tsx;
 }
 
-/** Replace comments with spaces (keeping newlines) so matches ignore commented-out code. */
 export function stripComments(source) {
   let out = '';
   let i = 0;
@@ -129,7 +88,6 @@ function lineOf(text, index) {
   return line;
 }
 
-/** True when the closest non-blank line above `line` carries `// <marker>: <reason>`. */
 function hasJustification(lines, line, marker) {
   for (let i = line - 1; i >= 0; i -= 1) {
     const text = lines[i].trim();
@@ -139,7 +97,6 @@ function hasJustification(lines, line, marker) {
   return false;
 }
 
-/** A per-test hook cannot turn repeated module loading into an exemption. */
 function countModuleResets(code, lines) {
   if (!/\bresetModules\b/.test(code)) return 0;
   const ts = typescript ??= requireDesktop('typescript');
@@ -234,7 +191,6 @@ function countModuleResets(code, lines) {
         || kind === 'hook' && /^(?:beforeEach|afterEach)$/.test(property) && boundMatches(owner, 'namespace', seen)) return true;
     }
     if (ts.isVariableDeclaration(bound) && bound.initializer && matches(bound.initializer, kind, seen)) return true;
-    // Follow only local static aliases, not arbitrary returned objects or callbacks.
     return (writes.get(bound) ?? []).some(write => write.property
       ? propertyMatches(write.expression, write.property, kind, seen) : matches(write.expression, kind, seen));
   }
@@ -280,8 +236,6 @@ function countModuleResets(code, lines) {
     if (node.body) visit(node.body);
   }
   function visit(node) {
-    // Defining or storing a restart callback is not a per-test reload. Only
-    // follow an actual local call, or the callback registered with a hook.
     if (isFunction(node)) return;
     if (ts.isCallExpression(node)) {
       const expression = node.expression;
@@ -300,7 +254,6 @@ function countModuleResets(code, lines) {
     || !hasJustification(lines, lineOf(code, index), 'reset-modules')).length;
 }
 
-/** Mask string contents while preserving line numbers and call-site punctuation. */
 function maskStrings(source) {
   let out = '';
   let quote = null;
@@ -398,8 +351,6 @@ function staticWaitCalls(code) {
     if (seen.has(bound) || !isConst(bound) || !bound.initializer) return null;
     return timerObject(bound.initializer, new Set(seen).add(bound));
   }
-  // Immutable local aliases capture the timer function, not the later global
-  // clock state. Follow that capture through aliases, while respecting shadows.
   function callbackTimer(node, clockIndex, seen = new Set()) {
     node = unwrap(node);
     const property = ts.isPropertyAccessExpression(node) ? node.name.text
@@ -423,7 +374,6 @@ function staticWaitCalls(code) {
         if (object) return { clockIndex: object === 'native' ? 0 : owner.initializer.getStart(source) };
       }
     }
-    // Builtin callback timers retain native bindings under Vitest's global fake clock.
     if (ts.isImportSpecifier(bound) && (bound.propertyName?.text ?? bound.name.text) === 'setTimeout'
       && callbackTimerImport(bound)) return { clockIndex: 0 };
     return null;
@@ -475,8 +425,6 @@ function staticWaitCalls(code) {
     }
     return undefined;
   }
-  // Recognize direct local wrappers returning a timeout or Promise containing
-  // one. Do not follow arbitrary control flow, callbacks or external helpers.
   function wrapperTimer(fn) {
     if (!fn?.body) return null;
     const timerCall = node => {
@@ -500,9 +448,6 @@ function staticWaitCalls(code) {
     const directPromise = promiseTimer(body);
     if (directPromise) return directPromise;
     if (!ts.isBlock(fn.body)) return null;
-    // A common async wrapper awaits a timer in an expression statement rather
-    // than returning it. Follow only awaits in this wrapper body, never nested
-    // functions, and let the outer call map its parameter to the timer delay.
     let awaited = null;
     const visit = node => {
       if (awaited || isFunction(node)) return;
@@ -529,8 +474,6 @@ function staticWaitCalls(code) {
       duration = number(call.arguments[1]);
       clockIndex = callback.clockIndex;
     }
-    // Generic wait names are only meaningful as direct local calls. A method
-    // such as meter.pause(1_000) is ordinary domain data, not a real wait.
     else if (ts.isIdentifier(call.expression) && REAL_WAIT_NAMES.has(name) && !shadowedPromiseTimer) duration = number(call.arguments[0]);
     else {
       if (!ts.isIdentifier(call.expression)) continue;
@@ -542,11 +485,9 @@ function staticWaitCalls(code) {
       const timer = timerInfo.call;
       const delayArgument = timerInfo.kind === 'promise' ? 0 : 1;
       const parameters = new Map(fn.parameters.map((parameter, index) => [parameter, number(call.arguments[index] ?? parameter.initializer)]));
-      // Constant waits inside a helper are already counted at their own site.
       if (number(timer.arguments[delayArgument]) !== undefined) continue;
       duration = number(timer.arguments[delayArgument], parameters);
       if (timerInfo.kind === 'callback') clockIndex = callbackTimer(timer.expression).clockIndex;
-      // A wrapper-local capture executes when the wrapper is called.
       if (clockIndex >= fn.getStart(source) && clockIndex < fn.end) clockIndex = undefined;
     }
     if (Number.isFinite(duration)) waits.push({ index: call.getStart(source), duration, clockIndex });
@@ -564,10 +505,6 @@ function staticPropertyName(ts, node, unwrapExpr) {
   return null;
 }
 
-// Single-owner last-write-wins resolver for static object-literal options bags
-// (reused by both `toFake` and `bigint` checks). A spread, dynamic computed
-// key, or accessor/method on the key resets state to `unknown`; any subsequent
-// explicit property assignment for `keyName` overwrites it back to `known`.
 function resolveObjectLiteralProperty(ts, objectLiteral, keyName, unwrapExpr) {
   let state = { kind: 'absent' };
   for (const prop of objectLiteral.properties) {
@@ -675,8 +612,6 @@ function timerScopes(code, timerEvents) {
     if (ts.isVariableDeclaration(bound) && bound.initializer) return identity(bound.initializer, seen);
     return '';
   }
-  // Resolve static Vitest bindings, not lookalike fixture objects or names in
-  // strings. Definitions alone never switch the clock; only reachable calls do.
   function identity(expression, seen = new Set()) {
     expression = unwrap(expression);
     if (ts.isIdentifier(expression)) {
@@ -695,9 +630,6 @@ function timerScopes(code, timerEvents) {
     if (ts.isTaggedTemplateExpression(expression)) return frameworkName(expression.tag);
     return '';
   }
-  // Scope boundary: timerScopes models local Vitest clock calls, static literal
-  // `toFake` lists, and direct control-flow branches. Cross-module wrappers or
-  // runtime-dynamic clock switching are intentionally left to REVIEW.md §4.
   function enclosingBranches(node) {
     const ranges = [];
     for (let current = node, parent = node?.parent; parent && !isFunction(parent); current = parent, parent = parent.parent) {
@@ -814,8 +746,6 @@ function timerScopes(code, timerEvents) {
       timerEvents.push({ 1: name, index: index + (order + 1) / 1e6, branches });
     });
   }
-  // A helper definition does not change timer mode. Apply its reachable timer
-  // calls only where it is actually invoked or registered as a framework hook.
   for (const call of calls) {
     const index = call.getStart(source);
     if (scopes.find(scope => scope.start <= index && index < scope.end)?.kind === 'helper') continue;
@@ -834,15 +764,11 @@ function timerScopes(code, timerEvents) {
 function timerStateAt(index, timerEvents, scopes) {
   const scopeAt = (position) => scopes.find(s => s.start <= position && position < s.end);
   const localWaitScope = scopeAt(index);
-  // Inline executors (for example a Promise around setTimeout) still run in
-  // the surrounding test and inherit its hooks, unlike an uncalled definition.
   const waitScope = scopes.find(s => s.kind !== 'helper' && s.start <= index && index < s.end) ?? localWaitScope;
   const describeAt = (scope) => scopes.find(s => s.kind === 'describe' && s.start < scope.start && scope.end < s.end);
   const belongsToWait = (scope) => !scope || scope.kind === 'describe' && scope.start < index && index < scope.end;
   const events = timerEvents.map(event => ({ event, scope: scopeAt(event.index) }));
   let fake = false;
-  // Conditional useFakeTimers() only guarantees fake timers inside its own
-  // branch; conditional useRealTimers() conservatively clears fake timers.
   const applyEvent = (event, extraBranches = []) => {
     if (event[1] === 'useRealTimers') {
       fake = false;
@@ -853,13 +779,9 @@ function timerStateAt(index, timerEvents, scopes) {
       }
     }
   };
-  // Registration-time calls and before hooks are distinct from calls in a
-  // sibling test or an after hook. Inherit hooks from outer describes first.
   const inherited = events.filter(({ event, scope }) => event.index < index && belongsToWait(scope));
   for (const { event, scope } of inherited) applyEvent(event, scope?.branches);
   if (waitScope && /^(?:it|test)$/.test(waitScope.kind)) {
-    // Registration-time setup, like beforeAll, runs only once. An afterEach
-    // restoring real timers can invalidate it before a later test runs.
     const earlierTests = scopes.filter(scope => /^(?:it|test)$/.test(scope.kind) && scope.end < waitScope.start);
     const containsTest = (suite, test) => !suite || suite.start < test.start && test.end < suite.end;
     const restoringHooks = events.filter(entry => entry.scope?.kind === 'afterEach'
@@ -876,8 +798,6 @@ function timerStateAt(index, timerEvents, scopes) {
         return depthA - depthB || a.event.index - b.event.index;
       });
     for (const { event, scope } of hooks) {
-      // An afterEach restoring real timers invalidates beforeAll-only setup
-      // for subsequent tests. Be conservative rather than exempt a real wait.
       if (scope.kind === 'beforeAll' && hasRestoredTimers(describeAt(scope))) continue;
       applyEvent(event, scope.branches);
     }
@@ -908,11 +828,6 @@ function countRealWaits(code, lines, sourceCode = code) {
 const STAT_METHODS = /^(?:l?stat|fstat)(?:Sync)?$/;
 const PROMISE_STAT_METHODS = /^(?:l?stat|fstat)$/;
 
-/** Count `.ino` reads derived from `node:fs` / `node:fs/promises` stat calls
- * that do not explicitly pass `{ bigint: true }`. Dynamic option forwarding
- * (e.g. wrapper/spy helpers) and shadowed local bindings are ignored to keep
- * false positives near zero.
- */
 function countNonBigintInodes(sourceCode) {
   if (!/\bino\b/.test(sourceCode) || !/\b(?:l?stat|fstat)(?:Sync)?\b/.test(sourceCode)) return 0;
   const ts = typescript ??= requireDesktop('typescript');
@@ -1050,10 +965,6 @@ function countNonBigintInodes(sourceCode) {
     }
     return false;
   }
-  // Scope boundary: statically tracks literal `import`, unbound `require`,
-  // `createRequire`, and literal `import('node:fs*')` calls on direct or single-
-  // hop immutable bindings. Dynamic options, reassigned bindings, callback fs
-  // APIs, and cross-function helpers are intentionally left to REVIEW.md §4.
   function requireModuleKind(node) {
     node = unwrap(node);
     if (!node || !ts.isCallExpression(node)) return null;
@@ -1235,15 +1146,8 @@ const IMPORT_CONTEXT = /(?:\bfrom|\bimport|\brequire|\.mock|\.doMock|\.unmock|\.
 const SOURCE_EXTENSION = '(?:tsx?|mts|cts|css|mjs|cjs|jsx?|swift|[cmh]|mm|cc|cpp|cxx|hh|hpp|hxx|rs|go|kts?|java|cs|py|rb|sh|bash|zsh|html|vue|svelte|scss|sass|less)';
 const SOURCE_EXT = new RegExp('\\.' + SOURCE_EXTENSION + '$', 'i');
 const SOURCE_LITERAL = new RegExp('\\.' + SOURCE_EXTENSION + '[\'"]', 'i');
-// Only anchors that point into the checkout count; generic names such as `root`
-// usually hold an mkdtemp() directory whose fake source files are test input.
 const REPO_ANCHOR = /__dirname|import\.meta\.(?:url|dirname)|process\.cwd\s*\(\s*\)|\b(?:REPO_ROOT|repoRoot|desktopRoot)\b/;
 
-/** Follow simple local path bindings so an anchor-derived directory cannot be
- * hidden behind a descriptive variable name (for example agentsRoot).
- * This intentionally stays local and syntax-only; it does not evaluate
- * arbitrary expressions or cross module boundaries.
- */
 function findRepoAnchorNames(code) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -1287,10 +1191,6 @@ function hasRepoAnchor(text, anchorNames = new Set()) {
   return (text.match(/\b[A-Za-z_$][\w$]*\b/g) ?? []).some(identifier => anchorNames.has(identifier));
 }
 
-/** Normalize only calls bound to fs reads, leaving strings and local shadows
- * untouched. All path/execution offsets below come from this same final text.
- * This is static local alias tracking, not arbitrary inter-module evaluation.
- */
 function normalizeSourceReads(code) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -1411,8 +1311,6 @@ function normalizeSourceReads(code) {
     return wrapperReads.get(fn);
   }
   const edits = [];
-  // Inline only immutable local string/alias bindings used as a read path.
-  // Reparse below so literal offsets and source-execution exemptions agree.
   function pathLiteral(node, seen = new Set()) {
     node = unwrap(node);
     if (ts.isStringLiteralLike(node)) return node;
@@ -1427,7 +1325,6 @@ function normalizeSourceReads(code) {
     if (!node) return;
     node = unwrap(node);
     if (ts.isIdentifier(node)) {
-      // Member names are labels; only value references carry path bindings.
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
         || ts.isPropertyAssignment(node.parent) && node.parent.name === node) return;
       const literal = pathLiteral(node);
@@ -1446,8 +1343,6 @@ function normalizeSourceReads(code) {
     const expression = call.expression;
     const name = ts.isIdentifier(expression) ? expression.text
       : ts.isPropertyAccessExpression(expression) ? expression.name.text : '';
-    // Retain the old read-shaped wrapper behavior for all local function forms,
-    // but a same-named passthrough or shadow must not masquerade as an fs read.
     const actualRead = matches(expression, 'read') || /^(?:readFileSync|readFile)$/.test(name)
       && ts.isIdentifier(expression) && localReadWrapper(binding(expression));
     if (actualRead) inlinePathLiterals(call.arguments[0]);
@@ -1517,15 +1412,11 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
   const lineStart = code.lastIndexOf('\n', match.index) + 1;
   const lineEnd = code.indexOf('\n', match.index);
   const line = code.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
-  // Test data under a fixtures directory is input, not production source.
   if (/fixture/i.test(line)) return false;
   const prefix = line.slice(0, match.index - lineStart);
   const helperCall = prefix.match(/\b([A-Za-z_$][\w$]*)\s*\(\s*$/)?.[1];
   if (helperCall && sourceReadHelpers.has(helperCall)) return true;
-  // resolve(__dirname, '..', 'Sidebar.tsx') or new URL('../x.ts', import.meta.url).
   if (hasRepoAnchor(line, anchorNames) && findEnclosingReadCall(code, match.index) >= 0) return true;
-  // A separately declared sourcePath may be formatted over several lines before
-  // it is passed to readFileSync. Keep that equivalent to the inline path form.
   const pathStart = findEnclosingReadCall(code, match.index, /\b(?:resolve|join|URL)\s*\(/g);
   if (pathStart >= 0) {
     const pathEnd = code.indexOf(')', match.index + match[0].length);
@@ -1535,9 +1426,6 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
     const readBinding = binding && new RegExp('\\breadFile(?:Sync)?\\s*\\(\\s*' + binding + '\\b').test(code);
     if (readBinding && hasRepoAnchor(pathContext, anchorNames) && !/fixture/i.test(pathContext)) return true;
   }
-  // Keep the same decision for a formatted multi-line readFileSync call. The
-  // current line may only contain the final path segment, while the repository
-  // anchor and read call live on the preceding lines.
   const callStart = findEnclosingReadCall(code, match.index);
   if (callStart >= 0) {
     const callContext = code.slice(callStart, match.index + match[0].length);
@@ -1545,14 +1433,9 @@ function isSourcePathLiteral(code, match, sourceReadHelpers = new Set(), anchorN
     const hasPriorSourceLiteral = SOURCE_LITERAL.test(previousContext);
     if (/\n/.test(callContext) && !hasPriorSourceLiteral && !/[;{}]/.test(callContext) && hasRepoAnchor(callContext, anchorNames) && !/fixture/i.test(callContext)) return true;
   }
-  // readFileSync('../x.ts') reads relative to the test process, i.e. the checkout.
   return callStart >= 0 && (value.startsWith('./') || value.startsWith('../'));
 }
 
-/** Source compiled and executed by a behavior harness is not a text assertion.
- * Follow each read's local bindings to execution and assertion sites separately:
- * an unrelated new Function must never exempt a source-literal assertion.
- */
 function executedSourcePaths(code) {
   const ts = typescript ??= requireDesktop('typescript');
   const source = parseTestSource(ts, code);
@@ -1664,8 +1547,6 @@ function executedSourcePaths(code) {
       return result;
     }
     if (ts.isIdentifier(node)) {
-      // A property label is not a read of a same-named local source variable.
-      // Shorthand and computed properties are expressions and still propagate.
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
         || ts.isPropertyAssignment(node.parent) && node.parent.name === node) return new Set();
       const bound = binding(node);
@@ -1677,15 +1558,11 @@ function executedSourcePaths(code) {
       for (const value of values) for (const dependency of dependencies(value, seen, paths)) result.add(dependency);
       return result;
     }
-    // Once the compiled function is invoked, its return value is behavior, not
-    // source text. Its code input is inspected independently at the sink below.
     if (!paths && (ts.isCallExpression(node) || ts.isNewExpression(node)) && execution(node)) return new Set();
     if (ts.isCallExpression(node)) {
       const callee = ts.isIdentifier(node.expression) ? binding(node.expression) : null;
       const fn = callee && ts.isVariableDeclaration(callee) ? callee.initializer : callee;
       if (fn && isFunction(fn)) {
-        // Parameters already carry their actual writes. A local helper's
-        // output depends on its returns, not every unrelated input argument.
         const result = new Set();
         for (const value of returns(fn)) for (const dependency of dependencies(value, seen, paths)) result.add(dependency);
         return result;
@@ -1720,8 +1597,6 @@ function executedSourcePaths(code) {
   for (const read of executed) {
     if (asserted.has(read)) continue;
     for (const position of dependencies(read.arguments[0], new Set(), true)) exempt.add(position);
-    // readSource('../x.ts') helpers keep their path at the call site. Only
-    // calls whose result actually depends on this executed read qualify.
     for (const call of calls) {
       if (!ts.isIdentifier(call.expression) || !readHelpers.has(call.expression.text) || !dependencies(call).has(read)) continue;
       for (const argument of call.arguments ?? []) for (const position of dependencies(argument, new Set(), true)) exempt.add(position);
@@ -1730,7 +1605,6 @@ function executedSourcePaths(code) {
   return exempt;
 }
 
-/** Count unjustified rule hits in one unit test file. */
 export function scanTestSource(source, { isGuard = false } = {}) {
   const code = stripComments(source);
   const lines = source.split(/\r?\n/);
@@ -1768,11 +1642,8 @@ function walk(dir, out) {
   }
 }
 
-// Host test cleanup must target processes the fixture started. Include scripts and
-// integration fixtures omitted from the unit-test ratchet, with no baseline allowance.
 const PROCESS_TOOL = /(?:^|[/\\])(?:pkill|killall)(?:\.exe)?$/i;
 const NAME_KILL_COMMANDS = [
-  // Executable following a shell control operator or wrapper.
   /(?:^|[;&|(\n]|\b(?:then|do|if|sudo|command|exec|xargs)\s+)\s*['"]?(?:[^\s'"`]+\/)?(?:pkill|killall)\b/i,
   /\bkill\s+(?:-[\w-]+\s+)*["']?(?:\$\(|`)[^\n)]*\b(?:pgrep|pidof)\b/i,
   /\b(?:pgrep|pidof)\b[^\n|]*\|\s*xargs\b[^\n|]*\bkill\b/i,
@@ -1785,8 +1656,6 @@ function terminatesByName(text) {
   return NAME_KILL_COMMANDS.some(pattern => pattern.test(text));
 }
 
-// A file URL's pathname still contains percent escapes and may start with /C:/.
-// HTTP routing uses pathname directly, so match only URL constructions rooted in a file.
 function readsFileUrlPathname(ts, node) {
   if (!ts.isPropertyAccessExpression(node) || node.name.text !== 'pathname') return false;
   let url = node.expression;
@@ -1825,8 +1694,6 @@ function hostTestAndScriptViolations(root = ROOT, env = process.env) {
     const visit = node => {
       if (readsFileUrlPathname(ts, node)) hit(node.getStart(ast), '文件 URL 转为本地路径请使用 fileURLToPath');
       if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-        // Reading a generated command, checking a command name in a fake, and
-        // naming a test do not execute commands against the machine.
         const parent = node.parent;
         const callee = ts.isCallExpression(parent) ? parent.expression.getText(ast) : '';
         if (/^(?:it|test|describe)(?:\.|$)|\.(?:includes|toContain|toBe|endsWith|startsWith)$/.test(callee)
@@ -1862,15 +1729,12 @@ export async function scanRepository(root = ROOT) {
   const counts = {};
   for (const file of files.sort()) {
     const rel = path.relative(root, file).split(path.sep).join('/');
-    // Only explicitly registered contracts or frozen DB inputs may inspect
-    // application source; their reload/wait rules still run, like guard suites.
     const result = scanTestSource(readFileSync(file, 'utf8'), { isGuard: guard.has(rel) || ROOT_SOURCE_CONTRACTS.has(rel) || DB_SOURCE_INPUTS.has(rel) });
     if (RULES.some((rule) => result[rule] > 0)) counts[rel] = result;
   }
   return counts;
 }
 
-/** Compare current counts with the ratchet baseline. */
 export function compareWithBaseline(counts, baseline, rules = RULES) {
   const violations = [];
   const tightenable = [];
@@ -1949,8 +1813,6 @@ function readTrustedBaseline(root = ROOT, env = process.env) {
   } catch {
     throw new Error('trusted Git base cannot be read: ' + ref);
   }
-  // Only a successfully read commit with no baseline path is first adoption.
-  // Missing refs/history and Git failures must never silently bootstrap.
   if (!entry) return { files: null, rules: [], commit };
   let text;
   try { text = git(['show', commit + ':' + BASELINE_REL]); }
@@ -2002,9 +1864,6 @@ export async function main(
   if (args.includes('--update')) {
     const trustedRuleSet = new Set(trusted.rules);
     const localRuleSet = new Set(baselineData.rules);
-    // Only rules not yet recorded in either trusted or local baseline may record
-    // their initial debt; once a baseline file exists, every tracked rule may only
-    // stay flat or tighten even before the trusted Git base advances.
     const lockedRules = RULES.filter(rule => trustedRuleSet.has(rule) || localRuleSet.has(rule));
     const lockedViolations = hasBaseline ? compareWithBaseline(counts, baseline, lockedRules).violations : [];
     if (lockedViolations.length > 0) {
@@ -2017,8 +1876,6 @@ export async function main(
       const entry = Object.fromEntries(RULES.filter((rule) => current[rule] > 0).map((rule) => [rule, current[rule]]));
       if (Object.keys(entry).length > 0) next[file] = entry;
     }
-    // Repair a stale raised baseline only after the source debt has been fixed.
-    // The generated replacement must still fit the trusted Git baseline for all tracked rules.
     if (trusted.files !== null) {
       const raised = compareWithBaseline(next, trusted.files, trusted.rules).violations;
       if (raised.length > 0) {
@@ -2046,8 +1903,6 @@ export async function main(
   return 1;
 }
 
-// macOS temp directories and linked CLI entrypoints may spell the same file
-// differently from import.meta.url, which Node resolves to its real path.
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then((code) => { process.exitCode = code; }, (error) => {
     console.error(`[test-hygiene] ${error.message}`);

@@ -1,10 +1,3 @@
-/**
- * Test value (#10568): verifies desktop IPC grant boundary, candidate target derivation,
- * schedule/relaunch, cancel, and personal-preview guard against the real workspace migration service.
- * Previous tests only covered MCP/service layers without folder-picker grant enforcement.
- * Minimum failures: invalid/expired grant, overlapping target error projection, owner switch,
- * and restart delegation. Unit tier; isolated temp dirs, no Electron window.
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,7 +75,6 @@ describe('workspace migration desktop IPC handlers', () => {
   });
   it('derives a fresh target subfolder, mints a grant, schedules, and supports cancel & restart', async () => {
     const { handlers, relaunch } = createHarness();
-    // Pre-create first candidate so collision suffix -2 is exercised.
     await fs.mkdir(path.join(targetParent, `${botId}-workspace`));
 
     const chosen = await handlers.chooseTarget(botId);

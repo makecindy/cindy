@@ -1,7 +1,3 @@
-//! 限速器上的超发：令牌桶 0.7 MB/s，往返 10 / 40 / 90 毫秒，令牌 64 / 256 / 600 KB，传 1 MiB 和 8 MiB，按 Desktop 的配置（2026-11-19）。
-//! 复制到 sim/tests/ 后运行，跑完删掉：
-//!   cargo test --release -p agent-net-sim --test exp_policer probe -- --ignored --nocapture
-//!   DELAY=5000 DEPTH=600000 MIB=1 STEP=10000 cargo test --release -p agent-net-sim --test exp_policer trace -- --ignored --nocapture
 use agent_net_core::{Config, RecoveryPolicy};
 use agent_net_sim::{CorePeer, LinkProfile, Workload, run};
 
