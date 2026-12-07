@@ -4,7 +4,7 @@
  *
  * 与既有 `device-link:remote-desktop:v1` 的临时适配比例（fitViewerDisplay）解耦：
  *  - fitViewerDisplay 是远控租约期内的临时镜像与分辨率适配；
- *  - 本通道管理持久、独立的 AI 专属工作画布，不镜像物理主屏、不抢占主人主屏焦点。
+ *  - 本通道管理持久、独立的 AI 专属工作画布，不镜像物理主屏、不抢占用户主屏焦点。
  *
  * 安全边界：
  *  - 仅限同账号授权设备（`isSameAccountController`）；严禁向共享任务访客或供应商分享受邀者开放；

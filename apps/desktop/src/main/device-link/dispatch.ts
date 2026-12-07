@@ -4886,6 +4886,10 @@ async function handleInvoke(
   // currentRemoteInvokeAdmissionFailure fences prior work without dropping this restored invoke,
   // and so this in-flight entry stays self-verifying even if controllerRetainedStateVersion evicts `src`.
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const invocationOwner =
+    typeof broadcastTap.captureDataOwnerBroadcastScope === 'function'
+      ? broadcastTap.captureDataOwnerBroadcastScope()
+      : undefined;
   const admittedSettings = !isScopedPeer(src) ? readDeviceLinkSettings() : null;
   const admittedControlRevocationVersion = admittedSettings
     ? (admittedSettings.remoteControlRevocationVersion ?? 0)
@@ -4969,6 +4973,7 @@ async function handleInvoke(
       rawResult,
       inFlightControlVer,
       inFlightDeviceVer,
+      invocationOwner,
     );
     if (decision.kind === 'drop') return;
     const sent = decision.kind === 'denial'
@@ -5108,6 +5113,7 @@ async function handleInvoke(
         rawJoined,
         waiterControlVer,
         waiterDeviceVer,
+        invocationOwner,
       );
     } finally {
       if (inFlightRemoteInvokeResults.get(cacheKey) === waiterEntry) {
@@ -5252,6 +5258,7 @@ async function handleInvoke(
       result,
       admittedControlRevocationVersion,
       admittedDeviceRevocationVersion,
+      invocationOwner,
     );
     if (decision.kind === 'drop') {
       if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=revoked`);
@@ -5413,6 +5420,7 @@ function postAwaitInvokeResultStillAuthorized(
   result: InvokeResultPayload,
   admittedControlVersion?: number,
   admittedDeviceVersion?: number,
+  invocationOwner?: ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>,
 ): PostAwaitInvokeDecision {
   if (activeClient !== null && activeClient !== client) {
     return { kind: 'drop' };
@@ -5420,18 +5428,7 @@ function postAwaitInvokeResultStillAuthorized(
   const epochMoved = (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch;
   if (!isScopedPeer(src)) {
     const currentSettings = readDeviceLinkSettings();
-    // If the peer is still globally disabled or explicitly revoked, return only the sanitized
-    // admission denial — even if a sibling coalesced flight already retired state and bumped
-    // remoteInvokeLinkEpoch 1 microtask earlier (without retiring that sibling's denial frame).
-    if (!currentSettings.remoteControlEnabled) {
-      if (!epochMoved) {
-        currentRemoteInvokeAdmissionFailure(src, client);
-      }
-      return {
-        kind: 'denial',
-        result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } },
-      };
-    }
+    // Explicit per-device revocation always wins.
     if (currentSettings.revokedControllers?.includes(src)) {
       if (!epochMoved) {
         currentRemoteInvokeAdmissionFailure(src, client);
@@ -5441,19 +5438,53 @@ function postAwaitInvokeResultStillAuthorized(
         result: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } },
       };
     }
-    if (epochMoved) {
-      return { kind: 'drop' };
-    }
     // Check the entry's own captured admission versions directly so bounded-map eviction of
     // controllerRetainedStateVersion during slow execution cannot allow a pre-revocation
-    // reply to cross a revoke->restore boundary.
+    // reply to cross a revoke->restore (or persisted global toggle-off) boundary.
     if (isAdmittedVersionBeforeSettings(src, currentSettings, admittedControlVersion, admittedDeviceVersion)) {
-      syncRemoteControlAccessGeneration();
-      noteControllerAccessAllowed(src);
-      retireStaleControllerAuthorization(src, {
-        client,
-        closeReason: acceptedLinkControllers.has(src) ? 'revoked' : undefined,
-      });
+      if (!currentSettings.remoteControlEnabled) {
+        if (!epochMoved) {
+          currentRemoteInvokeAdmissionFailure(src, client);
+        }
+        return {
+          kind: 'denial',
+          result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } },
+        };
+      }
+      if (!epochMoved) {
+        syncRemoteControlAccessGeneration();
+        noteControllerAccessAllowed(src);
+        retireStaleControllerAuthorization(src, {
+          client,
+          closeReason: acceptedLinkControllers.has(src) ? 'revoked' : undefined,
+        });
+      }
+      return { kind: 'drop' };
+    }
+    // Host masks readDeviceLinkSettings().remoteControlEnabled with !isAppSessionBoundaryPending().
+    // When a transient app session boundary fired mid-flight (with no persisted revocation version
+    // bump and no per-device revocation) and the handler already failed closed with its own error
+    // (e.g. [PERMISSION_DENIED]), preserve that error without tearing down active subscriptions.
+    const boundaryChanged =
+      invocationOwner !== undefined
+      && typeof broadcastTap.isDataOwnerBroadcastScopeCurrent === 'function'
+      && !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner);
+    if (boundaryChanged && !result.ok && !epochMoved && !currentSettings.remoteControlEnabled) {
+      return { kind: 'denial', result };
+    }
+    // If the peer is still globally disabled, return only the sanitized admission denial — even if
+    // a sibling coalesced flight already retired state and bumped remoteInvokeLinkEpoch 1 microtask
+    // earlier (without retiring that sibling's denial frame).
+    if (!currentSettings.remoteControlEnabled) {
+      if (!epochMoved) {
+        currentRemoteInvokeAdmissionFailure(src, client);
+      }
+      return {
+        kind: 'denial',
+        result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } },
+      };
+    }
+    if (epochMoved) {
       return { kind: 'drop' };
     }
   } else if (epochMoved) {
