@@ -1,22 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * SelectionQuoteButton — 聊天消息流的"选中文字 → 添加到对话"浮动按钮。
- *
- * 交互(对标图片标注的"发送到对话"心智):在消息流([data-scroll-container])
- * 内选中任意文字,选区上方浮出胶囊按钮;点击把选中文本追加进当前会话草稿的
- * 正文(composerDraftStore.appendQuoteToDraft,非 silent → ChatInput 立即插入
- * 引用块并把光标放到其后),随后清除选区、按钮消失。
- *
- * 实现要点:
- * - selectionchange 只负责"选区塌缩就隐藏";按钮定位在 mouseup 时计算一次
- *   (选区定型后),不随滚动跟随——消息流滚动会触发 scroll 隐藏,避免按钮
- *   悬在错位处。
- * - 按钮用 onMouseDown preventDefault:点击瞬间浏览器默认会先清除选区,
- *   否则 click 时 selection 已空拿不到文本。
- * - portal 到 body,fixed 定位;z-index 低于 lightbox(9999),高于消息流。
- * - 宿主不限于聊天流:文件浏览器(FileBodyView)以自己的正文容器 + 当前
- *   文件相对路径复用同一交互,引用随消息携带来源文件。
- */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -27,7 +9,6 @@ import type { ChatQuote } from '@/lib/chatQuotes';
 import { appendQuoteToDraft } from '@/lib/composerDraftStore';
 import { CHAT_SELECTION_EXCLUDE_SELECTOR, hasChatSelectionGap, isChatSelectionRow } from './chatSelectionClipboard';
 
-/** 单条引用的长度上限:防止误选整篇转录把 prompt 撑爆;超出截断并加省略号。 */
 const QUOTE_MAX_CHARS = 4000;
 
 interface SelectionAnchor {
@@ -40,9 +21,6 @@ interface SelectionAnchor {
 const BUTTON_GAP_PX = 8;
 const BUTTON_HEIGHT_ESTIMATE_PX = 28;
 const BUTTON_MIN_TOP_PX = 44;
-// The fixed-position element's auto width is otherwise shrink-to-fit from its
-// untransformed `left` edge. Keep a full pill-width clearance on both sides:
-// the visual centering transform does not participate in that calculation.
 const BUTTON_EDGE_MARGIN_PX = 8;
 
 interface RectBounds {
@@ -132,17 +110,12 @@ function getFloatingAnchor(selection: Selection, range: Range): Omit<SelectionAn
   };
 }
 
-// Message rows contain source labels, timestamps, controls and hidden measurement
-// text as well as the sent body. Filter those nodes without changing the live
-// selection (including ranges crossing into the following assistant reply).
 function readQuoteText(selection: Selection, range: Range): string {
   const scopeSelector = '[data-selection-quote-scope]';
   const bodySelector = '[data-selection-quote-body]';
   const common = range.commonAncestorContainer;
   const element = common instanceof Element ? common : common.parentElement;
   if (!element) return '';
-  // Preserve Chromium's serialization for body-only selections and other hosts
-  // such as file previews. Only mixed/scoped selections need DOM filtering.
   if (element.closest(bodySelector) || (
     !element.closest(scopeSelector)
     && !Array.from(element.querySelectorAll(scopeSelector)).some(node => range.intersectsNode(node))
@@ -157,8 +130,6 @@ function readQuoteText(selection: Selection, range: Range): string {
     const cached = selectability.get(el);
     if (cached !== undefined) return cached;
     const value = getComputedStyle(el).userSelect;
-    // auto follows the parent's used value; an explicit text/all descendant
-    // can restore selection inside a non-selectable ancestor.
     const selectable = value === 'none' ? false
       : value === 'text' || value === 'all' || !el.parentElement ? true : canSelect(el.parentElement);
     selectability.set(el, selectable);
@@ -171,8 +142,6 @@ function readQuoteText(selection: Selection, range: Range): string {
       const leading = value.match(/^\n*/)![0].length;
       text += '\n'.repeat(Math.max(0, pendingBreaks - trailing - leading));
     }
-    // Commit cell separators only when more selected cell content follows.
-    // Empty intervening cells retain their columns; row-end separators expire.
     if (tableRow?.inCell) {
       text += tableRow.separator;
       tableRow.separator = '';
@@ -196,16 +165,10 @@ function readQuoteText(selection: Selection, range: Range): string {
       return;
     }
     if (!(node instanceof Element)) return;
-    // KaTeX's clipped accessibility tree duplicates its visible glyphs. Keep
-    // only the visual range, so a partial formula stays partial. Native fields
-    // hold interactive state/options, not selected prose (as in chat copy).
     if (node.matches('.katex-mathml, input, textarea, select')) return;
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return;
     if (node.tagName === 'BR') { if (canSelect(node)) append('\n'); return; }
-    // Keep paragraph/list/table boundaries and preformatted whitespace when a
-    // cross-message selection is rebuilt. Range.toString() alone joins blocks.
-    // Flex/grid blockification must not turn inline labels/values into lines.
     const rowItem = style.display === 'block' && parentStyle && isChatSelectionRow(parentStyle);
     const breaks = node.tagName === 'P' ? 2 : rowItem ? 0
       : /^(block|flex|grid|list-item|table|table-row)$/.test(style.display) ? 1 : 0;
@@ -214,8 +177,6 @@ function readQuoteText(selection: Selection, range: Range): string {
     if (style.display === 'table-cell' && tableRow) tableRow.inCell = true;
     pendingBreaks = Math.max(pendingBreaks, breaks);
     if (node.tagName === 'DETAILS' && !node.hasAttribute('open')) {
-      // Closed disclosures render only their first direct summary. Their other
-      // descendants can still report normal display/visibility in computed style.
       const summary = Array.from(node.children).find(child => child.tagName === 'SUMMARY');
       if (summary) visit(summary, style);
     } else if (hasChatSelectionGap(style) && !node.closest('.katex-html')) {
@@ -227,7 +188,6 @@ function readQuoteText(selection: Selection, range: Range): string {
         visit(child, style);
         selectedChild ||= text.length > before;
       });
-      // A gap belongs between selected children, never after the last one.
       pendingSpace = selectedChild ? false : outerSpace;
     } else {
       node.childNodes.forEach(child => visit(child, style));
@@ -255,22 +215,9 @@ export function SelectionQuoteButton({
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId: string;
   draftKey?: string;
-  /**
-   * 引用来源文件(workdir 相对路径)。文件浏览器宿主传入;聊天消息流不传。
-   * 带来源的引用发送时携带 `— source:` 行,模型可 Read 上下文 / 精准编辑。
-   */
   sourcePath?: string;
-  /** Optional raw text source override; file bodies use the CodeMirror document slice. */
   getQuoteText?: () => string | null;
-  /** Optional file/editor metadata to attach to the quote. */
   getQuoteMetadata?: () => Pick<ChatQuote, 'startLine' | 'endLine'> | null;
-  /**
-   * 本按钮所属消息流的滚动容器。判定选区归属必须用**自己的**容器——协同
-   * 模式下多个聊天流(lead + workers)同时挂载,各有一个本组件实例;若用
-   * 全局 querySelector 找第一个容器,选区会被错误实例认领,引用就加进了
-   * 别的会话的输入框。绑定自己的容器后,选区落在哪个流,只有那个流的
-   * 按钮出现,引用才会写入正确的草稿。
-   */
   containerRef: React.RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
@@ -299,15 +246,12 @@ export function SelectionQuoteButton({
   }, [draftKey, getQuoteMetadata, sourcePath]);
 
   useEffect(() => {
-    // Position follows the actual selected text edge, not the mouse-up point. This keeps
-    // the button attached to the selection even if the pointer is released outside it.
     const readSelectionInStream = (): SelectionAnchor | null => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
       const container = containerRef.current;
       if (!container) return null;
       const range = sel.getRangeAt(0);
-      // 选区必须整体落在消息流容器内(输入框/侧栏里的选中不触发)。
       if (
         !container.contains(range.startContainer) ||
         !container.contains(range.endContainer)
@@ -316,11 +260,6 @@ export function SelectionQuoteButton({
       }
       const raw = getQuoteText?.() ?? readQuoteText(sel, range);
       if (!raw.trim()) return null;
-      // 前导**缩进空格**必须保留:空白敏感代码(FileBodyView 选中缩进行)的
-      // 引用要与文件原文逐字符一致,模型才能按引用文本定位 / 精准编辑。但前
-      // 导 / 尾部**换行**要剥:对定位无意义,且以换行开头的引用会让
-      // formatQuoteForSend 的首行产出裸 `>`,引用解析的 `> ` 守卫会失配。
-      // trim 仅用于上面的空选区判定。
       const text = raw.replace(/^[\r\n]+/, '').replace(/[\r\n]+$/, '');
       const floatingAnchor = getFloatingAnchor(sel, range);
       if (!floatingAnchor) return null;
@@ -329,11 +268,9 @@ export function SelectionQuoteButton({
     };
 
     const onMouseUp = () => {
-      // 松手后 selection 需要一帧定型(双击选词等场景)。
       requestAnimationFrame(() => setAnchor(readSelectionInStream()));
     };
     const onSelectionChange = () => {
-      // 只负责"选区没了就藏"——避免每次拖动扩选都重算位置导致按钮乱跳。
       const sel = window.getSelection();
       if ((!sel || sel.isCollapsed) && anchorRef.current) setAnchor(null);
     };
@@ -348,7 +285,6 @@ export function SelectionQuoteButton({
     });
     document.addEventListener('mouseup', onMouseUp);
     document.addEventListener('selectionchange', onSelectionChange);
-    // capture:消息流滚动事件不冒泡到 document,用捕获段拿到。
     document.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     return () => {
@@ -372,7 +308,6 @@ export function SelectionQuoteButton({
   return createPortal(
     <div
       ref={pillRef}
-      // mousedown 先于 click 触发浏览器清选区;preventDefault 保住选区与按钮。
       onMouseDown={(e) => e.preventDefault()}
       className="fixed z-float-top flex w-max max-w-[calc(100vw-16px)] flex-wrap justify-center gap-1 rounded-full bg-popover p-1 shadow-[shadow:var(--shadow-menu)]"
       style={{

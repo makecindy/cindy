@@ -6,24 +6,13 @@ import { cn } from '@/lib/utils';
 
 interface SendButtonProps {
   disabled: boolean;
-  /** The event lets callers read modifier keys (modifier+click sends the other way). */
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** When true, renders the streaming Stop variant. */
   isStreaming?: boolean;
-  /** Highlighted while voice long-press is hovering over this button as a release target. */
   highlighted?: boolean;
-  /** Override for the accessible action name when Send visually means Queue. */
   ariaLabel?: string;
-  /** Save reuses the send button shell while queue content is edited in the composer. */
   action?: 'send' | 'save' | 'voice';
-  /** Companion call/send share one stationary 30px target; other composers stay unchanged. */
   companionVoice?: boolean;
-  /** CREATE AGENT 首页按 Figma 185:2724 使用独立私有 token。 */
   visualVariant?: 'default' | 'create-agent';
-  /**
-   * 发送键上的投递提示（SendDeliveryTip）指向「另一种方式」时，纸飞机换成那种方式的图标：
-   * steer 用 ↑（与排队消息上的「插话」同一个图标），queue 用时钟。
-   */
   alternateGlyph?: 'steer' | 'queue' | null;
 }
 
@@ -35,14 +24,8 @@ export function CreateAgentSendIcon() {
   );
 }
 
-/**
- * Covers the launch and settle choreography in globals.css (`.composer-send[data-launch-phase]`
- * and `.composer-send[data-settling]`): all JS timers scale with the live `--motion-base` CSS
- * token so `settings.motion` (0..2x) never truncates animations mid-flight.
- */
 const DEFAULT_MOTION_BASE_MS = 200;
 const SETTLE_MULTIPLIER = 3.5;
-/** Matches `calc(var(--motion-base) * 1.9)` in globals.css plus a small settle buffer. */
 const LAUNCH_REEL_MULTIPLIER = 1.9;
 const LAUNCH_REEL_BUFFER_MS = 20;
 
@@ -76,14 +59,6 @@ function isMotionReduced(element?: HTMLElement | null): boolean {
   return readMotionBaseMs(element) <= 0;
 }
 
-/**
- * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
- *
- * Hover draws the plane slightly back along its tail axis to telegraph spring-loaded readiness;
- * pressing draws it deeper; once a send actually begins streaming (`isStreaming: false → true`),
- * the plane launches cleanly out the right rim with a faint horizontal slipstream while the
- * Stop square glides smoothly into center from the left.
- */
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
     disabled,
@@ -108,12 +83,9 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
   const showAlternate = Boolean(alternateGlyph) && action === 'send' && !isStreaming;
-  // Keep the last glyph while its layer fades out, so it does not flip mid-transition.
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
   const canLaunch = currentAction === 'send' && !showAlternate;
-  // Derived during render so data-settling / data-launch-phase land in the same commit
-  // as isStreaming transitions (no 1-frame glow jump or stale launch after fast turns).
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
   const [prevCanLaunch, setPrevCanLaunch] = useState(canLaunch);
   const [settling, setSettling] = useState(false);
@@ -164,9 +136,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
-      // A draft can change between press and release (ASR, attachments, keyboard or
-      // the turn ending). Never turn that press into a different action, such as
-      // Stop -> Send or Send -> Start call.
       onPointerDown={() => {
         pressedAction.current = currentAction;
       }}
@@ -175,9 +144,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       }}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
-          // Holding Enter across a successful send must not fire the action the shared button
-          // turns into (start a call, or Stop a turn the press just started or queued) when
-          // the composer state changes the focused button's action under the key.
           if (event.repeat) {
             event.preventDefault();
             return;
@@ -233,7 +199,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           />
         </>
       ) : (
-        // Constant-diameter circular fill; press deforms only the plane glyph.
         <span aria-hidden className="composer-send-face" />
       )}
       <span aria-hidden className="composer-send-beam" data-active={isStreaming ? 'true' : undefined}>

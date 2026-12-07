@@ -1,22 +1,3 @@
-/**
- * normalizeAttachments — 宿主 ↔ maker-core 边界的附件归一化层。
- *
- * maker-core 的契约是「每个 image/file block 都给一个真实的 fs path」。
- * Renderer 那边因为 UI / 缓存 / 截图各种来源, 一个 attachment 可能是:
- *   - xdt-image://{sessionId}/{filename}  (主路径,缓存命中)
- *   - 内存 base64                          (F6 fallback,cache 写盘失败)
- *   - clipboard://paste-{ts}              (截图粘贴时的占位 path,UI chip ID 用)
- *   - 普通绝对 fs path                     (拖拽本地文件/媒体)
- *
- * 这一层把上面所有花活归一成绝对 fs path:
- *   - xdt-image:// → 经 imageCacheStore.resolveSafe 反查到 userData 下的绝对路径
- *   - F6 base64    → 写一个 OS temp 文件, 用临时 path
- *   - clipboard:// → 整条拒绝 (能走到这里说明既没 url 也没 base64, 真的没东西)
- *   - 绝对 path    → 本机附件检查可读性，SSH 路径留给目标电脑
- *
- * 临时文件按 sessionId 分目录, 在 session close 时整目录删除。
- */
-
 import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay } from './attachmentReplay.js';
 import { createSourceFileAccessError } from '../device-link/sourceFileError.js';
 import path from 'node:path';
@@ -39,7 +20,6 @@ import {
 } from '../reviewer/reviewRunRecovery.js';
 
 type MaterializedCleanup = () => void | Promise<void>;
-/** One materialised attachment: its host-managed URL/path and the cleanup that releases only it. */
 export type MaterializedAttachmentPart = { refs: string[]; cleanup: MaterializedCleanup; receipt?: QueuedAttachmentReceipt };
 
 export interface AttachmentNormalizerIO {
@@ -57,19 +37,13 @@ type TaskLocation = 'local' | 'ssh' | 'unknown';
 
 export interface AttachmentNormalizerPorts extends AttachmentNormalizerIO {
   getTempDir(): string;
-  /** Desktop verifies paths in its filesystem namespace. Host performs its own admission checks. */
   getTaskLocation?(sessionId: string): Promise<TaskLocation>;
-  /** Preserve the launcher's existing error contract after rolling back this materialization. */
   rejectAttachment?(cause: unknown): never;
   isRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').isRemoteAttachmentRef;
   parseRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').parseRemoteAttachmentRef;
-  /** Freeze account-bound IO before preparation. Returned cleanup callbacks
-   * keep these bindings even after the active account changes. Desktop retains
-   * its existing dependencies when this optional port is absent. */
   captureIO?(sessionId: string): AttachmentNormalizerIO;
 }
 
-/** One stateful normalizer per launcher; callers keep the existing lifecycle. */
 export function createAttachmentNormalizer(ports: AttachmentNormalizerPorts) {
 const { isRemoteAttachmentRef, parseRemoteAttachmentRef } = ports;
 const legacyIO: AttachmentNormalizerIO = ports;
@@ -97,7 +71,6 @@ interface TempAttachmentOwnerRecord {
   owner: ReviewRunOwner;
 }
 
-/** Share the exact Main-process identity used by Review lifecycle recovery. */
 function configureTempAttachmentOwner(
   owner: ReviewRunOwner,
   ensureOwnerLiveness?: () => Promise<void>,
@@ -121,11 +94,6 @@ function assertSafeTempSessionId(sessionId: string): void {
   }
 }
 
-/**
- * POSIX temp directories such as /tmp are shared by every OS account, and the
- * root is created 0700. Scoping it by uid keeps one account's Desktop from
- * locking every other account on the same machine out of attachments.
- */
 function tempAttachmentRootPath(
   tempDir: string,
   uid: number | null = typeof process.getuid === 'function' ? process.getuid() : null,
@@ -241,10 +209,6 @@ async function ensureTempOwnerRoot(): Promise<string> {
   const pending = TEMP_OWNER_ROOT_PREPARATIONS.get(ownerRoot);
   if (pending) return pending;
   const preparation = (async () => {
-    // The cleanup boundary is shared across Desktop instances. Persist an
-    // exact incarnation proof before any ordinary turn can leave temporary
-    // attachment bytes behind; PID-only records become ambiguous after PID
-    // reuse and cannot safely be reclaimed on a fixed deadline.
     await ensureTempAttachmentOwnerLiveness?.();
     await fs.mkdir(sharedRoot, { recursive: true, mode: 0o700 });
     await assertRealTempDirectory(sharedRoot);
@@ -290,7 +254,6 @@ async function ensureTempOwnerRoot(): Promise<string> {
   }
 }
 
-/** 在 session 临时目录下分配一个唯一文件路径(建目录,不写内容)。 */
 async function ensureTempPath(sessionId: string, mimeType: string | undefined): Promise<string> {
   const root = await ensureTempOwnerRoot();
   const dir = tempDirFor(sessionId);
@@ -344,7 +307,6 @@ function trustedManagedImageUrl(value: unknown): string | undefined {
   return undefined;
 }
 
-/** 旧引用没有完整性声明；新引用由共享 parser 保证 size/sha256 同时合法。 */
 function integrityForRef(ref: AttachmentOssRef): AttachmentIntegrity | undefined {
   return ref.size === undefined ? undefined : { size: ref.size, sha256: ref.sha256! };
 }
@@ -359,8 +321,6 @@ function rejectAttachmentTransfer(cause?: unknown): never {
   throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
 }
 
-// Call only around a read of the selected source. A denial writing a destination
-// or accessing the relay has different recovery instructions.
 async function readAttachmentSource<T>(read: () => Promise<T>): Promise<T> {
   try { return await read(); }
   catch (error) {
@@ -408,7 +368,6 @@ async function normalizeUserMessage(
   const tempFiles: string[] = [];
   const consumedKeys = new Set<string>();
   let cleanedImages = 0;
-  // A DB read is task admission, not a transfer failure. Only bare local paths need it.
   const checksLocalPaths = msg.content.some(block => (block.type === 'file' || block.type === 'image')
     && !block.base64 && typeof block.path === 'string' && path.isAbsolute(block.path))
     && await ports.getTaskLocation?.(sessionId) === 'local';
@@ -422,8 +381,6 @@ async function normalizeUserMessage(
       const block = { ...raw } as AttachmentBlock & { type: 'image' | 'file' };
       let cachedImage = false;
       const managedUrl = block.type === 'image' ? trustedManagedImageUrl(block.path) : undefined;
-      // This IPC boundary does not trust a renderer-supplied identity field. Only
-      // derive it from a Host-managed path that is successfully resolved below.
       delete block.managedUrl;
       const isDesktopHostImage = block.type === 'image' && (
         block.pathOrigin === 'desktop-host'
@@ -436,8 +393,6 @@ async function normalizeUserMessage(
       );
       if (isDesktopHostImage) block.pathOrigin = 'desktop-host';
 
-      // 0) device-link 出方向 OSS 引用(控制端发来的附件)→ presign-get 下载物化到临时文件,
-      //    整条消息归一化成功后释放 OSS 引用。
       if (typeof block.path === 'string' && isRemoteAttachmentRef(block.path)) {
         const refPath = block.path;
         const ref = parseRemoteAttachmentRef(refPath);
@@ -447,7 +402,6 @@ async function normalizeUserMessage(
         }
         const dest = await ensureTempPath(sessionId, ref.mimeType ?? block.mimeType);
         try {
-          // 流式下载到临时文件(不整 buffer 进内存,大附件也安全)。
           const integrity = integrityForRef(ref);
           await materializeRemoteAttachment(ref, dest, integrity);
           tempFiles.push(dest);
@@ -466,14 +420,12 @@ async function normalizeUserMessage(
         continue;
       }
 
-      // 1) F6 fallback: 内存 base64 → 临时文件
       if (block.base64) {
         block.path = await writeTempFile(sessionId, Buffer.from(block.base64, 'base64'), block.mimeType);
         tempFiles.push(block.path);
         delete block.base64;
       }
 
-      // 2) xdt-image:// → 缓存内绝对路径
       if (typeof block.path === 'string' && block.path.startsWith('xdt-image://')) {
         const { absPath, mimeType } = imageCacheStore.resolveSafe(block.path);
         block.path = absPath;
@@ -484,8 +436,6 @@ async function normalizeUserMessage(
         if (managedUrl) block.managedUrl = managedUrl;
       }
 
-      // 2') cindy-media:// 媒体总仓 blob(统一地址,规则 25)→ 字节仓内绝对路径;
-      //     mime 由扩展名白名单定死,resolveSafe 自带指纹校验与仓内前缀双保险。
       if (typeof block.path === 'string' && block.path.startsWith('cindy-media://')) {
         const { absPath, mimeType } = cindyMediaBlobStore.resolveSafe(block.path);
         block.path = absPath;
@@ -494,8 +444,6 @@ async function normalizeUserMessage(
         if (managedUrl) block.managedUrl = managedUrl;
       }
 
-      // 3) clipboard:// 占位 path —— 没有 base64 兜底就是真没东西, 不发出去。
-      //    这是附件本身没有可用来源(不是传输失败):给「移除原附件、重新添加」的指引,而不是「请重试」。
       if (typeof block.path !== 'string' || !block.path || block.path.startsWith('clipboard://')) {
         throw createSourceFileAccessError();
       }
@@ -518,10 +466,6 @@ async function normalizeUserMessage(
   return { type: 'user', content: out };
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// device-link 出方向:被控端入队消息的 OSS 引用一次性物化(files[] + persistedContent 共用下载)
-// ───────────────────────────────────────────────────────────────────────────
-
 type SerializedFileLike = {
   url?: unknown;
   path?: unknown;
@@ -541,21 +485,12 @@ function isQueuedImageFile(file: SerializedFileLike): boolean {
   );
 }
 
-/** 该字段是 device-link 出方向附件 OSS 引用串。 */
 function isOssRefField(v: unknown): v is string {
   return typeof v === 'string' && isRemoteAttachmentRef(v);
 }
 
-/** 可物化的本地图片扩展(与 imageCacheStore 的图片 MIME 支持面对齐)。 */
 const LOCAL_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
-/**
- * persistedContent images[].url 是「被控端本机绝对路径」形态的图片引用。
- * 来源:手机文件浏览器「发送到会话」选中被控端 fs 上的图片文件——手机写侧只有
- * fs 路径可用(不经 OSS 上传),而桌面 renderer 的 coerceImageRef 只认
- * `xdt-image://`,不在这里物化的话,这类图片在桌面和手机的聊天记录里都不渲染
- * 缩略图(agent 能收到图,纯回显丢失,2026-07 排查发现)。
- */
 function isLocalImagePathField(v: unknown): v is string {
   return (
     typeof v === 'string' &&
@@ -565,7 +500,6 @@ function isLocalImagePathField(v: unknown): v is string {
   );
 }
 
-/** persistedContent images[].url 需要物化:OSS 引用,或被控端本机绝对路径图片。 */
 function needsImageMaterialize(v: unknown): v is string {
   return isOssRefField(v) || isLocalImagePathField(v);
 }
@@ -579,7 +513,6 @@ function isManagedImageUrl(v: unknown): v is string {
 
 function queuedFileMaterializeRef(file: SerializedFileLike): string | null {
   if (isOssRefField(file.url)) return file.url;
-  // url 是队列实际消费的图片；path 只是文件选择器保留的原始磁盘来源。
   if (isQueuedImageFile(file) && isManagedImageUrl(file.url)) return null;
   if (isOssRefField(file.path)) return file.path;
   if (file.base64 || !isQueuedImageFile(file)) return null;
@@ -588,7 +521,6 @@ function queuedFileMaterializeRef(file: SerializedFileLike): string | null {
   return null;
 }
 
-/** persistedContent JSON 串里是否含需物化引用(images[].url / files[].path)。解析失败 → 视作无。 */
 function persistedContentNeedsMaterialize(json: string): boolean {
   try {
     const p = JSON.parse(json) as { images?: unknown; files?: unknown };
@@ -609,13 +541,8 @@ function persistedContentNeedsMaterialize(json: string): boolean {
   }
 }
 
-/** 物化结果:被控端 image cache 里的 `xdt-image://` url(渲染用)+ 其绝对路径(file chip / agent 用)。 */
 type MaterializedRef = { url: string; absPath: string };
 
-/**
- * 用 materialize(OSS 引用串 → image cache 物化结果)改写 persistedContent JSON 串。
- * 字段不对称:images 的引用在 `url`(写 `xdt-image://`,被控端据此渲染缩略图)、files 的在 `path`(写绝对路径)。
- */
 async function materializePersistedContent(
   json: string,
   materialize: (refStr: string, mimeHint?: string) => Promise<MaterializedRef | null>,
@@ -638,7 +565,7 @@ async function materializePersistedContent(
         const m = await materialize(url, typeof mime === 'string' ? mime : undefined);
         if (m) {
           changed = true;
-          out.push({ ...(im as object), url: m.url }); // 图片引用 → xdt-image://(可渲染、持久)
+          out.push({ ...(im as object), url: m.url });
           continue;
         }
       }
@@ -654,7 +581,7 @@ async function materializePersistedContent(
         const m = await materialize(p);
         if (m) {
           changed = true;
-          out.push({ ...(fl as object), path: m.absPath }); // 文件引用 → cache 内绝对路径(持久)
+          out.push({ ...(fl as object), path: m.absPath });
           continue;
         }
       }
@@ -665,15 +592,6 @@ async function materializePersistedContent(
   return changed ? JSON.stringify(parsed) : json;
 }
 
-/**
- * device-link 出方向:被控端收到远程入队消息(maker:input:enqueue / steer)时,把 item 里所有 OSS 引用
- * (`files[]` 的 url/path + `persistedContent` 的 images[].url / files[].path)**一次性**物化成本地临时
- * 文件——每个 OSS 对象只下载一次(files[] 与 persistedContent 共用同一引用串 → 共用下载),物化完统一删 OSS。
- * 这样喂 agent 的 files[] 与落库的 persistedContent 都指向本地路径,被控端 reload 历史不再裂图。
- *
- * 本地绝对路径附件须可读；纯文本不需要文件 IO。只有无完整性字段的旧手机普通附件下载失败时保留引用。
- * OSS 删除放在 files[] + persistedContent 都物化之后,避免删早了另一副身取不到。
- */
 async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
@@ -683,7 +601,6 @@ async function materializeQueuedOssAttachmentsInternal(
   cleanupAfterAcceptance?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
-  /** Per-attachment local copies, so a queue edit can release only the attachments it dropped. */
   materializedParts?: MaterializedAttachmentPart[];
 }> {
   if (!item || typeof item !== 'object') return { item };
@@ -714,7 +631,6 @@ async function materializeQueuedOssAttachmentsInternal(
           ? ports.imageCacheStore.resolveSafe(source) : ports.cindyMediaBlobStore.resolveSafe(source);
         const cachedImage = file.type === 'image' && !!trustedManagedImageUrl(source)
           && cached?.mimeType.startsWith('image/') === true;
-        // Preflight keeps a cleaned image in place. Final normalization owns omission and logging.
         await isAttachmentReadable(cached?.absPath ?? source, replay, cachedImage);
       } catch (error) {
         log.warn('queued attachment path unavailable', { error: String(error) });
@@ -729,11 +645,11 @@ async function materializeQueuedOssAttachmentsInternal(
         typeof f === 'object' &&
         queuedFileMaterializeRef(f as SerializedFileLike) !== null,
     ) ?? false;
-  if (!filesNeedMaterialize && !(pcStr && persistedContentNeedsMaterialize(pcStr))) return { item }; // 无需物化 → 原样
+  if (!filesNeedMaterialize && !(pcStr && persistedContentNeedsMaterialize(pcStr))) return { item };
   const { imageCacheStore, cindyMediaBlobStore, cindyMediaLedger, ingestMedia,
     materializeRemoteAttachment, removeRemote } = ports.captureIO?.(sessionId) ?? legacyIO;
 
-  const byRef = new Map<string, MaterializedRef>(); // 引用串 → 物化结果(同串只下载/拷贝+入库一次)
+  const byRef = new Map<string, MaterializedRef>();
   const ossKeys = new Set<string>();
   let cleanedUp = false;
   const cleanupOss = () => {
@@ -743,7 +659,6 @@ async function materializeQueuedOssAttachmentsInternal(
   };
   const localParts: MaterializedAttachmentPart[] = [];
   const addLocalPart = (refs: string[], receipt: QueuedAttachmentReceipt, cleanup: MaterializedCleanup): void => {
-    // Each part runs at most once whether released alone (queue edit) or with the whole item.
     let run: Promise<void> | null = null;
     localParts.push({
       refs,
@@ -767,15 +682,8 @@ async function materializeQueuedOssAttachmentsInternal(
     await cleanupParts(localParts);
   };
   const cleanupBeforeAcceptance = async (): Promise<void> => {
-    // Keep the remote OSS object retryable until the direct send is accepted.
-    // Only the local materialization belongs to this rejection cleanup path.
     await cleanupLocalMaterializations();
   };
-  // 可入总仓的媒体(图片等白名单 mime)→ ingest 进 cindy-media 并直接挂
-  // session-attachment 引用(入队消息没有草稿期,等价老 lifecycle committed);
-  // 媒体附件统一走总仓 ingest(规则 25)。
-  // source 为 Host 自己下载落盘的临时件时按文件流式入仓:附件不限大小,整读进主进程内存
-  // 会让数 GB 的图片压垮 main;控制端指定的本机图片路径仍按原方式整读,不改变其读取语义。
   const ingestIntoBlobStore = async (
     source: { buffer: Buffer } | { filePath: string },
     mimeType: string,
@@ -808,10 +716,6 @@ async function materializeQueuedOssAttachmentsInternal(
     refs.push(absPath);
     return { url: written.url, absPath };
   };
-  // 物化:被控端本机绝对路径图片(手机文件浏览器发送)读字节入总仓;OSS 引用走
-  // 流式下载 → 临时文件 → 媒体 mime 入总仓 / 非媒体(pdf/doc/.bin 等)拷进老
-  // image cache(规则 25 边界:非媒体不进字节仓,该落地面待 xdt-file 决策后迁)。
-  // 无完整性声明的旧手机普通附件下载失败时保留引用。
   const materialize = async (
     refStr: string,
     mimeHint?: string,
@@ -834,8 +738,6 @@ async function materializeQueuedOssAttachmentsInternal(
         return entry;
       } catch (e) {
         if (taskLocation === 'unknown') {
-          // Ingest may have registered this image before resolving its managed path.
-          // Materialization is sequential. Keep earlier successful parts in the transaction.
           await cleanupParts(localParts.splice(firstPart));
           log.warn('materialize local image path failed, leaving ref', { error: String(e) });
           return null;
@@ -860,8 +762,6 @@ async function materializeQueuedOssAttachmentsInternal(
       }
       const mime = ref.mimeType ?? mimeHint;
       let entry: MaterializedRef;
-      // 只收图片进总仓(下载的临时件按文件流式入仓,不整读进 main 内存);
-      // 视频/音频等非图片媒体是否进字节仓另议,现阶段维持老文件级拷贝。
       if (
         mime &&
         mime.startsWith('image/') &&
@@ -870,7 +770,6 @@ async function materializeQueuedOssAttachmentsInternal(
       ) {
         entry = await ingestIntoBlobStore({ filePath: tmp }, mime);
       } else {
-        // 非媒体附件维持历史兼容路径落地;规则 25 明确非媒体不进字节仓。
         const originalName =
           ref.originalName && ref.originalName.length > 0 ? ref.originalName : path.basename(tmp);
         const { url } = await imageCacheStore.copyFromPath({
@@ -885,7 +784,6 @@ async function materializeQueuedOssAttachmentsInternal(
         refs.push(entry.absPath);
         if (mime === CHAT_FOLDER_MIME) {
           entry.absPath = await extractChatFolder(entry.absPath);
-          // Files are consumed by path; never hand the tar's managed URL to the agent.
           entry.url = entry.absPath;
           refs.push(entry.absPath);
         }
@@ -898,11 +796,10 @@ async function materializeQueuedOssAttachmentsInternal(
       if (ref.ossKey && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
       rejectAttachmentTransfer(e);
     } finally {
-      if (tmp) await fs.rm(tmp, { force: true }).catch(() => {}); // 持久副本已入仓/入缓存,临时件删掉
+      if (tmp) await fs.rm(tmp, { force: true }).catch(() => {});
     }
   };
 
-  // files[]:顺序处理(让 byRef 去重对同一引用生效)。喂 agent 走托管 url(cindy-media:// 或老 xdt-image://,normalizeUserMessage 解析)。
   try {
     let nextFiles: unknown = it.files;
     if (files) {
@@ -935,14 +832,11 @@ async function materializeQueuedOssAttachmentsInternal(
       nextFiles = out;
     }
 
-    // An inline chip's old path is only a display fallback. If another chip
-    // actually consumed that path, retain the durable copy we just prepared.
     const nextPc: unknown = pcStr
       ? await materializePersistedContent(pcStr, (ref, mime) =>
           inlinePaths.has(ref) && !byRef.has(ref) ? Promise.resolve(null) : materialize(ref, mime))
       : it.persistedContent;
 
-    // files[] 与 persistedContent 都物化完才删 OSS(每个 key 删一次,best-effort 不阻塞)。
     const materializedItem = {
       ...(it as object),
       ...(files ? { files: nextFiles } : {}),
@@ -969,15 +863,6 @@ async function materializeQueuedOssAttachmentsInternal(
   }
 }
 
-/**
- * Deferred variant for content-bearing input handlers.
- *
- * Materialisation may create cindy-media ledger refs or image-cache files before
- * the handler finishes its generation / clear-boundary checks.  Callers must
- * keep the returned cleanup callbacks until the input is accepted; a rejected
- * preparation must run `cleanupBeforeAcceptance`, while an accepted input may
- * release the remote OSS object with `cleanupAfterAcceptance`.
- */
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
@@ -991,12 +876,6 @@ async function materializeQueuedOssAttachmentsDeferred(
   return materializeQueuedOssAttachmentsInternal(sessionId, item);
 }
 
-/**
- * Every attachment reference a queued item still carries: `files[]` url/path
- * plus the persisted envelope's images[].url / files[].path. A queue edit
- * compares these with each owned attachment's refs so unchanged attachments
- * keep their local copy.
- */
 function collectQueuedAttachmentRefs(item: unknown): Set<string> {
   const refs = new Set<string>();
   const add = (value: unknown) => {
@@ -1021,22 +900,11 @@ function collectQueuedAttachmentRefs(item: unknown): Set<string> {
         if (file && typeof file === 'object') add((file as { path?: unknown }).path);
       }
     } catch {
-      // Plain-text persisted content carries no attachment references.
     }
   }
   return refs;
 }
 
-/**
- * Direct maker:send carries attachment references in two parallel shapes:
- * the user-message blocks consumed by the agent and
- * sendOpts.persistUserMessage.content stored in the local transcript.
- *
- * Reuse the queued materializer through a temporary files[] projection so both
- * shapes share one download per OSS reference. Cleanup is returned to the
- * caller and must run only after maker:send reports accepted=true, so a
- * pre-accept rejection can retry the original OSS references.
- */
 async function materializeDirectSendOssAttachments(
   sessionId: string,
   message: unknown,
@@ -1191,8 +1059,6 @@ async function cleanupSessionTempAttachments(sessionId: string): Promise<void> {
   }
 }
 
-/** Rebind only materializations named by a trusted queue snapshot. Arbitrary
- * paths and attachment refs supplied by a composer never grant cleanup. */
 function restoreQueuedAttachmentParts(
   sessionId: string, receipts: readonly QueuedAttachmentReceipt[], assertOwner: () => void,
 ): MaterializedAttachmentPart[] {
@@ -1200,7 +1066,7 @@ function restoreQueuedAttachmentParts(
   return receipts.map(receipt => {
     const refs = [receipt.url];
     const asset = receipt.kind === 'cache' ? io.imageCacheStore : io.cindyMediaBlobStore;
-    try { refs.push(asset.resolveSafe(receipt.url).absPath); } catch { /* stale managed URL */ }
+    try { refs.push(asset.resolveSafe(receipt.url).absPath); } catch { }
     return { refs, receipt, cleanup: async () => {
       assertOwner();
       if (receipt.kind === 'cache') await io.imageCacheStore.removeFile(receipt.url);
@@ -1209,11 +1075,6 @@ function restoreQueuedAttachmentParts(
   });
 }
 
-/**
- * Reclaim attachment roots left by a crashed Main process. Only versioned,
- * PID-scoped roots with a same-user owner record enter this cleanup boundary;
- * ambiguous live owners survive until their persisted deadline.
- */
 async function cleanupOrphanedTempAttachments(options: {
   currentOwner: ReviewRunOwner;
   root?: string;

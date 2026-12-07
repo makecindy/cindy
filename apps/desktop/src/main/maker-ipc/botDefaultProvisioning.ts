@@ -16,16 +16,12 @@ export async function defaultBotWasOffered(ownerRoot: string): Promise<boolean> 
 export async function markDefaultBotOffered(ownerRoot: string, assertOwner: () => void = () => {}): Promise<void> {
   const receipt = path.join(ownerRoot, 'bots', '.initial-companion');
   assertOwner();
-  // Keep the final directory creation and exclusive receipt write synchronous.
-  // The owner/hold check immediately before the write therefore cannot be
-  // separated from the write by an await.
   fsSync.mkdirSync(path.dirname(receipt), { recursive: true });
   assertOwner();
   try { fsSync.writeFileSync(receipt, '1\n', { flag: 'wx' }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
-/** Initialization and deletion must serialize on the captured owner's receipt. */
 export async function withDefaultBotProvisioningLock<T>(
   ownerRoot: string,
   assertOwner: () => void,
@@ -42,7 +38,6 @@ export async function withDefaultBotProvisioningLock<T>(
   });
 }
 
-/** One-time onboarding receipt, deliberately outside any deletable Bot Home. */
 export async function provisionDefaultBot(input: {
   ownerRoot: string;
   assertOwner: () => void;
@@ -52,8 +47,6 @@ export async function provisionDefaultBot(input: {
   input.assertOwner();
   await withDefaultBotProvisioningLock(input.ownerRoot, input.assertOwner, async () => {
     if (await defaultBotWasOffered(input.ownerRoot)) return;
-    // Existing users keep their roster, including a decision to remove Cindy.
-    // A receipt survives later deletion of every profile and its history.
     const existing = await input.hasBotHistory();
     input.assertOwner();
     if (!existing) await input.create();

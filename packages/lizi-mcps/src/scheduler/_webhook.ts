@@ -2,7 +2,6 @@ import { z } from 'zod';
 
 import type { SchedulerMcpDeps } from '../types.js';
 
-/** 发送方；具体校验在引擎里做，与界面同一份规则。 */
 export const webhookSourceSchema = z
   .strictObject({
     preset: z.string().min(1).max(32),
@@ -31,10 +30,6 @@ export const webhookSourceSchema = z
       + 'signed=false 关闭签名（拿到地址的人都能触发）；preset=custom 时用 format 给出格式描述。省略 = 不修改',
   );
 
-/**
- * 使用 Webhook 必须有 Cindy 账号；开启后收不到事件比直接报错更难发现。
- * 插件事件只在本机交接，不需要账号或接收服务。
- */
 export function assertWebhookReceiverAvailable(
   deps: Pick<SchedulerMcpDeps, 'webhookReceiver'>,
   trigger?: { source?: { preset?: string } } | null,

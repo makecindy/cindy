@@ -1,12 +1,3 @@
-/**
- * Forge pack 产物的 Host 侧 staging 与一次性完整 ticket。
- *
- * 被注入的 agent 能改写 workdir 里的 `.cindy`。发布链路因此不能从那条
- * 路径回读：必须把内存里的 `built.buf` 直接写进 Host 生成的 staging。
- * 本模块只负责直写、加固、签发与失效；发布消费由独立模块完成。
- *
- * 不在 import 时创建目录或写文件。
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,12 +5,7 @@ import path from 'node:path';
 import type { ActiveAppSession } from '../appSessionState.js';
 
 export const FORGE_PACK_TICKET_TTL_MS = 10 * 60 * 1000;
-/** Extra grace so a long confirm wait plus clock skew is not swept as stale. */
 export const FORGE_PACK_STAGING_SWEEP_GRACE_MS = 60 * 1000;
-/**
- * Cross-instance sweep threshold: pack TTL + grace.
- * Another Cindy process sharing OS temp must not delete a live publish wait.
- */
 export const FORGE_PACK_STAGING_SWEEP_MAX_AGE_MS =
   FORGE_PACK_TICKET_TTL_MS + FORGE_PACK_STAGING_SWEEP_GRACE_MS;
 const FORGE_PACK_LEASE_MARKER = '.cindy-forge-lease';
@@ -28,21 +14,10 @@ export type ForgePackOperationKind = 'install' | 'update';
 
 export interface ForgePackIntegrityTicket {
   owner: ActiveAppSession;
-  /**
-   * Hint / audit only. Captured at pack time from the then-current install list.
-   * Between pack and consume the same id may be installed or removed by another
-   * entry, so a consumer **must not** treat this as an immutable reject
-   * condition. Real install-vs-update classification happens after the consume
-   * entry takes the install lock and is allowed to differ from this value.
-   *
-   * Strong, one-shot bindings are owner, stagingPath, packageSha256, and
-   * manifestId — not this field.
-   */
   operationKind: ForgePackOperationKind;
   stagingPath: string;
   packageSha256: string;
   manifestId: string;
-  /** Wall-clock pack expiry pinned before the lease marker. */
   packExpiresAt: number;
 }
 
@@ -63,11 +38,6 @@ export interface StageBuiltGhostPackageResult {
 export interface ForgePackStagingController {
   stage(input: StageBuiltGhostPackageInput): StageBuiltGhostPackageResult;
   peek(token: string): ForgePackIntegrityTicket | null;
-  /**
-   * Atomically take the ticket out of the map. Staging files stay until
-   * `invalidate` / `releaseStaging` — inspect consumes so the pack ticket
-   * cannot be replayed, but install still needs the bytes.
-   */
   consume(token: string): ForgePackIntegrityTicket | null;
   invalidate(token: string): boolean;
   releaseStaging(stagingPath: string): void;
@@ -107,12 +77,6 @@ function assertManagedDirectory(dirPath: string, expectedRealParent: string): vo
   }
 }
 
-/**
- * Write `buf` to a brand-new file. The destination must not already exist, so
- * there is no replace/rename: `O_CREAT|O_EXCL|O_NOFOLLOW` opens the final name
- * once. A temp+rename pair would let a same-privilege process create the
- * target between lstat and rename and get overwritten.
- */
 function writeExclusiveNoFollow(filePath: string, buf: Buffer, managedParent: string): void {
   const parent = path.dirname(filePath);
   if (path.resolve(parent) !== path.resolve(managedParent)) {
@@ -128,7 +92,6 @@ function writeExclusiveNoFollow(filePath: string, buf: Buffer, managedParent: st
     try {
       fs.fchmodSync(fd, 0o600);
     } catch {
-      // Windows ignores POSIX modes.
     }
     written = true;
   } finally {
@@ -137,7 +100,6 @@ function writeExclusiveNoFollow(filePath: string, buf: Buffer, managedParent: st
       try {
         fs.unlinkSync(filePath);
       } catch {
-        // Best-effort.
       }
     }
   }
@@ -151,7 +113,6 @@ function tryRmTaskDir(taskDir: string): void {
   try {
     rmTaskDir(taskDir);
   } catch {
-    // Best-effort maintenance: a locked leftover must not fail controller init.
   }
 }
 
@@ -162,11 +123,6 @@ function leaseMarkerPath(taskDir: string): string {
   return path.join(taskDir, FORGE_PACK_LEASE_MARKER);
 }
 
-/**
- * One-shot lease file: exclusive create, never rewritten. mtime is the sweep
- * clock. Must be written after the package bytes and hash are done, and after
- * `expiresAt` is pinned, immediately before the ticket is registered.
- */
 function writeExclusiveLeaseMarker(taskDir: string): void {
   writeExclusiveNoFollow(leaseMarkerPath(taskDir), Buffer.from('\n'), taskDir);
 }
@@ -178,10 +134,6 @@ function forgePackLeaseAgeMs(taskDir: string, nowMs: number): number | null {
     if (stat.isSymbolicLink() || !stat.isFile()) return null;
     return Math.max(0, nowMs - Number(stat.mtimeMs));
   } catch {
-    // No marker means there is no consumable ticket yet. Sweeping such a dir
-    // can at worst fail an in-flight pack (including one frozen long enough
-    // that directory mtime exceeds the threshold); it cannot revive or
-    // invalidate an already-issued ticket.
     try {
       const dirStat = fs.lstatSync(taskDir);
       if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
@@ -192,13 +144,6 @@ function forgePackLeaseAgeMs(taskDir: string, nowMs: number): number | null {
   }
 }
 
-/**
- * Restart / crash recovery: drop leftover Host staging dirs under tempRoot.
- * Only enumerates direct children that match `cindy-forge-<v4 UUID>`. Symlinks
- * and non-directories are skipped; real parent must still be tempRoot.
- * Only dirs older than pack TTL + grace are removed, so a sibling Cindy
- * process waiting to publish is not deleted.
- */
 export function sweepStaleForgePackStagingDirs(
   tempRoot: string,
   options?: { now?: number; maxAgeMs?: number },
@@ -278,7 +223,6 @@ export function createForgePackStagingController(
       try {
         fs.chmodSync(taskDir, 0o700);
       } catch {
-        // Windows ignores POSIX modes.
       }
       assertManagedDirectory(taskDir, tempRoot);
       const stagingPath = path.join(taskDir, 'package.cindy');
@@ -293,8 +237,6 @@ export function createForgePackStagingController(
       const timeout = scheduleTimeout(ttlMs, () => {
         drop(token, true);
       });
-      // Pin expiry before the lease mtime exists. A freeze between the marker
-      // write and Map insert must not mint a ticket younger than the marker.
       const expiresAt = now() + ttlMs;
       const ticket: ForgePackIntegrityTicket = {
         owner: {
@@ -379,7 +321,6 @@ export function resetForgePackStagingForTests(): void {
   getProductionTempDir = null;
 }
 
-/** Bind Electron temp lazily. Calling this does not create files. */
 export function bindForgePackStagingTempDir(getTempDir: () => string): void {
   getProductionTempDir = getTempDir;
 }
@@ -413,11 +354,6 @@ export function stageBuiltGhostPackage(
   return getController().stage(input);
 }
 
-/**
- * Host-only install path + agent-safe filename. Staging never goes back to
- * the agent. `authorCindyPath` is used only for `path.basename` in the agent
- * return; it is never read. Staging bytes always come from `buf`.
- */
 export function completeForgePackStaging(input: {
   buf: Buffer;
   manifestId: string;

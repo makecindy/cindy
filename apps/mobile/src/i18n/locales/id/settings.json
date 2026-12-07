@@ -73,6 +73,8 @@
       "saveFailed": "Pengaturan wallpaper gagal disimpan.",
       "static": "Statis",
       "dynamic": "Dinamis",
+      "visibilityLabel": "Visibilitas wallpaper",
+      "blurLabel": "Buram wallpaper",
       "motionLabel": "Cara tampil",
       "options": {
         "none": "Tidak ada",

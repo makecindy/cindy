@@ -21,10 +21,8 @@ import { InteractionPanel } from './InteractionPanel';
 import { remoteSessionStore, useSessionPendingInteractions } from './remoteSessionStore';
 import type { PendingInteraction } from './types';
 
-/** Owned-session prompts stay outside the collapsible execution progress. */
 export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, activity, online, executionStatus, stopping, executionId, inputClientId, groupId, startedAt, workStep, revealWaiting = true, autoExpand = true, footer, onError }: {
   deviceId: string;
-  /** Only the newest of my teammates' runs opens by itself; the others stay one line until tapped. */
   autoExpand?: boolean;
   avatar: ReactNode;
   executionId?: string;
@@ -50,7 +48,6 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
     if (!lane || !online) return;
     let cancelled = false;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `bot-group-speaker:${lane}`, topic: `session:${lane}`, subscribe, unsubscribe });
-    // Seed prompts raised before this screen subscribed; later ones arrive as pushes.
     void invoke<PendingInteraction[]>(deviceId, 'maker:get-pending-interactions', [lane]).then((list) => {
       if (!cancelled && Array.isArray(list)) remoteSessionStore.setPendingInteractions(lane, list, { deviceId });
     }).catch(() => undefined);
@@ -60,7 +57,6 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
   const live = useSyncExternalStore(remoteSessionStore.subscribe, () => lane ? remoteSessionStore.getSessionLiveActivity(lane, deviceId) : null);
   const isStopping = stopping || executionStatus === 'stopping';
   const waiting = !isStopping && (pending.length > 0 || live?.phase === 'needs-interaction' || executionStatus === 'needs_input');
-  // The organizer's decision runs outside any Session: there is no live phase to show.
   const elapsedTitle = useTeammateElapsedTitle(true, executionStatus !== 'queued' && startedAt !== undefined && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : undefined);
   const label = isStopping ? t('groupChat.speaking.stopping')
     : executionStatus === 'queued' ? t('groupChat.speaking.queued')
@@ -71,7 +67,6 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
   return <View style={styles.row} testID="botGroup.speaking" accessibilityLabel={`${identity.name}, ${waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: identity.name }) : label}`}>
     {avatar}
     <View style={styles.body}>
-      {/* Another member's teammate has nothing to open here: one status line (bot-group-chat.md「群里显示什么」第 3 条). */}
       <TeammateProcess id={`group-process:${executionId ?? lane}`} running autoExpand={autoExpand}
         expandable={!!lane || !!workStep}
         title={`${identity.name} · ${stateLabel}`}
@@ -110,13 +105,11 @@ function BotGroupLiveNotes({ deviceId, sessionId, clientId, groupId, executionId
   const [history, setHistory] = useState<BotGroupProcessMessage[]>([]);
   useFocusEffect(useCallback(() => {
     let cancelled = false;
-    // The task page revokes its own detail authority on blur. Hold a separate
-    // focused work lease so pushes remain writable when returning to this group.
     const lease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     setHistory([]);
     void readBotGroupProcessMessages({ sessionId, clientId, groupId, executionId }, cursor => invoke<BotGroupProcessMessage[]>(deviceId,
       'local-db:messages:around-client-id', [sessionId, cursor, { radius: 80 }]), () => cancelled)
-      .then(notes => { if (!cancelled) setHistory(notes); }).catch(() => { /* Live status and the original task remain available. */ });
+      .then(notes => { if (!cancelled) setHistory(notes); }).catch(() => { });
     return () => { cancelled = true; lease.release(); };
   }, [deviceId, sessionId, clientId, groupId, executionId, invoke]));
   const start = messages.findIndex(message => message.clientId === clientId);

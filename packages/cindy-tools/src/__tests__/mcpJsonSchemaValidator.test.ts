@@ -71,7 +71,6 @@ describe('MCP shared JSON Schema validator', () => {
   );
 
   it('preserves upstream ajv-formats int32/int64 semantics and accepts parsed Rust u64::MAX / i64::MAX and 2**53', () => {
-    // Must not override formats already registered by ajv-formats.
     expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('int32');
     expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('int64');
     expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('float');
@@ -79,8 +78,8 @@ describe('MCP shared JSON Schema validator', () => {
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const exactTwoPow53 = 2 ** 53;
-    const parsedU64Max = JSON.parse('18446744073709551615') as number; // === 2 ** 64
-    const parsedI64Max = JSON.parse('9223372036854775807') as number; // === 2 ** 63
+    const parsedU64Max = JSON.parse('18446744073709551615') as number;
+    const parsedI64Max = JSON.parse('9223372036854775807') as number;
 
     const validator = createMcpJsonSchemaValidator();
     const checkInt64 = validator.getValidator({
@@ -91,7 +90,6 @@ describe('MCP shared JSON Schema validator', () => {
     expect(checkInt64({ id: exactTwoPow53 }).valid).toBe(true);
     expect(checkInt64({ id: -exactTwoPow53 }).valid).toBe(true);
     expect(checkInt64({ id: parsedI64Max }).valid).toBe(true);
-    // Upstream ajv-formats validateInt64 accepts any Number.isInteger value without tightening.
     expect(checkInt64({ id: 2 ** 64 }).valid).toBe(true);
     expect(checkInt64({ id: 1.5 }).valid).toBe(false);
 
@@ -181,7 +179,6 @@ describe('MCP shared JSON Schema validator', () => {
     validator.getValidator(schemaB);
     expect(compileSpy).toHaveBeenCalledTimes(2);
 
-    // Touch schemaA so schemaB becomes least-recently-used; inserting schemaC evicts schemaB.
     validator.getValidator(schemaA);
     validator.getValidator(schemaC);
     expect(compileSpy).toHaveBeenCalledTimes(3);
@@ -192,7 +189,6 @@ describe('MCP shared JSON Schema validator', () => {
     validator.getValidator(schemaB);
     expect(compileSpy).toHaveBeenCalledTimes(4);
 
-    // Distinct schemas carrying the same $id must validate independently without collision.
     const idV1 = validator.getValidator({
       $id: 'urn:cindy:test:output',
       type: 'object',
@@ -218,7 +214,6 @@ describe('MCP shared JSON Schema validator', () => {
       maxCacheableSchemaChars: 120,
     });
 
-    // 1. Trigger real LRU evictions across 6 distinct cacheable schemas (< 120 chars each).
     const cachedSchemas = Array.from({ length: 6 }, (_, i) => ({
       type: 'object' as const,
       properties: { [`k${i}`]: { type: 'integer' as const, format: 'uint32' } },
@@ -226,12 +221,10 @@ describe('MCP shared JSON Schema validator', () => {
     for (const schema of cachedSchemas) {
       validator.getValidator(schema);
     }
-    // Verify the last 2 schemas actually reside in the LRU cache (0 extra compiles).
     validator.getValidator(cachedSchemas[4]);
     validator.getValidator(cachedSchemas[5]);
     expect(compileSpy).toHaveBeenCalledTimes(6);
 
-    // 2. Repeat an oversized uncacheable schema (> 120 chars) several times.
     const largeSchema = {
       type: 'object' as const,
       properties: {
@@ -245,7 +238,6 @@ describe('MCP shared JSON Schema validator', () => {
       expect(checkLarge({ delivered_count: -1 }).valid).toBe(false);
     }
 
-    // 3. Trigger repeated compilation failures.
     const invalidSchema = {
       type: 'object' as const,
       properties: { bad: { $ref: '#/definitions/missing_target' } },
@@ -254,13 +246,11 @@ describe('MCP shared JSON Schema validator', () => {
       expect(() => validator.getValidator(invalidSchema)).toThrow();
     }
 
-    // Evicted earliest schema must recompile; surviving cached schema still hits cache.
     validator.getValidator(cachedSchemas[5]);
     expect(compileSpy).toHaveBeenCalledTimes(11);
     validator.getValidator(cachedSchemas[0]);
     expect(compileSpy).toHaveBeenCalledTimes(12);
 
-    // Every cache-miss compilation must run on its own isolated Ajv instance with at most 1 schema/validator in scope.
     const ajvInstances = compileSpy.mock.contexts as Ajv[];
     expect(ajvInstances).toHaveLength(12);
     expect(new Set(ajvInstances).size).toBe(12);
@@ -354,7 +344,6 @@ describe('MCP shared JSON Schema validator', () => {
       await expect(client.callTool({ name: 'measure' })).rejects.toThrow('Structured content does not match');
     }
 
-    // Startup ghost tool schema preparation reuses the same shared validator and enforces uint32 bounds.
     const pluginParams = {
       type: 'object',
       properties: { retries: { type: 'integer', format: 'uint32' } },
@@ -368,7 +357,6 @@ describe('MCP shared JSON Schema validator', () => {
     expect(startupSchema2.safeParse({ args: { retries: 4_294_967_296 } }).success).toBe(false);
 
     expect(warnSpy).not.toHaveBeenCalled();
-    // 1 compile for MCP Client outputSchema + 1 compile shared across both startup schema preparations.
     expect(compileSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,10 +1,3 @@
-/**
- * Verifies Agent-Net WebRTC datagram overlay (`webrtc-datagram-v1`):
- * - Coverage: ICE allowlist security, capability gating for legacy peers, offer/answer
- *   negotiation, RTT-based Relay-vs-WebRTC selection (e.g. CN-CN double symmetric NAT),
- *   keepalive failover back to Relay, and message-passing bridge binary roundtrips.
- * - Tier: unit
- */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { Endpoint, generateIdentity, type Link } from '@cindy/agent-net-core/node';
@@ -30,7 +23,6 @@ import {
 } from '../webrtcBridge.js';
 import { createDomAgentNetRtcRuntime } from '../webrtcDomRuntime.js';
 
-/** Connected pair of in-memory WebRTC datagram sessions with configurable one-way latency. */
 function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServers?: () => Promise<readonly AgentNetIceServer[]> } = {}) {
   const delayMs = options.oneWayDelayMs ?? 0;
   let offeredIce: readonly AgentNetIceServer[] = [];
@@ -187,7 +179,6 @@ describe('AgentNetWebRtcOverlay', () => {
       relayRttMs: () => 500,
     });
 
-    // Legacy peer only sends candidates & session, never `rtc`
     browserOverlay.onControl('legacy-desktop', { candidates: [], session: ['agent-net-session-v1'] });
     await Promise.resolve();
 
@@ -241,13 +232,11 @@ describe('AgentNetWebRtcOverlay', () => {
       expect(desktopOverlay.isActive('browser-1')).toBe(true);
     });
 
-    // Ephemeral TURN config was forwarded to Desktop over E2EE control stream
     expect(pair.getOfferedIce()).toEqual(turnConfig);
     expect(pair.getAcceptedIce()).toEqual(turnConfig);
     expect(browserOverlay.rttMs('siena')).not.toBeNull();
     expect(desktopActiveEvents).toContain(true);
 
-    // Bidirectional datagram delivery
     expect(browserOverlay.send('siena', Uint8Array.of(9, 8, 7))).toBe(true);
     expect(desktopOverlay.send('browser-1', Uint8Array.of(4, 5, 6))).toBe(true);
     await vi.waitFor(() => {
@@ -255,7 +244,6 @@ describe('AgentNetWebRtcOverlay', () => {
       expect(browserReceived).toEqual([Uint8Array.of(4, 5, 6)]);
     });
 
-    // Link drop triggers immediate Relay fallback on both ends
     pair.dropLink();
     expect(browserOverlay.isActive('siena')).toBe(false);
     expect(desktopOverlay.isActive('browser-1')).toBe(false);
@@ -329,7 +317,6 @@ describe('AgentNetWebRtcOverlay', () => {
       role: 'responder',
     });
 
-    // Advance virtual clock by 180 ms as soon as ping leaves initiator so pong measures 180 ms RTT.
     const origCreate = pair.initiatorRuntime.create;
     pair.initiatorRuntime.create = (id, events) => {
       const session = origCreate(id, events);
@@ -451,11 +438,9 @@ describe('AgentNetWebRtcOverlay', () => {
     });
 
     await vi.waitFor(() => expect(browserOverlay.isActive('siena')).toBe(true));
-    // Wait for subsequent keepalive pongs; RTT-only updates must NOT fire additional onActiveChanged events.
     await vi.waitFor(() => expect(pingCount).toBeGreaterThanOrEqual(3));
     expect(browserActiveTransitions).toEqual([{ active: true, route: 'direct' }]);
 
-    // User selects Relay preference: immediately deactivates WebRTC on both sides.
     desktopOverlay.setRelayPreferred('b1', true);
     expect(desktopOverlay.isActive('b1')).toBe(false);
     await vi.waitFor(() => expect(browserOverlay.isActive('siena')).toBe(false));
@@ -477,7 +462,7 @@ describe('AgentNetWebRtcOverlay', () => {
       const s = origCreate(id, events);
       const origSend = s.send.bind(s);
       s.send = (frame) => {
-        if (dropOutboundPings && frame[0] === 0x01) return true; // silently lost one-way
+        if (dropOutboundPings && frame[0] === 0x01) return true;
         return origSend(frame);
       };
       return s;
@@ -505,7 +490,6 @@ describe('AgentNetWebRtcOverlay', () => {
 
     await vi.waitFor(() => expect(browserOverlay.isActive('siena')).toBe(true));
     dropOutboundPings = true;
-    // Keep sending inbound data from Desktop to Browser while Browser->Desktop pings are blackholed.
     const spam = setInterval(() => { desktopOverlay.send('b1', Uint8Array.of(1, 2, 3)); }, 15);
     try {
       await vi.waitFor(() => expect(browserOverlay.isActive('siena')).toBe(false), { timeout: 500 });
@@ -516,9 +500,6 @@ describe('AgentNetWebRtcOverlay', () => {
     }
   });
 
-  // Unit (regression): flapping links that activate and fail before `stableResetMs` must keep
-  // exponentially backing off instead of resetting `peer.failures` at activation; `networkChanged()`
-  // must still reset backoff immediately.
   it('backs off exponentially across short-lived active flaps and resets immediately on networkChanged', async () => {
     vi.useFakeTimers();
     try {
@@ -571,8 +552,6 @@ describe('AgentNetWebRtcOverlay', () => {
       expect(offerCount).toBe(1);
       expect(initiator.isActive('peer-flap')).toBe(true);
 
-      // Simulate 5 consecutive short-lived (~8 s < 30 s) active sessions dropping with network-failed:
-      // retry delays must grow strictly 5 s -> 10 s -> 20 s -> 40 s -> 60 s.
       for (const [idx, expectedDelayMs] of [5_000, 10_000, 20_000, 40_000, 60_000].entries()) {
         const expectedOffersBeforeRetry = idx + 1;
         await vi.advanceTimersByTimeAsync(8_000);
@@ -588,8 +567,6 @@ describe('AgentNetWebRtcOverlay', () => {
         expect(initiator.isActive('peer-flap')).toBe(true);
       }
 
-      // Drop again (would otherwise wait 60 s), then signal a real local network transition:
-      // must re-offer immediately and reset backoff so a subsequent flap starts back at 5 s.
       await vi.advanceTimersByTimeAsync(8_000);
       pair.dropLink();
       expect(initiator.isActive('peer-flap')).toBe(false);
@@ -614,9 +591,6 @@ describe('AgentNetWebRtcOverlay', () => {
     }
   });
 
-  // Unit (regression): failure backoff resets only after a keepalive pong confirms continuous
-  // active health for `stableResetMs`; a silently blackholed link timing out past wall-clock
-  // `stableResetMs` must NOT falsely reset backoff.
   it('resets retry backoff only after a keepalive pong confirms stableResetMs of active health', async () => {
     vi.useFakeTimers();
     try {
@@ -670,7 +644,6 @@ describe('AgentNetWebRtcOverlay', () => {
       expect(offerCount).toBe(1);
       expect(initiator.isActive('peer-stable')).toBe(true);
 
-      // Two short flaps advance backoff to failures=2 (next delays: 5 s, 10 s; third failure -> 20 s).
       await vi.advanceTimersByTimeAsync(8_000);
       pair.dropLink();
       await vi.advanceTimersByTimeAsync(5_020);
@@ -683,13 +656,9 @@ describe('AgentNetWebRtcOverlay', () => {
       expect(offerCount).toBe(3);
       expect(initiator.isActive('peer-stable')).toBe(true);
 
-      // Stay healthy through 25 s, then blackhole at 26 s before the 30 s keepalive pong:
-      // ping-timeout fires at 33.5 s (>= 30 s wall time), yet backoff must NOT reset (must wait 20 s).
       await vi.advanceTimersByTimeAsync(26_000);
       expect(initiator.isActive('peer-stable')).toBe(true);
       dropTraffic = true;
-      // Attempt 3 activated 10 ms into the 10_020 ms window, so the 30 s ping fires in 3_990 ms
-      // and ping-timeout expires 3_500 ms later (at +7_490 ms from here).
       await vi.advanceTimersByTimeAsync(7_489);
       expect(initiator.isActive('peer-stable')).toBe(true);
       await vi.advanceTimersByTimeAsync(1);
@@ -702,13 +671,11 @@ describe('AgentNetWebRtcOverlay', () => {
       expect(offerCount).toBe(4);
       expect(initiator.isActive('peer-stable')).toBe(true);
 
-      // Now stay genuinely healthy past 30 s so the 30 s keepalive pong arrives and resets failures=0.
       await vi.advanceTimersByTimeAsync(30_050);
       expect(initiator.isActive('peer-stable')).toBe(true);
       pair.dropLink();
       expect(initiator.isActive('peer-stable')).toBe(false);
 
-      // Next retry must immediately return to retryBaseMs (5 s), not 40 s.
       await vi.advanceTimersByTimeAsync(4_999);
       expect(offerCount).toBe(4);
       await vi.advanceTimersByTimeAsync(21);
@@ -722,13 +689,9 @@ describe('AgentNetWebRtcOverlay', () => {
     }
   });
 
-  // Unit (regression): responder logs `responder active` only once per activation even when the
-  // initiator echoes RTC_FRAME_ACTIVE(1) after 150 ms or sends a datagram before the advisory,
-  // while the duplicate 150 ms echo still refreshes the responder idle watchdog.
   it('logs responder active once across 150 ms echo and early datagrams while refreshing watchdog', async () => {
     vi.useFakeTimers();
     try {
-      // Case 1: Normal activation + real 150 ms echo refreshes responder watchdog without duplicate log.
       const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 5 });
       const responderLogs: Array<{ level: 'info' | 'warn'; message: string }> = [];
       const initiator = new AgentNetWebRtcOverlay({
@@ -757,25 +720,21 @@ describe('AgentNetWebRtcOverlay', () => {
         relayRttMs: () => 200,
       });
 
-      // Wait past initial activation (t=15 ms) AND the 150 ms echo (t=165 ms).
       await vi.advanceTimersByTimeAsync(250);
       expect(responder.isActive('peer-echo')).toBe(true);
       const activeLogs = () =>
         responderLogs.filter((entry) => entry.message.includes('responder active'));
       expect(activeLogs()).toHaveLength(1);
 
-      // Watchdog timeout is 2 * 1000 + 1000 = 3000 ms. Without refresh from the 150 ms echo,
-      // watchdog would expire at t=3015 ms; with refresh at t=165 ms, it expires at t=3165 ms.
-      await vi.advanceTimersByTimeAsync(2_850); // t=3100 ms (past 3015 ms, before 3165 ms)
+      await vi.advanceTimersByTimeAsync(2_850);
       expect(responder.isActive('peer-echo')).toBe(true);
-      await vi.advanceTimersByTimeAsync(100); // t=3200 ms (past 3165 ms)
+      await vi.advanceTimersByTimeAsync(100);
       expect(responder.isActive('peer-echo')).toBe(false);
       expect(activeLogs()).toHaveLength(1);
 
       initiator.close();
       responder.close();
 
-      // Case 2: Unordered channel delivers RTC_FRAME_DATAGRAM before RTC_FRAME_ACTIVE(1) + echo.
       let earlyEvents: AgentNetRtcSessionEvents | null = null;
       const earlyRuntime: AgentNetRtcRuntime = {
         create(_id, events): AgentNetRtcSession {
@@ -807,10 +766,8 @@ describe('AgentNetWebRtcOverlay', () => {
         rtcSignal: { v: 1, id: 'rtc-early', action: 'offer', sdp: 'v=0\r\n' },
       });
       await vi.advanceTimersByTimeAsync(10);
-      // Datagram arrives first -> activates responder and logs once.
       earlyEvents!.datagram(Uint8Array.of(0x00, 0x84, 0x01));
       expect(earlyResponder.isActive('peer-early')).toBe(true);
-      // Subsequent RTC_FRAME_ACTIVE(1) and its 150 ms echo must not emit duplicate logs.
       earlyEvents!.datagram(Uint8Array.of(0x03, 1));
       earlyEvents!.datagram(Uint8Array.of(0x03, 1));
       expect(earlyLogs.filter((m) => m.includes('responder active'))).toEqual([
@@ -859,10 +816,9 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     await vi.waitFor(() => expect(openedRoutes).toEqual(['turn']));
 
     allowSend = false;
-    session.send(Uint8Array.of(0, 1, 2)); // triggers host send() === false -> writable(false)
+    session.send(Uint8Array.of(0, 1, 2));
     await vi.waitFor(() => expect(session.send(Uint8Array.of(0, 3, 4))).toBe(false));
 
-    // Host signals drained -> bridge becomes writable again
     allowSend = true;
     capturedEvents!.writable?.(true);
     await vi.waitFor(() => expect(session.send(Uint8Array.of(0, 5, 6))).toBe(true));
@@ -943,7 +899,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     });
     overlay.onControl('peer-big-sdp', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
 
-    // Wait until offer() has resolved AND the overlay actively rejected & closed the attempt.
     await vi.waitFor(() => {
       expect(offerResolved).toBe(true);
       expect(sessionClosed).toBe(true);
@@ -1002,7 +957,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(initiator.isActive('peer-bp')).toBe(true);
 
-      // Simulate persistently stalled DataChannel buffer where session.send() returns false.
       blockInitiatorSend = true;
       clock += 1_000;
       await vi.advanceTimersByTimeAsync(1_000);
@@ -1070,7 +1024,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(responder.isActive('peer-silent')).toBe(true);
 
-      // Freeze browser without sending close signal; responder watchdog (2 * 1000 + 1000 = 3000 ms) must fall back.
       dropInitiatorOutbound = true;
       clock += 3_500;
       await vi.advanceTimersByTimeAsync(3_500);
@@ -1110,7 +1063,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     const outerHost = createAgentNetRtcHost(innerBridge.runtime, (ev) => outerBridge.receive(ev));
     const detachInner = innerBridge.attach((cmd) => {
       if (cmd.action === 'send') {
-        // Hold inner send commands to build IPC backlog before draining.
         innerCommands.push(cmd);
       } else {
         void innerHost.command(cmd);
@@ -1127,7 +1079,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     await session.accept('v=0\r\n', DEFAULT_CLOUDFLARE_STUN_SERVERS);
     await vi.waitFor(() => expect(outerOpen).toBe(true));
 
-    // Fill inner bridge's 512 KiB in-flight window to trigger outer writable(false).
     const chunk = new Uint8Array(16_000);
     let hitBackpressure = false;
     for (let i = 0; i < 40; i++) {
@@ -1138,7 +1089,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     }
     expect(hitBackpressure).toBe(true);
 
-    // Drain held commands through innerHost -> ACKs return -> inner emits writable(true) -> outer recovers!
     for (const cmd of innerCommands.splice(0)) {
       await innerHost.command(cmd);
     }
@@ -1219,7 +1169,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     await vi.waitFor(() => expect(initiator.isActive('peer-switch')).toBe(true));
     expect(initiator.webrtcRoute('peer-switch')).toBe('direct');
 
-    // ICE migrates to a 200 ms TURN path (much slower than 50 ms relay baseline) -> must downgrade to relay.
     simulatedLatencyMs = 200;
     initiatorEvents!.routeChanged?.('turn');
     await vi.waitFor(() => expect(initiator.isActive('peer-switch')).toBe(false));
@@ -1306,12 +1255,10 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(initiator.isActive('peer-stale-pong')).toBe(true);
 
-      // Hold a direct-path keepalive ping in flight.
       holdNextPing = true;
       await vi.advanceTimersByTimeAsync(1_000);
       expect(heldPingFrame).not.toBeNull();
 
-      // Switch ICE to TURN: hold the TURN probe briefly while the stale direct pong returns first.
       let turnPingFrame: Uint8Array | null = null;
       const staleDirectPing = heldPingFrame!;
       holdNextPing = true;
@@ -1319,13 +1266,11 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       turnPingFrame = heldPingFrame;
       expect(turnPingFrame).not.toBeNull();
 
-      // Stale direct pong arrives with low RTT (10 ms): must NOT satisfy the TURN recheck.
       clock += 10;
       responderEvents!.datagram(staleDirectPing);
       await vi.advanceTimersByTimeAsync(10);
       expect(initiator.isActive('peer-stale-pong')).toBe(true);
 
-      // Now the TURN probe returns with 200 ms RTT (> 50 ms relay baseline + 15 ms hysteresis) -> downgrades.
       clock += 200;
       responderEvents!.datagram(turnPingFrame!);
       await vi.advanceTimersByTimeAsync(10);
@@ -1368,7 +1313,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       expect(responder.isActive('peer-adopt')).toBe(true);
     });
 
-    // Delayed relay preference and close/offer from the retired port must not disturb the replacement.
     responder.setRelayPreferred('peer-adopt', true, oldResponderPort);
     responder.onControl('peer-adopt', { rtcSignal: { v: 1, id: 'stale', action: 'offer', sdp: 'v=0\r\n' } }, oldResponderPort);
     expect(responder.isActive('peer-adopt')).toBe(true);
@@ -1408,11 +1352,9 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
 
     await vi.waitFor(() => expect(initiator.isActive('peer-drop')).toBe(true));
 
-    // While open and congested, send() returns true (dropped on active WebRTC path, no Relay WS spill).
     congested = true;
     expect(initiator.send('peer-drop', Uint8Array.of(1, 2, 3))).toBe(true);
 
-    // Once the session closes, send() returns false so callers fall back to Relay.
     initiator.setRelayPreferred('peer-drop', true);
     expect(initiator.send('peer-drop', Uint8Array.of(1, 2, 3))).toBe(false);
 
@@ -1486,7 +1428,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       expect(responder.isActive('peer-sync-close')).toBe(true);
     });
 
-    // Synchronous close inside send() must not throw and must return false + notify peer to fall back immediately.
     triggerSyncClose = true;
     expect(initiator.send('peer-sync-close', Uint8Array.of(9, 8, 7))).toBe(false);
     expect(initiator.isActive('peer-sync-close')).toBe(false);
@@ -1512,17 +1453,13 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     await offerPromise;
     bridge.receive({ type: 'open', connection: 'c-inflight', route: 'direct' });
 
-    // Fill IPC inflight budget (512 KiB) with 16 KiB datagrams without ACKs.
     const chunk = new Uint8Array(16 * 1024);
     for (let i = 0; i < 32; i++) expect(session.send(chunk)).toBe(true);
-    expect(session.send(chunk)).toBe(false); // 512 KiB reached
+    expect(session.send(chunk)).toBe(false);
 
-    // A writable(true) without ACK must NOT wipe unacknowledged IPC bytes.
     bridge.receive({ type: 'writable', connection: 'c-inflight', ok: true });
     expect(session.send(chunk)).toBe(false);
 
-    // If DataChannel becomes unwritable while IPC is congested, ACK drains IPC while still
-    // unwritable, and subsequent writable(true) must wake up the session (no deadlock).
     const writableEvents: boolean[] = [];
     const session2 = bridge.runtime.create('c-both', {
       open: () => {},
@@ -1536,19 +1473,17 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     await offer2;
     bridge.receive({ type: 'open', connection: 'c-both', route: 'direct' });
     for (let i = 0; i < 32; i++) expect(session2.send(chunk)).toBe(true);
-    expect(session2.send(chunk)).toBe(false); // ipcCongested = true
-    bridge.receive({ type: 'writable', connection: 'c-both', ok: false }); // writable = false
-    bridge.receive({ type: 'ack', connection: 'c-both', bytes: 512 * 1024 }); // IPC drained while writable=false
-    bridge.receive({ type: 'writable', connection: 'c-both', ok: true }); // DataChannel drained -> must wake!
+    expect(session2.send(chunk)).toBe(false);
+    bridge.receive({ type: 'writable', connection: 'c-both', ok: false });
+    bridge.receive({ type: 'ack', connection: 'c-both', bytes: 512 * 1024 });
+    bridge.receive({ type: 'writable', connection: 'c-both', ok: true });
     expect(writableEvents.at(-1)).toBe(true);
     expect(session2.send(chunk)).toBe(true);
 
-    // Only once ACKs arrive does inflight budget open up again.
     bridge.receive({ type: 'ack', connection: 'c-inflight', bytes: 256 * 1024 });
     expect(session.send(chunk)).toBe(true);
     detach();
 
-    // Also verify setDirectUdp(true) tears down WebRTC and setDirectUdp(false) re-offers on relay fallback.
     const pair = createLinkedRtcRuntimes();
     let directUdp = false;
     const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
@@ -1571,7 +1506,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     expect(initiator.isActive('peer-udp-takeover')).toBe(false);
     expect(responder.isActive('peer-udp-takeover')).toBe(false);
 
-    // Native UDP drops back to relay -> initiator must re-offer WebRTC automatically.
     directUdp = false;
     initiator.setDirectUdp('peer-udp-takeover', false);
     await vi.waitFor(() => {
@@ -1594,7 +1528,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           accept: (sdp, ice) => inner.accept(sdp, ice),
           answer: (sdp) => inner.answer(sdp),
           send(frame) {
-            if (frame[0] === 0x01) clock += 90; // 90 ms direct WebRTC vs 30 ms relay
+            if (frame[0] === 0x01) clock += 90;
             return inner.send(frame);
           },
           close: () => inner.close(),
@@ -1623,12 +1557,10 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       relayRttMs: () => 30,
     });
 
-    // Under auto preference, 90 ms WebRTC vs 30 ms Relay is rejected.
     await vi.waitFor(() => expect(pair.getAcceptedIce()).toBeDefined());
     await new Promise((r) => setTimeout(r, 30));
     expect(initiator.isActive('peer-direct-pref')).toBe(false);
 
-    // Switching explicitly to direct preference re-offers immediately and activates direct WebRTC.
     preferDirect = true;
     initiator.setDirectPreferred('peer-direct-pref', true, port);
     await vi.waitFor(() => expect(initiator.isActive('peer-direct-pref')).toBe(true));
@@ -1723,7 +1655,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       expect(receivedAnswers).toHaveLength(1);
     });
 
-    // Outbound offer from initiator must strip TCP host candidates while keeping UDP + relay candidates.
     expect(sentOffers[0]).not.toContain('172.19.0.1');
     expect(sentOffers[0]).not.toContain('fe80::1');
     expect(sentOffers[0]).toContain('192.168.1.20 51022 typ host');
@@ -1731,11 +1662,9 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     expect(sentOffers[0]).toContain('162.159.1.1 54321 typ relay');
     expect(sentOffers[0]).toContain('162.159.1.2 443 typ relay');
 
-    // Outbound answer from responder must strip TCP host candidates while keeping UDP host.
     expect(sentAnswers[0]).not.toContain('52001 typ host');
     expect(sentAnswers[0]).toContain('10.6.9.54 52002 typ host');
 
-    // Inbound protection against un-updated legacy peers sending raw TCP host candidates:
     responder.onControl('peer-tcp-filter', {
       rtcSignal: { v: 1, id: 'legacy-peer-offer', action: 'offer', sdp: sampleOfferSdp },
     });
@@ -1745,7 +1674,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     expect(receivedOffers[1]).toContain('192.168.1.20 51022 typ host');
     expect(receivedOffers[1]).toContain('162.159.1.2 443 typ relay');
 
-    // Line-ending preservation and no-op fast path on pure helper:
     const lfSdp = 'v=0\na=candidate:1 1 tcp 100 172.19.0.1 51022 typ host tcptype passive\na=candidate:2 1 udp 100 192.168.1.2 51022 typ host';
     expect(stripTcpHostCandidatesFromSdp(lfSdp)).toBe('v=0\na=candidate:2 1 udp 100 192.168.1.2 51022 typ host');
     const udpOnlySdp = 'v=0\r\na=candidate:2 1 udp 100 192.168.1.2 51022 typ host\r\n';
@@ -1814,8 +1742,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     }
   });
 
-  // Unit: failed negotiations prior to activation and slow signaling/close calls used to be silent
-  // in mobile/desktop diagnostics. Verify sanitized logs and failure-count rate-limiting.
   it('logs sanitized diagnostics for pre-active negotiation failures and slow offer/answer/close calls', async () => {
     vi.useFakeTimers();
     try {
@@ -1865,7 +1791,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
       });
 
-      // Trigger 5 consecutive offer failures: failures 1, 2, 3 and 5 log; failure 4 is rate-limited.
       for (let i = 0; i < 5; i++) {
         await vi.advanceTimersByTimeAsync(i === 0 ? 0 : 1_000);
       }
@@ -1878,7 +1803,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       ]);
       expect(logs.some(entry => entry.message.includes('secret'))).toBe(false);
 
-      // Slow offer + slow answer + slow close each emit sanitized timing warnings.
       offerBehavior = 'slow-ok';
       closeDelayMs = 350;
       await vi.advanceTimersByTimeAsync(1_000);
@@ -1891,7 +1815,6 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow offer peer=peer-abc elapsedMs=1800')).toBe(true);
       expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow answer peer=peer-abc elapsedMs=1650')).toBe(true);
 
-      // Letting negotiation time out triggers a slow close warning + negotiation-timeout log.
       await vi.advanceTimersByTimeAsync(5_000);
       expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow close peer=peer-abc elapsedMs=350')).toBe(true);
       overlay.close();

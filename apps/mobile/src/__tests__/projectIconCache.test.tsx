@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit: production ProjectIcon persistent disk + memory caching, SWR refresh,
- * immutable manual blob reuse across restarts, and auth-owner eviction.
- */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,7 +112,7 @@ describe('ProjectIcon persistent disk & memory caching', () => {
 
   it('persists resolved automatic icons to disk across restarts for 24h, uses SWR after expiry, and isolates accounts', async () => {
     const icon: AutomaticProjectIcon = {
-      image: 'data:image/png;base64,AAAA',
+      image: 'data:image/webp;base64,UklGRg==',
       source: 'local',
       kind: 'local',
       candidate: false,
@@ -126,12 +122,13 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     const first = mountHook();
     await first.render();
     expect(invokeMock).toHaveBeenCalledTimes(1);
-    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [{ projectKey: 'local:/repo/cindy' }]);
+    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [
+      { projectKey: 'local:/repo/cindy', format: 'webp', maxSize: 96 },
+    ]);
     const savedFileUri = first.latest()?.result?.image;
-    expect(savedFileUri).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.png$/);
+    expect(savedFileUri).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.webp$/);
     await first.unmount();
 
-    // Simulate full app restart (wipe memory cache) 6 hours later: hits disk with ZERO RPCs.
     vi.advanceTimersByTime(6 * 60 * 60_000);
     clearProjectIconCache();
     const second = mountHook();
@@ -140,7 +137,6 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     expect(second.latest()?.result?.image).toBe(savedFileUri);
     await second.unmount();
 
-    // After 24 hours: SWR returns cached local icon and triggers one background refresh.
     vi.advanceTimersByTime(MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS);
     clearProjectIconCache();
     let finish!: (value: AutomaticProjectIcon) => void;
@@ -158,7 +154,6 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     await third.unmount();
     await sibling.unmount();
 
-    // Switching auth owner uses an isolated disk namespace and never reads account-a's cached icon.
     setMobileAuthOwner('account-b', 'global');
     const fourth = mountHook();
     await fourth.render();
@@ -188,7 +183,6 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     const firstSrc = host.querySelector('img')?.getAttribute('src');
     expect(firstSrc).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/m-[0-9a-f]{32}\.png$/);
 
-    // Unmount, wipe memory (restart), advance 10 days: disk hit renders immediately with zero RPCs.
     await act(async () => root.render(null));
     clearProjectIconCache();
     vi.advanceTimersByTime(10 * 24 * 60 * 60_000);

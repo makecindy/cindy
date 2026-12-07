@@ -1,20 +1,3 @@
-/**
- * server — file-service RPC 分发核心。
- *
- * 与传输解耦:`runFileService(input, output)` 只吃 Readable/Writable,
- * 生产入口(bin/file-service.ts)接 process.stdin/stdout,测试用 PassThrough
- * 内存流直连,无需 spawn 进程。
- *
- * 并发模型:每条请求独立 async 处理,响应完成即写回(乱序,靠 id 配对)。
- * 文件 IO 都是短操作,不做并发上限;搜索(P3)是流式子进程,经 event 帧推送。
- *
- * 安全:路径校验完全复用 @cindy/file-browser-core 的 scanner 层
- * (assertInsideWorkdir + realpath symlink 检查)——daemon 以 SSH 登录用户的
- * 权限跑,workdir 语义与本地版逐字节一致。
- *
- * 日志:统一走 stderr(stdout 被 NDJSON 帧独占)。
- */
-
 import type { Readable, Writable } from 'node:stream';
 import {
   createFile,
@@ -49,16 +32,9 @@ import {
 } from './protocol.js';
 
 export interface FileServiceOptions {
-  /**
-   * ripgrep 二进制的远端绝对路径;未安装/未知时不传,listAllFiles / search
-   * 返回 OPERATION_FAILED,client 走降级(P3 之前 desktop 不会调它们)。
-   */
   rgPath?: string;
-  /** 测试注入;生产默认 stderr 文本行。 */
   logger?: CoreLogger;
-  /** 单测注入：覆盖绝对路径只读接口使用的 homeDir，避免依赖宿主个人目录。 */
   homeDir?: string;
-  /** 单测注入：覆盖敏感路径黑名单。 */
   sensitiveBlocklist?: readonly string[];
 }
 
@@ -86,7 +62,6 @@ function bad(message: string): never {
   throw err;
 }
 
-/** 无 rg 的预期降级分支:专属码让 renderer 能映射友好文案(不与 BAD_REQUEST 混桶)。 */
 function rgUnavailable(): never {
   const err = new Error('ripgrep is not available on this remote (rgPath unset)');
   (err as Error & { fsRpcCode?: string }).fsRpcCode = 'RG_UNAVAILABLE';
@@ -98,10 +73,6 @@ function requireString(v: unknown, name: string): string {
   return v;
 }
 
-/**
- * 启动 file-service:消费 input 上的请求帧,把响应/事件帧写到 output。
- * 返回的 promise 在 input 结束(EOF)且在飞请求全部落地后 resolve。
- */
 export function runFileService(
   input: Readable,
   output: Writable,
@@ -114,10 +85,8 @@ export function runFileService(
     output.write(encodeNdjsonFrame(frame));
   };
 
-  /** P4 watch:per-workdir fs.watch,事件转发为 fileTree event 帧。 */
   const watchManager = new WorkdirWatchManager((event) => send({ event: 'fileTree', data: event }));
 
-  /** P3 搜索:单 daemon 单 searcher,事件直接转发为 event 帧。 */
   let searcher: RipgrepSearcher | null = null;
   const getSearcher = (): RipgrepSearcher => {
     if (!opts.rgPath) rgUnavailable();
@@ -232,9 +201,6 @@ export function runFileService(
     },
     listAllFiles: (p) => {
       const workdir = requireString(p?.workdir, 'workdir');
-      // 无 rg 走纯 JS 遍历 fallback(与文件树同一个 ignore matcher,慢但语义
-      // 确定,cap 兜底)——文件名筛选不依赖远端装没装 ripgrep。内容搜索仍
-      // rg-only(纯 JS 全文搜索慢一个量级,降级为 RG_UNAVAILABLE 明确报错)。
       if (!opts.rgPath) return listAllFilesWalk({ workdir, cap: p?.cap });
       return listAllFiles({ workdir, rgPath: opts.rgPath, cap: p?.cap });
     },
@@ -321,7 +287,6 @@ export function runFileService(
       }
     });
     input.on('end', () => {
-      // stdin EOF = client 走了。等在飞请求写完再退,别截断响应流。
       void Promise.allSettled([...inflight]).then(() => {
         searcher?.cancelAll();
         watchManager.stopAll();

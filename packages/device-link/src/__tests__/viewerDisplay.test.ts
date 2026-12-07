@@ -223,7 +223,6 @@ describe("live display switch", () => {
       expect(
         parseRemoteDesktopRequest({ ...request, keepVideo: true }),
       ).toEqual({ ...request, keepVideo: true });
-      // false is the legacy behaviour and stays off the wire.
       expect(
         parseRemoteDesktopRequest({ ...request, keepVideo: false }),
       ).toEqual(request);
@@ -231,7 +230,6 @@ describe("live display switch", () => {
         parseRemoteDesktopRequest({ ...request, keepVideo: "true" }),
       ).toThrow("INVALID_REQUEST");
     }
-    // Other operations never read it.
     expect(
       parseRemoteDesktopRequest({
         op: "displayModes",
@@ -277,10 +275,8 @@ describe("live display switch", () => {
       expect.any(Function),
     );
     expect(kept1.videoKept).toBe(true);
-    // The shared lease itself never carries the per-change flag.
     expect(session.lease?.videoKept).toBeUndefined();
     await session.control(true);
-    // Not requested: an unexpected acknowledgement is not surfaced.
     const legacy = await session.fitDisplay(3840, 2160, false, "4");
     expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("keepVideo");
     expect(legacy.videoKept).toBeUndefined();
@@ -320,7 +316,6 @@ describe("automatic control on start and display changes", () => {
         control: true,
       }),
     ).toMatchObject({ temporary: true, control: true });
-    // A persistent resolution ends the lease; there is nothing to control.
     expect(
       parseRemoteDesktopRequest({ op: "resolution", lease: "l", modeId: "2", control: true }),
     ).toEqual({ op: "resolution", lease: "l", modeId: "2" });

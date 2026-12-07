@@ -9,13 +9,9 @@ import { cindyAiAccountName, cindyAiAccountLogoKind } from '../../../shared/cind
 import { organizationProviderLogoKind } from '../../organizationProviderLogo.js';
 import type { XdOrgIdentity } from '../../../shared/xdOrg.js';
 
-/** 注入内置 bundled 目录作为「当前生效目录」(桌面端真实注入的是 active-catalog 的 getActiveCatalog)。 */
 const bundledCatalog = () => BUNDLED_CATALOG;
 
 describe('createProviderService', () => {
-  // G7, unit: picker preflight used to join upstream discovery even on read-only
-  // calls. Existing snapshot tests omitted the picker. A pending refresh must leave
-  // the current model visible, including when a caller supplies a discovery hint.
   it('returns the read-only picker snapshot without joining its pending pool refresh', async () => {
     let release!: () => void;
     const upstream = new Promise<void>(resolve => { release = resolve; });
@@ -34,9 +30,6 @@ describe('createProviderService', () => {
       await read;
     }
   });
-  // Unit, #10223: successful catalog transport does not mean every native read
-  // succeeded. Model discovery can fail with authentication still connected;
-  // explicit failure evidence, rather than connection state, drives recovery.
   it.each([
     { connected: false, unavailable: true, expected: true },
     { connected: false, unavailable: false, expected: undefined },
@@ -53,8 +46,6 @@ describe('createProviderService', () => {
     expect(providers.find(p => p.id === 'anthropic')).not.toHaveProperty('subscriptionReadUnavailable');
   });
 
-  // Unit: the real list projection must brand only XD's exact enterprise provider,
-  // including mixed Auto/concrete model lists, and re-read membership after account changes.
   it('projects enterprise branding from current membership without applying local display preferences', async () => {
     let user: XdOrgIdentity | null = { membershipKind: 'org', orgSlug: 'xd', orgName: 'XD' };
     const model = { id: 'byok-openai-codex/gpt-6.1-terra', name: 'Terra', contextWindow: 200000, efforts: [], defaultEffort: null };
@@ -84,9 +75,6 @@ describe('createProviderService', () => {
     expect((await read())[0].logoKind).toBe('openai-spectrum');
   });
 
-  // #9501, unit: existing view tests never supply advanced-settings budgets.
-  // One exact route with a 1M override must retain the 200k settings default,
-  // expose 1M to Remote Agent selection, and follow defaults again after reset.
   it('projects live owner budgets by exact route without replacing settings defaults', async () => {
     const model = { id: 'claude-opus-5-5[1m]', name: 'Opus', contextWindow: 200_000, efforts: [], defaultEffort: null };
     const provider = { id: 'custom', name: 'Custom', source: 'user' as const, auth: { method: 'none' as const },
@@ -151,8 +139,6 @@ describe('createProviderService', () => {
     expect((await read()).logoKind).toBe('cindy');
     expect(BUNDLED_CATALOG.providers.find(p => p.id === 'xd')?.name).toBe('XD Gateway');
   });
-  // Unit: cold-pool recovery still needs live discovery, but neither routing mode
-  // should wait for account display data. Default UI reads retain it.
   it.each([true, false])('omits account presentation with snapshotOnly=%s without weakening connection options', async snapshotOnly => {
     const read = vi.fn((_options: ConnectionReadOptions) => true);
     const account = vi.fn(async () => ({ source: 'unknown' as const }));
@@ -267,8 +253,6 @@ describe('createProviderService', () => {
     expect(result[0].availableMediaModelIds).toEqual([]);
   });
 
-  // Unit: the mobile picker paid one credential read per suspended connection before filtering.
-  // The full management view and a task explicitly bound to an old model have distinct contracts.
   it('checks only included credentials and retains only the requested model of a suspended source', async () => {
     const providers = ['on', 'off', 'other'].map(id => buildUserProvider({
       id, name: id, runtimes: { codex: { baseUrl: 'https://provider.invalid/v1', models: [
@@ -304,8 +288,6 @@ describe('createProviderService', () => {
     expect(reads).toEqual(['on', 'off', 'other']);
   });
 
-  // PR #11693, unit: implicit legacy routes can need a model from a cold account pool.
-  // The explicit-source picker test starts with model membership already populated.
   it.each(['openai', 'team-pool', 'imported-codex'])('restores an implicit model from the cold suspended pool %s', async id => {
     const openai = BUNDLED_CATALOG.providers.find(p => p.id === 'openai')!;
     const anthropic = BUNDLED_CATALOG.providers.find(p => p.id === 'anthropic')!;
@@ -371,7 +353,6 @@ describe('createProviderService', () => {
     });
     const providers = await svc.listProviders();
     const byId = Object.fromEntries(providers.map((p) => [p.id, p.connected]));
-    // gemini(内置 API-key 供应商)未注入 builtinApiKeyConnected ⇒ 缺省未连接。
     expect(byId).toEqual({ anthropic: false, openai: false, xai: false, xd: true, gemini: false });
   });
 
@@ -396,7 +377,6 @@ describe('createProviderService', () => {
     expect((await svc.listProviders()).find((p) => p.id === 'xd')!.connected).toBe(false);
     xdConnected = true;
     expect((await svc.listProviders()).find((p) => p.id === 'xd')!.connected).toBe(true);
-    // 目录每次现读(active-catalog 已持有进程级单例,零额外 IO);连接态实时反映。
     expect(getCatalog).toHaveBeenCalledTimes(2);
   });
 
@@ -487,8 +467,6 @@ describe('createProviderService', () => {
     const connectionGate = new Promise<void>((resolve) => { releaseConnection = resolve; });
     const getFullCatalog = vi.fn(() => freshFullCatalog);
     const svc = createProviderService({
-      // Desktop's default catalog is the user-selectable projection; policy callers need
-      // a lazy full-catalog override without capturing a pre-claim snapshot.
       getCatalog: bundledCatalog,
       connection: {
         xd: () => false,
@@ -510,8 +488,6 @@ describe('createProviderService', () => {
     expect(provider?.models['claude-code']).toEqual([discoveredModel]);
   });
 
-  // Unit regression: imported account members must pass through the same access
-  // overrides as raw members. Existing override tests had no catalog projection.
   it('applies model disable overrides to projected account membership', async () => {
     const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
     const model = { id: 'pool-model', name: 'Pool model', contextWindow: 200_000,

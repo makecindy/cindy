@@ -1,18 +1,5 @@
 #!/usr/bin/env node
 
-/**
- * update.mjs — 下载 openai/codex GitHub Release 的完整 codex-package 运行时。
- *
- * 用法：
- *   node tools/codex-package/update.mjs            # 拉最新版
- *   node tools/codex-package/update.mjs 0.145.0    # 固定版本
- *   node tools/codex-package/update.mjs --platform=win32-x64
- *
- * 与 tools/codex/update.mjs 的单二进制形态不同，官方 codex-package 是完整目录：
- * codex-package.json + bin/ + codex-path/ + codex-resources/。本脚本完整保留该
- * 布局，并校验官方 package manifest、入口文件、旁侧资产与目录清单。
- */
-
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -148,7 +135,6 @@ function saveCache(meta, version) {
   fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2) + '\n');
 }
 
-/** Fail closed when mutable GitHub release metadata no longer matches the reviewed pin. */
 export function assertPinnedRuntimeAsset(cache, meta, version, platform) {
   if (!cache || cache.version !== version) {
     throw new Error(`Codex package runtime pin missing for ${platform.key}@${version}`);
@@ -277,14 +263,14 @@ export function validateCodexPackageDirectory(packageDir, { version, target, ent
 function chmodPackageExecutables(validated) {
   if (process.platform === 'win32') return;
   for (const filePath of [validated.entrypointPath, validated.codeModeHostPath, validated.ripgrepPath]) {
-    try { fs.chmodSync(filePath, 0o755); } catch { /* ignore */ }
+    try { fs.chmodSync(filePath, 0o755); } catch { }
   }
   const chmodResources = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const absolutePath = path.join(dir, entry.name);
       if (entry.isDirectory()) chmodResources(absolutePath);
       else if (entry.isFile()) {
-        try { fs.chmodSync(absolutePath, 0o755); } catch { /* ignore */ }
+        try { fs.chmodSync(absolutePath, 0o755); } catch { }
       }
     }
   };
@@ -328,7 +314,6 @@ function targetsMatchUpstreamDigest(meta, version, targets) {
   });
 }
 
-/** 用系统 tar 从 stdin 解压，避免 Windows 盘符被 tar 误判成远程主机。 */
 export async function extractArchive(archivePath, destDir) {
   const child = spawn('tar', ['-xzf', '-'], { cwd: destDir, stdio: ['pipe', 'inherit', 'inherit'] });
   const exit = new Promise((resolve, reject) => {
@@ -357,13 +342,13 @@ function replaceDirectory(stagingDir, destinationDir) {
     if (backedUp) fs.rmSync(backupDir, { recursive: true, force: true });
   } catch (error) {
     if (!fs.existsSync(destinationDir) && backedUp && fs.existsSync(backupDir)) {
-      try { fs.renameSync(backupDir, destinationDir); } catch { /* preserve original error */ }
+      try { fs.renameSync(backupDir, destinationDir); } catch { }
     }
     throw error;
   } finally {
-    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { }
     if (fs.existsSync(destinationDir)) {
-      try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch { }
     }
   }
 }
@@ -434,8 +419,8 @@ async function downloadAsset(meta, version, platform, { force = false, throughpu
     const finalEntrypoint = path.join(destinationDir, ...platform.entrypoint.split('/'));
     console.log(`    → ${finalEntrypoint} (${formatMB(fs.statSync(finalEntrypoint).size)})`);
   } finally {
-    try { fs.rmSync(tempArchive, { force: true }); } catch { /* ignore */ }
-    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tempArchive, { force: true }); } catch { }
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { }
   }
 }
 
@@ -473,7 +458,7 @@ function promoteOnePlatform(version, platform) {
     }
     throw error;
   } finally {
-    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { }
   }
 
   const entrypointPath = path.join(destinationDir, ...platform.entrypoint.split('/'));

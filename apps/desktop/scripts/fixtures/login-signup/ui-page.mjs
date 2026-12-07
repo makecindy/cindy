@@ -10,12 +10,18 @@ export default {
   cases: {
     default: { about: 'Email verified but no account: confirm before creating one', data: { step: 'signup-confirmation', channel: 'email' } },
     'signup-social': { about: 'Google account not registered yet', data: { step: 'signup-confirmation', channel: 'google' } },
+    'saved-login-retry': { about: 'CN sign-in while the saved session is reconnecting', data: { step: 'saved-login-retry' } },
     identifier: { about: 'Sign-in entry: no QR login on the computer login page', data: { step: 'identifier' } },
   },
   async check(page, ui) {
+    if (ui.case === 'saved-login-retry') {
+      await page.getByTestId('login-social-wechat').waitFor();
+      await page.getByTestId('login-retry-saved-login').waitFor();
+      await page.getByTestId('login-skip-entry').waitFor();
+      return;
+    }
     if (ui.case === 'identifier') {
       await page.getByTestId('login-panel-identifier').waitFor();
-      // 扫码登录只有「已登录电脑出码、手机扫码」一个方向，电脑登录页不出码。
       assert.equal(await page.getByTestId('login-social-qr').count(), 0);
       return;
     }

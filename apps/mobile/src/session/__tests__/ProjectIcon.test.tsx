@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit: review #10636, duplicate manual-image downloads and stale account/device results.
-// Existing host tests do not mount icon consumers. Two simultaneous icons and one owner switch
-// are the minimal regression; only transport and native presentation are replaced.
 import { createHash } from "node:crypto";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -60,7 +57,12 @@ it("shares image downloads and never displays bytes belonging to the previous ow
     h.read.mockResolvedValue(image);
     await render();
     expect(h.read).toHaveBeenCalledTimes(1);
-    expect(element.querySelectorAll("img")).toHaveLength(2);
+    expect(h.read).toHaveBeenCalledWith("pc", "sidebar-settings:get-project-icon-image", [
+      { projectKey: "local:/repo" },
+    ]);
+    const imgs = element.querySelectorAll("img");
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]?.getAttribute("src")).toBe(image);
     let resolve!: (data: string) => void;
     h.read.mockImplementation(
       () =>

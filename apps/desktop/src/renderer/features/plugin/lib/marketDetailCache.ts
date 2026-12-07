@@ -4,7 +4,6 @@ import { extractIpcError } from '@/utils/ipcError';
 const PREFETCH_TTL_MS = 30_000;
 const MAX_ENTRIES = 50;
 
-/** Catalog identity never carries detail permissions or README authority. */
 export function marketItemSummary<T extends Partial<PluginMarketDetail>>(item: T): Omit<T, 'manifest' | 'readme' | 'updates'> {
   const summary = { ...item };
   delete summary.manifest;
@@ -13,7 +12,6 @@ export function marketItemSummary<T extends Partial<PluginMarketDetail>>(item: T
   return summary;
 }
 
-/** Keep the already displayed bitmap while its signed URL is still usable. */
 export function retainMarketDetailIcon(detail: PluginMarketDetail, previous?: PluginMarketItem): PluginMarketDetail {
   return previous?.icon && previous.icon.sha256 === detail.icon?.sha256 && Date.parse(previous.icon.expiresAt) > Date.now()
     ? { ...detail, icon: previous.icon } : detail;
@@ -34,7 +32,6 @@ export function marketDetailAccessRejected(error: unknown): boolean {
   ].includes(extractIpcError(error)?.code ?? '');
 }
 
-/** Renderer memory only. Every read still goes through Main's visibility gate. */
 type DetailFields = { includeUpdates?: boolean; includeReadme?: boolean };
 
 class MarketDetailCache {
@@ -83,7 +80,6 @@ class MarketDetailCache {
     entry.accept = accept;
     this.entries.delete(id);
     this.entries.set(id, entry);
-    // Eviction also bounds the amount of retained README/image metadata.
     while (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value!);
     const pending = load().then(value => {
       if (!entry.accept()) {
@@ -111,10 +107,6 @@ class MarketDetailCache {
 
 let active: { scope: string; cache: MarketDetailCache } | undefined;
 
-/**
- * Endpoints are fixed for a running app; switching the active endpoint realm
- * crosses the auth owner generation. A new process has no renderer memory.
- */
 export function marketDetailCacheFor(scope: string): MarketDetailCache {
   if (active?.scope !== scope) active = { scope, cache: new MarketDetailCache() };
   return active.cache;

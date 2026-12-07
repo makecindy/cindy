@@ -1,19 +1,8 @@
 import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } from './remote-ssh.js';
-/**
- * Host handlers for the registered desktop IPC channels
- * (`@cindy/maker-shared/host-ipc-registry`), one file per registry family.
- *
- * Family keys match HOST_IPC_FAMILIES and stay sorted; the route test checks
- * that each family binds exactly its own channels. main.ts only passes deps.
- *
- * Handlers receive `(args, ctx)` after the route validated the positional
- * arguments, verified the active owner, and (for writes) checked profile
- * writability. Long-running reads and writes may observe `ctx.signal` to stop
- * work early when the local client disconnects.
- */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import { AGENT_BINARIES_RESULT_FIELDS, agentBinariesIpcBindings, type AgentBinariesIpcDeps } from './agent-binaries.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
@@ -146,23 +135,12 @@ import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } fro
 export type { HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext & { readonly uiLocale?: SupportedLocale }) => unknown;
 
-/**
- * Every property of `T`, marked the way the registry schema marks it. Used with
- * `satisfies` on a literal table, so a property added to or removed from `T`,
- * or one that changes between optional and required, fails type checking.
- */
 export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K> ? 'optional' : 'required' };
 
-/**
- * Per channel, one table per object in the result schema, keyed by its schema
- * path (`result`, `result[]`, `result.tasks[]`). The route test requires a
- * table for every object a registered result contains and compares them with
- * the schema, so a type change in the code that produces a result fails the
- * build or the tests instead of only logging `result_mismatch` at run time.
- */
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...AGENT_BINARIES_RESULT_FIELDS,
   ...AGENT_RESOURCE_SETTINGS_RESULT_FIELDS,
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
@@ -203,7 +181,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
 };
 
-/** Result-field tables of the inline families plus those of `manifest`; a channel described twice is a startup error. */
 export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): HostIpcResultFields {
   const assembled = assembledResultFields(manifest);
   const twice = Object.keys(assembled).filter(channel => Object.prototype.hasOwnProperty.call(INLINE_HOST_IPC_RESULT_FIELDS, channel));
@@ -214,6 +191,7 @@ export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): Ho
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = hostIpcResultFields(HOST_FAMILY_ASSEMBLY);
 
 export type HostIpcBindingsDeps =
+  & AgentBinariesIpcDeps
   & AgentResourceSettingsIpcDeps
   & BotDirectoryDeps
   & BotImSettingsDeps
@@ -253,7 +231,6 @@ export type HostIpcBindingsDeps =
   & SkillhubIpcDeps
   & SubscriptionPoolQuotaIpcDeps;
 
-/** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
     'bot-directory': botDirectoryIpcBindings(deps),
@@ -265,6 +242,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-agent-binaries': agentBinariesIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),
@@ -298,7 +276,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
   };
 }
 
-/** Flat channel → handler table for createHostIpcRoute; a channel bound twice is a startup error. */
 export function mergeHostIpcBindings(families: Record<string, Record<string, HostIpcBinding>>): Record<string, HostIpcBinding> {
   const merged: Record<string, HostIpcBinding> = {};
   for (const [family, bindings] of Object.entries(families)) {
@@ -312,10 +289,6 @@ export function mergeHostIpcBindings(families: Record<string, Record<string, Hos
   return merged;
 }
 
-/**
- * The production table: families wired inline from `deps` plus those in the assembly manifest.
- * main.ts passes no `manifest`; tests pass one to exercise a non-empty manifest.
- */
 export function createHostIpcBindings(
   deps: HostIpcBindingsDeps,
   assembly: HostAssemblyContext,

@@ -1,10 +1,3 @@
-/**
- * 设置页「伙伴的模型 → 默认模型」的 AI 入口（update_app_settings 分类 teammate-default-model）。
- *
- * 与设置页同一份存储（bot-model-chain-settings-store）与同一套伙伴模型校验（resolveTeammateModelSelections，
- * 也是 update_teammate_profile 用的那一份）：只接受 get_app_default_model 列出的已启用 route id，
- * 伙伴只用一个模型；恢复默认后伙伴默认跟随新任务默认模型。
- */
 import { z } from 'zod';
 import type { AppSettingsSection } from '../app-settings/service.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
@@ -20,7 +13,6 @@ export interface TeammateDefaultModelSettingsDeps {
     selections: readonly TaskModelSelection[],
     guards: { assertOwner: () => void },
   ): Promise<{ ok: true; routes: BotModelRoute[] } | { ok: false; message: string }>;
-  /** Throws once the account that started the save is no longer current. */
   captureOwner(): { assertCurrent(): void };
 }
 

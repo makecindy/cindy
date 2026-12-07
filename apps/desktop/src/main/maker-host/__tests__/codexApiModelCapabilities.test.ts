@@ -1,10 +1,3 @@
-/**
- * Regression: official API connections omitted Codex's reported Ultra/Fast.
- * Production entry: active catalog projection; minimal input is an exact model
- * ID on the official API route plus its engine capability report. Existing OAuth
- * discovery tests do not cover API projection, override precedence or isolation.
- * Unit tier: in-memory catalog only; the five-file related suite takes 2.98s.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, type CatalogModel, type CustomProviderConfig } from '@cindy/model-providers';
 
@@ -52,9 +45,6 @@ afterEach(() => {
 });
 
 describe('Codex API engine capabilities', () => {
-  // #12423: exercise the configured model list, picker flags and launch
-  // declaration as one unit. A single-model fallback misses the other IDs
-  // from the official Fast tables, including the separate Codex table.
   it('fills Fast for all documented OpenAI API models absent from native discovery', () => {
     const supportedIds = [
       'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol',
@@ -79,8 +69,6 @@ describe('Codex API engine capabilities', () => {
       .toEqual(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol']);
   });
 
-  // #12423 unit: the installed Codex catalog can omit a known API model.
-  // Exercise active catalog projection, including a same-name relay and explicit opt-out.
   it('fills Fast for the official 6.2 Sol route when the engine omits the model', () => {
     const stored = config();
     const modelId = 'gpt-6.2-sol';
@@ -154,7 +142,6 @@ describe('Codex API engine capabilities', () => {
     expect(getActiveCatalog().providers.find(p => p.id === stored.id)!.models.codex!.map(m => m.id))
       .toEqual(['gpt-6.1-sol', 'private-alias']);
     expect(getActiveCatalog().providers.find(p => p.id === stored.id)!.models.codex![1]).toEqual(unknown);
-    // A public catalog reload must not erase this process's engine report.
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     expect(model().efforts).toContain('ultra');
     expect(model().supportsFastMode).toBe(true);
@@ -239,7 +226,6 @@ describe('Codex API engine capabilities', () => {
     expect(getActiveCatalog().providers.find(p => p.id === 'openai')!.models.codex).toEqual(oauth);
   });
 
-  // PR #9109: a model route replaces runtime requestPath, just as dispatch does.
   it('discovers capabilities when a model Responses route replaces a runtime chat path', () => {
     const stored = config();
     Object.assign(stored.runtimes.codex!, {

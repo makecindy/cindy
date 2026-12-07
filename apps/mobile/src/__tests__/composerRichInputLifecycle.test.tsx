@@ -11,8 +11,6 @@ import { composerDocumentProjectedText, composerDocumentQuotes, composerDocument
 import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 
-// Execute the page's real cancellation/persistence callbacks with the mounted
-// editor below, without importing the unrelated native/network page UI.
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pageCallbacks = new Map<string, string>();
@@ -145,9 +143,6 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   return { ref, page, send, onChangeDocument, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
 }
 
-// #7508 / #7509, unit: the real WebView bridge must hand Send the visible document,
-// including preedit, without echoing it back into the IME. Earlier tests only covered
-// unsolicited change events; the minimal missing case is a DOM edit with no change yet.
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
   send({ type: 'ready' });
@@ -164,7 +159,6 @@ it('reads the visible send snapshot and acknowledges it without replacing the ed
   expect(page.applyDocument).not.toHaveBeenCalled();
 });
 
-// Unit: Android can pause injected JavaScript between tapping Send and pressing Home.
 it('completes only the outstanding send with a fresh DOM read when the editor is hidden', async () => {
   const { ref, page, send, onChangeDocument } = mount();
   send({ type: 'ready' });
@@ -212,9 +206,6 @@ it('does not submit a partially replaced paste or an editor that has not loaded'
   expect(onChangeDocument).not.toHaveBeenCalled();
 });
 
-// #7508 review, unit: cancelling queue edit restores the draft synchronously,
-// but its WebView props wait for the next frame. A solicited snapshot can arrive
-// in that gap even without typing; replacement-after-render coverage misses it.
 it('rejects an invalidated send scope before a late snapshot can overwrite the restored draft', async () => {
   vi.useFakeTimers();
   const { ref, page, send, onChangeDocument } = mount();
@@ -230,7 +221,6 @@ it('rejects an invalidated send scope before a late snapshot can overwrite the r
   queueEdit = null;
   const restored = textComposerDocument('unsent personal draft');
   source.setDocument(restored);
-  // Deliberately do not render the restored document or advance its frame yet.
   send({ type: 'snapshot', requestId, documentId: page.id,
     document: textComposerDocument('edited queued message'), pendingPaste: false });
   expect(await result).toBe('rejected');
@@ -239,12 +229,6 @@ it('rejects an invalidated send scope before a late snapshot can overwrite the r
   unsubscribe();
 });
 
-// PR #9242 review: after the sent snapshot is cleared, text/quote atoms typed
-// while updateContent waits must join the stashed draft on success. Existing
-// cancellation coverage had no successful-save/new-draft branch (unit).
-// #7536 review, unit: a queued IME change can arrive after cancelQueueEdit but
-// before its scheduled React frame. Snapshot guards do not cover this unsolicited
-// message; the restored personal draft must survive in memory and persistence.
 it.each([false, true])('restores queue-edit draft without losing later typing or accepting stale IME events (saved=%s)', (saved) => {
   vi.useFakeTimers();
   Platform.OS = 'android';
@@ -283,7 +267,6 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
   const exit = pageCallback(saved ? 'finishQueueEditSave' : 'cancelQueueEdit', { exitQueueEdit });
   try {
     act(() => exit());
-    // Do not render the restored props or advance the scheduled frame.
     send({ type: 'change', documentId: oldId, document: edited });
     expect(onChangeDocument).not.toHaveBeenCalled();
     expect(composerDocumentRef.current).toEqual(restored);
@@ -293,8 +276,6 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     expect(publish).not.toHaveBeenCalled();
     expect(bridge.requestFocus).not.toHaveBeenCalled();
     expect(page.applyDocument.mock.lastCall?.[1]).toBe(false);
-    // The new document remains editable; rejecting stale messages must not
-    // permanently suppress normal input after cancellation.
     const continued = textComposerDocument('unsent personal draft continued');
     send({ type: 'change', documentId: page.id, document: continued });
     expect(composerDocumentRef.current).toEqual(continued);
@@ -320,7 +301,6 @@ it('never writes an older native edit back over later typing, but applies extern
   const empty = textComposerDocument('');
   renderDocument(empty);
   expect(page.document).toEqual(empty);
-  // Explicitly restoring a previously acknowledged draft is still a command.
   renderDocument(first);
   expect(page.document).toEqual(first);
 });
@@ -331,7 +311,6 @@ it('restores the latest accepted draft on every ready and accepts only the new d
   const firstId = page.id;
   expect(firstId).toBeGreaterThan(0);
   const edited = textComposerDocument('typed before reload');
-  // The parent has not rerendered its initial prop yet.
   send({ type: 'change', documentId: firstId, document: edited });
   page.id = 0;
   page.document = textComposerDocument('initial');
@@ -482,7 +461,6 @@ it.each([['ios', 'touch'], ['ios', 'focus'], ['android', 'touch'], ['android', '
 
   act(() => action === 'touch' ? bridge.onTouchStart() : ref.current?.focus());
   expect(bridge.mounts).toBe(3);
-  // More touches while the replacement loads must not restart it again.
   act(() => { bridge.onTouchStart(); bridge.onTouchStart(); });
   expect(bridge.mounts).toBe(3);
   send({ type: 'ready' });
@@ -584,9 +562,6 @@ it('restores a hidden dictation draft without focusing or losing its saved inser
   expect(ref.current?.getSelection('voice suffix')).toEqual({ start: 5, end: 5 });
 });
 
-// PR #9242 review: sending still accepts text, but a newly pasted image must
-// never reach the current send's attachment handoff. The previous suite tested
-// paste cancellation, not the page's sending-time attachment entry (unit).
 it.each([false, true])('keeps image paste behind the sending lock while text remains editable (sending=%s)', async (sending) => {
   bridge.writeImage.mockResolvedValue(undefined);
   bridge.deleteImage.mockResolvedValue(undefined);
@@ -615,9 +590,6 @@ it.each([false, true])('keeps image paste behind the sending lock while text rem
   }
 });
 
-// PR #9242 r4500543539, unit: the start event can precede Send while FileReader
-// finishes afterwards. Existing fixed-state tests missed both directions of the
-// state transition. A batch must keep its original accepted/rejected decision.
 it.each([true, false])('keeps the image batch acceptance from its start across a send transition (accepted=%s)', async (accepted) => {
   bridge.writeImage.mockResolvedValue(undefined);
   bridge.deleteImage.mockResolvedValue(undefined);
@@ -646,9 +618,6 @@ it.each([true, false])('keeps the image batch acceptance from its start across a
   expect(onPasteImagesLoadFailed).not.toHaveBeenCalled();
 });
 
-// PR #9242 r4500630852, unit: queue-save rejection after a subsequent edit must
-// recover the captured edit exactly once, including quote atoms, without taking
-// over a cancelled edit. Previous coverage only exercised successful queue saves.
 it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves queue-save failure drafts without duplicate recovery (%s)', (scenario) => {
   const submitted: ComposerDocument = { version: 1, nodes: [
     { type: 'text', text: 'submitted change' }, { type: 'quote', quote: { text: 'submitted quote' } },
@@ -677,7 +646,7 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, composerInputRef: ref, composerDocumentsEqual, composerDocumentHasContent,
     composerDocumentProjectedText, normalizeComposerDocument, applyComposerDocument,
   });
-  act(() => { restore(); restore(); }); // update rejection and outer catch can both restore.
+  act(() => { restore(); restore(); });
   const restored = source.getSnapshot().document;
   expect(composerDocumentRef.current).toEqual(restored);
   if (scenario === 'empty' || scenario === 'follow-up') {
@@ -698,10 +667,6 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
   }
 });
 
-// 2026-12-01 mobile send keyboard dismissal, unit: tapping Send on the new-task
-// screen while attachment/paste preparation is still in flight must blur and
-// dismiss the keyboard immediately, before async awaits settle. Previous code
-// only blurred right before navigation handoff.
 it('dismisses the new-task keyboard on Send before async preparation finishes', async () => {
   const blur = vi.fn();
   const dismiss = vi.fn();
@@ -761,10 +726,6 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   await running;
 });
 
-// 2026-12-01 mobile send keyboard dismissal, unit: tapping Send on the task
-// screen must dismiss the keyboard before attachment handoff/outbox awaits, while
-// still waiting for Android WebView flushDocument so IME composition is captured
-// before blur. Previous code blurred only after mobileDurableOutbox.add.
 it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only dismisses the task keyboard on the original Send before outbox handoff (%s)', async (editorKind) => {
   const dismiss = vi.fn();
   const nativeBlur = vi.fn();
@@ -790,8 +751,6 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     finishHandoff = () => reject(new Error('abort-after-check'));
   });
   const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
-  // #14888: execute the actual send before history or outbox handoff and
-  // observe the state that controls the task's pending archive hint.
   const taskAutoArchive = createGhostCardTaskAutoArchive();
   taskAutoArchive.enable(currentSession.id);
   taskAutoArchive.setArmed(currentSession.id, 'card', true);
@@ -868,7 +827,6 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     ? sendFn({ documentOverride: doc, messageEditResend: true })
     : sendFn();
   if (editorKind === 'android-webview') {
-    // Must not blur before WebView returns the IME composition snapshot.
     expect(webPage!.blur).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
     const requestId = webPage!.snapshot.mock.lastCall![0];

@@ -39,13 +39,11 @@ describe('SendButton launch and settle motion state', () => {
     const { rerender } = render(<SendButton disabled={false} onClick={onClick} />);
     const button = screen.getByRole('button');
 
-    // Click alone never launches optimistically before the turn actually starts streaming.
     fireEvent.pointerDown(button);
     fireEvent.click(button);
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(button.dataset.launchPhase).toBeUndefined();
 
-    // Once the accepted send starts streaming, depart launches and clears after 400ms.
     rerender(<SendButton disabled={false} isStreaming onClick={onClick} />);
     expect(button.dataset.launchPhase).toBe('depart');
     expect(button.className).not.toContain('opacity-40');
@@ -142,14 +140,12 @@ describe('SendButton launch and settle motion state', () => {
     const { rerender } = render(<SendButton disabled={false} onClick={vi.fn()} />);
     const button = screen.getByRole('button');
 
-    // 2x motion scale: depart CSS is 760ms, so 400ms must NOT truncate it.
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     act(() => {
       vi.advanceTimersByTime(400);
     });
     expect(button.dataset.launchPhase).toBe('depart');
 
-    // Still active at 750ms, clears at 780ms (760ms + 20ms buffer).
     act(() => {
       vi.advanceTimersByTime(350);
     });
@@ -159,7 +155,6 @@ describe('SendButton launch and settle motion state', () => {
     });
     expect(button.dataset.launchPhase).toBeUndefined();
 
-    // Settle scales to 1400ms at 2x motion scale.
     rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
     act(() => {
       vi.advanceTimersByTime(700);
@@ -170,7 +165,6 @@ describe('SendButton launch and settle motion state', () => {
     });
     expect(button.dataset.settling).toBeUndefined();
 
-    // animationend on composer-send-stop-reel-in clears streaming depart immediately.
     const animEndType = 'AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd';
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     expect(button.dataset.launchPhase).toBe('depart');

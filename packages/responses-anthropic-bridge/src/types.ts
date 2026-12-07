@@ -38,66 +38,33 @@ export interface AnthropicImageCodecOutput {
   mediaType: string;
 }
 
-/**
- * Host-owned image codec. The bridge owns limit policy and ordering, while the host
- * supplies the native decoder/encoder available in its runtime.
- */
 export interface AnthropicImageCodec {
   normalize(input: AnthropicImageCodecInput): Promise<AnthropicImageCodecOutput | null>;
 }
 
 export interface ResponsesAnthropicProviderConfig {
-  /** Anthropic-compatible base URL; the default endpoint is `/v1/messages`. */
   upstreamBase: string;
-  /** Optional exact endpoint path, for gateways that do not use `/v1/messages`. */
   requestPath?: string;
-  /**
-   * Request-policy mode only: API keys use the plain Messages contract, while
-   * Claude.ai OAuth needs Claude Code policy. Credential refresh is controlled
-   * independently by refreshHeaders.
-   */
   authMode?: 'api-key' | 'oauth';
-  /** Provider-owned headers. Never pass Codex/OpenAI OAuth headers here. */
   buildHeaders: () => Promise<Record<string, string>>;
-  /** One-shot provider credential refresh hook invoked only after an upstream 401/403. */
   refreshHeaders?: (
     info: ResponsesAnthropicAuthRetryInfo,
   ) => Promise<Record<string, string> | null>;
-  /** Rewrite the Responses wire model before sending it upstream. */
   rewriteModel?: (model: string) => string;
-  /** Default max_tokens because Anthropic requires it even when Responses omits it. */
   defaultMaxTokens?: number;
-  /** Whether this model family accepts `thinking: {type:"adaptive"}`. */
   supportsAdaptiveThinking?: (model: string) => boolean;
-  /** Whether the upstream accepts Anthropic thinking fields at all. */
   supportsThinking?: (model: string) => boolean;
-  /** Disable prompt cache breakpoints for a provider that does not implement them. */
   promptCaching?: boolean;
-  /** Native Anthropic endpoints support top-level automatic prompt caching. */
   automaticPromptCaching?: boolean;
-  /** Preserve Responses `strict` on tools only when the upstream Messages schema supports it. */
   strictTools?: boolean;
-  /** Optional native image codec; limits still apply when no codec is available. */
   imageCodec?: AnthropicImageCodec;
-  /** Called after a non-2xx response, before the translated error is returned. */
   onUpstreamError?: (info: ResponsesAnthropicErrorInfo) => void | Promise<void>;
-  /**
-   * Called once for the final upstream response — success or not — before the body
-   * is read or translated. Intermediate responses consumed by an internal retry
-   * (401/403 credential refresh, 413 image downscale) are not reported.
-   *
-   * Provider-agnostic response metadata only: the bridge does not interpret these
-   * headers. Best effort — the call is fire-and-forget and never blocks or fails
-   * the response, so a consumer must not rely on it for correctness.
-   */
   onUpstreamResponse?: (info: ResponsesAnthropicResponseInfo) => void | Promise<void>;
 }
 
 export interface ResponsesAnthropicResponseInfo {
   status: number;
-  /** Final upstream response headers. Iterating a Fetch `Headers` lowercases names. */
   responseHeaders: Headers;
-  /** Provider-owned request headers actually sent upstream for this attempt. */
   requestHeaders: Readonly<Record<string, string>>;
 }
 

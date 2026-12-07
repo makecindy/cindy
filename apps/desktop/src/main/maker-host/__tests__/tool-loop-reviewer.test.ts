@@ -11,9 +11,6 @@ import {
   scrubToolLoopEvidence,
 } from '../tool-loop-reviewer.js';
 
-/**
- * 合成测试桩:全部为编造值,运行时拼接,仓库里不出现任何凭证形态的字面量(凭证门要求)。
- */
 const join = (...parts: string[]): string => parts.join('');
 const fake = {
   anthropicKey: join('sk', '-ant-', 'api03-', 'q'.repeat(40)),
@@ -85,7 +82,6 @@ describe('tool loop reviewer', () => {
     for (const secret of secrets) expect(scrubbed).not.toContain(secret);
     expect(scrubbed).toContain('https://[REDACTED]@github.com/o/r.git');
     expect(scrubbed).toContain('aws configure set');
-    // 证据截断后只剩 BEGIN 的私钥块同样整段丢弃。
     const truncated = scrubToolLoopEvidence(`cat key\n${fake.pemHeader('OPENSSH')}\n${fake.pemBody}…(+900 chars)`);
     expect(truncated).toBe('cat key\n[REDACTED:private-key]');
   });
@@ -100,7 +96,6 @@ describe('tool loop reviewer', () => {
       ['export CUSTOM=Zq8x2Lr7Vb4Nc1Mw6Ks3Jd9Hf5Gt0Ye2Qa', 'Zq8x2Lr7Vb4Nc1Mw6Ks3Jd9Hf5Gt0Ye2Qa'],
     ];
     for (const [input, secret] of cases) expect(scrubToolLoopEvidence(input)).not.toContain(secret);
-    // 判断轮询所需的上下文保留:命令、路径与纯数字 ID 不被误删。
     const ci = 'gh api repos/xindong/torchlight2/actions/jobs/111650841547 --jq .status';
     expect(scrubToolLoopEvidence(ci)).toBe(ci);
     expect(scrubToolLoopEvidence('{"status":"in_progress","steps":["Build current game"]}'))
@@ -147,7 +142,6 @@ describe('tool loop reviewer', () => {
       ...request,
       evidence: [{
         ...request.evidence[0]!,
-        // 发送截断点(400)落在令牌中间:先截断只会留下认不出的前缀。
         input: `${'a'.repeat(370)} git push https://${token}@github.com/o/r.git`,
         output: `${'b'.repeat(385)} ${fake.slackToken} ${'c'.repeat(2_000)}`,
       }],
@@ -155,7 +149,6 @@ describe('tool loop reviewer', () => {
     expect(prompt).not.toContain(token.slice(0, 6));
     expect(prompt).not.toContain(fake.slackToken.slice(0, 6));
     expect(prompt).toContain('…(truncated)');
-    // 每段发送内容不超过 400 字符(加截断标记)。
     for (const line of prompt.split('\n').filter((l) => l.startsWith('input: ') || l.startsWith('output: '))) {
       expect(line.replace(/^(input|output): /, '').length).toBeLessThanOrEqual(400 + '…(truncated)'.length);
     }
@@ -227,7 +220,6 @@ describe('tool loop reviewer', () => {
     await expect(reviewer(request, { signal: new AbortController().signal })).resolves.toBe(expected);
   });
 
-  // 2026-10-27 游戏截图误停：此前复核只有工具摘要，缺目标/理由；新增文本同样必须脱敏。
   it('sends bounded user goals and public explanations as separate redacted evidence', async () => {
     const requestText = vi.fn(async (_prompt: string) => okResult('CONTINUE'));
     const reviewer = createToolLoopReviewer({ requestText });

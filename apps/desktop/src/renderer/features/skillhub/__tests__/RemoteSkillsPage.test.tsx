@@ -34,7 +34,6 @@ vi.mock('@/features/cc-agent/NewMakerDraftRoute', () => ({ NEW_MAKER_DRAFT_KEY: 
 vi.mock('@/lib/composerDraftStore', () => ({ plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn() }));
 vi.mock('@/state/newMakerDraft', () => ({ resetDraftWorkspaceTargets: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
-// Local detail rendering has separate coverage; keep its production controls/executor here.
 vi.mock('../SkillhubDetailView', async () => {
   const { useEffect, useState } = await import('react');
   const { useSkillhubTarget } = await import('../SkillhubTargetContext');
@@ -220,8 +219,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('full Skill Hub bound to the selected computer', () => {
-  // #15444, unit: a remote read error already has a computer-scoped notice.
-  // A shared Local-tab view must not add a misleading local-device scan failure.
   it('keeps remote read failures in the remote notice without a local scan error', async () => {
     const original = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (device, channel, args) => {
@@ -252,8 +249,6 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(requests('snapshot')[0][2][0].input).toEqual({ installedOnly: true });
     expect(mocks.localScan).not.toHaveBeenCalled();
   });
-  // A page fixed to a computer it already names (cloud settings) leaves out only the
-  // plain 「正在管理」 notice; offline still shows here.
   it('leaves the plain managing notice to the hosting page and keeps offline', async () => {
     const ui = render(page('B', true, true, true));
     await screen.findByText('Public skill');

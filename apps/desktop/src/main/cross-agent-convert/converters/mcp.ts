@@ -1,24 +1,3 @@
-/**
- * mcp converter: .mcp.json (Claude) ↔ .codex/config.toml [mcp_servers] (Codex)
- *
- * 双向 merge：按 server name (key) 已存在跳过，缺失追加。绝不覆盖现有 value。
- *
- * 数据形态参考：
- *   .mcp.json:
- *     { "mcpServers": { "<name>": { "command": "...", "args": [...], "env": {...} } } }
- *   config.toml:
- *     [mcp_servers.<name>]
- *     command = "..."
- *     args = [...]
- *     [mcp_servers.<name>.env]
- *     KEY = "VAL"
- *
- * 安全策略：
- *  - 目标文件不存在 → 创建新文件（仅含 merge 进去的 key）
- *  - 目标文件存在 → parse → merge 缺失 key → stringify 写回
- *  - parse 失败 → 整体放弃（不动用户文件），返回 failed
- */
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
@@ -65,7 +44,6 @@ async function readTomlIfExists(p: string): Promise<Record<string, unknown> | nu
 function extractMcpServersFromJson(json: unknown): McpServerMap {
   if (!json || typeof json !== 'object') return {};
   const obj = json as Record<string, unknown>;
-  // 标准 .mcp.json 形态：顶层 mcpServers 字段
   const ms = obj.mcpServers;
   if (ms && typeof ms === 'object' && !Array.isArray(ms)) return ms as McpServerMap;
   return {};
@@ -82,7 +60,6 @@ function isDisabled(server: McpServer): boolean {
   return server.disabled === true;
 }
 
-/** to-codex: merge JSON's mcpServers → TOML's [mcp_servers.*] */
 async function importJsonIntoToml(item: MigrationItem): Promise<ConvertOutcome> {
   const sourceJson = await readJsonIfExists(item.source);
   if (!sourceJson) return { status: 'skipped', detail: '源 .mcp.json 不存在' };
@@ -106,7 +83,7 @@ async function importJsonIntoToml(item: MigrationItem): Promise<ConvertOutcome> 
       skippedDisabled += 1;
       continue;
     }
-    if (name in mergedServers) continue; // key 已存在 → 跳过
+    if (name in mergedServers) continue;
     mergedServers[name] = server;
     added += 1;
   }
@@ -125,7 +102,6 @@ async function importJsonIntoToml(item: MigrationItem): Promise<ConvertOutcome> 
   return { status: 'success', detail: `新增 ${added} 个 server` };
 }
 
-/** to-claude: merge TOML's [mcp_servers.*] → JSON's mcpServers */
 async function importTomlIntoJson(item: MigrationItem): Promise<ConvertOutcome> {
   let sourceToml: Record<string, unknown> | null;
   try {

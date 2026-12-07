@@ -1,17 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：registerHostGhostMirrors（host-ghost-mirrors.ts）；验证全部 6 条
- *   S:mirror 同步通道的同步返回值、不可信来源静默空回退、账号切换清空/丢弃在途旧快照，
- *   以及 SSE 实时推送与并发全量 refresh 交错时的按切片版本防回退不变量。
- * - Bug／规则依据：docs/host/channel-coverage.md S·镜像设计（Host 经事件流推送、窗口同步回答缓存）
- *   及 client-mode-account-switch.md §8.6 换号清缓存隔离。
- * - 现有覆盖缺口：新模块，此前 6 条 S:mirror 通道在客户端模式下均未覆盖。
- * - 最小失败输入：不可信 frame 读 recommendations/unread 泄露内容；换号前已发出的 /api/ghosts/mirrors
- *   晚到覆盖新账号缓存；refresh 在途期间收到 ghosts:badge / ghosts:workdir-prefs-changed 推送，
- *   旧 refresh 返回后倒灌旧值。
- * - tier：unit（纯内存假 HostClient 与假 ipcMain，无网络无窗口）。
- */
-
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -120,7 +106,6 @@ describe('host ghost sync mirrors', () => {
     await mirrors.ready;
     expect(request).toHaveBeenCalledWith('/api/ghosts/mirrors');
 
-    // Trusted reads return hydrated mirror slices.
     expect(ipc.sendSync('ghosts:recommendations', true)).toEqual(snapshot.recommendations);
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: ['helper', 'alpha'] });
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({
@@ -146,7 +131,6 @@ describe('host ghost sync mirrors', () => {
       ready: true,
     });
 
-    // Untrusted renderer receives empty fallback on private content mirrors without throwing.
     expect(ipc.sendSync('ghosts:recommendations', false)).toEqual({
       ownerId: null,
       sources: [],
@@ -176,7 +160,6 @@ describe('host ghost sync mirrors', () => {
       ipcMain: ipc.ipcMain,
     });
 
-    // Account switch clears immediately before account A's fetch returns.
     owner = ownerB;
     expect(mirrors.updateOwner(owner)).toBe(true);
     expect(broadcasts).toEqual([{ unreadEntries: [], recentIds: [] }]);
@@ -191,7 +174,6 @@ describe('host ghost sync mirrors', () => {
     });
     await mirrors.ready;
 
-    // Account A's stale snapshot must never bleed through or broadcast after updating the owner.
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: [] });
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'secret-a')).toEqual({
@@ -201,7 +183,6 @@ describe('host ghost sync mirrors', () => {
     });
     expect(broadcasts).toHaveLength(1);
 
-    // Account B's broadcast-enabled refresh populates cleanly and notifies mounted windows.
     const refreshB = mirrors.refresh({ broadcast: true });
     second.resolve({
       ownerStamp: ownerB,
@@ -219,7 +200,6 @@ describe('host ghost sync mirrors', () => {
       { unreadEntries: [{ ghostId: 'plugin-b', summary: 'Hello B', at: 1000 }], recentIds: ['plugin-b'] },
     ]);
 
-    // Plain background refresh (without broadcast: true) refreshes cache silently without rebroadcasting.
     const quietRefresh = mirrors.refresh();
     third.resolve({
       ownerStamp: ownerB,
@@ -244,7 +224,6 @@ describe('host ghost sync mirrors', () => {
       ipcMain: ipc.ipcMain,
     });
 
-    // Live pushes arrive while initial snapshot fetch is still in flight.
     mirrors.applyPush('ghosts:recent-usage-changed', { ids: ['newer-plugin'] }, ownerA);
     mirrors.applyPush('ghosts:badge', { ghostId: 'newer-plugin', unread: true, summary: 'Live', at: 2000 }, ownerA);
     mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/proj/', disabled: ['disabled-new'] }, ownerA);
@@ -254,7 +233,6 @@ describe('host ghost sync mirrors', () => {
       auxiliaryModelLabel: 'Live Aux',
     }, ownerA);
 
-    // Stale initial snapshot resolves afterwards.
     initial.resolve({
       ownerStamp: ownerA,
       recentUsage: { ids: ['stale-plugin'] },
@@ -265,7 +243,6 @@ describe('host ghost sync mirrors', () => {
     });
     await mirrors.ready;
 
-    // Pushed slices retain live state.
     expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: ['newer-plugin'] });
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({
       entries: [{ ghostId: 'newer-plugin', summary: 'Live', at: 2000 }, { ghostId: 'stale-plugin', summary: 'Stale', at: 100 }],
@@ -281,14 +258,12 @@ describe('host ghost sync mirrors', () => {
     });
     expect(ipc.sendSync('ghosts:workdir-prefs', true, '/other')).toMatchObject({ disabled: ['other-plugin'] });
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'other-plugin')).toMatchObject({ config: { permissionMode: 'auto' } });
-    // Untouched slice still hydrated from the initial refresh.
     expect(ipc.sendSync('ghosts:builtin-status', true)).toEqual({
       builtinIds: ['builtin-from-refresh'],
       enterpriseIds: [],
       restorable: [],
     });
 
-    // Clearing a badge via SSE push removes it immediately.
     mirrors.applyPush('ghosts:badge', { ghostId: 'newer-plugin', unread: false }, ownerA);
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({
       entries: [{ ghostId: 'stale-plugin', summary: 'Stale', at: 100 }],
@@ -370,12 +345,9 @@ describe('host ghost sync mirrors', () => {
       mirrors: ALL_MIRRORS,
       ipcMain,
     });
-    // registerGhostIpc() runs later in production; its six listeners must be dropped.
     for (const channel of HOST_GHOST_MIRROR_CHANNELS) ipcMain.on(channel, () => undefined);
     for (const channel of HOST_GHOST_MIRROR_CHANNELS) expect(counts.get(channel), channel).toBe(1);
 
-    // The surviving errand listener answers from the cache: the legacy pin migration of the
-    // embedded handler (ghost-cindy-prefs.json -> ghost-errand-prefs.json) never runs.
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mirror-listener-'));
     try {
       const prefs = path.join(root, 'cindy-brain');
@@ -414,8 +386,6 @@ describe('host ghost sync mirrors', () => {
     await mirrors.ready;
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [{ ghostId: 'helper', summary: 'A private summary', at: 500 }] });
 
-    // The authoritative owner moved before updateOwner ran (auth:initialize path): the cache is
-    // still A's, so the synchronous read must answer nothing.
     owner = { ...ownerB };
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
 
@@ -423,7 +393,6 @@ describe('host ghost sync mirrors', () => {
     await mirrors.refresh();
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [{ ghostId: 'helper', summary: 'A private summary', at: 500 }] });
 
-    // Pushes during a boundary are dropped, and reads stay empty until the boundary settles.
     boundaryPending = true;
     mirrors.applyPush('ghosts:badge', { ghostId: 'other', unread: true, at: 900 }, ownerB);
     expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
@@ -443,7 +412,6 @@ describe('host ghost sync mirrors', () => {
       ipcMain: ipc.ipcMain,
     });
 
-    // Delayed snapshot: an unmaterialized cache is unknown, never an authoritative `{}`.
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({
       config: {}, auxiliaryModelLabel: null, ready: false,
     });
@@ -660,7 +628,6 @@ describe('host ghost sync mirrors', () => {
     expect(notified).toEqual([null]);
 
     await mirrors.refresh();
-    // The saved values stay visible, but the card must not save over a source it could not read.
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({
       config: { model: 'kept-model', providerId: 'openai' }, auxiliaryModelLabel: 'Aux', ready: false,
     });
@@ -669,7 +636,6 @@ describe('host ghost sync mirrors', () => {
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({
       config: { model: 'kept-model', providerId: 'openai' }, auxiliaryModelLabel: 'Aux', ready: true,
     });
-    // Editor unlocked again after the recovery snapshot.
     expect(notified).toEqual([null, null, null]);
   });
 
@@ -744,19 +710,16 @@ describe('host ghost sync mirrors', () => {
       ipcMain: ipc.ipcMain,
     });
     await mirrors.ready;
-    // A keyed push proves the plugin before the failing snapshot is requested.
     mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo', config: { model: 'push-model' } }, ownerA);
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({
       config: { model: 'push-model' }, ready: true,
     });
 
-    // The whole snapshot then reports an unreadable legacy source; that proof is older.
     await mirrors.refresh();
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({
       config: { model: 'push-model' }, auxiliaryModelLabel: 'Aux', ready: false,
     });
 
-    // Only a keyed push that arrives after the failed snapshot may re-publish readiness.
     mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo', config: { model: 'recovered-model' } }, ownerA);
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({
       config: { model: 'recovered-model' }, auxiliaryModelLabel: 'Aux', ready: true,
@@ -791,7 +754,6 @@ describe('host ghost sync mirrors', () => {
       errandPrefs: { byGhostId: { demo: { model: 'stale-during-boundary' } }, auxiliaryModelLabel: 'stale' },
     });
     await mirrors.ready;
-    // The whole response arrived while the app session was between owners: nothing was absorbed.
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({
       config: {}, auxiliaryModelLabel: null, ready: false,
     });

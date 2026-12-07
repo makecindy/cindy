@@ -95,23 +95,12 @@ export interface RegisterSkillhubIpcOptions {
   getMaker: () => Maker;
   getManagedSkillRoots: () => readonly string[];
   getBuiltInSkills?: () => readonly BuiltInSkillDescriptor[];
-  /**
-   * Joins the shared Skill preparation (built-in bundle and shared links) before a scan reads
-   * them. Startup only warms it up in the background, and that pass is rejected while a saved
-   * owner is still being restored.
-   */
   prepareSharedSkills?: () => Promise<void>;
   getAllowedProjectRoots: (requestedAliases?: Map<string, string>) => Promise<readonly string[]>;
   marketService?: SkillhubMarketService;
   publishService?: SkillPublishService;
 }
 
-/**
- * Registers all SkillHub IPC channels.
- *
- * The handler bodies delegate to scanner/publish/install/market services; this
- * file is the Electron boundary for renderer calls and progress broadcasts.
- */
 export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   const marketService = options.marketService ?? createDesktopSkillhubMarketService();
   const localImportGrants = new Map<string, LocalImportGrant>();
@@ -128,7 +117,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
-        try { win.webContents.send('skillhub:local-state-changed'); } catch { /* Window closed. */ }
+        try { win.webContents.send('skillhub:local-state-changed'); } catch { }
       }
     }
   };
@@ -302,7 +291,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         forceReload: true,
       });
     } catch (err) {
-      // 安装 / 卸载已经成功落盘，缓存刷新失败不能反向把文件操作标成失败。
       log.warn('[skillhub:project-skill-cache] Codex refresh failed:', {
         workingDir,
         error: err instanceof Error ? err.message : String(err),
@@ -317,7 +305,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       try {
         if (isTrustedAppRendererWindow(win)) win.webContents.send('skillhub:publish-progress', stampedPayload);
       } catch {
-        // Window teardown can race with background scan reconciliation.
       }
     }
   };
@@ -326,7 +313,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       try {
         if (!win.isDestroyed()) win.webContents.send('skillhub:usage-analytics-refreshed', {});
       } catch {
-        // 窗口关闭和后台索引完成可能竞态，忽略即可。
       }
     }
   };
@@ -390,9 +376,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       });
   };
 
-  // ── SkillHub: 扫盘 + 商店 manifest 合并 ───────────────────────────────────
-  // v0.7 起 agent-customization 发现 (~/.claude 扫盘 / codex RPC) 由 maker-core 完成,
-  // 本 handler 只负责 join registry / 补 SkillhubSkill 字段 (id / projectHash)。
   ipcMain.handle(
     'skillhub:scan',
     async (
@@ -403,8 +386,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       ensureScanGrantCleanup(event);
       const scanGeneration = (scanGenerationBySender.get(event.sender.id) ?? 0) + 1;
       scanGenerationBySender.set(event.sender.id, scanGeneration);
-      // A new scan attempt supersedes the previous snapshot immediately. If
-      // discovery fails, stale paths must not remain authorized.
       scannedSkillRootsBySender.delete(event.sender.id);
       localSkillsBySender.delete(event.sender.id);
       try {
@@ -464,9 +445,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // Read a single .md's markdown body (frontmatter stripped) for the detail
-  // view. Path validation lives in the scanner module to keep this channel
-  // from devolving into a generic file-read API.
   ipcMain.handle(
     'skillhub:read-skill',
     async (event, params: { mdPath: string }) => {
@@ -479,9 +457,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // Lazy-list children of a subfolder inside a skill. The FILES panel only
-  // ships a one-level-deep listing in the scan result; expanding a folder
-  // calls back into here for its contents.
   ipcMain.handle(
     'skillhub:list-children',
     async (event, params: { dirPath: string }) => {
@@ -494,8 +469,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // Read a sibling file inside a skill folder for in-pane preview. Used
-  // when the user clicks a non-SKILL.md file in the FILES list.
   ipcMain.handle(
     'skillhub:read-sibling-file',
     async (event, params: { filePath: string }) => {
@@ -508,11 +481,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // ── v0.2.2: in-app md edit ──────────────────────────────────────────────
-  // read-raw returns the file verbatim (frontmatter intact) so the editor
-  // can round-trip without losing YAML. Path whitelist covers all three
-  // kinds (skills / commands / agents) since the editor is opened on a
-  // .md across kind boundaries.
   ipcMain.handle(
     'skillhub:read-raw',
     async (event, params: { filePath: string }) => {
@@ -524,25 +492,17 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       });
     },
   );
-  // write-file: atomic tmp+rename, file-must-exist (no creation), 1MB cap,
-  // realpath check defends against symlink-out-of-tree. See scanner module.
   ipcMain.handle(
     'skillhub:write-file',
     async (event, params: { filePath: string; content: string }) => {
       const grant = await findScannedSkillGrant(event, params.filePath);
       if (!grant) return scanGrantDenied();
-      // The scan grant is the durable attestation for the exact immutable
-      // version shown to this renderer. The active manifest may have advanced
-      // since the scan, so re-checking only the current descriptors is unsafe.
       if (grant.builtIn || isBuiltInSkillPath(params.filePath)) {
         return { success: false, error: 'Cindy built-in Skills are read-only' };
       }
       return writeSkillFile(params);
     },
   );
-  // validate-frontmatter: 解析+校验 .md frontmatter,返回 issues 列表。
-  // 放在 main 是为了避免 renderer 打包 gray-matter (Rollup 会对其 eval 报警),
-  // 同时统一 main/renderer 的 YAML 解析行为,防止之前出现过的浏览器/Node 差异。
   ipcMain.handle(
     'skillhub:validate-frontmatter',
     async (_event, params: { content: string; kind: MdKind }) => {
@@ -553,9 +513,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       }
     },
   );
-  // rename-local: 改名整个 skill (目录名 + SKILL.md frontmatter `name`)。
-  // 用于"市场名字撞车,本地需改名再发布"流程。返回新的 absolutePath,调用方
-  // 拿去走 publish 即可。失败时盘上已回滚到原状态。
   ipcMain.handle(
     'skillhub:rename-local',
     async (event, params: { absolutePath: string; newName: string }) => {
@@ -569,10 +526,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       if (!canMutate()) return { success: false, error: 'Skill mutation context changed' };
       const result = await renameLocalSkill(params, canMutate);
       if (result.success) {
-        // The publish dialog intentionally continues with the renamed path.
-        // Carry forward the exact non-built-in grant that authorized the
-        // rename so publish can remain fail-closed without forcing a rescan
-        // between the two operations.
         const renamedRoot = resolveExistingSkillPathForGrant(result.newAbsolutePath);
         if (!renamedRoot) {
           return { success: false, error: 'Skill was renamed; refresh the Skill list and retry' };
@@ -584,11 +537,9 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // ── SkillHub market broker IPC ───────────────────────────────────────────
   ipcMain.handle(
     'skillhub:sync',
     async (event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
-      // Stop dispatching hub batches once the asking window is gone.
       const controller = new AbortController();
       const cancel = () => controller.abort();
       event.sender.once('destroyed', cancel);
@@ -732,7 +683,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 读取已发布 skill 的可见对象(共享团队 + 可见部门),编辑可见范围弹窗回显用
   ipcMain.handle(
     'skillhub:get-published-visibility',
     async (_event, { name }: { name: string }) => {
@@ -744,7 +694,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 拉当前用户所属一级部门（PublishDialog 打开前触发，按需获取）
   ipcMain.handle(
     'skillhub:get-my-depts',
     async () => {
@@ -764,13 +713,10 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // Market 分类列表 — 若 broker / 网络不可用，降级空数组
   ipcMain.handle(
     'skillhub:list-categories',
     async (_event, params?: { scope?: 'market' | 'team'; includeEmpty?: boolean }) => {
       try {
-        // Renderer payload is untrusted: only the two catalog scopes are valid,
-        // and an absent/invalid value keeps the historical market behavior.
         const scope = params?.scope === 'team' ? 'team' : 'market';
         return await marketService.listCategories(scope, params?.includeEmpty !== false);
       } catch (err) {
@@ -781,7 +727,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 拉当前用户所属团队列表（PublishDialog 选多团队可见时触发）
   ipcMain.handle(
     'skillhub:list-user-teams',
     async () => {
@@ -795,7 +740,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 查询发布后的安全扫描状态（renderer 轮询用）
   ipcMain.handle(
     'skillhub:get-scan-status',
     async (event, params: unknown) => {
@@ -842,7 +786,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     try {
       result = await comparePublishedSkill(record.skill, marketService, params.includeDiff);
     } catch (error) {
-      // Local filesystem/identity/manifest failures must not throttle unrelated skills.
       const serviceFailure = error instanceof ServerApiError
         && (error.statusCode === 0 || error.statusCode === 408 || error.statusCode === 429 || error.statusCode >= 500);
       result = { status: 'unavailable', ...(serviceFailure ? { reason: 'service' as const } : {}) };
@@ -859,9 +802,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     return result;
   });
 
-  // 计算本地 skill 文件夹 hash（进入 DetailView 时触发）
-  // 返回 hash + manifest（文件清单 + 各自 sha256），manifest 用于 renderer 端
-  // 排查"我没改但 dirty" — 直接 console.table 即可看到本地参与 hash 的全部文件。
   ipcMain.handle(
     'skillhub:get-folder-hash',
     async (_event, { absolutePath }: { absolutePath: string }) => {
@@ -875,8 +815,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 计算本地 skill 与上次发布快照的文件级 diff（点击 dirty banner 触发）
-  // hasSnapshot=false 表示本地无快照(历史已发布或换机器),UI 显示提示
   ipcMain.handle(
     'skillhub:get-snapshot-diff',
     async (_event, { absolutePath, name }: { absolutePath: string; name: string }) => {
@@ -890,8 +828,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 仅查 snapshot 是否存在 — DetailView 状态机判断"hash 不一致但本地无快照"用,
-  // 一次 fs.stat,比上面的 diff IPC 轻得多,适合每次进 detail 都打。
   ipcMain.handle(
     'skillhub:has-snapshot',
     (_event, { name }: { name: string }) => {
@@ -899,8 +835,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 读取单个 skill 的本地真实使用表现。只返回派生统计;原始 transcript 内容仍留在
-  // Claude/Codex 自己的 JSONL 文件里,不复制进 Cindy DB。
   ipcMain.handle(
     'skillhub:get-usage-summary',
     async (event, { name, mdPath }: { name: string; mdPath?: string }) => {
@@ -935,7 +869,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 生成 skill 诊断会话首条消息。只返回统计摘要和 transcript 索引,不复制原始对话内容。
   ipcMain.handle(
     'skillhub:get-usage-diagnosis-context',
     async (event, { name, mdPath }: { name: string; mdPath?: string }) => {
@@ -970,7 +903,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 发布 skill（renderer 点"发布"按钮时触发）
   ipcMain.handle(
     'skillhub:publish',
     async (event, params: PublishParams) => {
@@ -997,13 +929,11 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 取消当前发布（renderer 点"取消"时触发）
   ipcMain.handle('skillhub:cancel-publish', () => {
     publishService.cancel();
     return { success: true };
   });
 
-  // ── Local import (zip / SKILL.md) ────────────────────────────────────────
   ipcMain.handle('skillhub:pick-destination', async (event, ...args) => {
     assertTrustedAppRendererEvent(event);
     const parent = BrowserWindow.fromWebContents(event.sender);
@@ -1101,8 +1031,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // ── Market install / uninstall / cancel ──────────────────────────────────
-  // install：异步流程，进度通过 skillhub:install-progress 推。返回值是终态。
   ipcMain.handle(
     'skillhub:install',
     async (event, params: import('./installService.desktop').InstallParams) => {
@@ -1129,7 +1057,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // 取消正在进行的 install（按 name 索引）
   ipcMain.handle(
     'skillhub:cancel-install',
     (_event, { name }: { name: string }) => {
@@ -1167,7 +1094,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     return { cindyEnabled: params.enabled };
   });
 
-  // Main resolves the exact scanned entity; no arbitrary renderer path deletion.
   ipcMain.handle(
     'skillhub:uninstall',
     async (event, { absolutePath, skillId }: { absolutePath: string; skillId?: string }) => {
@@ -1181,8 +1107,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       if (!parent || parent.isDestroyed() || uninstallConfirmations.has(event.sender.id)) {
         throwIpcError('PRECONDITION_FAILED', 'Skill confirmation is unavailable');
       }
-      // Renderer confirmation is not authorization. Only this native decision
-      // approves the Main-scanned entity, and navigation/owner changes revoke it.
       uninstallConfirmations.add(event.sender.id);
       let response: number;
       try {
@@ -1214,7 +1138,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         () => approvalCurrent()
           && !isPluginManagedSkillPath(target.sourcePath, options.getManagedSkillRoots()));
       if (!result.success) {
-        // A failed trash/preparation can still leave durable rollback work.
         broadcastLocalChange();
         throwIpcError('INTERNAL', 'Could not move Skill to the trash; retry');
       }
@@ -1244,13 +1167,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     return { complete };
   });
 
-  // ── SkillHub Registry: 一次性回填 authorId 到本地 install 记录 ──
-  // 历史遗留:之前的 publish 流程在源目录无 install 记录时不会主动新建,
-  // 导致用户在 ~/.claude/skills/* 手写 + 直接 publish 的 skill 没有 registry,
-  // sidebar 的 "已安装位置" 会空。新版 publish 已经会 addInstall,这个 IPC
-  // 用来一次性补齐历史数据。
-  // 输入由 renderer 提供 server 权威 authorId,main 只负责落盘。
-  // 已有记录但 authorId 不一致(老 manifest 缺字段或换 server 用户体系)→ 覆盖刷新。
   ipcMain.handle(
     'skillhub:reconcile-mine-registry',
     async (
@@ -1265,7 +1181,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  // ── SkillHub Registry IPC（v0.6 重构新增） ────────────────────────────────
   ipcMain.handle(
     'skillhub:registry:get-by-name',
     async (_event, { name }: { name: string }) => {
