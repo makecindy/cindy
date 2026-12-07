@@ -319,6 +319,25 @@ export function TeammatesSection() {
   const menuPointerDownRef = useRef(false);
   const menuRestoreFocusRef = useRef(true);
   const sidebarRef = useRef<HTMLDivElement | null>(null);
+  const viewStyleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const buddySetNameOpenerRef = useRef<HTMLElement | null>(null);
+  // Keep the dialog instance across close so Radix can run onCloseAutoFocus;
+  // switch keys only when a different naming request opens.
+  const buddySetNameDialogKeyRef = useRef('none');
+  if (buddySetNameRequest) buddySetNameDialogKeyRef.current = buddySetNameRequest.buddySetId;
+  const openBuddySetNameDialog = (request: BuddySetNameRequest, opener?: HTMLElement | null) => {
+    const active = document.activeElement;
+    buddySetNameOpenerRef.current = opener ?? (active instanceof HTMLElement ? active : null);
+    setBuddySetNameRequest(request);
+  };
+  const restoreBuddySetNameFocus = (event: Event) => {
+    const opener = buddySetNameOpenerRef.current;
+    const target = opener?.isConnected ? opener : sidebarRef.current;
+    if (!target) return;
+    event.preventDefault();
+    target.focus({ preventScroll: true });
+    buddySetNameOpenerRef.current = null;
+  };
   const previousSelectedGroupRef = useRef(groups.find(group => group.id === selectedGroupId));
   const pendingArchiveFocusRef = useRef<{ groupId: string; archived: boolean; origin: HTMLElement | null } | null>(null);
 
@@ -1237,7 +1256,7 @@ export function TeammatesSection() {
   };
 
   return (
-    <div ref={sidebarRef} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
+    <div ref={sidebarRef} tabIndex={-1} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
       {renderContextMenu('remote', menuRemoteBot ? remoteBotKey(menuRemoteBot) : '', menuRemoteBot && (() => {
         const route = `/bots/remote/${encodeURIComponent(menuRemoteBot.deviceId)}/${encodeURIComponent(menuRemoteBot.id)}`;
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
@@ -1316,7 +1335,7 @@ export function TeammatesSection() {
           <BotCreateMenu variant="header" />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Tip text={t('ccAgent.sidebar.viewStyle')} side="bottom">
+              <Tip text={t('ccAgent.sidebar.viewStyle')} side="bottom" ref={viewStyleTriggerRef}>
                 <button type="button" aria-label={t('ccAgent.sidebar.viewStyle')} className={HEADER_ICON_BUTTON_CLASS}>
                   {viewMode === 'icons' ? <CircleUserRound size={13} /> : <LayoutList size={13} />}
                 </button>
@@ -1330,7 +1349,7 @@ export function TeammatesSection() {
                   {viewMode === mode && <Check size={15} className="ml-auto" />}
                 </DropdownMenuItem>
               ))}
-              <DropdownMenuItem onSelect={() => setBuddySetNameRequest(newBuddySetRequest())}
+              <DropdownMenuItem onSelect={() => openBuddySetNameDialog(newBuddySetRequest(), viewStyleTriggerRef.current)}
                 disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
                 {buddySetText.new}
               </DropdownMenuItem>
@@ -1528,8 +1547,8 @@ export function TeammatesSection() {
             buddySets={buddySets}
             renderEntry={renderChatEntry}
             onChange={updateBuddySets}
-            onNewSet={() => setBuddySetNameRequest(newBuddySetRequest())}
-            onRename={(buddySetId, name) => setBuddySetNameRequest({ kind: 'rename', buddySetId, name })}
+            onNewSet={(opener) => openBuddySetNameDialog(newBuddySetRequest(), opener)}
+            onRename={(buddySetId, name, opener) => openBuddySetNameDialog({ kind: 'rename', buddySetId, name }, opener)}
           />
         </div> : null}
         {roster.visible.length === 0 && roster.hidden.length === 0 && archivedBots.length === 0 && remoteBots.length === 0 && visibleGroups.length === 0 ? (
@@ -1614,7 +1633,7 @@ export function TeammatesSection() {
       </div>
       </SectionCollapse>
       <BuddySetNameDialog
-        key={buddySetNameRequest?.buddySetId ?? 'none'}
+        key={buddySetNameDialogKeyRef.current}
         open={buddySetNameRequest !== null}
         initialName={buddySetNameRequest?.kind === 'rename' ? buddySetNameRequest.name : ''}
         failure={buddySetNameRequest ? buddySetNameFailure : null}
@@ -1626,6 +1645,7 @@ export function TeammatesSection() {
           setBuddySetNameRequest(null);
         }}
         onSubmit={submitBuddySetName}
+        onCloseAutoFocus={restoreBuddySetNameFocus}
       />
       <BotDeleteDialog
         bot={deleteTarget}

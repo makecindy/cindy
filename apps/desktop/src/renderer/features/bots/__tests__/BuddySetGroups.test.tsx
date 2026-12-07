@@ -10,8 +10,8 @@
  * - tier:unit(jsdom,真实组件 + UI 替身),纯同步、无真实等待。
  * - 实测耗时:单独运行本文件,不另开重复文件。
  */
-import type { ReactNode } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useRef, useState, type ReactNode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import {
   assignBuddyToSet,
@@ -44,7 +44,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuSeparator: () => <hr />,
 }));
 
-import { BuddySetGroups, labelAmbiguousBuddySetCandidates, toBuddySetRosterItem } from '../BuddySetGroups';
+import { BuddySetGroups, BuddySetNameDialog, labelAmbiguousBuddySetCandidates, toBuddySetRosterItem } from '../BuddySetGroups';
 
 it('exposes buddy-set membership through controlled checkbox menu items', () => {
   let state: BuddySetsState = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
@@ -141,4 +141,81 @@ it('labels only ambiguous device-level buddy candidates', () => {
   expect(deviceLabel).toHaveBeenCalledTimes(2);
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-a', name: 'Mac' });
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-b', name: 'Studio' });
+});
+
+/**
+ * 测试价值(本轮新增命名弹窗关闭生命周期用例)
+ * - 生产入口与可观察结果:BuddySetNameDialog 在 CJK 输入法用 Escape 取消候选时保留弹窗与草稿,
+ *   普通 Escape 仍关闭;每次关闭都把焦点还给打开弹窗的侧栏控件。
+ * - Bug／规则依据:PR #11701 的两条 P2 review thread r4822327943 / r4822327958;
+ *   DESIGN.md §6 的标准控件与键盘可达性,BotGroupCreateDialog / BotRosterView 既有同类做法。
+ * - 现有覆盖缺口:已有命名用例只验证保存、取消与失败反馈,没有输入法 Escape 或焦点回收。
+ * - 最小失败输入:聚焦 opener 后打开新建/重命名弹窗,分别以 isComposing / keyCode 229 / 普通 Escape
+ *   触发键盘关闭,再用 Cancel、Escape、Submit 三条关闭路径检查 document.activeElement。
+ * - tier:unit(jsdom,真实 Radix Dialog + 标准控件),纯同步、无真实等待,沿用本文件避免新增文件。
+ * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+ */
+function NameDialogHarness({ initialName = '' }: { initialName?: string }) {
+  const [open, setOpen] = useState(false);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  return <>
+    <button ref={openerRef} type="button" onClick={() => setOpen(true)}>opener</button>
+    <BuddySetNameDialog
+      open={open}
+      initialName={initialName}
+      onOpenChange={setOpen}
+      onSubmit={() => setOpen(false)}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        openerRef.current?.focus({ preventScroll: true });
+      }}
+    />
+  </>;
+}
+
+it.each([
+  { label: 'isComposing', isComposing: true },
+  { label: 'keyCode 229', keyCode: 229 },
+])('keeps the naming draft while Escape only cancels IME composition ($label)', async (flags) => {
+  const { label: _, ...keyFlags } = flags;
+  const view = render(<NameDialogHarness />);
+  const opener = screen.getByRole('button', { name: 'opener' });
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole('dialog');
+  const input = screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: 'Writers' } });
+
+  fireEvent.keyDown(dialog, { key: 'Escape', ...keyFlags });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(input.value).toBe('Writers');
+
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  view.unmount();
+});
+
+it.each(['create', 'rename'] as const)('restores focus to the opener after every %s close path', async (kind) => {
+  for (const mode of ['cancel', 'escape', 'submit'] as const) {
+    const view = render(<NameDialogHarness initialName={kind === 'rename' ? 'Trio' : ''} />);
+    const opener = screen.getByRole('button', { name: 'opener' });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByRole('dialog');
+    const input = screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+
+    if (mode === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.cancel/ }));
+    } else if (mode === 'escape') {
+      await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }); });
+    } else {
+      fireEvent.click(screen.getByRole('button', {
+        name: kind === 'rename' ? /bots\.buddySets\.saveAction/ : /bots\.buddySets\.createAction/,
+      }));
+    }
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    view.unmount();
+  }
 });

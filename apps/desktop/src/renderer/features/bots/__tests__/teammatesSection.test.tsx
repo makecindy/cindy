@@ -1703,6 +1703,31 @@ describe('buddy-set persistence feedback', () => {
     expect(changes[1]!(emptyBuddySets()).sets[0]?.name).toBe('Writers');
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
+
+  /**
+   * 测试价值(本轮新增命名弹窗焦点回收用例)
+   * - 生产入口与可观察结果:TeammatesSection 从段头视图菜单打开命名弹窗,取消后焦点回到该段头按钮,
+   *   而不是落到 body。
+   * - Bug／规则依据:PR #11701 的 P2 review thread r4822327958;DESIGN.md §6 键盘可达性。
+   * - 现有覆盖缺口:已有命名用例只验证请求撤销与弹窗内失败反馈,不验证段头菜单 opener 的焦点回收。
+   * - 最小失败输入:聚焦视图菜单按钮 → 新建伙伴集 → Cancel 关闭。
+   * - tier:unit(jsdom,真实侧栏组件 + hook 替身),纯同步、无真实等待,沿用本文件避免新增文件。
+   * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+   */
+  it('returns focus to the view-style opener after closing the buddy-set naming dialog', async () => {
+    await renderSidebar();
+    const opener = screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' });
+    await act(async () => { opener.focus(); });
+    await act(async () => { fireEvent.keyDown(opener, { key: 'Enter' }); });
+    const newSet = await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ });
+    await act(async () => { fireEvent.click(newSet); });
+    const dialog = await screen.findByRole('dialog');
+    expect(document.activeElement).not.toBe(opener);
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: /bots\.buddySets\.cancel/ }));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
 });
 
 it('opens local, remote and icon-strip teammates in a new window on primary-mod click, middle click, and context menu', async () => {

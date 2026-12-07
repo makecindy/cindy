@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { ChevronDown, ChevronRight, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -126,12 +126,13 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
   buddySets: BuddySetsState;
   renderEntry: (entry: T) => React.ReactNode;
   onChange: (change: (current: BuddySetsState) => BuddySetsState) => void;
-  onNewSet: () => void;
-  onRename: (buddySetId: string, name: string) => void;
+  onNewSet: (opener: HTMLElement | null) => void;
+  onRename: (buddySetId: string, name: string, opener: HTMLElement | null) => void;
 }) {
   const { t } = useTranslation();
   const copy = buddySetCopy(t);
   const buddies = useMemo(() => candidates.filter((item) => item.kind === 'buddy'), [candidates]);
+  const actionTriggers = useRef(new Map<string, HTMLButtonElement>());
   if (groups.length === 0) return null;
 
   return (
@@ -159,7 +160,11 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
               </button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Tip text={actionsLabel} side="bottom">
+                  <Tip text={actionsLabel} side="bottom" ref={(node) => {
+                    const trigger = node instanceof HTMLButtonElement ? node : null;
+                    if (trigger) actionTriggers.current.set(set.buddySetId, trigger);
+                    else actionTriggers.current.delete(set.buddySetId);
+                  }}>
                     <button
                       type="button"
                       aria-label={actionsLabel}
@@ -202,11 +207,13 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                       })}
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
-                  <DropdownMenuItem onSelect={() => onRename(set.buddySetId, set.name)}>
+                  <DropdownMenuItem onSelect={() => onRename(set.buddySetId, set.name,
+                    actionTriggers.current.get(set.buddySetId) ?? null)}>
                     <Pencil size={14} className="mr-2" />
                     {copy.rename}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={onNewSet} disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
+                  <DropdownMenuItem onSelect={() => onNewSet(actionTriggers.current.get(set.buddySetId) ?? null)}
+                    disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
                     <Plus size={14} className="mr-2" />
                     {copy.new}
                   </DropdownMenuItem>
@@ -239,13 +246,15 @@ export interface BuddySetNameDialogFailure {
   retryLabel: string;
 }
 
-export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, onSubmit }: {
+export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, onSubmit, onCloseAutoFocus }: {
   open: boolean;
   initialName: string;
   /** A local read/write failure stays visible and actionable inside the modal. */
   failure?: BuddySetNameDialogFailure | null;
   onOpenChange: (open: boolean) => void;
   onSubmit: (name: string) => boolean | void;
+  /** The controlled dialog has no trigger, so the caller restores the opener. */
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useTranslation();
   const copy = buddySetCopy(t);
@@ -253,18 +262,23 @@ export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, o
   // The caller keeps a stable key for "new", so remounting is not enough to
   // clear the previous draft: reset it whenever a new request opens.
   useEffect(() => { if (open) setName(initialName); }, [open, initialName]);
-  if (!open) return null;
   const save = () => {
     const trimmed = name.trim();
     if (trimmed) onSubmit(trimmed);
   };
   return (
-    <Dialog.Root open onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-[70]" />
         <Dialog.Content
           className="modal-panel fixed inset-0 z-[71] m-auto flex h-fit max-h-[85vh] w-[min(400px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
           onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            // Escape during CJK composition only cancels the candidate; the
+            // naming draft and its pending request must stay open.
+            if (event.isComposing || event.keyCode === 229) event.preventDefault();
+          }}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
             {initialName ? copy.renameTitle : copy.createTitle}

@@ -173,7 +173,7 @@ describe('伙伴集菜单在最小窗口内的可达性', () => {
   // guard tier (this file is in scripts/test-workspaces.config.mjs's allowlist).
   it('集头动作图标带可见 Tip,折叠按钮与动作入口的可访问名称都保留集名', () => {
     expect(buddySetGroupsSource).toContain('const actionsLabel = `${set.name}, ${copy.actions}`;');
-    expect(buddySetGroupsSource).toContain('<Tip text={actionsLabel} side="bottom">');
+    expect(buddySetGroupsSource).toMatch(/<Tip text=\{actionsLabel\} side="bottom" ref=\{/);
     expect(buddySetGroupsSource).toContain('aria-label={actionsLabel}');
     expect(buddySetGroupsSource).not.toContain('aria-label={copy.actions}');
     expect(buddySetGroupsSource).toContain('aria-label={`${set.name}, ${collapsed ? copy.expand : copy.collapse}`}');
