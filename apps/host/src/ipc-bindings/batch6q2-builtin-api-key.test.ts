@@ -359,7 +359,10 @@ for (const mode of ['client', 'embedded']) {
     if (proxy) {
       const routed = registerHostIpcProxies({
         ipcMain: ipcMain as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'], proxy, entries: HOST_IPC_FAMILIES['builtin-api-key'],
-        admit: { 'trusted-app-renderer': event => assert.equal(event, fromWindow) },
+        admit: {
+          'trusted-app-renderer': event => assert.equal(event, fromWindow),
+          'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+        },
       });
       claimProxiedChannels(ipcMain, () => {}, routed);
     }

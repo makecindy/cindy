@@ -61,7 +61,7 @@ test('one channel changing between two generations changes exactly its own doc l
   // A → C-两段式 and A → contract each rewrite one line in place; totals moved, the doc did not.
   for (const after of [
     render(base.map((r) => (r.channel === 'maker:schedule:export' ? { ...r, gui: ['dialog'] } : r))),
-    render(base, new Set(['zeta:read'])),
+    render(base, new Set(['invoke:zeta:read'])),
   ]) {
     assert.equal(after.length, before.length);
     const diff = changed(after);
@@ -73,7 +73,7 @@ test('one channel changing between two generations changes exactly its own doc l
   const index = added.findIndex((line) => line.includes('`maker:schedule:pause`'));
   assert.deepEqual([...added.slice(0, index), ...added.slice(index + 1)], before);
 });
-const contract = new Set(['local-db:sessions:list']);
+const contract = new Set(['invoke:local-db:sessions:list']);
 const owner = (registration, within = contract) => {
   const { category, sub } = classify(registration, within);
   return sub ? `${category}:${sub}` : category;
@@ -82,6 +82,19 @@ const owner = (registration, within = contract) => {
 test('classifies contract and client-mode channels before ownership', () => {
   assert.equal(owner({ channel: 'local-db:sessions:list', file: main('localDb/ipc/sessions.ts') }), 'contract');
   assert.equal(owner({ channel: 'host-client:retry', file: main('bootstrap-electron.ts'), enclosing: 'installHostClientMode' }), 'client');
+});
+
+test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
+  const workdir = { channel: 'ghosts:workdir-prefs', file: main('cindy-brain/index.ts') };
+  const focused = { channel: 'ghosts:session-focused', file: main('cindy-brain/sessionFocusIpc.ts') };
+  const list = { channel: 'ghosts:list', file: main('cindy-brain/index.ts') };
+  const proxied = new Set(['invoke:ghosts:workdir-prefs', 'event:ghosts:session-focused', 'sync:ghosts:list']);
+  assert.equal(owner({ ...workdir, kind: 'invoke' }, proxied), 'contract');
+  assert.equal(owner({ ...workdir, kind: 'event', sync: true }, proxied), 'S:mirror');
+  assert.equal(owner({ ...focused, kind: 'event' }, proxied), 'contract');
+  assert.notEqual(owner({ ...focused, kind: 'invoke' }, proxied), 'contract');
+  assert.equal(owner({ ...list, kind: 'event', sync: true }, proxied), 'contract');
+  assert.notEqual(owner({ ...list, kind: 'event' }, proxied), 'contract');
 });
 
 test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
@@ -319,9 +332,12 @@ test('every Host IPC registry entry resolves to a literal channel the contract c
     values.push(...result.values);
   }
   for (const channel of ['maker:session-background-tasks:list', 'maker:side-chat:list:v1']) {
-    assert.ok(values.includes(channel), `missing ${channel}`);
+    assert.ok(values.includes(`invoke:${channel}`), `missing ${channel}`);
     assert.equal(owner({ channel, file: main('maker-ipc/register.ts') }, new Set(values)), 'contract');
   }
+  assert.ok(values.includes('invoke:ghosts:workdir-prefs'));
+  assert.ok(values.includes('event:ghosts:session-focused'));
+  assert.ok(!values.includes('invoke:ghosts:session-focused'));
 });
 
 // Value: production analyzer output, PR #10047 Greptile P2 regressions.
@@ -421,10 +437,10 @@ test('real host channel contract resolves every desktopChannel, including Object
   assert.deepEqual(unresolved, []);
   for (const action of ['get-state', 'set-kind', 'set-use-real-profile', 'reset', 'get-health', 'recover',
     'probe-source-read', 'open-extension-store']) {
-    assert.ok(values.includes(`browser-backend:${action}`), `missing browser-backend:${action}`);
+    assert.ok(values.includes(`invoke:browser-backend:${action}`), `missing browser-backend:${action}`);
   }
-  assert.ok(values.includes('local-db:right-sidebar-tabs:ensure-singleton'));
-  assert.ok(values.includes('local-db:subagent-runs:transcript'));
+  assert.ok(values.includes('invoke:local-db:right-sidebar-tabs:ensure-singleton'));
+  assert.ok(values.includes('invoke:local-db:subagent-runs:transcript'));
 });
 
 test('an unresolvable contract channel fails generation instead of being dropped', () => {
@@ -443,7 +459,7 @@ test('an unresolvable contract channel fails generation instead of being dropped
   ].join('\n') });
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(name), 'desktopChannel', constValues);
-  assert.deepEqual(values.sort(), ['entry:a', 'entry:b', 'fixed:one', 'keyed:a', 'keyed:b']);
+  assert.deepEqual(values.sort(), ['entry:a', 'entry:b', 'fixed:one', 'keyed:a', 'keyed:b'].map((channel) => `invoke:${channel}`));
   assert.deepEqual(unresolved.map(entry => [entry.line, entry.expression]), [[7, 'pick()']]);
   assert.throws(() => requireResolvedContract(unresolved), /1 channel name\(s\) the scanner cannot resolve[\s\S]*virtual-contract\.ts:7 pick\(\)/);
   assert.doesNotThrow(() => requireResolvedContract([]));
@@ -464,7 +480,7 @@ test('delegation table re-reading contract entries is a pass-through, not an unr
   ].join('\n') });
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(name), 'channel', constValues);
-  assert.deepEqual(values, ['maker:send']);
+  assert.deepEqual(values, ['invoke:maker:send']);
   // Only the shared contract is a pass-through; any other source must still resolve.
   assert.deepEqual(unresolved.map(entry => entry.expression), ['def.desktopChannel']);
 });

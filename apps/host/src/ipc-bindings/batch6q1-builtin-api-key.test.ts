@@ -257,7 +257,10 @@ test('client window and authorized management both read Host credentials with no
   let localReads = 0;
   registerHostIpcProxies({
     ipcMain: ipcMain as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'], proxy: f.proxy, entries: [f.entry],
-    admit: { 'trusted-app-renderer': event => assert.equal(event, fromWindow) },
+    admit: {
+      'trusted-app-renderer': event => assert.equal(event, fromWindow),
+      'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+    },
   });
   registerBuiltinApiKeyCall(ipcMain, channel, () => { localReads++; return false; }, f.proxy);
   const management = managementExecution();

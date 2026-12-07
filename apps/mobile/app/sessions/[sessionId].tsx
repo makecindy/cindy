@@ -179,10 +179,13 @@ import { sameArrayIdentity } from '@/utils/valueEquality';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
-import { useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { hasSessionEntryPreviewMismatch } from '@/session/sessionEntrySyncIndicator';
-import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
+import {
+  isBlockingConnectionIssue,
+  resolveEffectiveConnectionError,
+  resolveVisibleConnectionError,
+} from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -1419,8 +1422,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || creationTask?.status === 'running' || creationTask?.status === 'create-failed';
   const sideChatPending = currentSession?.source === 'side-chat' && currentSession.pendingLocalCreation === true;
   const remoteHistoryAvailable = !sideChatPending && status === 'online' && getPresenceAvailability(deviceId) !== false;
-  // Unknown presence while connecting is loading, not evidence of a lost computer.
-  const showCachedHistoryNotice = shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
+  const localNetworkStatus = useLocalNetworkStatus();
+  // Unknown presence or phone-side network loss is not proof the remote computer is offline.
+  const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
+    && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const sideChatParent = useRemoteSessionDetail(deviceId, currentSession?.source === 'side-chat' ? (currentSession.parentSessionId ?? '')
       : '');
   const sideChatBoundary = mobileSessionHistoryBoundary(currentSession);
@@ -2583,6 +2588,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     isDeviceAccessRevoked ? '[ACCESS_REVOKED] access revoked by target device' : (syncError ?? error),
     isDeviceUnresponsive,
   );
+  // 面向 UI 展示的错误过滤掉手机弱网、瞬时断线与熔断无响应，避免打扰用户；
+  // 上面的 connectionError 仍完整保留供内部 outbox hold 与自动重试状态机使用。
+  const visibleConnectionError = resolveVisibleConnectionError(connectionError, isDeviceUnresponsive);
   // dispatch / Stop 与恢复 edge 共用 Context 内随 connection epoch 重置的三态 verdict，
   // 不再拿跨 epoch 保留的旧 presence 快照作第二份可用性真源。
   const targetAvailableForDispatch = getPresenceAvailability(deviceId);
@@ -2675,24 +2683,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const outboxConnectionDispatchBlocked = shouldHoldOutboxDispatchForConnection(
     outboxConnectionState,
   );
-  // 待发气泡写「等…后发送」只看真正断开:系统确认手机没网立刻归因于网络;中转非 online
-  // 需经防闪延迟持续断开才归因于网络(短时重连/回前台不闪);电脑不可达或无响应归因于电脑。
-  const localNetworkStatus = useLocalNetworkStatus();
-  const relayDisconnectedLongEnough = useDelayedConnectionNotice(
-    !outboxConnectionState.relayOnline && !isDeviceAccessRevoked,
-  );
-  const waitingSend = outboxConnectionState.relayOnline && localNetworkStatus !== 'unavailable'
+  // 待发气泡只对确认对方电脑离线给「连上 XX 后自动发送」；手机自身断网、重连或
+  // 熔断探测期保持乐观发送态（静默转圈、点击可取消），不打扰用户。
+  const confirmedComputerOffline = outboxConnectionState.relayOnline
+    && localNetworkStatus !== 'unavailable'
+    && outboxConnectionState.targetAvailable === false;
+  const waitingSend = confirmedComputerOffline
     && !isDeviceAccessRevoked && !isScopedPeer(deviceId)
-    ? outboxItems.find(item => item.phase === 'uploading' && (targetAvailableForDispatch === false
-      || isDeviceUnresponsive || item.enqueueError?.includes('DEVICE_OFFLINE')))
+    ? outboxItems.find(item => item.phase === 'uploading')
     : undefined;
-  const outboxWaitingFor: MobilePendingSendWaitingFor | null = localNetworkStatus === 'unavailable'
-    || relayDisconnectedLongEnough
-    ? 'network'
-    : outboxConnectionState.relayOnline
-      && (outboxConnectionState.targetAvailable === false || outboxConnectionState.deviceUnresponsive || waitingSend !== undefined)
-      ? 'computer'
-      : null;
+  const outboxWaitingFor: MobilePendingSendWaitingFor | null = confirmedComputerOffline
+    ? 'computer'
+    : null;
   // 弱网普通断线也要有可见信号(消息流静默停更没有任何提示),经防闪延迟后显示
   const connectionRecoveryError = companionEntry.error ?? activeOutboxTransportError ?? connectionError;
   const bannerError = connectionRecoveryError ?? historyError;
@@ -2718,6 +2720,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           (actor) => actor.kind === 'bot' && actor.externalId === companionResource.ref.id && actor.homeDeviceId === deviceId) ?? null)
       : null;
   const cloudHomeUnreachable = useSustained(!!cloudHomeActor
+    && localNetworkStatus !== 'unavailable'
     && isMessageWaitingForCloudHome(durableOutboxRecords, { deviceId, sessionId }, outboxConnectionState));
   const quietConnection = !!cloudHomeActor;
   const hasCurrentSession = currentSession !== null;
@@ -2870,19 +2873,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 那张仍待处理的阻塞交互(#530 review P1)。
   const pendingInteractionBlocksComposer = pendingInteractionsBlockRemoteComposer(pending, collapsedPendingRequestIds);
   const remoteUnavailableReason = useMemo(
-    () => describeRemoteError(connectionError),
-    [connectionError, i18nInstance.language],
+    () => describeRemoteError(visibleConnectionError),
+    [visibleConnectionError, i18nInstance.language],
   );
   // 自动恢复类错误只影响 outbox 派发，不锁 composer；确定性错误（撤权、关闭远程
-  // 控制、版本不兼容等）仍按原规则禁发。连接 issue 沿用 banner 的 active 判定，
-  // unstable 属于自动恢复，其余需要用户先修复连接身份/版本。
-  const activeComposerConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable'
+  // 控制、版本不兼容等）仍按原规则禁发。连接 issue 只对阻塞类问题锁 composer，
+  // unstable / replaced 属于自动重连，保持乐观可输入。
+  const activeComposerConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
     ? connectionIssue
     : null;
   const composerRemoteUnavailableReason = activeComposerConnectionIssue
-    && activeComposerConnectionIssue.kind !== 'unstable'
-      ? connectionIssueHint(activeComposerConnectionIssue.kind)
-      : describeRemoteComposerBlockingError(connectionError);
+    ? connectionIssueHint(activeComposerConnectionIssue.kind)
+    : describeRemoteComposerBlockingError(connectionError);
   // 缓存种入的会话行只是首屏骨架:字段经瘦身/截断(240 字符),不能作为发送参数
   // (buildQueuedTextMessage 会把 workingDir / model / permission 复制进队列请求)。
   const cacheSeededReason = currentSession?.cacheSeeded
@@ -3017,7 +3019,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     historySnapshot: historyView.snapshot,
     messageCount: messages.length,
     status,
-    targetAvailable: targetAvailableForDispatch,
+    targetAvailable: showCachedHistoryNotice ? false : (targetAvailableForDispatch === false ? null : targetAvailableForDispatch),
     remoteUnavailableReason,
     historyNotCachedMessage: t('message.renderer.historyNotCached'),
   });
@@ -5562,7 +5564,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   // Reopening a cached task performs background validation. Do not make that
   // look like the finished task is running again; show actual recovery/missing content.
-  const showSyncingIndicator = !showConnectionBanner && !showCachedHistoryNotice
+  const showSyncingIndicator = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice
     && (!hasRenderedMessages || entryPreviewMismatch || outboxRecoverySyncHeld || status === 'connecting')
     && (loading || historyView.snapshot.loading || status === 'connecting' || contentRecoveryState === 'syncing');
   const showSyncingImmediately = showSyncingIndicator && entryPreviewMismatch;
@@ -7171,7 +7173,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     reconnectAttempt: remoteSessionRunStatus.reconnectAttempt, recoveryLabel: pendingRecoveryStatus?.label });
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
-  const companionOnline = !remoteUnavailableReason;
+  const companionOnline = !showCachedHistoryNotice && !remoteUnavailableReason;
+  const companionAvatarOnline = status === 'online' && targetAvailableForDispatch !== false;
   const voiceCallState = useMobileVoiceCallState();
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const isVoiceCallForThisSession = Boolean(
@@ -7266,10 +7269,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionPortrait = useCallback((size: number) => companionAvatarData
     ? (
         <RemoteCompanionAvatar avatar={companionAvatarData} deviceId={deviceId} name={companionName}
-      online={companionOnline} size={size} framed />
+      online={companionAvatarOnline} size={size} framed />
       ) : undefined,
   [companionAvatarData?.kind, companionAvatarData?.value, companionAvatarData?.color, companionAvatarData?.fallbackText,
-    companionName, companionOnline, deviceId]);
+    companionName, companionAvatarOnline, deviceId]);
   const companionReplyAvatar = useMemo(() => companionChat ? companionPortrait(COMPANION_AVATAR_SIZE) : undefined,
     [companionChat, companionPortrait]);
   const companionThreadAvatar = useMemo(() => companionPortrait(iconSize.lg), [companionPortrait]);
@@ -13003,7 +13006,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
-        resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={!remoteUnavailableReason}
+        resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={companionOnline} avatarOnline={companionAvatarOnline}
         beginDeletion={companionEntry.beginDeletion}
         settingsRequest={companionSettingsRequest?.sessionId === sessionId ? companionSettingsRequest : undefined}
         working={!!companionWorkingLabel}
@@ -13088,7 +13091,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   // 原样显示会把内部哨兵 "New Maker" 摆在标题栏上。
                   projectDraftSessionTitle(currentSession?.title, t('session.menu.unnamedTitle'))
                   || currentSession?.workingDir
-                  || (connectionError ? t('session.screen.sessionNotSynced') : deviceName || t('session.screen.conversationFallback'))
+                  || (visibleConnectionError ? t('session.screen.sessionNotSynced') : deviceName || t('session.screen.conversationFallback'))
           }
         />
       )}
