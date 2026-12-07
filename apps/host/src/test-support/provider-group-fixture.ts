@@ -197,6 +197,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     localLoad: async () => { usageReads.push('local-load'); return new Map([['anthropic', 1]]); },
   };
   const pushListeners = new Set<RemotePushChannelListener>();
+  const closeListeners = new Set<(peer: string) => void>();
   const link = {
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
       assertRequestCurrent?.();
@@ -207,6 +208,10 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     },
     async listAccountDevices() { return { devices }; },
     getRemoteLinkCloseEpoch: closeEpoch,
+    onRemoteLinkClosed(listener: (peer: string) => void) {
+      closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
+    },
     onRemotePushChannel(listener: RemotePushChannelListener) {
       pushListeners.add(listener);
       return () => { pushListeners.delete(listener); };
@@ -304,8 +309,13 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   return {
     files, writes, statuses, snapshot, usageReads, listProviderViews, runtime, desktopRuntime, invokes, peers, profile,
     remotePush(...event: Parameters<RemotePushChannelListener>) { for (const listener of pushListeners) listener(...event); },
+    closePeerLink(peer: string) {
+      closeEpochs.set(peer, closeEpoch(peer) + 1);
+      for (const listener of closeListeners) listener(peer);
+    },
     revoke(peer: string) {
       closeEpochs.set(peer, closeEpoch(peer) + 1);
+      for (const listener of closeListeners) listener(peer);
       for (const listener of pushListeners) listener(peer, DEVICE_LINK_PUSH.ACCESS_REVOKED, undefined);
     },
     desktopReplace(file: string, value: unknown) {

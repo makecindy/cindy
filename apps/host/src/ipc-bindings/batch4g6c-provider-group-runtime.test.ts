@@ -260,7 +260,7 @@ for (const desk of ['internal error', 'explicit denial'] as const) {
   });
 }
 
-for (const late of ['desk denies a concurrent directory read', 'the unrelated Mini revokes', 'a hold begins'] as const) {
+for (const late of ['desk denies a concurrent directory read', 'desk closes the link', 'the unrelated Mini revokes', 'a hold begins'] as const) {
   test(`remote-view after the binding returns and before the reply is written: ${late}`, async t => {
     const f = await fixture(t);
     f.peers.set('desk', () => ({ ok: true, result: deskGroup() }));
@@ -270,6 +270,7 @@ for (const late of ['desk denies a concurrent directory read', 'the unrelated Mi
       latched = true;
       if (late === 'a hold begins') f.hold();
       else if (late === 'the unrelated Mini revokes') f.revoke('mini');
+      else if (late === 'desk closes the link') f.closePeerLink('desk');
       else {
         const before = f.runtime.captureRemoteAccess('desk');
         f.peers.set('desk', () => ({ ok: false, error: { code: 'ACCESS_DENIED', message: 'this computer stopped sharing its directory' } }));
@@ -279,7 +280,7 @@ for (const late of ['desk denies a concurrent directory read', 'the unrelated Mi
       }
     });
     const command = f.command({ action: 'remote-view', deviceId: 'desk', providerId: 'anthropic' });
-    if (late === 'desk denies a concurrent directory read') {
+    if (late === 'desk denies a concurrent directory read' || late === 'desk closes the link') {
       await assert.rejects(command, assertRevokedForWindow);
       assert.deepEqual(f.statuses, [409]);
     } else {
@@ -329,6 +330,34 @@ test('after a revoke the last directory never stands in again', async t => {
   f.runtime.directory.invalidate('mini');
   await assert.rejects(f.runtime.directory.readDeviceCatalogState!('mini'));
 });
+
+test('a terminal close without a revoke push drops both the fresh directory and its offline stand-in', async t => {
+  const f = await fixture(t);
+  f.peers.set('mini', stampedMini());
+  assert.ok((await f.runtime.directory.readDeviceCatalog('mini')).length > 0);
+  f.closePeerLink('mini');
+  f.peers.set('mini', briefOffline);
+  await assert.rejects(f.runtime.directory.readDeviceCatalog('mini'), { code: 'DEVICE_OFFLINE' });
+});
+
+for (const denial of ['ACCESS_REVOKED', 401, 403] as const) {
+  test(`a live catalog probe denied with ${denial} invalidates the previously readable directory`, async t => {
+    const f = await fixture(t);
+    f.peers.set('mini', stampedMini());
+    const first = await f.runtime.directory.readDeviceCatalogState!('mini');
+    assert.ok(first.views.length > 0);
+    const access = f.runtime.captureRemoteAccess('mini');
+    f.peers.set('mini', () => {
+      if (typeof denial === 'number') throw Object.assign(new Error('catalog denied'), { status: denial });
+      return { ok: false, error: { code: denial, message: 'catalog denied' } };
+    });
+    assert.notEqual(await f.runtime.directory.probe('mini', 'anthropic'), 'ok');
+    assert.equal(f.invokes.at(-1)?.noResultCache, true);
+    assert.equal(access(), false);
+    f.peers.set('mini', briefOffline);
+    await assert.rejects(f.runtime.directory.readDeviceCatalogState!('mini'), { code: 'DEVICE_OFFLINE' });
+  });
+}
 
 test('a reply that arrives after a directory change push never refills the stand-in: the newer directory wins', async t => {
   const f = await fixture(t);
@@ -572,6 +601,7 @@ test('the Host background invoke adapter: shared computers, account checks, the 
         lastSeenAt: '2026-12-07T00:00:00.000Z', online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false })) };
     },
     getRemoteLinkCloseEpoch: () => 0,
+    onRemoteLinkClosed: () => () => {},
     onRemotePushChannel: () => () => {},
   };
   let link: HostGroupLink | null = connected;
@@ -601,7 +631,7 @@ test('the Host background invoke adapter: shared computers, account checks, the 
   assert.deepEqual(calls, []);
 });
 
-test('the Host device link turns a computer\'s close generation on revoke and passes only whitelisted push fields', async t => {
+test('the Host device link advances terminal close generations and only broadcasts revocation for a revoke', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-link-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'synthetic-provider-group-link-owner' });
   commitVolatileAppSession('cloud', 'synthetic-provider-group-link-owner', true);
@@ -640,6 +670,8 @@ test('the Host device link turns a computer\'s close generation on revoke and pa
     providerId: 'anthropic', change: 'usage', accountId: 'synthetic-account', email: 'someone@example.invalid', token: 'synthetic-secret',
   } });
   send('push', { channel: 'subscription-accounts:changed', payload: { providerId: 'gemini', change: 'quota' } });
+  send('link-close', { reason: 'transport-timeout' });
+  send('link-close', { reason: 'toggle-off' });
   send('link-close', { reason: 'user' });
   send('link-close', { reason: 'revoked' });
   await waitFor(() => pushes.length === 3, 'three observed events');
@@ -648,10 +680,10 @@ test('the Host device link turns a computer\'s close generation on revoke and pa
     ['desk', 'subscription-accounts:changed', {}],
     ['desk', DEVICE_LINK_PUSH.ACCESS_REVOKED, undefined],
   ]);
-  assert.equal(host.getRemoteLinkCloseEpoch('desk'), 1, 'only the revoke turns the generation');
+  assert.equal(host.getRemoteLinkCloseEpoch('desk'), 3, 'a transient transport timeout does not turn the generation');
   assert.equal(host.getRemoteLinkCloseEpoch('mini'), 0);
   off();
   send('link-close', { reason: 'revoked' });
-  await waitFor(() => host!.getRemoteLinkCloseEpoch('desk') === 2, 'the second revoke');
+  await waitFor(() => host!.getRemoteLinkCloseEpoch('desk') === 4, 'the second revoke');
   assert.equal(pushes.length, 3);
 });

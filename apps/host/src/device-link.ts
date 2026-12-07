@@ -1905,6 +1905,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
   const remoteLinkCloseEpochs = new Map<string, number>();
+  const remoteLinkCloseListeners = new Set<(deviceId: string) => void>();
   const remotePushListeners = new Set<RemotePushChannelListener>();
   const notifyRemotePush = (deviceId: string, channel: string, payload?: unknown) => {
     const raw = channel === 'subscription-accounts:changed' && payload && typeof payload === 'object'
@@ -1920,9 +1921,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offControllerFrames = client.onFrame(env => {
     if (!env.src || isScopedPeer(env.src) || !current()) return;
     if (env.kind === 'link-close') {
-      if ((env.payload as { reason?: unknown } | undefined)?.reason !== 'revoked') return;
+      const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
+      if (reason === 'transport-timeout') return;
       remoteLinkCloseEpochs.set(env.src, (remoteLinkCloseEpochs.get(env.src) ?? 0) + 1);
-      notifyRemotePush(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+      for (const listener of remoteLinkCloseListeners) {
+        try { listener(env.src); } catch { }
+      }
+      if (reason === 'revoked') notifyRemotePush(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
     } else if (env.kind === 'push') {
       const push = env.payload as { channel?: unknown; payload?: unknown } | undefined;
       if (typeof push?.channel === 'string') notifyRemotePush(env.src, push.channel, push.payload);
@@ -2194,6 +2199,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
     },
     getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
+    onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
+      remoteLinkCloseListeners.add(listener);
+      return () => { remoteLinkCloseListeners.delete(listener); };
+    },
     onRemotePushChannel(listener: RemotePushChannelListener): () => void {
       remotePushListeners.add(listener);
       return () => { remotePushListeners.delete(listener); };
@@ -2421,7 +2430,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();

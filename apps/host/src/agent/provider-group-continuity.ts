@@ -136,21 +136,23 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
     return epoch;
   }
 
-  function scope(read: HostContinuityRead, closeEpoch: number, ignoreSource: boolean): MetadataContinuityScope & { authorized(): boolean } {
-    const capturedOwner = deps.ownerKey();
-    const endpoint = deps.deviceLinkEndpoint();
-    const capturedGeneration = generation;
-    const entry = target(read.deviceId);
-    const { permission, source } = entry;
-    const key = JSON.stringify([capturedOwner, endpoint ?? null, capturedGeneration, read.deviceId, linkId(read.link), permission, source]);
-    let keys = keysByTarget.get(read.deviceId);
-    if (!keys) keysByTarget.set(read.deviceId, keys = new Set());
+  function trackSnapshot(deviceId: string, key: string): void {
+    let keys = keysByTarget.get(deviceId);
+    if (!keys) keysByTarget.set(deviceId, keys = new Set());
     for (const old of keys) {
       if (old === key) continue;
       reader.invalidate({ key: old } as MetadataContinuityScope);
       keys.delete(old);
     }
     keys.add(key);
+  }
+
+  function scope(read: HostContinuityRead, closeEpoch: number, ignoreSource: boolean): MetadataContinuityScope & { authorized(): boolean } {
+    const capturedOwner = deps.ownerKey();
+    const endpoint = deps.deviceLinkEndpoint();
+    const capturedGeneration = generation;
+    const { permission, source } = target(read.deviceId);
+    const key = JSON.stringify([capturedOwner, endpoint ?? null, capturedGeneration, read.deviceId, linkId(read.link), permission, source]);
     const still = (withSource: boolean): boolean => {
       const now = targets.get(read.deviceId);
       if (deps.isBoundaryPending() || deps.ownerKey() !== capturedOwner || deps.deviceLinkEndpoint() !== endpoint
@@ -169,6 +171,7 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
 
   async function readOnce(read: HostContinuityRead, closeEpoch: number, freshEligible: boolean): Promise<InvokeResultPayload> {
     const captured = scope(read, closeEpoch, false);
+    trackSnapshot(read.deviceId, captured.key);
     captured.remainingTrustMs = (value: unknown): number => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
       return readProviderMetadataContinuity(value)?.remainingMs ?? 0;
@@ -210,6 +213,26 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
 
   return {
     applies: (channel: string, args: unknown[]) => metadataRead(channel, args) !== null,
+    async readLive(read: HostContinuityRead, onDenial: () => void): Promise<InvokeResultPayload> {
+      if (!metadataRead(read.channel, read.args)) return read.request();
+      syncOwner();
+      const captured = scope(read, syncCloseEpoch(read.deviceId, read.link), true);
+      const observeDenial = (error: unknown) => {
+        if (!isProviderMetadataDenial(error) || !captured.authorized()) return;
+        settleTarget(read.deviceId, { kind: 'revoked' });
+        onDenial();
+      };
+      let reply: InvokeResultPayload;
+      try {
+        reply = await read.request();
+      } catch (error) {
+        observeDenial(error);
+        throw error;
+      }
+      if (!reply.ok) observeDenial(reply.error);
+      else if (!captured.authorized()) throw new Error('Metadata scope changed');
+      return reply;
+    },
     async read(read: HostContinuityRead): Promise<InvokeResultPayload> {
       syncOwner();
       const resolved = metadataRead(read.channel, read.args);
@@ -229,6 +252,11 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
     onPush(deviceId: string, channel: string): void {
       if (channel === DEVICE_LINK_PUSH.ACCESS_REVOKED) settleTarget(deviceId, { kind: 'revoked' });
       else if (CATALOG_SOURCE_PUSH_CHANNELS.has(channel)) settleTarget(deviceId, { kind: 'source-changed' });
+    },
+    onLinkClosed(deviceId: string, link: HostContinuityLink): void {
+      if (deps.deviceLink() !== link || !targets.has(deviceId)) return;
+      syncOwner();
+      syncCloseEpoch(deviceId, link);
     },
     captureAccess(deviceId: string): () => boolean {
       syncOwner();

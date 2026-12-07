@@ -13,10 +13,11 @@ import { createProviderGroupStoreView } from '../../../desktop/src/main/provider
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostDeviceLink, RemotePushChannelListener } from '../device-link.js';
-import { createHostProviderGroupContinuity } from './provider-group-continuity.js';
+import { createHostProviderGroupContinuity, type HostContinuityRead } from './provider-group-continuity.js';
 
 type HostGroupDeviceLink = Pick<ReturnType<typeof createHostDeviceLink>,
-  'invokeRemoteWorker' | 'listAccountDevices' | 'getRemoteLinkCloseEpoch' | 'onRemotePushChannel'>;
+  'invokeRemoteWorker' | 'listAccountDevices' | 'getRemoteLinkCloseEpoch' | 'onRemoteLinkClosed' | 'onRemotePushChannel'>;
+type HostGroupLinkEvents = Pick<HostGroupDeviceLink, 'getRemoteLinkCloseEpoch' | 'onRemoteLinkClosed' | 'onRemotePushChannel'>;
 type ReceivedShares = ReturnType<ProviderGroupRuntimePorts['getReceivedShares']>;
 
 export interface HostProviderGroupRuntimeDeps {
@@ -44,7 +45,7 @@ export interface HostProviderGroupRuntimeDeps {
 
 export interface HostProviderGroupRuntime extends ProviderGroupRuntime {
   readonly knowsReceivedShares: boolean;
-  attachDeviceLink(link: Pick<HostGroupDeviceLink, 'onRemotePushChannel'>): () => void;
+  attachDeviceLink(link: HostGroupLinkEvents): () => void;
   captureRemoteAccess(deviceId: string): () => boolean;
   readonly replySources: readonly [() => unknown, ...(() => unknown)[]];
 }
@@ -86,14 +87,16 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
       assertCurrent();
       options?.preSend?.();
     }, options?.liveProviderMetadata === true || options?.noResultCache === true);
-    if (options?.liveProviderMetadata === true) return invoke();
-    return continuity.read({
+    const read: HostContinuityRead = {
       deviceId: agentDeviceId, link, channel, args, ownFreshness: options?.ownFreshness === true,
       allowed: () => {
         try { assertCurrent(); options?.preSend?.(); return true; } catch { return false; }
       },
       request: invoke,
-    });
+    };
+    return options?.liveProviderMetadata === true
+      ? continuity.readLive(read, () => runtime.directory.invalidate(agentDeviceId))
+      : continuity.read(read);
   };
 
   const runtime = createProviderGroupRuntime({
@@ -133,10 +136,18 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
 
   return Object.assign(runtime, {
     knowsReceivedShares: deps.receivedShares !== undefined,
-    attachDeviceLink: (link: Pick<HostGroupDeviceLink, 'onRemotePushChannel'>) => link.onRemotePushChannel((...event) => {
-      continuity.onPush(event[0], event[1]);
-      for (const listener of pushListeners) listener(...event);
-    }),
+    attachDeviceLink: (link: HostGroupLinkEvents) => {
+      const offClose = link.onRemoteLinkClosed(deviceId => {
+        if (deps.deviceLink() !== link) return;
+        continuity.onLinkClosed(deviceId, link);
+        runtime.directory.invalidate(deviceId);
+      });
+      const offPush = link.onRemotePushChannel((...event) => {
+        continuity.onPush(event[0], event[1]);
+        for (const listener of pushListeners) listener(...event);
+      });
+      return () => { offClose(); offPush(); };
+    },
     captureRemoteAccess: (deviceId: string) => continuity.captureAccess(deviceId),
     replySources: [deps.deviceLink, deps.deviceLinkEndpoint, continuity.generation] as const,
   });
