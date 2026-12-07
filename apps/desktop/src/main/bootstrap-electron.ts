@@ -7283,19 +7283,20 @@ const registerIpcHandlers = () => {
     }
   };
 
-  ipcMain.handle('profile:get-state', async () => {
-    requireCloudProfile();
-    return profileEdit.getProfileEditState(profileEditDeps);
-  });
+  if (!hostClientMode) {
+    ipcMain.handle('profile:get-state', async () => {
+      requireCloudProfile();
+      return profileEdit.getProfileEditState(profileEditDeps);
+    });
+    ipcMain.handle('profile:update', async (_event, params: unknown) => {
+      requireCloudProfile();
+      return profileEdit.updateProfile(profileEditDeps, params);
+    });
+  }
 
   ipcMain.handle('profile:choose-avatar', async () => {
     requireCloudProfile();
     return profileEdit.chooseAvatarFile(profileEditDeps);
-  });
-
-  ipcMain.handle('profile:update', async (_event, params: unknown) => {
-    requireCloudProfile();
-    return profileEdit.updateProfile(profileEditDeps, params);
   });
 
   let makerIpcsRegistered = false;

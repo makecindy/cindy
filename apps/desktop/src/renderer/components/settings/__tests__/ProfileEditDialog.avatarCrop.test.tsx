@@ -214,6 +214,19 @@ describe('ProfileEditDialog 头像调整', () => {
     });
   });
 
+  it('checks the profile once after a lost save receipt and never repeats the save', async () => {
+    const { onOpenChange } = renderDialog();
+    const name = await screen.findByRole('textbox');
+    fireEvent.change(name, { target: { value: 'Updated' } });
+    api.profileUpdate.mockRejectedValueOnce(new Error('[RESULT_UNKNOWN] Missing save receipt'));
+    api.profileGetState.mockResolvedValueOnce({ name: 'Updated', avatarUrl: 'https://cdn.example/old.png' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.save' }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(api.profileGetState).toHaveBeenCalledTimes(2);
+    expect(api.profileUpdate).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it('保存失败保留调整结果,可继续调整(沿用上次构图)或直接重试', async () => {
     const { onOpenChange } = renderDialog();
     const stage = await chooseImage();

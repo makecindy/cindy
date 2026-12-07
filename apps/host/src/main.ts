@@ -974,11 +974,14 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
 }
 async function performAuthRefresh(): Promise<boolean> {
   const epoch = authRefreshEpoch;
+  const profileAtStart = accountUser;
   try {
     const user = await resolveAccountUser(runtime.owner, epoch);
     if (authClosed || epoch !== authRefreshEpoch) return false;
     if (user) {
-      accountUser = user;
+      accountUser = accountUser?.id === user.id && accountUser !== profileAtStart
+        ? { ...user, name: accountUser.name, avatar: accountUser.avatar }
+        : user;
       account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
       scheduleAuthRefresh(epoch);
@@ -2887,6 +2890,23 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
+  profile: {
+    ...taskWriteAdmission,
+    account() {
+      if (!account.authenticated || !accountUser || !currentSessionToken || authClosed || shuttingDown) return null;
+      const endpoints = readAuthEndpoints(account.realm === 'cn' ? 'cn' : account.realm === 'global' ? 'global' : resolveHostRegion());
+      return { authEpoch: authRefreshEpoch, id: accountUser.id, name: accountUser.name, avatar: accountUser.avatar,
+        token: currentSessionToken, authBaseUrl: endpoints.authApiBaseUrl, ossBaseUrl: endpoints.ossApiBaseUrl };
+    },
+    fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
+    applyMembership(membership) {
+      if (!accountUser || accountUser.id !== membership.id) return;
+      accountUser = { ...accountUser, name: membership.displayName || accountUser.name,
+        avatar: membership.avatarUrl ?? null };
+      eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+    },
+    invalidateAccount: () => { void invalidateHostSession('account-unavailable'); },
+  },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),

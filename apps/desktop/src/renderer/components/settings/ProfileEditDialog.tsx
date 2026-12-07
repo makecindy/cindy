@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 import { AvatarCropEditor } from './AvatarCropEditor';
@@ -217,21 +219,34 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     if (!state || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
+    const owner = getDataOwnerGeneration();
+    const trimmed = name.trim();
+    const draft = draftRef.current;
+    const avatar = draft.type === 'set'
+      ? { type: 'set' as const, data: draft.exported.bytes, mimeType: draft.exported.mimeType }
+      : { type: draft.type };
     try {
-      const trimmed = name.trim();
-      const draft = draftRef.current;
-      const avatar = draft.type === 'set'
-        ? { type: 'set' as const, data: draft.exported.bytes, mimeType: draft.exported.mimeType }
-        : { type: draft.type };
       if (avatarEditor) await avatarEditor.save(avatar);
       else await window.electronAPI.profileUpdate({ name: trimmed === '' ? null : trimmed, avatar });
-      savingRef.current = false;
-      setSaving(false);
-      onOpenChange(false);
-    } catch {
-      savingRef.current = false;
-      setSaving(false);
+      if (isDataOwnerGenerationCurrent(owner)) onOpenChange(false);
+    } catch (error) {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!avatarEditor && extractIpcError(error)?.code === 'RESULT_UNKNOWN') {
+        const current = await window.electronAPI.profileGetState().catch(() => null);
+        if (!isDataOwnerGenerationCurrent(owner) || !openRef.current) return;
+        const nameMatches = !trimmed || current?.name === trimmed;
+        if (current && nameMatches && (avatar.type === 'keep' || (avatar.type === 'reset' && current.avatarUrl === null))) {
+          onOpenChange(false);
+          return;
+        }
+        if (current) setState(current);
+        toast.error(t('settings.ghosts.remote.settingsWriteUnconfirmed'));
+        return;
+      }
       toast.error(t('settings.userProfile.edit.saveFailed'));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   }, [state, name, onOpenChange, t, avatarEditor]);
 
