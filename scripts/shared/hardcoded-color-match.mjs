@@ -95,7 +95,7 @@ function markdownLinkLabels(source) {
       }
 
       const open = opens.pop();
-      if (open === undefined || open + 1 === cursor || /[\\w$.\\]]/.test(source[open - 1] ?? '')) {
+      if (open === undefined || open + 1 === cursor || /[\w$.\]]/.test(source[open - 1] ?? '')) {
         cursor++;
         continue;
       }
