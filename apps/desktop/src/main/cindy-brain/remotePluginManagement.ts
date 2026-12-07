@@ -26,6 +26,7 @@ import {
   type PluginManagementProject,
   type PluginManagementProjectState,
   type PluginManagementReceipt,
+  type PluginUninstallConfirmation,
   type RemotePluginPublicationStatus,
 } from '../../shared/pluginManagement.js';
 import type {
@@ -38,6 +39,7 @@ import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegist
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
 import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
+import { agentPluginUninstallRequestSchema, type PrepareAgentPluginUninstall } from './agentPluginUninstall.js';
 import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 
 interface Operation {
@@ -101,6 +103,7 @@ export interface RemotePluginManagementDeps {
   capture(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
   agentOperation?(ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean): Promise<Record<string, unknown>>;
+  prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   market?: {
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
@@ -227,6 +230,18 @@ export class RemotePluginManagement {
   }
   private assertScope(op: Operation): void {
     if (!op.current() || op.abort.signal.aborted) return unavailable();
+  }
+  private async confirmAgentWrite(op: Operation, uninstallTarget?: PluginUninstallConfirmation) {
+    const confirmation = new Promise<boolean>(resolve => {
+      op.receipt = {
+        operationId: op.receipt.operationId, phase: 'confirmation', writeConfirmationId: randomUUID(),
+        ...(uninstallTarget ? { uninstallTarget } : {}),
+      };
+      op.answer = resolve;
+    });
+    const timeout = setTimeout(() => op.answer?.(false), AGENT_PLUGIN_OPERATION_TIMEOUT_MS);
+    timeout.unref?.();
+    return confirmation.finally(() => clearTimeout(timeout));
   }
   private async project(id: string, peer: string): Promise<RemotePluginProject> {
     const browsed = this.browsedProjects.get(peer);
@@ -429,6 +444,7 @@ export class RemotePluginManagement {
       if (read === 'capabilities') return result({
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
         ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
+        ...(this.deps.prepareAgentPluginUninstall ? { agentPluginUninstall: true } : {}),
       });
       if (read === 'catalog' || read === 'recommendations') {
         const publishers = (input.query as { publishers?: unknown } | undefined)?.publishers;
@@ -610,6 +626,7 @@ export class RemotePluginManagement {
       delete op.answer;
       delete op.receipt.consent;
       delete op.receipt.writeConfirmationId;
+      delete op.receipt.uninstallTarget;
       op.receipt.phase = 'running';
       answer(input.confirmed && (!requiresInterruption || input.interruptEngineTurns === true));
       return result(op.receipt);
@@ -650,9 +667,13 @@ export class RemotePluginManagement {
     const market = this.deps.market;
     if (!['install', 'enable', 'disable', 'uninstall', 'install-file', 'install-share', 'approve-ui', 'defer-ui', 'agent-write'].includes(kind))
       return invalid();
-    const agentRequest = kind === 'agent-write' ? agentPluginOperationSchema.safeParse(input.agentRequest) : undefined;
+    const agentUninstall = kind === 'agent-write' ? agentPluginUninstallRequestSchema.safeParse(input.agentRequest).data : undefined;
+    const agentRequest = kind === 'agent-write' && !agentUninstall ? agentPluginOperationSchema.safeParse(input.agentRequest) : undefined;
     if (kind === 'agent-write' ?
-      (!this.deps.agentOperation || !agentRequest?.success || !isAgentWrite(agentRequest.data)) :
+      (agentUninstall
+        ? (!this.deps.prepareAgentPluginUninstall || request.resourceRef !== undefined ||
+            Object.keys(input).some(key => !['operationId', 'kind', 'agentRequest'].includes(key)))
+        : (!this.deps.agentOperation || !agentRequest?.success || !isAgentWrite(agentRequest.data))) :
       input.agentRequest !== undefined) return invalid();
     if (kind === 'install' && !market) return unavailable();
     if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
@@ -689,7 +710,7 @@ export class RemotePluginManagement {
     if (target) {
       ghost = this.find(target);
       if (installedApproval !== ghostInstallApprovalToken(ghost.approval)) return unavailable();
-    } else if (!['install', 'install-file', 'install-share'].includes(kind)) return invalid();
+    } else if (!agentUninstall && !['install', 'install-file', 'install-share'].includes(kind)) return invalid();
     const pluginId = kind === 'install' ? str(input.pluginId, 1024) : undefined;
     const releaseId = kind === 'install' ? str(input.expectedReleaseId, 1024) : undefined;
     if (kind === 'install-file' && (!this.deps.installFile || typeof input.attachment !== 'string'))
@@ -750,15 +771,24 @@ export class RemotePluginManagement {
         assertCurrent();
         switch (kind) {
           case 'agent-write': {
+            if (agentUninstall) {
+              const prepared = this.deps.prepareAgentPluginUninstall!(agentUninstall.target, assertCurrent);
+              if (!prepared.ok) {
+                op.receipt = { operationId: id, phase: 'failed', value: prepared };
+                return;
+              }
+              if (!await this.confirmAgentWrite(op, prepared.target)) {
+                throw Object.assign(new Error('Uninstall cancelled'), { code: 'MUTATION_CANCELLED' });
+              }
+              await prepared.commit(assertCurrent);
+              op.receipt = { operationId: id, phase: 'succeeded', value: {
+                status: 'uninstalled', ...prepared.target,
+              } };
+              return;
+            }
             const request = agentRequest!.data!;
             if (request.kind === 'automation-host') {
-              const pendingConfirmation = new Promise<boolean>(resolve => {
-                op.receipt = { operationId: id, phase: 'confirmation', writeConfirmationId: randomUUID() };
-                op.answer = resolve;
-              });
-              const timeout = setTimeout(() => op.answer?.(false), AGENT_PLUGIN_OPERATION_TIMEOUT_MS);
-              timeout.unref?.();
-              const confirmed = await pendingConfirmation.finally(() => clearTimeout(timeout));
+              const confirmed = await this.confirmAgentWrite(op);
               assertCurrent();
               if (!confirmed) throw Object.assign(new Error('Selection cancelled'), { code: 'MUTATION_CANCELLED' });
             }

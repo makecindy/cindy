@@ -1713,7 +1713,13 @@ import {
   setSessionEffort,
   setSessionFastMode,
 } from '../maker-host/session-effort-store.js';
-import { findModelGroupRoute, modelGroupAutoSwitchFor, modelGroupCandidateKey, type ModelGroupSelection } from '../../shared/modelGroups.js';
+import {
+  findModelGroupRoute,
+  modelGroupAutoSwitchFor,
+  modelGroupCandidateKey,
+  sanitizeLocalCustomModelGroupSelection,
+  type ModelGroupSelection,
+} from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
@@ -9296,11 +9302,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return snapshotSessionBackgroundTasks(maker.getSession(sessionId));
   });
 
-  // 后台命令输出尾部(只读)。任务卡展开区据此显示「最近输出」与最后写入时间。
-  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话仍在运行的后台任务登记
-  // (SDK task_started 的 output_file),调用方(renderer / device-link 控制端)无法
-  // 指定任意路径。任务已终态、会话不活跃 → unavailable。SSH 远程工作区会话的 CLI
-  // 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
+  // 后台命令输出尾部(只读)。任务卡展开区与后台任务面板据此显示「最近输出」与最后写入时间。
+  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话的后台任务登记(运行中,或本会话
+  // 最近结束的少量任务;SDK task_started 的 output_file),调用方(renderer / device-link
+  // 控制端)无法指定任意路径。任务不在登记里、会话不活跃 → unavailable。SSH 远程工作区
+  // 会话的 CLI 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
   ipcMain.handle(
     MAKER_INVOKE.READ_BACKGROUND_TASK_OUTPUT_TAIL,
     async (event, sessionId: unknown, taskId: unknown) => {
@@ -9406,6 +9412,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 与 Lead 相同的位置，所以缺省 false 时控制端不提供。
       supportsOrcaWorkerAgentDevice: true,
       supportsOrcaWorkerModelGroup: true,
+      // 旧端会忽略/拒绝 Worker 项目字段；只有声明支持的被控端才能接收。
+      supportsOrcaWorkerProject: true,
       supportsSideChatChildId: true,
       // 新控制端只有看到此位，才对本机上的协同 Lead / 本机 Worker 列出其他电脑与分享、允许换 Agent
       // 所在电脑。v0.1.104–v0.1.110 的 host 会以 UNSUPPORTED_CAPABILITY 拒绝这类换位置，缺省 false
@@ -9467,7 +9475,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       markModelChoice?: unknown;
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
+      modelGroup?: unknown;
     };
+    const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
+    let modelGroup: { type: 'route'; id: string } | null | undefined;
+    if (hasModelGroup) {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'modelGroup requires active draft without taskProviderId');
+      }
+      if (p.modelGroup === null) {
+        modelGroup = null;
+      } else {
+        const valid = sanitizeLocalCustomModelGroupSelection(p.modelGroup);
+        if (!valid) {
+          throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+        }
+        modelGroup = valid;
+      }
+    }
+    if (p.agent === undefined && p.modelId === undefined && hasModelGroup) {
+      broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
+        active: true,
+        modelGroup,
+      });
+      return;
+    }
     if (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') {
       throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi');
     }
@@ -9514,6 +9546,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(p.effort !== undefined ? { effort: p.effort } : {}),
       ...(p.fast !== undefined ? { fast: p.fast } : {}),
       ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
+      ...(hasModelGroup ? { modelGroup } : {}),
     });
   });
 
@@ -9743,7 +9776,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     qianfanQuotaConnection: async (providerId, action) => {
       const scope = captureDataOwnerBroadcastScope();
       const result = await readQianfanPersonalUsage({ providerId }, action);
-      if (result.status !== 'unsupported') broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+      if (result.status !== 'unsupported') {
+        broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+        getQuotaOverviewService().rebuildLocalQuotaView();
+      }
       return result;
     },
     accountUsage: (input, allowLocalBailian) => readProviderAccountUsage(input, undefined, allowLocalBailian),
@@ -14191,8 +14227,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resolveBuiltinPermissionMode,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     closeSession: (sessionId) => maker.closeSession(sessionId, 'agent-switch'),
-    listMessagesForHandoff: (sessionId, after) =>
-      listMessagesForAgentHandoff(sessionId, 2000, after, 'replay'),
+    listMessagesForHandoff: (sessionId, after, visibleProgressOnly) =>
+      listMessagesForAgentHandoff(sessionId, 2000, after, visibleProgressOnly ? 'visible-progress' : 'replay'),
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(applyAgentSwitchToSessionRow, resolveConfiguredContextWindow),
@@ -16195,6 +16231,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             );
           }
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
+            // This openSession callback runs before the new project's first row is persisted.
+            // Only its creator can attest a fresh ordinary task during remote startup.
+            isNewMakerTask: async () => {
+              assertCurrent();
+              if (row.source !== 'desktop' || row.workspaceKind !== 'project') return false;
+              const fresh = await getSessionRowSnapshotStrict(row.id).then(existing => existing === null, () => false);
+              assertCurrent();
+              return fresh;
+            },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
@@ -17907,6 +17952,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.followThread(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_LISTTHREADS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_READERS, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -20357,6 +20407,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               'SEND_FAILED',
               error instanceof Error ? error.message : String(error),
             ),
+            ...(params.initialTaskClientId ? { rejectedBeforeDispatch: true as const } : {}),
             source: params.meta.source,
             context: params.meta.context,
           },
@@ -20387,7 +20438,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return session;
     },
     getTeamByWorkerSession,
-    readContext: readWorkerProjectContext,
+    readContext: (lead, remote) => readWorkerProjectContext(lead, undefined, remote),
     probe: probeWorkerProject,
     remember: rememberWorkerProject,
     log,
@@ -20444,7 +20495,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: sessionId });
   });
 
-  // Local-only reads: intentionally absent from the device-link allowlist.
+  // Project context also serves same-account controllers; project-label remains local only.
   ipcMain.handle('maker:worker:project-context', workerProjectHandlers.context);
   ipcMain.handle('maker:worker:project-label', workerProjectHandlers.label);
 
@@ -20763,6 +20814,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       getAgentIslandService()?.notifyQueueEmptied(leadSessionId);
     },
     dispatchWorkerMessage: async ({
+      initialTaskClientId,
       targetSessionId,
       message,
       workerId,
@@ -20777,6 +20829,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const result = await dispatchOrEnqueueOrcaInterAgentMessage({
         targetSessionId,
         rawContent: message,
+        ...(initialTaskClientId ? { initialTaskClientId } : {}),
         source: 'lead',
         senderLabel: 'Lead',
         workerId,

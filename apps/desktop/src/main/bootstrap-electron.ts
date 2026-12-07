@@ -67,7 +67,7 @@ import {
   readCindyMakeSettings,
   writeCindyMakeSyncLatestBeforeBuild,
 } from './cindy-make/settingsStore.js';
-import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerCloudDomainCall } from './host-settings/managementCalls.js';
+import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerBuiltinApiKeyCall, registerCloudDomainCall } from './host-settings/managementCalls.js';
 import { presentManagementDeviceCode } from './host-settings/managementAuthorization.js';
 import { configureAdditionalSettingsRuntime } from './host-settings/additionalRuntime.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
@@ -371,7 +371,7 @@ import { readWechatChannelSettings } from './im/wechat/channelSettings.js';
 import { readXCompanionAssignment } from './hook-control/ipc.js';
 import type { BotControlState } from '@cindy/mcps';
 import { configureClientImBindingReader, configureClientImControl, createClientImBindingReader, createClientImControl, createClientImStatusRelay } from './im/clientImControl.js';
-import { HOST_IM_STATUS_INVALIDATED } from '../shared/imClientControl.js';
+import { HOST_IM_STATUS_INVALIDATED, IM_BINDING_CHANGED } from '../shared/imClientControl.js';
 import { setTelegramRemoteSource } from './device-link/telegramRemoteControl';
 import * as authManager from './authManager';
 import { createAuthCredentialRecovery } from './authCredentialRecovery';
@@ -559,7 +559,8 @@ import type { InstallResult } from './skillhub/installService.js';
 import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
-import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
+import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
@@ -904,8 +905,12 @@ import {
   defaultDeps as deviceLinkIpcDeps,
   handleInvoke as deviceLinkHandleInvoke,
   setMirrorCacheReadGate,
+  registerMirrorCacheDeviceClearListener,
 } from './device-link/ipc';
+import { setProjectIconCacheResolver } from './localDb/ipc/projectAliases';
 import { getMirrorCache, MirrorCachePurgeError } from './device-link/mirrorCacheStore';
+import { remotePluginIconCache } from './device-link/remotePluginIconCache';
+import { projectIconCache } from './projectIconCacheHost';
 import { getOfflineInboxIntentStore } from './device-link/offlineInboxIntentStore';
 import { drainPurgeQueue, enqueuePurge } from './device-link/mirrorCachePurgeQueue';
 import { assertCaptureHealthy, dispatchLocalInvoke } from './device-link/invoke-registry';
@@ -1041,6 +1046,7 @@ import {
 import {
   disposeBrowserRuntime,
   registerBrowserBackendIpc,
+  setAdditionalListHostsAccessorForBackend,
   setBrowserSessionUploadRootResolver,
   setMainWindowAccessorForBackend,
   setEnsureHostForBackend,
@@ -1469,6 +1475,8 @@ import {
 } from './app-shortcuts/index.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { registerLayoutIpc } from './layout/index.js';
+import { filterDeferredPluginUiPrompts } from './cindy-brain/pluginUiPreferences.js';
+import type { GhostUiPromptSummary } from './cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   getGhostCindySlot,
   getGhostManager,
@@ -1478,6 +1486,7 @@ import {
   readGitlabPluginToken,
   refreshGhostLocalization,
   registerGhostIpc,
+  noteHostDelegatedGhostWindowFocus,
   setRemotePluginManagementServices,
   runStableOwnerPostCommitTask,
   setGhostNodeRuntimeStartAttemptContextReader,
@@ -1533,6 +1542,7 @@ import { registerPluginContributionsIpc } from './plugin-contributions/registerI
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
+import { isMainShellWindowUrl } from './cindy-brain/scheduleSlot.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
 import { runComputerUseSmokeIfRequested } from './smoke/computerUseSmoke.js';
@@ -1616,6 +1626,8 @@ if (hostClientMode) {
 
 /** Source runs only: where to write IPC channel usage counts (see ipcChannelUsage.ts). */
 const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_USAGE_FILE?.trim() || undefined;
+
+let hostManagementIpcProxy: HostIpcProxy | undefined;
 
 /** Client mode: the host owns every runtime channel; install its proxies now. */
 function installHostClientMode(): boolean {
@@ -1710,6 +1722,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
+    readUiLocale: getResolvedMainLocale,
     baseUrl: delegation.baseUrl,
     token: delegation.token,
     instanceId: delegation.instanceId,
@@ -1723,6 +1736,7 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  hostManagementIpcProxy = ipcProxy;
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1740,6 +1754,9 @@ function installHostClientMode(): boolean {
   });
   const routed = registerHostIpcProxies({
     ipcMain,
+    observeEvent: (channel, event, [sessionId]) => {
+      if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
+    },
     trackWebContents(track) {
       // Lifecycle tracking is safe before a window has established sender trust.
       app.on('web-contents-created', (_event, contents) => track(contents));
@@ -1747,6 +1764,10 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'ghosts:ui-prompts') {
+        const result = await ipcProxy.invoke(entry, args, document);
+        return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+      }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);
         const owner = projectWindowOwnerStamp();
@@ -1837,7 +1858,18 @@ function installHostClientMode(): boolean {
       notifySkillChange();
       return result;
     },
-    admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
+    admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-shell-renderer': (event) => {
+        assertTrustedAppRendererEvent(event);
+        const isMainShell = BrowserWindow.getAllWindows().some(
+          (window) => !window.isDestroyed() && isMainShellWindowUrl(window.webContents.getURL()) && window.webContents === event.sender,
+        );
+        if (!isMainShell) {
+          throwIpcError('PERMISSION_DENIED', 'Use the main window to choose a browser plugin');
+        }
+      },
+    },
   });
   // Registered outside the runtime block by other modules; drop those so the
   // host stays authoritative instead of throwing on a duplicate handler.
@@ -1945,6 +1977,11 @@ function installHostClientMode(): boolean {
     }
   };
   let hostConnectionState: HostConnectionState | null = null;
+  const refreshWindowBindings = (disconnected = false) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
+    }
+  };
   let platformClient: ReturnType<typeof connectHostPlatformClient> | null = null;
   let platformOwner: string | null = null;
   let platformTransition = Promise.resolve();
@@ -1964,8 +2001,10 @@ function installHostClientMode(): boolean {
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    const previousOwner = projectWindowOwnerStamp();
     authManager.receiveHostAuthState(auth);
     eventBridge.refreshOwner();
+    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) refreshWindowBindings();
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
@@ -1995,8 +2034,10 @@ function installHostClientMode(): boolean {
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
       if (state.status !== 'connected') {
+        if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
+        refreshWindowBindings();
         const owner = readImOwner();
         if (owner?.dataOwnerId) {
           startImConnection();
@@ -2005,6 +2046,12 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === IM_BINDING_CHANGED) {
+        const current = readImOwner();
+        if (current?.dataOwnerId && isDataOwnerPushStamp(ownerStamp) &&
+          matchesHostIpcOwnerStamp(current, ownerStamp)) refreshWindowBindings();
+        return;
+      }
       if (channel === HOST_IM_STATUS_INVALIDATED) {
         notifyImStatus(payload, ownerStamp);
         return;
@@ -2040,6 +2087,16 @@ function installHostClientMode(): boolean {
       }
       if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
         forwardSkillhubRefresh(channel, ownerStamp);
+        return;
+      }
+      if (channel === 'git-context:github-connected') {
+        const current = projectWindowOwnerStamp();
+        if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
+          && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel);
+          }
+        }
         return;
       }
       if (channel === SKILLHUB_PUBLISH_PROGRESS) {
@@ -2198,8 +2255,8 @@ function installHostClientMode(): boolean {
   return true;
 }
 
-if (hostClientMode) installHostClientMode();
-else if (ipcUsageReportFile) {
+const hostClientIpcInstalled = hostClientMode && installHostClientMode();
+if (!hostClientMode && ipcUsageReportFile) {
   const channelUsage = createIpcChannelUsage({
     mode: 'embedded',
     file: ipcUsageReportFile,
@@ -3072,6 +3129,14 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     } catch (err) {
       authBoundaryPurgeLog.warn(`clear offline inbox intents on ${reason} failed:`, err);
     }
+    try {
+      await Promise.all([
+        projectIconCache.clearAll(),
+        remotePluginIconCache.clearAll(),
+      ]);
+    } catch (err) {
+      authBoundaryPurgeLog.warn(`clear cached remote icons on ${reason} failed:`, err);
+    }
     // Cindy relay owns long-lived transports plus account-scoped task/binding
     // state. Drain ingress before discarding the owner-scoped store; otherwise a
     // late Telegram/Slack callback could write through the next account boundary.
@@ -3719,8 +3784,14 @@ registerTabOpResultHandler({
 setMainWindowAccessorForBackend((op) => {
   const tabId = op && 'tabId' in op && typeof op.tabId === 'string' ? op.tabId : null;
   const popped = tabId ? sidebarTabWindowsController.getWebContentsForTab(tabId) : null;
-  return popped ?? rsbWindowController.getHostWebContents();
+  if (popped) return popped;
+  return op?.op === 'list'
+    ? rsbWindowController.getReadOnlyHostWebContents()
+    : rsbWindowController.getHostWebContents();
 });
+setAdditionalListHostsAccessorForBackend((sessionId) =>
+  sidebarTabWindowsController.getReadOnlyTabHostsForSession(sessionId),
+);
 setEnsureHostForBackend((sessionId) => rsbWindowController.ensureOpenForAutomation({ sessionId }));
 setIsDetachedForBackend(() => readRsbWindowSettings().detached);
 // 「我的浏览器」后端经 browserExtension 插件槽拿页面控制桥接;槽归 cindy-brain,
@@ -3833,7 +3904,7 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc(() => hostGhostComposerRead);
+registerGhostIpc(() => hostGhostComposerRead, { sessionFocusDelegated: hostClientIpcInstalled, hostClientMode });
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
@@ -6355,6 +6426,7 @@ const registerIpcHandlers = () => {
   });
   initWecomGroupNotificationIpc();
   setCompanionAvatarResolver((request) => companionAvatarCache.resolve(request));
+  registerMirrorCacheDeviceClearListener((deviceId) => projectIconCache.clearDevice(deviceId));
   initAgentIslandService({
     getMainWindow: () => getWindow() ?? null,
     isPlannedRemoteDaemonClose: isCcMgrUpgradeInFlight,
@@ -8033,15 +8105,19 @@ const registerIpcHandlers = () => {
     logError: (message, err) => builtinApiKeyLog.error(message, err),
   };
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  const builtinApiKeyRegistry: IpcHandlerRegistry = { handle: (channel, handler) => ipcMain.handle(channel, handler) };
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-has',
-    async (event: unknown, providerId: unknown): Promise<boolean> => {
+    (event, providerId) => {
       if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
       return builtinApiKeyHas(builtinApiKeyDeps, providerId);
     },
+    hostManagementIpcProxy,
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-store',
     async (
       event: unknown,
@@ -8054,9 +8130,11 @@ const registerIpcHandlers = () => {
         builtinApiKeyPresentationId(providerId as string),
       );
     },
+    hostManagementIpcProxy,
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-remove',
     async (
       event: unknown,
@@ -8078,6 +8156,7 @@ const registerIpcHandlers = () => {
         builtinApiKeyPresentationId(providerId as string),
       );
     },
+    hostManagementIpcProxy,
   );
 
   // ── Auth IPC handlers (delegated to authManager) ──
@@ -11703,6 +11782,7 @@ app.on('ready', async () => {
   // Same boundary: only this process's runner continues interruptions, so only it may present
   // them as "waiting to continue" instead of red.
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
+  setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,

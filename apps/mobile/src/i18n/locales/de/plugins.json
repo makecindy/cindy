@@ -430,6 +430,18 @@
   "market": {
     "title": "Plugin-Marktplatz",
     "installDestination": "Installieren auf: {{device}}",
+    "categories": {
+      "label": "Plugins nach Kategorie filtern",
+      "all": "Alle Kategorien",
+      "productivity": "Produktivität",
+      "communication": "Kommunikation",
+      "creative": "Kreativität",
+      "knowledge": "Suche & Wissen",
+      "development": "Entwicklung",
+      "assistant": "KI-Assistenten",
+      "lifestyle": "Freizeit",
+      "other": "Sonstige"
+    },
     "filterLabel": "Plugins nach Quelle filtern",
     "filter": {
       "all": "Alle",

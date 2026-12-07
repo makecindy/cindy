@@ -150,7 +150,9 @@ import { withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import {
   isProviderShareRefusal,
   noteProviderShareAccessFailure,
+  PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   parseProviderShareAgentDeviceId,
+  providerShareAccessEpoch,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
 import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
@@ -195,6 +197,7 @@ import {
 } from './mirrorCacheStore';
 import { getOfflineInboxIntentStore } from './offlineInboxIntentStore';
 import { enqueuePurge, hasPendingPurgeRecords } from './mirrorCachePurgeQueue';
+import { remotePluginIconCache } from './remotePluginIconCache';
 import {
   recordSubscribe,
   recordUnsubscribe,
@@ -1525,7 +1528,7 @@ function logProviderShareReadFailure(agentDeviceId: string, channel: string, cod
 }
 
 export async function handleProviderShareInvoke(
-  deps: Pick<DeviceLinkIpcDeps, 'invoke' | 'invokeProviderShareHost'>,
+  deps: Pick<DeviceLinkIpcDeps, 'invoke' | 'invokeProviderShareHost' | 'captureRemoteControlTargetAccess'>,
   agentDeviceId: string,
   channel: unknown,
   args: unknown,
@@ -1533,6 +1536,7 @@ export async function handleProviderShareInvoke(
   if (typeof channel !== 'string' || !PROVIDER_SHARE_RENDERER_CHANNELS.has(channel)) {
     throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'Not available for shared providers');
   }
+  const owner = activeOwnerScopeKey();
   let target: string;
   try {
     target = await resolveRemoteAgentTargetWhenReady(agentDeviceId);
@@ -1542,13 +1546,36 @@ export async function handleProviderShareInvoke(
     throw err;
   }
   const callArgs = Array.isArray(args) ? args : [];
+  const read = () => deps.invokeProviderShareHost
+    ? deps.invokeProviderShareHost(target, channel, callArgs)
+    : isCrossRegionProviderShareTarget(target)
+      ? crossRegionInvoke(target, channel, callArgs)
+      : deps.invoke(target, channel, callArgs);
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  const access = shareId ? providerShareAccessEpoch(shareId) : undefined;
+  const assertTarget = deps.captureRemoteControlTargetAccess?.(target);
   let result: InvokeResultPayload;
   try {
-    result = deps.invokeProviderShareHost
-      ? await deps.invokeProviderShareHost(target, channel, callArgs)
-      : isCrossRegionProviderShareTarget(target)
-        ? await crossRegionInvoke(target, channel, callArgs)
-        : await deps.invoke(target, channel, callArgs);
+    result = await read().catch(async (error: unknown) => {
+      // Discard the interrupted reply. Only the two catalog reads may start a new
+      // request, after resolving the original membership under the same account.
+      if (!(error instanceof Error) || error.message !== 'Metadata scope changed' || !shareId
+        || (channel !== 'maker:provider:list' && channel !== 'maker:get-capabilities')) throw error;
+      const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner
+        && providerShareAccessEpoch(shareId) === access;
+      if (!current()) throw error;
+      if (await resolveRemoteAgentTargetWhenReady(agentDeviceId) !== target || !current()) throw error;
+      assertTarget?.();
+      const replacement = await read();
+      // The host adapter sanitizes an explicit refusal and advances the access
+      // epoch before returning it. Preserve that verdict for the original owner.
+      if (!replacement.ok && replacement.error.code === 'IPC_ERROR'
+        && replacement.error.message === PROVIDER_SHARE_UNAVAILABLE_MESSAGE
+        && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) return replacement;
+      if (!current()) throw error;
+      assertTarget?.();
+      return replacement;
+    });
   } catch (err) {
     logProviderShareReadFailure(
       agentDeviceId,
@@ -2120,12 +2147,25 @@ function sanitizeInboundProjectAliases(
   scanState: SessionListScanState,
 ): { projectAliases?: CachedProjectAliases; chargedBytes: number } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { chargedBytes: 0 };
-  const source = raw as { platform?: unknown; aliases?: unknown; mutedProjects?: unknown };
+  const source = raw as {
+    platform?: unknown;
+    aliases?: unknown;
+    mutedProjects?: unknown;
+    icons?: unknown;
+    settingsVersion?: unknown;
+  };
   if (
     typeof source.platform !== 'string'
     || source.platform.length > 64
     || !Array.isArray(source.aliases)
     || (source.mutedProjects !== undefined && !Array.isArray(source.mutedProjects))
+    || (source.icons !== undefined && (!source.icons || typeof source.icons !== 'object' || Array.isArray(source.icons)))
+    || (source.settingsVersion !== undefined && (
+      typeof source.settingsVersion !== 'number'
+      || !Number.isInteger(source.settingsVersion)
+      || source.settingsVersion < 1
+      || source.settingsVersion > 10_000
+    ))
   ) {
     return { chargedBytes: 0 };
   }
@@ -2134,8 +2174,12 @@ function sanitizeInboundProjectAliases(
     return { chargedBytes: 0 };
   }
   const structural = measureStructuralBudget(
-    source.mutedProjects !== undefined
-      ? { aliases: source.aliases, mutedProjects: source.mutedProjects }
+    source.mutedProjects !== undefined || source.icons !== undefined
+      ? {
+          aliases: source.aliases,
+          ...(source.mutedProjects !== undefined ? { mutedProjects: source.mutedProjects } : {}),
+          ...(source.icons !== undefined ? { icons: source.icons } : {}),
+        }
       : source.aliases,
     MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
   );
@@ -2156,6 +2200,8 @@ function sanitizeInboundProjectAliases(
     platform: source.platform,
     aliases: source.aliases,
     ...(source.mutedProjects !== undefined ? { mutedProjects: source.mutedProjects } : {}),
+    ...(source.icons !== undefined ? { icons: source.icons } : {}),
+    ...(source.settingsVersion !== undefined ? { settingsVersion: source.settingsVersion } : {}),
   });
   if (!parsed) return { chargedBytes: structuralWork };
   let bytes: number;
@@ -2429,6 +2475,17 @@ async function queuePurgeRetry(
  * 不必要的破坏力:renderer 若被 XSS,顶层 frame 的 sender 闸挡不住它(review: codex P1)。
  * 所以缺失 / 空白 / 非字符串一律 INVALID_PARAMS。
  */
+const mirrorCacheDeviceClearListeners = new Set<(deviceId: string) => Promise<void> | void>();
+
+export function registerMirrorCacheDeviceClearListener(
+  listener: (deviceId: string) => Promise<void> | void,
+): () => void {
+  mirrorCacheDeviceClearListeners.add(listener);
+  return () => {
+    mirrorCacheDeviceClearListeners.delete(listener);
+  };
+}
+
 export async function handleMirrorCacheClear(
   cache: MirrorCache,
   deviceId: unknown,
@@ -2993,10 +3050,42 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       p.expectedAccountCounter,
     );
   });
-  ipcMain.handle(DEVICE_LINK_INVOKE.MIRROR_CACHE_CLEAR, (e, payload: unknown) => {
+  ipcMain.handle(DEVICE_LINK_INVOKE.MIRROR_CACHE_CLEAR, async (e, payload: unknown) => {
     assertTrustedAppRendererEvent(e);
     const p = (payload ?? {}) as { deviceId?: unknown };
-    return handleMirrorCacheClear(getMirrorCache(), p.deviceId);
+    const result = await handleMirrorCacheClear(getMirrorCache(), p.deviceId);
+    if (typeof p.deviceId === 'string' && p.deviceId.trim()) {
+      const device = p.deviceId.trim();
+      await Promise.all([
+        remotePluginIconCache.clearDevice(device).catch(() => undefined),
+        ...[...mirrorCacheDeviceClearListeners].map((listener) =>
+          Promise.resolve(listener(device)).catch(() => undefined),
+        ),
+      ]);
+    }
+    return result;
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.MIRROR_CACHE_GET_PLUGIN_ICONS, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { deviceId?: unknown };
+    const device = requireCacheId(p.deviceId, 'deviceId');
+    return remotePluginIconCache.getForDevice(device);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.MIRROR_CACHE_PUT_PLUGIN_ICONS, async (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { deviceId?: unknown; refs?: unknown; icons?: unknown };
+    const device = requireCacheId(p.deviceId, 'deviceId');
+    const refs = Array.isArray(p.refs) ? p.refs.filter((r): r is string => typeof r === 'string') : [];
+    const icons: Record<string, string> = {};
+    if (p.icons && typeof p.icons === 'object' && !Array.isArray(p.icons)) {
+      for (const [ref, dataUrl] of Object.entries(p.icons as Record<string, unknown>)) {
+        if (typeof dataUrl === 'string') icons[ref] = dataUrl;
+      }
+    }
+    await remotePluginIconCache.putForDevice(device, refs, icons);
+    return { ok: true as const };
   });
 
   ipcMain.handle(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_LIST, (e) => {

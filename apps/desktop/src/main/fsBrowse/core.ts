@@ -26,6 +26,7 @@ import { promises as fs, type Dirent } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { expandLocalHomeWorkingDir } from '../device-link/remote-workdir-guard.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { buildDriveOptions, listWindowsDriveRoots, type FsBrowseDrive } from './windowsDrives.js';
 
@@ -66,18 +67,30 @@ export interface FsMkdirResult {
 
 /**
  * 把以 `~` 开头的路径展开到本机 home,并归一为绝对路径(去 `..` 等)。
- * 空串 / `~` → home;`~/x` → home/x;绝对路径 → resolve;相对路径 → 相对 home 兜底。
+ * 空串 → home;前导 `~`/`~/...`/`~\...` 复用 expandLocalHomeWorkingDir,与探测/建任务保持一致;
+ * 绝对路径 → resolve;相对路径 → 相对 home 兜底。
  */
-export function expandHome(input: string): string {
-  const home = os.homedir();
+export function expandHome(
+  input: string,
+  options?: {
+    homeDir?: string;
+    pathApi?: Pick<typeof path, 'resolve' | 'isAbsolute'>;
+  },
+): string {
+  const pathApi = options?.pathApi ?? path;
+  const home = options?.homeDir ?? os.homedir();
   const raw = (input ?? '').trim();
-  if (raw === '' || raw === '~' || raw === '~/' || raw === '~\\') return home;
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return path.resolve(home, raw.slice(2));
+  if (raw === '') return home;
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) {
+    const expanded = expandLocalHomeWorkingDir(raw, { homeDir: home, pathApi });
+    if (!pathApi.isAbsolute(expanded)) {
+      throwIpcError('INVALID_PARAMS', 'invalid home-relative path');
+    }
+    return expanded;
   }
-  if (path.isAbsolute(raw)) return path.resolve(raw);
+  if (pathApi.isAbsolute(raw)) return pathApi.resolve(raw);
   // 项目选择器里不该出现相对路径,兜底归到 home 下(而非 process.cwd,后者在被控端无意义)。
-  return path.resolve(home, raw);
+  return pathApi.resolve(home, raw);
 }
 
 /**

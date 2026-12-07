@@ -47,8 +47,22 @@ const TOKEN = 'fixture-token';
 const logger = { info() {}, warn() {}, error() {} };
 const deferred = () => Promise.withResolvers();
 
-async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
+async function fixture(context, gitSnapshot, options) {
+  const setupFinished = deferred();
+  // node:test may start teardown as soon as the test times out, while
+  // startup is still registering resources for the LIFO cleanup.
+  context.after(() => setupFinished.promise);
   const t = lifoCleanup(context);
+  try {
+    const result = await startFixture(t, gitSnapshot, options);
+    context.signal.throwIfAborted();
+    return result;
+  } finally {
+    setupFinished.resolve();
+  }
+}
+
+async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   configureUserDataDir(root);

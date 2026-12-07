@@ -491,6 +491,9 @@
     "hintMany_one": "{{count}} 件のスレッドに新しい返信",
     "hintMany_other": "{{count}} 件のスレッドに新しい返信",
     "syncingHistory": "以前のスレッドを読み込み中…",
+    "loadMore": "さらにスレッドを読み込む",
+    "loadingMore": "スレッドを読み込み中…",
+    "loadFailed": "読み込みに失敗しました。再試行",
     "rootKind": {
       "task": "タスク",
       "image": "画像",

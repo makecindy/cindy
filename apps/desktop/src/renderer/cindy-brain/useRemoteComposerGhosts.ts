@@ -27,14 +27,66 @@ const EMPTY: GhostComposerEntry[] = [];
  * Icons are content-tagged, so a cached copy never goes stale.
  */
 const MAX_CACHED_ICONS = 256;
+let iconOwnerId: string | null = null;
 const iconsByRef = new Map<string, string>();
 /** Icon tags each host's latest catalog referenced; reported back as already held. */
 const iconRefsByDevice = new Map<string, string[]>();
+/** Devices whose persisted plugin icon cache has been hydrated for the current account. */
+const hydratedIconDevices = new Set<string>();
+const hydratingIconDevices = new Map<string, Promise<void>>();
+
+function ensureIconOwnerScope(ownerId: string | null): void {
+  if (iconOwnerId === ownerId) return;
+  iconOwnerId = ownerId;
+  iconsByRef.clear();
+  iconRefsByDevice.clear();
+  hydratedIconDevices.clear();
+  hydratingIconDevices.clear();
+}
 
 function rememberIcon(ref: string, dataUrl: string): void {
   iconsByRef.delete(ref);
   iconsByRef.set(ref, dataUrl);
   while (iconsByRef.size > MAX_CACHED_ICONS) iconsByRef.delete(iconsByRef.keys().next().value!);
+}
+
+async function hydratePersistedIcons(deviceId: string): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  ensureIconOwnerScope(owner.dataOwnerId);
+  if (hydratedIconDevices.has(deviceId)) return;
+  const getter = window.electronAPI?.deviceLink?.mirrorCache?.getPluginIcons;
+  if (typeof getter !== 'function') {
+    hydratedIconDevices.add(deviceId);
+    return;
+  }
+  const existing = hydratingIconDevices.get(deviceId);
+  if (existing) return existing;
+  const task = Promise.resolve(getter(deviceId))
+    .then((saved) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      ensureIconOwnerScope(owner.dataOwnerId);
+      if (saved && typeof saved === 'object') {
+        const savedIcons = saved.icons && typeof saved.icons === 'object' ? saved.icons : {};
+        for (const [ref, dataUrl] of Object.entries(savedIcons)) {
+          if (typeof dataUrl === 'string' && dataUrl) rememberIcon(ref, dataUrl);
+        }
+        if (Array.isArray(saved.refs) && saved.refs.length > 0 && !iconRefsByDevice.has(deviceId)) {
+          iconRefsByDevice.set(
+            deviceId,
+            saved.refs.filter((ref): ref is string => typeof ref === 'string' && iconsByRef.has(ref)),
+          );
+        }
+      }
+      hydratedIconDevices.add(deviceId);
+    })
+    .catch(() => {
+      if (isDataOwnerGenerationCurrent(owner)) hydratedIconDevices.add(deviceId);
+    })
+    .finally(() => {
+      if (hydratingIconDevices.get(deviceId) === task) hydratingIconDevices.delete(deviceId);
+    });
+  hydratingIconDevices.set(deviceId, task);
+  return task;
 }
 
 function catalogOptions(deviceId: string): GhostComposerListOptions {
@@ -47,18 +99,36 @@ function catalogOptions(deviceId: string): GhostComposerListOptions {
 /** Fills omitted icons from the cache; an icon the host could not fit stays generic. */
 function resolveCatalogIcons(deviceId: string, ghosts: GhostComposerEntry[]): GhostComposerEntry[] {
   const refs: string[] = [];
+  const newlyReceived: Record<string, string> = {};
   const resolved = ghosts.map((entry) => {
     if (!entry.iconRef) return entry;
     refs.push(entry.iconRef);
     if (entry.iconDataUrl) {
       rememberIcon(entry.iconRef, entry.iconDataUrl);
+      newlyReceived[entry.iconRef] = entry.iconDataUrl;
       return entry;
     }
     const cached = iconsByRef.get(entry.iconRef);
     return cached ? { ...entry, iconDataUrl: cached } : entry;
   });
-  iconRefsByDevice.set(deviceId, [...new Set(refs)]);
+  const uniqueRefs = [...new Set(refs)];
+  iconRefsByDevice.set(deviceId, uniqueRefs);
+  const putter = window.electronAPI?.deviceLink?.mirrorCache?.putPluginIcons;
+  if (typeof putter === 'function' && (uniqueRefs.length > 0 || Object.keys(newlyReceived).length > 0)) {
+    void Promise.resolve(putter(deviceId, uniqueRefs, newlyReceived)).catch(() => undefined);
+  }
   return resolved;
+}
+
+export function __resetRemoteComposerGhostsCacheForTests(): void {
+  iconOwnerId = null;
+  iconsByRef.clear();
+  iconRefsByDevice.clear();
+  hydratedIconDevices.clear();
+  hydratingIconDevices.clear();
+  catalogs.clear();
+  inflight.clear();
+  deviceGenerations.clear();
 }
 
 /**
@@ -111,14 +181,30 @@ function loadCatalog(key: string, deviceId: string, workingDir: string | null | 
   const pending = inflight.get(key);
   if (pending?.generation === generation) return pending.request;
   const capturedOwner = getDataOwnerGeneration();
-  const request = window.electronAPI.deviceLink
-    .invoke(deviceId, GHOST_COMPOSER_LIST_CHANNEL, [workingDir ?? '', catalogOptions(deviceId)])
+  ensureIconOwnerScope(capturedOwner.dataOwnerId);
+  const invokeCatalog = () =>
+    window.electronAPI.deviceLink.invoke(deviceId, GHOST_COMPOSER_LIST_CHANNEL, [
+      workingDir ?? '',
+      catalogOptions(deviceId),
+    ]);
+  const hasPersistedGetter =
+    typeof window.electronAPI?.deviceLink?.mirrorCache?.getPluginIcons === 'function' &&
+    !hydratedIconDevices.has(deviceId);
+  const rawPromise = hasPersistedGetter
+    ? hydratePersistedIcons(deviceId).then(() => {
+        if (!isDataOwnerGenerationCurrent(capturedOwner)) return [];
+        if ((deviceGenerations.get(deviceId) ?? 0) !== generation) throw STALE_CATALOG;
+        return invokeCatalog();
+      })
+    : invokeCatalog();
+  const request = rawPromise
     .then((raw) => {
       const result = ghostComposerListSchema.safeParse(raw);
       if (!result.success) throw new Error('Invalid remote plugin catalog');
       // A plugin change after this read started: a newer read replaces it.
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) throw STALE_CATALOG;
       if (!isDataOwnerGenerationCurrent(capturedOwner)) return result.data;
+      ensureIconOwnerScope(capturedOwner.dataOwnerId);
       const ghosts = resolveCatalogIcons(deviceId, result.data);
       catalogs.delete(key);
       catalogs.set(key, { ghosts, at: Date.now() });

@@ -1862,6 +1862,29 @@ describe('utility one-shot candidates', () => {
     expect(headers.get('x-openrouter-title')).toBe(upstream.includes('openrouter.ai') ? 'Cindy' : null);
   });
 
+  it('tests, saves and dispatches a Google auxiliary choice with native catalog metadata', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'google-gemini-api')!;
+    const provider = buildUserProvider({ id: 'google-api', name: 'Google API', runtimes: {
+      pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [{ id: 'gemini-2.5-flash', name: 'Gemini', api: 'google-generative-ai' }] },
+    } }, { presets: BUNDLED_CATALOG.presets });
+    activeCatalog.mockReturnValue({ ...BUNDLED_CATALOG, providers: [provider] });
+    readCustomKey.mockReturnValue('test-key');
+    fetchMock.mockResolvedValue({ ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'title' } }] }) } as never);
+    const pin = `cat:${provider.id}:pi:gemini-2.5-flash`;
+    const maker = makerMock(false);
+    expect(await saveAuxiliaryModelSettings({ models: [pin] }, new Set([pin]), undefined, { maker })).toMatchObject({ ok: true });
+    expect(writeChain).toHaveBeenCalledWith(expect.objectContaining({ models: [pin] }), expect.anything());
+    chainState.source = 'custom';
+    chainState.refs = [pin];
+    expect(await requestUtilityText(maker, 'hello', { maxTokens: 80 })).toMatchObject({ ok: true, text: 'title', providerId: provider.id });
+    expect(maker.oneShot).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.every(([url]) => url === 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer test-key' }),
+    }));
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)![1]?.body))).toMatchObject({ model: 'gemini-2.5-flash', max_tokens: 80 });
+  });
+
   it('dispatches a saved Pi-only Go Flash auxiliary selection without launching an agent', async () => {
     const preset = BUNDLED_CATALOG.presets!.find((entry) => entry.id === 'opencode-go')!;
     const provider = buildUserProvider({ id: 'go', name: 'Go', runtimes: {

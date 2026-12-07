@@ -491,6 +491,9 @@
     "hintMany_one": "스레드 {{count}}개에 새 답글",
     "hintMany_other": "스레드 {{count}}개에 새 답글",
     "syncingHistory": "이전 스레드 불러오는 중…",
+    "loadMore": "스레드 더 불러오기",
+    "loadingMore": "스레드 더 불러오는 중…",
+    "loadFailed": "불러오지 못했습니다. 다시 시도",
     "rootKind": {
       "task": "작업",
       "image": "이미지",

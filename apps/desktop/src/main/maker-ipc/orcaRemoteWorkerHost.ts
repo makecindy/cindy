@@ -403,7 +403,8 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
           const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId);
           assertOwner?.();
           if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
-            || !('runId' in receipt) || receipt.runId !== target.runId || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+            || !('runId' in receipt) || receipt.runId !== target.runId
+            || !(('runtimeClosed' in receipt && receipt.runtimeClosed === true) || ('startupEnded' in receipt && receipt.startupEnded === true))) {
             fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
           }
           await deps.closeRuntime(sessionId, target.runId);

@@ -81,7 +81,7 @@ import {
   PLUGIN_MARKET_CUSTOM_ICON_SOURCE_TOKEN_LENGTH,
   pluginMarketCustomIconProjectionToken,
 } from '../../shared/pluginMarket.js';
-import { getAccessToken, getActiveAuthRealm, getAuthState, getCurrentUserId } from '../authManager.js';
+import { getAccessToken, getAuthState, getCurrentUserId } from '../authManager.js';
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
@@ -3071,28 +3071,6 @@ export class PluginMarketService {
     });
   }
 
-  /** Read the server's author-authorized aggregate, independent of catalog visibility. */
-  async authorUsage(pluginId: string) {
-    if (!isValidPluginResourceId(pluginId) || !canCaptureMarketOwner()) return null;
-    return this.runForOwner(async owner => {
-      if (owner.mode !== 'cloud') return null;
-      const userId = getCurrentUserId();
-      const token = getAccessToken();
-      const realm = getActiveAuthRealm();
-      const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
-      if (!userId || userId !== owner.dataOwnerId || !token || !serverRoot) return null;
-      return this.api.authorUsage(pluginId, {
-        token, serverRoot, ownerScope: JSON.stringify([realm, owner.dataOwnerId, owner.generation]),
-        assertCurrent: () => {
-          requireSameMarketOwner(owner);
-          if (getCurrentUserId() !== userId || getActiveAuthRealm() !== realm ||
-              getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot)
-            throwIpcError('PRECONDITION_FAILED', 'Plugin usage scope changed');
-        },
-      });
-    });
-  }
-
   /**
    * 批量按需读取自定义市场图标。一次调用只捕获一个 owner，并按市场分组，保证
    * 同一来源至多发现一次；路径与字节始终留在 Main，Renderer 只得到 data URL。
@@ -4987,6 +4965,7 @@ export class PluginMarketService {
       name: plugin.name,
       description: plugin.description,
       author,
+      ...(plugin.scope === 'public' && plugin.marketCategory ? { marketCategory: plugin.marketCategory } : {}),
       ...(plugin.scope === 'public' && plugin.publisherKind !== undefined ? { publisherKind: plugin.publisherKind } : {}),
       ...(evidence?.packageSha256 && evidence.packageSha256 === record?.sha256
         ? { installedAuthor: record.releaseId === plugin.currentRelease.id

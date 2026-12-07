@@ -49,10 +49,12 @@ import { createPluginFileAccessCore } from '../../../desktop/src/main/mcp-apps/p
 import { GhostMutationCoordinator } from '../../../desktop/src/main/cindy-brain/ghostMutationCoordinator.js';
 import { ghostDeclaresBadge, isGhostUnreadProjectable, selectRevokedGhostUnreadIds } from '../../../desktop/src/main/cindy-brain/ghostUnreadProjection.js';
 import { PostUninstallSupersededError, runPostUninstallSteps, type PostUninstallStep } from './post-uninstall-cleanup.js';
+import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from '../../../desktop/src/main/cindy-brain/agentPluginUninstall.js';
 import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoffStore.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
@@ -221,6 +223,26 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ghost = findGhost(id);
     return ghost && suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
   };
+  // A cache miss must stay in the read-only projection. The normal fallback
+  // reconciles the identity registry and may quarantine malformed bytes.
+  // One scan serves every lookup of a display query, so they agree with each other.
+  // `readFacts` runs the manager's registry readers (first-party facts) over the same projection.
+  const readOnlyRoster = () => {
+    const roster = current() ? options.manager.readOnlyRoster() : null;
+    return {
+      lookup: (id: string): InstalledGhost | null => {
+        if (!current() || !roster) return null;
+        const ghost = findInstalledGhostByInstanceId(roster.ghosts, id);
+        return ghost ? withSuspension(ghost) : null;
+      },
+      readFacts: <T>(run: () => T): T => {
+        if (!roster) throw new Error('PLUGIN_OWNER_CHANGED');
+        return roster.readFacts(run);
+      },
+    };
+  };
+  const readOnlyGhostLookup = () => readOnlyRoster().lookup;
+  const getGhostReadOnly = (id: string) => readOnlyGhostLookup()(id);
   const getHostToolGhost = (id: string) => {
     if (!current()) return null;
     const target = options.manager.readInstalledInstanceTarget?.(id);
@@ -1199,6 +1221,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     }));
   }
+  const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
+    () => {
+      assertPluginAvailable();
+      return availableGhostsIn(() => options.manager, { readOnly: true });
+    },
+    ghost => {
+      const checkOwner = captureManagementMutation();
+      return bindAgentPluginUninstall(ghost, id => findGhostForInstanceIdIn(identityLookup, id),
+        (id, approval, assertCurrent) => uninstall(id, approval, () => { checkOwner(); assertCurrent(); }));
+    },
+  );
   function assertLocalPackageUpdate(ghost: InstalledGhost, inspected: InspectedPackage) {
     const pendingUninstall = options.manager.startupUninstallRejection(installedGhostPhysicalRelId(ghost));
     if (pendingUninstall) throwHostPluginInstallError(pendingUninstall);
@@ -1317,14 +1350,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     /**
-     * The two hold-readable mirror routes use these: the same roster rules, with
+     * Held-profile reads use these: the same roster rules, with
      * the instance registry projected in memory so a read cannot rebuild it.
      */
-    availableGhostsReadOnly: () => (current()
-      ? availableGhostsIn(() => options.manager, { readOnly: true }).map(withSuspension) : []),
+    availableGhostsReadOnly: (projection: { roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {}) => (current()
+      ? availableGhostsIn(() => options.manager, { readOnly: true, ...projection }).map(withSuspension) : []),
     isAvailableForSession: (id: string) => current() && identityLookup.isGhostAvailableForActiveSession(id),
-    isAvailableForSessionReadOnly: (id: string) => current()
-      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true }),
+    isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
+      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
     profileDir: options.profileDir,
     root,
@@ -1356,7 +1389,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { state };
     },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,
@@ -1407,7 +1440,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return sandbox.openPage(ghost, file);
     },
     pauseForDesktop, resumeAfterDesktop,
-    setEnabled, uninstall, captureManagementMutation, assertLocalPackageUpdate, updateLocalPackage,
+    setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, assertLocalPackageUpdate, updateLocalPackage,
     close() { return closing ??= dispose(); },
   };
 }

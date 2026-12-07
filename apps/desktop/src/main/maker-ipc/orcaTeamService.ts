@@ -128,6 +128,7 @@ export type DispatchWorkerMessageResult =
 
 /** service 内部 worker 派活请求，dispatchMeta 用于保留 MCP/IPC 调用来源和诊断上下文。 */
 export interface DispatchWorkerTaskParams {
+  initialTaskClientId?: string;
   targetSessionId: string;
   message: string;
   /** 可选, 随首条任务发给 worker 的本机图片绝对路径; 仅本机 worker。 */
@@ -525,6 +526,7 @@ export interface OrcaTeamServiceDeps {
     workerId: string;
     delivery?: 'queue' | 'steer';
     initialTask?: boolean;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     hostContinuation?: DispatchWorkerTaskParams['hostContinuation'];
     dispatchMeta: {
@@ -1311,6 +1313,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       resolved: { worker: target, link },
       message: params.message,
       mode: 'normal',
+      ...(params.initialTaskClientId ? { initialTaskClientId: params.initialTaskClientId } : {}),
       ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
       ...(params.hostContinuation ? { hostContinuation: params.hostContinuation } : {}),
       dispatchMeta: params.dispatchMeta,
@@ -1377,6 +1380,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     message: string;
     mode: 'normal' | 'interrupt';
     initialTask?: boolean;
+    initialTaskClientId?: string;
     delivery?: 'queue' | 'steer';
     imagePaths?: string[];
     hostContinuation?: DispatchWorkerTaskParams['hostContinuation'];
@@ -1537,6 +1541,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             targetSessionId: target.sessionId,
             message: params.message,
             workerId: link.workerId,
+            ...(params.initialTaskClientId ? { initialTaskClientId: params.initialTaskClientId } : {}),
             ...(params.initialTask ? { initialTask: true } : {}),
             ...(params.delivery ? { delivery: params.delivery } : {}),
             ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),

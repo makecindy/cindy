@@ -73,6 +73,8 @@
       "saveFailed": "Die Hintergrundeinstellung konnte nicht gespeichert werden.",
       "static": "Statisch",
       "dynamic": "Dynamisch",
+      "visibilityLabel": "Sichtbarkeit des Hintergrundbilds",
+      "blurLabel": "Unschärfe des Hintergrundbilds",
       "motionLabel": "Anzeige",
       "options": {
         "none": "Keine",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "Antwort eingeben",
     "actionNotDelivered": "Das ist nicht bei deinem Computer angekommen. Öffne Cindy, um zu antworten.",
     "actionReplyNotDelivered": "Deine Antwort wurde nicht gesendet. Öffne Cindy, um sie erneut zu senden: {{text}}",
-    "actionRequestEnded": "Diese Anfrage wurde bereits beantwortet oder ist abgelaufen."
+    "actionRequestEnded": "Diese Anfrage wurde bereits beantwortet oder ist abgelaufen.",
+    "liveActivity": "Live-Aktivitäten",
+    "liveActivityHint": "Zeigt laufende Aufgaben auf dem Sperrbildschirm und in der Dynamic Island. Unabhängig von Mitteilungen – das eine auszuschalten betrifft das andere nicht.",
+    "liveActivitySystemOff": "Live-Aktivitäten für {{appName}} sind in den iOS-Einstellungen deaktiviert. Aktiviere sie dort, um Aufgaben zu sehen.",
+    "liveActivityOpenSystem": "Einstellungen öffnen",
+    "liveActivitySaveFailed": "Die Einstellung gilt vorerst, konnte aber nicht gespeichert werden."
   },
   "about": {
     "sectionTitle": "Über dieses Smartphone",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen",
     "realtimeTierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
     "realtimeCustomModelTitle": "Benutzerdefiniertes Echtzeitmodell"
+  },
+  "connection": {
+    "title": "Verbindung"
+  },
+  "aboutCindy": {
+    "title": "Über {{appName}}"
+  },
+  "sharing": {
+    "title": "Teilen & Geschenkkarten"
   }
 }

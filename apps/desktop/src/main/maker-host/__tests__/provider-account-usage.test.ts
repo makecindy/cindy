@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
@@ -1762,6 +1762,21 @@ describe('Copilot local account quota', () => {
       headers: { Authorization: 'Bearer fixture-github-oauth', Accept: 'application/json' },
       redirect: 'error',
     }));
+  });
+
+  it('reads a GitHub Enterprise account from its own company domain', async () => {
+    const enterprise = mkProvider({
+      id: 'copilot-ghe-test',
+      auth: { method: 'oauth', oauth: githubCopilotOAuth('acme.ghe.com') },
+      routing: { pi: { upstream: 'https://copilot-api.acme.ghe.com', authStrategy: 'oauth-token' } },
+    });
+    setAccountUsageProviderReader(id => id === enterprise.id ? enterprise : undefined);
+    const fetch = vi.fn(async () => jsonRes(personal));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage({ providerId: enterprise.id, agent: 'pi' })).toMatchObject({
+      status: 'ready', dashboardUrl: 'https://acme.ghe.com/settings/copilot',
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://api.acme.ghe.com/copilot_internal/user', expect.anything());
   });
 
   it('discards a late response after the OAuth login generation changes', async () => {

@@ -66,6 +66,7 @@ import { hostStartFailureMessageKeys } from '../../../shared/hostStartFailure';
 import {
   ACCOUNT_LIST,
   DRAG_BAR_HEIGHT,
+  ERROR_TEXT,
   LOADING_RING,
   LOGIN_COLORS,
   LOGIN_DELETION_BUBBLE,
@@ -827,6 +828,16 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
               </LoginErrorText>
             )}
           </form>
+          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && (
+            <LoginTextLink
+              top={ERROR_TEXT.y}
+              disabled={isLoading || localModePending}
+              onClick={reset}
+              testId="login-retry-saved-login"
+            >
+              {t('login.retry')}
+            </LoginTextLink>
+          )}
           {/* 「跳过登录」= 面板内文字按钮(新稿 705:1068 容器 680×60 @y430,取代旧游客
               圆钮;LoginSkipEntry ≠ LoginTextLink,见该组件注释):接既有 local mode
               链路,过协议门(2026-07-29 拍板)。槽位在 error_text(380..430)之下、

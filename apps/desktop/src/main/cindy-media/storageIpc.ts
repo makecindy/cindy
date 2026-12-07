@@ -19,6 +19,7 @@
  * 意外失败 throwIpcError('INTERNAL')。
  */
 
+import { app } from 'electron';
 import { createLogger } from '../logger';
 import { throwIpcError } from '../utils/ipcValidate';
 import * as blobStore from './blobStore.desktop';
@@ -27,6 +28,8 @@ import * as recycler from './recycler';
 import * as legacyDeadDirs from './legacyDeadDirs';
 import type { FixedDirectoryStats } from './fixedDirectory';
 import type { LiveHashSources } from './recycler';
+import { readStorageStats, summarizeReconciliation, type StorageStatsResult, type StorageReconcileResult } from './storageReadCore';
+export type { StorageStatsResult, StorageReconcileResult } from './storageReadCore';
 import { getDbClient } from '../localDb/client/current';
 import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner, REMOTE_MEDIA_INTEGRATION } from '../device-link/remoteMediaPersistentCache';
 
@@ -57,19 +60,6 @@ export interface StorageIpcDeps {
   getLegacyImagesDirStats?: () => Promise<FixedDirectoryStats>;
   getChatAttachmentsDirStats?: () => Promise<FixedDirectoryStats>;
   clearRemoteMediaMemory?: () => void;
-}
-
-export interface StorageStatsResult {
-  success: boolean;
-  error?: string;
-  blobs: ledger.MediaStorageStats;
-  remoteMedia?: FixedDirectoryStats;
-  legacy: { bytes: number; fileCount: number };
-  fixedCaches: {
-    legacyImages: FixedDirectoryStats;
-    chatAttachments: FixedDirectoryStats;
-  };
-  deadDirs: legacyDeadDirs.DeadDirStatus[];
 }
 
 export interface StorageScanParams {
@@ -107,19 +97,6 @@ export interface StorageCleanupResult {
   freedBytes: number;
 }
 
-export interface StorageReconcileResult {
-  success: boolean;
-  error?: string;
-  orphanCount: number;
-  orphanBytes: number;
-  missingCount: number;
-  strayCount: number;
-  tmpFileCount: number;
-  /** 前若干条样例路径/指纹,给人看的线索(全量进日志)。 */
-  orphanSamples: string[];
-  missingSamples: string[];
-}
-
 const EMPTY_STATS: ledger.MediaStorageStats = {
   totalCount: 0,
   totalBytes: 0,
@@ -149,6 +126,7 @@ async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<S
 }
 
 export function createStorageIpcHandlers(deps: StorageIpcDeps) {
+  const legacyRoot = () => deps.legacyRootDir ?? legacyDeadDirs.legacyMediaRoot(app.getPath('userData'));
   return {
     async openLegacyImagesDir(): Promise<{ opened: boolean }> {
       if (!deps.openLegacyImagesDir) {
@@ -208,21 +186,12 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
 
     async stats(): Promise<StorageStatsResult> {
       try {
-        const [blobs, deadDirs, legacyImages, chatAttachments, remoteMedia] = await Promise.all([
-          ledger.getStorageStats(deps.db),
-          legacyDeadDirs.scanDeadDirs(deps.legacyRootDir),
-          deps.getLegacyImagesDirStats?.() ?? Promise.resolve({ bytes: 0, fileCount: 0 }),
-          deps.getChatAttachmentsDirStats?.() ?? Promise.resolve({ bytes: 0, fileCount: 0 }),
-          ledger.listCacheBlobsByLru(deps.db, REMOTE_MEDIA_INTEGRATION),
-        ]);
-        return {
-          success: true,
-          blobs,
-          remoteMedia: { bytes: remoteMedia.reduce((sum, row) => sum + row.bytes, 0), fileCount: remoteMedia.length },
-          legacy: { bytes: 0, fileCount: 0 },
-          fixedCaches: { legacyImages, chatAttachments },
-          deadDirs,
-        };
+        return await readStorageStats({
+          db: deps.db ?? getDbClient().drizzle,
+          legacyRootDir: legacyRoot(),
+          getLegacyImagesDirStats: deps.getLegacyImagesDirStats,
+          getChatAttachmentsDirStats: deps.getChatAttachmentsDirStats,
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn('storage stats failed', { error: message });
@@ -257,7 +226,7 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
           recycler.scanCache({ live }, deps.db),
           // 报数与清理同口径:只算超龄残留,不吓唬用户也不出现"清理 0 项"。
           blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS),
-          legacyDeadDirs.scanDeadDirs(deps.legacyRootDir),
+          legacyDeadDirs.scanDeadDirs(legacyRoot()),
         ]);
         // 零引用的 cache blob 会同时进两条候选线(正常情况下 integration-cache
         // 索引行保证 cache blob 非零引用,几乎不发生)——从逐出线去重,避免
@@ -327,7 +296,7 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
         );
         const deadDirs = await legacyDeadDirs.cleanDeadDirs(
           params.deadDirNames ?? [],
-          deps.legacyRootDir,
+          legacyRoot(),
         );
         const tmpFilesRemoved = params.cleanTmpFiles
           ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)
@@ -366,16 +335,7 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
             stray: report.strayPaths,
           });
         }
-        return {
-          success: true,
-          orphanCount: report.orphanFiles.length,
-          orphanBytes: report.orphanFiles.reduce((sum, o) => sum + o.bytes, 0),
-          missingCount: report.missingFiles.length,
-          strayCount: report.strayPaths.length,
-          tmpFileCount: report.tmpFileCount,
-          orphanSamples: report.orphanFiles.slice(0, 5).map((o) => o.absPath),
-          missingSamples: report.missingFiles.slice(0, 5).map((m) => `${m.hash}${m.ext}`),
-        };
+        return summarizeReconciliation(report, orphan => orphan.absPath);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn('reconcile failed', { error: message });

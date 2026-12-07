@@ -32,6 +32,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostMcpHarnessRefresher } from './maker-mcp.ts';
 import { makerPluginsIpcBindings } from './maker-plugins.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
@@ -220,7 +221,7 @@ async function createBatch4aHarness(t, overrides = {}) {
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable,
     log: event => events.push(event),
-    bindings: createHostIpcBindings(baseDeps),
+    bindings: createHostIpcBindings(baseDeps, testAssemblyContext({ profileDir, assertWritable })),
   });
 
   const server = createHostServer({
