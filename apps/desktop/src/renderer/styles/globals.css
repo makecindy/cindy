@@ -3857,6 +3857,7 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(.l
    - 隐藏(display:none,如 maximize 时的主区)面板:藏它**后面**那条缝
      (maximize 场景主区在前,如此正好不在接管面板左缘留线)。 */
 .layout-divider-v:has(+ [data-pane-collapsed]),
+.layout-divider-v:has(+ [data-layout-root-child-id] > [data-pane-collapsed]),
 .hidden + .layout-divider-v {
   display: none;
 }

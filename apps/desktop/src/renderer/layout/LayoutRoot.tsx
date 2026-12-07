@@ -12,7 +12,6 @@ import {
 
 import {
   MIN_SPLIT_CHILD_FRACTION,
-  tabGroupIdFromPanelKind,
   transferSplitFraction,
   transferSplitFractionRelay,
   type Layout,
@@ -352,13 +351,6 @@ function StaticDivider({ direction, id }: { direction: 'row' | 'column'; id: str
   );
 }
 
-/** 根横排里可被停放的 pane:左边页签组(上下组在聊天列里,列的格子本来就有稳定容器)。 */
-function isParkablePaneNode(node: LayoutNode): boolean {
-  if (node.type !== 'pane') return false;
-  const groupId = tabGroupIdFromPanelKind(node.panelKind);
-  return groupId !== null && groupId !== 'right';
-}
-
 function containsPanelKind(node: LayoutNode, kind: string): boolean {
   if (node.type === 'pane') return node.panelKind === kind;
   return node.children.some((child) => containsPanelKind(child.node, kind));
@@ -456,8 +448,8 @@ function NodeView({
       <div
         key={entry.node.id}
         data-layout-node-id={entry.node.id}
-        aria-hidden={entry.parked || undefined}
-        inert={entry.parked || undefined}
+        aria-hidden={collapsed || undefined}
+        inert={collapsed || undefined}
         className={`flex min-h-0 min-w-0 overflow-hidden ${
           node.direction === 'column' ? 'w-full flex-col' : 'h-full flex-row'
         } ${fillsColumn ? 'flex-1' : 'flex-none'}`}
@@ -1038,6 +1030,8 @@ interface LayoutRootProps {
   rightTabsCollapsed?: boolean;
   /** Wait for the initial route/session restoration before observing open transitions. */
   sidebarExpansionReady?: boolean;
+  /** MainLayout owns right-tab maximize memory; the tree owns its geometry. */
+  rightTabsMaximized?: boolean;
 }
 
 export function LayoutRoot({
@@ -1045,6 +1039,7 @@ export function LayoutRoot({
   suppressNonChatPanels = false,
   rightTabsCollapsed = false,
   sidebarExpansionReady = true,
+  rightTabsMaximized = false,
 }: LayoutRootProps = {}): ReactNode {
   // 幂等注册内置面板 —— 放组件体而非模块副作用:HMR / 测试 reset 后再渲染也能自愈。
   registerBuiltinPanels();
@@ -1068,6 +1063,17 @@ export function LayoutRoot({
   );
   useEffect(() => window.electronAPI.layout.onChanged(({ layout: next }) => setLayout(next)), []);
   const layoutRootRef = useRef<HTMLDivElement>(null);
+
+  // 撑满态(panelMaximize.tsx):会话级视图态,树账本不动。同 kind 再点还原。
+  const [localMaximizedKind, setMaximizedKind] = useState<string | null>(null);
+  const maximizedKind = rightTabsMaximized ? 'right-tabs' : localMaximizedKind;
+  const maximizeCtx = useMemo<PanelMaximizeState>(
+    () => ({
+      maximizedKind,
+      toggle: (kind) => setMaximizedKind((cur) => (cur === kind ? null : kind)),
+    }),
+    [maximizedKind],
+  );
 
   const expansionEntries = layout.content.type === 'split' && layout.content.direction === 'row'
     ? activeSplitLedger(layout.content.children).entries : [];
@@ -1099,7 +1105,7 @@ export function LayoutRoot({
   );
   const rememberSidebarWidth = useRef<() => void>(() => undefined);
   rememberSidebarWidth.current = () => {
-    if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels ||
+    if (maximizedKind !== null || !sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels ||
         sidebarPresentation.frozenWidth !== undefined) return;
     const root = layoutRootRef.current;
     const width = root?.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0;
@@ -1141,7 +1147,7 @@ export function LayoutRoot({
   // 让下一次分割线起拖从眼前宽度开始，不出现“空拖一段再跳大”。
   useEffect(() => {
     const root = layoutRootRef.current;
-    if (!root || suppressNonChatPanels || sidebarPresentation.expandedWidth !== undefined) return;
+    if (!root || maximizedKind !== null || suppressNonChatPanels || sidebarPresentation.expandedWidth !== undefined) return;
     let timer: number | null = null;
     const heal = () => {
       timer = null;
@@ -1170,17 +1176,7 @@ export function LayoutRoot({
       if (observer === null) window.removeEventListener('resize', schedule);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [ghostSyncVersion, layout, suppressNonChatPanels, sidebarPresentation.expandedWidth]);
-
-  // 撑满态(panelMaximize.tsx):会话级视图态,树账本不动。同 kind 再点还原。
-  const [maximizedKind, setMaximizedKind] = useState<string | null>(null);
-  const maximizeCtx = useMemo<PanelMaximizeState>(
-    () => ({
-      maximizedKind,
-      toggle: (kind) => setMaximizedKind((cur) => (cur === kind ? null : kind)),
-    }),
-    [maximizedKind],
-  );
+  }, [ghostSyncVersion, layout, maximizedKind, suppressNonChatPanels, sidebarPresentation.expandedWidth]);
 
   // 分割线拖动中的瞬时**在场份额**覆盖(paneId → share);面板宽度实时跟手,
   // 松手清空回落树值 —— 拖动全程不写 IPC。
@@ -1235,81 +1231,13 @@ export function LayoutRoot({
       maximizedKind === null
         ? undefined
         : visible.find((entry) => containsPanelKind(entry.node, maximizedKind));
-    if (maximizedEntry) {
-      body = (
-        <>
-          {rendered.map((entry) =>
-            entry === maximizedEntry ? (
-              <div key={entry.node.id} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={setLayout}
-                />
-              </div>
-            ) : (
-              <div key={entry.node.id} aria-hidden className="flex w-0 flex-none overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  atWindowLeft={false}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={setLayout}
-                />
-              </div>
-            ),
-          )}
-        </>
-      );
-      return (
-        <PanelMaximizeContext.Provider value={maximizeCtx}>
-          <PaneWidthProvider value={rootWidths.panelWidths}>
-            <div
-              ref={layoutRootRef}
-              data-testid="layout-root-content"
-              className="flex min-w-0 flex-1 overflow-hidden"
-              style={rootStyle}
-            >
-              <SidebarPresentationContext.Provider value={expandsRight ? sidebarPresentation : null}>
-                {body}
-              </SidebarPresentationContext.Provider>
-            </div>
-          </PaneWidthProvider>
-        </PanelMaximizeContext.Provider>
-      );
-    }
     const items: ReactNode[] = [];
     let prev: SplitChildEntry | null = null;
     let activeIndex = -1;
     rendered.forEach((entry) => {
       if (!entry.parked) activeIndex += 1;
       const i = entry.parked ? -1 : activeIndex;
-      if (entry.parked) {
-        // 停放:原位 0 宽保持挂载,不画分割线;容器与解除停放后的容器同 key 同类型。
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            aria-hidden
-            inert
-            className="flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden"
-          >
-            <NodeView
-              node={entry.node}
-              atWindowLeft={false}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={setLayout}
-            />
-          </div>,
-        );
-        return;
-      }
-      if (prev !== null) {
+      if (prev !== null && !entry.parked && !maximizedEntry) {
         if (content.direction === 'row') {
           items.push(
             <RootDivider
@@ -1340,62 +1268,43 @@ export function LayoutRoot({
           );
         }
       }
-      if (entry.node.type === 'split' && content.direction === 'row') {
-        // 聊天列(chat-main + 上下页签组)是根横排里唯一的弹性区域:flex-1 吸收剩余
-        // 宽,与聊天区单独在根里时同一口径;其它嵌套分割按份额给像素宽并允许窄窗温和收缩。
-        const elastic = containsChat(entry.node);
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            className={
-              elastic
-                ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
-                : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden'
-            }
-            style={elastic ? undefined : { width: rootWidths.splitWidths[entry.node.id] }}
-          >
-            <NodeView
-              node={entry.node}
-              fillPane
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              chatOnly={suppressNonChatPanels}
-              onLive={setLiveFractions}
-              onCommitted={setLayout}
-            />
-          </div>,
-        );
-      } else if (isParkablePaneNode(entry.node)) {
-        // 可停放的 pane 恒带容器(display: contents 不影响布局),停放时同一个容器收成 0 宽,
-        // 子树不换父、不重挂载。
-        items.push(
-          <div key={entry.node.id} data-layout-root-child-id={entry.node.id} className="contents">
-            <NodeView
-              node={entry.node}
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={setLayout}
-            />
-          </div>,
-        );
-      } else {
-        items.push(
+      // Keep the same wrapper, key and NodeView parent in every view state. Moving a
+      // native webview to a newly inserted wrapper destroys its guest and draft.
+      const isMaximized = entry === maximizedEntry;
+      const collapsed = entry.parked || (maximizedEntry !== undefined && !isMaximized);
+      const rootSplit = entry.node.type === 'split' && content.direction === 'row';
+      const elastic = rootSplit && containsChat(entry.node);
+      items.push(
+        <div
+          key={entry.node.id}
+          data-layout-root-child-id={entry.node.id}
+          aria-hidden={collapsed || undefined}
+          inert={collapsed || undefined}
+          className={collapsed
+            ? 'flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden'
+            : isMaximized
+              ? 'flex h-full min-h-0 min-w-0 flex-1 overflow-hidden'
+              : rootSplit
+                ? elastic
+                  ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
+                  : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden'
+                : 'contents'}
+          style={!collapsed && !isMaximized && rootSplit && !elastic
+            ? { width: rootWidths.splitWidths[entry.node.id] } : undefined}
+        >
           <NodeView
-            key={entry.node.id}
             node={entry.node}
-            atWindowLeft={i === leftmostIndex}
+            fillPane={rootSplit}
+            atWindowLeft={!collapsed && (isMaximized || i === leftmostIndex)}
             liveFractions={liveFractions}
-            maximizedKind={null}
+            maximizedKind={maximizedEntry ? maximizedKind : null}
+            chatOnly={suppressNonChatPanels}
             onLive={setLiveFractions}
             onCommitted={setLayout}
-          />,
-        );
-      }
-      prev = entry;
+          />
+        </div>,
+      );
+      if (!entry.parked) prev = entry;
     });
     body = <>{items}</>;
   } else {

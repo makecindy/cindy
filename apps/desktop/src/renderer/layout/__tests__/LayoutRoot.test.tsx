@@ -67,10 +67,10 @@ function renderLayoutRoot() {
   );
 }
 
-/** row 容器 direct children 的 testid 顺序 —— 断言"顺序由树驱动"。 */
+/** Root wrappers preserve native guests; inspect their pane rather than the wrapper itself. */
 function rowChildTestIds(): string[] {
   return [...screen.getByTestId('layout-root-content').children].map(
-    (el) => el.getAttribute('data-testid') ?? '?',
+    (el) => el.getAttribute('data-testid') ?? el.firstElementChild?.getAttribute('data-testid') ?? '?',
   );
 }
 
@@ -140,10 +140,7 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
         </div>
       </BuiltinPanelBridgeProvider>,
     );
-    const ids = [...screen.getByTestId('layout-root-content').children].map(
-      (el) => el.getAttribute('data-testid') ?? '?',
-    );
-    expect(ids).toEqual(['p-chat']);
+    expect(rowChildTestIds()).toEqual(['p-chat']);
   });
 
   it('live resize 停稳后只在 120px clamp 命中时自愈份额账本', async () => {

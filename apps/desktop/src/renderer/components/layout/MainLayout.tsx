@@ -1335,7 +1335,7 @@ export function MainLayout() {
   }, [rsbWindow]);
 
   // RSB Maximize(Phase 6):侧栏接管整个内容区。
-  // - true:`<main>` 加 hidden(display:none),RSB 走 flex-1 占满整个非左栏区
+  // - true:LayoutRoot 将其它根区域收成 0 宽,RSB 占满内容区;保持页面挂载与 guest。
   // - 全局 Esc 拦截退出 maximize(只在 maximize 态绑监听,避免抢占其它 Esc 行为)
   // - 折叠 RSB 时自动退出(否则 maximize 状态下点折叠会导致主区 hidden + RSB 也 0 宽 → 全黑)
   // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致;
@@ -2436,8 +2436,6 @@ export function MainLayout() {
                   'relative flex flex-1 flex-col overflow-hidden bg-content-area',
                   // 宽窗保持 400px 聊天最小宽以挤压侧栏，窄窗(<400px 或多面板)由 LayoutRoot 的 --layout-chat-min 按余量让步，避免挤没兄弟或裁切。
                   isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
-                  // RSB Maximize(Phase 6):主区彻底 display:none,把整个非左栏空间让给 RSB。
-                  isRightSidebarMaximized && 'hidden',
                 )}
                 // Windows 浮动入口每个占 28px + 4px 间距；分屏工具条使用同一占位，
                 // 避免远程桌面 / 面板入口盖住关闭分屏等操作。mac 与左侧入口无需右端让位。
@@ -2627,6 +2625,7 @@ export function MainLayout() {
             <LayoutRoot
               onInstalledGhostsChange={handleInstalledGhostsChange}
               suppressNonChatPanels={isSettingsRoute}
+              rightTabsMaximized={isRightSidebarMaximized}
               sidebarExpansionReady={rightSidebarPaneAvailable && rsbWindow.loaded && !rsbDetached}
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
