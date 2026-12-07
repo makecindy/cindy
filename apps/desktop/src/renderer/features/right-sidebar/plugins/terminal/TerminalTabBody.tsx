@@ -104,12 +104,12 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   const visible = shellVisible && active !== false;
   const suspended = exited !== null && !restarting && !attachmentPending && !visible;
 
-  const recoverOutput = useCallback(async (entry: XtermEntry) => {
+  const recoverOutput = useCallback(async (entry: XtermEntry, replay?: Promise<boolean>) => {
     const revision = entry.ptyAttachmentRevision;
     const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
     const previousExit = getXtermExit(tabId);
     try {
-      if (!await recoverHostXterm(tabId, entry) || !isCurrent()) return;
+      if (!await (replay ?? recoverHostXterm(tabId, entry)) || !isCurrent()) return;
       const exit = getXtermExit(tabId);
       setRuntimeExit(exit);
       if (exit !== previousExit) patchState({ exited: exit });
@@ -152,14 +152,15 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     });
 
     // 订阅 main 推过来的 PTY 输出 / 退出,按 tabId filter
+    const observeReplay = (replay: Promise<boolean>) => { void recoverOutput(entry, replay); };
     const offData = window.electronAPI.terminal.onData((evt: unknown) => {
       const data = evt as TerminalDataEvent;
       if (!aliveRef.current || data.id !== tabId) return;
-      receiveXtermData(entry, data);
+      receiveXtermData(entry, data, observeReplay);
     });
     const offExit = window.electronAPI.terminal.onExit((evt: unknown) => {
       const ex = evt as TerminalExitEvent;
-      if (!aliveRef.current || ex.id !== tabId || !receiveXtermExit(entry, ex)) return;
+      if (!aliveRef.current || ex.id !== tabId || !receiveXtermExit(entry, ex, observeReplay)) return;
       setRuntimeExit(ex.exit);
       patchState({ exited: ex.exit });
     });
@@ -234,7 +235,9 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const { cols, rows } = entry.lastSize;
     const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
     const attachment = restoring
-      ? restoreHostXterm(tabId, entry).then(page => page && { ...page.session, generation: page.generation, grid: page.session })
+      ? restoreHostXterm(tabId, entry).then(page => page && {
+        ...page.session, generation: page.generation, grid: page.session, replayFailure: undefined,
+      })
       : attachXterm({ id: tabId, cwd: fallbackCwd, cols, rows }).then(result => ({ ...result, grid: undefined }));
     void attachment
       .then((result) => {
@@ -266,7 +269,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
             exited: currentExit,
           });
         }
-        setRuntimeError(null);
+        setRuntimeError(result.replayFailure ? parseReplayError(result.replayFailure.error) : null);
       })
       .catch((err: unknown) => {
         if (!isCurrent()) return;
@@ -276,8 +279,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
           entry.ptyAttached = true;
           setRuntimeError(null);
         } else {
-          const replayFailed = restoring || (entry.ptyAttached && entry.output?.generation);
-          setRuntimeError(replayFailed ? parseReplayError(err) : parseError(err));
+          setRuntimeError(restoring ? parseReplayError(err) : parseError(err));
         }
       })
       .finally(() => {
@@ -322,6 +324,8 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   const onRestart = useCallback(async () => {
     if (restarting || awaitingExitConfirmation) return;
     const entry = entryRef.current;
+    const revision = entry?.ptyAttachmentRevision;
+    const isCurrent = () => aliveRef.current && entryRef.current === entry && entry?.ptyAttachmentRevision === revision;
     setRestarting(true);
     setRuntimeError(null);
     try {
@@ -330,7 +334,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         cwd: workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/',
         ...entry?.lastSize,
       });
-      if (!aliveRef.current || (result.generation && entryRef.current?.output?.generation !== result.generation)) return;
+      if (!isCurrent() || (result.generation && entry?.output?.generation !== result.generation)) return;
       const currentExit = getXtermExit(tabId);
       setRuntimeExit(currentExit);
       // The exited PTY ignored font-driven resizes. Restart uses its old grid,
@@ -348,9 +352,10 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         shellDisplayName: result.shellDisplayName,
         exited: currentExit,
       });
+      if (result.replayFailure) setRuntimeError(parseReplayError(result.replayFailure.error));
       // xterm 自身的 scrollback 保留;新 PTY 输出会继续 append
     } catch (err) {
-      if (!aliveRef.current) return;
+      if (!isCurrent()) return;
       setRuntimeError(parseError(err));
     } finally {
       if (aliveRef.current) setRestarting(false);

@@ -199,6 +199,59 @@ describe('openTerminalExternalLink', () => {
   });
 
   // Unit: an attached terminal can miss frames when its event stream reconnects.
+  it.each(['reconnect', 'data', 'exit'] as const)('adopts a Host reset after %s without writing a foreign event', async trigger => {
+    const id = 'replacement-generation';
+    const entry = getOrCreateXterm(id);
+    const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+    entry.ptyAttached = true;
+    entry.output = { generation: 'old', cursor: 7 };
+    const retiredExit = { code: 2, signal: null };
+    const exit = { code: 5, signal: null };
+    setXtermExit(id, retiredExit, 'old');
+    const reading = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<TerminalReplayPage>();
+    const observed = Promise.withResolvers<Promise<boolean>>();
+    const read = vi.fn().mockImplementationOnce(() => { reading.resolve(); return pending.promise; })
+      .mockResolvedValue({ generation: 'new', chunks: [{ sequence: 2, data: 'tail' }], cursor: 2,
+        resetRequired: false, hasMore: false, exit });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: { read } } });
+    if (trigger === 'reconnect') observed.resolve(recoverHostXterm(id, entry));
+    if (trigger === 'data') receiveXtermData(entry, { id, generation: 'new', sequence: 2, chunk: 'tail' }, observed.resolve);
+    if (trigger === 'exit') expect(receiveXtermExit(entry, { id, generation: 'new', exit }, observed.resolve)).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    await reading.promise;
+    receiveXtermData(entry, { id, generation: 'old', sequence: 8, chunk: 'stale' });
+    expect(write).not.toHaveBeenCalled();
+    pending.resolve({ generation: 'new', chunks: [{ sequence: 1, data: 'head' }], cursor: 1,
+      resetRequired: true, hasMore: true, exit: null });
+    await expect(observed.promise).resolves.toBe(true);
+    expect(read.mock.calls).toEqual([[id, 7, 'old'], [id, trigger === 'data' ? 2 : 1, 'new']]);
+    expect(write.mock.calls).toEqual([['head'], ['tail']]);
+    expect(entry.output).toEqual({ generation: 'new', cursor: 2 });
+    expect(getXtermExit(id)).toEqual(exit);
+  });
+
+  it('rechecks Host when a foreign exit arrives after an in-flight read captured the old generation', async () => {
+    const id = 'replacement-after-read';
+    const entry = getOrCreateXterm(id);
+    entry.ptyAttached = true;
+    entry.output = { generation: 'old', cursor: 4 };
+    const reading = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<TerminalReplayPage>();
+    const exit = { code: 6, signal: null };
+    const read = vi.fn().mockImplementationOnce(() => { reading.resolve(); return pending.promise; })
+      .mockResolvedValue({ generation: 'new', chunks: [], cursor: 0, resetRequired: true, hasMore: false, exit });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: { read } } });
+    const recovery = recoverHostXterm(id, entry);
+    await reading.promise;
+    expect(receiveXtermExit(entry, { id, generation: 'new', exit })).toBe(false);
+    pending.resolve({ generation: 'old', chunks: [], cursor: 4, resetRequired: false, hasMore: false, exit: null });
+    await expect(recovery).resolves.toBe(true);
+    expect(read.mock.calls).toEqual([[id, 4, 'old'], [id, 4, 'old']]);
+    expect(entry.output).toEqual({ generation: 'new', cursor: 0 });
+    expect(getXtermExit(id)).toEqual(exit);
+  });
+
   it('backfills a live output gap with one in-flight read and resumes realtime writes', async () => {
     const id = 'live-gap';
     const create = async () => ({ shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42, generation: 'g1' });

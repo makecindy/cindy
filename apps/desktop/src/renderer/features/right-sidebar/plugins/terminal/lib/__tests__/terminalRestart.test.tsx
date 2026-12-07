@@ -26,6 +26,49 @@ const page = (generation: string, data: string, exit: Page['exit'] = null): Page
   generation, chunks: [{ sequence: 1, data }], cursor: 1, hasMore: false, resetRequired: false, exit,
 });
 
+it('retries only output when a replacement shell starts but its first replay fails', async () => {
+  const tabId = 'restart-replay-failure';
+  const entry = getOrCreateXterm(tabId);
+  vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
+  const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  entry.ptyAttached = true;
+  entry.output = { generation: 'G1', cursor: 3 };
+  const reading = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Page>();
+  const exit = { code: 9, signal: null };
+  const create = vi.fn();
+  const restart = vi.fn(async () => shell('G2'));
+  const read = vi.fn().mockImplementationOnce(() => { reading.resolve(); return pending.promise; })
+    .mockResolvedValueOnce(page('G2', 'latest', exit));
+  vi.stubGlobal('electronAPI', { terminal: {
+    create, read, restart, resize: async () => {}, onData: () => () => {}, onExit: () => () => {},
+  } });
+  const ctx = {
+    tabId, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+  };
+  render(<TerminalTabBody active ctx={ctx} state={{
+    created: true, exited: { code: 1, signal: null }, title: '', shellId: 'zsh', shellDisplayName: 'G1',
+  }} />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' }));
+    await reading.promise;
+    pending.reject(new Error('connection lost'));
+  });
+  expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'G2', exited: null }));
+  const retry = screen.getByRole('button', { name: 'commonUi.retry' });
+  await act(async () => fireEvent.click(retry));
+  expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' })).toBeTruthy();
+  expect(getXtermExit(tabId)).toEqual(exit);
+  expect(ctx.patchState).toHaveBeenLastCalledWith({ exited: exit });
+  expect(write.mock.calls).toEqual([['latest']]);
+  expect(read.mock.calls).toEqual([[tabId, 0, 'G2'], [tabId, 0, 'G2']]);
+  expect(restart).toHaveBeenCalledOnce();
+  expect(create).not.toHaveBeenCalled();
+});
+
 // Unit, round-four review. The old page is valid when delivered, but its exit
 // must disappear when Restart accepts the new PTY. Exercise the real button,
 // pool and renderer subscriptions with a deferred bridge and no native PTY.
