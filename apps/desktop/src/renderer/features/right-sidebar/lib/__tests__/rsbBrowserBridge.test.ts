@@ -643,6 +643,25 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
 
 // #16277 unit: unknown is never presented as confirmed retention or an implicit release.
 describe('retention bridge', () => {
+  it('ignores delayed resource and revocation notices belonging to the previous guest', () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    Object.assign(entry.webview, { getWebContentsId: () => 8 });
+    browserWebviewPool.setRetained('editor', true);
+    const listener = vi.fn();
+    const unsubscribe = subscribeTabResourceEvent('editor', listener);
+    for (const kind of ['retention-revoked', 'retention-pressure', 'kill-notice', 'cpu-alert']) {
+      api.resourceCb?.({ tabId: 'editor', kind, webContentsId: 7, cause: 'memory', cpuPercent: 90 });
+    }
+    expect(browserWebviewPool.isRetained('editor')).toBe(true);
+    expect(consumePendingKillCause('editor')).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
+    api.resourceCb?.({ tabId: 'editor', kind: 'retention-revoked', webContentsId: 8 });
+    expect(browserWebviewPool.isRetained('editor')).toBe(false);
+    expect(listener).toHaveBeenCalledOnce();
+    unsubscribe();
+  });
   it('keeps a local guard after unknown delivery and reconciles through readback', async () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();

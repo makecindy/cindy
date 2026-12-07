@@ -140,7 +140,7 @@ describe('RSB browser bridge ownership routing', () => {
       report({ sender: owner }, { ...record, visible: true });
       vi.mocked(app.getAppMetrics).mockReturnValue(metrics(FG_MEMORY_KILL_KB));
       vi.advanceTimersByTime(RESOURCE_WATCHDOG_INTERVAL_MS);
-      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'kill-notice', cause: 'memory' });
+      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'kill-notice', cause: 'memory', webContentsId: 101 });
       expect(guest.forcefullyCrashRenderer).toHaveBeenCalledOnce();
       expect(registry.listAll()).toEqual([]);
       expect(registry.getWebContentsByTabId('file')).toBeNull();

@@ -237,8 +237,8 @@ export interface RsbBrowserBridgeForceKillPayload {
 /** Resource watchdog event main pushes on `resource-event`(kind 语义见 channel 注释)。 */
 export type RsbBrowserBridgeResourceEvent =
   | { tabId: string; kind: 'evict-request'; webContentsId?: number }
-  | { tabId: string; kind: 'kill-notice'; cause: 'memory' | 'cpu' }
-  | { tabId: string; kind: 'cpu-alert'; cpuPercent: number }
+  | { tabId: string; kind: 'kill-notice'; cause: 'memory' | 'cpu'; webContentsId?: number }
+  | { tabId: string; kind: 'cpu-alert'; cpuPercent: number; webContentsId?: number }
   | { tabId: string; kind: 'retention-pressure' | 'retention-revoked'; webContentsId: number };
 
 /** Explicit retention affects lifecycle only, never page-write authorization. */

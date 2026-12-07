@@ -405,9 +405,14 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
       const record = registry.listResourceTargets().find((item) => item.tabId === tabId);
       if (record) sendResourceEvent({ tabId, kind: 'evict-request', webContentsId: record.webContentsId });
     },
-    notifyKillNotice: (tabId, cause = 'memory') => sendResourceEvent({ tabId, kind: 'kill-notice', cause }),
-    notifyCpuAlert: (tabId, cpuPercent) =>
-      sendResourceEvent({ tabId, kind: 'cpu-alert', cpuPercent }),
+    notifyKillNotice: (tabId, cause = 'memory') => {
+      const record = registry.listResourceTargets().find((item) => item.tabId === tabId);
+      if (record) sendResourceEvent({ tabId, kind: 'kill-notice', cause, webContentsId: record.webContentsId });
+    },
+    notifyCpuAlert: (tabId, cpuPercent) => {
+      const record = registry.listResourceTargets().find((item) => item.tabId === tabId);
+      if (record) sendResourceEvent({ tabId, kind: 'cpu-alert', cpuPercent, webContentsId: record.webContentsId });
+    },
     logger,
   });
   watchdog.start();

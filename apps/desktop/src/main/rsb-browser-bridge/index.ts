@@ -47,16 +47,23 @@ let unsubscribeOwner: (() => void) | null = null;
  */
 export function getRsbBrowserBridge(): TabRegistry {
   if (!registry) {
+    let lifetime = getDataOwnerLifetime();
     registry = new TabRegistry({
       lookupWebContents: (id) => electronWebContents.fromId(id) ?? null,
       logger,
-      retentionAllowed: () => !isAppSessionBoundaryPending() && getActiveAppSession().mode !== 'signed-out',
+      retentionAllowed: () => lifetime === getDataOwnerLifetime()
+        && !isAppSessionBoundaryPending() && getActiveAppSession().mode !== 'signed-out',
     });
-    let lifetime = getDataOwnerLifetime();
+    const subscribedRegistry = registry;
     unsubscribeOwner = onAppSessionInvalidated(() => {
-      const next = getDataOwnerLifetime();
-      if (next !== lifetime || getActiveAppSession().mode === 'signed-out') registry?.revokeRetentions();
-      lifetime = next;
+      // Invalidation precedes the synchronous commit. Read its result after
+      // that stack, preserving retention through same-owner projection repairs.
+      queueMicrotask(() => {
+        if (registry !== subscribedRegistry) return;
+        const next = getDataOwnerLifetime();
+        if (next !== lifetime || getActiveAppSession().mode === 'signed-out') subscribedRegistry.revokeRetentions();
+        lifetime = next;
+      });
     });
   }
   return registry;
