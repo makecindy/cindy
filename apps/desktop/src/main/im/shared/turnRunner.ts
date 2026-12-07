@@ -2712,11 +2712,12 @@ export function createTurnRunner(
       const outputUserId = state.userId;
       const outputScopeKey = state.scopeKey;
       const root = state.workingDir;
-      const isActive = () => generation !== null && isImAccountGenerationCurrent(generation) &&
+      let released = false;
+      const isActive = () => !released && generation !== null && isImAccountGenerationCurrent(generation) &&
         sessionStates.get(session.id) === state && state.makerSession === session &&
         state.relayedTurn && state.queue.length === 0 && state.userId === outputUserId && state.scopeKey === outputScopeKey && state.workingDir === root &&
         im.getStatus().kind === 'connected' && transport.getBotAppId() === botId && transport.getOwnerOpenId() === owner;
-      state.replyMediaRelease = beginFeishuReplyFileScope({
+      const releaseScope = beginFeishuReplyFileScope({
         sessionId: session.id, sessionInstanceId: session.instanceId, isActive,
         scope: { sendFile: (file, name) => {
           if (!isActive()) return Promise.resolve({ ok: false, reason: 'NO_ACTIVE_FEISHU_SCOPE' });
@@ -2726,6 +2727,7 @@ export function createTurnRunner(
           return transport.sendReplyFile(lane, file, fileRoot, session.id, name, isActive, fileRoot === handoff ? handoff : undefined);
         } },
       });
+      state.replyMediaRelease = () => { released = true; releaseScope(); };
       return;
     }
     if (!adapter.replyMediaScopeFor) return;

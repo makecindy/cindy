@@ -4,6 +4,7 @@ import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, imNotificationOrigins, messages, sessions } from '../../localDb/schema';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
+import { ChannelReplyUnavailableError } from '../../maker-ipc/channelReplyRequest';
 import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
@@ -36,7 +37,8 @@ export async function readFeishuReplyInput(sessionId: string, clientId: string):
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
       eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
-  if (!row?.agentMeta) return null;
+  if (!row) throw new ChannelReplyUnavailableError();
+  if (!row.agentMeta) return null;
   const meta = JSON.parse(row.agentMeta) as { imSource?: ImMessageSource };
   return meta.imSource?.im === 'feishu' || meta.imSource?.im === 'lark' ? meta.imSource : null;
 }

@@ -148,6 +148,25 @@ describe('background output route recovery', () => {
     expect(mocks.attach).not.toHaveBeenCalled();
     expect(mocks.deliveryFailure).toHaveBeenCalledWith(session.id);
   });
+  it.each(['other-task', 'scheduled-followup'] as const)('blocks unavailable %s input before restoring a saved companion lane', async source => {
+    const output = createImOrchestrator({ channel: 'feishu', im: { getStatus: mocks.status }, sessions: { source: 'bot' },
+      output: { kind: 'chunked-text' }, connectedChatForLane: () => 'g/saved-group',
+    } as unknown as ImChannelAdapter, { instanceKey: 'missing-input-companion' });
+    const request = { sessionId: session.id, clientId: 'rewound-A' };
+    try {
+      mocks.limit.mockResolvedValue([{ source: 'bot', status: 'active' }]);
+      mocks.replyInput.mockRejectedValue(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'));
+      await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request))
+        .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      mocks.replyInput.mockResolvedValue({ im: 'feishu' });
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', routeKey: 'im:feishu:group' }]);
+      await withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request);
+      expect(mocks.attach).toHaveBeenCalledWith(session, 'g/saved-group', { attached: false, companionChannel: true }, source);
+    } finally { output.unregister(); }
+  });
+
   it('uses the exact input reference for a shared-task reply and stops when that route is revoked', async () => {
     mocks.limit.mockResolvedValue([{ source: 'bot', status: 'active' }]);
     const request = { sessionId: session.id, clientId: 'accepted-A' };

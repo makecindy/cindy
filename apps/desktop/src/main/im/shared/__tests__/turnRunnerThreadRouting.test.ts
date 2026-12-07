@@ -1104,6 +1104,43 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
+  it.each(['cancel', 'replace-grant', 'dispose'])('keeps an uploading attachment lease revoked after %s and a new turn', async mode => {
+    activateImAccountBoundary();
+    const h = makeSessionHarness('revoked-file-turn');
+    let finishUpload!: () => void;
+    const posted = vi.fn();
+    const transport = { getBotAppId: () => 'bot', getOwnerOpenId: () => 'owner',
+      sendReplyFile: vi.fn(async (_lane: string, _file: string, _root: string, _session: string, _name: string | undefined, isActive: () => boolean) => {
+        await new Promise<void>(resolve => { finishUpload = resolve; });
+        if (!isActive()) return { ok: false, reason: 'NO_ACTIVE_FEISHU_SCOPE' };
+        posted();
+        return { ok: true, messageId: 'receipt' };
+      }) };
+    const fileRunner = createTurnRunner({ ...fakeAdapter,
+      im: { ...fakeAdapter.im, getStatus: () => ({ kind: 'connected' as const, appId: 'bot' }) },
+      replyFileTransport: () => transport,
+    }, fakeRepo, fakeCards);
+    const ctx = { sessionId: h.session.id, sessionInstanceId: h.session.instanceId };
+    try {
+      fileRunner.attachSessionOutput(h.session, 'g/original', undefined, 'other-task');
+      const oldLease = readFeishuReplyFileScope(ctx)!;
+      const sending = oldLease.sendFile('/report.md');
+      if (mode === 'cancel') fileRunner.noteChannelTurnSource(h.session, undefined);
+      if (mode === 'dispose') await fileRunner.disposeAllSessions();
+      fileRunner.attachSessionOutput(h.session, 'g/original', undefined, 'other-task');
+      const currentLease = readFeishuReplyFileScope(ctx)!;
+      expect(currentLease).not.toBeNull();
+      finishUpload();
+      expect(await sending).toMatchObject({ ok: false });
+      expect(await oldLease.sendFile('/old.md')).toMatchObject({ ok: false });
+      expect(posted).not.toHaveBeenCalled();
+      const currentSend = currentLease.sendFile('/current.md');
+      finishUpload();
+      expect(await currentSend).toMatchObject({ ok: true });
+      expect(posted).toHaveBeenCalledTimes(1);
+    } finally { await fileRunner.disposeAllSessions(); }
+  });
+
   it.each([{ replace: false, companion: false }, { replace: true, companion: false }, { replace: false, companion: true }, { replace: true, companion: true }])('restores channel output after an input-bound callback (%j)', async ({ replace, companion }) => {
     activateImAccountBoundary();
     const old = makeSessionHarness('native-topic-transition');
