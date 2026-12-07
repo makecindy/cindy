@@ -97,7 +97,6 @@ describe('theme tokens', () => {
       expect(colors.avatarMonochromeDesaturate).toBe('#808080');
       expect(colors.avatarMonochromePhotoVeil).toMatch(/^rgba\(/);
       expect(colors.avatarMonochromeMonogramVeil).toMatch(/^rgba\(/);
-      expect(colors.avatarMonochromeInitial).toMatch(/^#[0-9A-Fa-f]{6}$/);
     }
   });
 

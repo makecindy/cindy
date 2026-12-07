@@ -234,8 +234,6 @@ export interface ThemeColors {
   avatarMonochromePhotoVeil: string;
   /** 未连接首字母头像的轻度中性雾面层，在浅/深色玻璃圆钮上与已连接态拉开层次。 */
   avatarMonochromeMonogramVeil: string;
-  /** 未连接首字母头像的淡化字色，不靠 opacity 凑灰阶。 */
-  avatarMonochromeInitial: string;
   /** 登录皮肤色板(light/dark 二态;暗色实现 PR 起随主题切换,见 LoginSkinColors) */
   login: LoginSkinColors;
 }
@@ -545,7 +543,6 @@ export const lightColors: ThemeColors = {
   avatarMonochromeDesaturate: '#808080',
   avatarMonochromePhotoVeil: 'rgba(15, 15, 14, 0.14)',
   avatarMonochromeMonogramVeil: 'rgba(15, 15, 15, 0.06)',
-  avatarMonochromeInitial: '#858581',
   login: loginPalettes.light,
 };
 
@@ -655,7 +652,6 @@ export const darkColors: ThemeColors = {
   avatarMonochromeDesaturate: '#808080',
   avatarMonochromePhotoVeil: 'rgba(6, 6, 6, 0.24)',
   avatarMonochromeMonogramVeil: 'rgba(255, 255, 255, 0.05)',
-  avatarMonochromeInitial: '#757575',
   login: loginPalettes.dark,
 };
 

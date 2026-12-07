@@ -3342,15 +3342,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const showAvatarDisconnected = useDelayedConnectionNotice(avatarNotice.active, avatarNotice.immediate);
   const avatarConnection: AvatarConnection = showAvatarDisconnected ? rawAvatarConnection : 'connected';
+  const avatarRetryOnline = rawAvatarConnection === 'connected';
   const avatarValue = t(`deviceLink.avatarConnection.${avatarConnection}`);
   const avatarName = user?.name.trim() || user?.email;
   const avatarImage = user?.avatar;
   const homeMenuAvatarSize = Platform.OS === 'ios' ? 'regular' : 'compact';
   const menuAvatar = useMemo(() => homeCacheUserId ? {
     artwork: <HomeConnectionAvatar size={homeMenuAvatarSize} surface={Platform.OS === 'ios' ? 'glass' : 'plain'}
-      imageUrl={avatarImage} name={avatarName} connection={avatarConnection} visible={!chromeMenuOpen} />,
+      imageUrl={avatarImage} name={avatarName} connection={avatarConnection} retryOnline={avatarRetryOnline} visible={!chromeMenuOpen} />,
     value: avatarValue,
-  } : undefined, [homeCacheUserId, homeMenuAvatarSize, avatarImage, avatarName, avatarConnection, chromeMenuOpen, avatarValue]);
+  } : undefined, [homeCacheUserId, homeMenuAvatarSize, avatarImage, avatarName, avatarConnection, avatarRetryOnline, chromeMenuOpen, avatarValue]);
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
@@ -5123,7 +5124,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         accountAvatar={user && <View accessible accessibilityRole="image"
           accessibilityLabel={t('deviceLink.avatarConnection.label')} accessibilityValue={{ text: avatarValue }}>
           <HomeConnectionAvatar size="regular" imageUrl={avatarImage} name={avatarName}
-            connection={avatarConnection} visible={chromeMenuOpen} />
+            connection={avatarConnection} retryOnline={avatarRetryOnline} visible={chromeMenuOpen} />
         </View>}
         footer={chromeMenuOpen ? <DrawerUsage
           onOpen={() => {

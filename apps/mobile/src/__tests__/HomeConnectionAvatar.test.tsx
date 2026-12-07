@@ -83,6 +83,7 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
         imageUrl={imageUrl}
         visible={visible}
         connection={connection}
+        retryOnline={connection === 'connected'}
       />,
     );
   });
@@ -156,8 +157,8 @@ it('gives simultaneously mounted toolbar and drawer avatars their own gradient i
   try {
     await act(async () => {
       root.render(<>
-        <HomeConnectionAvatar size="regular" surface="glass" visible connection="connecting" />
-        <HomeConnectionAvatar size="regular" visible connection="connecting" />
+        <HomeConnectionAvatar size="regular" surface="glass" visible connection="connecting" retryOnline={false} />
+        <HomeConnectionAvatar size="regular" visible connection="connecting" retryOnline={false} />
       </>);
     });
     const ids = Array.from(node.querySelectorAll('[id^="home-avatar-"]')).map((gradient) => gradient.id);
@@ -186,10 +187,10 @@ it.each([
     Object.assign(theme, { mode, colorBlindFriendly });
     const { node, root, unmount } = mount();
     try {
-      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connected" />));
+      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connected" retryOnline />));
       expect(node.querySelector('svg')).toBeNull();
 
-      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connecting" />));
+      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connecting" retryOnline={false} />));
       const ring = resolveHomeAvatarRingPalette(mode, colorBlindFriendly);
       const bloomStops = gradientStops(node, 'home-avatar-bloom-');
       expect(bloomStops).toEqual([ring.comet.headRim, ring.comet.headBloom, ring.comet.headBloom]);
@@ -199,3 +200,22 @@ it.each([
     }
   },
 );
+
+it('passes real connection recovery to photo retry without changing the grace-period appearance', async () => {
+  const { node, root, unmount } = mount();
+  const render = (retryOnline: boolean) => act(async () => root.render(
+    <HomeConnectionAvatar size="regular" visible connection="connected" retryOnline={retryOnline}
+      imageUrl="https://cdn.example.com/avatar.png" />,
+  ));
+  try {
+    await render(false);
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
+
+    await render(true);
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: true });
+    expect(node.querySelector('svg')).toBeNull();
+  } finally {
+    await unmount();
+  }
+});

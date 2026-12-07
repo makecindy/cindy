@@ -75,12 +75,13 @@ function buildCometSegments(spectrum: readonly string[]): readonly CometSegment[
 }
 
 export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
-  imageUrl, name, size, connection, visible, surface = 'plain',
+  imageUrl, name, size, connection, retryOnline, visible, surface = 'plain',
 }: {
   imageUrl?: string | null;
   name?: string | null;
   size: 'compact' | 'regular';
   connection: AvatarConnection;
+  retryOnline: boolean;
   visible: boolean;
   /** `glass` lets monogram initials sit directly on the iOS Liquid Glass disc without a double backing circle. */
   surface?: 'glass' | 'plain';
@@ -203,7 +204,7 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
         bordered={false}
         transparentSurface={surface === 'glass'}
         monochrome={monochrome}
-        retryOnline={connected}
+        retryOnline={retryOnline}
       />
 
       {showComet && (

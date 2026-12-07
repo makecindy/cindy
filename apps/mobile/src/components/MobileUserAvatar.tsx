@@ -343,7 +343,7 @@ const makeStyles = (colors: ThemeColors) =>
       opacity: 0.48,
     },
     monochromeInitial: {
-      color: colors.avatarMonochromeInitial,
+      color: colors.textPlaceholder,
     },
     initialLarge: {
       color: colors.textPrimary,
