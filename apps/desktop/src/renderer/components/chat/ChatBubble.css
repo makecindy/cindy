@@ -4,8 +4,8 @@
 }
 
 /* Preserve message geometry and both popover anchors while the palette takes over. */
-[data-bot-group-message-id]:has(.chat-bubble-toolbar[data-open], [data-message-reactions] > [aria-expanded="true"])
-  :is(.chat-bubble-toolbar, [data-message-reactions]) {
+[data-bot-group-message-id]:has(.chat-bubble-toolbar[data-open], [data-message-reactions]:not([data-inline]) > [aria-expanded="true"])
+  :is(.chat-bubble-toolbar, [data-message-reactions]:not([data-inline])) {
   visibility: hidden;
 }
 

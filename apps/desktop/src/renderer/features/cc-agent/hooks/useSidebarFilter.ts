@@ -44,6 +44,8 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { sidebarModeKey } from '@/hooks/sidebarModeKey';
+import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { useStableCallback } from '@/hooks/useStableCallback';
 
 import { parsePluginSessionFilter, type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
@@ -86,6 +88,23 @@ import {
   loadPinnedSortBy,
   persistPinnedSortBy,
   PINNED_SORT_BY_KEY,
+  HIDE_AUTOMATIONS_KEYS,
+  HIDE_IM_KEYS,
+  HIDE_TASK_CREATED_KEYS,
+  STATUS_KEY,
+  GROUP_BY_KEY,
+  GROUP_DIALOGUE_KEY,
+  GROUP_AUTOMATION_KEY,
+  GROUP_IM_KEY,
+  GROUP_PLUGIN_KEY,
+  GROUP_DEVICE_KEY,
+  SORT_BY_KEY,
+  PROJECT_ORDER_KEY,
+  MANUAL_PROJECT_ORDER_KEY,
+  VENDOR_KEY,
+  LAST_ACTIVITY_KEY,
+  PROJECTS_KEY,
+  CREATORS_KEY,
   type PinnedSortBy,
   loadProjectOrder,
   loadManualProjectOrder,
@@ -272,9 +291,27 @@ function isExactOwnerStampCurrent(
   );
 }
 
-function useModeFilterState<T>(mode: TaskListMode, load: (mode: TaskListMode) => T) {
-  const tasks = useState(() => load('tasks'));
-  const inbox = useState(() => load('inbox'));
+function useStorageReload(key: string | null, reload: () => void) {
+  const onStorage = useStableCallback((event: StorageEvent) => {
+    if (event.key === null || event.key === key) reload();
+  });
+  useEffect(() => {
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [onStorage]);
+}
+
+function useStoredFilter<T>(key: string | null, load: () => T) {
+  const [value, setValue] = useState(load);
+  useStorageReload(key, () => setValue(load()));
+  return [value, setValue] as const;
+}
+
+function useModeFilterState<T>(
+  mode: TaskListMode, load: (mode: TaskListMode) => T, key: (mode: TaskListMode) => string | null,
+) {
+  const tasks = useStoredFilter(key('tasks'), () => load('tasks'));
+  const inbox = useStoredFilter(key('inbox'), () => load('inbox'));
   const [value, setValue] = mode === 'inbox' ? inbox : tasks;
   return [value, setValue, inbox[0]] as const;
 }
@@ -305,6 +342,7 @@ export function useSidebarPluginSources(ownerId: string | null) {
   const [pluginFilterState, setPluginFilterState] = useState<{ key: string; value: PluginSessionFilter }>();
   const pluginSources = useMemo(() => pluginFilterState?.key === pluginSourceKey
     ? pluginFilterState.value : loadPluginSources(pluginSourceKey), [pluginSourceKey, pluginFilterState]);
+  useStorageReload(pluginSourceKey, () => setPluginFilterState({ key: pluginSourceKey, value: loadPluginSources(pluginSourceKey) }));
   const setPluginSources = useStableCallback((value: PluginSessionFilter) => {
     setPluginFilterState({ key: pluginSourceKey, value });
     try { localStorage.setItem(pluginSourceKey, JSON.stringify(value)); }
@@ -323,17 +361,17 @@ export function useSidebarFilter(
   inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated'>;
 } {
   const { mode } = useTaskListMode();
-  const [hideAutomations, setHideAutomationsState, inboxHideAutomations] = useModeFilterState(mode, loadHideAutomations);
+  const [hideAutomations, setHideAutomationsState, inboxHideAutomations] = useModeFilterState(mode, loadHideAutomations, scope => HIDE_AUTOMATIONS_KEYS[scope]);
   const setHideAutomations = useStableCallback((hide: boolean) => {
     setHideAutomationsState(hide);
     persistHideAutomations(hide, mode);
   });
-  const [hideIm, setHideImState, inboxHideIm] = useModeFilterState(mode, loadHideIm);
+  const [hideIm, setHideImState, inboxHideIm] = useModeFilterState(mode, loadHideIm, scope => HIDE_IM_KEYS[scope]);
   const setHideIm = useStableCallback((hide: boolean) => {
     setHideImState(hide);
     persistHideIm(hide, mode);
   });
-  const [hideTaskCreated, setHideTaskCreatedState, inboxHideTaskCreated] = useModeFilterState(mode, loadHideTaskCreated);
+  const [hideTaskCreated, setHideTaskCreatedState, inboxHideTaskCreated] = useModeFilterState(mode, loadHideTaskCreated, scope => HIDE_TASK_CREATED_KEYS[scope]);
   const setHideTaskCreated = useStableCallback((hide: boolean) => {
     setHideTaskCreatedState(hide);
     persistHideTaskCreated(hide, mode);
@@ -349,9 +387,15 @@ export function useSidebarFilter(
     [initialSnapshot.dataOwnerId, initialSnapshot.ownerGeneration],
   );
   const [loadedPinned] = useState(() => loadManualPinnedOrder(initialSnapshot));
-  const [status, setStatusState] = useState<FilterStatus>(() => loadStatus());
-  const [projects, setProjectsState, inboxProjects] = useModeFilterState(mode, scope => loadProjects(ownerId, scope));
-  const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(mode, scope => loadCreators(ownerId, scope));
+  const [status, setStatusState] = useStoredFilter(STATUS_KEY, loadStatus);
+  const [projects, setProjectsState, inboxProjects] = useModeFilterState(
+    mode, scope => loadProjects(ownerId, scope),
+    scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, scope), ownerId) : null,
+  );
+  const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(
+    mode, scope => loadCreators(ownerId, scope),
+    scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(CREATORS_KEY, scope), ownerId) : null,
+  );
   const creators = useMemo(() => normalizeTaskCreators(storedCreators, creatorOptions), [storedCreators, creatorOptions]);
   useEffect(() => {
     if (creators === storedCreators) return;
@@ -373,21 +417,19 @@ export function useSidebarFilter(
     setCreators('all');
     persistCreators('all', ownerId, mode);
   });
-  const [vendor, setVendorState, inboxVendor] = useModeFilterState(mode, loadVendor);
-  const [lastActivity, setLastActivityState, inboxLastActivity] = useModeFilterState(mode, loadLastActivity);
-  const [groupBy, setGroupByState] = useState<FilterGroupBy>(() => loadGroupBy());
-  const [groupDialogue, setGroupDialogueState] = useState<boolean>(() => loadGroupDialogue());
-  const [groupAutomation, setGroupAutomationState] = useState<boolean>(() => loadGroupAutomation());
-  const [groupIm, setGroupImState] = useState<boolean>(() => loadGroupIm());
-  const [groupPlugin, setGroupPluginState] = useState(loadGroupPlugin);
-  const [groupDevice, setGroupDeviceState] = useState<boolean>(() => loadGroupDevice());
+  const [vendor, setVendorState, inboxVendor] = useModeFilterState(mode, loadVendor, scope => sidebarModeKey(VENDOR_KEY, scope));
+  const [lastActivity, setLastActivityState, inboxLastActivity] = useModeFilterState(mode, loadLastActivity, scope => sidebarModeKey(LAST_ACTIVITY_KEY, scope));
+  const [groupBy, setGroupByState] = useStoredFilter(GROUP_BY_KEY, loadGroupBy);
+  const [groupDialogue, setGroupDialogueState] = useStoredFilter(GROUP_DIALOGUE_KEY, loadGroupDialogue);
+  const [groupAutomation, setGroupAutomationState] = useStoredFilter(GROUP_AUTOMATION_KEY, loadGroupAutomation);
+  const [groupIm, setGroupImState] = useStoredFilter(GROUP_IM_KEY, loadGroupIm);
+  const [groupPlugin, setGroupPluginState] = useStoredFilter(GROUP_PLUGIN_KEY, loadGroupPlugin);
+  const [groupDevice, setGroupDeviceState] = useStoredFilter(GROUP_DEVICE_KEY, loadGroupDevice);
   const [sortBy, setSortByState] = useState<FilterSortBy>(() => {
     migrateLegacyManualSort();
     return loadSortBy();
   });
-  const [projectOrder, setProjectOrderState] = useState<FilterProjectOrder>(() =>
-    loadProjectOrder(),
-  );
+  const [projectOrder, setProjectOrderState] = useStoredFilter(PROJECT_ORDER_KEY, loadProjectOrder);
   const [pinnedSortBy, setPinnedSortByState] = useState(loadPinnedSortBy);
   const pinnedSortByRef = useRef(pinnedSortBy);
   const applyPinnedSortBy = useStableCallback((next: PinnedSortBy) => {
@@ -411,9 +453,11 @@ export function useSidebarFilter(
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [applyPinnedSortBy]);
-  const [manualProjectOrder, setManualProjectOrderState] = useState<string[]>(() =>
-    loadManualProjectOrder(ownerId),
+  const [manualProjectOrder, setManualProjectOrderState] = useStoredFilter(
+    ownerId ? sidebarOwnerStorageKey(MANUAL_PROJECT_ORDER_KEY, ownerId) : null,
+    () => loadManualProjectOrder(ownerId),
   );
+  useStorageReload(SORT_BY_KEY, () => setSortByState(loadSortBy()));
   const [manualPinnedOrder, setManualPinnedOrderState] = useState<string[]>(
     () => loadedPinned.order,
   );
@@ -556,7 +600,7 @@ export function useSidebarFilter(
       persistProjects(next, ownerId, mode);
       return next;
     });
-  }, [hiddenProjectKeys, ownerId, mode, setProjectsState]);
+  }, [hiddenProjectKeys, ownerId, mode, projects, setProjectsState]);
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.sidebarSettings.onPinnedOrderChanged(

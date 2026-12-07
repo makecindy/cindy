@@ -28,6 +28,8 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
  * 写「尚未支持」。跨设备控制仍走 device-link, 在目标设备本地启动 Pi。
  */
 
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -134,6 +136,10 @@ import {
 import {
   normalizePiToolForAutoReview,
 } from './auto-review-policy.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import {
   controlPiSubagentRuns,
   countPiSubagentRunDirectories,
@@ -1711,7 +1717,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         // 未 accepted / 事务回滚, 用户看到可恢复错误。
         let data: Buffer;
         try {
-          data = await fs.readFile(block.path);
+          data = await fs.readFile(await getDefaultImageResizer().process(block.path));
         } catch (err) {
           throw new Error(
             `pi: failed to read image attachment ${block.path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -1719,7 +1725,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         images.push({
           type: 'image',
           data: data.toString('base64'),
-          mimeType: guessImageMime(block.path, block.mimeType),
+          mimeType: detectSupportedImageMime(data) ?? guessImageMime(block.path, block.mimeType),
         });
         break;
       }
@@ -1736,13 +1742,14 @@ export function piExtraDirsPrompt(
   libraryRoot?: string | null,
 ): string {
   const sections: string[] = [];
-  if (readOnlyDirs.length > 0) {
+  const dedupReadOnly = [...new Set(readOnlyDirs.filter((dir) => dir.trim()))];
+  if (dedupReadOnly.length > 0) {
     // #8812:用户添加的目录恢复列出完整路径(hosted 为供应商端虚拟路径),模型才能定位。
     // 插件 Library 根不进通用目录清单 —— 它的授权映射由每轮 <cindy-library-native-read>
     // 单独下发,维持 #3745 起不把 Library 绝对路径写进本段的约定。
-    const userDirs = [...new Set(
-      typeof libraryRoot === 'string' ? readOnlyDirs.filter((dir) => dir !== libraryRoot) : readOnlyDirs,
-    )];
+    const userDirs = typeof libraryRoot === 'string'
+      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
+      : dedupReadOnly;
     sections.push(
       '<cindy-extra-reference-directories>',
       'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
@@ -1750,11 +1757,12 @@ export function piExtraDirsPrompt(
       '</cindy-extra-reference-directories>',
     );
   }
-  if (writableDirs.length > 0) {
+  const dedupWritable = [...new Set(writableDirs.filter((dir) => dir.trim()))];
+  if (dedupWritable.length > 0) {
     sections.push(
       '<cindy-extra-writable-directories>',
       'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...writableDirs.map((dir) => `- ${dir}`),
+      ...dedupWritable.map((dir) => `- ${dir}`),
       '</cindy-extra-writable-directories>',
     );
   }
@@ -2477,6 +2485,7 @@ export class PiAgent extends BaseAgent {
       const supportsImageInput = m.supportsImageInput !== false;
       gatewayImageInputByModel.set(m.id, supportsImageInput);
       const thinkingLevelMap = gatewayThinkingLevelMap(m.efforts, resolvedSpec?.thinkingLevelMap);
+      const maxTokens = m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow);
       return [{
         id: m.id,
         name: m.displayName,
@@ -2502,7 +2511,9 @@ export class PiAgent extends BaseAgent {
         // Keep request capacity at least as large as the catalog default. A
         // smaller working budget is expressed by native compaction settings.
         contextWindow: Math.max(m.contextWindow, this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', m.id) ?? 0),
-        maxTokens: m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow),
+        // The XD MiniMax M4 Messages route rejects larger requests even when discovery advertises more.
+        maxTokens: m.id === 'minimax/minimax-m4' && api === 'anthropic-messages'
+          ? Math.min(maxTokens, 262_144) : maxTokens,
         // 计费单位与目录一致($/1M tokens);pi 按此自行计价,usage 事件的 cost 才有真值。
         cost: {
           input: m.cost?.input ?? 0,
@@ -2760,6 +2771,8 @@ export class PiAgent extends BaseAgent {
     }
     assertRemotePiContextProfileAvailable(opts.remoteHostId, opts.model, opts.providerId);
     const reviewMode = opts.reviewMode === true;
+    const readOnlyTools = opts.readOnlyTools === true;
+    const hardReadOnly = reviewMode || readOnlyTools;
     // A teammate's memory follows its own switch, also once it is a project (V2, no `bot:` scope).
     const botMemoryScope = opts.makerMemoryScopeKey?.startsWith('bot:') === true || opts.makerMemorySwitchOwned === true;
     const sessionMemoryEnabled = !reviewMode
@@ -3612,14 +3625,17 @@ export class PiAgent extends BaseAgent {
     const normalizePermissionMode = (mode: string | undefined): 'ask' | 'auto' | 'bypassPermissions' =>
       mode === 'bypassPermissions' ? 'bypassPermissions' : mode === 'auto' ? 'auto' : 'ask';
     let permissionMode =
-      reviewMode ? 'ask' : normalizePermissionMode(opts.permissionMode);
-    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
+      hardReadOnly ? 'ask' : normalizePermissionMode(opts.permissionMode);
+    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
-    let mutableWritableDirs = [...(opts.writableDirs ?? [])];
+    let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
       try {
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(
+          opts.workingDir,
+          reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []),
+        );
       } catch (error) {
         // No Pi process exists until after the review grants are validated.
         throw new AgentStartupStoppedError(error);
@@ -3629,7 +3645,7 @@ export class PiAgent extends BaseAgent {
     // Keep ordinary permission files shape-compatible with older Cindy/Pi
     // sessions. The Review-only marker is capability-like: absence means the
     // normal bridge, while `true` selects the restricted Review bridge.
-    const reviewPathSnapshot = reviewMode ? { reviewReadPaths, reviewOnly: true as const } : {};
+    const reviewPathSnapshot = hardReadOnly ? { reviewReadPaths, reviewOnly: true as const } : {};
     // 与 Claude / Codex 一致，运行期 Orca 身份更新必须原地落在同一个对象上。
     // Desktop Pi MCP bridge 在 startSession 时持有这个引用；start_team 成功后 host
     // 调 setVendorOptions，后续 create_worker 等工具才能立即读到最新 Lead 身份。
@@ -4045,6 +4061,19 @@ export class PiAgent extends BaseAgent {
       text ? [{ source, text }] : []);
     const appendSections = promptSources.map(({ text }) => text);
     const appendSystemPrompt = appendSections.join('\n\n');
+    this.deps.logger.info('session startup context footprint', {
+      ...buildStartupContextFootprint({
+        engine: 'pi',
+        sessionMode: deriveContextSessionMode({
+          reviewMode,
+          remoteHostId: opts.remoteHostId,
+          isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+          hostedGuest,
+        }),
+        systemBlocks: promptSourceEntries,
+        mcpServerNames: (mcpBridge?.servers ?? []).map((server) => server.name),
+      }),
+    });
 
     // 远端会话先 resolve 远端 pi 二进制路径(probe;plan-mode 扩展路径 / subagent
     // spawn env 都依赖它)。本地场景即 this.deps.binaryPath,无额外开销。
@@ -4294,7 +4323,7 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(reviewMode ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         // Classic Bot sessions must not absorb project/global AGENTS.md or CLAUDE.md from
         // the cwd chain — their context is the Bot profile. V2 teammates load them like any task.
@@ -6094,7 +6123,7 @@ export class PiAgent extends BaseAgent {
         // 轮 40-w4-t12 HIGH-1:review-only 启动标记 —— 独立于权限文件(文件损坏/
         // 缺失时 bridge 仍保留 reviewOnly 语义, 不降级成普通 ask;见
         // cindy-bridge-source currentPermissionState fail-closed)。
-        ...(reviewMode ? { CINDY_PI_REVIEW_ONLY: '1' } : {}),
+        ...(hardReadOnly ? { CINDY_PI_REVIEW_ONLY: '1' } : {}),
         // 子代理能力与其全部控制面 env 一起注入。当前只支持本地 PI；远端会话不加载
         // 扩展，也不能看见一组指向 Desktop 本机文件的半残能力。
         ...(subagentRoutingEnabled ? {
@@ -9206,10 +9235,11 @@ export class PiAgent extends BaseAgent {
       },
 
       async setPermissionMode(mode): Promise<void> {
-        if (reviewMode) {
+        if (hardReadOnly) {
           deps.logger.debug('pi setPermissionMode ignored for host-owned hard read-only session', {
             requested: mode,
             reviewMode,
+            readOnlyTools,
           });
           return;
         }
@@ -9250,7 +9280,7 @@ export class PiAgent extends BaseAgent {
       },
 
       async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           readOnlyRoots: [...dirs],
@@ -9259,7 +9289,7 @@ export class PiAgent extends BaseAgent {
       },
 
       async setWritableDirs(dirs: string[]): Promise<void> {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           writableRoots: [...dirs],
@@ -10511,7 +10541,7 @@ export class PiAgent extends BaseAgent {
        */
       const isFullAccessNow = (): boolean => getPermissionCtx().permissionMode === 'bypassPermissions';
       /**
-       * MCP 逐次确认、AI ask 和 IM 策略不覆盖主人当前选择的 Full access；
+       * MCP 逐次确认、AI ask 和 IM 策略不覆盖用户当前选择的 Full access；
        * 需要用户输入或明确确认的控制面操作仍保留。
        */
       const requestUserConfirmation = async (
@@ -10544,7 +10574,7 @@ export class PiAgent extends BaseAgent {
         // 已把普通 bypass 拦在冒泡之前,但档位是热切换的:confirm 冒泡之后用户仍可能切到 Full access。此时
         // MCP 策略 / 灰区审阅 / 弹窗都不该再改变「全放行」语义,也不该因为没有 resolver 就
         // 拒掉工具调用(与 auto 分支既有的 modeAfterReview bypass 收口同口径)。
-        // IM 任务中主人显式切档与普通任务一致，不再由本轮旧策略阻塞。
+        // IM 任务中用户显式切档与普通任务一致，不再由本轮旧策略阻塞。
         if (controlPlaneWrite) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,

@@ -16,6 +16,7 @@ import {
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 
 import { ReadOnlyProviderModelSection, readOnlyProviderModels } from './ReadOnlyProviderModels';
+import { useProvidersPageApi } from './providersPageApi';
 
 type LocatedProvider = ProviderView & { runLocation?: string };
 
@@ -35,6 +36,7 @@ function ProviderRunLocationPicker({
   /** 借用时选择器就是整行副标题，前面不加分隔点。 */
   standalone: boolean;
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   if (candidates.length === 0) return null;
   const localUsable = provider.connected && !provider.suspended;
@@ -46,7 +48,7 @@ function ProviderRunLocationPicker({
   const choose = (next: string) => {
     if (next === location) return;
     // 选回这台电脑就删掉覆盖：默认就是这台电脑。
-    void window.electronAPI.maker
+    void pageApi.maker
       .setProviderRunLocation({ providerId: provider.id, location: next === RUN_LOCATION_LOCAL ? null : next })
       .catch(() => toast.error(t('settings.providers.detail.runLocation.writeFailed')));
   };

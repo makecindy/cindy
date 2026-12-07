@@ -164,6 +164,64 @@ export interface ScheduleNotifyConfig {
   wecomGroup?: boolean;
 }
 
+export const SCHEDULE_GROUP_DELIVERY_SENDERS = ['assistant', 'bot'] as const;
+export type ScheduleGroupDeliverySender = (typeof SCHEDULE_GROUP_DELIVERY_SENDERS)[number];
+
+/**
+ * Cindy 群聊投递目标：自动化完成后以群内 @Cindy（assistant）或已入群伙伴（bot）身份发回指定群聊。
+ * 不借用人类用户账号；实际外发受宿主侧授权指纹门禁保护。
+ */
+export interface ScheduleGroupDelivery {
+  groupId: string;
+  threadRootId?: string;
+  sender: ScheduleGroupDeliverySender;
+  botId?: string;
+  groupName?: string;
+}
+
+const GROUP_DELIVERY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 校验并归一化 Cindy 群聊投递目标；null = 清除，undefined = 未提供。 */
+export function normalizeScheduleGroupDelivery(value: unknown): ScheduleGroupDelivery | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid group delivery');
+  const { groupId, threadRootId, sender, botId, groupName } = value as Record<string, unknown>;
+  if (typeof groupId !== 'string' || !GROUP_DELIVERY_UUID_RE.test(groupId.trim())) {
+    throw new Error('Invalid group delivery groupId');
+  }
+  if (!(SCHEDULE_GROUP_DELIVERY_SENDERS as readonly unknown[]).includes(sender)) {
+    throw new Error('Invalid group delivery sender');
+  }
+  const normalizedThreadRootId =
+    threadRootId === undefined || threadRootId === null || threadRootId === ''
+      ? undefined
+      : typeof threadRootId === 'string' && GROUP_DELIVERY_UUID_RE.test(threadRootId.trim())
+        ? threadRootId.trim()
+        : (() => {
+            throw new Error('Invalid group delivery threadRootId');
+          })();
+  const normalizedBotId =
+    sender === 'bot'
+      ? typeof botId === 'string' && botId.trim().length > 0 && botId.trim().length <= 128
+        ? botId.trim()
+        : (() => {
+            throw new Error('Invalid group delivery botId');
+          })()
+      : undefined;
+  const normalizedGroupName =
+    typeof groupName === 'string' && groupName.trim().length > 0
+      ? groupName.trim().slice(0, 128)
+      : undefined;
+  return {
+    groupId: groupId.trim(),
+    ...(normalizedThreadRootId ? { threadRootId: normalizedThreadRootId } : {}),
+    sender: sender as ScheduleGroupDeliverySender,
+    ...(normalizedBotId ? { botId: normalizedBotId } : {}),
+    ...(normalizedGroupName ? { groupName: normalizedGroupName } : {}),
+  };
+}
+
 /**
  * Webhook 触发条件。与定时条件独立：manual=false 时两者并存，manual=true 时只由事件触发。
  * endpointId 只是接收地址的路由键，由引擎生成；签名密钥由宿主另存，不进任务记录。
@@ -422,6 +480,8 @@ export interface Schedule {
   /** Account-scoped assignment for schedules created by a plugin. */
   primaryHostKey?: string;
   preRunPlugin?: PreRunPluginConfig;
+  /** Cindy 群聊投递目标；undefined = 未显式配置（绑定群会话时仍可隐式识别）。 */
+  groupDelivery?: ScheduleGroupDelivery;
   notify: ScheduleNotifyConfig;
   status: ScheduleStatus;
   createdAt: number;
@@ -472,6 +532,11 @@ export interface MrRunObservation {
 }
 
 export interface ScheduleRun {
+  /** Desktop-projected delivery annotation; older clients read the accompanying result text. */
+  feishuNeedsConfirmation?: boolean;
+  /** Desktop-projected Cindy group delivery confirmation hint. */
+  groupNeedsConfirmation?: boolean;
+  completionNotificationRequested?: boolean;
   mrObservation?: MrRunObservation;
   id: string;
   scheduleId: string;
@@ -593,6 +658,8 @@ export interface CreateScheduleInput {
   /** 插件前置检查;update 时 null = 清除,省略 = 保留(旧客户端不认识该字段)。 */
   primaryHostKey?: string;
   preRunPlugin?: PreRunPluginConfig | null;
+  /** Cindy 群聊投递目标；update 时 null = 清除，省略 = 保留。 */
+  groupDelivery?: ScheduleGroupDelivery | null;
   notify: ScheduleNotifyConfig;
   /** null explicitly clears the deadline across JSON transports. */
   expireAt?: number | null;

@@ -12,6 +12,7 @@
 
 import {
   AcpAgent,
+  AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   isTerminalTurnEvent,
   type AcpAgentDeps,
@@ -27,10 +28,13 @@ import { observePluginEngineContextWindow, observePluginEngineModelDetails, reme
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
   getPluginHarnessRegistry,
+  notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
   type PluginHarness,
+  type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
+import type { PluginHarnessModelProxyHandle } from './pluginHarnessModelProxy.js';
 import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
@@ -69,7 +73,15 @@ export interface BuildAcpAgentCoreOpts {
   /** Prepares runtime MCP bridge and extra spawn env for the ACP session (Desktop or Node Host). */
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   /** Starts the declared entry of a listed harness in raw-stdio mode. */
-  spawnHarness(key: string, options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string }): Promise<NodeWorkerProcess>;
+  spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
+  /**
+   * Opens a single-session loopback model proxy bound to one Cindy host provider + model when a
+   * host-routed plugin harness (`acp-plugin:<key>@<hostProviderId>`) starts.
+   */
+  openHostModelProxy?(
+    key: string,
+    route: { providerId: string; model?: string },
+  ): Promise<PluginHarnessModelProxyHandle>;
   /** Resolves the localized display name of a plugin engine (used by process monitor). */
   resolveHarnessDisplayName?(key: string): string | null;
   /** Optional override for registering locally spawned ACP harness PIDs with the process monitor. */
@@ -156,26 +168,84 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
       // The official agy relay buffers an incomplete NDJSON line up to 16 MiB.
       imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
       connect: async (key, options) => {
-        const proc = options?.remoteWorkspace || options?.guestWorkspace || options?.accountDir
-          ? await opts.spawnHarness(key, {
-              ...(options.remoteWorkspace ? { remoteWorkspace: true } : {}),
-              ...(options.guestWorkspace ? { guestWorkspace: true } : {}),
-              ...(options.accountDir ? { accountDir: options.accountDir } : {}),
-            })
-          : await opts.spawnHarness(key);
-        const pid = proc.pid;
-        if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && !proc.killed) {
-          const info = {
-            pid,
-            sessionId: options?.sessionId ?? null,
-            label: opts.resolveHarnessDisplayName?.(key) ?? null,
-          };
-          const dispose = opts.registerAcpProcess
-            ? opts.registerAcpProcess(info)
-            : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
-          if (dispose) proc.once('exit', dispose);
+        let modelProxy: PluginHarnessModelProxyHandle | undefined;
+        if (options?.hostModelRoute) {
+          if (options.remoteWorkspace || options.guestWorkspace) {
+            throw new AgentStartupStoppedError(
+              new Error('Host-routed plugin harnesses are only supported for local tasks'),
+            );
+          }
+          if (!opts.openHostModelProxy) {
+            throw new AgentStartupStoppedError(new Error('Host model routing for plugin harnesses is not available in this host'));
+          }
+          try {
+            modelProxy = await opts.openHostModelProxy(key, options.hostModelRoute);
+          } catch (error) {
+            throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
+          }
         }
-        return createAcpProcessTransport(proc, logger);
+        let proc: NodeWorkerProcess;
+        let transport: ReturnType<typeof createAcpProcessTransport>;
+        try {
+          const spawnOptions: PluginHarnessSpawnOptions = {
+            ...(options?.remoteWorkspace ? { remoteWorkspace: true } : {}),
+            ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
+            ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
+            ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
+            ...(modelProxy ? {
+              hostModelProxy: {
+                url: modelProxy.url,
+                token: modelProxy.token,
+                protocol: modelProxy.protocol,
+                modelId: modelProxy.modelId,
+              },
+            } : {}),
+          };
+          proc = Object.keys(spawnOptions).length
+            ? await opts.spawnHarness(key, spawnOptions)
+            : await opts.spawnHarness(key);
+          const pid = proc.pid;
+          if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && !proc.killed) {
+            const info = {
+              pid,
+              sessionId: options?.sessionId ?? null,
+              label: opts.resolveHarnessDisplayName?.(key) ?? null,
+            };
+            const dispose = opts.registerAcpProcess
+              ? opts.registerAcpProcess(info)
+              : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
+            if (dispose) proc.once('exit', dispose);
+          }
+          transport = createAcpProcessTransport(proc, logger);
+        } catch (error) {
+          if (modelProxy) await modelProxy.close().catch(() => {});
+          throw error;
+        }
+        if (!modelProxy) return transport;
+        const activeProxy = modelProxy;
+        let proxyClosePromise: Promise<void> | null = null;
+        const closeProxyOnce = () => {
+          proxyClosePromise ??= activeProxy.close().catch(() => {});
+          return proxyClosePromise;
+        };
+        const detachRevoked = activeProxy.onRevoked?.(() => {
+          void transport.close().catch(() => {});
+        });
+        transport.onClose(() => {
+          detachRevoked?.();
+          void closeProxyOnce();
+        });
+        return {
+          ...transport,
+          async close() {
+            detachRevoked?.();
+            try {
+              await transport.close();
+            } finally {
+              await closeProxyOnce();
+            }
+          },
+        };
       },
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
@@ -228,6 +298,7 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             throw error;
           } finally {
             opening = false;
+            notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
           }
           const sessionHandle = handle;
           return new Proxy(handle, {
@@ -235,10 +306,22 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
               if (sessionProperty === 'send') {
                 return async (...args: Parameters<AgentSessionHandle['send']>) => {
                   preparingSends++;
+                  notifyPluginEngineTurnActivity(ref.ghostId);
                   try {
                     return await sessionHandle.send(...args);
                   } finally {
                     preparingSends--;
+                    notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                  }
+                };
+              }
+              if (sessionProperty === 'events') {
+                return async function* () {
+                  for await (const event of session.events()) {
+                    yield event;
+                    if (isTerminalTurnEvent(event)) {
+                      notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                    }
                   }
                 };
               }
@@ -276,6 +359,7 @@ export interface InstallPluginEnginesCoreOpts {
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
+  openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
@@ -306,6 +390,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
         ? opts.getMcpToolApprovalEvidence
         : getDesktopMcpToolApprovalEvidence,
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
+      ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,

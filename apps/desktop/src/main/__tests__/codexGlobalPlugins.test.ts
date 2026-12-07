@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import yaml from 'js-yaml';
 import type { CapabilityRoutingPolicy } from '@cindy/maker-core';
@@ -1170,5 +1170,46 @@ describe('prepareCodexGlobalPluginsBridge', () => {
       true,
     );
     await expect(fs.readFile(paths.configFile, 'utf8')).resolves.toBe(broken);
+  });
+
+  it('bounds source marketplace scanning concurrency to 4 while preserving order', async () => {
+    const { homeDir, codexHome, paths } = await setup();
+    const names = Array.from({ length: 8 }, (_, index) => `market-${index + 1}`);
+    for (const name of names) {
+      await writePluginCache(paths.sourceCacheDir, name, `plugin-${name}`);
+    }
+    await fs.writeFile(path.join(paths.sourceCacheDir, 'README.txt'), 'ignore-file', 'utf8');
+
+    const expectedOrder = (await fs.readdir(paths.sourceCacheDir)).filter(
+      (entry) => !entry.startsWith('.') && entry !== 'README.txt',
+    );
+    const originalStat = fs.stat.bind(fs);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      const isSourceCandidate = path.dirname(target) === paths.sourceCacheDir;
+      if (isSourceCandidate) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+      }
+      try {
+        await Promise.resolve();
+        return await originalStat(...args);
+      } finally {
+        if (isSourceCandidate) inFlight -= 1;
+      }
+    });
+
+    try {
+      const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+      expect(result.changed).toBe(true);
+      expect(result.marketplaces.map((m) => m.name)).toEqual(expectedOrder);
+      expect(result.marketplaces.every((m) => m.status === 'linked')).toBe(true);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+    } finally {
+      statSpy.mockRestore();
+    }
   });
 });

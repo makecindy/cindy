@@ -57,9 +57,12 @@ describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
-    const input = call(monitor, 'input:{');
+    const input = call(monitor, 'input:createHostProfileHoldInput(');
+    const holdInput = between(read(path.join(hostAgent, 'profile-coexistence.ts')),
+      'export function createHostProfileHoldInput(', 'export function createHostProfileCoexistenceMonitor(');
     assert.match(input, /releaseDesktopHold/);
     assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.doesNotMatch(holdInput, /reconcileForCurrentOwner/);
     assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
   });
 
@@ -95,6 +98,7 @@ describe('Host main.ts wiring', () => {
     const logout = main.slice(main.indexOf('  logout: async () => {'), main.indexOf('  listSessions: async'));
     const logoutBoundary = logout.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(logoutBoundary > 0);
+    assert.ok(logout.indexOf('await beginHostOwnerHandoff()') > 0 && logout.indexOf('await beginHostOwnerHandoff()') < logoutBoundary);
     for (const teardown of ['disposeOwnerRuntime', 'logoutHostSession(', 'withCrossProcessLock(']) {
       assert.ok(logout.indexOf(teardown) > logoutBoundary, `${teardown} runs inside the logout boundary`);
     }
@@ -103,15 +107,17 @@ describe('Host main.ts wiring', () => {
     const invalidate = main.slice(main.indexOf('function invalidateHostSession('), main.indexOf('const serverApi = '));
     const invalidateBoundary = invalidate.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(invalidateBoundary > 0);
-    for (const teardown of ['beginAppSessionBoundary()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
+    for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
     const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
     const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting()', 'beginAppSessionBoundary()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
+    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginHostOwnerHandoff()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
       assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
     }
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
     const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);
@@ -127,7 +133,7 @@ describe('Host main.ts wiring', () => {
 
   // 规则：Host 建的每个 Cindy 账号客户端都经 hostAuthFetch（出口代理）。失效后果：账号请求绕过出口代理。
   it('builds every Cindy auth client on hostAuthFetch', () => {
-    for (const [file, count] of [['main.ts', 2], ['login-cli.mjs', 1]] as const) {
+    for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
       assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
@@ -170,11 +176,11 @@ describe('Host main.ts wiring', () => {
     assert.ok(body.indexOf("cleanupSessionRuntimeForTerminalStatus(sessionId, 'deleted');") > body.indexOf('await sessionStorage.delete(sessionId);'));
   });
 
-  // 规则：Pi 包的退役钩子要拿到 Host 的 Maker（Maker 建好后 attach），Host 退出时关闭。
-  // 失效后果：包变更后运行中的 Pi 任务不退役，或进程退出时留下监听。
+  // 规则：Pi 包的退役钩子要拿到 Host 的 Maker（Maker 建好后 attach），Host 退出/换账号销毁时等待关闭排干。
+  // 失效后果：包变更后运行中的 Pi 任务不退役，或进程退出/切换时留下监听或在途变更。
   it('attaches the Pi packages to the Maker and closes them on teardown', () => {
     assert.ok(read(path.join(hostAgent, 'runtime.ts')).includes('  piPackages.attachMaker(maker);\n'));
-    assert.ok(read(path.join(hostSrc, 'main.ts')).includes('    agentGraph?.piPackages.close();\n'));
+    assert.ok(read(path.join(hostSrc, 'main.ts')).includes('    await attempt(() => agentGraph?.piPackages.close());\n'));
   });
 
   // 规则：Host 退出时（且只在退出时）在 Maker 关闭之前收掉 Codex 工具进程树，与桌面退出时的同步阶段相同；
@@ -221,11 +227,13 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes('const parsed = parseModelsSyncPayload(payload);'));
   });
 
-  // 规则：Claude 的 MCP 重名选择由 main.ts 从插件网关的读取构建，与桌面 Claude 构造点用同一族函数。
-  // 失效后果：Host 上用户在窗口里选过的重名处理不生效。
+  // 规则：Claude 的 MCP 重名选择与本地设置 IPC 由 main.ts 共用从插件网关构建的同一份实例，与桌面 Claude 构造点用同一族函数。
+  // 失效后果：Host 上用户在窗口里选过的重名处理不生效，或设置读写与 Claude 运行时读到的缓存不一致。
   it('gives Claude the MCP duplicate choices built from the plugin gateway reads', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
-    assert.ok(main.includes('resolveLocalMcpDuplicateChoices: createHostMcpDuplicateChoices(pluginGateway.customMcp).resolveLocalMcpDuplicateChoices,'));
+    assert.ok(main.includes('ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp,'));
+    assert.ok(main.includes('resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,'));
+    assert.ok(main.includes('getMcpDuplicates: () => ownerMcpDuplicates,'));
     const desktop = read(desktopIndex);
     assert.ok(desktop.includes("import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';"));
     assert.ok(desktop.includes('    const claudeAgent = new ClaudeCodeAgent({\n      resolveLocalMcpDuplicateChoices,\n'));
@@ -1074,9 +1082,11 @@ it('loads official hook logic without its desktop assembly', async () => {
 it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
   const main = read(path.join(hostSrc, 'main.ts'));
   const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
-  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
-  expect(release).toContain('await telegramPausing;');
-  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  const input = call(call(main, 'createHostProfileCoexistenceMonitor('), 'input:createHostProfileHoldInput(');
+  const release = between(read(path.join(hostAgent, 'profile-coexistence.ts')), 'async releaseDesktopHold() {', '\n    },');
+  expect(input).toContain('asyncmayRelease(){awaittelegramPausing;');
+  expect(input).toContain('releaseDesktopHold:()=>inputQueue.releaseDesktopHold()');
+  expect(release).toContain('if (!await ports.mayRelease()) return false;\nreturn ports.queue.releaseDesktopHold();');
   expect(release).not.toContain('reconcileForCurrentOwner');
   expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
   expect(monitor).toContain('telegram?.start();');

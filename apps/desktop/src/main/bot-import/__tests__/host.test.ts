@@ -398,9 +398,20 @@ it('bounds actual receipt writes with long entry names while retaining retryable
   const selection = { requestId: 'receipt-byte-budget-fixture', previewId: preview.id, name: 'Ada', entryIds: h.snapshot.items.map(item => item.view.id), takeover: false, deferSetup: true };
   const receiptPath = path.join(h.root, 'companion-imports', `${selection.requestId}.json`);
   let writtenBytes = 0;
+  // atomicWriteFileSync opens its temp file exclusively and writes through the descriptor.
+  const receiptFds = new Set<number>();
+  const open = fsSync.openSync;
+  vi.spyOn(fsSync, 'openSync').mockImplementation((file, flags, mode) => {
+    const fd = open(file, flags, mode);
+    if (String(file).startsWith(`${receiptPath}.`)) receiptFds.add(fd);
+    return fd;
+  });
+  const close = fsSync.closeSync;
+  vi.spyOn(fsSync, 'closeSync').mockImplementation(fd => { receiptFds.delete(fd); return close(fd); });
   const write = fsSync.writeFileSync;
   vi.spyOn(fsSync, 'writeFileSync').mockImplementation((file, data, options) => {
-    if (String(file).startsWith(`${receiptPath}.`) && typeof data === 'string') writtenBytes += Buffer.byteLength(data);
+    const receiptTemp = typeof file === 'number' ? receiptFds.has(file) : String(file).startsWith(`${receiptPath}.`);
+    if (receiptTemp && typeof data === 'string') writtenBytes += Buffer.byteLength(data);
     return write(file, data, options);
   });
   const accepted = await startCompanionImport(selection, 'fixture');

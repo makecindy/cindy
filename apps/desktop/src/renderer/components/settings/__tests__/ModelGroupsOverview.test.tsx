@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// 2026-11-13 主人试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
+// 2026-11-13 产品试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
 // 余量现在来自打开总览时只看不选的解析(与「试一下」同一份)，从没被选中过的来源也要显示。
 // 真实入口：ModelGroupsOverview 渲染 + window.electronAPI.modelGroups 的 resolve / decisions。Tier: unit。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -624,9 +624,19 @@ describe('ModelGroupsSection route edits', () => {
     }
   });
 
-  it('lets the same new name be saved again after a failed save', async () => {
+  it('supports inline header rename, cancels on Escape without leaving detail, and retries after a failed save', async () => {
     saveSpy.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
     const detail = await openDetail();
+    // 点击页头标题进入原地编辑；按 Esc 取消不保存、也不退回列表。
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
+    const firstInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
+    fireEvent.change(firstInput, { target: { value: 'Temp' } });
+    fireEvent.keyDown(firstInput, { key: 'Escape' });
+    expect(screen.getByTestId('model-group-route-detail')).toBeTruthy();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // 重新点击标题输入新名字：首次保存失败后仍停留在输入框，可再次回车重试成功。
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
     const name = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
     fireEvent.change(name, { target: { value: 'Daily' } });
     fireEvent.keyDown(name, { key: 'Enter' });

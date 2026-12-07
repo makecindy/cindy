@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AUTO_REVIEW_SOURCE_CONTENT, TurnDispatchRejectedError, SUPERSEDE_ASYNC_QUESTIONS } from './agents/base-agent.js';
+import { withAsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 import { Session } from './session.js';
 import type { AgentSessionHandle } from './agents/base-agent.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
@@ -55,6 +56,22 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex' | 'acp', origin?:
 
 const dismissedIds = (s: Awaited<ReturnType<typeof setup>>) => s.events.filter((e) => e.type === 'interaction_dismissed')
   .map((e) => (e.data as { requestId: string }).requestId);
+
+// Unit regression: a Host without a dispatcher must deliver a late channel answer
+// when another turn is active, without attaching the old question's reply observer.
+it('steers a late channel answer into a running standalone session', async () => {
+  const s = await setup('codex', { kind: 'user' });
+  const onDispatching = vi.fn();
+  try {
+    s.ask();
+    s.end();
+    await flush();
+    await s.session.send('another turn');
+    s.resolvers[0](withAsyncQuestionChannelReply(answer, { origin: { kind: 'user' }, onDispatching }));
+    await vi.waitFor(() => expect(s.handle.steer).toHaveBeenCalledOnce());
+    expect(onDispatching).not.toHaveBeenCalled();
+  } finally { await s.session.close(); }
+});
 
 describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned async questions', (agentKind) => {
   // Regression: obsolete cards should be explicitly withdrawn without consuming useful questions

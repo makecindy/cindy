@@ -22,10 +22,23 @@ function fmtCny(cny: number | undefined): string {
   return cny < 0.1 ? `¥${cny.toFixed(3)}` : `¥${cny.toFixed(2)}`;
 }
 
+function fmtWilson(ci: readonly [number, number] | undefined): string {
+  if (!ci) return '-';
+  return `${ci[0].toFixed(1)}%–${ci[1].toFixed(1)}%`;
+}
+
+function fmtStyle(style: VoiceConductorModelReport['styleSummary']): string {
+  if (!style || style.spokenTurns === 0) return '-';
+  return `med ${style.medianChars}c / max ${style.maxChars}c (id=${style.idLeakTurns}, path=${style.pathLeakTurns})`;
+}
+
 function scoreLabel(model: VoiceConductorModelReport): string {
   if (model.connectError) return `CONNECT_ERR (0/${model.total - model.skipped})`;
-  const runnable = model.total - model.skipped;
-  const suffix = model.skipped > 0 ? ` (${model.skipped} skipped)` : '';
+  const runnable = model.gradedRunnable ?? (model.total - model.skipped);
+  const parts: string[] = [];
+  if (model.skipped > 0) parts.push(`${model.skipped} skipped`);
+  if (model.infraFailures > 0) parts.push(`${model.infraFailures} infra`);
+  const suffix = parts.length ? ` (${parts.join(', ')})` : '';
   return `${model.passed}/${runnable}${suffix}`;
 }
 
@@ -51,9 +64,9 @@ export function formatVoiceConductorMarkdown(report: VoiceConductorBenchmarkRepo
     lines.push('## Multi-Run Stability Summary');
     lines.push('');
     lines.push(
-      '| Model | Runs | Full Pass | Pass Rate | P50 / P95 TTFB | Avg Run Cost | Est. 10m Call | Flaky Scenarios |',
+      '| Model | Runs | Full Pass | Pass Rate (95% CI) | Held-out | Infra | P50 / P95 TTFB | Avg Run Cost | Est. 10m Call | Flaky Scenarios |',
     );
-    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const agg of report.aggregates) {
       const ttfb =
         typeof agg.p50FirstAudioMs === 'number'
@@ -67,12 +80,16 @@ export function formatVoiceConductorMarkdown(report: VoiceConductorBenchmarkRepo
         typeof agg.projected10MinUsd === 'number'
           ? `${fmtUsd(agg.projected10MinUsd)} (${fmtCny(agg.projected10MinCny)})`
           : '-';
+      const heldOutStr =
+        typeof agg.heldOutRunnable === 'number' && agg.heldOutRunnable > 0
+          ? `${agg.heldOutPassed ?? 0}/${agg.heldOutRunnable} (${fmtPct(agg.heldOutPassRatePct ?? null)})`
+          : '-';
       const flaky = Object.entries(agg.scenarioStability)
         .filter(([, s]) => s.flaky)
         .map(([id, s]) => `${id} (${s.passed}/${s.total})`)
         .join(', ');
       lines.push(
-        `| \`${agg.modelId}\` | ${agg.runs} | ${agg.fullPassRuns}/${agg.runs} | **${agg.passRatePct.toFixed(1)}%** (${agg.totalPassed}/${agg.totalRunnable}) | ${ttfb} | ${runCost} | ${call10m} | ${flaky || 'none'} |`,
+        `| \`${agg.modelId}\` | ${agg.runs} | ${agg.fullPassRuns}/${agg.runs} | **${agg.passRatePct.toFixed(1)}%** (${agg.totalPassed}/${agg.totalRunnable}, ${fmtWilson(agg.wilson95Pct)}) | ${heldOutStr} | ${agg.infraFailures} | ${ttfb} | ${runCost} | ${call10m} | ${flaky || 'none'} |`,
       );
     }
   }
@@ -81,9 +98,9 @@ export function formatVoiceConductorMarkdown(report: VoiceConductorBenchmarkRepo
   lines.push('## Model Summary');
   lines.push('');
   lines.push(
-    '| Model | Protocol | Score | Connect | Avg Turn (TTFB P50/P95) | Tools | Final Input / Cache Hit | Est. Cost (Run / 10m) |',
+    '| Model | Protocol | Score (95% CI) | Held-out | Connect | Avg Turn (TTFB P50/P95) | Tools | Reply Style | Final Input / Cache Hit | Est. Cost (Run / 10m) |',
   );
-  lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |');
+  lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |');
   for (const m of report.models) {
     const thoughtsSuffix =
       m.tokens.totalThoughtsTokens > 0
@@ -102,8 +119,13 @@ export function formatVoiceConductorMarkdown(report: VoiceConductorBenchmarkRepo
     const costStr = m.cost
       ? `${fmtUsd(m.cost.runUsd)} / ${fmtUsd(m.cost.projected10MinUsd)} (${fmtCny(m.cost.projected10MinCny)})`
       : '-';
+    const heldOutStr =
+      typeof m.heldOutRunnable === 'number' && m.heldOutRunnable > 0
+        ? `${m.heldOutPassed ?? 0}/${m.heldOutRunnable} (${fmtPct(m.heldOutPassRatePct ?? null)})`
+        : '-';
+    const ciStr = m.gradedRunnable > 0 ? ` [${fmtWilson(m.wilson95Pct)}]` : '';
     lines.push(
-      `| \`${modelHeaderLabel(m)}\` | \`${m.protocol}\` | **${scoreLabel(m)}** | ${fmtMs(m.connectMs)} | ${ttfbStr} | ${m.totalToolCalls} | ${cacheStr} | ${costStr} |`,
+      `| \`${modelHeaderLabel(m)}\` | \`${m.protocol}\` | **${scoreLabel(m)}**${ciStr} | ${heldOutStr} | ${fmtMs(m.connectMs)} | ${ttfbStr} | ${m.totalToolCalls} | ${mdCell(fmtStyle(m.styleSummary))} | ${cacheStr} | ${costStr} |`,
     );
   }
 
@@ -160,6 +182,8 @@ export function formatVoiceConductorMarkdown(report: VoiceConductorBenchmarkRepo
           cells.push('-');
         } else if (turn.skipped) {
           cells.push(`SKIP (${turn.skipReason ?? 'n/a'})`);
+        } else if (turn.infraFailure) {
+          cells.push(mdCell(`INFRA (${turn.infraFailure})`));
         } else {
           const icon = turn.pass ? 'PASS' : 'FAIL';
           const tools = turn.toolCalls.length
@@ -249,8 +273,13 @@ export function formatVoiceConductorTerminal(report: VoiceConductorBenchmarkRepo
         .filter(([, s]) => s.flaky)
         .map(([id, s]) => `${id}(${s.passed}/${s.total})`)
         .join(', ');
+      const heldOutStr =
+        typeof agg.heldOutRunnable === 'number' && agg.heldOutRunnable > 0
+          ? `  Held-out: ${agg.heldOutPassed ?? 0}/${agg.heldOutRunnable} (${fmtPct(agg.heldOutPassRatePct ?? null)})`
+          : '';
+      const infraStr = agg.infraFailures > 0 ? `  Infra: ${agg.infraFailures}` : '';
       lines.push(
-        `  ${agg.modelId}: ${agg.passRatePct.toFixed(1)}% (${agg.totalPassed}/${agg.totalRunnable}, full-pass ${agg.fullPassRuns}/${agg.runs})${ttfb}${flaky ? `  Flaky: ${flaky}` : ''}`,
+        `  ${agg.modelId}: ${agg.passRatePct.toFixed(1)}% [${fmtWilson(agg.wilson95Pct)}] (${agg.totalPassed}/${agg.totalRunnable}, full-pass ${agg.fullPassRuns}/${agg.runs})${heldOutStr}${infraStr}${ttfb}${flaky ? `  Flaky: ${flaky}` : ''}`,
       );
     }
   }
@@ -272,8 +301,14 @@ export function formatVoiceConductorTerminal(report: VoiceConductorBenchmarkRepo
     const costStr = m.cost
       ? `  Cost: ${fmtUsd(m.cost.runUsd)} (est 10m ${fmtUsd(m.cost.projected10MinUsd)}/${fmtCny(m.cost.projected10MinCny)})`
       : '';
+    const heldOutStr =
+      typeof m.heldOutRunnable === 'number' && m.heldOutRunnable > 0
+        ? `  Held-out: ${m.heldOutPassed ?? 0}/${m.heldOutRunnable}`
+        : '';
+    const ciStr = m.gradedRunnable > 0 ? ` [95% CI ${fmtWilson(m.wilson95Pct)}]` : '';
+    const styleStr = m.styleSummary.spokenTurns > 0 ? `  Style: ${fmtStyle(m.styleSummary)}` : '';
     lines.push(
-      `\nModel: ${modelHeaderLabel(m)} [${m.protocol}, voice=${m.voice}]  Score: ${scoreLabel(m)}  Total: ${fmtMs(m.totalDurationMs)} (connect ${fmtMs(m.connectMs)}, avg turn ${fmtMs(m.avgTurnMs)}${ttfbStr})  Tools: ${m.totalToolCalls}  Tokens: ${cacheStr}${costStr}`,
+      `\nModel: ${modelHeaderLabel(m)} [${m.protocol}, voice=${m.voice}]  Score: ${scoreLabel(m)}${ciStr}${heldOutStr}  Total: ${fmtMs(m.totalDurationMs)} (connect ${fmtMs(m.connectMs)}, avg turn ${fmtMs(m.avgTurnMs)}${ttfbStr})  Tools: ${m.totalToolCalls}${styleStr}  Tokens: ${cacheStr}${costStr}`,
     );
     if (m.connectError) {
       lines.push(`  [CONNECT_ERROR] ${m.connectError}`);
@@ -299,7 +334,7 @@ export function formatVoiceConductorTerminal(report: VoiceConductorBenchmarkRepo
         lines.push(`  [SKIP] ${t.id} ${t.title} (${t.skipReason ?? 'protocol'})`);
         continue;
       }
-      const status = t.pass ? 'PASS' : 'FAIL';
+      const status = t.infraFailure ? 'INFRA' : t.pass ? 'PASS' : 'FAIL';
       const tools = t.toolCalls.length
         ? t.toolCalls.map((tc) => tc.name).join('->')
         : 'none';

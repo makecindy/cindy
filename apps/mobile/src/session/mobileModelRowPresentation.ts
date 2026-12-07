@@ -2,7 +2,9 @@ import { getModel, type ProviderView } from "@cindy/model-providers/registry";
 import type { AgentKind } from "@cindy/model-providers/types";
 import { matchCodexBucketForModel } from "@cindy/maker-shared/codex-usage-buckets";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
+import { isShortQuotaWindow } from "@cindy/maker-shared/quota-pool-math";
 import type { MobileModelPricingMap } from "@/device-link/mobileMakerTransport";
+import { isMobileSourceRouteProviderId } from "./sourceRouteProviders";
 
 /** Desktop priceTierOf: standard USD output price; discounts do not change the tier. */
 export function mobileCostMarks(
@@ -22,6 +24,8 @@ export function mobileCostMarks(
 }
 export type QuotaSource = "codex" | "claude" | "xai";
 export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
+  // Synthetic source-route picker entries (`sroute:*`) never own a per-provider account or quota endpoint.
+  if (isMobileSourceRouteProviderId(p.id)) return null;
   if (
     !p.connected ||
     p.suspended ||
@@ -30,8 +34,10 @@ export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
     (p.access && p.access.kind !== "subscription")
   )
     return null;
-  if (p.id === "openai" || p.auth.native === "codex") return "codex";
-  if (p.auth.native === "claude") return "claude";
+  // Providers Cindy creates for subscription accounts (`openai-sub-*` / `anthropic-sub-*`) copy
+  // the built-in entry without its id or a native marker; `subscriptionPool` identifies them.
+  if (p.id === "openai" || p.auth.native === "codex" || p.subscriptionPool === "openai") return "codex";
+  if (p.auth.native === "claude" || p.subscriptionPool === "anthropic") return "claude";
   if (p.auth.native === "xai") return "xai";
   if (p.source !== "builtin") return null;
   return p.id === "anthropic" ? "claude" : p.id === "xai" ? "xai" : null;
@@ -42,6 +48,23 @@ export interface MobileWeeklyQuota {
   resetsAt: number | null;
   /** Known window length for capping the countdown; null when resetsAt may not be weekly (xAI). */
   windowMinutes: number | null;
+  /** Present only when a live shorter window (e.g. 5h) throttles below the weekly remaining %. */
+  cycleRemaining?: number;
+  /** The weekly window's own reset while `resetsAt` counts down the shorter window. */
+  cycleResetsAt?: number | null;
+  shortThrottled?: boolean;
+}
+
+/**
+ * What the "use freely" check reads: the cycle's remaining and its own reset, never the 5h
+ * window a throttled reading shows.
+ */
+export function mobileCycleQuota(
+  quota: Pick<MobileWeeklyQuota, "remaining" | "resetsAt" | "cycleRemaining" | "cycleResetsAt" | "shortThrottled">,
+): { remaining: number; resetsAt: number | null } {
+  return quota.shortThrottled
+    ? { remaining: quota.cycleRemaining ?? quota.remaining, resetsAt: quota.cycleResetsAt ?? null }
+    : { remaining: quota.remaining, resetsAt: quota.resetsAt };
 }
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -56,6 +79,9 @@ export function mobileWeeklyQuota(
   const data = object(raw);
   let used: unknown;
   let resets: unknown;
+  let shortUsed: unknown;
+  let shortResets: unknown;
+  let shortWindowMinutes: number | null = null;
   let windowMinutes: number | null = WEEKLY_WINDOW_MINUTES;
   if (source === "codex") {
     const snapshot = data as unknown as MobileCodexRateLimitsResult;
@@ -70,12 +96,22 @@ export function mobileWeeklyQuota(
     const window = [bucket?.primary, bucket?.secondary].find(
       (w) => w?.windowMinutes === 10080,
     );
+    const shortWin = [bucket?.primary, bucket?.secondary].find(
+      (w) => typeof w?.windowMinutes === "number" && isShortQuotaWindow({ windowMinutes: w.windowMinutes }),
+    );
     used = window?.usedPercent;
     resets = window?.resetsAt;
+    shortUsed = shortWin?.usedPercent;
+    shortResets = shortWin?.resetsAt;
+    shortWindowMinutes = shortWin?.windowMinutes ?? null;
   } else if (source === "claude") {
     const window = object(data.sevenDay);
+    const shortWin = object(data.fiveHour);
     used = window.utilization;
     resets = window.resetsAt;
+    shortUsed = shortWin.utilization;
+    shortResets = shortWin.resetsAt;
+    shortWindowMinutes = 300;
   } else {
     if (
       typeof data.updatedAt !== "number" ||
@@ -95,8 +131,27 @@ export function mobileWeeklyQuota(
       ? resets
       : null;
   if (resetsAt !== null && resetsAt * 1000 <= now) return null;
+  const weeklyRemaining = Math.round(Math.max(0, Math.min(100, 100 - used)));
+  if (typeof shortUsed === "number" && Number.isFinite(shortUsed)) {
+    const shortResetsAt =
+      typeof shortResets === "number" && Number.isFinite(shortResets) && shortResets > 0
+        ? shortResets
+        : null;
+    if (shortResetsAt === null || shortResetsAt * 1000 > now) {
+      if (shortUsed >= 100 && weeklyRemaining > 0) {
+        return {
+          remaining: 0,
+          resetsAt: shortResetsAt ?? resetsAt,
+          windowMinutes: shortWindowMinutes ?? windowMinutes,
+          cycleRemaining: weeklyRemaining,
+          cycleResetsAt: resetsAt,
+          shortThrottled: true,
+        };
+      }
+    }
+  }
   return {
-    remaining: Math.round(Math.max(0, Math.min(100, 100 - used))),
+    remaining: weeklyRemaining,
     resetsAt,
     windowMinutes,
   };
@@ -121,6 +176,30 @@ export function quotaCountdown(reset: number, now: number, unitLabel: (unit: Quo
   return `${Math.max(1, Math.ceil(remaining / 1000))}${unitLabel("second")}`;
 }
 
+const GENERATED_SUBSCRIPTION_BRANDS = ['OpenAI', 'Anthropic', 'Claude', 'xAI', 'Grok'] as const;
+const CANONICAL_BRAND_BY_LOWER: Readonly<Record<string, (typeof GENERATED_SUBSCRIPTION_BRANDS)[number]>> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  claude: 'Claude',
+  xai: 'xAI',
+  grok: 'Grok',
+};
+const GENERATED_EMAIL_NAME_PATTERN = /^(openai|anthropic|claude|xai|grok)\s*·\s*\S+@\S+(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i;
+
+/** Collapse an auto-generated `"Brand · stale@email"` provider name back to its clean brand prefix (#15663). */
+export function subscriptionProviderContainerName(
+  provider: Pick<ProviderView, 'id' | 'name' | 'customName' | 'openAiAccount' | 'subscriptionAccount'>,
+): string {
+  const trimmed = provider.name?.trim() || provider.id || '';
+  if (!trimmed) return '';
+  if (provider.customName === true && provider.id !== 'xd') return trimmed;
+  const emailMatch = GENERATED_EMAIL_NAME_PATTERN.exec(trimmed);
+  if (emailMatch) {
+    return CANONICAL_BRAND_BY_LOWER[emailMatch[1]!.toLowerCase()] ?? trimmed;
+  }
+  return trimmed;
+}
+
 /** The host's connection name and public identity, never the controller's account. */
 export function mobileProviderAccountTitle(provider: ProviderView, accountIdentity?: string): string {
   const name = provider.name || provider.id;
@@ -130,5 +209,7 @@ export function mobileProviderAccountTitle(provider: ProviderView, accountIdenti
   if (base.endsWith(` · ${identity}`)) return name;
   const separator = base.indexOf(' · ');
   if (separator >= 0 && base.length === 50 && `${base.slice(0, separator)} · ${identity}`.slice(0, 50) === base) return name;
-  return `${name} · ${identity}`;
+  const container = subscriptionProviderContainerName(provider);
+  if (!container || identity === container) return identity;
+  return `${container} · ${identity}`;
 }

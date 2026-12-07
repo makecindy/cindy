@@ -4,7 +4,7 @@ import Animated, {
   cancelAnimation, Easing, ReduceMotion, useAnimatedStyle,
   useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
 } from 'react-native-reanimated';
-import Svg, { Circle, Defs, LinearGradient, RadialGradient, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import type { AvatarConnection } from '@/session/homeAvatarConnection';
 import { useTheme } from '@/theme';
@@ -19,7 +19,6 @@ const COMET_SEGMENTS = 20;
 const COMET_START_DEG = -238;
 const COMET_SPAN_DEG = 252;
 const COMET_OVERLAP_DEG = 2.2;
-const SHEEN_STOPS = [[0, 0], [0.56, 0], [0.84, 0.24], [1, 0.56]] as const;
 
 interface CometSegment {
   key: number;
@@ -76,47 +75,38 @@ function buildCometSegments(spectrum: readonly string[]): readonly CometSegment[
 }
 
 export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
-  imageUrl, name, size, connection, visible, surface = 'plain',
+  imageUrl, name, size, connection, retryOnline, visible, surface = 'plain',
 }: {
   imageUrl?: string | null;
   name?: string | null;
   size: 'compact' | 'regular';
   connection: AvatarConnection;
+  retryOnline: boolean;
   visible: boolean;
   /** `glass` lets monogram initials sit directly on the iOS Liquid Glass disc without a double backing circle. */
   surface?: 'glass' | 'plain';
 }) {
-  const { colors, mode, colorBlindFriendly } = useTheme();
+  const { mode, colorBlindFriendly } = useTheme();
   const palette = resolveHomeAvatarRingPalette(mode, colorBlindFriendly);
   // Toolbar and drawer avatars can mount together; SVG paint ids are document-wide on some renderers.
   const gradientKey = useId().replace(/[^A-Za-z0-9_-]/g, '');
-  const ids = {
-    connectedRim: `home-avatar-connected-${gradientKey}`,
-    connectedWash: `home-avatar-wash-${gradientKey}`,
-    connectedSpot: `home-avatar-spot-${gradientKey}`,
-    sheen: `home-avatar-sheen-${gradientKey}`,
-    cometBloom: `home-avatar-bloom-${gradientKey}`,
-  };
+  const cometBloomId = `home-avatar-bloom-${gradientKey}`;
   const canAnimate = useLoopingAnimation(visible);
   const startupPreferenceNowDisabled = useReducedMotion() && canAnimate;
   const reduceMotion = startupPreferenceNowDisabled ? ReduceMotion.Never : ReduceMotion.System;
   const diameter = AVATAR_DIMENSION[size];
   const geometry = homeAvatarRingGeometry[size];
   const center = diameter / 2;
-  const connectedRadius = center - geometry.connectedRim / 2;
-  const sheenRadius = connectedRadius + geometry.sheenOffset;
   const cometRadius = center - geometry.cometRim / 2;
   const cometCircumference = 2 * Math.PI * cometRadius;
   const washInnerRadius = center - geometry.washInnerOffset;
   const washInnerCircumference = 2 * Math.PI * washInnerRadius;
   const washOuterRadius = center - geometry.washOuterOffset;
   const washOuterCircumference = 2 * Math.PI * washOuterRadius;
-  const offlineRadius = center - geometry.offlineStroke / 2;
-  const offlineCircumference = 2 * Math.PI * offlineRadius;
   const connected = connection === 'connected';
   const offline = connection === 'offline';
   const waiting = !offline && !connected;
-  const hasPhoto = Boolean(imageUrl);
+  const monochrome = !connected;
 
   // Derive settling in the same commit that clears waiting so the comet keeps turning as it fades out.
   const [prevWaiting, setPrevWaiting] = useState(waiting);
@@ -137,7 +127,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
   const wasConnected = useRef(connected);
   const turn = useSharedValue(0);
   const cometAlpha = useSharedValue(waiting ? 1 : 0);
-  const connectedAlpha = useSharedValue(connected ? 1 : 0);
   const scale = useSharedValue(1);
 
   useLayoutEffect(() => {
@@ -148,7 +137,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
 
     if (waiting) {
       scale.value = 1;
-      connectedAlpha.value = 0;
       cometAlpha.value = 1;
       if (canAnimate) {
         turn.value = 0;
@@ -161,8 +149,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
       }
     } else if (connected && canAnimate && justConnected) {
       cometAlpha.value = withTiming(0, { duration: COMET_SETTLE_MS, easing: out, reduceMotion });
-      connectedAlpha.value = 0;
-      connectedAlpha.value = withTiming(1, { duration: motionDuration.enter, easing: move, reduceMotion });
       scale.value = withDelay(motionDuration.instant, withSequence(reduceMotion,
         withTiming(0.95, { duration: motionDuration.instant, easing: move, reduceMotion }),
         withTiming(1.025, { duration: motionDuration.fast, easing: out, reduceMotion }),
@@ -173,14 +159,12 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
       turn.value = 0;
       scale.value = 1;
       cometAlpha.value = 0;
-      connectedAlpha.value = connected ? 1 : 0;
     }
     return () => {
       cancelAnimation(scale);
       cancelAnimation(cometAlpha);
-      cancelAnimation(connectedAlpha);
     };
-  }, [canAnimate, cometAlpha, connected, connectedAlpha, reduceMotion, scale, turn, waiting]);
+  }, [canAnimate, cometAlpha, connected, reduceMotion, scale, turn, waiting]);
 
   // Stop the infinite comet loop once settling completes so idle avatars burn zero frames.
   useEffect(() => {
@@ -198,7 +182,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
 
   const cometSegments = useMemo(() => buildCometSegments(palette.comet.spectrum), [palette.comet.spectrum]);
   const response = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-  const connectedStyle = useAnimatedStyle(() => ({ opacity: connectedAlpha.value }));
   const cometStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${turn.value * 360}deg` }],
     opacity: cometAlpha.value,
@@ -220,70 +203,15 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
         inset={geometry.inset}
         bordered={false}
         transparentSurface={surface === 'glass'}
-        dimImage={offline}
+        monochrome={monochrome}
+        retryOnline={retryOnline}
       />
-
-      {connected && (
-        <Animated.View style={[StyleSheet.absoluteFill, connectedStyle]}>
-          <Svg width={diameter} height={diameter} style={StyleSheet.absoluteFill}>
-            <Defs>
-              <LinearGradient id={ids.connectedRim} x1="12%" y1="88%" x2="88%" y2="12%">
-                <Stop offset={0} stopColor={palette.connected.deep} />
-                <Stop offset={0.38} stopColor={palette.connected.core} />
-                <Stop offset={0.74} stopColor={palette.connected.mid} />
-                <Stop offset={1} stopColor={palette.connected.highlight} />
-              </LinearGradient>
-              <RadialGradient id={ids.connectedWash} cx="50%" cy="50%" r="50%">
-                <Stop offset={0} stopColor={palette.connected.core} stopOpacity={0} />
-                <Stop offset={0.68} stopColor={palette.connected.core} stopOpacity={0} />
-                <Stop offset={0.82} stopColor={palette.connected.mid} stopOpacity={0.28} />
-                <Stop offset={0.93} stopColor={palette.connected.core} stopOpacity={0.66} />
-                <Stop offset={1} stopColor={palette.connected.highlight} stopOpacity={0.92} />
-              </RadialGradient>
-              <RadialGradient id={ids.connectedSpot} cx="78%" cy="20%" r="52%">
-                <Stop offset={0} stopColor={palette.connected.highlight} stopOpacity={0.45} />
-                <Stop offset={0.65} stopColor={palette.connected.core} stopOpacity={0.14} />
-                <Stop offset={1} stopColor={palette.connected.deep} stopOpacity={0} />
-              </RadialGradient>
-              <LinearGradient id={ids.sheen} x1="18%" y1="18%" x2="94%" y2="94%">
-                {SHEEN_STOPS.map(([offset, opacity]) => (
-                  <Stop key={offset} offset={offset} stopColor={palette.sheen.color} stopOpacity={opacity} />
-                ))}
-              </LinearGradient>
-            </Defs>
-            <Circle cx={center} cy={center} r={center} fill={`url(#${ids.connectedWash})`} opacity={palette.connected.washOpacity} />
-            <Circle cx={center} cy={center} r={center} fill={`url(#${ids.connectedSpot})`} opacity={palette.connected.washOpacity * 0.45} />
-            <Circle
-              cx={center}
-              cy={center}
-              r={connectedRadius}
-              fill="none"
-              stroke={`url(#${ids.connectedRim})`}
-              strokeWidth={geometry.connectedRim}
-              opacity={palette.connected.rimOpacity}
-            />
-            <Circle
-              cx={center}
-              cy={center}
-              r={sheenRadius}
-              fill="none"
-              stroke={`url(#${ids.sheen})`}
-              strokeWidth={geometry.sheenStroke}
-              strokeLinecap="round"
-              opacity={palette.sheen.opacity}
-              rotation={-90}
-              originX={center}
-              originY={center}
-            />
-          </Svg>
-        </Animated.View>
-      )}
 
       {showComet && (
         <Animated.View style={[StyleSheet.absoluteFill, cometStyle]}>
           <Svg width={diameter} height={diameter} style={StyleSheet.absoluteFill}>
             <Defs>
-              <RadialGradient id={ids.cometBloom} cx="50%" cy="6%" r="36%">
+              <RadialGradient id={cometBloomId} cx="50%" cy="6%" r="36%">
                 <Stop offset={0} stopColor={palette.comet.headRim} stopOpacity={0.55} />
                 <Stop offset={0.48} stopColor={palette.comet.headBloom} stopOpacity={0.44} />
                 <Stop offset={1} stopColor={palette.comet.headBloom} stopOpacity={0} />
@@ -321,7 +249,7 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
                 originY={center}
               />
             ))}
-            <Circle cx={center} cy={center} r={center} fill={`url(#${ids.cometBloom})`} opacity={palette.comet.headBloomOpacity} />
+            <Circle cx={center} cy={center} r={center} fill={`url(#${cometBloomId})`} opacity={palette.comet.headBloomOpacity} />
             {cometSegments.map((seg) => (
               <Circle
                 key={`rim-${seg.key}`}
@@ -355,33 +283,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
             />
           </Svg>
         </Animated.View>
-      )}
-
-      {offline && (
-        <Svg width={diameter} height={diameter} style={StyleSheet.absoluteFill}>
-          {hasPhoto && (
-            <Circle
-              cx={center}
-              cy={center}
-              r={offlineRadius}
-              fill="none"
-              stroke={palette.offlinePhoto.halo}
-              strokeWidth={geometry.offlineHaloStroke}
-              strokeLinecap="round"
-              strokeDasharray={[offlineCircumference * 0.065, offlineCircumference * 0.06]}
-            />
-          )}
-          <Circle
-            cx={center}
-            cy={center}
-            r={offlineRadius}
-            fill="none"
-            stroke={hasPhoto ? palette.offlinePhoto.dash : colors.textTertiary}
-            strokeWidth={geometry.offlineStroke}
-            strokeLinecap="round"
-            strokeDasharray={[offlineCircumference * 0.065, offlineCircumference * 0.06]}
-          />
-        </Svg>
       )}
     </Animated.View>
   );

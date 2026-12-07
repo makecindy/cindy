@@ -86,10 +86,12 @@ export function createUtilityNodeWorkerProcess(
   inheritEnv = false,
   harnessProxy?: string,
   resolveExtraEnv?: ResolvePluginChildExtraEnv,
+  overrideEnv?: Readonly<Record<string, string>>,
 ): NodeWorkerProcess {
   const isChild = childArgs !== undefined;
   const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
   mergeMissingEnv(env, resolveExtraEnv?.(env));
+  if (isChild && overrideEnv) Object.assign(env, overrideEnv);
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
@@ -118,8 +120,11 @@ const defaultSpawnChildProcess = (
   inheritEnv = false,
   harnessProxy?: string,
   resolveExtraEnv?: ResolvePluginChildExtraEnv,
+  overrideEnv?: Readonly<Record<string, string>>,
 ): NodeWorkerProcess =>
-  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy, resolveExtraEnv);
+  createUtilityNodeWorkerProcess(
+    entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy, resolveExtraEnv, overrideEnv,
+  );
 
 // A harness may contact any destination. PAC selection belongs to each CONNECT,
 // and every explicit proxy stays under the existing plugin environment policy.

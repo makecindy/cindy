@@ -7,6 +7,11 @@ import { VoiceInputOverlay } from '../../../src/renderer/voice-input/VoiceInputO
 void mountPage({
   host: (ctx) => {
     let run = 0;
+    // The browser fixture can run outside a secure context.
+    if (!globalThis.crypto.randomUUID) {
+      let recording = 0;
+      globalThis.crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++recording).padStart(12, '0')}`;
+    }
     const emit = (event: object) => window.__uiPage.emit('voice', { runId: `voice-${run}`, ...event });
     ctx.data.pastes = [];
     ctx.data.closes = [];
@@ -15,11 +20,13 @@ void mountPage({
         getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('win32'),
           playInteractionSound: false, muteSystemAudio: false } }),
         getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
-        getSystemPermissionsCached: () => ({ microphone: { ok: true }, accessibility: { ok: true } }),
-        getReadinessCached: () => ({ ok: true }),
+        getOverlayStartChecks: async () => ({
+          accessibility: { ok: true, status: 'granted' },
+          readiness: { ok: true },
+        }),
         getHistoryForRefinement: () => [],
-        recordHistory: () => 'fixture-history',
-        updateHistoryEntry: () => {},
+        recordOverlayHistory: async () => ({ id: 'fixture-history', ownerGeneration: 0 }),
+        updateOverlayHistory: async () => {},
         onDataChanged: () => () => {},
         onDictionaryLearningEvidence: () => () => {},
         onPowerStateChange: () => () => {},

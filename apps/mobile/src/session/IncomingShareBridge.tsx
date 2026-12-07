@@ -5,8 +5,10 @@ import { useRouter, useSegments } from 'expo-router';
 
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import {
   currentIncomingShareBatch,
+  hydrateIncomingShareLedger,
   receiveIncomingShare,
   useIncomingShareBatch,
   watchIncomingShareAccount,
@@ -21,7 +23,10 @@ export function IncomingShareBridge() {
   const router = useRouter();
   const segments = useSegments();
   const batch = useIncomingShareBatch();
-  const presentedBatchIds = useRef(new Set<string>());
+  // Each staged batch owns a fresh stageToken even if a legacy binary repeats
+  // identical content; removing an item or restoring auth keeps that token.
+  const presentedTokens = useRef(new WeakSet<object>());
+  const presentedIds = useRef(new Set<string>());
   useEffect(() => {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') { resolveResumeSource('share', false); return; }
     let active = true;
@@ -48,11 +53,21 @@ export function IncomingShareBridge() {
                 await cleanupExpiredIncomingShares();
               } catch { /* Older binaries may not expose the shared container. */ }
               if (!active) return;
+              try {
+                await hydrateIncomingShareLedger?.();
+              } catch { /* Keep in-memory ledger active if storage is unavailable. */ }
+              if (!active) return;
               const owner = getMobileAuthOwner();
               try {
                 await receiveIncomingShare(sharing);
                 if (active && owner.accountKey && owner === getMobileAuthOwner()) resolveResumeSource('share', !!currentIncomingShareBatch());
-              } catch { if (active) resolveResumeSource('share', true); }
+              } catch (error) {
+                mobileDebugLog('warn', 'files', 'Incoming share read failed', {
+                  message: error instanceof Error ? error.message : String(error),
+                });
+                // A broken share read must not permanently block cold-start session resume.
+                if (active) resolveResumeSource('share', false);
+              }
             }
           } finally { refreshing = false; }
         })();
@@ -71,7 +86,7 @@ export function IncomingShareBridge() {
       // waits on the shared preferences, and being suspended with that lock held ends the
       // process (0xdead10cc). The 'active' listener above picks the inbox up on first foreground.
       if (AppState.currentState !== 'background') refresh();
-    }).catch(() => { if (active) resolveResumeSource('share', true); });
+    }).catch(() => { if (active) resolveResumeSource('share', false); });
     return () => {
       active = false;
       stopWatchingAccount?.();
@@ -81,28 +96,26 @@ export function IncomingShareBridge() {
 
   useEffect(() => {
     if (!batch) {
-      presentedBatchIds.current.clear();
+      presentedIds.current.clear();
       return;
     }
     resolveResumeSource('share', true);
+    const alreadyPresented = batch.stageToken
+      ? presentedTokens.current.has(batch.stageToken)
+      : presentedIds.current.has(batch.id);
     if (
       !auth.initialized
       || !auth.isAuthenticated
       || segments[0] === '(auth)'
       || segments[0] === 'add-account'
       || !!batch.destination
-      || presentedBatchIds.current.has(batch.id)
+      || alreadyPresented
     ) {
       return;
     }
-    if (segments.join('/') === 'incoming-share') {
-      presentedBatchIds.current.add(batch.id);
-      return;
-    }
-    // A storage error leaves the batch pending. Let the user leave the error
-    // screen and return to retry instead of repeatedly forcing it back open.
-    presentedBatchIds.current.add(batch.id);
-    router.navigate('/incoming-share');
+    if (batch.stageToken) presentedTokens.current.add(batch.stageToken);
+    else presentedIds.current.add(batch.id);
+    if (segments.join('/') !== 'incoming-share') router.navigate('/incoming-share');
   }, [auth.initialized, auth.isAuthenticated, batch, router, segments]);
 
   return null;

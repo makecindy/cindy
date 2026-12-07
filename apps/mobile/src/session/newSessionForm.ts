@@ -6,6 +6,7 @@ import {
 import type { RemoteSerializedAttachment } from "@/session/types";
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  sanitizeCustomModelGroupId,
   type NewSessionDraft,
   type NewSessionRemoteAgentPick,
 } from "./newSession";
@@ -69,6 +70,13 @@ export type NewSessionPluginEngineChoice = {
   /** A failed creation recovery must wait for the engine catalog before allowing submit. */
   recoveryPending?: true;
 } | null;
+export type NewSessionModelGroupChoice = {
+  controlledDeviceId: string;
+  id: string;
+  name?: string;
+  effort?: string;
+  restored?: true;
+} | null;
 
 export interface NewSessionDraftRestoreTarget {
   userTouchedWorkspaceRef: RefObject<boolean>;
@@ -81,6 +89,9 @@ export interface NewSessionDraftRestoreTarget {
   prePlanPermissionModeRef: RefObject<string | null>;
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
   setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
+  setModelGroupChoice?: (choice: NewSessionModelGroupChoice) => void;
+  setAttachedSourceRouteChoice?: (choice: null) => void;
+  setPinnedSourceDeviceId?: (deviceId: string | null) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
@@ -95,7 +106,25 @@ export function restoreNewSessionDraft(
   plan?: { enabled: boolean; restorePermissionMode: string | null },
   controlledDeviceId?: string,
 ): void {
-  const { agentDeviceId, pluginEngine, ...recovered } = saved;
+  const { agentDeviceId, pluginEngine, modelGroup, ...recovered } = saved;
+  const restoredModelGroupId = sanitizeCustomModelGroupId(modelGroup?.id);
+  const restoredModelGroupName =
+    typeof modelGroup?.name === "string" && modelGroup.name.trim()
+      ? modelGroup.name.trim().slice(0, 40)
+      : undefined;
+  const restoredModelGroupEffort =
+    typeof modelGroup?.effort === "string" && modelGroup.effort.trim()
+      ? modelGroup.effort.trim().slice(0, 32)
+      : undefined;
+  const restoredModelGroupChoice: NewSessionModelGroupChoice =
+    restoredModelGroupId && controlledDeviceId
+      ? {
+          controlledDeviceId,
+          id: restoredModelGroupId,
+          ...(restoredModelGroupName ? { name: restoredModelGroupName } : {}),
+          ...(restoredModelGroupEffort ? { effort: restoredModelGroupEffort } : {}),
+        }
+      : null;
   const pluginProviderId =
     pluginEngine && isPluginEngineProviderId(pluginEngine.providerId)
       ? pluginEngine.providerId
@@ -123,7 +152,7 @@ export function restoreNewSessionDraft(
       ? pluginEngine.permissionMode.trim() || null
       : null;
   target.setPluginEngineChoice(
-    pluginEngine && pluginProviderId && controlledDeviceId
+    !restoredModelGroupChoice && pluginEngine && pluginProviderId && controlledDeviceId
       ? {
           controlledDeviceId,
           selection: {
@@ -140,7 +169,7 @@ export function restoreNewSessionDraft(
       : null,
   );
   target.setRemoteAgentChoice(
-    !pluginEngine && agentDeviceId && controlledDeviceId
+    !restoredModelGroupChoice && !pluginEngine && agentDeviceId && controlledDeviceId
       ? {
           controlledDeviceId,
           pick: {
@@ -154,6 +183,9 @@ export function restoreNewSessionDraft(
         }
       : null,
   );
+  target.setModelGroupChoice?.(restoredModelGroupChoice);
+  target.setAttachedSourceRouteChoice?.(null);
+  target.setPinnedSourceDeviceId?.(null);
   target.userTouchedWorkspaceRef.current = true;
   target.userTouchedRuntimeRef.current = true;
   target.appliedPermissionMemoryRef.current = true;

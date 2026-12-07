@@ -1,7 +1,8 @@
 import {
+  HISTORY_VIEW_GAP_MAX_PAGES,
   historyPrefetchVersion,
   historySnapshotCovers,
-  historySnapshotForCache,
+  historySnapshotFromPage,
   isHistoryViewUnavailable,
   selectHistoryPrefetchSessions,
   mergeHistoryPrefetchRequest, type HistoryPrefetchRequest,
@@ -9,8 +10,10 @@ import {
   readContinuousHistoryPage,
 } from '@cindy/maker-shared/message-window';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { fitsHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { fitHistorySnapshotForDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import {
   detachedRemoteHistorySnapshot,
   isRemoteHistoryViewMounted,
@@ -57,6 +60,8 @@ export async function prefetchRemoteHistories(
         {
           limit: request.recent ? undefined : 0, targets: request.targets,
           eligible: (session) => session.status === 'active' && session.pendingLocalCreation !== true
+            && session.source !== 'plugin-page'
+            && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
             && remoteSessionStore.getSessionRetention(session.id) === 'regular'
             && !isRemoteHistoryViewMounted(deviceId, session.id),
           prefetchedAt: (sessionId) => {
@@ -72,22 +77,39 @@ export async function prefetchRemoteHistories(
         if (!historySnapshotCovers(previous, session)) {
           const readReceipt = nextHistoryCacheReceipt();
           let page;
-          let latestPage;
+          let gapFailed = false;
           try {
-            page = latestPage = await reader.readHistoryView(session.id);
+            page = await reader.readHistoryView(session.id);
+            // Prefetch runs off the visible render path: bridge up to HISTORY_VIEW_GAP_MAX_PAGES
+            // older pages so prior multi-page offline caches stitch seamlessly. If a mid-gap read
+            // fails transiently, skip overwriting the intact disk cache and retry on the next refresh.
             if (page) page = await readContinuousHistoryPage(page, previous,
               (before) => reader.readHistoryView(session.id, before),
-              () => isCurrent() && authority.current() && !isRemoteHistoryViewMounted(deviceId, session.id));
+              () => isCurrent() && authority.current() && !isRemoteHistoryViewMounted(deviceId, session.id),
+              {
+                maxPages: HISTORY_VIEW_GAP_MAX_PAGES,
+                fallbackOnError: true,
+                onDiagnostic: (info) => {
+                  if (info.gapFallbackOnError) gapFailed = true;
+                  mobileDebugLog('info', 'recovery', 'history prefetch gap', {
+                    hostRef: deviceId.slice(0, 8),
+                    sessionRef: session.id.slice(0, 8),
+                    pages: info.gapPages,
+                    capped: info.gapCapped,
+                    fallbackOnError: info.gapFallbackOnError,
+                  });
+                },
+              });
           } catch (error) {
             // A Host without the history view serves tasks the old way; nothing to read ahead.
             if (isHistoryViewUnavailable(error)) return;
             throw error;
           }
-          if (!page || !isCurrent() || isRemoteHistoryViewMounted(deviceId, session.id)) continue;
-          const snapshot = historySnapshotForCache(page, previous, fitsHistoryDisk, latestPage);
-          const cached = snapshot ? { ...snapshot, readReceipt } : null;
-          if (!cached || !await writeHistoryDisk(authority, cached)) continue;
-          updateDetachedRemoteHistoryView(deviceId, session.id, cached);
+          if (gapFailed || !page || !isCurrent() || isRemoteHistoryViewMounted(deviceId, session.id)) continue;
+          const merged = { ...historySnapshotFromPage(page, previous), readReceipt };
+          const cached = fitHistorySnapshotForDisk(merged);
+          if (!cached || !await writeHistoryDisk(authority, cached, { preFitted: true })) continue;
+          updateDetachedRemoteHistoryView(deviceId, session.id, merged);
         }
         const version = historyPrefetchVersion(session);
         if (version !== undefined) prefetchedAt.set(keyFor(deviceId, session.id), { version, current: authority.current });

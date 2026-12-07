@@ -798,7 +798,7 @@ describe('maker:event hot path ordering', () => {
 
     expect(updateStart).toBeGreaterThanOrEqual(0);
     expect(updateSource).not.toContain('const existing = await this.get(sessionId);');
-    const writeIndex = updateSource.indexOf('await this.getDb().update(sessionGoals)');
+    const writeIndex = updateSource.indexOf('await this.write(this.getDb().update(sessionGoals)');
     const postWriteReadIndex = updateSource.lastIndexOf('return this.get(sessionId);');
     expect(writeIndex).toBeGreaterThanOrEqual(0);
     expect(postWriteReadIndex).toBeGreaterThan(writeIndex);
@@ -970,7 +970,7 @@ describe('maker:event hot path ordering', () => {
     expect(claudeDoneSource).toContain('for (const amount of actualByCurrency)');
     expect(claudeDoneSource).toContain('recordTurnSpend(amount);');
     expect(claudeDoneSource).toContain('recordSessionTurnSpend(session.id, amount);');
-    expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker()');
+    expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker(subscriptionQuote?.currency)');
     expect(claudeDoneSource).toContain('money: modelRowMoney,');
     // 订阅轮复用计费解析结果打 #billing=subscription 标记,
     // 仪表盘按订阅估算价折算; 其余轮仍写归一化裸 id。
@@ -982,7 +982,10 @@ describe('maker:event hot path ordering', () => {
     );
     expect(claudeDoneSource).toContain('const estimatedAmounts = sumMoneyByCurrency(perModel.flatMap(');
     expect(claudeDoneSource).toMatch(
-      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\),\s*m\.segments,\s*\)/,
+      /const subscriptionQuote\s*=\s*isSubscriptionValueRow\s*\?\s*\(\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\)\)\s*:\s*undefined;/,
+    );
+    expect(claudeDoneSource).toMatch(
+      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*subscriptionQuote,\s*m\.segments,\s*\)/,
     );
     // 订阅判定对齐 proxy 路由: 显式选 Anthropic, 或默认路由优先按 observed route, 未观察再回落无网关 key 启发式
     expect(claudeDoneSource).toContain("turnContext.subscriptionKind === 'claude'");
@@ -1034,7 +1037,7 @@ describe('maker:event hot path ordering', () => {
     expect(piDoneSource).toContain(
       "billingRoute === 'provider-api' ? undefined : group.sdkCostUsd",
     );
-    expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker()');
+    expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker(subscriptionQuoteCurrency)');
     expect(piDoneSource).toContain('money: modelRowMoney,');
     expect(piDoneSource).toMatch(/if \(!identified\) \{\s*for \(const amount of actualAmounts\) \{\s*await recordTurnSpend\(amount\);\s*await recordSessionTurnSpend\(session.id, amount\)/);
     expect(piDoneSource).toContain('await recordSchedulerTurnCost({');

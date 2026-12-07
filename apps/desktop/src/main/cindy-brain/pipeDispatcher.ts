@@ -670,7 +670,9 @@ export class GhostPipeDispatcher {
       ? { ok: true, result: p.result ?? null, ...(shown.images.length ? { images: shown.images } : {}) }
       : {
           ok: false,
-          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'INTERNAL',
+          // 已经交卷说明插件执行过；这是插件侧失败（参数/校验/业务拒绝），不是宿主故障。
+          // 没给可用码时不能落 INTERNAL，否则 agent 会把插件侧失败当成宿主/传输层故障。
+          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'PLUGIN_TOOL_ERROR',
           message: typeof p.message === 'string' ? p.message : '插件执行失败',
         };
     this.settle(p.callId, result);

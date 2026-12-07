@@ -20,6 +20,7 @@ import {
   frame,
   labelStyle,
   lineLimit,
+  onGeometryChange,
   padding,
   presentationDetents,
   presentationDragIndicator,
@@ -44,9 +45,13 @@ export function SessionDetailsNative({
   onBack,
   children,
   footer,
+  pinnedTop,
+  renderScrollContent,
   contentPaddingTop = spacing.lg,
 }: SessionDetailsNativeProps) {
   const { colors, mode } = useTheme();
+  const [scrollViewport, setScrollViewport] = useState<number>();
+  const [detent, setDetent] = useState<"medium" | "large">("medium");
   const { bottom: bottomInset } = useSafeAreaInsets();
   const presentation = useNativeSheetPresentation({
     kind: "details-sheet",
@@ -70,13 +75,14 @@ export function SessionDetailsNative({
           }
         }}
         onDismiss={() => {
+          setDetent("medium");
           presentation.markDismissed();
           onClosed?.();
         }}
       >
         <Group
           modifiers={[
-            presentationDetents(["medium", "large"], { selection: "medium" }),
+            presentationDetents(["medium", "large"], { selection: detent, onSelectionChange: value => { if (value === "medium" || value === "large") setDetent(value); } }),
             presentationDragIndicator("visible"),
           ]}
         >
@@ -87,19 +93,34 @@ export function SessionDetailsNative({
             <SessionDetailsNativeHeading title={title} backLabel={backLabel} onBack={onBack} />
             {/* Extend the viewport through the sheet's bottom safe area. Keep the
                 inset inside scroll content, not as an empty strip below its clip. */}
-            <Group modifiers={[padding({ bottom: footer ? 0 : -bottomInset })]}>
+            <Group modifiers={[
+              padding({ bottom: footer ? 0 : -bottomInset }),
+              onGeometryChange(({ height }) => {
+                // Native medium sheets can lay out their content at the large detent's
+                // height and clip it at the window edge. Give the list the visible viewport.
+                const viewport = Math.round(height);
+                if (viewport > 0) setScrollViewport(viewport);
+              }),
+            ]}>
               <RNHostView>
-                <View style={{ flex: 1 }}>
-                  <ScrollView
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={{
-                      padding: spacing.lg,
-                      paddingTop: contentPaddingTop,
-                      paddingBottom: spacing.xxl + (footer ? 0 : bottomInset),
-                    }}
-                  >
-                    {children}
-                  </ScrollView>
+                <View style={{ flex: 1, maxHeight: renderScrollContent ? scrollViewport : undefined }}>
+                  {pinnedTop}
+                  {renderScrollContent ? renderScrollContent({
+                    style: { flex: 1 },
+                    keyboardShouldPersistTaps: "handled",
+                    contentContainerStyle: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl + bottomInset },
+                  }) : (
+                    <ScrollView
+                      keyboardShouldPersistTaps="handled"
+                      contentContainerStyle={{
+                        padding: spacing.lg,
+                        paddingTop: contentPaddingTop,
+                        paddingBottom: spacing.xxl + (footer ? 0 : bottomInset),
+                      }}
+                    >
+                      {children}
+                    </ScrollView>
+                  )}
                 </View>
               </RNHostView>
             </Group>
@@ -153,32 +174,84 @@ export function SessionDetailsNativeActions({
                 {index > 0 ? (
                   <Divider modifiers={[padding({ leading: spacing.lg })]} />
                 ) : null}
-                <Button
-                  onPress={action.onPress}
-                  testID={action.testID}
-                  modifiers={[
-                    buttonStyle("plain"),
-                    disabled(!!action.disabled),
-                  ]}
-                >
-                  <Text
+                {action.trailingAction ? (
+                  <HStack
+                    spacing={0}
+                    modifiers={[frame({ width }), frame({ minHeight: 48 })]}
+                  >
+                    <Button
+                      onPress={action.onPress}
+                      testID={action.testID}
+                      modifiers={[
+                        buttonStyle("plain"),
+                        disabled(!!action.disabled),
+                      ]}
+                    >
+                      <Text
+                        modifiers={[
+                          foregroundStyle(
+                            action.danger ? colors.destructive : colors.textPrimary,
+                          ),
+                          frame({ minHeight: 48 }),
+                          frame({
+                            width: Math.max(0, width - 48 - spacing.lg - spacing.xs),
+                            alignment: "leading",
+                          }),
+                          padding({ leading: spacing.lg, trailing: spacing.xs }),
+                          // Apply after sizing the label so empty row space receives taps too.
+                          contentShape(shapes.rectangle()),
+                        ]}
+                      >
+                        {action.label}
+                      </Text>
+                    </Button>
+                    <Button
+                      label={action.trailingAction.label}
+                      systemImage={action.trailingAction.systemImage ?? "xmark"}
+                      onPress={action.trailingAction.onPress}
+                      testID={action.trailingAction.testID}
+                      modifiers={[
+                        labelStyle("iconOnly"),
+                        buttonStyle("plain"),
+                        foregroundStyle(
+                          action.trailingAction.danger
+                            ? colors.destructive
+                            : colors.textSecondary,
+                        ),
+                        disabled(!!action.trailingAction.disabled),
+                        frame({ width: 48, height: 48 }),
+                        contentShape(shapes.rectangle()),
+                      ]}
+                    />
+                  </HStack>
+                ) : (
+                  <Button
+                    onPress={action.onPress}
+                    testID={action.testID}
                     modifiers={[
-                      foregroundStyle(
-                        action.danger ? colors.destructive : colors.textPrimary,
-                      ),
-                      frame({ minHeight: 48 }),
-                      frame({
-                        width: Math.max(0, width - spacing.lg * 2),
-                        alignment: "leading",
-                      }),
-                      padding({ leading: spacing.lg, trailing: spacing.lg }),
-                      // Apply after sizing the label so empty row space receives taps too.
-                      contentShape(shapes.rectangle()),
+                      buttonStyle("plain"),
+                      disabled(!!action.disabled),
                     ]}
                   >
-                    {action.label}
-                  </Text>
-                </Button>
+                    <Text
+                      modifiers={[
+                        foregroundStyle(
+                          action.danger ? colors.destructive : colors.textPrimary,
+                        ),
+                        frame({ minHeight: 48 }),
+                        frame({
+                          width: Math.max(0, width - spacing.lg * 2),
+                          alignment: "leading",
+                        }),
+                        padding({ leading: spacing.lg, trailing: spacing.lg }),
+                        // Apply after sizing the label so empty row space receives taps too.
+                        contentShape(shapes.rectangle()),
+                      ]}
+                    >
+                      {action.label}
+                    </Text>
+                  </Button>
+                )}
               </Group>
             ))}
           </VStack>

@@ -53,6 +53,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { useUpdateBannerDismiss } from '@/hooks/useUpdateBannerDismiss';
 import { useDeferUpdateBannerWhileBusy } from '@/hooks/useDeferUpdateBannerWhileBusy';
+import { regionalWebsiteUrl } from '@/lib/regionalWebsiteUrl';
 import { useLocale } from '@/hooks/useLocale';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Tip } from '@/components/ui/tooltip';
@@ -397,7 +398,11 @@ export function UpdateBanner({
           autoFocusConfirm
           onConfirm={() => {
             handleLinuxDialogOpenChange(false);
-            void window.electronAPI.openExternal('https://github.com/makecindy/cindy/blob/main/docs/linux.md');
+            const site = regionalWebsiteUrl(websiteUrl()) ?? new URL(
+              import.meta.env.VITE_CINDY_AUTH_REGION === 'cn' ? 'https://cindy.cn' : 'https://cindy.app',
+            );
+            const locale = site.hostname === 'cindy.cn' || effectiveLocale.startsWith('zh') ? 'zh-cn' : 'en';
+            void window.electronAPI.openExternal(new URL(`/docs/${locale}/start/linux/`, site).href);
           }}
           onCancel={() => handleLinuxDialogOpenChange(false)}
           onTertiary={() => {

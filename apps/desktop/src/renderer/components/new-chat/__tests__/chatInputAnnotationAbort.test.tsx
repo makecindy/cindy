@@ -6,6 +6,7 @@
  * 相同:外部宿主服务全部惰性,编辑器、输入框状态与发送派发真实运行。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
@@ -247,12 +248,35 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   return { ...view, props };
 }
 
-// #13622 / unit: exercise the real editor, send dispatch and queue serialization.
-// With nine distinct links the old composer reached the enqueue port and briefly
-// cleared the draft. The fake port models the current IPC limit without reading sessions.
-it('warns before enqueue and keeps the draft editable until its task references fit', async () => {
+it('reports a leading slash when pasted over selected draft text', async () => {
+  supplyRangeGeometry();
+  const onComposerTyping = vi.fn();
+  renderComposer({ onComposerTyping });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>draft</p>');
+    h.editor!.commands.selectAll();
+  });
+  onComposerTyping.mockClear();
+  fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [], getData: (format: string) => format === 'text/plain' ? '/help' : '',
+  } });
+  expect(onComposerTyping).toHaveBeenCalledWith(true);
+  expect(h.editor!.getText()).toBe('/help');
+});
+
+// Unit: exercise the real editor, send dispatch and queue serialization.
+// Users can send arbitrarily many task links without hitting a send-time cap:
+// plain session links keep only their URL/session ID (no eager history dump),
+// while raw un-inlined `?message=` links cap side-channel anchor hydration at 8
+// so older wire limits never reject the send.
+it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
   const sessionId = 'synthetic-reference-composer';
-  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const sessionLinks = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const anchorLinks = Array.from(
+    { length: 10 },
+    (_, index) => `cindy://session/synthetic-${index}?message=anchor-${index}`,
+  );
   h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
   localEnqueue.mockReset().mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => {
@@ -275,7 +299,7 @@ it('warns before enqueue and keeps the draft editable until its task references 
     };
   });
   makerChatStore.setSessionRuntime(sessionId, { agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true });
-  const { props } = renderComposer({
+  renderComposer({
     sessionId,
     runtimeAgentKind: 'codex',
     vendorKey: 'codex',
@@ -294,36 +318,42 @@ it('warns before enqueue and keeps the draft editable until its task references 
     expect(button.disabled).toBe(false);
     await act(async () => { fireEvent.click(button); });
   };
-  const overLimit = links.join(' ');
-  await enter(overLimit);
-  const draft = h.editor!.getJSON();
-  await send();
-  expect(localEnqueue).not.toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
-  expect(h.editor!.getJSON()).toEqual(draft);
-  expect(h.editor!.isEditable).toBe(true);
 
-  const corrected = [...links.slice(0, 8), 'xdt-maker://session/synthetic-0'].join(' ');
-  await enter(corrected);
+  // Plain session links (>8): accepted without error and do not trigger eager history injection.
+  const manySessionLinks = sessionLinks.join(' ');
+  await enter(manySessionLinks);
   await send();
-  expect(localEnqueue).toHaveBeenCalledOnce();
-  const queued = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
-  expect(queued.text).toBe(corrected);
-  expect(queued.sessionRefs?.map(ref => ref.sessionId)).toEqual(
-    links.slice(0, 8).map(link => link.split('/').at(-1)),
+  expect(localEnqueue).toHaveBeenCalledTimes(1);
+  const queuedSessions = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(queuedSessions.text).toBe(manySessionLinks);
+  expect(queuedSessions.sessionRefs).toBeUndefined();
+  expect(h.editor!.getText()).toBe('');
+
+  // Raw message-anchor links (>8): accepted without error, text preserved intact, side channel capped at 8.
+  const manyAnchorLinks = anchorLinks.join(' ');
+  await enter(manyAnchorLinks);
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(2);
+  const queuedAnchors = localEnqueue.mock.calls[1][1] as AgentInputQueuedMessage;
+  expect(queuedAnchors.text).toBe(manyAnchorLinks);
+  expect(queuedAnchors.sessionRefs).toEqual(
+    Array.from({ length: 8 }, (_, index) => ({
+      sessionId: `synthetic-${index}`,
+      messageClientId: `anchor-${index}`,
+    })),
   );
   expect(h.editor!.getText()).toBe('');
 
   await enter('Ordinary message');
   await send();
-  expect(localEnqueue).toHaveBeenCalledTimes(2);
-  expect(localEnqueue.mock.calls[1][1]).toMatchObject({ text: 'Ordinary message' });
-  expect(localEnqueue.mock.calls[1][1].sessionRefs).toBeUndefined();
-  expect(error).toHaveBeenCalledTimes(1);
+  expect(localEnqueue).toHaveBeenCalledTimes(3);
+  expect(localEnqueue.mock.calls[2][1]).toMatchObject({ text: 'Ordinary message' });
+  expect(localEnqueue.mock.calls[2][1].sessionRefs).toBeUndefined();
+  expect(error).not.toHaveBeenCalled();
   makerChatStore.purgeSession(sessionId);
 });
 
-it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference count is too high', async (entry) => {
+it.each(['new task', 'queue edit'])('allows more than 8 task links in %s without blocking submission', async (entry) => {
   const editing = entry === 'queue edit';
   const submit = vi.fn().mockResolvedValue(true);
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
@@ -337,17 +367,11 @@ it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference 
     ...(editing ? { sessionId: 'synthetic-queue-editor', queueEditingClientId: 'queued-message', onQueueEditSubmit: submit } : { onSend: submit }),
   });
   await waitFor(() => expect(h.editor).not.toBeNull());
-  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const links = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
   const buttonName = editing ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send';
   await act(async () => { h.editor!.commands.setContent(`<p>${links.join(' ')}</p>`); });
-  const draft = h.editor!.getJSON();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
-  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
-  expect(submit).not.toHaveBeenCalled();
-  expect(h.editor!.getJSON()).toEqual(draft);
-
-  await act(async () => { h.editor!.commands.setContent(`<p>${links.slice(0, 8).join(' ')}</p>`); });
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+  expect(error).not.toHaveBeenCalled();
   expect(submit).toHaveBeenCalledOnce();
 });
 
@@ -608,6 +632,27 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   } finally {
     vi.useRealTimers();
   }
+});
+
+// #15768, unit. A shortcut arriving while the destination is read-only must
+// survive until that editor can accept input, even with another composer mounted.
+it('types one character only in the newly writable shortcut destination without sending', async () => {
+  supplyRangeGeometry();
+  const previous = renderComposer({ draftKey: 'shortcut-a', shortcutFocusKey: 'entry-a' });
+  const first = await waitFor(() => {
+    expect(previous.container.querySelector('.ProseMirror')).toBe(document.activeElement);
+    return document.activeElement!;
+  });
+  const next = renderComposer({ draftKey: 'shortcut-b', shortcutFocusKey: 'entry-b', disabled: true });
+  expect(first).toBe(document.activeElement);
+  next.rerender(<ChatInput {...next.props} disabled={false} />);
+  const destination = next.container.querySelector('.ProseMirror');
+  await waitFor(() => expect(document.activeElement).toBe(destination));
+  await userEvent.keyboard('x');
+  expect(destination?.textContent).toBe('x');
+  expect(first.textContent).toBe('');
+  expect(next.props.onSend).not.toHaveBeenCalled();
+  expect(previous.props.onSend).not.toHaveBeenCalled();
 });
 
 // Companion chat 「回复」 bug: the quote appeared above the composer but focus stayed on the
@@ -1214,6 +1259,13 @@ it('shows the buddy Skill name and submits the selected invocation for each same
       else fireEvent.mouseDown(row);
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
+    // #15749 / unit: the real editor previously rendered the entire internal
+    // invocation after selection even though the menu displayed the buddy name.
+    if (invocation === buddyCommand) {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+    } else {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
+    }
     const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
     await waitFor(() => expect(send.disabled).toBe(false));
     await act(async () => { fireEvent.click(send); });

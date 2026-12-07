@@ -28,7 +28,8 @@ vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ t
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ online }: { online: boolean }) =>
+  createElement('div', { 'data-testid': 'companion.avatar', 'data-online': String(online) }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
@@ -126,6 +127,14 @@ it('allows profile inspection from the header', async () => {
   expect(h.glance.visible).toBe(true);
 });
 
+it('keeps the header optimistic while the avatar waits for a usable connection', async () => {
+  for (const avatarOnline of [false, true]) {
+    await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="PC" online avatarOnline={avatarOnline} onBack={() => {}} onSearch={() => {}} />));
+    expect(host.querySelector('[data-testid="companion.avatar"]')?.getAttribute('data-online')).toBe(String(avatarOnline));
+    expect(host.textContent).not.toContain('devices.resources.hostOffline');
+  }
+});
+
 // Execute the production page header state and JSX, following the existing page-hook tests.
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -166,7 +175,7 @@ function PageHost({ bindings }) {
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
   const horizontalSystemHeader = bindings.nativeHeader ?? false;
   const companionSettingsRequest = bindings.companionSettingsRequest;
-  const deviceName = 'PC', remoteUnavailableReason = null, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
+  const deviceName = 'PC', remoteUnavailableReason = null, companionOnline = true, companionAvatarOnline = true, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
   ${statements.slice(stateStart, stateEnd).map(n => n.getText(source)).join('\n')}
   ${statements[declaration('companionHeaderShown')].getText(source)}
   ${relevantJsx(header)}

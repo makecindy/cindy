@@ -2,6 +2,8 @@ import { isStrictBase64Chars, parseBase64DataUrl } from "./dataUrl.js";
 import { TASK_TAG_COLORS } from "./taskTags.js";
 /** Project artwork is content; controls remain on the application's semantic palette. */
 export const PROJECT_SYMBOLS = [
+  { name: "CindyMark", keywords: "品牌 头像" },
+  { name: "BrandArrow", keywords: "品牌 箭头 cindy" },
   { name: "Folder", keywords: "文件夹 目录" },
   { name: "FolderOpen", keywords: "" },
   { name: "Code", keywords: "代码 编程" },
@@ -139,6 +141,36 @@ export const PROJECT_ICON_OPTIONS = PROJECT_EMOJIS;
 export const PROJECT_ICON_IMAGE_CHANNEL =
   "sidebar-settings:get-project-icon-image";
 export const PROJECT_ICON_UPLOAD_LIMIT = 300_000;
+export const PROJECT_ICON_MIN_SIZE = 32;
+export const PROJECT_ICON_MAX_SIZE = 256;
+export type ProjectIconImageFormat = "png" | "webp";
+export interface ProjectIconImageOptions {
+  format?: ProjectIconImageFormat;
+  maxSize?: number;
+}
+
+/**
+ * Parse opt-in compact delivery hints from project-icon IPC inputs.
+ * Unrecognized formats or non-finite sizes are ignored so older/newer peers degrade cleanly.
+ */
+export function parseProjectIconReadOptions(
+  body: Record<string, unknown>,
+): ProjectIconImageOptions | undefined {
+  const format: ProjectIconImageFormat | undefined =
+    body.format === "webp" || body.format === "png" ? body.format : undefined;
+  const maxSize =
+    typeof body.maxSize === "number" && Number.isFinite(body.maxSize)
+      ? Math.min(
+          PROJECT_ICON_MAX_SIZE,
+          Math.max(PROJECT_ICON_MIN_SIZE, Math.round(body.maxSize)),
+        )
+      : undefined;
+  if (!format && maxSize === undefined) return undefined;
+  return {
+    ...(format ? { format } : {}),
+    ...(maxSize !== undefined ? { maxSize } : {}),
+  };
+}
 export function isProjectImage(
   value: unknown,
 ): value is `cindy-media://blobs/${string}.png` {

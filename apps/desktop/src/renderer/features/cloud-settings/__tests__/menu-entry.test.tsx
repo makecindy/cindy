@@ -59,7 +59,7 @@ it.each(['cloud', 'local'])(
     await setup();
     expect(screen.queryByRole('menuitem', { name: 'cloudSettings.instance.title' })).toBeNull();
     expect(
-      screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.remoteSettings' }),
+      screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.manageDevices' }),
     ).toBeTruthy();
     expect(state.selected).not.toHaveBeenCalled();
     expect(state.toggle).not.toHaveBeenCalled();
@@ -104,6 +104,6 @@ it('keeps cloud computer actions out of the sidebar machine menu even for eligib
   ).toBeNull();
   expect(cloudComputerEntry).not.toHaveBeenCalled();
   expect(
-    screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.remoteSettings' }),
+    screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.manageDevices' }),
   ).toBeTruthy();
 });

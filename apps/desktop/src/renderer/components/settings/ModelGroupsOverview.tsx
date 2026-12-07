@@ -66,6 +66,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups';
+import { useProvidersPageApi } from './providersPageApi';
 
 const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
@@ -259,10 +260,10 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
             className="w-max min-w-[300px] max-w-[min(460px,calc(100vw-24px))] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pt-1.5"
             style={{ boxShadow: 'var(--shadow-menu)' }}
           >
-            <QuotaHoverCard variant="embedded" account={node.usageCard} nowMs={nowMs} />
+            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
           </div>
         ) : (
-          <QuotaHoverCard account={node.usageCard} nowMs={nowMs} />
+          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
         )}
       </Tooltip.Content>
     </Tooltip.Root>
@@ -289,7 +290,7 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。 */
   providerIcon(id: string, iconDataUrl?: string): ReactNode;
   /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
-  payAsYouGo(id: string): boolean;
+  payAsYouGo: RelationGraphInput['payAsYouGo'];
   decisions: readonly ModelGroupDecision[];
   liveQuota: ReadonlyMap<string, ModelGroupTraceQuota | null>;
   liveNames: ReadonlyMap<string, string>;
@@ -614,6 +615,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
   onOpenRoute(id: string): void;
   onOpenSourceRoute?(id: string): void;
 }) {
+  const pageApi = useProvidersPageApi();
   const providerOpener = useContext(ProviderOpenerContext);
   const { t } = useTranslation();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
@@ -640,7 +642,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
 
   useEffect(() => {
     let cancelled = false;
-    window.electronAPI.modelGroups.decisions()
+    pageApi.modelGroups.decisions()
       .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
       .catch((error: unknown) => {
         log.warn('recent model group choices unavailable', error);

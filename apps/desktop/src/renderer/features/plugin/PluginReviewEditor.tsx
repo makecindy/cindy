@@ -153,7 +153,7 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
         </div>
         <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-0.5 text-11 text-[var(--text-secondary)]">
           {state.target?.installedVersion ? <>
-            <span className="truncate font-mono text-[var(--text-tertiary)]" title={`v${state.target.installedVersion}`}>v{state.target.installedVersion}</span>
+            <span className="truncate tabular-nums text-[var(--text-tertiary)]" title={`v${state.target.installedVersion}`}>v{state.target.installedVersion}</span>
             <span aria-hidden="true" className="text-[var(--text-tertiary)]">·</span>
           </> : null}
           <Tip text={publicName ?? t('settings.ghosts.reviews.anonymousToggle')}>

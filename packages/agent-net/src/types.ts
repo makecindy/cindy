@@ -21,14 +21,34 @@ export interface PeerPathMetrics {
   webrtcRttMs?: number | null;
 }
 
+export interface PeerChannelSendGuard {
+  /** Checked synchronously right before handing bytes to the underlying native/WASM engine. */
+  isAuthorized(): boolean;
+  /** Framed replacement bytes (including 4-byte length prefix) if revoked, or null to drop. */
+  replacement: Uint8Array | null;
+  /** Original wire guard preserved if a partial-write stream reset re-queues a still-authorized item. */
+  wireGuard?: import('@cindy/device-link').WsWireGuard;
+}
+
+export interface PeerChannelResetItem {
+  bytes: Uint8Array;
+  guard?: PeerChannelSendGuard;
+  resend?: boolean;
+  handoffOnClose?: boolean;
+}
+
 export interface RosterEntry { id: string; dial: unknown; }
 export interface PeerChannel {
   readonly remoteId: string;
   /** Bytes waiting for admission to the bounded core send buffer. */
   readonly bufferedAmount?: number;
-  send(bytes: Uint8Array): void;
-  onData(handler: (bytes: Uint8Array) => void): void;
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnClose?: boolean): void;
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void;
   onClose(handler: () => void): void;
+  /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */
+  onStreamReset?(handler: (surviving: PeerChannelResetItem[]) => void): void;
+  /** Proactively scrubs revoked guarded frames held before peer capability negotiation, emitting replacements on primary DATA. */
+  scrubPendingGuarded?(): void;
   /** `bufferedAmount` went down because the core took queued bytes. Optional: channels without it never call back. */
   onDrain?(handler: () => void): void;
   close(options?: { drain?: boolean }): void;
@@ -297,6 +317,7 @@ export interface Transport {
    * the WebSocket itself is opened and pinged by the host (workerSocket.ts).
    */
   relayRoute?(): RelayRoute | null;
+  relayUdpRttMs?(): number | null;
   /** Current non-sensitive NAT/candidate diagnostics summary for troubleshooting direct-connect failures. */
   diagnostics?(): TransportDiagnostics;
 }
@@ -354,22 +375,22 @@ export interface TransportOptions {
 }
 /** Early stream events are bounded by the core's receive credit; do not lose them during admission. */
 export class ChannelEvents {
-  private dataHandler: ((bytes: Uint8Array) => void) | null = null;
+  private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;
   private closeHandler: (() => void) | null = null;
-  private readonly early: Uint8Array[] = [];
+  private readonly early: Array<[Uint8Array, number | undefined]> = [];
   private closedEarly = false;
   closed = false;
-  onData(handler: (bytes: Uint8Array) => void): void {
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.dataHandler = handler;
-    for (const bytes of this.early.splice(0)) handler(bytes);
+    for (const [bytes, streamId] of this.early.splice(0)) handler(bytes, streamId);
   }
   onClose(handler: () => void): void {
     this.closeHandler = handler;
     if (this.closedEarly) handler();
   }
-  data(bytes: Uint8Array): void {
-    if (this.dataHandler) this.dataHandler(bytes);
-    else this.early.push(bytes);
+  data(bytes: Uint8Array, streamId?: number): void {
+    if (this.dataHandler) this.dataHandler(bytes, streamId);
+    else this.early.push([bytes, streamId]);
   }
   close(): void {
     if (this.closed) return;

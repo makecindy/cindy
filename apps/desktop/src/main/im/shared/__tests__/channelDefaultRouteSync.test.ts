@@ -106,6 +106,7 @@ import type { ImDefaultRoute } from '../channelDefaultRoute';
 import type { ImOrchestratorConfig } from '../types';
 
 import * as control from '../../../maker-ipc/register';
+import { createDrizzleProxy } from '../../../localDb/client/drizzleProxy';
 import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 
@@ -1139,4 +1140,108 @@ describe('official bot follows defaults without an extra control', () => {
       oldAcp.providerId,
     );
   });
+});
+
+it('awaits an asynchronous drizzle proxy run() and propagates its rejection', async () => {
+  const task = {
+    id: 'telegram-async', source: 'telegram', status: 'active', remoteHostId: null, orcaRole: null,
+    // dbAgentKind: the legacy claude-code rows are stored as 'cc'.
+    agentKind: 'cc', model: OLD.model, providerId: OLD.providerId, agentDeviceId: null,
+    effort: OLD.effort, imDefaultRoute: null, feishuBotAppId: null, imBotContextId: 'bot',
+  };
+  let wrote = false;
+  let rejectRun: (err: Error) => void = () => {};
+  let started: () => void = () => {};
+  const runStarted = new Promise<void>(resolve => { started = resolve; });
+  // The desktop's drizzleProxy has run() and returns a Promise that settles on the worker RPC.
+  const runGate = new Promise<void>((_resolve, reject) => { rejectRun = reject; });
+  const dbClient = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Promise.resolve([task]) }) }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            run: () => {
+              wrote = true;
+              started();
+              return runGate;
+            },
+          }),
+        }),
+      }),
+    },
+  } as never;
+
+  const pending = backfillLegacyImDefaultRoutes('telegram', CONFIG, dbClient);
+  const assertion = expect(pending).rejects.toThrow('proxy update failed');
+  // The UPDATE has been issued but is still in flight: the backfill must wait for it.
+  await runStarted;
+  rejectRun(new Error('proxy update failed'));
+  await assertion;
+  expect(wrote).toBe(true);
+});
+
+it('a worker UPDATE that is still queued when the guard is revoked never reaches SQLite', async () => {
+  // The production createDrizzleProxy, with a transport that holds the UPDATE until the test
+  // releases it: the guard is bound as dispatch-time preSend (WorkerThreadTransport semantics)
+  // and must refuse before the SQL is sent.
+  const raw = new Database(':memory:');
+  raw.exec(createTableSql());
+  const localDb = drizzle(raw);
+  await localDb.insert(sessions).values({
+    id: 'telegram-queued', title: 'telegram-queued', status: 'active', agentKind: 'cc',
+    model: OLD.model, providerId: OLD.providerId, agentDeviceId: null, effort: OLD.effort,
+    fastMode: false, permissionMode: 'auto', workingDir: '/tmp/im', source: 'telegram',
+    imBotContextId: 'bot', imUserId: 'user', imDefaultRoute: null, createdAt: 1, updatedAt: 1,
+  } as typeof sessions.$inferInsert);
+
+  // The transport contract is generic; this fake answers every op with the raw SQLite result.
+  type Send = <R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void) => Promise<R>;
+  const queued: Array<() => void> = [];
+  const send = ((op: string, args: any, _transfer?: unknown, preSend?: () => void) => {
+    const { sql, params = [] } = args as { sql: string; params?: unknown[] };
+    if (op === 'run' && /^\s*update/i.test(sql)) {
+      return new Promise<unknown>((resolve, reject) => {
+        queued.push(() => {
+          try {
+            preSend?.();
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          try {
+            resolve(raw.prepare(sql).run(...params));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    }
+    const statement = raw.prepare(sql);
+    if (op === 'rawAll') return Promise.resolve(statement.raw().all(...params));
+    if (op === 'rawGet') return Promise.resolve(statement.raw().get(...params));
+    return Promise.resolve(statement.run(...params));
+  }) as Send;
+  const client = {
+    drizzle: createDrizzleProxy({ send }),
+    drizzleWithPreSend: (preSend: () => void) =>
+      createDrizzleProxy({ send: <R = unknown>(op: string, args?: unknown, transferList?: unknown[]) =>
+        send<R>(op, args, transferList, preSend) }),
+  } as never;
+
+  let revoked = false;
+  const pending = backfillLegacyImDefaultRoutes('telegram', CONFIG, client, {
+    assertWrite: () => { if (revoked) throw new Error('profile handed to the desktop'); },
+  });
+  for (let i = 0; i < 2_000 && queued.length === 0; i += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  expect(queued).toHaveLength(1);
+  // The UPDATE is queued but not dispatched; the desktop takes the profile now.
+  revoked = true;
+  queued[0]();
+  await expect(pending).rejects.toThrow('profile handed to the desktop');
+  const [row] = await localDb.select().from(sessions).where(eq(sessions.id, 'telegram-queued'));
+  expect(row!.imDefaultRoute).toBeNull();
+  raw.close();
 });

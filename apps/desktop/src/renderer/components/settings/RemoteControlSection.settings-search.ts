@@ -48,6 +48,18 @@ export const remoteControlSettings = defineSettings({
     ],
     aliases: ['cloud computer', 'cloud desktop', 'cloud host', '云主机', '云电脑'],
   },
+  // 「这台电脑」卡片里的远程终端开关（默认关闭；同账号设备经 Device Link 发起轻量交互式终端）。
+  remoteTerminal: {
+    id: 'remoteControl.remoteTerminal',
+    isVisible: ({ mode }) => mode === 'cloud',
+    tab: 'remote-control',
+    targetId: 'settings-search-target-remote-terminal',
+    fallbackTargetId: 'settings-search-target-remote-devices',
+    titleKey: 'remoteTerminal.allow',
+    descriptionKey: 'remoteTerminal.allowHint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+    aliases: ['remote terminal', 'terminal', 'remote cli', 'shell', 'pty', '远程终端', '终端', '命令行'],
+  },
   // 「这台电脑」卡片里的 SSH 访问(只在 macOS / Linux、非托管云实例上有;主开关关着时落到「我的设备」)。
   sshAccess: {
     id: 'remoteControl.sshAccess',

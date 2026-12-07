@@ -11,8 +11,10 @@ import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import {
   normalizeNewSessionAgentKind,
   resolvePermissionModeForNewSessionAgent,
+  sanitizeCustomModelGroupId,
   type NewSessionAgentKind,
   type NewSessionDeviceOption,
+  type NewSessionModelGroupSelection,
   type NewSessionRemoteAgentPick,
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
@@ -37,10 +39,14 @@ export interface NewSessionPreferencePatch {
   workingDirForDevice?: { deviceId: string; workingDir: string };
   /** 记住某台被控电脑上次显式选择的工作区模式(单键合并进 workspaceKindByDevice)。 */
   workspaceKindForDevice?: { deviceId: string; workspaceKind: NewSessionWorkspaceKind };
-  /** 记住(pick)或清掉(null)某台被控电脑上某 agent 选的另一台电脑 / 分享来的模型。 */
-  remoteAgentForDevice?: { deviceId: string; agentKind: NewSessionAgentKind; pick: NewSessionRemoteAgentPick | null };
+  /** 记住(pick)或清掉(null)某台被控电脑上某 agent 选的另一台电脑 / 分享来的模型；agentKind='all' 时清掉该电脑全部 agent。 */
+  remoteAgentForDevice?:
+    | { deviceId: string; agentKind: NewSessionAgentKind; pick: NewSessionRemoteAgentPick | null }
+    | { deviceId: string; agentKind: 'all'; pick: null };
   /** 记住(selection)或清掉(null)某台被控电脑上次选中的插件引擎。 */
   pluginEngineForDevice?: { deviceId: string; selection: MobilePluginEngineSelection | null };
+  /** 记住(selection)或清掉(null)某台被控电脑上次选中的本机自定义路由（不含一次性任务强度覆盖）。 */
+  modelGroupForDevice?: { deviceId: string; selection: NewSessionModelGroupSelection | null };
 }
 
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
@@ -51,7 +57,14 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
   const preferences = await loadNewSessionPreferences(owner.accountKey);
   return isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()
     ? preferences
-    : { ...preferences, workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {}, pluginEngineByDevice: {} };
+    : {
+        ...preferences,
+        workingDirByDevice: {},
+        workspaceKindByDevice: {},
+        remoteAgentByDevice: {},
+        pluginEngineByDevice: {},
+        modelGroupByDevice: {},
+      };
 }
 
 function workingDirStorageKey(accountId: string): string {
@@ -70,14 +83,19 @@ function pluginEngineStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.plugin-engines.${encodeURIComponent(accountId)}`;
 }
 
+function modelGroupStorageKey(accountId: string): string {
+  return `${STORAGE_KEY}.model-groups.${encodeURIComponent(accountId)}`;
+}
+
 async function loadNewSessionPreferences(accountId: string): Promise<NewSessionStoredPreferences> {
   const scope = getColdStartScope();
-  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines] = await Promise.all([
+  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, modelGroups] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
     accountId ? AsyncStorage.getItem(workingDirStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(workspaceKindStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(remoteAgentStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(pluginEngineStorageKey(accountId)).catch(() => null) : null,
+    accountId ? AsyncStorage.getItem(modelGroupStorageKey(accountId)).catch(() => null) : null,
   ]);
   let preferences = emptyPreferences();
   try {
@@ -118,11 +136,54 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
   } catch {
     // Same as directories: a malformed map only loses this memory.
   }
+  try {
+    if (modelGroups) preferences.modelGroupByDevice = normalizeModelGroupByDevice(JSON.parse(modelGroups));
+  } catch {
+    // Same as directories: a malformed map only loses this memory.
+  }
   return preferences;
 }
 
 // 与首页偏好存储一致：连续选择不同字段时，读改写必须按操作顺序执行。
 let writeChain: Promise<void> = Promise.resolve();
+
+/**
+ * 将页内写入的远程模型 / 插件引擎 / 自定义路由偏好同步到内存快照，确保同页切换电脑（如 A→B→A）
+ * 重新触发恢复 effect 时看到最新选择，不会把本页已取消的旧选择恢复回来。
+ */
+export function applyNewSessionModelPreferencePatch(
+  current: NewSessionStoredPreferences,
+  patch: Pick<NewSessionPreferencePatch, 'remoteAgentForDevice' | 'pluginEngineForDevice' | 'modelGroupForDevice'>,
+): NewSessionStoredPreferences {
+  const remoteAgentPatch = patch.remoteAgentForDevice;
+  const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
+  const pluginEnginePatch = patch.pluginEngineForDevice;
+  const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const modelGroupPatch = patch.modelGroupForDevice;
+  const modelGroupDeviceId = modelGroupPatch?.deviceId.trim() ?? '';
+  const nextRemoteAgentByDevice = remoteAgentPatch && remoteAgentDeviceId
+    ? withRemoteAgentPick(current.remoteAgentByDevice, remoteAgentDeviceId, remoteAgentPatch.agentKind, remoteAgentPatch.pick)
+    : current.remoteAgentByDevice;
+  const nextPluginEngineByDevice = pluginEnginePatch && pluginEngineDeviceId
+    ? withPluginEngineSelection(current.pluginEngineByDevice ?? {}, pluginEngineDeviceId, pluginEnginePatch.selection)
+    : (current.pluginEngineByDevice ?? {});
+  const nextModelGroupByDevice = modelGroupPatch && modelGroupDeviceId
+    ? withModelGroupSelection(current.modelGroupByDevice ?? {}, modelGroupDeviceId, modelGroupPatch.selection)
+    : (current.modelGroupByDevice ?? {});
+  if (
+    nextRemoteAgentByDevice === current.remoteAgentByDevice
+    && nextPluginEngineByDevice === current.pluginEngineByDevice
+    && nextModelGroupByDevice === current.modelGroupByDevice
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    remoteAgentByDevice: nextRemoteAgentByDevice,
+    pluginEngineByDevice: nextPluginEngineByDevice,
+    modelGroupByDevice: nextModelGroupByDevice,
+  };
+}
 
 export function saveNewSessionPreferences(patch: NewSessionPreferencePatch): Promise<void> {
   const owner = getMobileAuthOwner();
@@ -160,6 +221,8 @@ async function writeNewSessionPreferences(
   const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
   const pluginEnginePatch = patch.pluginEngineForDevice;
   const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const modelGroupPatch = patch.modelGroupForDevice;
+  const modelGroupDeviceId = modelGroupPatch?.deviceId.trim() ?? '';
   const nextPermissionModeByAgent: Partial<Record<NewSessionAgentKind, string>> =
     permissionPatch && isRememberablePermissionMode(permissionPatch.mode)
       ? { ...current.permissionModeByAgent, [permissionPatch.agentKind]: permissionPatch.mode }
@@ -204,6 +267,9 @@ async function writeNewSessionPreferences(
     pluginEngineByDevice: pluginEnginePatch && pluginEngineDeviceId
       ? withPluginEngineSelection(current.pluginEngineByDevice ?? {}, pluginEngineDeviceId, pluginEnginePatch.selection)
       : (current.pluginEngineByDevice ?? {}),
+    modelGroupByDevice: modelGroupPatch && modelGroupDeviceId
+      ? withModelGroupSelection(current.modelGroupByDevice ?? {}, modelGroupDeviceId, modelGroupPatch.selection)
+      : (current.modelGroupByDevice ?? {}),
   };
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(serializePreferences(next))).catch(() => undefined);
   if (workingDirDeviceId && workingDirValue && owner.accountKey && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
@@ -218,6 +284,27 @@ async function writeNewSessionPreferences(
   if (pluginEngineDeviceId && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
     await AsyncStorage.setItem(pluginEngineStorageKey(owner.accountKey), JSON.stringify(next.pluginEngineByDevice ?? {})).catch(() => undefined);
   }
+  if (modelGroupDeviceId && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
+    await AsyncStorage.setItem(modelGroupStorageKey(owner.accountKey), JSON.stringify(next.modelGroupByDevice ?? {})).catch(() => undefined);
+  }
+}
+
+function withModelGroupSelection(
+  current: Record<string, NewSessionModelGroupSelection>,
+  deviceId: string,
+  selection: NewSessionModelGroupSelection | null,
+): Record<string, NewSessionModelGroupSelection> {
+  const { [deviceId]: _previous, ...rest } = current;
+  const id = selection ? sanitizeCustomModelGroupId(selection.id) : null;
+  if (!id) return rest;
+  const name = readString(selection?.name)?.slice(0, 40) ?? undefined;
+  return {
+    ...rest,
+    [deviceId]: {
+      id,
+      ...(name ? { name } : {}),
+    },
+  };
 }
 
 function withPluginEngineSelection(
@@ -243,12 +330,13 @@ function withPluginEngineSelection(
 function withRemoteAgentPick(
   current: NewSessionStoredPreferences['remoteAgentByDevice'],
   deviceId: string,
-  agentKind: NewSessionAgentKind,
+  agentKind: NewSessionAgentKind | 'all',
   pick: NewSessionRemoteAgentPick | null,
 ): NewSessionStoredPreferences['remoteAgentByDevice'] {
-  const { [agentKind]: _previous, ...others } = current[deviceId] ?? {};
+  const { [deviceId]: devicePicks, ...rest } = current;
+  if (agentKind === 'all') return rest;
+  const { [agentKind]: _previous, ...others } = devicePicks ?? {};
   const byAgent = pick ? { ...others, [agentKind]: { ...pick, agentKind } } : others;
-  const { [deviceId]: _device, ...rest } = current;
   return Object.keys(byAgent).length > 0 ? { ...rest, [deviceId]: byAgent } : rest;
 }
 
@@ -261,6 +349,7 @@ export function clearNewSessionPreferences(): Promise<void> {
       await AsyncStorage.removeItem(workspaceKindStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(remoteAgentStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(pluginEngineStorageKey(owner.accountKey));
+      await AsyncStorage.removeItem(modelGroupStorageKey(owner.accountKey));
     }
   });
   writeChain = next.catch(() => undefined);
@@ -277,7 +366,27 @@ function emptyPreferences(): NewSessionStoredPreferences {
     workspaceKindByDevice: {},
     remoteAgentByDevice: {},
     pluginEngineByDevice: {},
+    modelGroupByDevice: {},
   };
+}
+
+function normalizeModelGroupByDevice(value: unknown): Record<string, NewSessionModelGroupSelection> {
+  const record = readRecord(value);
+  if (!record) return {};
+  const out: Record<string, NewSessionModelGroupSelection> = {};
+  for (const [controlledDeviceId, rawSelection] of Object.entries(record)) {
+    const deviceId = controlledDeviceId.trim();
+    const item = readRecord(rawSelection);
+    if (!deviceId || !item) continue;
+    const id = sanitizeCustomModelGroupId(item.id);
+    if (!id) continue;
+    const name = readString(item.name)?.slice(0, 40) ?? undefined;
+    out[deviceId] = {
+      id,
+      ...(name ? { name } : {}),
+    };
+  }
+  return out;
 }
 
 function normalizePluginEngineByDevice(value: unknown): Record<string, MobilePluginEngineSelection> {
@@ -397,6 +506,7 @@ function normalizeStoredPreferences(value: unknown): NewSessionStoredPreferences
     workspaceKindByDevice: {},
     remoteAgentByDevice: {},
     pluginEngineByDevice: {},
+    modelGroupByDevice: {},
   };
 }
 
@@ -449,4 +559,5 @@ export const __testing = {
   workspaceKindStorageKey,
   remoteAgentStorageKey,
   pluginEngineStorageKey,
+  modelGroupStorageKey,
 };

@@ -3,6 +3,7 @@ import { DeviceLinkError } from '@cindy/device-link';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
@@ -37,6 +38,24 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it('keeps the failure dot only while an unconfirmed failed run remains unread', async () => {
+    const index = await loadLightweightSessionScheduleIndex('device', vi.fn().mockResolvedValue({ runs: [
+      { runId: 'success', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'success', firedAt: 1 },
+      { runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'failed', firedAt: 2 },
+      { runId: 'other-failure', scheduleId: 'sched-2', scheduleName: 'Other check', sessionId: 'task', status: 'failed', firedAt: 3 },
+    ] }));
+    expect(clearConfirmedScheduleRunReads(index, 'task', [])).toBe(index);
+    const partial = clearConfirmedScheduleRunReads(index, 'task', ['success']);
+    expect(partial.get('task')).toMatchObject({ unreadRunIds: ['failure', 'other-failure'], unreadCount: 2, hasUnreadFailedRun: true });
+    expect(clearConfirmedScheduleRunReads(partial, 'task', ['success'])).toBe(partial);
+    const oneFailureLeft = clearConfirmedScheduleRunReads(index, 'task', ['other-failure']);
+    expect(oneFailureLeft.get('task')).toMatchObject({ unreadRunIds: ['success', 'failure'], unreadCount: 2, hasUnreadFailedRun: true });
+    const successLeft = clearConfirmedScheduleRunReads(oneFailureLeft, 'task', ['failure']);
+    expect(successLeft.get('task')).toMatchObject({ unreadRunIds: ['success'], unreadCount: 1, hasUnreadFailedRun: false, latestFailedRun: { runId: 'other-failure' } });
+    expect(clearConfirmedScheduleRunReads(successLeft, 'task', ['success']).get('task'))
+      .toMatchObject({ unreadRunIds: [], unreadCount: 0, hasUnreadFailedRun: false });
+  });
+
   it.each(['lightweight', 'legacy'] as const)('reconciles recovered failure dots with task details through %s reads', async (source) => {
     const failure = { id: 'failure', runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check',
       scheduleStatus: 'active', sessionId: 'task', status: 'failed', firedAt: 1, errorMsg: 'provider mismatch' };
@@ -875,6 +894,19 @@ it('publishes a follow-up binding change even when the latest run metadata is un
   const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
   expect(updated).not.toBe(current);
   expect(updated.get('task')?.hasActiveFollowUp).toBe(false);
+});
+
+it('detects latestFailedRun.scheduleStatus changes when updating session schedule entries', () => {
+  const info: RemoteSessionScheduleInfo = {
+    scheduleId: 'other', scheduleName: 'Other', scheduleStatus: 'active',
+    running: false, latestRunAt: 20, unreadCount: 0, unreadRunIds: [],
+    latestFailedRun: { runId: 'r1', firedAt: 10, finishedAt: 11, scheduleId: 'one-shot', scheduleStatus: 'active' },
+  };
+  const current = new Map([['task', info]]);
+  const next = new Map([['task', { ...info, latestFailedRun: { ...info.latestFailedRun!, scheduleStatus: 'expired' as const } }]]);
+  const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
+  expect(updated).not.toBe(current);
+  expect(updated.get('task')?.latestFailedRun?.scheduleStatus).toBe('expired');
 });
 
 // Unit regression: loadSessionScheduleIndex previously called maker.schedule.list() without

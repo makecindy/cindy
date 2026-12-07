@@ -14,7 +14,7 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import type { DbClient } from '../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
-import { commitRewindAtMessage } from '../maker-orchestration/rewind';
+import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
 
 // Keep the real local rewind SQL and history helpers without starting the
 // unrelated device-link host (same boundary as rewind.test.ts, #6563).
@@ -42,12 +42,13 @@ const {
 }));
 
 type FakeSession = {
-  agentKind: 'codex';
+  agentKind: 'codex' | 'pi' | 'claude-code';
   sdkSessionId: string;
   workDir: string;
   remoteHostId: string | null;
   isTurnRunning: () => boolean;
   commitRewindFiles: typeof commitRewindFilesMock;
+  previewRewindFiles: ReturnType<typeof vi.fn>;
 };
 
 const fakeSession: FakeSession = {
@@ -57,6 +58,7 @@ const fakeSession: FakeSession = {
   remoteHostId: null,
   isTurnRunning: isTurnRunningMock,
   commitRewindFiles: commitRewindFilesMock,
+  previewRewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: [] })),
 };
 
 vi.mock('../maker-host/index.js', () => ({
@@ -86,7 +88,7 @@ vi.mock('../messagePersistBroadcaster.desktop.js', () => ({
   setLastAssistantTranscriptUuid: vi.fn(),
 }));
 
-const txMock = vi.fn(async (): Promise<string[]> => []);
+const txMock = vi.fn(async (_name?: string, _args?: unknown): Promise<string[]> => []);
 
 let sqlite: Database.Database;
 let client: DbClient;
@@ -142,6 +144,7 @@ const oldAnchorMeta = JSON.stringify({
 });
 
 beforeEach(() => {
+  fakeSession.agentKind = 'codex';
   sqlite = new Database(':memory:');
   for (const table of [sessions, messages]) {
     const { name, columns } = getTableConfig(table);
@@ -276,12 +279,12 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     insertSession();
     insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
     insertMessage({ id: 'target-result', role: 'assistant', createdAt: 2000, agentMeta: oldAnchorMeta });
-    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn', origin: { kind: 'orca' } };
+    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn' };
     insertMessage({ id: 'report-a', role: 'user', createdAt: 3000,
-      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify(marker),
+      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-A', senderLabel: 'A' } }),
       ...(headDeleted ? { rewindAt: 3500 } : {}) });
     insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
-      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify(marker) });
+      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-B', senderLabel: 'B' } }) });
     insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
     // Legacy controllers or direct tool actions cannot target a batch member.
     for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
@@ -292,6 +295,50 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', expect.objectContaining({ tailTurnsToDrop: 2 }));
     expect(txMock).toHaveBeenCalledWith('rewind.commit', expect.objectContaining({ targetClientId: 'target' }));
   });
+
+  // Production rewind + real SQLite selection: three adapter types, two adjacent
+  // rows in one dispatch with head identity distinct from the chosen follower.
+  // Rule: next-turn batch, worker native rollback count and DB cutoff must agree.
+  // Minimal two rows + prior native turn; prior tests only covered one row/turn.
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    '%s: preview and commit either batch row at the shared native boundary', async agent => {
+      fakeSession.agentKind = agent;
+      insertSession();
+      insertMessage({ id: 'prior', role: 'user', createdAt: 1000 });
+      insertMessage({ id: 'prior-asst', role: 'assistant', createdAt: 2000,
+        agentMeta: JSON.stringify({
+          uuid: 'prior-uuid', sdkSessionId: fakeSession.sdkSessionId,
+          turnCompleted: true, nativeForkAnchor: { agentKind: 'codex', kind: 'turn',
+            sdkSessionId: fakeSession.sdkSessionId, id: 'prior-turn' },
+        }) });
+      const marker = { queuedBatchHeadClientId: 'head', delivery: 'turn', origin: { kind: 'session', senderSessionId: 'sender' } };
+      insertMessage({ id: 'head', role: 'user', createdAt: 3000, content: '"first message"',
+        agentMeta: JSON.stringify({ ...marker, uuid: 'head-uuid', sdkSessionId: fakeSession.sdkSessionId }) });
+      insertMessage({ id: 'follower', role: 'user', createdAt: 3200, content: '"second message"',
+        agentMeta: JSON.stringify(marker) });
+      insertMessage({ id: 'result', role: 'assistant', createdAt: 4000 });
+      await expect(commitRewindAtMessage('sess-1', 'follower', { requireLatestUser: true }))
+        .rejects.toMatchObject({ code: 'REWIND_TARGET_NOT_LATEST' });
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      for (const target of ['head', 'follower']) {
+        const preview = await previewRewindAtMessage('sess-1', target);
+        expect(preview.queuedBatchMessages).toEqual([
+          { clientId: 'head', content: 'first message' },
+          { clientId: 'follower', content: 'second message' },
+        ]);
+        // An old controller cannot acknowledge a group it never displayed.
+        await expect(commitRewindAtMessage('sess-1', target)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+        commitRewindFilesMock.mockClear();
+        txMock.mockClear();
+        await commitRewindAtMessage('sess-1', target, { confirmedBatchClientIds: ['head', 'follower'], allowFileRestore: true });
+        if (agent === 'claude-code') expect(commitRewindFilesMock).toHaveBeenCalledWith('head-uuid', 'prior-uuid');
+        else expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', expect.objectContaining({ tailTurnsToDrop: 1 }));
+        expect(txMock.mock.calls.find(call => call[0] === 'rewind.commit')?.[1]).toMatchObject({
+          targetClientId: 'head', targetMessageId: 'head', targetCreatedAt: 3000,
+        });
+      }
+    },
+  );
 
   it('treats the first user turn after a pre-turn engine switch and route notice card as native thread start', async () => {
     insertSession();

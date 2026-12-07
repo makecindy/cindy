@@ -56,12 +56,18 @@ export function RowDetailLink({ name, label, onOpen, marker, className }: {
 }
 
 /** 一行里的供应商名字：有详情时是一个带箭头的文字按钮，没有时就是名字本身。 */
-export function ProviderLink({ source, name, className }: { source: ProviderSourceRef; name: string; className?: string }) {
+export function ProviderLink({ source, name, ariaName, className }: {
+  source: ProviderSourceRef;
+  name: string;
+  /** 可选：读屏用的完整来源名称（当视觉标题已省略同路由品牌前缀时补全上下文）。 */
+  ariaName?: string;
+  className?: string;
+}) {
   const { t } = useTranslation();
   const open = useProviderOpen(source);
   if (!open) return <>{name}</>;
   return (
-    <RowDetailLink name={name} label={t('modelGroups.overview.openProvider', { name })} onOpen={open} className={className}
+    <RowDetailLink name={name} label={t('modelGroups.overview.openProvider', { name: ariaName ?? name })} onOpen={open} className={className}
       marker={{ 'data-provider-link': source.providerId }} />
   );
 }

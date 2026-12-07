@@ -413,6 +413,17 @@ describe('assertShareImageReadableSize', () => {
 });
 
 describe('expandScrollableBlocks', () => {
+  it('sizes an offscreen user tile from the image first decoded in the export clone', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<span data-user-image-tile style="height:104px;width:139px"><img></span>';
+    const img = root.querySelector('img')!;
+    Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 2000 } });
+    expandScrollableBlocks(root);
+    expect(img.parentElement!.style.width).toBe('73px');
+    expect(img.style.objectPosition).toBe('top');
+    expect(img.style.objectFit).toBe('cover');
+  });
+
   function withSize(
     el: HTMLElement,
     size: { scrollWidth: number; clientWidth: number; scrollHeight: number; clientHeight: number },

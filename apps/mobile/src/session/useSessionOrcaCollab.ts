@@ -18,10 +18,14 @@ import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
   buildOrcaEnableOptions,
+  buildOrcaWorkerUpdatePatch,
   convergeOrcaWorkerModel,
   createOrcaWorker,
   describeOrcaError,
+  dispatchOrcaWorkerTask,
+  idleOrcaWorker,
   isOrcaAmbiguousTimeout,
+  isOrcaDispatchOutcomeUnconfirmed,
   isOrcaUnsupportedError,
   parseOrcaExecutionDevices,
   narrowOrcaWorkerProvider,
@@ -34,6 +38,8 @@ import {
   orcaWorkerDisplayName,
   orcaWorkerStatusLabel,
   readOrcaCollabEntryStatus,
+  resolveOrcaDispatchSnapshotBeforeMs,
+  updateOrcaWorker,
   type OrcaCollabEntryStatus,
   type OrcaTeamWorker,
   type OrcaWorkerAgentKind,
@@ -41,6 +47,9 @@ import {
   type OrcaWorkerPermissionMode,
 } from '@/session/orcaTeam';
 import {
+  isFullAccessLeadPermissionMode,
+  normalizeOrcaWorkerLabel,
+  normalizeOrcaWorkerRole,
   orcaWorkerTaskAfterRoleChange,
   parseOrcaCollaborationSettings,
   parseOrcaTeamWorkers,
@@ -64,10 +73,14 @@ import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 import {
   defaultOrcaWorkerCreationPrefs,
   hasLoadedOrcaWorkerCreationPrefs,
+  isMobileWorkerBuiltInSelection,
+  isMobileWorkerModelGroupSelection,
+  isMobileWorkerPluginEngineSelection,
   mergeOrcaWorkerChoice,
   readOrcaWorkerCreationPrefs,
   rememberOrcaWorkerChoice,
   type OrcaWorkerCreationPrefs,
+  type OrcaWorkerModelSelection,
 } from '@/session/orcaWorkerPrefs';
 import {
   remoteSessionStore,
@@ -78,7 +91,12 @@ import {
 import { writeGuardFields } from '@/session/swipeRowRegistry';
 import { i18n } from '@/i18n';
 import { useTranslation } from 'react-i18next';
-import { useHostModelGroupPickerOptions, useHostModelGroupsState } from '@/session/hostModelGroups';
+import {
+  buildDraftModelGroupQuickEffort,
+  hostModelGroupRowEffort,
+  useHostModelGroupPickerOptions,
+  useHostModelGroupsState,
+} from '@/session/hostModelGroups';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
@@ -93,7 +111,19 @@ import type { RemoteSession } from '@/session/types';
 import { useOrcaWorkerDirectoryPicker } from './useOrcaWorkerDirectoryPicker';
 import { confirmFullAccessChange } from './fullAccessConfirmation';
 
-export type CollabSheetView = 'collab' | 'collab-create';
+export type CollabSheetView =
+  | 'collab'
+  | 'collab-create'
+  | 'collab-worker'
+  | 'collab-dispatch'
+  | 'collab-edit';
+
+export interface OrcaWorkerEditDraft {
+  role: string;
+  customRoleMode: boolean;
+  label: string;
+  baseline: { role: string; label: string };
+}
 
 const ALL_AGENTS: readonly OrcaWorkerAgentKind[] = ['claude-code', 'codex', 'pi'];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
@@ -305,6 +335,53 @@ export function useOrcaWorkerLeadSessionId(params: {
  *    (orcaWorkerPrefs)，这是给旧电脑留的兼容。
  *  - 一时读不到(连不上、账号切换中)：按首次默认值打开，不改用手机上的记忆。
  */
+/** 当前主任务（Lead）正在使用的模型配置；在尚无上次 Worker 模型记忆时作为默认模型。 */
+export interface OrcaWorkerLeadModelDefault {
+  agent: OrcaWorkerFormValue['agent'];
+  model: string;
+  effort?: string | null;
+  fast?: boolean | 'ultrafast';
+  providerId?: string | null;
+  modelGroup?: { id: string; name?: string; isSourceRoute?: boolean } | null;
+}
+
+function canFollowBuiltInLeadAgent(
+  agent: OrcaWorkerAgentKind,
+  hostAgents: readonly OrcaWorkerAgentKind[],
+  leadAgentDeviceId: string | null,
+): boolean {
+  return !!leadAgentDeviceId || hostAgents.length === 0 || hostAgents.includes(agent);
+}
+
+export function orcaLeadModelDefaultFromSession(
+  session: RemoteSession | null | undefined,
+): OrcaWorkerLeadModelDefault | null {
+  if (!session) return null;
+  const agent: OrcaWorkerFormValue['agent'] =
+    session.agentKind === 'codex' ? 'codex'
+    : session.agentKind === 'pi' ? 'pi'
+    : session.agentKind === 'acp' ? 'acp'
+    : 'claude-code';
+  const model = typeof session.model === 'string' ? session.model.trim() : '';
+  const binding = session.modelGroupBinding;
+  const modelGroup = binding?.selection?.type === 'route' && !binding.selection.deviceId && binding.selection.id.trim()
+    ? {
+        id: binding.selection.id.trim(),
+        name: binding.routeName?.trim() || binding.selection.id.trim(),
+        ...(binding.isSourceRoute ? { isSourceRoute: true } : {}),
+      }
+    : null;
+  if (!model && !modelGroup) return null;
+  return {
+    agent,
+    model,
+    effort: typeof session.effort === 'string' && session.effort ? session.effort : null,
+    fast: session.fastMode === 'ultrafast' ? 'ultrafast' : session.fastMode === true,
+    providerId: typeof session.providerId === 'string' && session.providerId.trim() ? session.providerId.trim() : null,
+    ...(modelGroup ? { modelGroup } : {}),
+  };
+}
+
 export function useOrcaWorkerForm(params: {
   maker: MobileMakerTransport;
   executionDevicesEnabled?: boolean;
@@ -319,6 +396,10 @@ export function useOrcaWorkerForm(params: {
   connectionEpoch?: number;
   /** Lead 的 Agent 所在电脑(远程供应商)；null / 缺省 = 任务所在电脑。Worker 默认跟它。 */
   leadAgentDeviceId?: string | null;
+  /** Lead 当前权限档；为 `bypassPermissions` 时弹窗默认完全访问，不沿用历史上的 `auto` 偏好。 */
+  leadPermissionMode?: string | null;
+  /** Lead 当前模型配置；尚无上次 Worker 模型记忆时默认跟随它。 */
+  leadModel?: OrcaWorkerLeadModelDefault | null;
   /**
    * 被控电脑支持给 Worker 单独选 Agent 所在电脑(supportsOrcaWorkerAgentDevice)：表单带上位置，
    * 模型选择器列出其他电脑与分享的供应商。不支持时不发送，Worker 跟 Lead。
@@ -337,9 +418,14 @@ export function useOrcaWorkerForm(params: {
   const { t } = useTranslation();
   const leadAgentDeviceIdRef = useRef(params.leadAgentDeviceId ?? null);
   leadAgentDeviceIdRef.current = params.leadAgentDeviceId ?? null;
+  const leadModelRef = useRef(params.leadModel ?? null);
+  leadModelRef.current = params.leadModel ?? null;
+  const leadModelActiveRef = useRef(false);
   const agentLocationSelectableRef = useRef(params.agentLocationSelectable === true);
   const leadLocationSelectableRef = useRef(params.agentLocationSelectable === true);
   leadLocationSelectableRef.current = params.agentLocationSelectable === true;
+  const modelGroupSelectableRef = useRef(params.modelGroupSelectable === true);
+  modelGroupSelectableRef.current = params.modelGroupSelectable === true;
   /**
    * 复位时 Worker 的 Agent 位置：跟 Lead。Lead 在另一台电脑时本机记忆的模型属于别的目录，
    * 模型回到「默认」交给被控端按那台的目录解析(与桌面不指定模型时同口径)。
@@ -438,8 +524,20 @@ export function useOrcaWorkerForm(params: {
   const [restoringPermission, setRestoringPermission] = useState(false);
   const resettingPermission = useRef(false);
   const permissionState = permissionPreference?.scope === permissionScope ? permissionPreference.value : null;
+  const leadFullAccess = isFullAccessLeadPermissionMode(params.leadPermissionMode)
+    && permissionState?.followsLeadPermissionDefault === true;
+  const leadFullAccessRef = useRef(leadFullAccess);
+  leadFullAccessRef.current = leadFullAccess;
   const displayedForm = useMemo(() => {
-    if (!permissionState || permissionChosen) return form;
+    if (permissionChosen) return form;
+    if (leadFullAccess) {
+      return {
+        ...form,
+        permissionMode: 'bypassPermissions' as const,
+        followPermissionDefault: true,
+      };
+    }
+    if (!permissionState) return form;
     const rememberedRoleMode = roleEntries?.find(entry => entry.role === form.role)?.permission;
     const override = permissionState.override;
     return {
@@ -447,7 +545,7 @@ export function useOrcaWorkerForm(params: {
       permissionMode: override === null ? permissionState.defaultMode : rememberedRoleMode ?? override,
       followPermissionDefault: override === null,
     };
-  }, [form, permissionChosen, permissionState, roleEntries]);
+  }, [form, leadFullAccess, permissionChosen, permissionState, roleEntries]);
 
   useEffect(() => {
     if (!active || sshRemote || !prefsScope || !maker.orca?.workerPermissionPreference) return;
@@ -544,7 +642,8 @@ export function useOrcaWorkerForm(params: {
         }
         if (generation !== convergeGenRef.current || makerRef.current !== source) return;
         // Agent 在另一台电脑(远程供应商)时模型属于那台的目录，不按被控电脑的能力收敛。
-        setForm((current) => (current.agent === agent && !current.modelSelectionExplicit && !orcaWorkerAgentElsewhere(current)
+        setForm((current) => (current.agent === agent && !current.modelSelectionExplicit
+          && !orcaWorkerAgentElsewhere(current, leadAgentDeviceIdRef.current)
           ? { ...current, model: convergeOrcaWorkerModel(current.model, capabilities) }
           : current));
       })
@@ -569,10 +668,19 @@ export function useOrcaWorkerForm(params: {
     value: Pick<OrcaWorkerFormValue, 'executionDeviceId'>,
     entry: OrcaWorkerRoleEntry | undefined,
   ): boolean => {
-    const route = entry?.model;
-    if (!route || sshRemote || value.executionDeviceId) return false;
-    return leadLocationSelectableRef.current || route.agentDeviceId === leadAgentDeviceIdRef.current;
-  }, [sshRemote]);
+    if (!entry || sshRemote || value.executionDeviceId) return false;
+    if (entry.pluginEngine) {
+      return !!taskHostDeviceId
+        && (leadLocationSelectableRef.current || entry.pluginEngine.agentDeviceId === leadAgentDeviceIdRef.current);
+    }
+    if (entry.model) {
+      return leadLocationSelectableRef.current || entry.model.agentDeviceId === leadAgentDeviceIdRef.current;
+    }
+    if (entry.modelGroup) {
+      return modelGroupSelectableRef.current;
+    }
+    return false;
+  }, [sshRemote, taskHostDeviceId]);
 
   /**
    * 表单落到某个角色上(null = 一个角色都不剩，进入添加角色)：角色、它的任务，以及它记的权限和
@@ -590,17 +698,45 @@ export function useOrcaWorkerForm(params: {
       ...value,
       role,
       initialTask,
-      ...(entry?.permission ? { permissionMode: entry.permission } : {}),
+      ...(entry?.permission && !leadFullAccessRef.current ? { permissionMode: entry.permission } : {}),
     };
-    const route = entry?.model;
-    if (!route || !roleRouteApplies(next, entry)) return next;
-    return {
-      ...next,
-      agent: route.agent,
-      modelSelectionExplicit: true,
-      model: { id: route.model, providerId: route.providerId, effort: route.effort || null, fast: route.fast },
-      agentDeviceId: leadLocationSelectableRef.current ? route.agentDeviceId : undefined,
-    };
+    if (!entry || !roleRouteApplies(next, entry)) return next;
+    if (entry.pluginEngine) {
+      const pe = entry.pluginEngine;
+      return {
+        ...next,
+        agent: 'acp',
+        modelSelectionExplicit: true,
+        model: { id: pe.model, providerId: pe.providerId, effort: pe.effort ?? null, fast: false },
+        modelGroup: pe.modelGroup && modelGroupSelectableRef.current
+          ? { id: pe.modelGroup, name: pe.modelGroup }
+          : undefined,
+        agentDeviceId: leadLocationSelectableRef.current ? pe.agentDeviceId : undefined,
+      };
+    }
+    if (entry.model) {
+      const route = entry.model;
+      return {
+        ...next,
+        agent: route.agent,
+        modelSelectionExplicit: true,
+        model: { id: route.model, providerId: route.providerId, effort: route.effort || null, fast: route.fast },
+        modelGroup: route.modelGroup && modelGroupSelectableRef.current
+          ? { id: route.modelGroup, name: route.modelGroup }
+          : undefined,
+        agentDeviceId: leadLocationSelectableRef.current ? route.agentDeviceId : undefined,
+      };
+    }
+    if (entry.modelGroup) {
+      return {
+        ...next,
+        agent: next.agent === 'acp' ? (agentsRef.current[0] ?? 'claude-code') : next.agent,
+        model: null,
+        modelSelectionExplicit: true,
+        modelGroup: { id: entry.modelGroup, name: entry.modelGroup },
+      };
+    }
+    return next;
   }, [roleRouteApplies]);
 
   /** 带回的是一条手动选定的完整路线：和在选择器里选模型一样，作废在途的能力收敛。 */
@@ -611,30 +747,119 @@ export function useOrcaWorkerForm(params: {
   ) => {
     if (role === null || !roleRouteApplies(value, entries.find((item) => item.role === role))) return;
     agentChosenRef.current = true;
+    leadModelActiveRef.current = false;
     convergeGenRef.current += 1;
   }, [roleRouteApplies]);
 
   /**
    * 按一份「上次选择」重建表单(上次的 Agent 不在当前电脑上时取第一个可用 Agent)，并落到角色清单
-   * 的第一个角色上：带出它的任务，以及它记的权限和模型(优先于这份「上次选择」)。
+   * 的第一个角色上：带出它的任务，以及它记的权限和模型(优先于这份「上次选择」)；
+   * 尚无上次 Worker 模型记忆时，默认跟随当前主任务的模型。
    */
   const applyPrefs = useCallback((prefs: OrcaWorkerCreationPrefs) => {
     const selection = !sshRemote && taskHostDeviceId ? prefs.modelSelectionByHost?.[taskHostDeviceId] : undefined;
     const available = agentsRef.current;
-    const agent = selection?.agent ?? (available.includes(prefs.lastAgent) ? prefs.lastAgent : available[0] ?? prefs.lastAgent);
-    agentChosenRef.current = !!selection;
+    const fallbackAgent = available.includes(prefs.lastAgent) ? prefs.lastAgent : available[0] ?? prefs.lastAgent;
     const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
     const role = entries[0]?.role ?? null;
     setCustomRoleMode(role === null);
+    let base: OrcaWorkerFormValue;
+    leadModelActiveRef.current = false;
+    // 旧端不支持单独选位置时：与 Lead 同位置记成 undefined（避免发送 agentDeviceId 被能力检查拒掉），
+    // 不同位置保留原值交由 valid fail-closed 阻断提交。
+    const savedAgentDeviceId = (deviceId: string | null): string | null | undefined =>
+      leadLocationSelectableRef.current
+        ? deviceId
+        : deviceId === leadAgentDeviceIdRef.current
+          ? undefined
+          : deviceId;
+    if (selection && isMobileWorkerPluginEngineSelection(selection)) {
+      agentChosenRef.current = true;
+      base = {
+        ...orcaWorkerFormFromPrefs(prefs, fallbackAgent),
+        agent: 'acp',
+        model: selection.model,
+        modelGroup: selection.modelGroup && modelGroupSelectableRef.current
+          ? { id: selection.modelGroup, name: selection.modelGroup }
+          : undefined,
+        modelSelectionExplicit: true,
+        agentDeviceId: savedAgentDeviceId(selection.agentDeviceId),
+      };
+    } else if (selection && isMobileWorkerModelGroupSelection(selection) && modelGroupSelectableRef.current) {
+      agentChosenRef.current = true;
+      base = {
+        ...orcaWorkerFormFromPrefs(prefs, fallbackAgent),
+        model: null,
+        modelGroup: { id: selection.modelGroup, name: selection.modelGroup },
+        modelSelectionExplicit: true,
+      };
+    } else if (selection && isMobileWorkerBuiltInSelection(selection)) {
+      agentChosenRef.current = true;
+      base = {
+        ...orcaWorkerFormFromPrefs(prefs, selection.agent),
+        agent: selection.agent,
+        agentDeviceId: savedAgentDeviceId(selection.agentDeviceId),
+        model: selection.model,
+        modelGroup: selection.modelGroup && modelGroupSelectableRef.current
+          ? { id: selection.modelGroup, name: selection.modelGroup }
+          : undefined,
+        modelSelectionExplicit: true,
+      };
+    } else if (leadModelRef.current) {
+      const lead = leadModelRef.current;
+      const leadLocation = leadAgentDeviceIdRef.current;
+      agentChosenRef.current = false;
+      if (lead.modelGroup && !lead.modelGroup.isSourceRoute && !sshRemote && modelGroupSelectableRef.current) {
+        leadModelActiveRef.current = true;
+        base = {
+          ...withLeadLocation(orcaWorkerFormFromPrefs(prefs, fallbackAgent)),
+          model: null,
+          modelGroup: { id: lead.modelGroup.id, name: lead.modelGroup.name ?? lead.modelGroup.id },
+          modelSelectionExplicit: false,
+        };
+      } else if (lead.agent === 'acp' && !sshRemote && !!taskHostDeviceId && lead.providerId && lead.model) {
+        leadModelActiveRef.current = true;
+        base = {
+          ...orcaWorkerFormFromPrefs(prefs, fallbackAgent),
+          agent: 'acp',
+          model: { id: lead.model, providerId: lead.providerId, effort: lead.effort ?? null, fast: false },
+          modelGroup: lead.modelGroup?.isSourceRoute && !sshRemote && modelGroupSelectableRef.current
+            ? { id: lead.modelGroup.id, name: lead.modelGroup.name ?? lead.modelGroup.id }
+            : undefined,
+          modelSelectionExplicit: false,
+          agentDeviceId: leadLocationSelectableRef.current ? leadLocation : undefined,
+        };
+      } else if (lead.agent !== 'acp' && lead.model && canFollowBuiltInLeadAgent(lead.agent, available, leadLocation)) {
+        leadModelActiveRef.current = true;
+        base = {
+          ...orcaWorkerFormFromPrefs(prefs, lead.agent),
+          agent: lead.agent,
+          model: {
+            id: lead.model,
+            providerId: lead.providerId ?? null,
+            effort: lead.effort ?? null,
+            fast: lead.fast ?? false,
+          },
+          modelGroup: lead.modelGroup?.isSourceRoute && !sshRemote && modelGroupSelectableRef.current
+            ? { id: lead.modelGroup.id, name: lead.modelGroup.name ?? lead.modelGroup.id }
+            : undefined,
+          modelSelectionExplicit: false,
+          agentDeviceId: leadLocationSelectableRef.current ? leadLocation : undefined,
+        };
+      } else {
+        base = withLeadLocation(orcaWorkerFormFromPrefs(prefs, fallbackAgent));
+      }
+    } else {
+      agentChosenRef.current = false;
+      base = withLeadLocation(orcaWorkerFormFromPrefs(prefs, fallbackAgent));
+    }
     // 刚由记忆构造的表单没有选运行设备。
     settleRoleRoute({}, role, entries);
-    setForm(withRole(selection ? {
-      ...orcaWorkerFormFromPrefs(prefs, agent),
-      ...selection,
-      modelSelectionExplicit: true,
-    } : withLeadLocation(orcaWorkerFormFromPrefs(prefs, agent)), role, entries,
-    role === null ? '' : defaultRoleTask(role, entries)));
-    converge(agent);
+    const nextForm = withRole(base, role, entries, role === null ? '' : defaultRoleTask(role, entries));
+    setForm(nextForm);
+    if (nextForm.agent !== 'acp' && !(nextForm.modelGroup && !nextForm.model)) {
+      converge(nextForm.agent);
+    }
   }, [converge, defaultRoleTask, settleRoleRoute, sshRemote, taskHostDeviceId, withLeadLocation, withRole]);
 
   /** 旧电脑：按手机本地的旧记忆重建表单；预读还没完成(刚登录就打开)时读完后在没动过的表单上补一次。 */
@@ -698,7 +923,7 @@ export function useOrcaWorkerForm(params: {
     if (next === null ? adding : !adding && next === formRef.current.role) return;
     touchedRef.current = true;
     const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
-    if (entries.some(entry => entry.role === next && entry.permission)) setPermissionChosen(true);
+    if (!leadFullAccessRef.current && entries.some(entry => entry.role === next && entry.permission)) setPermissionChosen(true);
     const previousDefault = adding ? '' : defaultRoleTask(formRef.current.role, entries);
     const nextDefault = next === null ? '' : defaultRoleTask(next, entries);
     setCustomRoleMode(next === null);
@@ -772,10 +997,17 @@ export function useOrcaWorkerForm(params: {
         // 目标 Agent:用户明确选过就尊重其选择;否则按记忆的上次 Agent(复位时可能因列表
         // 还是乐观 / 上一台电脑的而落在别的 Agent 上)。不在这台电脑上时取第一个可用。
         // 记住的路线由其所属电脑校验，不能被任务电脑的 Agent 列表改写。
-        if (formRef.current.modelSelectionExplicit || formRef.current.agent === 'acp' || orcaWorkerAgentElsewhere(formRef.current)) return;
+        if (
+          formRef.current.modelSelectionExplicit
+          || formRef.current.agent === 'acp'
+          || (formRef.current.modelGroup && !formRef.current.model)
+          || orcaWorkerAgentElsewhere(formRef.current, leadAgentDeviceIdRef.current)
+        ) return;
         const current = formRef.current.agent;
         const remembered = currentPrefs().lastAgent;
-        const wanted = !agentChosenRef.current && next.includes(remembered) ? remembered : current;
+        const wanted = !agentChosenRef.current && !leadModelActiveRef.current && next.includes(remembered)
+          ? remembered
+          : current;
         if (wanted === current && next.includes(current)) {
           converge(current);
           return;
@@ -785,6 +1017,7 @@ export function useOrcaWorkerForm(params: {
         setForm((value) => ({
           ...value,
           agent: switched,
+          modelGroup: undefined,
           // 本机记忆的模型只属于被控电脑的目录；Agent 在另一台电脑时回到「默认」。
           model: orcaWorkerAgentElsewhere(value)
             ? null
@@ -829,6 +1062,7 @@ export function useOrcaWorkerForm(params: {
     if (formRef.current.agent === agent) return;
     touchedRef.current = true;
     agentChosenRef.current = true;
+    leadModelActiveRef.current = false;
     const remembered = currentPrefs().agents[agent];
     setForm((current) => ({
       ...current,
@@ -850,24 +1084,49 @@ export function useOrcaWorkerForm(params: {
    * 才按旧办法记在手机本地(读—合并—写由 rememberOrcaWorkerChoice 一处完成)。
    */
   const remember = useCallback((choice: OrcaWorkerFormValue) => {
-    // 插件引擎 Worker 不读写内置 Worker 偏好或角色模型路线（对齐 Desktop orcaWorkerCreationService）。
-    if (choice.agent === 'acp') return;
     if (prefsScopeRef.current !== prefsScope || hostRef.current !== taskHostDeviceId) return;
-    const builtInAgent: OrcaWorkerAgentKind = choice.agent;
+    const hostCatalog = !sshRemote && !choice.executionDeviceId;
+    const explicit = choice.modelSelectionExplicit === true;
+    const fallbackBuiltInAgent: OrcaWorkerAgentKind =
+      choice.agent === 'acp' ? currentPrefs().lastAgent : choice.agent;
     // 未指定位置时按 Lead 的实际位置记忆，不能把旧端跟随远程 Lead 的模型写进本机旧槽。
     const agentDeviceId = choice.agentDeviceId === undefined ? leadAgentDeviceIdRef.current : choice.agentDeviceId;
+    const isCustomModelGroup = choice.agent !== 'acp' && !!choice.modelGroup && !choice.model;
+    const selection: OrcaWorkerModelSelection | null | undefined = !hostCatalog || !taskHostDeviceId
+      ? undefined
+      : choice.agent === 'acp'
+        ? (explicit && choice.model?.providerId
+            ? {
+                agent: 'acp' as const,
+                agentDeviceId,
+                model: {
+                  id: choice.model.id,
+                  providerId: choice.model.providerId,
+                  effort: choice.model.effort ?? null,
+                  fast: false as const,
+                },
+                ...(choice.modelGroup ? { modelGroup: choice.modelGroup.id } : {}),
+              }
+            : undefined)
+        : isCustomModelGroup
+          ? (explicit && choice.modelGroup ? { kind: 'model-group' as const, modelGroup: choice.modelGroup.id } : undefined)
+          : (explicit && choice.model
+              ? {
+                  agent: choice.agent,
+                  agentDeviceId,
+                  model: choice.model,
+                  ...(choice.modelGroup ? { modelGroup: choice.modelGroup.id } : {}),
+                }
+              : null);
     // 完整路线按任务电脑隔离，运行设备与 SSH 不进入这份记忆。
     const submitted = {
       ...choice,
-      agent: builtInAgent,
-      model: agentDeviceId !== null || choice.executionDeviceId ? null : choice.model,
-      ...(!sshRemote && taskHostDeviceId && !choice.executionDeviceId ? {
-        taskHostDeviceId,
-        // 切 Agent 自动带出的模型仍按目录收敛；成功提交后不能再恢复上一条完整路线。
-        selection: choice.modelSelectionExplicit && choice.model
-          ? { agent: builtInAgent, agentDeviceId, model: choice.model }
-          : null,
-      } : {}),
+      agent: fallbackBuiltInAgent,
+      keepBuiltInPrefs: choice.agent === 'acp' || isCustomModelGroup,
+      model: choice.agent === 'acp' || isCustomModelGroup || agentDeviceId !== null || choice.executionDeviceId
+        ? null
+        : choice.model,
+      ...(hostCatalog && taskHostDeviceId && selection !== undefined ? { taskHostDeviceId, selection } : {}),
     };
     const rememberOnPhone = () => {
       prefsRef.current = mergeOrcaWorkerChoice(prefsRef.current, submitted);
@@ -886,19 +1145,23 @@ export function useOrcaWorkerForm(params: {
     }
     const role = choice.role.trim();
     if (!role) return;
-    const mutation = orcaRoleRememberMutation({ ...choice, agent: builtInAgent, role }, {
+    const mutation = orcaRoleRememberMutation({ ...choice, role }, {
       agentDeviceId,
-      explicit: choice.modelSelectionExplicit === true,
-      hostCatalog: !sshRemote && !choice.executionDeviceId,
-      fallbackEffort: currentPrefs().agents[builtInAgent].effort,
+      explicit,
+      hostCatalog,
+      fallbackEffort: currentPrefs().agents[fallbackBuiltInAgent].effort,
+      fallbackAgent: fallbackBuiltInAgent,
     });
     const source = rolesMakerRef.current;
     if (home) {
       // 本页手头的这份跟着更新(不落盘)：马上再打开表单时不用等那台电脑读回来。
       const merged = mergeOrcaWorkerChoice(home.prefs, submitted);
       // 这次提交的来源也留在手头这份里：马上再打开表单切 Agent 时，不能退回「不指定来源」。
-      if (submitted.model) {
-        merged.agents[builtInAgent] = { ...merged.agents[builtInAgent], providerId: choice.model?.providerId ?? null };
+      if (choice.agent !== 'acp' && !isCustomModelGroup && submitted.model) {
+        merged.agents[fallbackBuiltInAgent] = {
+          ...merged.agents[fallbackBuiltInAgent],
+          providerId: choice.model?.providerId ?? null,
+        };
       }
       memoryHomeRef.current = { ...home, prefs: merged };
       const entries = withRememberedOrcaRole(roleEntriesRef.current ?? [], mutation);
@@ -941,7 +1204,11 @@ export function useOrcaWorkerForm(params: {
   const changePermission = useCallback((mode: OrcaWorkerPermissionMode) => {
     touchedRef.current = true;
     setPermissionChosen(true);
-    setForm((current) => ({ ...current, permissionMode: mode, followPermissionDefault: false }));
+    setForm((current) => ({
+      ...current,
+      permissionMode: mode,
+      followPermissionDefault: false,
+    }));
   }, []);
   const restoreDefaultPermission = async () => {
     if (!permissionState || displayedForm.followPermissionDefault || resettingPermission.current) return;
@@ -993,6 +1260,7 @@ export function useOrcaWorkerForm(params: {
     if (source !== undefined && formRef.current.executionDeviceId && !agentLocationSelectableRef.current) return false;
     touchedRef.current = true;
     agentChosenRef.current = true;
+    leadModelActiveRef.current = false;
     convergeGenRef.current += 1;
     setForm((current) => ({
       ...current,
@@ -1018,27 +1286,119 @@ export function useOrcaWorkerForm(params: {
   const { payload: rawHostGroupsPayload, unsupported: rawHostGroupsUnsupported } = useHostModelGroupsState(
     form.executionDeviceId ?? taskHostDeviceId,
     executionMaker,
-    modelGroupsAllowed && modelPickerOpen,
+    modelGroupsAllowed && (modelPickerOpen || (active && !!form.modelGroup)),
   );
   const hostGroupsPayload = modelGroupsAllowed ? rawHostGroupsPayload : null;
   const hostGroupsUnsupported = modelGroupsAllowed ? rawHostGroupsUnsupported : false;
   const hostGroups = hostGroupsPayload?.groups ?? null;
-  const selectGroup = useCallback((id: string) => {
+  // 从电脑记忆带回的路由只有 id，读到目录后补全展示名；若合并来源路由已失效则仅摘掉外层合并标记，
+  // 跟随 Lead 带来的自定义智能路由失效时自动回退到 Lead 的具体模型。
+  useEffect(() => {
+    const activeGroup = form.modelGroup;
+    if (!activeGroup || !hostGroupsPayload) return;
+    const matched = hostGroupsPayload.groups.find((item) => item.id === activeGroup.id)
+      ?? hostGroupsPayload.expandedRoutes.find((item) => item.id === activeGroup.id);
+    if (matched) {
+      if (matched.name && matched.name !== activeGroup.name) {
+        setForm((current) => (current.modelGroup?.id === activeGroup.id
+          ? { ...current, modelGroup: { ...current.modelGroup, name: matched.name } }
+          : current));
+      }
+      return;
+    }
+    if (form.model) {
+      setForm((current) => (current.modelGroup?.id === activeGroup.id
+        ? { ...current, modelGroup: undefined }
+        : current));
+      return;
+    }
+    if (leadModelActiveRef.current) {
+      const lead = leadModelRef.current;
+      const available = agentsRef.current;
+      if (lead?.agent === 'acp' && !sshRemote && !!taskHostDeviceId && lead.providerId && lead.model) {
+        setForm((current) => ({
+          ...current,
+          agent: 'acp',
+          model: { id: lead.model, providerId: lead.providerId!, effort: lead.effort ?? null, fast: false },
+          modelGroup: undefined,
+        }));
+      } else if (lead && lead.agent !== 'acp' && lead.model && canFollowBuiltInLeadAgent(lead.agent, available, leadAgentDeviceIdRef.current)) {
+        setForm((current) => ({
+          ...current,
+          agent: lead.agent,
+          model: {
+            id: lead.model,
+            providerId: lead.providerId ?? null,
+            effort: lead.effort ?? null,
+            fast: lead.fast ?? false,
+          },
+          modelGroup: undefined,
+        }));
+        converge(lead.agent);
+      } else {
+        const prefs = currentPrefs();
+        const fallbackAgent = available.includes(prefs.lastAgent) ? prefs.lastAgent : available[0] ?? prefs.lastAgent;
+        const fallback = withLeadLocation(orcaWorkerFormFromPrefs(prefs, fallbackAgent));
+        setForm((current) => ({
+          ...current,
+          agent: fallback.agent,
+          model: fallback.model,
+          modelGroup: undefined,
+        }));
+        converge(fallbackAgent);
+      }
+    }
+  }, [converge, currentPrefs, form.model, form.modelGroup, hostGroupsPayload, sshRemote, taskHostDeviceId, withLeadLocation]);
+  // 打开表单后 Lead 模型信息若稍晚到达且用户尚未改动过、也没有宿主记忆锁定，同步跟随 Lead。
+  useEffect(() => {
+    if (!active || touchedRef.current || agentChosenRef.current || formRef.current.modelSelectionExplicit) return;
+    if (!params.leadModel) return;
+    const prefs = currentPrefs();
+    const hasSavedSelection = !sshRemote && !!taskHostDeviceId && !!prefs.modelSelectionByHost?.[taskHostDeviceId];
+    if (hasSavedSelection) return;
+    const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
+    const currentRoleEntry = entries.find((item) => item.role === formRef.current.role);
+    if (roleRouteApplies(formRef.current, currentRoleEntry)) return;
+    applyPrefs(prefs);
+  }, [
+    active,
+    applyPrefs,
+    currentPrefs,
+    params.leadModel?.agent,
+    params.leadModel?.effort,
+    params.leadModel?.fast,
+    params.leadModel?.model,
+    params.leadModel?.modelGroup?.id,
+    params.leadModel?.modelGroup?.isSourceRoute,
+    params.leadModel?.modelGroup?.name,
+    params.leadModel?.providerId,
+    roleRouteApplies,
+    sshRemote,
+    taskHostDeviceId,
+  ]);
+  // 被控电脑的 supportsOrcaWorkerModelGroup 能力晚一步就绪时，若用户尚未改动表单，补恢复一次记忆/Lead。
+  const prevModelGroupSelectableRef = useRef(params.modelGroupSelectable === true);
+  useEffect(() => {
+    const enabled = params.modelGroupSelectable === true;
+    const becameEnabled = !prevModelGroupSelectableRef.current && enabled;
+    prevModelGroupSelectableRef.current = enabled;
+    if (!becameEnabled || !active || touchedRef.current) return;
+    applyPrefs(currentPrefs());
+  }, [active, applyPrefs, currentPrefs, params.modelGroupSelectable]);
+  const selectGroup = useCallback((id: string, effort?: string) => {
     const group = hostGroups?.find((item) => item.id === id);
     if (!group) return false;
     touchedRef.current = true;
+    agentChosenRef.current = true;
+    leadModelActiveRef.current = false;
     convergeGenRef.current += 1;
     setForm((current) => ({
       ...current,
-      // 插件引擎不支持模型组：先选插件引擎再切到模型组时回到内置 Agent 并清除插件模型，避免被控端拒绝创建。
-      ...(current.agent === 'acp'
-        ? {
-            agent: agentsRef.current[0] ?? 'claude-code',
-            model: null,
-            modelSelectionExplicit: false,
-          }
-        : {}),
-      modelGroup: { id, name: group.name },
+      // 选自定义智能路由时不再保留旧的具体模型，由宿主按路由解析；提交时按自定义路由记忆。
+      agent: current.agent === 'acp' ? (agentsRef.current[0] ?? 'claude-code') : current.agent,
+      model: null,
+      modelSelectionExplicit: true,
+      modelGroup: { id, name: group.name, ...(effort ? { effort } : {}) },
     }));
     return true;
   }, [hostGroups]);
@@ -1048,30 +1408,48 @@ export function useOrcaWorkerForm(params: {
       return;
     }
     const expanded = hostGroupsPayload?.expandedRoutes.find((item) => item.id === routeId);
+    touchedRef.current = true;
+    leadModelActiveRef.current = false;
     setForm((current) => ({
       ...current,
-      // 与 Desktop CreateWorkerPopover 保持一致：附加合并路由时从插件引擎回到内置 Agent，由宿主按路由解析。
-      ...(current.agent === 'acp'
-        ? {
-            agent: agentsRef.current[0] ?? 'claude-code',
-            model: null,
-            modelSelectionExplicit: false,
-          }
-        : {}),
+      // 合并来源路由挂在刚选中的具体模型（内置或插件引擎）外层，不清空当前插件引擎。
+      modelSelectionExplicit: true,
       modelGroup: { id: routeId, name: expanded?.name ?? routeId },
     }));
   }, [hostGroupsPayload]);
-  const activeCustomModelGroupId = form.modelGroup && hostGroups?.some((item) => item.id === form.modelGroup!.id)
-    ? form.modelGroup.id
-    : null;
+  const activeCustomModelGroup = useMemo(
+    () => (form.modelGroup ? (hostGroups?.find((item) => item.id === form.modelGroup!.id) ?? null) : null),
+    [form.modelGroup, hostGroups],
+  );
+  const activeCustomModelGroupId = activeCustomModelGroup?.id ?? null;
+  // 与新任务同一口径：胶囊写给 Worker 定的档，否则路由默认档；不写「自定义」。
+  const workerModelGroupQuickEffort = useMemo(() => {
+    if (!activeCustomModelGroup) return null;
+    return buildDraftModelGroupQuickEffort(activeCustomModelGroup, form.modelGroup?.effort ?? null, t, (effort) => {
+      touchedRef.current = true;
+      convergeGenRef.current += 1;
+      setForm((current) => (
+        current.modelGroup
+          ? { ...current, modelGroup: { id: current.modelGroup.id, name: current.modelGroup.name, ...(effort ? { effort } : {}) } }
+          : current
+      ));
+    });
+  }, [activeCustomModelGroup, form.modelGroup?.effort, t]);
+  const workerModelGroupRowEffort = useMemo(
+    () => hostModelGroupRowEffort(hostGroups, t('models.modelGroups.picker.draftEffortHint'), (id, effort) => selectGroup(id, effort)),
+    [hostGroups, selectGroup, t],
+  );
   const modelGroupsExtra = useMemo(() => (modelGroupsAllowed
     ? {
+        quickEffort: workerModelGroupQuickEffort,
+        rowEffort: workerModelGroupRowEffort,
         sourceRoutesPayload: hostGroupsPayload,
         unsupported: hostGroupsUnsupported,
         activeRouteId: form.modelGroup?.id ?? null,
+        memberPinned: !form.modelGroup,
         onAttach: attachSourceRoute,
       }
-    : undefined), [attachSourceRoute, form.modelGroup?.id, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed]);
+    : undefined), [attachSourceRoute, form.modelGroup, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed, workerModelGroupQuickEffort, workerModelGroupRowEffort]);
   const modelGroups = useHostModelGroupPickerOptions(
     hostGroups,
     activeCustomModelGroupId,
@@ -1105,6 +1483,7 @@ export function useOrcaWorkerForm(params: {
     if (sshRemote || formRef.current.executionDeviceId || (selection.deviceId && !agentLocationSelectableRef.current)) return false;
     touchedRef.current = true;
     agentChosenRef.current = true;
+    leadModelActiveRef.current = false;
     convergeGenRef.current += 1;
     setForm((current) => ({
       ...current,
@@ -1121,6 +1500,10 @@ export function useOrcaWorkerForm(params: {
     }));
     return true;
   }, [sshRemote]);
+  const refreshPluginEngines = useCallback(() => {
+    localPluginEngines.refresh();
+    remotePluginEngines.refresh();
+  }, [localPluginEngines.refresh, remotePluginEngines.refresh]);
   const pickerPluginEngines = useMemo(() => (
     pluginEnginesAllowed && engines.length > 0
       ? {
@@ -1134,10 +1517,10 @@ export function useOrcaWorkerForm(params: {
               }
             : null,
           onSelect: selectPluginEngine,
-          onOpen: localPluginEngines.refresh,
+          onOpen: refreshPluginEngines,
         }
       : undefined
-  ), [engines, form.agent, form.model, localPluginEngines.refresh, pluginEnginesAllowed, selectedDeviceId, selectPluginEngine]);
+  ), [engines, form.agent, form.model, pluginEnginesAllowed, refreshPluginEngines, selectedDeviceId, selectPluginEngine]);
   const pickerAgents = useMemo<AgentKind[]>(() => [...agents], [agents]);
   const roles = useMemo(
     () => listedOrcaRoles(roleEntries ?? BUILTIN_ORCA_ROLE_ENTRIES, customRoleMode ? null : form.role),
@@ -1196,8 +1579,12 @@ export function useOrcaWorkerForm(params: {
     agents,
     pickerAgents,
     valid: !restoringPermission && canSubmitOrcaWorkerForm(submission)
-      && (form.agent !== 'acp' || (pluginEnginesAllowed && !!form.model?.providerId && !form.modelGroup))
-      && (!form.modelGroup || (modelGroupsAllowed && form.agent !== 'acp'))
+      && (form.agent !== 'acp' || (pluginEnginesAllowed && !!form.model?.providerId && !activeCustomModelGroupId))
+      && (!form.modelGroup || (modelGroupsAllowed && (
+        !!form.model
+        || !hostGroupsPayload
+        || hostGroupsPayload.groups.some((item) => item.id === form.modelGroup!.id)
+      )))
       && (!form.modelSelectionExplicit || workerAgentLocationSelectable
         || form.agentDeviceId === undefined || form.agentDeviceId === (form.executionDeviceId ? null : params.leadAgentDeviceId ?? null))
       && (!form.executionDeviceId || executionDevices.some((device) => device.deviceId === form.executionDeviceId && device.supported)),
@@ -1218,6 +1605,33 @@ export function useOrcaWorkerForm(params: {
       pluginEngines: pickerPluginEngines,
     },
   };
+}
+
+// 模块级记录同一 Lead->Worker 在本进程内已用过的 snapshotBeforeMs：
+// 避免用户从 Lead 进入 Worker 再返回 Lead（SessionScreen 重挂）后，二次派单撞上宿主机 runAssignmentOnce 永久去重缓存。
+const MAX_DISPATCH_SNAPSHOT_BUCKETS = 128;
+const MAX_DISPATCH_SNAPSHOTS_PER_BUCKET = 256;
+const usedDispatchSnapshotMsByWorker = new Map<string, Set<number>>();
+
+function getUsedDispatchSnapshotSet(bucketKey: string): Set<number> {
+  let used = usedDispatchSnapshotMsByWorker.get(bucketKey);
+  if (!used) {
+    if (usedDispatchSnapshotMsByWorker.size >= MAX_DISPATCH_SNAPSHOT_BUCKETS) {
+      const oldestKey = usedDispatchSnapshotMsByWorker.keys().next().value;
+      if (oldestKey !== undefined) usedDispatchSnapshotMsByWorker.delete(oldestKey);
+    }
+    used = new Set<number>();
+    usedDispatchSnapshotMsByWorker.set(bucketKey, used);
+  }
+  return used;
+}
+
+function recordUsedDispatchSnapshotMs(used: Set<number>, snapshotBeforeMs: number): void {
+  if (used.size >= MAX_DISPATCH_SNAPSHOTS_PER_BUCKET) {
+    const oldest = used.values().next().value;
+    if (oldest !== undefined) used.delete(oldest);
+  }
+  used.add(snapshotBeforeMs);
 }
 
 export function useSessionOrcaCollab(params: {
@@ -1247,14 +1661,23 @@ export function useSessionOrcaCollab(params: {
   workerAgentLocationSelectable?: boolean;
   workerModelGroupSelectable?: boolean;
   screenFocused?: boolean;
+  /** 被控电脑支持修改 Worker 身份元数据(supportsOrcaWorkerUpdate)，旧端 fail-closed 隐藏入口。 */
+  canUpdateWorker?: boolean;
+  /** 当前会话本地消息缓存页是否被截断（宿主机上仍有更早历史）。 */
+  hasOlderMessages?: boolean;
 }) {
   const { maker, deviceId, sessionId, session, prefsScope, connectionEpoch, getProviders, enabled, sheetView, sheetOpen, setSheetView, setSheetOpen, openSession } = params;
+  const hasOlderMessagesRef = useRef(params.hasOlderMessages === true);
+  hasOlderMessagesRef.current = params.hasOlderMessages === true;
   // 远端真实任务的团队在另一台电脑，不能走本机团队查询或嵌套开启协同。
-  const role = enabled && !session?.orcaRemoteLead ? session?.orcaRole ?? null : null;
+  const remoteLead = enabled ? session?.orcaRemoteLead ?? null : null;
+  const isRemoteWorker = !!remoteLead;
+  const role = enabled && !remoteLead ? session?.orcaRole ?? null : null;
   const companionLead = params.browseCompanionTeam && session?.id === sessionId && session.source === 'bot'
     && session.orcaRole === 'lead' && !session.orcaRemoteLead;
   const isLead = role === 'lead' || !!companionLead;
   const isWorker = role === 'worker';
+  const canUpdateWorker = params.canUpdateWorker === true;
   const eligible = enabled && (isLead || isOrcaCollabEligible(session));
   const team = useOrcaTeam({ maker, deviceId, leadSessionId: isLead ? sessionId : null, includeSettings: enabled, connectionEpoch });
   const workerLeadSessionId = useOrcaWorkerLeadSessionId({
@@ -1283,6 +1706,8 @@ export function useSessionOrcaCollab(params: {
     setSheetOpen,
     connectionEpoch,
     leadAgentDeviceId: session?.remoteHostId ? null : (session?.agentDeviceId ?? null),
+    leadPermissionMode: session?.permissionMode ?? null,
+    leadModel: orcaLeadModelDefaultFromSession(session),
     agentLocationSelectable: eligible && !session?.remoteHostId && params.workerAgentLocationSelectable === true,
     modelGroupSelectable: eligible && params.workerModelGroupSelectable === true,
     screenFocused: params.screenFocused,
@@ -1291,21 +1716,70 @@ export function useSessionOrcaCollab(params: {
   const [entryStatus, setEntryStatus] = useState<OrcaCollabEntryStatus>('loading');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [dispatchTask, setDispatchTask] = useState('');
+  const [editDraft, setEditDraft] = useState<OrcaWorkerEditDraft | null>(null);
   const makerRef = useRef(maker);
   makerRef.current = maker;
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const selectedWorkerIdRef = useRef(selectedWorkerId);
+  selectedWorkerIdRef.current = selectedWorkerId;
+  const sheetViewRef = useRef(sheetView);
+  sheetViewRef.current = sheetView;
+  // 同步写锁，防止同渲染帧双点或 Alert 回调期间穿透 React state busy 触发并发写操作。
+  const busyRef = useRef(false);
+  // 设备或会话切换时递增，避免旧请求的异步回包覆写新会话的草稿、错误或面板跳转。
+  const sessionGenerationRef = useRef(0);
+  // 同一次派单超时/失败后保留稳定的 snapshotBeforeMs，供重试命中宿主机 runAssignmentOnce 去重。
+  const pendingDispatchAttemptRef = useRef<{
+    deviceId: string | null;
+    leadSessionId: string;
+    workerSessionId: string;
+    task: string;
+    snapshotBeforeMs: number;
+  } | null>(null);
+
+  const selectedWorker = useMemo(
+    () => (selectedWorkerId ? team.workers.find((worker) => worker.workerId === selectedWorkerId) ?? null : null),
+    [selectedWorkerId, team.workers],
+  );
+
+  // 切换面板子视图（含点顶部返回）时清掉上一个子视图遗留的报错，避免串显到列表或管理页。
+  const prevSheetViewRef = useRef(sheetView);
+  useEffect(() => {
+    if (prevSheetViewRef.current !== sheetView) {
+      prevSheetViewRef.current = sheetView;
+      setError(null);
+    }
+  }, [sheetView]);
 
   // 权威元数据补齐 Worker 身份时收起之前的协同表单。
   useEffect(() => {
-    if (!eligible && ((sheetView === 'collab' && !isLead) || sheetView === 'collab-create')) setSheetView('main');
+    if (!eligible && sheetView !== null && !(sheetView === 'collab' && isLead)) setSheetView('main');
   }, [eligible, isLead, sheetView, setSheetView]);
 
-  // 换任务:错误与入口状态都属于上一个任务,整体复位。
+  // 正在查看 / 编辑 / 派单的 Worker 被归档或消失时，安全退回团队列表。
   useEffect(() => {
+    if (
+      (sheetView === 'collab-worker' || sheetView === 'collab-dispatch' || sheetView === 'collab-edit')
+      && !selectedWorker
+    ) {
+      setSheetView('collab');
+    }
+  }, [selectedWorker, setSheetView, sheetView]);
+
+  // 换任务:错误与入口状态都属于上一个任务,整体复位并推进代次。
+  useEffect(() => {
+    sessionGenerationRef.current += 1;
+    busyRef.current = false;
+    pendingDispatchAttemptRef.current = null;
     setEntryStatus('loading');
     setError(null);
     setBusy(false);
+    setSelectedWorkerId(null);
+    setDispatchTask('');
+    setEditDraft(null);
   }, [sessionId, deviceId]);
 
   // 打开 + 面板时读一次入口状态(能力 + 协同插件开关);Lead 只需确认能力。
@@ -1354,48 +1828,71 @@ export function useSessionOrcaCollab(params: {
   getProvidersRef.current = getProviders;
 
   const submitEnable = useCallback(async () => {
-    if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !deviceId || !formValid || busy) return;
+    if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !deviceId || !formValid || busyRef.current) return;
+    const gen = sessionGenerationRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null);
+      const currentSession = sessionRef.current;
+      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null,
+        currentSession?.remoteHostId ? null : currentSession?.agentDeviceId);
       await enableOrcaTeam(makerRef.current, sessionId, buildOrcaEnableOptions(submitted, submitted.initialTask));
       rememberWorkerForm(submitted);
       remoteSessionStore.applySessionPatch(deviceId, sessionId, { orcaRole: 'lead' });
-      setSheetView('collab');
+      if (sessionGenerationRef.current !== gen) return;
+      if (sheetViewRef.current === 'collab') setSheetView('collab');
       void refreshTeam();
     } catch (err) {
+      if (sessionGenerationRef.current !== gen) return;
       setError(describeOrcaError(err, 'session.collab.errors.startFailed'));
     } finally {
-      setBusy(false);
+      if (sessionGenerationRef.current === gen) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
-  }, [busy, deviceId, eligible, form, formValid, refreshTeam, rememberWorkerForm, sessionId, setSheetView]);
+  }, [deviceId, eligible, form, formValid, refreshTeam, rememberWorkerForm, sessionId, setSheetView]);
 
   const submitCreate = useCallback(async () => {
-    if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !formValid || busy) return;
+    if (!eligible || !isOrcaCollabEligible(sessionRef.current) || !formValid || busyRef.current) return;
+    const gen = sessionGenerationRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null);
+      const currentSession = sessionRef.current;
+      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null,
+        currentSession?.remoteHostId ? null : currentSession?.agentDeviceId);
       await createOrcaWorker(makerRef.current, sessionId, submitted, team.workers);
       rememberWorkerForm(submitted);
-      setSheetView('collab');
+      if (sessionGenerationRef.current !== gen) return;
+      if (sheetViewRef.current === 'collab-create') setSheetView('collab');
       void refreshTeam();
     } catch (err) {
+      if (sessionGenerationRef.current !== gen) return;
       setError(describeOrcaError(err, 'session.collab.errors.createFailed'));
     } finally {
-      setBusy(false);
+      if (sessionGenerationRef.current === gen) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
-  }, [busy, eligible, form, formValid, refreshTeam, rememberWorkerForm, sessionId, setSheetView, team.workers]);
+  }, [eligible, form, formValid, refreshTeam, rememberWorkerForm, sessionId, setSheetView, team.workers]);
 
   const runTeamAction = useCallback(async (action: () => Promise<unknown>, fallbackKey: string) => {
+    if (busyRef.current) return false;
+    const gen = sessionGenerationRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await action();
+      if (sessionGenerationRef.current !== gen) return false;
       void refreshTeam();
       return true;
     } catch (err) {
+      if (sessionGenerationRef.current !== gen) return false;
       // 超时不当作失败:主机可能仍在执行(结束协同会逐个关闭 Worker)。只读回查团队,提示以列表为准。
       setError(describeOrcaError(
         isOrcaAmbiguousTimeout(err) ? new Error('[ORCA_ACTION_UNCONFIRMED] timed out') : err,
@@ -1404,7 +1901,10 @@ export function useSessionOrcaCollab(params: {
       void refreshTeam();
       return false;
     } finally {
-      setBusy(false);
+      if (sessionGenerationRef.current === gen) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }, [refreshTeam]);
 
@@ -1466,32 +1966,184 @@ export function useSessionOrcaCollab(params: {
           text: i18n.t('session.collab.archiveConfirm'),
           style: 'destructive',
           onPress: () => {
+            const gen = sessionGenerationRef.current;
             setError(null);
+            if (selectedWorkerId === worker.workerId) {
+              setSelectedWorkerId(null);
+              setSheetView('collab');
+            }
             void runWorkerArchive(sessionId, worker, { dropWorker: dropTeamWorker, refresh: refreshTeam })
               .then((err) => {
-                if (err) setError(describeOrcaError(err, 'session.collab.errors.archiveFailed'));
+                if (err && sessionGenerationRef.current === gen) {
+                  setError(describeOrcaError(err, 'session.collab.errors.archiveFailed'));
+                }
               });
           },
         },
       ],
     );
-  }, [dropTeamWorker, refreshTeam, runWorkerArchive, sessionId]);
+  }, [dropTeamWorker, refreshTeam, runWorkerArchive, selectedWorkerId, sessionId, setSheetView]);
 
   /**
-   * 长按 Worker 行:管理操作(点按直接打开 Worker,不弹窗)。手机上只提供归档;「焦点」只决定
-   * 电脑端协同面板展开哪个 Worker,手机上不提供切换。
+   * 进入单个 Worker 的编排管理视图(点按行尾管理按钮或长按行触发；点按行主体仍直达对话)。
+   * 放在同一 ContextSheet 二级视图里，避免 Android Alert 三按钮上限并支持派单 / 编辑 / 置闲 / 归档。
    */
   const showWorkerActions = useCallback((worker: OrcaTeamWorker) => {
     if (!eligible) return;
-    Alert.alert(orcaWorkerDisplayName(worker), orcaWorkerStatusLabel(worker.status), [
-      {
-        text: i18n.t('session.collab.archive'),
-        style: 'destructive',
-        onPress: () => confirmArchive(worker),
+    setError(null);
+    setSelectedWorkerId(worker.workerId);
+    setSheetView('collab-worker');
+  }, [eligible, setSheetView]);
+
+  const openDispatchWorker = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible) return;
+    setError(null);
+    setSelectedWorkerId(worker.workerId);
+    pendingDispatchAttemptRef.current = null;
+    setDispatchTask('');
+    setSheetView('collab-dispatch');
+  }, [eligible, setSheetView]);
+
+  const submitDispatchWorker = useCallback(async () => {
+    const trimmedTask = dispatchTask.trim();
+    if (!eligible || !selectedWorker || !trimmedTask || busyRef.current) return;
+    const workerSessionId = selectedWorker.sessionId;
+    const attempt = pendingDispatchAttemptRef.current;
+    let snapshotBeforeMs: number;
+    if (
+      attempt
+      && attempt.deviceId === deviceId
+      && attempt.leadSessionId === sessionId
+      && attempt.workerSessionId === workerSessionId
+      && attempt.task === trimmedTask
+    ) {
+      snapshotBeforeMs = attempt.snapshotBeforeMs;
+    } else {
+      const bucketKey = `${deviceId ?? ''}::${sessionId}::${workerSessionId}`;
+      const used = getUsedDispatchSnapshotSet(bucketKey);
+      snapshotBeforeMs = resolveOrcaDispatchSnapshotBeforeMs({
+        messages: remoteSessionStore.getMessages(sessionId),
+        session: sessionRef.current,
+        hasOlderMessages: hasOlderMessagesRef.current,
+        usedSnapshotMs: used,
+        salt: Math.floor(Math.random() * 0x7fffffff),
+      });
+      recordUsedDispatchSnapshotMs(used, snapshotBeforeMs);
+      pendingDispatchAttemptRef.current = {
+        deviceId,
+        leadSessionId: sessionId,
+        workerSessionId,
+        task: trimmedTask,
+        snapshotBeforeMs,
+      };
+    }
+    const ok = await runTeamAction(
+      async () => {
+        try {
+          await dispatchOrcaWorkerTask(makerRef.current, sessionId, workerSessionId, trimmedTask, snapshotBeforeMs);
+        } catch (err) {
+          // 只有结果未确认的超时/断链/DELIVERY_UNKNOWN 保留同一 snapshotBeforeMs 供重试命中宿主机去重；
+          // 宿主机明确拒绝时清除待重试键，避免被宿主机 runAssignmentOnce 永久复用旧 rejected promise。
+          if (!isOrcaDispatchOutcomeUnconfirmed(err) && pendingDispatchAttemptRef.current?.snapshotBeforeMs === snapshotBeforeMs) {
+            pendingDispatchAttemptRef.current = null;
+          }
+          throw err;
+        }
       },
-      { text: i18n.t('session.collab.cancel'), style: 'cancel' },
-    ]);
-  }, [confirmArchive, eligible]);
+      'session.collab.errors.dispatchFailed',
+    );
+    if (!ok) return;
+    if (pendingDispatchAttemptRef.current?.snapshotBeforeMs === snapshotBeforeMs) {
+      pendingDispatchAttemptRef.current = null;
+    }
+    setDispatchTask('');
+    if (sheetViewRef.current === 'collab-dispatch') setSheetView('collab');
+  }, [deviceId, dispatchTask, eligible, runTeamAction, selectedWorker, sessionId, setSheetView]);
+
+  const openEditWorker = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible || !canUpdateWorker) return;
+    setError(null);
+    setSelectedWorkerId(worker.workerId);
+    const inListedRoles = workerForm.roles.includes(worker.role);
+    setEditDraft({
+      role: worker.role,
+      customRoleMode: !inListedRoles,
+      label: worker.label ?? '',
+      baseline: { role: worker.role.trim(), label: (worker.label ?? '').trim() },
+    });
+    setSheetView('collab-edit');
+  }, [canUpdateWorker, eligible, setSheetView, workerForm.roles]);
+
+  const updateEditDraft = useCallback((patch: Partial<Pick<OrcaWorkerEditDraft, 'role' | 'customRoleMode' | 'label'>>) => {
+    setError(null);
+    setEditDraft((current) => (current ? { ...current, ...patch } : current));
+  }, []);
+
+  const editValidation = useMemo(() => {
+    if (!editDraft || !selectedWorker) {
+      return { valid: false, roleError: null as string | null, labelError: null as string | null, patch: null as { role?: string; label?: string } | null };
+    }
+    const resolvedRole = editDraft.customRoleMode ? resolveOrcaRoleInput(editDraft.role) : editDraft.role;
+    const roleCheck = normalizeOrcaWorkerRole(resolvedRole);
+    const trimmedLabel = editDraft.label.trim();
+    const labelCheck = trimmedLabel ? normalizeOrcaWorkerLabel(trimmedLabel) : null;
+    const labelError = labelCheck?.ok === false ? i18n.t('session.collab.editLabelInvalid') : null;
+    const roleError = !roleCheck.ok && editDraft.role.length > 0 ? i18n.t('session.collab.editRoleInvalid') : null;
+    const patch = roleCheck.ok && !labelError
+      ? buildOrcaWorkerUpdatePatch(editDraft.baseline, { role: roleCheck.value, label: trimmedLabel })
+      : null;
+    return {
+      valid: roleCheck.ok && !labelError && patch !== null,
+      roleError,
+      labelError,
+      patch,
+    };
+  }, [editDraft, selectedWorker]);
+
+  const submitEditWorker = useCallback(async () => {
+    if (!eligible || !selectedWorker || !editValidation.valid || !editValidation.patch || busyRef.current) return;
+    const ok = await runTeamAction(
+      () => updateOrcaWorker(makerRef.current, {
+        leadSessionId: sessionId,
+        workerId: selectedWorker.workerId,
+        ...editValidation.patch,
+      }),
+      'session.collab.errors.updateFailed',
+    );
+    if (!ok) return;
+    setEditDraft(null);
+    if (sheetViewRef.current === 'collab-edit') setSheetView('collab');
+  }, [editValidation, eligible, runTeamAction, selectedWorker, sessionId, setSheetView]);
+
+  const runIdleWorker = useCallback(async (worker: OrcaTeamWorker) => {
+    if (!eligible || busyRef.current) return;
+    const ok = await runTeamAction(
+      () => idleOrcaWorker(makerRef.current, sessionId, worker.workerId),
+      'session.collab.errors.idleFailed',
+    );
+    if (ok && selectedWorkerIdRef.current === worker.workerId && sheetViewRef.current === 'collab-worker') {
+      setSheetView('collab');
+    }
+  }, [eligible, runTeamAction, sessionId, setSheetView]);
+
+  const confirmIdleWorker = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible || worker.status === 'idle' || busyRef.current) return;
+    if (worker.status === 'running') {
+      Alert.alert(
+        i18n.t('session.collab.idleConfirmTitle', { name: orcaWorkerDisplayName(worker) }),
+        i18n.t('session.collab.idleConfirmDesc'),
+        [
+          { text: i18n.t('session.collab.cancel'), style: 'cancel' },
+          {
+            text: i18n.t('session.collab.idleConfirm'),
+            onPress: () => { void runIdleWorker(worker); },
+          },
+        ],
+      );
+      return;
+    }
+    void runIdleWorker(worker);
+  }, [eligible, runIdleWorker]);
 
   const confirmEndTeam = useCallback(() => {
     if (!eligible) return;
@@ -1524,9 +2176,45 @@ export function useSessionOrcaCollab(params: {
     if (workerLeadSessionId) openSession(workerLeadSessionId);
   }, [openSession, workerLeadSessionId]);
 
+  /** 跨机远端 Worker：一键跳回所属 Lead 所在电脑上的 Lead 任务。 */
+  const openRemoteLead = useCallback(() => {
+    if (!remoteLead?.leadDeviceId || !remoteLead.leadSessionId) return;
+    openSession(remoteLead.leadSessionId, {
+      deviceId: remoteLead.leadDeviceId,
+      deviceName: remoteLead.leadDeviceName || undefined,
+    });
+  }, [openSession, remoteLead]);
+
   // ─── Worker 任务自身的操作(详情菜单) ─────────────────────────────────────
   const refreshWorkerTeam = workerTeam.refresh;
   const dropWorkerTeamWorker = workerTeam.dropWorker;
+
+  const confirmIdleSelf = useCallback((onConfirmed?: () => void) => {
+    if (!workerLeadSessionId || !workerSelf || workerSelf.status === 'idle') return;
+    const leadId = workerLeadSessionId;
+    const worker = workerSelf;
+    const execute = () => {
+      onConfirmed?.();
+      void idleOrcaWorker(makerRef.current, leadId, worker.workerId)
+        .then(() => refreshWorkerTeam())
+        .catch((err) => {
+          void refreshWorkerTeam();
+          Alert.alert(describeOrcaError(err, 'session.collab.errors.idleFailed'));
+        });
+    };
+    if (worker.status === 'running') {
+      Alert.alert(
+        i18n.t('session.collab.idleConfirmTitle', { name: orcaWorkerDisplayName(worker) }),
+        i18n.t('session.collab.idleConfirmDesc'),
+        [
+          { text: i18n.t('session.collab.cancel'), style: 'cancel' },
+          { text: i18n.t('session.collab.idleConfirm'), onPress: execute },
+        ],
+      );
+      return;
+    }
+    execute();
+  }, [refreshWorkerTeam, workerLeadSessionId, workerSelf]);
 
   /**
    * 归档自身:确认弹窗在调用方的面板上直接弹出;用户确认后先调 onConfirmed(如收起详情面板),
@@ -1561,25 +2249,44 @@ export function useSessionOrcaCollab(params: {
     eligible,
     isLead,
     isWorker,
+    isRemoteWorker,
+    remoteLead,
+    canUpdateWorker,
     entryHint: !eligible || isLead ? null : orcaCollabEntryHint(entryStatus),
     entryBlocked: !eligible || (!isLead && entryStatus !== 'ready'),
     team,
     workerLeadSessionId,
     openLead,
+    openRemoteLead,
     /** Worker 任务自身在团队里的记录;查不到(老被控端 / 读取中)为 null,Worker 操作不出现。 */
     workerSelf,
     refreshWorkerSelf: refreshWorkerTeam,
+    confirmIdleSelf,
     confirmArchiveSelf,
     workerForm,
     busy,
     error,
     canSubmit: eligible && workerForm.valid && !busy,
+    selectedWorker,
+    dispatchTask,
+    setDispatchTask,
+    canSubmitDispatch: !!selectedWorker && dispatchTask.trim().length > 0 && !busy,
+    editDraft,
+    updateEditDraft,
+    editValidation,
+    canSubmitEdit: !!selectedWorker && editValidation.valid && !busy,
     openFromMain,
     openCreateWorker,
+    openDispatchWorker,
+    openEditWorker,
     submitEnable,
     submitCreate,
+    submitDispatchWorker,
+    submitEditWorker,
     openWorker,
     showWorkerActions,
+    confirmIdleWorker,
+    confirmArchive,
     confirmEndTeam,
   };
 }

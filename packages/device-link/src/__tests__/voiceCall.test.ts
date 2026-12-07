@@ -38,6 +38,7 @@ describe('remote voice call device-link contract', () => {
     expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'ping' }], 'mobile')).toBe(
       REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
     );
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'read-segment' }], 'mobile')).toBe(45_000);
     expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }], 'mobile')).toBeUndefined();
   });
 
@@ -169,21 +170,19 @@ describe('remote voice call device-link contract', () => {
         speed: 1.25,
       },
     });
-    // Out-of-range or non-OpenAI speed is rejected cleanly.
-    expect(
-      parseRemoteVoiceCallRequest({
-        op: 'set-settings',
-        botId: 'bot-1',
-        selection: {
-          mode: 'realtime',
-          providerId: 'xd',
-          modelId: 'cindy/realtime',
-          voice: 'marin',
-          protocol: 'openai-realtime',
-          speed: 2.0,
-        },
-      }),
-    ).toBeNull();
+    // Gateway model-specific ranges are enforced by Desktop using the guide.
+    // The same speed must not widen the BYOK OpenAI or non-OpenAI contract.
+    const guided = {
+      mode: 'realtime', providerId: 'xd', modelId: 'cindy/example',
+      voice: '', protocol: 'openai-realtime', speed: 2,
+    };
+    expect(parseRemoteVoiceCallRequest({
+      op: 'set-settings', botId: 'bot-1', selection: guided,
+    })).toMatchObject({ selection: guided });
+    expect(parseRemoteVoiceCallRequest({
+      op: 'set-settings', botId: 'bot-1',
+      selection: { ...guided, providerId: 'byok', agent: 'codex', voice: 'alloy' },
+    })).toBeNull();
     expect(
       parseRemoteVoiceCallRequest({
         op: 'set-settings',

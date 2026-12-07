@@ -318,7 +318,7 @@ describe('createForgeIconConverter', () => {
     second.exit(0);
   });
 
-  it('转换结果超过安装器上限时回退失败', async () => {
+  it('转换结果超过跨端 180 KiB 上限时回退失败', async () => {
     const child = new FakeConversionChild(110);
     const convert = createForgeIconConverter({
       fork: () => child,
@@ -330,7 +330,7 @@ describe('createForgeIconConverter', () => {
       kind: 'result',
       id: request.id,
       ok: true,
-      png: new Uint8Array(512 * 1024 + 1),
+      png: new Uint8Array(180 * 1024 + 1),
     });
 
     await expect(result).rejects.toThrow('转换结果必须在');

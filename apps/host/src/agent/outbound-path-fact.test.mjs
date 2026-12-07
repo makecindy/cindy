@@ -87,7 +87,7 @@ test('a Codex thread whose backend is unreachable reports the outbound path its 
   t.after(() => config.close());
   modelAccess = createHostModelAccess({ ownerId, region: 'global', readKey: () => config.builtinStore.get('xd'),
     writeKey: value => config.builtinStore.set('xd', value), request: async () => ({ endpoint: GATEWAY, apiKey: GATEWAY_KEY }),
-    onKeyChanged: () => {}, publish: () => {} });
+    onKeyChanged: () => {}, publish: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0 });
   await modelAccess.start();
   t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });

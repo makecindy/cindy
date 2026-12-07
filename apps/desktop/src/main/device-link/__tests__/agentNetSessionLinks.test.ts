@@ -19,7 +19,7 @@
  * - tier：unit，两个真实的 SessionPeer 在内存里相连，真实的 Node 压缩编码器。 */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
@@ -117,6 +117,29 @@ function listResult(rows: number, changed = -1) {
   return { items: Array.from({ length: rows }, (_, index) => ({ id: `session-${index}`, title: `Task number ${index}`,
     updatedAt: index === changed ? 2_000_000 : 1_000_000 + index, preview: 'x'.repeat(120) })) };
 }
+
+// #15631: an already owned session cannot honour a guarded retry's
+// local cancellation. Do not enqueue there or switch back to Device Link.
+it('keeps a guarded retry on a ready Device Link and refuses an Agent-Net handoff', async () => {
+  const calls: string[] = [];
+  const fallback = idleDeviceLink(calls, 7);
+  fallback.isLinkReady = () => true;
+  const { links } = pair();
+  const owns = vi.spyOn(links.controller, 'ownsOutbound');
+  owns.mockReturnValue(false);
+  const wait = vi.spyOn(links.controller, 'sessionWait');
+  const agentNetInvoke = vi.spyOn(links.controller, 'invoke');
+  const routed = routeSessionPeers(fallback, links.controller);
+  const signal = new AbortController().signal;
+  const invoke = () => routed.invoke('a-host', { channel: 'maker:remote-agent:v1', args: [{op: 'call', method: 'setModel'}] },
+    1_000, { cancelBeforeWrite: signal });
+  await expect(invoke()).resolves.toMatchObject({ result: 'device-link' });
+  owns.mockReturnValue(true);
+  await expect(invoke()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(calls).toEqual(['device-link:invoke:a-host']);
+  expect(agentNetInvoke).not.toHaveBeenCalled();
+  expect(wait).not.toHaveBeenCalled();
+});
 
 describe('AgentNetSessionLinks', () => {
   it.each([['relay', ['a-host']], ['direct', []]] as const)(
@@ -1081,7 +1104,7 @@ describe('AgentNetSessionLinks', () => {
     expect(controllerLanes).toEqual(['normal']);
   });
 
-  // 2026-11-17 排查：会话上的建链总报同一个流标识，共享任务的主人电脑重启后来源代次不前进，界面把新推送当旧的丢掉；会话断开时先清链路
+  // 2026-11-17 排查：会话上的建链总报同一个流标识，共享任务发起人电脑重启后来源代次不前进，界面把新推送当旧的丢掉；会话断开时先清链路
   // 状态再发离线事件，按对端取的代次落回 Device Link 的，它在 Device Link 上建过更多次链路时离线事件被当成过期丢掉（index.ts 比代次）。
   it('reports a new stream per session and keeps the session generation for its offline event', async () => {
     const { links, sessions, connect } = pair();
@@ -1955,6 +1978,331 @@ describe('AgentNetSessionLinks', () => {
       const offlineAfterBidir = states.filter((s) => s.state === 'offline');
       expect(offlineAfterBidir).toHaveLength(offlineBeforeBidir + 1);
       expect(offlineAfterBidir.at(-1)!.linkGeneration).toBe(genAfterPartialRecover);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pins remote terminal requests and pushes strictly to Device Link even when an Agent-Net session is active, and rejects remote terminal over Agent-Net sessions', async () => {
+    const { links } = pair();
+    const hostFrames: Envelope[] = [];
+    const controllerSessionPushes: Envelope[] = [];
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'h' });
+        return;
+      }
+      hostFrames.push(env);
+    });
+    links.controller.onFrame((env) => {
+      if (env.kind === 'push') controllerSessionPushes.push(env);
+    });
+    await links.controller.openLink('a-host', openPayload);
+    expect(links.host.ownsInbound('b-controller')).toBe(true);
+
+    // Direct invoke over Agent-Net session for DL_REMOTE_TERMINAL_CHANNEL is rejected at the session boundary.
+    await expect(
+      links.controller.invoke('a-host', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'status' }],
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      error: {
+        code: 'CHANNEL_NOT_ALLOWED',
+        message: 'remote terminal requires Device Link transport',
+      },
+    });
+    expect(hostFrames).toHaveLength(0);
+    expect(links.host.ownsRequest('b-controller', 'any-terminal-req')).toBe(false);
+
+    // routeSessionPeers routes both outbound terminal invoke and host terminal pushes (including guarded
+    // data pushes and unguarded closed(disabled) pushes) strictly to Device Link, never Agent-Net.
+    const targetInvokes: Array<{ dst: string; payload: InvokePayload }> = [];
+    const targetPushes: Array<{ dst: string; channel: string; payload: unknown; hasGuard: boolean }> = [];
+    const scrubSpy = vi.fn();
+    const fakeTarget = {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+      hasReliableSendProgress: () => true,
+      canSendPush: () => true,
+      hasPendingRequestsTo: () => false,
+      isOutboundExplicitlyClosed: () => false,
+      getPeerLinkGeneration: () => 1,
+      invoke: vi.fn(async (dst: string, payload: InvokePayload) => {
+        targetInvokes.push({ dst, payload });
+        return { ok: true, result: { version: 1, enabled: true } };
+      }),
+      sendInvokeResult: vi.fn(),
+      sendPush: vi.fn((dst: string, channel: string, payload: unknown, _ownerStamp?: unknown, guard?: unknown) => {
+        targetPushes.push({ dst, channel, payload, hasGuard: guard !== undefined });
+      }),
+      scrubUnauthorizedPending: scrubSpy,
+      onFrame: () => () => {},
+      onPresenceChanged: () => () => {},
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: () => () => {},
+      noteRemoteControlDisabled: () => {},
+      noteRemoteControlEnabled: () => {},
+      getPeerLinkSnapshots: () => [],
+      start: () => {},
+      stop: () => {},
+      connectionFor: () => fakeTarget,
+      crossAccountConnection: () => fakeTarget,
+    };
+
+    const controllerRouted = routeSessionPeers(fakeTarget as unknown as DeviceLinkClient, links.controller);
+    const hostRouted = routeSessionPeers(fakeTarget as unknown as DeviceLinkClient, links.host);
+
+    await controllerRouted.invoke('a-host', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'status' }],
+    });
+    expect(targetInvokes).toHaveLength(1);
+    expect(targetInvokes[0]!.payload.channel).toBe(DL_REMOTE_TERMINAL_CHANNEL);
+
+    const guard = { isAuthorized: () => true };
+    hostRouted.sendPush(
+      'b-controller',
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term_12345678', generation: 'g1', event: { type: 'data', seq: 1, chunk: 'LIVE' } },
+      undefined,
+      guard,
+    );
+    hostRouted.sendPush(
+      'b-controller',
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term_12345678', generation: 'g1', event: { type: 'closed', reason: 'disabled' } },
+    );
+    hostRouted.scrubUnauthorizedPending();
+
+    expect(targetPushes).toHaveLength(2);
+    expect(targetPushes[0]).toMatchObject({ dst: 'b-controller', channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, hasGuard: true });
+    expect(targetPushes[1]).toMatchObject({ dst: 'b-controller', channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, hasGuard: false });
+    expect(controllerSessionPushes).toHaveLength(0);
+    expect(scrubSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers remote-terminal invokes and pushes over a real explicitlyClosed DeviceLinkClient once normal control reopens on Agent-Net, without reopening on close cleanup', async () => {
+    const { links, connect } = pair({ connected: false });
+    const observedLinkOpens: Envelope[] = [];
+    const sockets = new Map<string, { emit(event: string, ...args: unknown[]): void }>();
+    const makeSocket = (selfId: string) => {
+      const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+      const emit = (event: string, ...args: unknown[]) => {
+        for (const cb of handlers.get(event) ?? []) cb(...args);
+      };
+      sockets.set(selfId, { emit });
+      return {
+        send(text: string) {
+          const env = JSON.parse(text) as Envelope;
+          if (env.kind === 'hello') {
+            queueMicrotask(() => {
+              emit('message', JSON.stringify({
+                v: 1,
+                kind: 'hello-ack',
+                payload: { serverProtocolVersion: 1, userId: 'u1', deviceId: selfId, serverTime: Date.now() },
+              }));
+            });
+            return;
+          }
+          if (env.kind === 'link-open') observedLinkOpens.push(env);
+          if (env.dst) {
+            const peer = sockets.get(env.dst);
+            if (peer) {
+              queueMicrotask(() => {
+                peer.emit('message', JSON.stringify({ ...env, src: selfId }));
+              });
+            }
+          }
+        },
+        close() {},
+        on(event: string, cb: (...args: any[]) => void) {
+          const list = handlers.get(event) ?? [];
+          list.push(cb);
+          handlers.set(event, list);
+        },
+      };
+    };
+
+    const controllerTarget = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok-c',
+      getHello: () => ({
+        deviceId: 'b-controller',
+        deviceName: 'Controller',
+        platform: 'ios',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      createWebSocket: () => {
+        const ws = makeSocket('b-controller');
+        setTimeout(() => sockets.get('b-controller')?.emit('open'), 0);
+        return ws;
+      },
+    });
+    const hostTarget = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok-h',
+      getHello: () => ({
+        deviceId: 'a-host',
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      createWebSocket: () => {
+        const ws = makeSocket('a-host');
+        setTimeout(() => sockets.get('a-host')?.emit('open'), 0);
+        return ws;
+      },
+    });
+
+    const controllerRouted = routeSessionPeers(controllerTarget, links.controller);
+    const hostRouted = routeSessionPeers(hostTarget, links.host);
+
+    const receivedTerminalPushes: Envelope[] = [];
+    controllerRouted.onFrame((env) => {
+      if (env.kind === 'push' && (env.payload as { channel?: string })?.channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) {
+        receivedTerminalPushes.push(env);
+      }
+    });
+    hostRouted.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        hostRouted.sendLinkAccept(env.src, env.id, { appVersion: 'host', allowlistHash: 'h' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        const payload = env.payload as InvokePayload;
+        const op = (payload.args?.[0] as { op?: string } | undefined)?.op;
+        if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL && op === 'status') {
+          hostRouted.sendInvokeResult(env.src, env.id, { ok: true, result: { version: 1, enabled: true } });
+        } else if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL && op === 'open') {
+          hostRouted.sendInvokeResult(env.src, env.id, { ok: true, result: { version: 1, sessionId: 'term-1' } });
+          hostRouted.sendPush(env.src, DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+            sessionId: 'term-1',
+            generation: 'g1',
+            event: { type: 'data', seq: 1, chunk: 'READY' },
+          });
+        }
+      }
+    });
+
+    try {
+      controllerTarget.start();
+      hostTarget.start();
+      await vi.waitFor(() => {
+        expect(controllerTarget.getStatus()).toBe('online');
+        expect(hostTarget.getStatus()).toBe('online');
+      });
+
+      // 1. Previously open and then explicitly close Device Link on BOTH sides (`explicitlyClosed === true`).
+      await controllerTarget.openLink('a-host', openPayload);
+      controllerTarget.closeLink('a-host', 'user');
+      hostTarget.closeLink('b-controller', 'user');
+      expect(controllerTarget.isOutboundExplicitlyClosed('a-host')).toBe(true);
+      expect(hostTarget.isOutboundExplicitlyClosed('b-controller')).toBe(true);
+
+      // 2. Normal control reopens over Agent-Net while underlying Device Link targets stay `explicitlyClosed`.
+      connect();
+      await controllerRouted.openLink('a-host', openPayload);
+      expect(controllerRouted.isLinkReady('a-host')).toBe(true);
+      expect(controllerTarget.isOutboundExplicitlyClosed('a-host')).toBe(true);
+
+      // 3. Terminal status, open, host reply, and host data push all succeed via Device Link without LINK_NOT_OPEN.
+      observedLinkOpens.length = 0;
+      const statusRes = await controllerRouted.invoke('a-host', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'status' }],
+      });
+      expect(statusRes).toEqual({ ok: true, result: { version: 1, enabled: true } });
+
+      const openRes = await controllerRouted.invoke('a-host', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'open', cols: 80, rows: 24 }],
+      });
+      expect(openRes).toEqual({ ok: true, result: { version: 1, sessionId: 'term-1' } });
+      await vi.waitFor(() => {
+        expect(receivedTerminalPushes).toHaveLength(1);
+      });
+      expect(observedLinkOpens).toHaveLength(0);
+
+      // 4. After closing the control link completely, terminal `close` cleanup fails with LINK_NOT_OPEN
+      // and NEVER sends a link-open; read-only `status` probe still works unlinked without reopening.
+      controllerRouted.closeLink('a-host', 'user');
+      observedLinkOpens.length = 0;
+      await expect(
+        controllerRouted.invoke('a-host', {
+          channel: DL_REMOTE_TERMINAL_CHANNEL,
+          args: [{ op: 'close', sessionId: 'term-1' }],
+        }),
+      ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(observedLinkOpens).toHaveLength(0);
+
+      const closedStatusRes = await controllerRouted.invoke('a-host', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'status' }],
+      });
+      expect(closedStatusRes).toEqual({ ok: true, result: { version: 1, enabled: true } });
+      expect(observedLinkOpens).toHaveLength(0);
+    } finally {
+      controllerTarget.stop();
+      hostTarget.stop();
+    }
+  });
+
+  // 测试价值（弱网优化 PR-5：同账号 openAttested 主动唤醒 Agent-Net 拨号并严守统一超时预算）
+  // - 生产入口与可观察结果：`AgentNetSessionLinks.openAttested` 在同账号对端于 Legacy V1 签名声明开着 Agent-Net、
+  //   但本机尚未连上该对端时，主动触发一次 `options.connect(dst)` 唤醒退避中的中转重连/拨号，并严格共享 3s deadline。
+  // - Bug／规则依据：2026-12-07 航班弱网下同账号 `openAttested` 仅被动轮询 `awaitSession` 而不调用 `connect`，
+  //   处于退避期的手机或高 deviceId 控制端永远等不到会话落地。
+  // - 现有覆盖缺口：已有同账号 `openAttested` 测试只靠外部 `setTimeout(connect, 20)` 被动送达，未验证主动 `connect` 触发。
+  // - 最小失败输入：1) 同账号 `connectedAt = null` 时 `openAttested` 触发 `connect` 后在会话建链；2) `connect` 永不完成时在 3s deadline 内回落 `primary`。
+  // - tier：unit（假时钟）。
+  it('triggers options.connect once for unconnected same-account peers in openAttested while keeping the shared deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const connectedAt = new Map<string, number>();
+      const connectCalls: string[] = [];
+      const { links, connect } = pair({
+        connected: false,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        connect: async (id) => {
+          connectCalls.push(id);
+          if (id === 'a-host') {
+            connectedAt.set(id, performance.now());
+            queueMicrotask(connect);
+            return true;
+          }
+          // Hang forever for unreachable peer to verify openAttested never exceeds the shared 3s deadline.
+          await new Promise<void>(() => {});
+          return false;
+        },
+      });
+      answerOnSession(links.host);
+      let primaryOpens = 0;
+      const primary = async () => { primaryOpens += 1; return { appVersion: 'dl-fallback', allowlistHash: 'dl' }; };
+
+      // 1. Same-account peer connects because openAttested actively triggered options.connect -> opens on Session v2.
+      const opening = links.controller.openAttested('a-host', openPayload, undefined, primary);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(opening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(connectCalls).toEqual(['a-host']);
+      expect(primaryOpens).toBe(0);
+      expect(links.controller.ownsOutbound('a-host')).toBe(true);
+
+      // 2. Hanging connect must still respect the single 3s ATTESTED_SESSION_WAIT_MS budget and fall back to primary().
+      const startedAt = performance.now();
+      const hanging = links.controller.openAttested('b-unreachable', openPayload, undefined, primary);
+      await vi.advanceTimersByTimeAsync(3_100);
+      await expect(hanging).resolves.toMatchObject({ appVersion: 'dl-fallback' });
+      expect(connectCalls).toEqual(['a-host', 'b-unreachable']);
+      expect(primaryOpens).toBe(1);
+      expect(performance.now() - startedAt).toBeLessThanOrEqual(3_100);
     } finally {
       vi.useRealTimers();
     }

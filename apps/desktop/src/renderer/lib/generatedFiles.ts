@@ -25,6 +25,7 @@ import {
   sourcePathCandidatesFromDescriptor,
 } from '@cindy/maker-shared';
 
+import type { AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths';
 import { toWorkdirRel } from '../../shared/workdirPath';
 import { resolveToolFilePath } from './localPathResolver';
@@ -90,6 +91,8 @@ interface ToolUseLike {
   role: string;
   toolName?: string;
   toolInput?: unknown;
+  acp?: AcpToolPresentation;
+  mcpToolName?: string;
   toolUseId?: string;
   content?: string;
 }
@@ -326,7 +329,7 @@ export function collectGeneratedFiles(
   const descriptorFor = (message: ToolUseLike) => {
     let descriptor = descriptors.get(message);
     if (!descriptor) {
-      descriptor = describeToolUse(message.toolName ?? '', message.toolInput);
+      descriptor = describeToolUse(message.mcpToolName ?? message.toolName ?? '', message.toolInput, message);
       descriptors.set(message, descriptor);
     }
     return descriptor;

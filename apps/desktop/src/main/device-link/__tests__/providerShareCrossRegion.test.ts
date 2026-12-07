@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Envelope, InvokeResultPayload } from '@cindy/device-link';
+import type { Envelope, InvokeResultPayload, ProviderShareReceived } from '@cindy/device-link';
 
 const TOKEN = 'a'.repeat(43);
 const CREDENTIAL = 'c'.repeat(43);
@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   }>,
   localReceivedError: false,
   localHasGroupShare: false,
+  extraLocalReceived: [] as ProviderShareReceived[],
   localReceivedReads: 0,
   localReceivedGate: null as Promise<void> | null,
   endpointsGate: null as Promise<void> | null,
@@ -41,6 +42,7 @@ const state = vi.hoisted(() => ({
   invokeEntered: null as null | (() => void),
   invokeError: null as Error | null,
   invokeResult: null as InvokeResultPayload | null,
+  rethrowOverride: undefined as undefined | ((error: unknown) => never),
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '0.0.0-test' } }));
@@ -86,6 +88,7 @@ vi.mock('../providerShareApi.js', () => ({
       return [
         { ...share, shareId: 'share-local', memberId: 'member-local', owner: { ...share.owner, region: state.realm } },
         ...(state.localHasGroupShare ? [{ ...share, owner: { ...share.owner, region: 'cn' } }] : []),
+        ...state.extraLocalReceived,
       ];
     },
   },
@@ -95,7 +98,10 @@ vi.mock('../providerShareApi.js', () => ({
     await state.identityHook?.(purpose);
     return `card:${purpose}:${nonce}`;
   },
-  rethrowProviderShareError: (error: unknown) => { throw error; },
+  rethrowProviderShareError: (error: unknown) => {
+    if (state.rethrowOverride) return state.rethrowOverride(error);
+    throw error;
+  },
   sha256Hex: (value: string) => `h(${value})`.padEnd(64, '0').slice(0, 64).replace(/[^a-f0-9]/g, 'a'),
 }));
 vi.mock('@cindy/device-link', async (importOriginal) => ({
@@ -134,6 +140,7 @@ vi.mock('@cindy/device-link', async (importOriginal) => ({
 
 import {
   __testing,
+  crossRegionAvailabilityRequest,
   crossRegionOfIntent,
   crossRegionInvoke,
   crossRegionLeave,
@@ -152,7 +159,7 @@ import {
 } from '../providerShareCrossRegion';
 import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS, providerShareHostPeer } from '@cindy/device-link';
 import { sha256Hex } from '../providerShareApi';
-import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, providerShareDirectoryRegion, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
 import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient';
 
@@ -207,6 +214,7 @@ beforeEach(() => {
   state.clients = [];
   state.localReceivedError = false;
   state.localHasGroupShare = false;
+  state.extraLocalReceived = [];
   state.localReceivedReads = 0;
   state.localReceivedGate = null;
   state.endpointsGate = null;
@@ -1544,6 +1552,51 @@ describe('cross-region identity request owner boundary', () => {
     }
   });
 
+  // Regression 2026-12-04: a peer-region Agent-Net share returned by local listReceived()
+  // carries owner.region === 'global' while its display budget lives in the active realm ('cn').
+  // Unit: real startProviderShareGuest + refreshReceivedShares + getReceivedSharesSnapshot +
+  // providerShareDirectoryRegion; prior tests only returned same-region shares from listReceived().
+  it('maps peer-region shares polled by the local runtime to the active realm budget without extending cross-region V1', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const agentNetPeerShare: ProviderShareReceived = {
+        ...share,
+        shareId: 'share-an-global',
+        memberId: 'member-an-global',
+        owner: { displayName: 'Peer', avatarUrl: null, region: 'global' },
+        status: 'active',
+      };
+      const crossRegionShare: ProviderShareReceived = {
+        ...share,
+        owner: { ...share.owner, region: 'global' },
+        status: 'active',
+      };
+      state.extraLocalReceived = [agentNetPeerShare];
+      state.responses.set('/session', {
+        credential: CREDENTIAL,
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        shares: [crossRegionShare],
+      });
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+      await refreshReceivedShares('initial');
+      await refreshProviderShareCrossRegion('global');
+
+      // Advance past the 30-minute trust window; local polling renews the 'cn' budget
+      // while the 12-hour cross-region V1 session remains expired.
+      await vi.advanceTimersByTimeAsync(PROVIDER_METADATA_TRUST_MS + 1_000);
+      await refreshReceivedShares('renewed-local');
+
+      const snapshot = getReceivedSharesSnapshot();
+      expect(snapshot.regionBudget?.cn?.remainingMs).toBeGreaterThan(0);
+      expect(snapshot.regionBudget?.global?.remainingMs).toBe(0);
+      expect(snapshot.shareBudgetRegions).toEqual({ 'share-an-global': 'cn' });
+      expect(providerShareDirectoryRegion(agentNetPeerShare)).toBe('cn');
+      expect(providerShareDirectoryRegion(crossRegionShare)).toBe('global');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Regression 2026-11-30: 429 RATE_LIMITED previously retried at 1m without
   // respecting Retry-After or jitter, amplifying multi-device rate-limit storms.
   // Unit: real refreshRegion timer/backoff across 429 shapes (no Retry-After,
@@ -1853,6 +1906,36 @@ describe('cross-region identity request owner boundary', () => {
     } finally {
       offRestart();
       offChanged();
+    }
+  });
+
+  // 依据：PR #16077 Codex P2（跨区 /availability/:shareId/catalog 返回 409 CONFLICT 时，
+  // rethrowProviderShareError 会将其映射为 PRECONDITION_FAILED 并丢弃 statusCode，
+  // 导致 classifyStandbySyncFailure 无法识别并失去退避/expectedErrors）。
+  // 覆盖缺口：此前 crossRegionAvailabilityRequest 无 409 CONFLICT 保留 statusCode 与 expectedErrors 透传单测。
+  // 最小失败输入（unit）：真实 crossRegionAvailabilityRequest + 真实 rethrowProviderShareError 处理 409 CONFLICT。
+  it('preserves 409 statusCode and forwards expectedErrors in crossRegionAvailabilityRequest across rethrowProviderShareError', async () => {
+    const actual = await vi.importActual<typeof import('../providerShareApi.js')>('../providerShareApi.js');
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    state.responses.set(
+      '/availability/share-x/catalog',
+      Object.assign(new Error('conflict'), { code: 'CONFLICT', statusCode: 409 }),
+    );
+    state.rethrowOverride = actual.rethrowProviderShareError;
+    try {
+      await expect(
+        crossRegionAvailabilityRequest('share-x', 'catalog', {}, undefined, [{ status: 409 }]),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', statusCode: 409 });
+      const req = state.calls.findLast(item => item.path.endsWith('/availability/share-x/catalog'));
+      expect(req?.opts.expectedErrors).toEqual([{ status: 409 }]);
+    } finally {
+      state.rethrowOverride = undefined;
     }
   });
 

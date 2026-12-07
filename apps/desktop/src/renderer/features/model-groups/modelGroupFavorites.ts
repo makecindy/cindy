@@ -1,24 +1,41 @@
 /**
- * 模型选择器里收藏的模式(model-groups.md §5)：只记模式的 id，按账号分开存在这台电脑的 localStorage。
- * 模式本身只存在这台电脑(设置里的 model-groups.json)，所以收藏也不跨设备同步，不进模型收藏的同步协议。
- * 模式被删后，收藏里留下的 id 在显示时按现有配置过滤，不报错。
+ * 模型选择器里收藏的自定义智能路由(model-groups.md §5)。
+ *
+ * 唯一真相是既有 `modelFavorites` 跨端同步通道（`providerId = "model-group-favorite:"`, `modelId = routeId`），
+ * 与手机端实时双向同步；模式被删后显示时按现有配置过滤，不报错。
+ *
+ * 旧版按账号存在本机 localStorage(`cindy:modelGroupFavorites:v1:<owner>`)的记录只做一次性迁移：
+ * 有人订阅或切换收藏时搬进同步通道并删掉旧键。迁移前显示时并上旧记录，避免升级瞬间收藏消失；
+ * 迁移后不再读旧键 —— 否则手机上取消的收藏会被这台电脑的旧记录一直顶回来。
  */
 import { useSyncExternalStore } from 'react';
+import {
+  isModelGroupFavoriteProviderId,
+  MODEL_GROUP_FAVORITE_PROVIDER_ID,
+  MODEL_GROUP_FAVORITE_WIRE_AGENT,
+} from '@cindy/device-link';
 
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  addModelFavorite,
+  listModelFavorites,
+  readDurableModelFavorites,
+  removeModelFavorite,
+  subscribeModelFavorites,
+} from '@/state/modelFavorites';
 
-const STORAGE_KEY = 'cindy:modelGroupFavorites:v1';
+const LEGACY_STORAGE_KEY = 'cindy:modelGroupFavorites:v1';
 const MAX_FAVORITES = 64;
 
 const listeners = new Set<() => void>();
-let cache: { key: string; ids: readonly string[] } | null = null;
+let cache: { sig: string; ids: readonly string[] } | null = null;
 
-function storageKey(): string {
+function legacyStorageKey(): string {
   const owner = getDataOwnerGeneration().dataOwnerId;
-  return owner ? `${STORAGE_KEY}:${encodeURIComponent(owner)}` : STORAGE_KEY;
+  return owner ? `${LEGACY_STORAGE_KEY}:${encodeURIComponent(owner)}` : LEGACY_STORAGE_KEY;
 }
 
-function read(key: string): readonly string[] {
+function readLegacy(key: string): readonly string[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     if (!Array.isArray(parsed)) return [];
@@ -28,9 +45,65 @@ function read(key: string): readonly string[] {
   }
 }
 
+function readSynced(): readonly string[] {
+  try {
+    return [...new Set(listModelFavorites()
+      .filter((item) => isModelGroupFavoriteProviderId(item.providerId) && item.modelId.length > 0)
+      .map((item) => item.modelId))];
+  } catch {
+    return [];
+  }
+}
+
+function addSynced(id: string): void {
+  addModelFavorite({ providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: id, agent: MODEL_GROUP_FAVORITE_WIRE_AGENT });
+}
+
+let migrating = false;
+
+/** 把本账号的旧本机收藏搬进同步通道，确认落盘后再删旧键；写不动(存储不可用)就留着下次再试。 */
+function migrateLegacy(): void {
+  // 写失败时同步通道仍会同步通知订阅者；不挡重入，迁移会在自己的通知里反复重迁直到爆栈。
+  if (migrating) return;
+  migrating = true;
+  try {
+    migrateLegacyOnce();
+  } finally {
+    migrating = false;
+  }
+}
+
+function migrateLegacyOnce(): void {
+  const key = legacyStorageKey();
+  let rawLegacy: string | null = null;
+  try {
+    rawLegacy = localStorage.getItem(key);
+  } catch {
+    return;
+  }
+  if (rawLegacy === null) return;
+  const legacy = readLegacy(key);
+  try {
+    if (legacy.length > 0) {
+      const synced = new Set(readSynced());
+      for (const id of legacy) if (!synced.has(id)) addSynced(id);
+      const durable = readDurableModelFavorites();
+      if (!durable) return;
+      const durableIds = new Set(
+        durable.filter((item) => isModelGroupFavoriteProviderId(item.providerId)).map((item) => item.modelId),
+      );
+      if (legacy.some((id) => !durableIds.has(id))) return;
+    }
+    localStorage.removeItem(key);
+  } catch {
+    // 留着旧键，显示时照样并上，下次订阅再迁。
+  }
+}
+
 function snapshot(): readonly string[] {
-  const key = storageKey();
-  if (!cache || cache.key !== key) cache = { key, ids: read(key) };
+  const ids = [...new Set([...readSynced(), ...readLegacy(legacyStorageKey())])].slice(0, MAX_FAVORITES);
+  const sig = ids.join('\u0000');
+  if (!cache || cache.sig !== sig) cache = { sig, ids };
   return cache.ids;
 }
 
@@ -39,31 +112,36 @@ function emit(): void {
 }
 
 function subscribe(listener: () => void): () => void {
-  // 没人订阅时本窗口不听别的窗口的改动：重新有人订阅时先丢掉缓存，补上这段时间别处的收藏变化。
-  if (listeners.size === 0) cache = null;
   listeners.add(listener);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== storageKey()) return;
-    cache = null;
+  // 同步通道自己常驻监听其它窗口和账号切换；收到通知时顺手检查新账号是否有旧本机键待迁(常规仅一次空读)。
+  const onSyncedChange = () => {
+    migrateLegacy();
     listener();
   };
-  window.addEventListener('storage', onStorage);
+  const unsubscribeSynced = subscribeModelFavorites(onSyncedChange);
+  migrateLegacy();
   return () => {
     listeners.delete(listener);
-    window.removeEventListener('storage', onStorage);
+    unsubscribeSynced();
   };
 }
 
-/** 收藏或取消收藏一个模式；写失败只影响这次，不打断选择器。 */
+/** 收藏或取消收藏一个模式；写进跨端同步的收藏，写失败不影响选择器。 */
 export function toggleModelGroupFavorite(id: string): void {
-  const key = storageKey();
-  const current = read(key);
-  const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id].slice(-MAX_FAVORITES);
-  cache = { key, ids: next };
+  migrateLegacy();
+  const current = snapshot();
+  const removing = current.includes(id);
+  if (!removing && current.length >= MAX_FAVORITES) return;
   try {
-    localStorage.setItem(key, JSON.stringify(next));
+    if (removing) {
+      for (const item of listModelFavorites()) {
+        if (isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id) removeModelFavorite(item.uid);
+      }
+    } else {
+      addSynced(id);
+    }
   } catch {
-    // 写不进去时这次收藏只在本窗口生效。
+    // 存储不可用时这次改动不生效，选择器照常可用。
   }
   emit();
 }

@@ -8,6 +8,8 @@ export interface DeviceInformationNativeListProps {
   subtitle: string;
   statusText: string;
   power: { label: string; onBattery: boolean } | null;
+  /** 可远程打开时的「远程终端」入口;不可打开时为 null。 */
+  onOpenRemoteTerminal?: (() => void) | null;
   /** 可远程打开时的「从其他工具导入」入口;不可打开时为 null。 */
   onImportSessions: (() => void) | null;
   /** 可远程打开时:这台电脑分享出去的供应商(与设置里的「我分享的供应商」同一页,只看这一台),排在「管理」分组的导入之后;不可打开时为 null。 */
@@ -36,6 +38,7 @@ export interface DeviceInformationNativeListProps {
   };
   fields: Array<{ key: string; label: string; value: string }>;
   busy: boolean;
+  onEditIcon?: () => void;
   onRename(): void;
   onDelete(): void;
   /** 下拉刷新;Promise 在刷新结束后 resolve。 */

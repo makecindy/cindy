@@ -1,3 +1,4 @@
+import { createModelGroupSessionStart } from '../../model-groups/sessionStart.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from '../remoteSessionCreation.js';
 import { validateHandoffWorkingDir } from '../handoffWorkingDir.js';
 import fs from 'node:fs/promises';
@@ -20,6 +21,7 @@ import {
   createSessionHandoffHandler,
   registerSessionHandoffIpc,
   SESSION_HANDOFF_CAPABILITY,
+  type SessionHandoffControlDeps,
   type SessionHandoffSendResult,
 } from '../sessionHandoffIpc.js';
 import {
@@ -81,6 +83,27 @@ function creationFixture() {
 describe('maker:session:handoff (receiving computer)', () => {
   // Unit: exercise the receiving production handler and opener together. Replay/validation
   // failures must not create twice, and source authority is checked immediately before commit.
+  // PR #14869 (unit): unlike the implicit-model case, an explicit effort can map to a
+  // different label on the selected source. The destination must persist that mapped label.
+  it('creates on the effort selected by the route and retains the requested task effort', async () => {
+    const { id, rows, deps } = creationFixture();
+    const bind = vi.fn();
+    deps.modelGroupStart = createModelGroupSessionStart({
+      resolve: async ({ context }) => ({ outcome: 'routed', groupName: 'Expert', trace: [], decisionId: 'decision',
+        modelName: 'Destination Model', sourceName: 'Source', why: 'order', quota: null,
+        route: { agentKind: 'codex', providerId: 'source', model: 'destination-model',
+          effort: context?.taskEffort && context.effort === 'xhigh' ? 'max' : 'low' } }),
+      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key,
+      locale: () => 'en', locationName: () => '', now: () => 0, createToken: () => 'prepared',
+    });
+    const result = await createRemoteSessionOpener(deps)(id, { permissionMode: 'ask', modelGroup: 'expert', effort: 'xhigh' }, async () => {});
+    expect(result).toMatchObject({ ok: true, effort: 'max' });
+    expect(rows.get(id)).toMatchObject({ model: 'destination-model', effort: 'max' });
+    expect(bind).toHaveBeenCalledWith(id, { type: 'route', id: 'expert' }, expect.any(String), {
+      taskEffort: true, taskEffortLevel: 'xhigh',
+    });
+  });
+
   it('creates an ordinary destination task once, then uses the existing message queue', async () => {
     const { id, rows, insert, deps } = creationFixture();
     const send = vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const,
@@ -263,7 +286,7 @@ describe('maker:session:handoff (receiving computer)', () => {
   // this host advertises that so newer senders stop quoting. Unit/protocol.
   it('accepts a plain checked hand-off only with its exact text and advertises the capability', async () => {
     const s = setup();
-    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1 });
+    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1, silentDelivery: 1 });
     const source = { sessionId: 'source', clientId: 'human', plainBody: true, delegatedText: 'Fix #12 and merge it.' };
     await s.handle('device-A', { ...request, message: 'Fix #12 and merge it.', requestSource: source });
     expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ message: 'Fix #12 and merge it.',
@@ -416,6 +439,28 @@ describe('maker:session:handoff (receiving computer)', () => {
       errorCode: 'ARCHIVED',
       message: 'session archived',
     });
+  });
+
+  it('answers a message for a task that moved away with where it continues, without delivering it', async () => {
+    const send = vi.fn<Parameters<typeof createSessionHandoffHandler>[0]['send']>();
+    const captureAccess = vi.fn(() => () => {});
+    const validate = vi.fn(async () => true);
+    const moved = {
+      ok: false as const, errorCode: 'TASK_MOVED' as const, message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    };
+    const handle = createSessionHandoffHandler({
+      send, validate, captureAccess, movedTask: (id) => (id === 'local-task' ? moved : null),
+    });
+    expect(await handle('device-A', request)).toEqual(moved);
+    // Only an authorized computer learns the address; nothing reaches the copy left here.
+    expect(captureAccess).toHaveBeenCalledWith('device-A');
+    expect(send).not.toHaveBeenCalled();
+    expect(validate).not.toHaveBeenCalled();
+    // Other tasks, and new tasks, are delivered as before.
+    send.mockResolvedValue({ ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null });
+    expect(await handle('device-A', { ...request, sessionId: 'other-task', taskActionReceipt: 'receipt-two' }))
+      .toMatchObject({ ok: true });
   });
 
   // 2026-11-27: destination ordinary creation resolves plugin engines (acp + providerId + effort)
@@ -662,6 +707,56 @@ it('releases consumed receipts without allowing replay for quoted owner requests
 //   set-runtime 的 agentDeviceId:'local' 归一为 null；queue-cancel/move 绑定 controllerDeviceId::callerSessionId。
 // - tier：unit（内存 IPC handler，无网络与数据库）。
 describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', () => {
+  it.each([
+    { ok: false as const, errorCode: 'TASK_MOVING' as const, message: 'TASK_MOVING: try again' },
+    {
+      ok: false as const, errorCode: 'TASK_MOVED' as const, message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    },
+  ])('returns $errorCode for writes but still reads the copy', async (moved) => {
+    const steerSession = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q' }));
+    const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: [] }));
+    const contextWindow = {
+      harness: 'codex' as const, model: 'gpt-5', providerId: 'openai', available: true,
+      currentWindow: 100_000, defaultWindow: 100_000, maxWindow: 200_000, customized: false,
+      budget: null, modelLimit: null, options: [{ tokens: 100_000, kind: 'default' as const, percent: 50 }],
+      compactionPercent: null,
+    };
+    const getSessionContextWindow = vi.fn(async () => ({ ok: true as const, contextWindow }));
+    const setSessionContextWindow = vi.fn<NonNullable<SessionHandoffControlDeps['setSessionContextWindow']>>();
+    const captureAccess = vi.fn(() => () => {});
+    registerSessionHandoffIpc({
+      send: vi.fn(),
+      validate: async () => true,
+      captureAccess,
+      movedTask: (id) => (id === 's1' ? moved : null),
+      sessionControl: {
+        steerSession, listSessionQueue, getSessionContextWindow, setSessionContextWindow,
+        getSessionRuntime: vi.fn(), setSessionRuntime: vi.fn(), stopSessionTurn: vi.fn(), controlSession: vi.fn(),
+        updateQueuedMessage: vi.fn(), cancelQueuedMessage: vi.fn(), steerQueuedMessage: vi.fn(),
+        moveQueuedMessage: vi.fn(), holdQueuedMessage: vi.fn(),
+      },
+    });
+    const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+    const within = (value: unknown) =>
+      runDeviceLinkInvokeContext({ controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext, () => handler({}, value));
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      expect(await within({ action: 'steer', sessionId: 's1', message: 'hi', taskActionReceipt: 'r', sender: { sessionId: 'x' } }))
+        .toEqual(moved);
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(await within({ action: 'list-queue', sessionId: 's1' })).toEqual({ ok: true, messages: [] });
+      expect(await within({ action: 'get-context-window', sessionId: 's1' })).toEqual({ ok: true, contextWindow });
+      expect(getSessionContextWindow).toHaveBeenCalledWith({ targetSessionId: 's1' });
+      expect(captureAccess).toHaveBeenLastCalledWith('macbook-1', false);
+      expect(await within({ action: 'set-context-window', sessionId: 's1', window: 'max' })).toEqual(moved);
+      expect(captureAccess).toHaveBeenLastCalledWith('macbook-1', true);
+      expect(setSessionContextWindow).not.toHaveBeenCalled();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
   it('omits sessionControlVersion and rejects control actions when sessionControl is not wired', async () => {
     registerSessionHandoffIpc({
       send: vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const, targetTitle: null, targetLastUserSendAt: null })),
@@ -782,5 +877,61 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     } finally {
       setRemoteBotSessionLookup(null);
     }
+  });
+
+  // Unit/protocol: silent=true on maker:session:handoff validates boolean type, forwards silent and
+  // quietArchiveOnSilentComplete on remote create, and marks silentPendingArchive on broadcastCreated.
+  it('forwards silent=true for existing and newly created remote tasks and rejects non-boolean silent', async () => {
+    const s = setup();
+    await expect(s.handle('device-A', { ...request, silent: 'yes' })).rejects.toThrow(/INVALID_PARAMS/);
+
+    expect(await s.handle('device-A', { ...request, silent: true })).toMatchObject({ ok: true });
+    expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ silent: true }));
+    expect(s.send.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
+
+    const createdSessionId = '00000000-0000-4000-8000-000000000099';
+    const create = vi.fn(async () => ({
+      ok: true as const,
+      targetSessionId: createdSessionId,
+      targetTitle: 'Silent Remote',
+      agentKind: 'codex' as const,
+      model: 'gpt-5',
+      providerId: null,
+      effort: null,
+      fastMode: false,
+      projectDir: null,
+      workspaceKind: 'dialogue' as const,
+      workingDir: '/tmp/silent',
+      worktreePath: null,
+      agentDeviceId: null,
+    }));
+    const send = vi.fn(async () => ({
+      ok: true as const,
+      agentKind: 'codex',
+      wakeKind: 'queued' as const,
+      targetTitle: 'Silent Remote',
+      targetLastUserSendAt: null,
+    }));
+    const handleCreate = createSessionHandoffHandler({ send, create, validate: async () => true });
+    const created = await handleCreate('device-A', {
+      action: 'create',
+      sessionId: createdSessionId,
+      create: { title: 'Silent Remote', permissionMode: 'ask', projectDir: null },
+      message: 'check silently',
+      sender: { sessionId: 'sender-1', title: 'Main' },
+      taskActionReceipt: 'receipt-create-silent',
+      silent: true,
+    });
+    expect(created).toMatchObject({ ok: true, wakeKind: 'created' });
+    expect(create).toHaveBeenCalledWith(
+      createdSessionId,
+      expect.anything(),
+      expect.any(Function),
+      expect.objectContaining({ silentPendingArchive: true }),
+    );
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      silent: true,
+      quietArchiveOnSilentComplete: expect.objectContaining({ createdForSilentDispatch: true }),
+    }));
   });
 });

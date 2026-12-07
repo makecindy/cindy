@@ -18,7 +18,12 @@ import { describe, expect, it } from 'vitest';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
-import { admitPluginEngineSession as admitWith, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
+import {
+  admitDispatchedPluginEngineTarget,
+  admitPluginEngineSession as admitWith,
+  admitPluginEngineSwitchTarget,
+  admitRemotePluginEngineSwitchTarget,
+} from '../pluginEngineSessionAdmission.js';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import type { PluginEngineModel, PluginEngineView } from '../../../shared/pluginEngines.js';
 
@@ -151,6 +156,46 @@ describe('opening a task on a plugin engine', () => {
     expect(() => admitWith(body({ agentDeviceId: 'mac-mini' }), [], () => models, undefined, disabled)).toThrow('停用');
     expect(admitWith(body({ agentDeviceId: 'share:6f1c' }), [], () => models, undefined, () => true).agentDeviceId).toBe('share:6f1c');
   });
+
+  // 测试价值(2026-12-04)：宿主路由插件 Harness (`acp-plugin:<key>@<hostProviderId>`) 依赖引擎显式声明
+  // hostModelRouting 且指定具体模型；缺失声明或模型为 default 时必须 fail-closed 拒绝。tier: unit。
+  it('admits host-routed plugin harnesses with concrete models and rejects undeclared or default-model requests', () => {
+    const routedHarness: PluginHarness = {
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const standaloneHarness: PluginHarness = {
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      protocol: 'acp',
+      availability: { state: 'available' },
+    };
+    const admitted = admitPluginEngineSession(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6', effort: 'high' }),
+      [routedHarness],
+    );
+    expect(admitted).toMatchObject({
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      model: 'grok-4.6',
+      effort: 'high',
+      fastMode: false,
+    });
+    expect(() => admitPluginEngineSession(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'default' }),
+      [routedHarness],
+    )).toThrow('需要指定具体模型');
+    expect(() => admitPluginEngineSession(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [standaloneHarness],
+    )).toThrow('不支持绑定 Cindy 模型供应商');
+  });
 });
 
 // Phase 2 (2026-11-19): an existing task switching onto the engine follows the same rules, and its
@@ -209,6 +254,91 @@ describe('switching an existing task onto a plugin engine', () => {
       .toThrow('DeepSeek Harness 的这个模型已在「设置 → 模型供应商」中关闭');
     expect(admitPluginEngineSwitchTarget(target({ model: 'no-levels' }), [oneModelOff]).model).toBe('no-levels');
     expect(admitPluginEngineSwitchTarget(target({ model: 'default' }), [oneModelOff]).model).toBe('default');
+  });
+
+  // Host-routed plugin harness switching and dispatch require declared hostModelRouting + concrete model.
+  it('admits host-routed plugin harness switch and dispatch targets only with concrete models', () => {
+    const routedEngine: PluginEngineView = {
+      ...view({ state: 'available' }),
+      key: '_root__grok-acp:grok',
+      providerId: 'acp-plugin:_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const standaloneEngine = view({ state: 'available' });
+
+    expect(admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6', effort: 'high', permissionMode: 'plan' },
+      [routedEngine],
+    )).toEqual({
+      model: 'grok-4.6',
+      effort: 'high',
+      permissionMode: 'plan',
+      engineName: 'Grok',
+    });
+    expect(admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6', permissionMode: 'default' },
+      [routedEngine],
+    )).toMatchObject({ model: 'grok-4.6', engineName: 'Grok' });
+
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'default' },
+      [routedEngine],
+    )).toThrow('必须指定具体模型');
+    expect(() => admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@xai', model: 'grok-4.6' },
+      [standaloneEngine],
+    )).toThrow('does not support host model routing');
+
+    // Underlying host provider or target model disable overrides block new opens, switches, and dispatches.
+    const routedHarness: PluginHarness = {
+      ...harness({ state: 'available' }),
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    expect(() => admitWith(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [routedHarness],
+      () => [],
+      undefined,
+      undefined,
+      { disabledProviders: { xai: true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(() => admitWith(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [routedHarness],
+      () => [],
+      undefined,
+      undefined,
+      { disabledModels: { 'xai:xai/grok-4.6': true } },
+    )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@my-relay', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { 'my-relay': true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@custom:xai', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { 'custom:xai': true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    // Disabling built-in `xai` must not block the distinct legacy `custom:xai` provider.
+    expect(admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@custom:xai', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { xai: true } },
+    ).model).toBe('grok-4');
+    expect(() => admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'xai/grok-4.6' },
+      [routedEngine],
+      { disabledModels: { 'xai:grok-4.6': true } },
+    )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
   });
 
   // 测试价值

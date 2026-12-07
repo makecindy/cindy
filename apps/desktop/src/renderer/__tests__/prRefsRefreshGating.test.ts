@@ -32,10 +32,10 @@ describe('PR 状态刷新的省流门控', () => {
   it('周期刷新在失焦/隐藏时跳过,聚焦监听保留(回前台即补)', () => {
     // 守卫必须在 refreshAll 开头——插在循环里或别处等于每会话重复判断/漏判。
     expect(prRefsSource).toMatch(
-      /const refreshAll = \(\) => \{\s*\n(?:\s*\/\/[^\n]*\n)*\s*if \(typeof document !== 'undefined' && \(document\.hidden \|\| !document\.hasFocus\(\)\)\) return;/,
+      /const refreshAll = \(periodic = false\) => \{\s*\n(?:\s*\/\/[^\n]*\n)*\s*if \(typeof document !== 'undefined' && \(document\.hidden \|\| !document\.hasFocus\(\)\)\) return;/,
     );
     // 暂停的前提:focus 时立即全量刷新的监听还在。删掉它,后台停摆会延续到下个周期。
-    expect(prRefsSource).toContain("window.addEventListener('focus', refreshAll)");
+    expect(prRefsSource).toContain("window.addEventListener('focus', onFocus)");
   });
 
   it('远程引用与状态查询都先看设备断线标记', () => {

@@ -16,17 +16,33 @@ import { prNumberLabel } from '@cindy/maker-shared';
  */
 
 import { CircleX, GitPullRequest, MessageSquare } from 'lucide-react';
+import { isSharedTaskPeer, providerSharePickerState } from '@cindy/device-link';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
 import { Tooltip } from '@/components/ui/tooltip';
+import { engineIconKindOf } from '@/components/sidebar/VendorIcon';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { deviceDisplayName } from '@/lib/deviceName';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
+import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
+import { pluginEngineKeyFromProviderId } from '../../../../shared/pluginEngines';
+import {
+  isProviderShareAgentDeviceId,
+  providerShareIdOfAgentDeviceId,
+} from '../../../../shared/providerShare';
+import type { Session } from '@/lib/ccAgent.types';
 import type { PrStatusResult, SessionPrRef } from '@/lib/gitContext.types';
 import { prStatusKey, MAX_STATUS_QUERIES } from '@/lib/prStatus';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor, PR_STATUS_ICON, prFailureCopyKey } from '../gitContextPrVisuals';
 import { formatSidebarFutureTime } from '../lib/formatSidebarTime';
 import { useAutomationScheduleSessionInfo } from '../hooks/useAutomationScheduleSessionIndex';
+
+const META_TOOLTIP_DELAY_MS = 450;
 
 const CONTENT_SURFACE_CLASS = cn(
   'bg-[var(--surface-elevated)] text-[var(--text-primary)]',
@@ -49,6 +65,13 @@ function closeRequestOnly(onOpenChange?: (open: boolean) => void) {
   };
 }
 
+export interface SessionTooltipMeta {
+  session: Session;
+  sourceLabel?: string;
+  hasAutomation?: boolean;
+  followerNames?: readonly string[];
+}
+
 export interface SessionTooltipProps {
   sessionId: string;
   /** 该 session 关联的 PR 引用列表;非空时浮层内容切到 PR 视图。 */
@@ -65,6 +88,11 @@ export interface SessionTooltipProps {
    */
   isAutomationSession?: boolean;
   /**
+   * 行的次级归属上下文（项目名 / 设备名 / Harness / 自动化 / 跟进伙伴）。
+   * 仅在浮层实际打开后才在 Tooltip.Content 内挂载解析，零静息订阅成本。
+   */
+  meta?: SessionTooltipMeta;
+  /**
    * 受控开关。普通任务行在指针进入内嵌动作时传 false，避免行级详情与动作 Tip 重叠。
    * 未提供时保持各变体原有的 Radix 非受控行为。
    */
@@ -80,6 +108,7 @@ export function SessionTooltip({
   sourceLabel,
   hoverText,
   isAutomationSession,
+  meta,
   controlledOpen,
   onOpenChange,
   children,
@@ -96,6 +125,7 @@ export function SessionTooltip({
       <PrTooltip
         sessionId={sessionId}
         prRefs={prRefs}
+        meta={meta}
         controlledOpen={controlledOpen}
         onOpenChange={onOpenChange}
       >
@@ -107,6 +137,7 @@ export function SessionTooltip({
     return (
       <AutomationTooltip
         sessionId={sessionId}
+        meta={meta}
         controlledOpen={controlledOpen}
         onOpenChange={onOpenChange}
       >
@@ -125,15 +156,24 @@ export function SessionTooltip({
       </SourceTooltip>
     );
   }
+  if (meta) {
+    return (
+      <MetaTooltip meta={meta} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+        {children}
+      </MetaTooltip>
+    );
+  }
   return <>{children}</>;
 }
 
 function PrTooltipBody({
   sessionId,
   prRefs,
+  meta,
 }: {
   sessionId: string;
   prRefs: readonly SessionPrRef[];
+  meta?: SessionTooltipMeta;
 }) {
   const { statuses, fetchStatusesForSession } = usePrStatuses(sessionId);
 
@@ -153,6 +193,7 @@ function PrTooltipBody({
         {prRefs.slice(0, MAX_STATUS_QUERIES).map((ref) => (
           <PrLine key={ref.id} prRef={ref} status={statuses.get(prStatusKey(ref))} />
         ))}
+        {meta && <SessionMetaTooltipBody meta={meta} subtle />}
       </div>
     </Tooltip.Content>
   );
@@ -161,12 +202,14 @@ function PrTooltipBody({
 function PrTooltip({
   sessionId,
   prRefs,
+  meta,
   controlledOpen,
   onOpenChange,
   children,
 }: {
   sessionId: string;
   prRefs: readonly SessionPrRef[];
+  meta?: SessionTooltipMeta;
   controlledOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
@@ -197,13 +240,13 @@ function PrTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        {isOpen ? <PrTooltipBody sessionId={sessionId} prRefs={prRefs} /> : null}
+        {isOpen ? <PrTooltipBody sessionId={sessionId} prRefs={prRefs} meta={meta} /> : null}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
 }
 
-function AutomationTooltipBody({ sessionId }: { sessionId: string }) {
+function AutomationTooltipBody({ sessionId, meta }: { sessionId: string; meta?: SessionTooltipMeta }) {
   const { t } = useTranslation();
   const scheduleInfo = useAutomationScheduleSessionInfo(sessionId);
   const countdownText =
@@ -214,13 +257,14 @@ function AutomationTooltipBody({ sessionId }: { sessionId: string }) {
     scheduleInfo?.scheduleStatus === 'paused' || scheduleInfo?.scheduleStatus === 'expired';
   const stoppedText = isStopped ? t('ccAgent.sidebar.automationGroup.stopped') : '';
   const hasContent = countdownText || stoppedText;
-  if (!hasContent) return null;
+  if (!hasContent && !meta) return null;
 
   return (
     <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
       <div className="flex flex-col gap-0.5">
         {countdownText && <span>{countdownText}</span>}
         {stoppedText && <span>{stoppedText}</span>}
+        {meta && <SessionMetaTooltipBody meta={meta} subtle={Boolean(hasContent)} />}
       </div>
     </Tooltip.Content>
   );
@@ -239,11 +283,13 @@ function AutomationTooltipBody({ sessionId }: { sessionId: string }) {
  */
 function AutomationTooltip({
   sessionId,
+  meta,
   controlledOpen,
   onOpenChange,
   children,
 }: {
   sessionId: string;
+  meta?: SessionTooltipMeta;
   controlledOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
@@ -267,9 +313,201 @@ function AutomationTooltip({
         <Tooltip.Trigger asChild onFocus={(event) => event.preventDefault()}>
           {children}
         </Tooltip.Trigger>
-        {isOpen ? <AutomationTooltipBody sessionId={sessionId} /> : null}
+        {isOpen ? <AutomationTooltipBody sessionId={sessionId} meta={meta} /> : null}
       </Tooltip.Root>
     </Tooltip.Provider>
+  );
+}
+
+/**
+ * 纯次级上下文浮层：行上默认折叠的项目名 / 远端设备 / Harness / 自动化 / 伙伴信息，
+ * 悬停停留 450ms 后平滑浮现，鼠标掠过列表时不频闪；解析 hook 仅在打开后于 Content 内挂载。
+ */
+function MetaTooltip({
+  meta,
+  controlledOpen,
+  onOpenChange,
+  children,
+}: {
+  meta: SessionTooltipMeta;
+  controlledOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  const [delayedOpen, setDelayedOpen] = useState(false);
+
+  useEffect(() => {
+    if (controlledOpen === undefined) return undefined;
+    if (!controlledOpen) {
+      setDelayedOpen(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setDelayedOpen(true), META_TOOLTIP_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [controlledOpen]);
+
+  const open = controlledOpen === undefined ? undefined : delayedOpen;
+
+  return (
+    <Tooltip.Provider delayDuration={META_TOOLTIP_DELAY_MS} skipDelayDuration={150}>
+      <Tooltip.Root
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) {
+            setDelayedOpen(false);
+            onOpenChange?.(false);
+          }
+        }}
+      >
+        <Tooltip.Trigger
+          asChild
+          onFocus={(event) => event.preventDefault()}
+          onPointerMove={controlledOpen === undefined ? undefined : (event) => event.preventDefault()}
+        >
+          {children}
+        </Tooltip.Trigger>
+        <Tooltip.Content side="right" sideOffset={8} className={CONTENT_SURFACE_CLASS}>
+          <SessionMetaTooltipBody meta={meta} />
+        </Tooltip.Content>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+}
+
+function DeviceLinkMetaLabel({
+  deviceId,
+  fallbackName,
+}: {
+  deviceId: string;
+  fallbackName?: string | null;
+}) {
+  const devices = useDeviceLinkDeviceList() ?? [];
+  return <>{deviceDisplayName(deviceId, fallbackName, devices)}</>;
+}
+
+function PluginEngineMetaLabel({
+  providerId,
+  deviceId,
+  readRemote,
+}: {
+  providerId: string | null | undefined;
+  deviceId?: string;
+  readRemote: boolean;
+}) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const effectiveDeviceId = deviceId && deviceId === selfDeviceId ? undefined : deviceId;
+  const { name } = usePluginEngineIdentity(providerId, effectiveDeviceId, { readRemote });
+  return <>{name}</>;
+}
+
+function SharedPluginEngineMetaLabel({
+  providerId,
+  shareDeviceId,
+  taskDeviceId,
+  taskDeviceConnected,
+}: {
+  providerId: string | null | undefined;
+  shareDeviceId: string;
+  taskDeviceId?: string;
+  taskDeviceConnected: boolean;
+}) {
+  const { received, loaded } = useProviderShareReceived();
+  const shareId = providerShareIdOfAgentDeviceId(shareDeviceId);
+  const share = shareId ? received.find((entry) => entry.shareId === shareId) : undefined;
+  const directReadable = Boolean(
+    share &&
+      providerSharePickerState(share) === 'available' &&
+      share.hostCapable &&
+      pluginEngineKeyFromProviderId(share.providerId) !== null,
+  );
+  const routed = Boolean(taskDeviceId && loaded && !share);
+  const effectiveDeviceId = routed ? modelCatalogKey(shareDeviceId, taskDeviceId) : shareDeviceId;
+  const readRemote = routed ? taskDeviceConnected : directReadable;
+  const { name } = usePluginEngineIdentity(providerId, effectiveDeviceId, { readRemote });
+  return <>{name}</>;
+}
+
+function SessionMetaTooltipBody({
+  meta,
+  subtle = false,
+}: {
+  meta: SessionTooltipMeta;
+  subtle?: boolean;
+}) {
+  const { t } = useTranslation();
+  const { session, sourceLabel, hasAutomation, followerNames } = meta;
+  const vendor = engineIconKindOf(session.agentKind);
+  const agentDeviceId =
+    session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null;
+  const taskDeviceId = session.deviceLinkDeviceId ?? undefined;
+  const isSharedTask = isSharedTaskPeer(taskDeviceId);
+  const taskDeviceConnected =
+    session.deviceLinkConnectionStatus !== 'disconnected' &&
+    session.deviceLinkConnectionStatus !== 'connecting';
+  const sharedPluginDeviceId =
+    !isSharedTask && agentDeviceId && isProviderShareAgentDeviceId(agentDeviceId)
+      ? agentDeviceId
+      : null;
+
+  const segments: ReactNode[] = [];
+  if (sourceLabel) {
+    segments.push(<span key="source">{sourceLabel}</span>);
+  }
+  if (session.deviceLinkDeviceId) {
+    segments.push(
+      <span key="device">
+        <DeviceLinkMetaLabel
+          deviceId={session.deviceLinkDeviceId}
+          fallbackName={session.deviceLinkDeviceName}
+        />
+      </span>,
+    );
+  } else if (session.remoteHostId) {
+    segments.push(<span key="ssh">{session.remoteHostId}</span>);
+  }
+  if (vendor === 'acp') {
+    segments.push(
+      <span key="engine">
+        {sharedPluginDeviceId ? (
+          <SharedPluginEngineMetaLabel
+            providerId={session.providerId}
+            shareDeviceId={sharedPluginDeviceId}
+            taskDeviceId={taskDeviceId}
+            taskDeviceConnected={taskDeviceConnected}
+          />
+        ) : (
+          <PluginEngineMetaLabel
+            providerId={session.providerId}
+            deviceId={isSharedTask ? taskDeviceId : (agentDeviceId ?? taskDeviceId)}
+            readRemote={isSharedTask ? false : agentDeviceId ? true : taskDeviceConnected}
+          />
+        )}
+      </span>,
+    );
+  } else {
+    segments.push(<span key="engine">{t(`ccAgent.sidebar.filterVendor.${vendor}`)}</span>);
+  }
+  if (hasAutomation) {
+    segments.push(<span key="automation">{t('ccAgent.layout.automations')}</span>);
+  }
+  if (followerNames && followerNames.length > 0) {
+    segments.push(<span key="teammates">{followerNames.join(', ')}</span>);
+  }
+
+  return (
+    <div
+      className={cn(
+        'flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-sans text-xs',
+        subtle ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]',
+      )}
+    >
+      {segments.map((segment, index) => (
+        <span key={index} className="inline-flex items-center gap-1.5">
+          {index > 0 && <span aria-hidden>·</span>}
+          {segment}
+        </span>
+      ))}
+    </div>
   );
 }
 

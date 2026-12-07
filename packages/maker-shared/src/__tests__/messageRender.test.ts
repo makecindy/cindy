@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildMessageRenderItems,
@@ -2102,5 +2103,46 @@ describe('message render todo grouping', () => {
     const items = buildMessageRenderItems(messages, { isSessionStreaming: false });
 
     expect(items.map((item) => item.type)).toEqual(['message', 'todo', 'message']);
+  });
+});
+
+/*
+ * 测试价值（fix 历史 → 性质）
+ * - 生产入口与可观察结果：formatDuration 是 Desktop / Mobile 工作时长、思考时长、子任务耗时的共享文案。
+ * - Bug 依据：d2e3da04f29（长耗时停在「90m」，不升到小时 / 天；升档后分钟被吞掉）。
+ * - 现有覆盖缺口：相邻用例只钉几个样本；这里对任意毫秒数断言各分量不越界（秒/分 < 60、时 < 24）、
+ *   ≥1 小时时总带分钟、按显示精度反解回的秒数与输入一致、且随输入单调不减。
+ * - 最小失败输入（回退验证实测收缩结果）：d2e3da04f29 父版本 formatDuration(3_599_500) → "60m"（分钟越界）。
+ * - tier：unit（纯函数，固定 seed）；单文件实测约 0.5 秒。
+ */
+describe('properties from fix history: formatDuration', () => {
+  const parse = (label: string) => {
+    const match = /^(?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?(?: ?(\d+)s)?$/.exec(label);
+    expect(match, label).not.toBeNull();
+    const [, d, h, m, sec] = match!;
+    for (const [value, limit] of [[sec, 60], [m, 60], [h, 24]] as const) {
+      if (value !== undefined) expect(Number(value), label).toBeLessThan(limit);
+    }
+    if (d !== undefined || h !== undefined) expect(m, label).toBeDefined();
+    return Number(d ?? 0) * 86_400 + Number(h ?? 0) * 3_600 + Number(m ?? 0) * 60 + Number(sec ?? 0);
+  };
+  const ms = fc.oneof(
+    fc.integer({ min: 0, max: 40 * 86_400_000 }),
+    fc.integer({ min: 0, max: 7_300_000 }),
+    fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, -1),
+  );
+
+  it('every unit stays in range, hours always carry minutes, and the label round-trips', () => {
+    fc.assert(
+      fc.property(ms, ms, (a, b) => {
+        const total = Math.max(1, Math.round((Number.isFinite(a) ? a : 0) / 1000));
+        const shown = parse(formatDuration(a));
+        // ≥1 小时只显示到分钟，其余精确到秒。
+        expect(shown).toBe(total >= 3_600 ? total - (total % 60) : total);
+        const [lo, hi] = [a, b].map((v) => (Number.isFinite(v) ? v : 0)).sort((x, y) => x - y);
+        expect(parse(formatDuration(lo))).toBeLessThanOrEqual(parse(formatDuration(hi)));
+      }),
+      { seed: 20261240, numRuns: 500 },
+    );
   });
 });
