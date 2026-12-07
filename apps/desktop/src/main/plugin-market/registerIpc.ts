@@ -2,10 +2,10 @@ import { readConfirmedGhostUninstall } from '../cindy-brain/confirmedGhostUninst
 import os from 'node:os';
 
 import { ipcMain } from 'electron';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { ServerApiError } from '../serverApiClient.desktop.js';
-import { isPluginMarketPassthroughErrorCode } from './api.js';
+import { pluginMarketIpcError } from './ipcError.js';
 import {
   isGhostInstallApprovalToken,
   type GhostManifest,
@@ -13,6 +13,7 @@ import {
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
+  PLUGIN_TASK_RECOMMENDATIONS_COLLECTION,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -22,6 +23,7 @@ import {
   setGhostUninstallLedgerPreparer,
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
@@ -29,12 +31,14 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
+import { pluginMarketServerIconCache } from './serverIconCacheHost.js';
 import {
   getPluginMarketService as service,
   type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
 import type { PluginMarketRateLimitEvent } from './rateLimit.js';
+import type { PluginSceneSignals } from './sceneRecommendations.js';
 
 import { preparePluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
@@ -45,8 +49,35 @@ const REMOVAL_NOTICE_AVAILABLE_CHANNEL = 'plugin-market:removal-notice-available
 const UPDATE_CONSENT_HOLDS_CHANGED_CHANNEL = 'plugin-market:update-consent-holds-changed';
 /** Local display push for the window running an install; not on the device-link allowlist. */
 const INSTALL_PROGRESS_CHANNEL = 'plugin-market:install-progress';
+const SCENE_RECOMMENDATIONS_CHANGED_CHANNEL = 'plugin-market:scene-recommendations-changed';
 const localIconRequestGate = new LocalIconRequestGate();
 const localShareWindows = new Set<number>();
+
+function invalidateTaskPluginRecommendations(taskIds: readonly string[], ownerStamp: ReturnType<typeof getActiveDataOwnerPushStamp>): void {
+  if (!taskIds.length) return;
+  for (const taskId of taskIds) sendToTrustedAppWindows(SCENE_RECOMMENDATIONS_CHANGED_CHANNEL, { taskId, ownerStamp });
+  tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, {
+    collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION,
+    resourceRefs: taskIds.map(taskId => ({ collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, kind: 'task', id: taskId })),
+  }, ownerStamp);
+}
+
+/** Main entry after an accepted human input. Only the card identity is sent to the window. */
+export async function publishTaskPluginRecommendations(taskId: string, messageClientId: string,
+  signals: PluginSceneSignals, assertCurrent: () => void): Promise<void> {
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const batch = await service().recommendPluginsForTask(taskId, messageClientId, signals, assertCurrent);
+  if (!batch) return;
+  assertCurrent();
+  invalidateTaskPluginRecommendations([taskId], ownerStamp);
+}
+
+/** Both controllers and local windows receive the changes made by the shared mute. */
+export async function muteTaskPluginRecommendation(taskId: string, pluginId: string, assertCurrent?: () => void): Promise<void> {
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const affectedTasks = await service().muteTaskPluginRecommendation(taskId, pluginId, assertCurrent);
+  invalidateTaskPluginRecommendations(affectedTasks, ownerStamp);
+}
 
 function signalRemovalNoticeAvailable(): void {
   if (!service().hasPendingRemovalNotice()) return;
@@ -192,6 +223,14 @@ export function notifyPluginIdleSystemResume(): void {
   service().notifyIdleSystemResume();
 }
 
+export function notifyPluginIdleScreenLocked(): void {
+  service().notifyIdleScreenLocked();
+}
+
+export function notifyPluginEngineIdle(runtimeId: string): void {
+  service().notifyPluginEngineIdle(runtimeId);
+}
+
 export function notifyPluginIdleOwnerChanged(): void {
   service().notifyIdleOwnerChanged();
 }
@@ -209,10 +248,8 @@ async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (error) {
-    if (isIpcError(error)) throw error;
-    if (error instanceof ServerApiError && isPluginMarketPassthroughErrorCode(error.code)) {
-      throwIpcError(error.code, 'Plugin market operation failed');
-    }
+    const converted = pluginMarketIpcError(error);
+    if (converted) throw converted;
     log.warn('plugin market IPC failed', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -220,10 +257,33 @@ async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+export interface PluginMarketIpcOptions {
+  /**
+   * 附着在 Host 上的客户端窗口：Host 才是插件事实的权威。评价族通道由 4C-2 的 Host
+   * 绑定提供，本地不得再用本机的安装快照与 token 计算安装状态。
+   */
+  readonly hostAttached?: boolean;
+}
+
+/**
+ * 评价族在附着模式下必须显式拒绝，而不是回落到桌面本地 service。
+ * 本地 service 会按本机安装快照与本地 token 计算 installedVersion / canReadOwnReview。
+ */
+export const HOST_SERVED_REVIEW_CHANNELS = [
+  'plugin-market:review-target',
+  'plugin-market:reviews',
+  'plugin-market:my-review',
+] as const;
+
+function unsupportedOnAttachedHost(channel: string): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', channel + ' is served by the attached Host');
+}
+
 /** 注册 renderer 可用的只读市场与显式安装/卸载写路径。 */
-export function registerPluginMarketIpc(): void {
+export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): void {
   if (registered) return;
   registered = true;
+  const hostAttached = options.hostAttached === true;
   setGhostUninstallLedgerPreparer((ghostId) =>
     service().prepareLocalUninstallTracking(ghostId),
   );
@@ -240,6 +300,16 @@ export function registerPluginMarketIpc(): void {
     assertTrustedAppRendererEvent(event);
     const query = requireObject(input, 'query');
     return invokePluginMarket(() => service().query(query));
+  });
+  ipcMain.handle('plugin-market:task-recommendations', (event, taskId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(async () => service().taskPluginRecommendations(requireString(taskId, 'taskId')));
+  });
+  ipcMain.handle('plugin-market:mute-task-recommendation', (event, taskId: unknown, pluginId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() =>
+      muteTaskPluginRecommendation(requireString(taskId, 'taskId'), requireString(pluginId, 'pluginId')),
+    );
   });
   const activeProviderPages = new WeakMap<Electron.WebContents, symbol>();
   ipcMain.handle('plugin-market:cancel-official-model-plugins', event => {
@@ -278,6 +348,7 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:review-target');
     const raw = requireObject(request);
     const target = raw.instanceId !== undefined
       ? { instanceId: requireString(raw.instanceId, 'instanceId') }
@@ -291,10 +362,12 @@ export function registerPluginMarketIpc(): void {
   };
   ipcMain.handle('plugin-market:reviews', (event, target: unknown, cursor: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews');
     return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
   });
   ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:my-review');
     return invokePluginMarket(() => service().myReview(reviewTarget(target)));
   });
   ipcMain.handle('plugin-market:put-my-review', (event, target: unknown, input: unknown) => {
@@ -528,5 +601,23 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:git-preflight', (event) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().gitPreflight());
+  });
+  ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(payload);
+    const sha256 = requireString(body.sha256, 'sha256');
+    const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;
+    const url = body.url === undefined || body.url === null
+      ? null
+      : requireString(body.url, 'url');
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !variant || (url !== null && url.length > 2048)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin market server icon request');
+    }
+    return pluginMarketServerIconCache.resolve({
+      sha256,
+      variant,
+      url,
+      fetch: body.fetch === true,
+    });
   });
 }

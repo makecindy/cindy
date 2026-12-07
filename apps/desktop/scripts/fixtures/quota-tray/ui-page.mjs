@@ -12,6 +12,7 @@ export default {
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
     devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
     'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
+    routing: { about: 'Aggregated provider tubes with glass stack echoes, ×N badges, drill-down breadcrumbs, and All models tab', viewport: { width: 368, height: 700 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -21,6 +22,7 @@ export default {
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     if (ui.case === 'devices') return checkDevices(page, ui);
     if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
+    if (ui.case === 'routing') return checkRouting(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -52,6 +54,25 @@ export default {
     await page.locator('.source').first().click();
     await page.locator('.rings').waitFor();
     await ui.capture('detail');
+    if (await page.locator('.detail h2[data-spare]').count() !== 0) throw new Error('A nearly empty account was invited to be used freely');
+    await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+    // Weekly quota that will outlast its reset: the detail sentence is the use-freely invitation,
+    // in its teal and led by the pie, the same as the Mac panel (owner decision, 2026-12-05).
+    await page.locator('.source').nth(1).click();
+    const invitation = page.locator('.detail h2[data-spare]');
+    await invitation.waitFor();
+    const spare = await invitation.evaluate(element => {
+      const probe = document.createElement('i');
+      probe.style.color = 'var(--spare)';
+      element.append(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      const wedge = element.querySelector('.spare-pie circle:last-child');
+      return { color: getComputedStyle(element).color, expected, pie: wedge ? getComputedStyle(wedge).stroke : null };
+    });
+    if (spare.color !== spare.expected) throw new Error('The use-freely sentence is not in its teal: ' + spare.color);
+    if (spare.pie !== spare.expected) throw new Error('The use-freely sentence lost its pie: ' + spare.pie);
+    await ui.capture('detail-use-freely');
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
     await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
@@ -346,4 +367,32 @@ async function checkDevices(page, ui) {
   await button.waitFor();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (await page.locator('.devices').count()) throw new Error('The devices page reopened when the list came back');
+}
+
+async function checkRouting(page, ui) {
+  const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
+  await page.setViewportSize({ width: 368, height: Math.max(520, Math.ceil(natural)) });
+  await page.locator('.quota-scope-tabs').waitFor();
+  if (await page.locator('.source').count() !== 4) {
+    throw new Error(`Expected 4 aggregated top-level provider tubes, got ${await page.locator('.source').count()}`);
+  }
+  if (await page.locator('.tube-stage[data-stack="2"]').count() < 2) {
+    throw new Error('Expected 2-layer glass stack echoes for 3+ account providers');
+  }
+  if (await page.locator('.tube-stage[data-stack="1"]').count() !== 1) {
+    throw new Error('Expected 1-layer glass stack echo for 2-account provider');
+  }
+  await ui.capture('routing-providers');
+
+  // Drill down into Anthropic and verify branch rail + breadcrumb.
+  await page.locator('.source').filter({ hasText: 'Anthropic' }).click();
+  await page.locator('.branch-rail').waitFor();
+  await page.locator('.quota-breadcrumb').waitFor();
+  await ui.capture('routing-drill');
+
+  // Return to Providers via breadcrumb and switch to All models tab.
+  await page.locator('.quota-crumb-btn').first().click();
+  await page.locator('.quota-scope-tabs button').last().click();
+  await page.locator('.all-models').waitFor();
+  await ui.capture('routing-all-models');
 }

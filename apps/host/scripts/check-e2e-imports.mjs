@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { registerCommonJsGuard } from './electron-import-guard.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const hostDir = path.dirname(scriptsDir);
@@ -24,6 +25,7 @@ if (process.argv[2] === '--load') {
   // Child: load the given specifiers as the script would (this file sits in the same directory,
   // so relative and package specifiers resolve exactly as they do from the script).
   register('./electron-import-guard.mjs', import.meta.url);
+  registerCommonJsGuard();
   try {
     for (const specifier of process.argv.slice(4)) await import(specifier);
   } catch (error) {

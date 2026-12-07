@@ -47,6 +47,7 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { getModel } from '@cindy/model-providers';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
+import { BotAvatar } from '@/features/bots/BotAvatar';
 import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
@@ -244,6 +245,28 @@ function WorkerAvatar({
   const mark = useSelectedSourceIconScheme(compact && selected && agent !== 'acp'
     && (Boolean(provider?.customIcon)
       || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
+  if (worker.bot) {
+    return (
+      <>
+        <span className={cn(
+          'inline-flex shrink-0 items-center justify-center',
+          running && 'session-status-breathing',
+        )}>
+          <BotAvatar
+            bot={worker.executionDevice?.deviceId ? { ...worker.bot, deviceId: worker.executionDevice.deviceId } : worker.bot}
+            size="xs"
+            className={compact ? 'h-4 w-4 text-10' : 'h-[18px] w-[18px] text-10'}
+          />
+        </span>
+        {statusLabel && (
+          <span className={cn(
+            'min-w-0 flex-1 [overflow-wrap:anywhere]',
+            unreachable ? 'text-[var(--warning-fg)]' : isError && 'text-[var(--error-fg-strong)]',
+          )}>{statusLabel}</span>
+        )}
+      </>
+    );
+  }
   const icon = agent === 'acp' && providerId ? (
     <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
@@ -1143,7 +1166,7 @@ function WorkerTab({
               compact
             />
             <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
-              {worker.role}
+              {worker.bot?.name ?? worker.role}
             </span>
             <WorkerAttentionDot
               kind={attentionKind}
@@ -1209,7 +1232,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {worker.role}
+          {worker.bot?.name ?? worker.role}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />

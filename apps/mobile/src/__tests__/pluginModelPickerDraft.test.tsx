@@ -250,3 +250,36 @@ it('reads each catalog once when opening with only a shared engine and no initia
   expect(state.invoke).toHaveBeenCalledTimes(2);
   expect(state.view.pluginEngines?.groups.flatMap((group: any) => group.rows) ?? []).toHaveLength(0);
 });
+
+it('preserves existing selection when onAnswer rejects a new choice', async () => {
+  state.maker.listPluginEngines.mockResolvedValue([{
+    key: 'demo:acp',
+    providerId: 'acp-plugin:demo:acp',
+    name: 'Demo ACP',
+    availability: { state: 'available' },
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+    models: [{ id: 'acp-m1', displayName: 'ACP M1', efforts: [] }],
+  }]);
+  state.answer.mockResolvedValueOnce({ handled: true, accepted: false });
+  await mount({
+    agentKind: 'codex',
+    providerId: 'account',
+    model: 'codex/model',
+    effort: 'high',
+    fastMode: false,
+  }, 'reject-preserves');
+  await act(async () => state.view.onFilter('all'));
+  const selectedBefore = state.view.groups
+    .flatMap((g: any) => g.rows)
+    .find((r: any) => r.selected);
+  expect(selectedBefore?.entry.modelId).toBe('model');
+  const acpRow = state.view.pluginEngines.groups.flatMap((g: any) => g.rows)[0];
+  expect(acpRow).toBeTruthy();
+  await act(async () => state.view.pluginEngines.onSelect(acpRow));
+  const selectedAfter = state.view.groups
+    .flatMap((g: any) => g.rows)
+    .find((r: any) => r.selected);
+  expect(selectedAfter?.entry.modelId).toBe('model');
+  expect(state.view.pluginEngines.groups.flatMap((g: any) => g.rows)[0].selected).toBe(false);
+});

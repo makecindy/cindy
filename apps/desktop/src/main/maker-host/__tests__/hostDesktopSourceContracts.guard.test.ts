@@ -57,9 +57,12 @@ describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
-    const input = call(monitor, 'input:{');
+    const input = call(monitor, 'input:createHostProfileHoldInput(');
+    const holdInput = between(read(path.join(hostAgent, 'profile-coexistence.ts')),
+      'export function createHostProfileHoldInput(', 'export function createHostProfileCoexistenceMonitor(');
     assert.match(input, /releaseDesktopHold/);
     assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.doesNotMatch(holdInput, /reconcileForCurrentOwner/);
     assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
   });
 
@@ -95,6 +98,7 @@ describe('Host main.ts wiring', () => {
     const logout = main.slice(main.indexOf('  logout: async () => {'), main.indexOf('  listSessions: async'));
     const logoutBoundary = logout.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(logoutBoundary > 0);
+    assert.ok(logout.indexOf('await beginHostOwnerHandoff()') > 0 && logout.indexOf('await beginHostOwnerHandoff()') < logoutBoundary);
     for (const teardown of ['disposeOwnerRuntime', 'logoutHostSession(', 'withCrossProcessLock(']) {
       assert.ok(logout.indexOf(teardown) > logoutBoundary, `${teardown} runs inside the logout boundary`);
     }
@@ -103,15 +107,17 @@ describe('Host main.ts wiring', () => {
     const invalidate = main.slice(main.indexOf('function invalidateHostSession('), main.indexOf('const serverApi = '));
     const invalidateBoundary = invalidate.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(invalidateBoundary > 0);
-    for (const teardown of ['beginAppSessionBoundary()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
+    for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
     const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
     const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting()', 'beginAppSessionBoundary()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
+    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginHostOwnerHandoff()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
       assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
     }
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
     const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);
@@ -1076,9 +1082,11 @@ it('loads official hook logic without its desktop assembly', async () => {
 it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
   const main = read(path.join(hostSrc, 'main.ts'));
   const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
-  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
-  expect(release).toContain('await telegramPausing;');
-  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  const input = call(call(main, 'createHostProfileCoexistenceMonitor('), 'input:createHostProfileHoldInput(');
+  const release = between(read(path.join(hostAgent, 'profile-coexistence.ts')), 'async releaseDesktopHold() {', '\n    },');
+  expect(input).toContain('asyncmayRelease(){awaittelegramPausing;');
+  expect(input).toContain('releaseDesktopHold:()=>inputQueue.releaseDesktopHold()');
+  expect(release).toContain('if (!await ports.mayRelease()) return false;\nreturn ports.queue.releaseDesktopHold();');
   expect(release).not.toContain('reconcileForCurrentOwner');
   expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
   expect(monitor).toContain('telegram?.start();');

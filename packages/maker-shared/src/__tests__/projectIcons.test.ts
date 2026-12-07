@@ -7,7 +7,11 @@ import {
   defaultProjectColor,
   PROJECT_EMOJIS,
   isProjectImageDraft,
+  parseAutomaticProjectIcon,
+  parseProjectIconReadOptions,
 } from "../projectIcons";
+import { projectSymbolDrawing } from "../projectSymbolIcons";
+import { hostProjectSymbols, hostSupportsProjectIcon } from "../projectAliasSync";
 it.each([
   ...PROJECT_EMOJIS,
   "👩🏽‍💻",
@@ -57,10 +61,41 @@ it.each([
 });
 it("keeps binary drafts transient and bounded", () => {
   expect(isProjectImageDraft("data:image/png;base64,AAAA")).toBe(true);
+  expect(isProjectImageDraft("data:image/webp;base64,UklGRg==")).toBe(true);
+  expect(isProjectImageDraft("data:image/jpeg;base64,AAAA")).toBe(true);
   expect(isProjectImageDraft("data:image/svg+xml;base64,AAAA")).toBe(false);
   expect(
     isProjectImageDraft(`data:image/png;base64,${"A".repeat(300000)}`),
   ).toBe(false);
+  expect(
+    parseAutomaticProjectIcon({
+      image: "data:image/webp;base64,UklGRg==",
+      source: "local",
+      kind: "local",
+      candidate: false,
+    }),
+  ).toEqual({
+    image: "data:image/webp;base64,UklGRg==",
+    source: "local",
+    kind: "local",
+    candidate: false,
+  });
+});
+
+it("parses opt-in compact project icon delivery options and clamps sizes", () => {
+  expect(parseProjectIconReadOptions({ projectKey: "local:/repo" })).toBeUndefined();
+  expect(
+    parseProjectIconReadOptions({ projectKey: "local:/repo", format: "webp", maxSize: 96 }),
+  ).toEqual({ format: "webp", maxSize: 96 });
+  expect(
+    parseProjectIconReadOptions({ format: "webp", maxSize: 12 }),
+  ).toEqual({ format: "webp", maxSize: 32 });
+  expect(
+    parseProjectIconReadOptions({ format: "png", maxSize: 512.6 }),
+  ).toEqual({ format: "png", maxSize: 256 });
+  expect(
+    parseProjectIconReadOptions({ format: "avif", maxSize: Number.NaN }),
+  ).toBeUndefined();
 });
 
 // A generated picker default must fit the existing two-character wire contract on both clients.
@@ -90,6 +125,37 @@ it("keeps automatic project colors stable across normalized names", () => {
   expect(defaultProjectColor("Cindy")).not.toBe("default");
   expect(defaultProjectColor("Cindy")).not.toBe("white");
   expect(defaultProjectColor("a")).not.toBe(defaultProjectColor("b"));
+});
+
+// Cindy's marks in the symbol picker: with the default color CindyMark keeps the
+// application's red earring; a chosen color (red included) shows the earring cut out.
+it("keeps CindyMark's red earring for the default color only", () => {
+  expect(validProjectIcon("symbol:CindyMark")).toBe(true);
+  expect(validProjectIcon("symbol:BrandArrow:blue")).toBe(true);
+  const plain = projectSymbolDrawing("CindyMark", "red");
+  const accented = projectSymbolDrawing("CindyMark", "default");
+  expect(plain.filled).toBe(true);
+  expect(plain.node.some(([, attrs]) => attrs.fill === "#F70121")).toBe(false);
+  expect(accented.node.some(([, attrs]) => attrs.fill === "#F70121")).toBe(true);
+  expect(accented.id).not.toBe(plain.id);
+  expect(projectSymbolDrawing("BrandArrow", "default")).toMatchObject({ id: "BrandArrow", filled: true });
+  expect(projectSymbolDrawing("Folder", "default")).toMatchObject({ id: "Folder", filled: false });
+});
+
+// A host older than settingsVersion 10 rejects the brand symbols on save, so a newer
+// controller must not offer them there; the other symbols stay available.
+it("offers the brand symbols only to hosts that can save them", () => {
+  const names = (version?: number) => hostProjectSymbols(version).map((item) => item.name);
+  expect(names(9)).not.toContain("CindyMark");
+  expect(names(9)).not.toContain("BrandArrow");
+  expect(names(undefined)).toContain("Folder");
+  expect(names(10).slice(0, 2)).toEqual(["CindyMark", "BrandArrow"]);
+  // Remote writes (the project tools' create and update) use the same rule.
+  expect(hostSupportsProjectIcon("symbol:CindyMark", 9)).toBe(false);
+  expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", undefined)).toBe(false);
+  expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", 10)).toBe(true);
+  expect(hostSupportsProjectIcon("symbol:Folder:blue", 9)).toBe(true);
+  expect(hostSupportsProjectIcon(undefined, 2)).toBe(true);
 });
 
 // CodeQL #503: replace the suffix regexp while preserving cross-platform labels.

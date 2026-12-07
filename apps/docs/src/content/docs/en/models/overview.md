@@ -8,8 +8,16 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
+  - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/renderer/i18n/locales/en/common.json"
+  - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+  - "packages/maker-core/src/agents/codex/env-builder.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
+verified: 2026-12-05
+verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -20,3 +28,17 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Reuse an existing Codex login
+
+If Codex is already signed in on this computer, open **Settings → Model Providers**, select **OpenAI** in the provider list, then open **More ways to add an account** beside the subscription account add button and choose **Connect an existing login…**. Review the account and directory before connecting. If you want a different configuration directory, first select **Choose another folder…** and review the resulting account and directory. Select **Connect** only for the intended account; connecting closes the dialog.
+
+This shares the selected account's configuration with your CLI; it does not just copy credentials once. On execution paths without a separate history directory, tasks created by Cindy may write to the same Codex history directory and appear in native Codex Recents. A task's working directory and its history storage directory are different: a remote workspace or a different project directory does not guarantee isolated history.
+
+If a task appears in native Codex Recents:
+
+1. Check how the subscription account was connected: an explicitly linked login and an account retained after an upgrade are different cases. If you cannot recall, say so rather than inferring the connection method from the account name.
+2. Use a new task without sensitive content to check for new history writes. If that task appears in native Codex Recents, it confirms a new shared-history write. Its absence does not prove isolation: with multiple subscription accounts, Cindy may assign the task to another account according to the pool strategy. Connecting a login adds it to the pool; it does not force new tasks to use that account.
+3. If you want to reuse the login with isolated history, state that requirement in your feedback. Do not manually delete or move Codex state databases, session files or the entire configuration directory to clear Recents: that can affect native tasks and resuming older sessions.
+
+Include the Cindy version, connection history and whether a new task appears. Credentials, full directory paths and conversation content are not needed.

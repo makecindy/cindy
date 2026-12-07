@@ -17,7 +17,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, exists, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient } from '../localDb/client/current';
@@ -384,16 +384,35 @@ export async function removeRefsExceptHash(
   return result.changes;
 }
 
+/** Replace a reference owner's media set without exposing a zero-reference window. */
+export async function removeRefsExceptHashes(
+  params: { refKind: MediaRefKind; refId: string; keepHashes: readonly string[] },
+  db: LedgerDb = defaultDb(),
+): Promise<number> {
+  const keep = [...new Set(params.keepHashes)];
+  const where = [eq(mediaRefs.refKind, params.refKind), eq(mediaRefs.refId, params.refId)];
+  if (keep.length > 0) where.push(notInArray(mediaRefs.hash, keep));
+  const result = await db.delete(mediaRefs).where(and(...where)).run();
+  return result.changes;
+}
+
 /** 删除某引用方名下的全部引用(删会话 / 卸载意识时由业务代码调用)。 */
 export async function removeRefs(
   params: { refKind: MediaRefKind; refId: string },
   db: LedgerDb = defaultDb(),
 ): Promise<number> {
-  const result = await db
+  return (await deleteRefRows(params, db)).changes;
+}
+
+export function removeRefsInProcess(params: { refKind: MediaRefKind; refId: string }, db: LedgerDb): number {
+  return deleteRefRows(params, db).changes;
+}
+
+function deleteRefRows(params: { refKind: MediaRefKind; refId: string }, db: LedgerDb) {
+  return db
     .delete(mediaRefs)
     .where(and(eq(mediaRefs.refKind, params.refKind), eq(mediaRefs.refId, params.refId)))
     .run();
-  return result.changes;
 }
 
 /**

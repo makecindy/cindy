@@ -394,6 +394,8 @@ const USAGE_HISTORY_PAYLOAD_FIELDS = {
   tasks: 'optional',
 } as const satisfies ResultFields<UsageHistoryPayload>;
 
+type HostSubscriptionCapacityEstimate = Omit<SubscriptionCapacityEstimate, 'fullWeightedTokens' | 'remainingWeightedTokens'>;
+
 const SUBSCRIPTION_CAPACITY_FIELDS = {
   poolKey: 'required',
   poolLabel: 'optional',
@@ -411,7 +413,7 @@ const SUBSCRIPTION_CAPACITY_FIELDS = {
   observedDeltaPercent: 'required',
   requiredDeltaPercent: 'required',
   updatedAtMs: 'required',
-} as const satisfies ResultFields<SubscriptionCapacityEstimate>;
+} as const satisfies ResultFields<HostSubscriptionCapacityEstimate>;
 
 const AGENT_TODAY_USAGE_FIELDS = {
   day: 'required',
@@ -517,7 +519,9 @@ export function makerUsageIpcBindings(deps: MakerUsageDeps): Record<string, Host
     'maker:usage:history': async ([opts]) =>
       requireUsageService(deps).readUsageHistory(opts),
     'maker:usage:subscription-capacity': ([query]) =>
-      requireUsageService(deps).readSubscriptionCapacity(query),
+      requireUsageService(deps).readSubscriptionCapacity(query).map(
+        ({ fullWeightedTokens: _fullWeightedTokens, remainingWeightedTokens: _remainingWeightedTokens, ...estimate }): HostSubscriptionCapacityEstimate => estimate,
+      ),
     'maker:usage:today': async ([agentKind]) =>
       requireUsageService(deps).readToday(agentKind),
     'maker:usage:xai-subscription': async ([providerId]) =>

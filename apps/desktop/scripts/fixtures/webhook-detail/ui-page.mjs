@@ -12,6 +12,7 @@ export default {
     'src/renderer/lib/errorDiagnosisPrompt': 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};',
   },
   cases: {
+    'feishu-delivery': { about: '官方飞书旧计划只在详情显示一个具名确认按钮', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
     'app-source': { about: 'GitHub App 仓库和事件选择：无需独立地址或密钥', data: {} },
@@ -28,6 +29,16 @@ export default {
     await page.locator('[role="status"], textarea, h2').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'feishu-delivery') {
+      const confirm = page.getByRole('button', { name: /测试项目群/ });
+      await confirm.first().waitFor();
+      if (await confirm.count() !== 1) throw new Error('Expected one confirmation button in the plan header');
+      await page.keyboard.press('Tab');
+      await confirm.focus();
+      const ring = await confirm.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).boxShadow !== 'none');
+      if (!ring) throw new Error('Missing keyboard focus ring');
+      return;
+    }
     if (ui.case === 'single-pr') {
       await page.getByText(/example\/project#42/).first().waitFor();
       await page.getByRole('button', { name: await ui.t('scheduler.editor.webhook.authorizeRepositories') }).waitFor();

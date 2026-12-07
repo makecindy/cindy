@@ -1,13 +1,16 @@
+import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
+import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
@@ -124,6 +127,8 @@ function composeInput(item, stored, handoff, remoteAssignment) {
       result[key] = item[key];
     }
   }
+  const sessionRefDevices = sanitizeSessionRefDevices(item.sessionRefDevices);
+  if (sessionRefDevices) result.sessionRefDevices = sessionRefDevices;
   if (handoff) {
     // Only the in-process handoff adapter supplies this argument.
     result.autoReviewUserText = handoff.autoReviewUserText;
@@ -262,12 +267,19 @@ export function createInputQueue(deps) {
       // The rebuilt queue has not served a send yet. Bind its history writer to
       // the current owner before delivering a cancellation from the old hold.
       assertCurrent();
+      const exclusiveTurn = executor.pendingExclusiveSettlement(id);
       let settled = false;
       try {
         settled = (await deps.onSessionSettled?.(id)) !== false;
+        if (settled && !closing && !profileHold && isCurrent()) {
+          if (exclusiveTurn) executor.confirmExclusiveSettlement(id, exclusiveTurn);
+          else if (terminal) deps.goalInputIdle?.(id);
+        }
       } finally {
         if ((terminal || settled) && !closing && !profileHold && isCurrent()) {
-          try { deps.afterTurnSettled?.(id); }
+          try {
+            deps.afterTurnSettled?.(id);
+          }
           finally { coordinator.onExternalTurnSettled(id); }
         }
       }
@@ -468,6 +480,7 @@ export function createInputQueue(deps) {
       isProjectKeyMuted: isProjectKeyMutedSync,
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
+    const isAutoResumeHeld = id => coordinator.isAutoResumePending(id) || coordinator.isAutoResumeDeferred(id);
     const executor = createTurnExecutor({ ...deps, storedSessionOptions,
       turnNotificationRegistry,
       // The owner this runtime's turns started under (assertCurrent): usage is written to that account only.
@@ -475,7 +488,7 @@ export function createInputQueue(deps) {
       getAutoResume: () => autoResume,
       productTurn,
       // A terminal ends its activity held while the coordinator's automatic resume owns it (sessionEventTerminal.ts).
-      isAutoResumeHeld: id => coordinator.isAutoResumePending(id) || coordinator.isAutoResumeDeferred(id),
+      isAutoResumeHeld,
       // The desktop's silent-stop continuation (silent-stop.ts) reads the queue and rebinds the coordinator's
       // turn to the continuation's generation (silentStopTurnEnd.ts); while the profile is held it sends none.
       silentStopCoordinator: {
@@ -562,7 +575,7 @@ export function createInputQueue(deps) {
         }
       : undefined;
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
-    const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
+    const coordinatorDeps = hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
       withGroupDispatch(id, clientId, autoResume, send) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
@@ -584,7 +597,8 @@ export function createInputQueue(deps) {
       workerInputs,
       remoteStartupRecovery,
       turnNotificationRegistry,
-    }));
+    });
+    const coordinator = new AgentInputCoordinator(coordinatorDeps);
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
       coordinator,
@@ -674,8 +688,9 @@ export function createInputQueue(deps) {
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
-    function commandWithRouteLock(id, fn) {
-      const signal = inputRouteSignal(id);
+    function commandWithRouteLock(id, fn, callerSignal) {
+      const route = inputRouteSignal(id);
+      const signal = callerSignal ? AbortSignal.any([route, callerSignal]) : route;
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
@@ -702,6 +717,14 @@ export function createInputQueue(deps) {
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
+      const goalPause = lifecycle !== 'service-shutdown' && !profileHold
+        ? deps.beforeGoalStop?.(id)
+        : undefined;
+      // Detach synchronously above, but let provider cancellation start even
+      // while the Goal's paused row is waiting on its persistence barrier.
+      if (goalPause) {
+        goalPause.catch(() => {});
+      }
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
@@ -709,6 +732,7 @@ export function createInputQueue(deps) {
       // cancellation to settle, so never serialize Stop behind that promise.
       coordinator.stop(id, options, lifecycle);
       await state.aborting;
+      await goalPause;
       await state.commands.catch(() => {});
       await flushed(id);
       if (!coordinator.hasPendingQueuedWork(id) && isCurrent()) {
@@ -746,7 +770,70 @@ export function createInputQueue(deps) {
         },
       });
     }
+    function exclusiveTurnBlocked(id) {
+      return coordinator.shouldQueueNewTurn(id) || executor.isRunning(id)
+        || deps.getMaker().getSession(id)?.isTurnRunning?.() === true
+        || (deps.interactions?.pending(id)?.length ?? 0) > 0;
+    }
+    function setInteractionLock(id, lock, locked, options) {
+      const projection = coordinator.setInteractionLock(id, lock, locked, options);
+      if (!locked && isCurrent() && mayStartQueuedDispatch(id)
+          && !executor.pendingExclusiveSettlement(id) && !exclusiveTurnBlocked(id)) {
+        deps.goalInputIdle?.(id);
+      }
+      return projection;
+    }
+    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind) {
+      return commandWithRouteLock(id, async (state, admission, routeSignal) => {
+        const check = () => {
+          routeSignal.throwIfAborted();
+          refuseWhileHeld();
+          assertCurrent();
+          assertAuthority();
+          assertTaskNotBeingRemoved(id);
+          if (closing || state.closed || state.admission !== admission) {
+            throwIpcError('PRECONDITION_FAILED', `${kind} input was cancelled`);
+          }
+        };
+        check();
+        if (exclusiveTurnBlocked(id)) return;
+        const row = await deps.readSession(id);
+        check();
+        if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
+            || !mayStartQueuedDispatch(id)) {
+          throwIpcError('PRECONDITION_FAILED', `${kind} requires an active local task`);
+        }
+        await deps.applyPendingAgentSwitch?.(id, {
+          routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
+        });
+        check();
+        const next = await deps.readSession(id);
+        check();
+        const session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        check();
+        if (exclusiveTurnBlocked(id)) return;
+        const assertMarkerCurrent = () => {
+          if (ownerStopping || closing || state.closed) {
+            throwIpcError('PRECONDITION_FAILED', `${kind} input runtime is stopping`);
+          }
+          assertCurrent();
+          assertAuthority();
+        };
+        return dispatchExclusiveTurn({
+          session, signal: routeSignal, check, dispatch,
+          begin: () => executor.beginHostTurn(id, check, assertMarkerCurrent, kind),
+          startBaseline: () => executor.startGitBaseline(id, routeSignal),
+          reserve: (generation, observe) => executor.reserveExclusiveTurn(id, session, generation, observe, kind),
+          abort: reservation => executor.abort(id, reservation),
+          onAbortError: error => log.warn(`Failed to stop ${kind} turn after persistence error`,
+            { sessionId: id, error: errorText(error) }),
+        });
+      }, signal);
+    }
     const api = {
+      goalInputBlocked: exclusiveTurnBlocked,
+      withGoalTurn: (id, signal, assertAuthority, dispatch) =>
+        withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
@@ -791,8 +878,10 @@ export function createInputQueue(deps) {
       }),
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
+      isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
+      isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
       /** No input can enter while companion removal stops the task and commits its final status. */
@@ -927,7 +1016,7 @@ export function createInputQueue(deps) {
           });
           check();
         }
-        await executor.preparePiSkillRuntime(id, dir, check);
+        await executor.preparePiSkillRuntime(id, dir, options.preferences ?? {}, check);
         check();
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {
@@ -1105,6 +1194,8 @@ export function createInputQueue(deps) {
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
         assertTaskNotBeingRemoved(id);
+        // Before anything is stored or acknowledged: a task a desktop moved away takes no new input.
+        assertTaskAcceptsInput(id);
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );
@@ -1153,6 +1244,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
+          assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
               || (generation !== undefined && !coordinator.isGenerationCurrent(id, generation))) {
@@ -1380,18 +1472,25 @@ export function createInputQueue(deps) {
       },
       stop,
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
-      async resume(id) {
+      async resume(id, options) {
         if (stateFor(id).closed) return api.projection(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           await state.aborting?.catch(error => { if (executor.isRunning(id)) throw error; });
           await executor.retryPersistence(id);
+          if (executor.pendingExclusiveSettlement(id)) {
+            await settleAndWake(id);
+            const pending = executor.pendingExclusiveSettlement(id);
+            if (pending) {
+              throwIpcError('PRECONDITION_FAILED', `The previous ${pending.exclusiveKind} turn has not settled`);
+            }
+          }
           if (state.persistenceError) await persist(id, state.snapshot, state.orcaReportsStopped);
           await flushed(id);
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           state.persistenceError = null;
           coordinator.resume(id);
-          unpause(id);
+          if (options?.resumeExecution !== false) unpause(id);
           return api.projection(id);
         });
       },
@@ -1408,6 +1507,8 @@ export function createInputQueue(deps) {
       steer(id, item, control) {
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          // Steering an idle task queues a new turn: refuse it like enqueue does.
+          assertTaskAcceptsInput(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
@@ -1517,7 +1618,7 @@ export function createInputQueue(deps) {
           remote ? updated => {
             const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
             return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined), parseControlBoundary(id, opts));
+          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {
@@ -1570,10 +1671,10 @@ export function createInputQueue(deps) {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
         }
-        return coordinator.setInteractionLock(id, lock, locked);
+        return setInteractionLock(id, lock, locked);
       }),
       setWorktreeProvisioningLock: (id, locked) => {
-        coordinator.setInteractionLock(
+        setInteractionLock(
           id,
           WORKTREE_PROVISIONING_LOCK_ID,
           locked,
@@ -1758,7 +1859,11 @@ export function createInputQueue(deps) {
   }
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));
   // The owner's runtime ends: a hold belonged to it (the next owner's start scans the profile again).
-  api.beginStop = () => { ownerStopping = true; runtime.beginStop(); };
+  api.beginStop = () => {
+    ownerStopping = true;
+    deps.retireGoals?.();
+    runtime.beginStop();
+  };
   api.dispose = async () => {
     api.beginStop();
     try {
@@ -1783,6 +1888,7 @@ export function createInputQueue(deps) {
     profileHold = { reason: message };
     if (first) {
       profileHoldGeneration++;
+      deps.retireGoals?.();
       runtime.holdKnownTasks();
     }
   };
@@ -1811,7 +1917,10 @@ export function createInputQueue(deps) {
       drainingHold = null;
     }
     // A desktop that came back meanwhile replaced the hold: that one stays.
-    if (sameHold()) profileHold = null;
+    if (sameHold()) {
+      deps.beforeProfileReopen?.();
+      profileHold = null;
+    }
     runtime = createRuntime();
     if (ownerStopping) runtime.beginStop();
     if (profileHold === null) {

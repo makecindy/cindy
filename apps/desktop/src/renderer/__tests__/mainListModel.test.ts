@@ -1795,6 +1795,19 @@ describe('IM sidebar group (groupIm)', () => {
     ]);
   });
 
+  it('keeps WeCom project tasks under their project when both groupings are enabled', () => {
+    const updatedAt = '2026-12-07T03:00:00Z';
+    const bound = session({ id: 'bound', title: 'Bound', source: 'wecom', workspaceKind: 'project', workingDir: '/repos/Cindy', updatedAt });
+    const dm = session({ id: 'dm', title: 'DM', source: 'wecom', workspaceKind: 'dialogue', updatedAt });
+    const input = { projects: [project('Cindy', [bound])], dialogues: [dm], groupDialogue: true,
+      groupIm: true, sortBy: 'recency' as const, manualProjectOrder: [] };
+    const grouped = buildMainListEntries({ ...input, groupBy: 'project' });
+    expect(grouped.find(e => e.kind === 'project')?.project.sessions).toEqual([bound]);
+    expect(grouped.find(e => e.kind === 'im-group')?.sessions).toEqual([dm]);
+    const flat = buildMainListEntries({ ...input, groupBy: 'flat' });
+    expect(flat.find(e => e.kind === 'im-group')?.sessions).toHaveLength(2);
+  });
+
   it('splits im-group sessions by device when device grouping is active', () => {
     const localIm = session({ id: 'local-im', title: 'Local IM', source: 'feishu', updatedAt: '2026-12-03T10:00:00Z' });
     const remoteIm = session({

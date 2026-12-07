@@ -110,6 +110,7 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
@@ -922,6 +923,84 @@ describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
     expect(diagnosticLog.info).toHaveBeenCalledWith(expect.stringContaining('request=req-1 queuedMs=20000'));
     expect(JSON.stringify(diagnosticLog.warn.mock.calls)).not.toContain('PRIVATE_RESPONSE_BODY');
     expect(JSON.stringify(diagnosticLog.info.mock.calls)).not.toContain('PRIVATE_RESPONSE_BODY');
+  });
+});
+
+describe('[2b] outbox 重试只在状态转换时记日志', () => {
+  // 单元·生产入口：真实 wireInboundDispatch 收到 invoke，handler 完成后回包撞上对端可靠窗口背压。
+  // 缺口：outbox 无授权复核的重试本就静默；Desktop 与 Host 常态接了 Bot 会话边界，重试改走授权复核后再发送，
+  // 每 500ms 给每条排队回包补一条 WARN（实机 2 条回包 20 秒刷 70 行）。控制端重传同一 requestId 同样逐次记。
+  // 最小输入：一条 fs:stat-path 回包，背压持续 20 秒（40 轮重试）后解除。
+  const sendFailureLogs = () => diagnosticLog.warn.mock.calls
+    .filter(([message]) => String(message).startsWith('invoke-result send failed for fs:stat-path'));
+  const logsContaining = (calls: unknown[][], text: string) =>
+    calls.filter(([message]) => String(message).includes(text));
+  const peerWindowFull = () =>
+    new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full for peer ctrl-phone');
+  const statInvoke = { v: PROTOCOL_VERSION, kind: 'invoke', src: 'ctrl-phone', id: 'stat-1',
+    payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } };
+
+  function wireBackpressuredHost() {
+    let full = true;
+    const sendInvokeResult = vi.fn(() => { if (full) throw peerWindowFull(); });
+    const client = mkClient({ sendInvokeResult });
+    invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+    wireInboundDispatch(client as never);
+    const frame = client.onFrame.mock.calls[0][0] as (env: unknown) => void;
+    return { sendInvokeResult, frame, drain: () => { full = false; } };
+  }
+
+  afterEach(() => {
+    setRemoteBotSessionLookup(null);
+    invokeRegistry.reset();
+  });
+
+  it.each([
+    ['接了 Bot 会话边界（授权复核后重发）', true],
+    ['未接 Bot 会话边界（outbox 直接重发）', false],
+  ])('%s：持续背压只记一次发送失败，重试节奏不变，解除后记一次 flushed', async (_label, botBoundary) => {
+    if (botBoundary) setRemoteBotSessionLookup(async () => 'ordinary');
+    const host = wireBackpressuredHost();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+    expect(sendFailureLogs()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(host.sendInvokeResult).toHaveBeenCalledTimes(41);
+    expect(sendFailureLogs()).toHaveLength(1);
+    expect(logsContaining(diagnosticLog.warn.mock.calls, 'queued invoke-result after local send backpressure'))
+      .toHaveLength(1);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    host.drain();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+    expect(host.sendInvokeResult).toHaveBeenLastCalledWith(
+      'ctrl-phone', 'stat-1', expect.objectContaining({ ok: true }),
+    );
+    expect(logsContaining(diagnosticLog.info.mock.calls, 'flushed queued invoke-result for fs:stat-path'))
+      .toHaveLength(1);
+    expect(sendFailureLogs()).toHaveLength(1);
+  });
+
+  it('控制端重传仍在排队的同一请求：照常补发，不再逐次记发送失败', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    const host = wireBackpressuredHost();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 3; i += 1) host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.sendInvokeResult).toHaveBeenCalledTimes(4);
+    expect(sendFailureLogs()).toHaveLength(1);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    host.drain();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+    expect(logsContaining(diagnosticLog.info.mock.calls, 'flushed queued invoke-result for fs:stat-path'))
+      .toHaveLength(1);
   });
 });
 
@@ -2511,5 +2590,267 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
 
     epoch = 4;
     attachDaemonInboundBridge(null);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch(真实 DeviceLinkClient) + sendInvokeResultSafe +
+  //   handleTransportAck(真实累计 ACK -> onPeerSendProgress)。当可靠发送窗口占满（reliable transport buffer is full）
+  //   导致结果进入 remoteInvokeResultOutbox 时：
+  //   1) 在线期间不再以 500ms 盲目自旋反复抛 BACKPRESSURE；
+  //   2) 收到真实累计 ACK 释放窗口后，由 onPeerSendProgress 在微任务内按 FIFO 顺序立即定向刷写，并清掉兜底定时器；
+  //   3) 无 ACK 时 3s 保守兜底扫表仍按时触发并完成 TTL 过期清理；
+  //   4) 多控制端隔离（ctrl-b 零感知）且解绑 unwire 后不泄漏监听器。
+  // - Bug／规则依据：航班弱网实测 70 次 reliable transport buffer is full 期间 outbox 每 500ms 盲旋。
+  // - 现有覆盖缺口：此前仅测试了 relay 离线不自旋，未覆盖「relay 在线 + 可靠缓冲满」下的事件驱动唤醒、3s 兜底与解绑清理。
+  // - 最小失败输入：占满 64 槽可靠窗口后入队 2 条 outbox 结果，推进 2.5s 校验零盲旋，再回 2 条累计 ACK 校验立即有序送达。
+  // - tier：unit（假时钟 + 进程内真实 DeviceLinkClient，<50ms）。
+  it('flushes backpressured outbox results on peer ACK progress without 500ms blind spinning, keeps 3s fallback/TTL and cleans up listeners', async () => {
+    const relay = new DispatchTestRelay(true);
+    const target = makeDispatchTestClient(relay, 'desktop-target');
+    const controller = makeDispatchTestClient(relay, 'phone-ctrl');
+    const healthy = makeDispatchTestClient(relay, 'mac-healthy');
+    const unbind = wireInboundDispatch(target);
+    const sendSpy = vi.spyOn(target, 'sendInvokeResult');
+    try {
+      target.start();
+      controller.start();
+      healthy.start();
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Establish reliable links for both controllers and let link-confirm ACKs settle.
+      await Promise.all([
+        controller.openLink('desktop-target', {
+          controllerName: 'Phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '0.0.0-test',
+          capabilities: [],
+        }),
+        healthy.openLink('desktop-target', {
+          controllerName: 'Healthy Mac',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '0.0.0-test',
+          capabilities: [],
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Hold inbound ACKs from phone-ctrl so target's 64-slot reliable window fills completely.
+      const heldAcks: Array<{ senderId: string; envelope: Envelope }> = [];
+      const origRoute = relay.route.bind(relay);
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'phone-ctrl'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) {
+          heldAcks.push({ senderId, envelope });
+          return;
+        }
+        origRoute(senderId, socket, envelope);
+      };
+
+      // Fill all 64 pending reliable slots for phone-ctrl with non-discardable invoke-results.
+      for (let i = 0; i < 64; i += 1) {
+        target.sendInvokeResult('phone-ctrl', `fill-${i}`, { ok: true, result: i });
+      }
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBe(64);
+
+      // Next 2 results hit `reliable transport buffer is full` and enter remoteInvokeResultOutbox.
+      sendSpy.mockClear();
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'outbox-1',
+        { ok: true, result: { order: 1 } },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'outbox-2',
+        { ok: true, result: { order: 2 } },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+
+      // Healthy second controller stays completely unaffected while phone-ctrl is backpressured.
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'healthy-1',
+        { ok: true, result: 'ok' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+      const callsBeforeWait = sendSpy.mock.calls.length;
+
+      // Advance 2,500ms (would have fired 5 blind retries under the old 500ms spin!).
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(sendSpy.mock.calls.length).toBe(callsBeforeWait);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+
+      // Release held cumulative ACK from phone-ctrl -> frees reliable slots -> onPeerSendProgress
+      // immediately wakes outbox in a microtask and flushes outbox-1 & outbox-2 in FIFO order!
+      relay.route = origRoute;
+      const latestAck = heldAcks.at(-1)!;
+      expect(latestAck).toBeDefined();
+      const ackBody = (latestAck.envelope.payload as { payload?: { ackSeq?: number; a?: number } }).payload;
+      expect((ackBody?.ackSeq ?? ackBody?.a ?? 0)).toBeGreaterThanOrEqual(1);
+      origRoute(latestAck.senderId, undefined as never, latestAck.envelope);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBe(0);
+      const flushedPhoneIds = sendSpy.mock.calls
+        .slice(callsBeforeWait)
+        .filter(([dst]) => dst === 'phone-ctrl')
+        .map(([, reqId]) => reqId);
+      expect(flushedPhoneIds).toEqual(['outbox-1', 'outbox-2']);
+
+      // Fallback 3s sweep & TTL under a stalled reliable queue (depth > 0, no ACK arriving):
+      // hold phone-ctrl ACKs and keep 1 in-flight reliable frame so event-driven mode stays active.
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'phone-ctrl'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) {
+          return;
+        }
+        origRoute(senderId, socket, envelope);
+      };
+      target.sendInvokeResult('phone-ctrl', 'stalled-inflight', { ok: true, result: 'in-flight' });
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBe(1);
+
+      let failOnce = true;
+      sendSpy.mockImplementation((...args) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+        }
+        return DeviceLinkClient.prototype.sendInvokeResult.apply(target, args);
+      });
+      const fallbackStartCalls = sendSpy.mock.calls.length;
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'fallback-1',
+        { ok: true, result: 'fallback' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      await vi.advanceTimersByTimeAsync(__testing.remoteInvokeResultOutboxFallbackSweepMs - 1);
+      expect(sendSpy.mock.calls.length).toBe(fallbackStartCalls + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+
+      // TTL expiry still cleans up persistently backpressured entries on the 3s fallback cadence
+      // without 500ms spinning.
+      sendSpy.mockImplementation(() => {
+        throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+      });
+      const ttlStartCalls = sendSpy.mock.calls.length;
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'ttl-expire-1',
+        { ok: true, result: 'stale' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+      // `local-db:sessions:list` outbox TTL = 12s * 2 = 24s: 1 initial attempt + 7 fallback
+      // retries at 3s..21s (at 24s the entry expires before sending), vs 48 attempts at 500ms.
+      expect(sendSpy.mock.calls.length - ttlStartCalls).toBe(8);
+
+      // When reliable queue depth is 0 (no pending ACK to wake onPeerSendProgress, e.g. transient
+      // socket write buffer backpressure or legacy peer), keep the 500ms fast retry.
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'mac-healthy'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) return;
+        origRoute(senderId, socket, envelope);
+      };
+      sendSpy.mockRestore();
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
+      let fastSocketBlocked = true;
+      const wsBackpressureSpy = vi.spyOn(target, 'sendInvokeResult').mockImplementation((...args) => {
+        if (args[1] === 'fallback-isolated') {
+          throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+        }
+        if (args[0] === 'mac-healthy' && fastSocketBlocked) {
+          throw new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
+        }
+        return DeviceLinkClient.prototype.sendInvokeResult.apply(target, args);
+      });
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBeGreaterThan(0);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'fallback-isolated',
+        { ok: true, result: 'slow' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'ws-backpressure-1',
+        { ok: true, result: 'fast' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'ws-backpressure-2',
+        { ok: true, result: 'fast too' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wsBackpressureSpy.mock.calls.map(([, id]) => id)).toEqual([
+        'fallback-isolated', 'ws-backpressure-1', 'ws-backpressure-2', 'ws-backpressure-1',
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+      fastSocketBlocked = false;
+      const beforeDrain = wsBackpressureSpy.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wsBackpressureSpy.mock.calls.slice(beforeDrain).filter(([dst]) => dst === 'mac-healthy')
+        .map(([, id]) => id)).toEqual(['ws-backpressure-1', 'ws-backpressure-2']);
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(2);
+      expect(wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'fallback-isolated')).toHaveLength(2);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      relay.route = origRoute;
+      wsBackpressureSpy.mockRestore();
+      __testing.flushRemoteInvokeResultOutbox('phone-ctrl');
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+
+      // After unbind(), progress notifications on the old client must not flush outbox.
+      unbind();
+      const postUnbindSpy = vi.spyOn(target, 'sendInvokeResult').mockImplementation(() => {
+        throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+      });
+      __testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'after-unbind',
+        { ok: true, result: 'x' },
+        'local-db:sessions:list',
+      );
+      const callsAfterEnqueue = postUnbindSpy.mock.calls.length;
+      (target as unknown as { emitPeerSendProgress(peer: string): void }).emitPeerSendProgress('phone-ctrl');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(postUnbindSpy.mock.calls.length).toBe(callsAfterEnqueue);
+    } finally {
+      unbind();
+      target.stop();
+      controller.stop();
+      healthy.stop();
+    }
   });
 });

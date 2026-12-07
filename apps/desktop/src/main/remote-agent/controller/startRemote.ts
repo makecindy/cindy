@@ -12,7 +12,7 @@ import { readRemoteProviderGroupUsageLimit } from '../../provider-group/failureP
  * 本机 Maker / Session 来说就是普通会话。
  *
  * 本机部分(执行器及其中的后台命令、本机 MCP 身份、Codex 执行环境中继)跟着句柄走；对方电脑上的
- * Agent 进程是一条可以让出的连接：名额紧张时连接池(connectionPool.ts)只结束对方的进程，对方按主人
+ * Agent 进程是一条可以让出的连接：名额紧张时连接池(connectionPool.ts)只结束对方的进程，对方按用户
  * 设置的时长收回闲置任务(事件流 `closed` 带 idleReclaimed)时也一样，要它干活时带原来的会话 id 连回来，
  * 接回同一套本机部分。
  */
@@ -451,14 +451,18 @@ function isConfirmedRunEnd(reason: string, idleReclaimed?: boolean): boolean {
  */
 type LinkState = 'connecting' | 'connected' | 'releasing' | 'released' | 'closed';
 
-/** 尚未完成的远程启动(按任务 id)：任务结束或主人改选时只退役这些尝试。 */
+/** 尚未完成的远程启动(按任务 id)：任务结束或用户改选时只退役这些尝试。 */
 const pendingStarts = new Map<string, Set<(reason?: Error) => void>>();
+
+export function hasPendingRemoteStart(sessionId: string): boolean {
+  return pendingStarts.has(sessionId);
+}
 
 /**
  * 任务被删除或归档时调用。第一次启动还没完成(对方可能还在准备、在供应商组里换电脑或启动 Agent)的，
  * 立即告诉对方结束这个任务，不让它迟到地启动并跑完这一轮(2026-10-22：慢启动期间删掉的任务，对方几分钟后
  * 仍换到另一台电脑启动并生成了回复)。启动已完成的任务由 Maker 照常关闭，这里不管。
- * 主人明确改选时复用同一取消入口，传入改选原因；不把仍保留的任务误报为已结束。
+ * 用户明确改选时复用同一取消入口，传入改选原因；不把仍保留的任务误报为已结束。
  */
 export function cancelPendingRemoteStart(sessionId: string, reason?: Error): void {
   for (const cancel of [...pendingStarts.get(sessionId) ?? []]) cancel(reason);
@@ -569,16 +573,16 @@ async function prepareAndStartRemoteAgentSession(
   signal: AbortSignal,
   startupTiming: ReturnType<typeof remoteAgentStartupTiming>,
 ): Promise<AgentSessionHandle> {
-  const client = opts[LOCAL_AGENT_CLIENT];
-  const hostToolsOnly = client?.hostToolsOnly === true;
+  const applicationClient = opts[LOCAL_AGENT_CLIENT];
+  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
   /**
    * 插件引擎(那台电脑上的插件提供)：本机交过去的 Cindy 工具范围、项目与个人说明文件按内置 Pi 的口径
    * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行，写入前的改动抓取同样在本机执行器完成。
    */
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
-  if (pluginEngine && client) {
-    throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines are not available to external applications.');
+  if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
+    throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require application tools only and a direct connection.');
   }
   // 附加目录(只读引用)与可写目录分开跟踪，运行中任一侧变化都重算执行器根目录：
   // 否则新授予的目录过不了本机 shell/root 判定，撤掉的还被本机上限当可信根。
@@ -750,6 +754,7 @@ async function prepareAndStartRemoteAgentSession(
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
+  let latestRunId: string | undefined;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
   /** 远端连回成功后待附带给下一条 send 的一次性本机后台命令说明标记。 */
@@ -1141,6 +1146,7 @@ async function prepareAndStartRemoteAgentSession(
     }, deps.newId, deps.log);
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     active = client;
+    latestRunId = client.runId;
     let remoteStarted = false;
     try {
       const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
@@ -1162,17 +1168,18 @@ async function prepareAndStartRemoteAgentSession(
           fastMode: payload.options.fastMode ?? false,
         }, started.model);
       }
-      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish()) : [];
+      const applicationMcp = payload.options.localApplication?.mcpName;
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
       if (unreadyMcp.length) {
         // 只记个数：自定义 MCP 的名字由用户起，不进日志。
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
           runId: client.runId,
-          execReady: !unreadyMcp.includes('cindy_exec'),
+          ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
           unreadyServers: unreadyMcp.length,
         });
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        throw new Error(startupMcpErrorMessage(unreadyMcp));
+        throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
@@ -1412,8 +1419,11 @@ async function prepareAndStartRemoteAgentSession(
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
       }
-      if (client && caps.localApplication !== true) {
+      if (applicationClient && caps.localApplication !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to use it from an external application.');
+      }
+      if (pluginEngine && applicationClient && caps.pluginEngineLocalApplication !== true) {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] This computer does not offer plugin engines to external applications.');
       }
       if (!reconnect && deps.groupSwitch?.requireToken && !caps.directGuestStandby) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] The owner does not support confirmed standby task handoff.');
@@ -1576,6 +1586,19 @@ async function prepareAndStartRemoteAgentSession(
   }
 
   const link: RemoteAgentLink = {
+    guardRunForArchive(runId, phase) {
+      if (latestRunId !== runId || reconnecting || releasing || inflight || relay?.busy()
+        || controller?.hasActiveTurn() || linkState === 'connecting') return false;
+      if (phase === 'seal') {
+        linkState = 'closed';
+        if (active) {
+          active.abandon('closed');
+          closeRunMcpInstance(active.runId);
+          active = null;
+        }
+      }
+      return true;
+    },
     live: async () => {
       if (reconnecting) return reconnecting.catch(() => null);
       return linkState === 'connected' ? active : null;

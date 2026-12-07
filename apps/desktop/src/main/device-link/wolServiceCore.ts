@@ -13,7 +13,10 @@ import os from 'node:os';
 import {
   buildWolMagicPacket,
   collectWolInterfacesFromNetworkMap,
+  createWolPeerVerdict,
   extractWolErrorCode,
+  isSameWolPeerLink,
+  isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   parseWolProbeReply,
   parseWolProfileReply,
@@ -28,6 +31,8 @@ import {
   type WolInterfaceTarget,
   type WolPort,
   type WolPowerAction,
+  type WolPeerLinkIdentity,
+  type WolPeerVerdict,
   type WolPowerReply,
   type WolProbeReply,
   type WolProfileReply,
@@ -52,6 +57,7 @@ const log = createLogger('device-link:wol');
 
 const MAX_CONCURRENT_PEER_OPS = 4;
 const PEER_PROFILE_SYNC_COOLDOWN_MS = 60_000;
+const MAX_UNSUPPORTED_PEER_VERDICTS = 256;
 const REMOTE_POWER_EXECUTION_DELAY_MS = 250;
 const DEFAULT_PEER_PROBE_TIMEOUT_MS = 3_000;
 const DEFAULT_SNAPSHOT_TOTAL_TIMEOUT_MS = 4_000;
@@ -66,6 +72,8 @@ export interface WolAccountDevice {
   deviceId: string;
   online: boolean;
   platform: string | null;
+  /** Peer Cindy version from a fresh directory row; a change re-probes a peer remembered as lacking the WOL channel. */
+  appVersion?: string | null;
   remoteControlEnabled: boolean;
   /**
    * Authoritative signal that the peer is online and explicitly disabled remote control.
@@ -164,6 +172,13 @@ export interface WolServicePorts {
    */
   isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
+  /**
+   * The link currently carrying `deviceId` (see `readWolPeerLinkIdentity`), or null when unknown. A peer that rejected
+   * the WOL channel is skipped only while this identity is unchanged and for at most `WOL_PEER_VERDICT_TTL_MS`, so
+   * reconnects, re-login and link re-accepts in either direction re-probe it once without any reset callbacks. With
+   * null (e.g. a delegated daemon) the time limit and the directory version still bound the skip.
+   */
+  readPeerLinkIdentity: (deviceId: string) => WolPeerLinkIdentity | null;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
   sendUdpPacket?: (
     packet: Uint8Array,
@@ -446,6 +461,11 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   const peerSyncedAtByScope = new Map<string, number>();
+  // Peers that answered the WOL channel as unknown (older Cindy), bound to the link, app version and time seen then.
+  const unsupportedPeers = new Map<string, WolPeerVerdict>();
+  // Requests whose rejection may still become a verdict; revoked when the peer is forgotten, leaves the directory or
+  // goes offline before the reply arrives, so a late rejection is not written back.
+  const pendingVerdictRequests = new Map<string, Set<{ revoked: boolean }>>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
   const anyScopePruneGeneration = new Map<string, number>();
@@ -471,6 +491,78 @@ export function createWolService(ports: WolServicePorts) {
       if (key.endsWith(suffix)) {
         peerSyncedAtByScope.delete(key);
       }
+    }
+  }
+
+  /** True while `peerId` is remembered as lacking the WOL channel (checked at read time: link, version, age). */
+  function isPeerWolUnsupported(peerId: string, appVersion?: string | null): boolean {
+    const verdict = unsupportedPeers.get(peerId);
+    if (!verdict) return false;
+    if (isWolPeerVerdictCurrent(verdict, ports.readPeerLinkIdentity(peerId), appVersion, now())) return true;
+    unsupportedPeers.delete(peerId);
+    return false;
+  }
+
+  /** Forget the verdict for `peerId` and keep any rejection still in flight from becoming one. */
+  function revokePeerVerdict(peerId: string): void {
+    unsupportedPeers.delete(peerId);
+    for (const request of pendingVerdictRequests.get(peerId) ?? []) request.revoked = true;
+  }
+
+  function revokeAllPeerVerdicts(): void {
+    unsupportedPeers.clear();
+    for (const requests of pendingVerdictRequests.values()) {
+      for (const request of requests) request.revoked = true;
+    }
+    pendingVerdictRequests.clear();
+  }
+
+  async function invokePeerWolTracked(
+    peerId: string,
+    request: WolRequest,
+    appVersion?: string | null,
+  ): Promise<unknown> {
+    const accountScope = observeAccountScope();
+    const capturedAccountGen = accountGeneration;
+    const linkAtRequest = ports.readPeerLinkIdentity(peerId);
+    const pending = { revoked: false };
+    let requests = pendingVerdictRequests.get(peerId);
+    if (!requests) {
+      requests = new Set();
+      pendingVerdictRequests.set(peerId, requests);
+    }
+    requests.add(pending);
+    try {
+      const raw = await ports.invokePeerWol(peerId, request);
+      // Only an answer from the link still current speaks for the peer; a late one from an older link leaves the cache.
+      if (isSameWolPeerLink(linkAtRequest, ports.readPeerLinkIdentity(peerId))) unsupportedPeers.delete(peerId);
+      return raw;
+    } catch (error) {
+      if (
+        extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED'
+        && !pending.revoked
+        && !disposed
+        && accountScope
+        && observeAccountScope() === accountScope
+        && accountGeneration === capturedAccountGen
+      ) {
+        // Remembered only when the link is the same before and after the request (else the reply may be the old link's).
+        // A reply whose link has since changed leaves the cache alone: a newer request may already hold the verdict.
+        const verdict = createWolPeerVerdict(linkAtRequest, ports.readPeerLinkIdentity(peerId), appVersion, now());
+        if (verdict) {
+          unsupportedPeers.delete(peerId);
+          if (unsupportedPeers.size >= MAX_UNSUPPORTED_PEER_VERDICTS) {
+            const oldest = unsupportedPeers.keys().next().value;
+            if (oldest !== undefined) unsupportedPeers.delete(oldest);
+          }
+          unsupportedPeers.set(peerId, verdict);
+        }
+      }
+      throw error;
+    } finally {
+      const current = pendingVerdictRequests.get(peerId);
+      current?.delete(pending);
+      if (current?.size === 0) pendingVerdictRequests.delete(peerId);
     }
   }
 
@@ -545,6 +637,7 @@ export function createWolService(ports: WolServicePorts) {
       accountGeneration += 1;
       directoryEpoch += 1;
       peerSyncedAtByScope.clear();
+      revokeAllPeerVerdicts();
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
       anyScopePruneGeneration.clear();
@@ -620,6 +713,12 @@ export function createWolService(ports: WolServicePorts) {
     for (const removedId of pruned.removedIds) {
       lastAcceptedProfileSeqByPeer.delete(removedId);
       lastAcceptedRegistrationByPeer.delete(removedId);
+    }
+    // A verdict needs no stored profile (a peer can reject its very first profile request): drop it whenever the
+    // directory no longer lists the peer online. Coming back online, possibly after an upgrade, asks again.
+    const onlineIds = new Set(devices.filter((d) => d.online).map((d) => d.deviceId));
+    for (const peerId of [...unsupportedPeers.keys(), ...pendingVerdictRequests.keys()]) {
+      if (!onlineIds.has(peerId)) revokePeerVerdict(peerId);
     }
     // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
     // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
@@ -1136,6 +1235,7 @@ export function createWolService(ports: WolServicePorts) {
       if (d.isSelf || d.deviceId === selfDeviceId) return false;
       if (!d.online || !d.remoteControlEnabled || !d.controlEnabled) return false;
       if (isMobilePlatform(d.platform)) return false;
+      if (isPeerWolUnsupported(d.deviceId, d.appVersion)) return false;
       if (!options.force && hasActiveSyncInBucket(d.deviceId, syncBucket)) return false;
       const last = peerSyncedAtByScope.get(scopedPeerKey(syncBucket, d.deviceId)) ?? 0;
       const needsReverification = Boolean(
@@ -1221,7 +1321,10 @@ export function createWolService(ports: WolServicePorts) {
               profileSlotWaiters.push(resolve);
             });
           }
-          if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
+          if (
+            !isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)
+            || isPeerWolUnsupported(peer.deviceId, peer.appVersion)
+          ) {
             wakeProfileSlotWaiters();
             return;
           }
@@ -1230,7 +1333,7 @@ export function createWolService(ports: WolServicePorts) {
             peerSyncedAtByScope.set(scopedPeerKey(syncBucket, peer.deviceId), now());
             try {
               const rpcSeq = ++nextProfileSyncSeq;
-              const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
+              const raw = await invokePeerWolTracked(peer.deviceId, { op: 'profile' }, peer.appVersion);
               if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
                 return;
               }
@@ -1353,8 +1456,17 @@ export function createWolService(ports: WolServicePorts) {
 
     // 2. Probe online controllable same-account desktop peers under a single overall round
     //    deadline so multi-batch slow/unresponsive peers never exceed caller timeouts or drop
-    //    local + already-completed proxy results.
-    if (onlineDesktopPeers.length > 0) {
+    //    local + already-completed proxy results. A peer that already rejected the WOL channel on
+    //    its current link stays outdated without another request.
+    const markOutdated = (deviceId: string) => {
+      if (!outdatedProxies.includes(deviceId)) outdatedProxies.push(deviceId);
+    };
+    const peersToProbe = onlineDesktopPeers.filter((peer) => {
+      if (!isPeerWolUnsupported(peer.deviceId, peer.appVersion)) return true;
+      markOutdated(peer.deviceId);
+      return false;
+    });
+    if (peersToProbe.length > 0) {
       const deadlineAt = now() + Math.max(1, totalTimeoutMs);
       let deadlineReached = false;
       let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1365,12 +1477,16 @@ export function createWolService(ports: WolServicePorts) {
         }, Math.max(1, totalTimeoutMs));
         deadlineTimer.unref?.();
       });
-      const probeAll = mapBounded(onlineDesktopPeers, MAX_CONCURRENT_PEER_OPS, async (peer) => {
+      const probeAll = mapBounded(peersToProbe, MAX_CONCURRENT_PEER_OPS, async (peer) => {
         const remainingMs = deadlineAt - now();
         if (deadlineReached || remainingMs <= 0) return;
+        if (isPeerWolUnsupported(peer.deviceId, peer.appVersion)) {
+          markOutdated(peer.deviceId);
+          return;
+        }
         try {
           const raw = await withProbeTimeout(
-            ports.invokePeerWol(peer.deviceId, { op: 'probe' }),
+            invokePeerWolTracked(peer.deviceId, { op: 'probe' }, peer.appVersion),
             Math.min(probeTimeoutMs, remainingMs),
           );
           if (
@@ -1401,7 +1517,7 @@ export function createWolService(ports: WolServicePorts) {
             return;
           }
           if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
-            outdatedProxies.push(peer.deviceId);
+            markOutdated(peer.deviceId);
           }
         }
       });
@@ -1531,8 +1647,18 @@ export function createWolService(ports: WolServicePorts) {
           continue;
         }
       }
+      const proxyVersion = devices.find((d) => d.deviceId === proxyId)?.appVersion;
+      if (isPeerWolUnsupported(proxyId, proxyVersion)) {
+        lastErrorCode = 'WOL_PROXY_UPDATE_REQUIRED';
+        lastMessage = 'Online computers on your account need a newer Cindy version to act as a LAN Wake-on-LAN proxy';
+        continue;
+      }
       try {
-        const raw = await ports.invokePeerWol(proxyId, { op: 'wake', targetDeviceId: normalizedTarget });
+        const raw = await invokePeerWolTracked(
+          proxyId,
+          { op: 'wake', targetDeviceId: normalizedTarget },
+          proxyVersion,
+        );
         const reply = parseWolWakeReply(raw);
         if (reply) return { ok: true, reply };
         lastErrorCode = 'WOL_UNAVAILABLE';
@@ -1561,8 +1687,15 @@ export function createWolService(ports: WolServicePorts) {
     if (selfDeviceId && normalizedTarget === selfDeviceId) {
       return { ok: false, errorCode: 'WOL_INVALID_TARGET', message: 'Cannot invoke remote power action on self' };
     }
+    if (isPeerWolUnsupported(normalizedTarget)) {
+      return {
+        ok: false,
+        errorCode: 'WOL_PROXY_UPDATE_REQUIRED',
+        message: 'Target computer needs a newer Cindy version for remote power control',
+      };
+    }
     try {
-      const raw = await ports.invokePeerWol(normalizedTarget, { op: 'power', action });
+      const raw = await invokePeerWolTracked(normalizedTarget, { op: 'power', action });
       const reply = parseWolPowerReply(raw);
       if (!reply) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE', message: 'Target returned an invalid power reply' };
@@ -1578,6 +1711,7 @@ export function createWolService(ports: WolServicePorts) {
   function forgetDevice(deviceId: string): void {
     const normalized = deviceId.trim();
     if (!normalized) return;
+    revokePeerVerdict(normalized);
     const accountScope = observeAccountScope();
     if (accountScope) {
       invalidateTargetProfile(accountScope, normalized);
@@ -1602,6 +1736,8 @@ export function createWolService(ports: WolServicePorts) {
     if (disposed) return { invalidated: false };
     const id = presence.deviceId.trim();
     if (!id) return { invalidated: false };
+    // A peer going offline may come back upgraded: ask it again next time instead of trusting an older rejection.
+    if (presence.online === false) revokePeerVerdict(id);
     if (presence.online === true && presence.remoteControlEnabled === false) {
       forgetDevice(id);
       return { invalidated: true };
@@ -1613,6 +1749,7 @@ export function createWolService(ports: WolServicePorts) {
     accountGeneration += 1;
     directoryEpoch += 1;
     peerSyncedAtByScope.clear();
+    revokeAllPeerVerdicts();
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
     anyScopePruneGeneration.clear();

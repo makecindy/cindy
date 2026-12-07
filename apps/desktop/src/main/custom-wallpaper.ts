@@ -2,7 +2,7 @@ import { dialog, type BrowserWindow } from 'electron';
 import path from 'node:path';
 import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
 import { nextPlaylistKey, isPlaylistBuiltin, type PlaylistAction, type WallpaperPlaylist } from '../shared/wallpaperPlaylist.js';
-import sharp from 'sharp';
+import { getSharp } from './utils/lazySharp.js';
 
 import { readBoundedFileNoFollow } from './utils/readBoundedFile.js';
 import { throwIpcError } from './utils/ipcValidate.js';
@@ -32,7 +32,7 @@ export async function prepareWallpaperImage(bytes: Buffer): Promise<Buffer> {
   if (!bytes.length || bytes.length > MAX_BYTES)
     throwIpcError('INVALID_PARAMS', 'Choose a PNG, JPEG or WebP image up to 20 MB');
   try {
-    const image = sharp(bytes, { limitInputPixels: 40_000_000 });
+    const image = getSharp()(bytes, { limitInputPixels: 40_000_000 });
     const metadata = await image.metadata();
     if (!['png', 'jpeg', 'webp'].includes(metadata.format ?? ''))
       throw new Error('Unsupported image');

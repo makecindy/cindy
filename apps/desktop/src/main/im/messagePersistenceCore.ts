@@ -56,7 +56,7 @@ export function createImUserMessagePersistence(ports: {
     source?: ImMessageSource;
     /** 自动续跑补发（隐藏合成指令，不重置人工介入计数）。 */
     autoResume?: boolean;
-    /** 宿主已核实本条消息由绑定主人发送：落库写入 Auto Review 意图凭据供重启/续跑恢复。 */
+    /** 宿主已核实本条消息由绑定用户发送：落库写入 Auto Review 意图凭据供重启/续跑恢复。 */
     autoReviewOwnerTurn?: boolean;
     /** 本次自动续跑的展示信息（含智能路由换源 `agentSwitch`，供活动行展示）。 */
     autoResumeInfo?: AutoResumeInfo;

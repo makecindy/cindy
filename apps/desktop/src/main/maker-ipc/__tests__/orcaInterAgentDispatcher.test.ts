@@ -6,6 +6,17 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import * as schema from '../../localDb/schema.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { writeMessageRow } from '../../localDb/messageWrite.js';
+import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
+import { createOrcaLifecycleService, type OrcaLifecycleDeps } from '../orcaLifecycleService.js';
+import { initialTaskState } from '../../../../../../packages/lizi-mcps/src/xdt-helper/create_worker.js';
+
 import type { AgentInputQueuedMessage, AgentInputMakerMessage } from '../../../shared/agentInputQueue.js';
 import {
   createOrcaInterAgentDispatcher,
@@ -18,6 +29,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
 const mocks = vi.hoisted(() => ({
@@ -130,6 +142,83 @@ function firstQueuedItem(items: AgentInputQueuedMessage[]): AgentInputQueuedMess
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+// #16188: exercise the automatic retry across the durable write and engine
+// handoff reader. Ordinary dispatcher mocks do not retain an accepted input.
+describe('batch first task delivery', () => {
+  function createFirstTask(h: ReturnType<typeof createHarness>, images?: string[]) {
+    const lifecycle: Partial<OrcaLifecycleDeps> = {
+      getActiveTeamByLead: async () => ({ id: 'team', leadSessionId: 'lead', workerPermissionMode: 'auto' }),
+      getWorkerPermissionMode: () => 'auto',
+      createWorkerInTeam: async () => ({ ok: true, teamId: 'team', workerId: 'worker', workerSessionId: 'target-session',
+        workingDir: '/fixture', resolved: { agent: 'codex', model: 'fixture', effort: null, fastMode: false,
+          providerId: null, role: 'developer', label: 'worker' } }),
+      broadcastSessionCreated: () => {}, broadcastOrcaWorkerChanged: () => {},
+      dispatchWorkerTask: async ({ targetSessionId, message, initialTaskClientId, imagePaths, dispatchMeta }) => {
+        const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          targetSessionId, rawContent: message, source: 'lead', senderLabel: 'Lead', initialTaskClientId, imagePaths, meta: dispatchMeta,
+        });
+        if (!result.ok) return { dispatched: false, dispatchOutcome: result.dispatchOutcome };
+        return { dispatched: true, dispatchOutcome: result.dispatchOutcome, agentKind: 'codex', wakeKind: 'resumed',
+          targetTitle: null, targetLastUserSendAt: null };
+      },
+    };
+    return createOrcaLifecycleService(lifecycle as OrcaLifecycleDeps).createWorker({
+      leadSessionId: 'lead', label: 'worker', agent: 'codex', role: 'developer',
+      initialTask: 'Review changes', initialTaskImages: images, retryRejectedInitialTask: true,
+    });
+  }
+
+  it('keeps one durable input for engine replay after a persisted first send is rejected and retried', async () => {
+    const sqlite = new Database(':memory:');
+    for (const table of [schema.sessions, schema.messages]) {
+      const config = getTableConfig(table);
+      sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+        `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+    }
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    setCurrentDbClient(client, 'fixture');
+    try {
+      const writes: boolean[] = [];
+      const h = createHarness({
+        createId: () => crypto.randomUUID(),
+        createDbMessage: async (id, body) => { writes.push((await writeMessageRow(client, id, body)).created); },
+      });
+      h.liveSession.send.mockImplementationOnce(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        expect(writes).toEqual([true]);
+        return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+      });
+      expect(await createFirstTask(h)).toMatchObject({ ok: true, dispatched: true });
+      expect(writes).toEqual([true, false]);
+      expect(h.liveSession.send).toHaveBeenCalledTimes(2);
+      const replay = await listMessagesForAgentHandoff('target-session', null, undefined, 'replay');
+      expect(replay).toMatchObject([{ role: 'user', content: { orcaSource: 'lead', content: 'Review changes' } }]);
+    } finally {
+      clearCurrentDbClient(client);
+      await client.dispose();
+      sqlite.close();
+    }
+  });
+
+  it.each(['unreadable', 'SSH', 'lost receipt'])('preserves the first-task receipt for %s', async mode => {
+    const h = createHarness({
+      validateImageAttachments: async () => ({ ok: false, message: 'image not found or unreadable' }),
+      getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null, remoteHostId: mode === 'SSH' ? 'remote' : null }),
+    });
+    h.liveSession.send.mockRejectedValue(new Error('adapter reply lost'));
+    const result = await createFirstTask(h, mode === 'lost receipt' ? undefined : ['/fixture.png']);
+    if (!result.ok) throw new Error(result.message);
+    expect(initialTaskState(true, result)).toBe(mode === 'lost receipt' ? 'unknown' : 'not_delivered');
+    expect(h.liveSession.send).toHaveBeenCalledTimes(mode === 'lost receipt' ? 1 : 0);
+    if (mode !== 'lost receipt') {
+      expect(result.dispatchOutcome).toMatchObject({ code: 'SEND_FAILED',
+        message: expect.stringContaining(mode === 'SSH' ? 'SSH remote targets' : 'image not found or unreadable') });
+      expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+      expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe('sender-chosen steering into an active turn', () => {
@@ -830,6 +919,7 @@ describe('Orca lead/worker dispatcher', () => {
   it('runs direct accepted side effects after DB persistence and before vendor turn release', async () => {
     const h = createHarness();
     const commit = vi.fn();
+    let acceptedAt = 0;
 
     const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       targetSessionId: 'target-session',
@@ -839,6 +929,7 @@ describe('Orca lead/worker dispatcher', () => {
       workerId: 'worker-1',
       meta: { source: 'orca', context: 'direct-test' },
       onAccepted: async () => {
+        acceptedAt = Date.now();
         h.order.push('accepted');
       },
       onAcceptedCommit: commit,
@@ -853,7 +944,12 @@ describe('Orca lead/worker dispatcher', () => {
       targetLastUserSendAt: '2026-06-12T01:02:03.000Z',
     });
     expect(h.order).toEqual(['send-called', 'db', 'change-set', 'accepted', 'vendor-released']);
-    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session');
+    // Idle live dispatch bypasses the ordinary send transaction, so the host acknowledges the
+    // replaced interruption here (2026-12-05: a restarted Worker kept its alert while running).
+    // The timestamp precedes the new turn, whose own interruption must still surface.
+    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session', expect.any(Number));
+    const [[, interruptedAckAt]] = vi.mocked(h.deps.onDirectInputDispatched!).mock.calls;
+    expect(interruptedAckAt).toBeLessThan(acceptedAt);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(h.deps.beginDirectTurnChangeSet).toHaveBeenCalledWith('target-session', 'client-1');
     expect(h.deps.abortDirectTurnChangeSet).not.toHaveBeenCalled();
@@ -875,6 +971,49 @@ describe('Orca lead/worker dispatcher', () => {
       },
       expect.objectContaining({ throwOnStartFailure: true, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }),
     );
+  });
+
+  // Without the flag the Worker's chat shows the English instruction as a Lead message.
+  it.each(['live', 'cold', 'superseded'] as const)('admits a %s Worker continuation only through the startup queue, with its plan mode', async (route) => {
+    const startupItems: AgentInputQueuedMessage[] = [];
+    const buildCreateOptsForQueuedSession = vi.fn(async (_sessionId, _meta, inheritTargetPlanMode) => ({
+      agentKind: 'codex' as const, model: 'gpt-5.4', workingDir: 'C:\repo',
+      planMode: inheritTargetPlanMode === true,
+    }));
+    const h = createHarness({
+      buildCreateOptsForQueuedSession,
+      ...(route === 'cold' ? { getLiveSession: () => null } : {}),
+    });
+
+    const result = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      source: 'lead',
+      senderLabel: 'Lead',
+      workerId: 'worker-1',
+      hostContinuation: (item) => {
+        if (route === 'superseded') return false;
+        startupItems.push(item);
+        return true;
+      },
+      meta: { source: 'maker-ipc/startup-auto-continue', context: 'host-continuation' },
+    });
+
+    if (route === 'superseded') {
+      await expect(result).rejects.toThrow('superseded');
+      expect(startupItems).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ ok: true, mode: 'queued' });
+      expect(firstQueuedItem(startupItems)).toMatchObject({
+        text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        chatMessage: { content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+        createOpts: { planMode: true },
+      });
+    }
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('attaches validated images as blocks on live send and files on queued entries', async () => {
