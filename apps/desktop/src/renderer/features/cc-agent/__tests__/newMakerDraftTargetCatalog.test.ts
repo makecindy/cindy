@@ -32,7 +32,7 @@ import {
 } from '../deviceLinkDraftDefaults';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
 import { isCloudDeviceId } from '@cindy/device-link';
-import { rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
+import { getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
 
 // Run the real async project-selection and target-transition callbacks. Only their
 // React setters and IPC are replaced; catalog parsing and effort resolution stay real.
@@ -180,7 +180,7 @@ function harness(options: {
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
     parseDeviceProvidersPayload, extractIpcError, patchDraft, setRemoteDraftState,
-    rememberRemoteDraftDefaults, wtPreferenceTransactionRef: { current: null },
+    getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, wtPreferenceTransactionRef: { current: null },
     window: { electronAPI: { deviceLink: { invoke } } },
     setDlSel: (next: DeviceLinkDraftSelection | null | ((prev: DeviceLinkDraftSelection | null) => DeviceLinkDraftSelection | null)) => {
       current = typeof next === 'function' ? next(current) : next;

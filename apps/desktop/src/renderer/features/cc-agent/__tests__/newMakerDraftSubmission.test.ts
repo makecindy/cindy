@@ -112,8 +112,13 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
+    }
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect') {
+    for (const selection of ['mirroredControlledPluginEngine', 'mirroredControlledModelGroup']) {
+      if (node.arguments[0]?.getText(source).includes(selection)) callbacks[selection] = node.arguments[0];
     }
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
@@ -572,6 +577,7 @@ async function submit(options: {
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
     dlPluginEngine: options.dlPluginEngine ?? null,
+    dlModelGroup: options.deviceId ? options.activeModelGroup ?? null : null,
     setRemoteDraftPluginEngine: vi.fn(),
     setRemoteDraftModelGroup: vi.fn(),
     pluginEngineSessionCreateFields,
@@ -1018,11 +1024,17 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.environment.rememberRecoverableHandoff).toHaveBeenCalledWith('remote-created', 'message', 'hello', undefined);
   });
 
-  it('returns a rejected first message to editing without sending it or opening another task', async () => {
+  it.each([null, { type: 'route', id: 'selected-route' }] as const)(
+    'restores the submitted model group %j when returning to edit a failed remote creation', async (modelGroup) => {
     const navigate = vi.fn();
     const file: AttachedFile = { id: 'notes', name: 'notes.txt', path: '/notes.txt', ext: 'txt',
       size: 4, category: 'text', mimeType: 'text/plain' };
     const result = await submit({ deviceId: 'host', navigate, files: [file],
+      activeModelGroup: modelGroup,
+      ...(modelGroup ? { modelGroupRoute: {
+        outcome: 'routed', groupName: 'Host', modelName: modelId, sourceName: 'Host',
+        route: { agentKind: 'pi', model: modelId, providerId }, why: 'order', quota: null, trace: [],
+      } } : {}),
       createRemote: async () => { throw new Error('[INVALID_ARGS]'); },
     });
     expect(navigate).toHaveBeenCalledTimes(1);
@@ -1034,7 +1046,45 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith('remote-create-draft-remote-created',
       expect.objectContaining({ text: plainTextToTiptapDoc('hello'), attachments: [file] }));
     expect(navigate).toHaveBeenLastCalledWith('/cc-agent/new',
-      { replace: true, state: { remoteCreationRecoveryId: 'remote-created' } });
+      { replace: true, state: {
+        remoteCreationRecoveryId: 'remote-created',
+        remotePluginEngineSelection: { deviceId: 'host', selection: null },
+        remoteModelGroupSelection: { deviceId: 'host', selection: modelGroup },
+      } });
+  });
+
+  it('applies warm controlled defaults in the layout phase but keeps a later built-in switch', () => {
+    const deviceId = 'host';
+    const plugin = { providerId: 'acp-plugin:test:engine', modelId: 'plugin-model' };
+    const group = { type: 'route', id: 'remote-route' };
+    const pluginState = vi.fn();
+    const groupState = vi.fn();
+    const bindings = {
+      effectiveDeviceLinkDeviceId: deviceId,
+      setRemoteDraftPluginEngine: pluginState,
+      setRemoteDraftModelGroup: groupState,
+      dlRuntimeTouchedRef: { current: false },
+      mirroredControlledPluginEngine: plugin,
+      mirroredControlledModelGroup: group,
+    };
+    const mirrorPlugin = runInNewContext(executable('mirroredControlledPluginEngine'), bindings);
+    const mirrorGroup = runInNewContext(executable('mirroredControlledModelGroup'), bindings);
+    mirrorPlugin();
+    mirrorGroup();
+    expect(pluginState.mock.lastCall![0](null)).toEqual({ deviceId, selection: plugin });
+    expect(groupState.mock.lastCall![0](null)).toEqual({ deviceId, selection: group });
+    const switchVendor = vi.fn();
+    runInNewContext(executable('handleVendorChange'), {
+      ...bindings, isDeviceLinkDraft: true, switchVendor,
+      clearPendingLocalWorkdirModelRestore: vi.fn(), markDefaultTupleCustomized: vi.fn(),
+    })('pi');
+    expect(switchVendor).toHaveBeenCalledWith('pi', { userSelected: true });
+    for (const [setter, mirror] of [[pluginState, mirrorPlugin], [groupState, mirrorGroup]] as const) {
+      const explicitClear = setter.mock.lastCall![0];
+      expect(explicitClear).toEqual({ deviceId, selection: null, manual: true });
+      mirror();
+      expect(setter.mock.lastCall![0](explicitClear)).toBe(explicitClear);
+    }
   });
 
   it('keeps the current page when the user leaves during the remote readiness check', async () => {

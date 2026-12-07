@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   isRemoteDraftEngineFollowSettled,
   isRemoteDraftEngineManuallySelected,
+  markRemoteDraftEngineManuallySelected,
   nextRemoteDraftEngine,
   resetRemoteDraftEngineFollow,
 } from '../remoteDraftEngineFollow';
@@ -57,6 +58,32 @@ describe('remote draft engine follows the target computer', () => {
   it('leaves the engine alone for an older target that does not report one', () => {
     expect(nextRemoteDraftEngine({ ...base, deviceId: 'old', currentVendor: 'pi', defaultsReady: true })).toBeNull();
     expect(nextRemoteDraftEngine({ ...base, deviceId: null, currentVendor: 'pi' })).toBeNull();
+  });
+
+  it.each(['cc', 'orca'] as const)('restores the exact entry vendor %s after a provisional switch', (entryVendor) => {
+    const visit = { ...base, deviceId: 'studio', cachedSelectedAgentKind: 'codex' } as const;
+    expect(nextRemoteDraftEngine({ ...visit, currentVendor: entryVendor })).toBe('codex');
+    expect(nextRemoteDraftEngine({ ...visit, currentVendor: 'codex' })).toBeNull();
+    const confirmation = { ...visit, currentVendor: 'codex', defaultsReady: true } as const;
+    expect(nextRemoteDraftEngine(confirmation)).toBe(entryVendor);
+    expect(nextRemoteDraftEngine({ ...confirmation, defaultsReady: false })).toBe(entryVendor);
+    expect(nextRemoteDraftEngine({ ...confirmation, currentVendor: entryVendor })).toBeNull();
+    expect(isRemoteDraftEngineManuallySelected('owner', 'studio')).toBe(false);
+  });
+
+  it('cancels a provisional switch when confirmation arrives before the new vendor renders', () => {
+    const visit = { ...base, deviceId: 'studio', currentVendor: 'pi', cachedSelectedAgentKind: 'codex' } as const;
+    expect(nextRemoteDraftEngine(visit)).toBe('codex');
+    expect(nextRemoteDraftEngine({ ...visit, defaultsReady: true })).toBe('pi');
+    expect(nextRemoteDraftEngine({ ...visit, currentVendor: 'codex' })).toBe('pi');
+    expect(nextRemoteDraftEngine(visit)).toBeNull();
+  });
+
+  it('does not undo a user selection of the same vendor as the cached switch', () => {
+    const visit = { ...base, deviceId: 'studio', currentVendor: 'pi', cachedSelectedAgentKind: 'codex' } as const;
+    expect(nextRemoteDraftEngine(visit)).toBe('codex');
+    markRemoteDraftEngineManuallySelected();
+    expect(nextRemoteDraftEngine({ ...visit, currentVendor: 'codex', defaultsReady: true })).toBeNull();
   });
 
   // 依据：缓存命中时首帧预切到被控端已知引擎以消除旧引擎闪屏，但不提前结束跟随，

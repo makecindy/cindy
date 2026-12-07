@@ -84,12 +84,14 @@ export function nextRemoteDraftEngine(args: {
     };
   }
 
+  if (entry.manuallySelected) return null;
+
   if (entry.pendingFollowedVendor !== null && currentVendor === entry.pendingFollowedVendor) {
     entry.followedVendor = entry.pendingFollowedVendor;
     entry.pendingFollowedVendor = null;
   }
 
-  if (entry.settled || entry.manuallySelected) return null;
+  if (entry.settled) return entry.pendingFollowedVendor;
 
   const expectedVendor = entry.followedVendor ?? entry.vendorAtEntry;
   if (currentVendor !== expectedVendor) {
@@ -116,10 +118,11 @@ export function nextRemoteDraftEngine(args: {
   }
 
   entry.settled = true;
-  entry.pendingFollowedVendor = null;
   const target = args.selectedAgentKind;
-  if (!target || sameEngine(currentVendor, target)) return null;
-  const next = vendorForAgentKind(target);
+  const next = target
+    ? (sameEngine(currentVendor, target) ? currentVendor : vendorForAgentKind(target))
+    : entry.vendorAtEntry;
+  if (next === currentVendor && entry.pendingFollowedVendor === null) return null;
   entry.pendingFollowedVendor = next;
   return next;
 }

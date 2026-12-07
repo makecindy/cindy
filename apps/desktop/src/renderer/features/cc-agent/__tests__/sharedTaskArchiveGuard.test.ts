@@ -201,6 +201,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     const runSessionAction = vi.fn(async (_id: string, _action: string): Promise<boolean> => true);
     const handleSessionClick = vi.fn();
     const navigate = vi.fn();
+    const makeGenericNewMakerRouteState = vi.fn(() => ({ workspacePrompt: 'generic', restoreLastCreatedWorkspace: true }));
     const markSessionsRead = vi.fn(async () => true);
     const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
     const toast = { warning: vi.fn(), error: vi.fn() };
@@ -214,7 +215,7 @@ describe('sidebar inbox Done with a bound automation', () => {
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
       shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
-      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval,
+      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval, makeGenericNewMakerRouteState,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
       isSessionRemovalRouteCurrent: () => current,
@@ -270,7 +271,9 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(last.handleSessionClick).toHaveBeenCalledWith('before');
     const only = done(new Map(), true, ['task']);
     await only.run();
-    expect(only.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+    expect(only.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+      state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+    });
   });
   it('skips another completed row and advances past the previous display limit', async () => {
     const h = done(new Map(), true, ['before', 'task', 'busy'], ['before', 'revealed']);
