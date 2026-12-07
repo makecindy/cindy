@@ -372,7 +372,7 @@ describe('mobile home desktop-first surface', () => {
     expect(systemBack).not.toContain('<Stack.Toolbar.View');
     expect(systemBack).not.toContain('<NativeChromeButton');
     expect(headerGlass).not.toContain('expo-glass-effect');
-    expect(source).toContain('<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted}>');
+    expect(source).toContain("<HomeChromeFrost disabled={nativeHomeHeader} visible={headerFrosted} scope={embedded ? 'effective' : 'app'}>");
     expect(source).toContain('</HomeChromeFrost>');
     expect(source).toContain('<HomeNativeStackHeader');
     expect(source).toContain('onProjectDragStart={displayedProjectOrder === \'custom\'');
@@ -704,6 +704,7 @@ describe('mobile home desktop-first surface', () => {
     const stylesSource = source.slice(stylesStart) + readSource('src/session/HomeListVisuals.tsx');
 
     expect(desktopProjectNode).toContain('const Chevron = isCollapsed ? ChevronRight : ChevronDown;');
+    expect(projectRowSource).toMatch(/const header = \(\s*<HomeReadingRow[\s\S]*?rowStyle=\{styles\.projectRow\}/);
     expect(projectRowSource).toContain('project.title');
     // 折叠对齐桌面版:走共享 getRemoteSessionPreviewCollapse(24h 活动 / 需关注 / 运行中豁免),
     // 不再是 slice 硬截断。

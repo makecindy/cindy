@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./plugin-market-categories": "./src/pluginMarketCategories.ts",
     "./model-route": "./src/modelRoute.ts",
     "./model-name-cache": "./src/modelNameCache.ts",
     "./minute-clock": "./src/minuteClock.ts",

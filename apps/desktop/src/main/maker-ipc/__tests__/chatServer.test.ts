@@ -7747,6 +7747,257 @@ describe('Chat Server result delivery and refresh', () => {
       expect(after.group.threads).toEqual([]);
     });
 
+    // Regression (0.1.157): hidden assistant capability notices inside a 100-message raw snapshot/page
+    // shrink shownSnapshot/shownMessages to <100. Thread backfill, summary reply hydration, and
+    // threadsReady must use raw server lengths so "与我有关" threads and s.reads are never skipped or
+    // permanently poisoned as backfillComplete: true / hydratedReplyCount > 0 with lastReply: null.
+    it('hydrates historical s.reads and older thread replies when hidden capability notices shrink shown snapshot below 100', async () => {
+      const assistantActorId = '10000000-0000-4000-8000-000000000099';
+      const membersWithAssistant = [
+        ...members,
+        { id: assistantActorId, kind: 'bot' as const, name: 'Cindy', assistant: true, state: 'joined' as const, role: 'member' as const, joinedAt: '2026-10-01T00:00:00.000Z' },
+      ];
+      const readRootId = '70000000-0000-4000-8000-000000000801';
+      const readRoot = { ...msg(readRootId, 50, aliceId), replyCount: 2, content: [{ type: 'text', text: 'Historical followed thread' }] };
+      const readMyReply = msg('70000000-0000-4000-8000-000000000802', 51, selfId, { threadRootId: readRootId });
+      const pageRootId = '70000000-0000-4000-8000-000000000803';
+      const pageRoot = { ...msg(pageRootId, 405, aliceId), replyCount: 3, content: [{ type: 'text', text: 'In-window root with older replies' }] };
+      const pageMyReply = msg('70000000-0000-4000-8000-000000000804', 406, selfId, { threadRootId: pageRootId });
+      const hiddenNotice = (id: string, seq: number) => ({
+        ...msg(id, seq, assistantActorId),
+        origin: 'bot',
+        author: { id: assistantActorId, kind: 'bot' as const, name: 'Cindy' },
+        content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1, data: { type: 'executor_unavailable', reason: 'unbound', requesterId: aliceId } }],
+      });
+      // Raw snapshot has exactly 100 messages, 2 of which are hidden notices -> shownSnapshot shrinks to 98!
+      const rawSnapshotMessages = [
+        hiddenNotice('70000000-0000-4000-8000-000000000810', 500),
+        hiddenNotice('70000000-0000-4000-8000-000000000811', 499),
+        pageRoot,
+        ...Array.from({ length: 97 }, (_, i) => msg(`70000000-0000-4000-8000-000000007${String(i).padStart(3, '0')}`, 402 + i, aliceId)).reverse(),
+      ];
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId), members: membersWithAssistant, messages: rawSnapshotMessages, cursor: '500',
+              reads: [
+                { thread_key: 'main', read_seq: '500' },
+                { thread_key: readRootId, read_seq: '51', following: true },
+              ],
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${readRootId}`) return { body: readRoot };
+        if (route.includes(`threadRootId=${readRootId}`)) return { body: [readMyReply] };
+        if (route.includes(`threadRootId=${pageRootId}`)) return { body: [pageMyReply] };
+        if (route.includes('before=')) return { body: [] };
+        if (route.includes('/messages?limit=100')) return { body: rawSnapshotMessages };
+        return threadResponse(route, method, body);
+      });
+
+      // Normal room open must NOT falsely mark threadsReady: true or poison the cache.
+      const initial = await service.getGroup(roomId);
+      if (!initial.ok) throw new Error('Expected group');
+      expect(initial.group.messages).toHaveLength(98);
+      expect(initial.group.threadsReady).toBeUndefined();
+
+      // Opening the thread list hydrates both the historical s.reads thread AND the in-window root's replies.
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsSyncing).toBeUndefined();
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual(expect.arrayContaining([
+          expect.objectContaining({ rootId: readRootId, rootText: 'Historical followed thread', participated: true, following: true, lastReply: expect.anything() }),
+          expect.objectContaining({ rootId: pageRootId, rootText: 'In-window root with older replies', participated: true, lastReply: expect.anything() }),
+        ]));
+      });
+    });
+
+    // Regression (0.1.157): untracked s.reads arriving after a warm backfillComplete cache must still
+    // trigger hydration (and deleted/404 s.reads roots must not keep threadsReady false forever).
+    it('hydrates new cross-device s.reads on a warm room and settles cleanly when a read root is 404', async () => {
+      const warmRootId = '70000000-0000-4000-8000-000000000820';
+      const lateRootId = '70000000-0000-4000-8000-000000000821';
+      const goneRootId = '70000000-0000-4000-8000-000000000822';
+      const warmRoot = { ...msg(warmRootId, 5, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Warm thread' }] };
+      const warmReply = msg('70000000-0000-4000-8000-000000000823', 6, selfId, { threadRootId: warmRootId });
+      const lateRoot = { ...msg(lateRootId, 2, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Read on mobile' }] };
+      const lateReply = msg('70000000-0000-4000-8000-000000000824', 3, selfId, { threadRootId: lateRootId });
+      let includeLateReads = false;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId), members, messages: [warmReply, warmRoot], cursor: '10',
+              reads: [
+                { thread_key: 'main', read_seq: '10' },
+                ...(includeLateReads ? [
+                  { thread_key: lateRootId, read_seq: '3', following: true },
+                  { thread_key: goneRootId, read_seq: '1', following: false },
+                ] : []),
+              ],
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${lateRootId}`) return { body: lateRoot };
+        if (route === `/conversations/${roomId}/messages/${goneRootId}`) return { status: 404, body: { error: { code: 'MESSAGE_NOT_FOUND' } } };
+        if (route.includes(`threadRootId=${lateRootId}`)) return { body: [lateReply] };
+        if (route.includes('/messages?limit=100')) return { body: [warmReply, warmRoot] };
+        return threadResponse(route, method, body);
+      });
+
+      const first = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!first.ok) throw new Error('Expected group');
+      expect(first.group.threadsReady).toBe(true);
+
+      // New reads appear on a warm room: threadsReady must drop to false until hydrated.
+      includeLateReads = true;
+      const beforeOpen = await service.getGroup(roomId);
+      if (!beforeOpen.ok) throw new Error('Expected group');
+      expect(beforeOpen.group.threadsReady).toBeUndefined();
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual(expect.arrayContaining([
+          expect.objectContaining({ rootId: lateRootId, rootText: 'Read on mobile', following: true }),
+        ]));
+      });
+    });
+
+    // Unit, PR #15099 Codex Wave-7 (exclude deleted roots before applying legacy 40-thread summary budget):
+    // Existing hydration tests had <40 threads, so deleted root tombstones never exhausted the 40-slot window.
+    // Minimal input: 40 deleted followed root tombstones in snapshot + 1 surviving unfollowed historical root whose only self reply is outside the 100-msg snapshot.
+    it('excludes deleted root tombstones before applying the legacy 40-thread summary hydration budget', async () => {
+      const deletedCount = 40;
+      const deletedRootIds = Array.from({ length: deletedCount }, (_, i) => `70000000-0000-4000-8000-00000001${String(i).padStart(4, '0')}`);
+      const deletedTombstones = deletedRootIds.map((id, i) => ({
+        ...msg(id, 100 + i, aliceId),
+        deleted: true,
+        replyCount: 1,
+        content: [],
+      }));
+      const survivingRootId = '70000000-0000-4000-8000-000000019999';
+      const survivingRoot = { ...msg(survivingRootId, 50, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Surviving historical thread' }] };
+      const survivingSelfReply = msg('70000000-0000-4000-8000-00000001999a', 51, selfId, {
+        threadRootId: survivingRootId,
+        content: [{ type: 'text', text: 'My historical reply' }],
+      });
+      const filler = Array.from({ length: 59 }, (_, i) => msg(`70000000-0000-4000-8000-00000002${String(i).padStart(4, '0')}`, 200 + i, aliceId));
+      const snapshotMessages = [...filler, ...deletedTombstones, survivingRoot].reverse();
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members,
+              messages: snapshotMessages,
+              cursor: '300',
+              reads: [
+                { thread_key: 'main', read_seq: '300' },
+                ...deletedRootIds.map((id, i) => ({ thread_key: id, read_seq: String(100 + i), following: true })),
+              ],
+            },
+          };
+        }
+        if (route.includes(`threadRootId=${survivingRootId}`)) return { body: [survivingSelfReply] };
+        if (route.includes('/messages?limit=100')) return { body: snapshotMessages };
+        return threadResponse(route, method, body);
+      });
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            rootId: survivingRootId,
+            rootText: 'Surviving historical thread',
+            participated: true,
+            lastReply: expect.objectContaining({ text: 'My historical reply' }),
+          }),
+        ]));
+      });
+    });
+
+    // Unit tier: when the server advertises capabilities.groupThreadIndex = 1, Desktop exposes
+    // supportsGroupThreadIndex, skips client historical backfill fan-out, and serves paginated
+    // server-filtered thread summaries via chatServer.listThreads in one request per page.
+    it('uses server /threads pagination and skips client backfill when capabilities.groupThreadIndex is 1', async () => {
+      const olderRootId = '70000000-0000-4000-8000-000000000831';
+      const olderRoot = { ...msg(olderRootId, 12, aliceId), replyCount: 3, content: [{ type: 'text', text: '部署发布计划' }] };
+      const olderReply = msg('70000000-0000-4000-8000-000000000832', 45, selfId, { threadRootId: olderRootId, content: [{ type: 'text', text: '已上线' }] });
+      const mentionMsg = msg('70000000-0000-4000-8000-000000000833', 44, aliceId, { threadRootId: olderRootId, mentions: [selfId], content: [{ type: 'text', text: '@me 看一下' }] });
+      const filler = Array.from({ length: 100 }, (_, i) => msg(`70000000-0000-4000-8000-000000008${String(i).padStart(3, '0')}`, 200 + i, aliceId)).reverse();
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human', name: 'Me' }, capabilities: { groupThreadIndex: 1 } } };
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId), members, messages: filler, cursor: '300',
+              reads: [{ thread_key: 'main', read_seq: '300' }, { thread_key: olderRootId, read_seq: '40', following: true }],
+            },
+          };
+        }
+        if (route.startsWith(`/conversations/${roomId}/threads?`)) {
+          return {
+            body: {
+              threads: [{
+                replyCount: 3, lastReplySeq: '45', lastReplyAt: olderReply.createdAt,
+                following: true, participated: true, mentionedMe: true,
+                unread: { count: 1, mentioned: true, latestSeq: '44' },
+                root: olderRoot, latestReply: olderReply, lastMention: mentionMsg,
+                recentResponders: [{ id: mentionMsg.id, authorId: aliceId, authorName: 'Alice' }, { id: olderReply.id, authorId: selfId, authorName: 'Me' }],
+                codeRefUrls: ['https://github.com/xd/cindy/pull/14040'],
+              }],
+              hasMore: true,
+              nextBefore: '45',
+            },
+          };
+        }
+        if (route.includes('/messages?limit=100')) return { body: filler };
+        return threadResponse(route, method, body);
+      });
+
+      const opened = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!opened.ok) throw new Error('Expected group');
+      expect(opened.group.supportsGroupThreadIndex).toBe(true);
+      expect(opened.group.threadsSyncing).toBeUndefined();
+      // Zero client historical backfill or per-thread fan-out calls.
+      expect(fixture.handle.mock.calls.filter(([route]) => route.includes('before=') || route.includes('threadRootId='))).toHaveLength(0);
+
+      const listed = await service.chatServer!.listThreads!({ groupId: roomId, scope: 'mine', limit: 2, query: '部署' });
+      expect(listed).toMatchObject({
+        ok: true,
+        hasMore: true,
+        nextBefore: '45',
+        threads: [expect.objectContaining({
+          rootId: olderRootId,
+          rootText: '部署发布计划',
+          replyCount: 3,
+          following: true,
+          participated: true,
+          mentionedMe: true,
+          unread: { count: 1, mentioned: true, latest: 44 },
+          lastMention: expect.objectContaining({ messageId: mentionMsg.id }),
+          lastReply: expect.objectContaining({ text: '已上线' }),
+          refs: [expect.objectContaining({ owner: 'xd', repo: 'cindy', kind: 'pr', number: 14040 })],
+        })],
+      });
+      expect(fixture.handle.mock.calls.some(([route]) =>
+        route.startsWith(`/conversations/${roomId}/threads?`)
+        && route.includes('scope=mine')
+        && route.includes('limit=2')
+        && route.includes('q=%E9%83%A8%E7%BD%B2'),
+      )).toBe(true);
+    });
+
     it('records a Thread read once when its latest page is read, and never moves it back', async () => {
       let readSeq = '2';
       fixture.handle.mockImplementation((route, method, body) => {

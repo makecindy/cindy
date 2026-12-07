@@ -442,7 +442,426 @@ export interface BotGroupThreadSummary {
   responders?: BotGroupThreadResponder[];
   /** GitHub/GitLab PR/MR and Issue references found in this thread, newest-first. */
   refs?: BotGroupThreadCodeRef[];
+  /** Authoritative server sequence of the newest reply when loaded from `/threads`. */
+  lastReplySeq?: string;
   lastReply: { authorName: string; text: string; createdAt: number } | null;
+}
+
+const DECIMAL_SEQ = /^\d+$/;
+
+/**
+ * Compact fingerprint of this reader's thread read/follow positions (excluding the main timeline).
+ * Changes whenever any thread read cursor or follow flag moves on any device, even if that thread's
+ * replies slid outside the latest 100-message snapshot window.
+ */
+export function botGroupThreadReadSignature(
+  reads?: ReadonlyArray<{ thread_key: string; read_seq: string; following?: boolean }>,
+  mentionReadIds?: readonly string[],
+): string | undefined {
+  if (!reads) return undefined;
+  const readPart = reads
+    .filter(read => read.thread_key !== 'main')
+    .map(read => `${read.thread_key}:${read.read_seq}:${read.following ? 1 : 0}`)
+    .sort()
+    .join('|');
+  const mentionPart = mentionReadIds?.length ? [...mentionReadIds].sort().join(',') : '';
+  return mentionPart ? `${readPart}#${mentionPart}` : readPart;
+}
+
+/**
+ * Compact fingerprint of out-of-window historical message mutations and deleted thread root IDs.
+ * Lets server-indexed thread search invalidate on historical edits and evict deleted paginated roots
+ * without firing refreshes on live main-chat streaming edits inside the 100-message window.
+ */
+export function botGroupThreadMutationSignature(
+  historicalMutationCursor?: string,
+  deletedRootIds?: readonly string[],
+  historicalTailCursor?: string,
+): string | undefined {
+  const cursor = historicalMutationCursor ?? '';
+  const tail = historicalTailCursor ?? '';
+  const head = tail ? `${cursor}:${tail}` : cursor;
+  const deleted = deletedRootIds?.length ? [...new Set(deletedRootIds)].sort().join(',') : '';
+  if (!head && !deleted) return undefined;
+  return deleted ? `${head}#${deleted}` : head;
+}
+
+/** Cursor for reply deletions / out-of-window historical edits encoded in `threadMutationSignature`. */
+export function botGroupThreadTailMutationCursor(signature: string | undefined): string {
+  if (!signature) return '';
+  const hashIdx = signature.indexOf('#');
+  const head = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
+  const colonIdx = head.indexOf(':');
+  return colonIdx >= 0 ? head.slice(colonIdx + 1) : '';
+}
+
+/** Lowercased deleted thread root IDs encoded in `threadMutationSignature`. */
+export function botGroupDeletedThreadRootIds(signature: string | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!signature) return ids;
+  const hashIdx = signature.indexOf('#');
+  if (hashIdx < 0) return ids;
+  for (const id of signature.slice(hashIdx + 1).split(',')) {
+    if (id) ids.add(id.toLowerCase());
+  }
+  return ids;
+}
+
+/**
+ * Merge a freshly fetched head page of server-indexed threads with already-loaded older pages
+ * (or an in-flight first "Load more" boundary) so live updates never discard paginated history,
+ * drop pushed-down boundary items, or rewind `nextBefore`. If more than one full page became active
+ * between refreshes (a gap between `fresh.nextBefore` and previously loaded items), resets pagination
+ * to `fresh` instead of keeping an unreachable gap behind the old cursor.
+ */
+export function mergeBotGroupServerThreadHeadPage(
+  previous: {
+    items: readonly BotGroupThreadSummary[];
+    olderItems: readonly BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+    loadingMore?: boolean;
+  },
+  fresh: {
+    threads: readonly BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+  },
+  options?: {
+    /** Lowercased or raw rootIds newly followed in `mine` scope since the previous page was loaded. */
+    newlyFollowedRootIds?: ReadonlySet<string>;
+    /** Force pagination reset (e.g. active server search where edits can add/remove matches below head). */
+    resetPagination?: boolean;
+    /** Read state at the previous and current head reads, for validating retained aggregates. */
+    threadReadChange?: { before: string | undefined; after: string | undefined };
+    /** Deleted thread root IDs to evict from preserved older pages (and any racing head page). */
+    deletedRootIds?: ReadonlySet<string>;
+  },
+): {
+  items: BotGroupThreadSummary[];
+  olderItems: BotGroupThreadSummary[];
+  hasMore: boolean;
+  nextBefore: string | null;
+  paginationReset: boolean;
+} {
+  const deletedLower = options?.deletedRootIds?.size
+    ? new Set([...options.deletedRootIds].map(id => id.toLowerCase()))
+    : null;
+  const freshThreads = deletedLower
+    ? fresh.threads.filter(item => !deletedLower.has(item.rootId.toLowerCase()))
+    : fresh.threads;
+  if (options?.resetPagination || !fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: options?.resetPagination === true || !fresh.hasMore,
+    };
+  }
+  const freshIds = new Set(freshThreads.map(item => item.rootId));
+  if (options?.newlyFollowedRootIds?.size) {
+    const freshIdsLower = new Set(freshThreads.map(item => item.rootId.toLowerCase()));
+    const prevIdsLower = new Set(previous.items.map(item => item.rootId.toLowerCase()));
+    for (const id of options.newlyFollowedRootIds) {
+      const normalized = id.toLowerCase();
+      if (!freshIdsLower.has(normalized) && !prevIdsLower.has(normalized)) {
+        return {
+          items: [...freshThreads],
+          olderItems: [],
+          hasMore: fresh.hasMore,
+          nextBefore: fresh.nextBefore,
+          paginationReset: true,
+        };
+      }
+    }
+  }
+  const olderIds = new Set(previous.olderItems.map(item => item.rootId));
+  const freshBoundary = fresh.nextBefore && DECIMAL_SEQ.test(fresh.nextBefore) ? BigInt(fresh.nextBefore) : null;
+  let prevMaxSeq: bigint | null = null;
+  for (const item of previous.items) {
+    if (deletedLower?.has(item.rootId.toLowerCase())) continue;
+    if (item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)) {
+      const seq = BigInt(item.lastReplySeq);
+      if (prevMaxSeq === null || seq > prevMaxSeq) prevMaxSeq = seq;
+    }
+  }
+  // If fresh head ends strictly above every previously loaded item (or has no seq/rootId overlap),
+  // intervening threads may have become active between refreshes; reset pagination to avoid skipping them.
+  const hasGap = freshBoundary !== null && prevMaxSeq !== null
+    ? freshBoundary > prevMaxSeq
+    : previous.items.length > 0 && !previous.items.some(item => freshIds.has(item.rootId));
+  if (hasGap) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
+  }
+  const preservedTail: BotGroupThreadSummary[] = [];
+  const seenTail = new Set<string>();
+  for (const item of previous.items) {
+    if (freshIds.has(item.rootId) || seenTail.has(item.rootId) || deletedLower?.has(item.rootId.toLowerCase())) continue;
+    const isBelowFreshHead = freshBoundary !== null && item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
+      ? BigInt(item.lastReplySeq) < freshBoundary
+      : olderIds.has(item.rootId);
+    if (!isBelowFreshHead) {
+      // A previously loaded head-window thread vanished from `fresh.threads` (e.g. its newest reply was
+      // deleted so its activity seq fell below `freshBoundary`). Reset pagination rather than keeping
+      // a stale tail/cursor that could hide the demoted thread behind `hasMore: false`.
+      return {
+        items: [...freshThreads],
+        olderItems: [],
+        hasMore: fresh.hasMore,
+        nextBefore: fresh.nextBefore,
+        paginationReset: true,
+      };
+    }
+    seenTail.add(item.rootId);
+    preservedTail.push(item);
+  }
+  const readChange = options?.threadReadChange;
+  if (readChange && retainedThreadReadsNeedRefresh(readChange.before, readChange.after, preservedTail, previous.loadingMore)) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
+  }
+  const preserveCursor = preservedTail.length > 0 || previous.loadingMore === true;
+  return {
+    items: [...freshThreads, ...preservedTail],
+    olderItems: preservedTail,
+    hasMore: preserveCursor ? previous.hasMore : fresh.hasMore,
+    nextBefore: preserveCursor ? previous.nextBefore : fresh.nextBefore,
+    paginationReset: false,
+  };
+}
+
+function threadCodeRefKey(ref: BotGroupThreadCodeRef): string {
+  return `${ref.kind}:${ref.provider ?? 'github'}:${ref.host ?? ''}:${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
+}
+
+function mergeThreadCodeRefs(
+  liveRefs: readonly BotGroupThreadCodeRef[] | undefined,
+  serverRefs: readonly BotGroupThreadCodeRef[] | undefined,
+): BotGroupThreadCodeRef[] | undefined {
+  if (!liveRefs?.length) return serverRefs ? [...serverRefs] : undefined;
+  if (!serverRefs?.length) return [...liveRefs];
+  const seen = new Set<string>();
+  const merged: BotGroupThreadCodeRef[] = [];
+  for (const ref of [...liveRefs, ...serverRefs]) {
+    const key = threadCodeRefKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(ref);
+  }
+  return merged;
+}
+
+/**
+ * Fingerprint of live snapshot thread summaries used to invalidate the server-indexed thread list.
+ * Includes reply text and extracted code refs so in-place edits (e.g. changing a PR/Issue URL
+ * without changing replyCount or createdAt) still trigger a coalesced head refresh.
+ */
+export function botGroupLiveThreadsSignature(threads: readonly BotGroupThreadSummary[]): string {
+  return threads.map(item => [
+    item.rootId,
+    item.rootText,
+    item.rootKind ?? '',
+    item.replyCount,
+    item.unread.count,
+    item.unread.mentioned ? 1 : 0,
+    item.following ? 1 : 0,
+    item.participated ? 1 : 0,
+    item.mentionedMe ? 1 : 0,
+    item.lastMention?.messageId ?? '',
+    item.lastReply?.createdAt ?? 0,
+    item.lastReply?.text ?? '',
+    item.refs?.length ? item.refs.map(ref => `${threadCodeRefKey(ref)}:${ref.url}`).join(',') : '',
+  ].join('\u001f')).join('\u001e');
+}
+
+interface ParsedThreadReadState {
+  readSeq: bigint;
+  following: boolean;
+}
+
+function parseThreadReadSignature(signature: string | undefined): Map<string, ParsedThreadReadState> | null {
+  if (!signature) return null;
+  const hashIdx = signature.indexOf('#');
+  const readPart = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
+  const byRoot = new Map<string, ParsedThreadReadState>();
+  if (readPart) {
+    for (const entry of readPart.split('|')) {
+      const firstColon = entry.indexOf(':');
+      const lastColon = entry.lastIndexOf(':');
+      if (firstColon <= 0 || lastColon <= firstColon + 1) continue;
+      const rootKey = entry.slice(0, firstColon).toLowerCase();
+      const seqStr = entry.slice(firstColon + 1, lastColon);
+      const followStr = entry.slice(lastColon + 1);
+      if (!DECIMAL_SEQ.test(seqStr) || (followStr !== '0' && followStr !== '1')) continue;
+      const seq = BigInt(seqStr);
+      const following = followStr === '1';
+      const prev = byRoot.get(rootKey);
+      if (!prev) byRoot.set(rootKey, { readSeq: seq, following });
+      else byRoot.set(rootKey, { readSeq: seq > prev.readSeq ? seq : prev.readSeq, following: prev.following || following });
+    }
+  }
+  return byRoot.size > 0 ? byRoot : null;
+}
+
+/** Mention-read suffix (`#id1,id2`) from `threadReadSignature`, or empty string when absent. */
+function botGroupMentionReadSignature(signature: string | undefined): string {
+  if (!signature) return '';
+  const hashIdx = signature.indexOf('#');
+  return hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
+}
+
+/** Lowercased thread root IDs currently marked `following: true` in `threadReadSignature`. */
+export function botGroupFollowedRootIds(signature: string | undefined): Set<string> {
+  const parsed = parseThreadReadSignature(signature);
+  const followed = new Set<string>();
+  if (!parsed) return followed;
+  for (const [rootKey, state] of parsed) {
+    if (state.following) followed.add(rootKey);
+  }
+  return followed;
+}
+
+function reconcileUnreadWithReads(
+  item: BotGroupThreadSummary,
+  read: ParsedThreadReadState | undefined,
+): BotGroupThreadUnread {
+  if (item.unread.count === 0 && !item.unread.mentioned) return item.unread;
+  if (read && threadReadCoversUnread(item, read.readSeq)) {
+    return { count: 0, mentioned: false };
+  }
+  return item.unread;
+}
+
+function threadReadCoversUnread(item: BotGroupThreadSummary, readSeq: bigint): boolean {
+  // unread.latest can precede lastReplySeq when the newest reply is the reader's own.
+  if (item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0) {
+    return readSeq >= BigInt(item.unread.latest);
+  }
+  return Boolean(item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq) && readSeq >= BigInt(item.lastReplySeq));
+}
+
+function retainedThreadReadsNeedRefresh(
+  before: string | undefined,
+  after: string | undefined,
+  rows: readonly BotGroupThreadSummary[],
+  loadingMore: boolean | undefined,
+): boolean {
+  if (before === after) return false;
+  if (botGroupMentionReadSignature(before) !== botGroupMentionReadSignature(after)
+    && (loadingMore || rows.some(item => item.unread.mentioned))) return true;
+  const next = parseThreadReadSignature(after);
+  if (!next) return false;
+  const previous = parseThreadReadSignature(before);
+  const advanced = (rootId: string, readSeq: bigint) => readSeq > (previous?.get(rootId)?.readSeq ?? 0n);
+
+  // An in-flight page may contain a stale row whose root is still unknown.
+  if (loadingMore) {
+    for (const [rootId, read] of next) {
+      if (advanced(rootId, read.readSeq)) return true;
+    }
+  }
+  return rows.some(item => {
+    if (item.unread.count === 0 && !item.unread.mentioned) return false;
+    const rootId = item.rootId.toLowerCase();
+    const read = next.get(rootId);
+    return Boolean(read && advanced(rootId, read.readSeq) && !threadReadCoversUnread(item, read.readSeq));
+  });
+}
+
+/**
+ * Overlay fresher live snapshot summaries onto server-indexed thread rows without letting a
+ * 100-message window truncate historical unread counts or older code refs. Reconciles retained
+ * paginated rows against authoritative read and follow state (`threadReadSignature`) so cross-device
+ * reads and unfollows apply immediately without refetching older pages.
+ */
+export function mergeBotGroupLiveThreadOverlay(
+  serverItems: readonly BotGroupThreadSummary[],
+  liveThreads: readonly BotGroupThreadSummary[],
+  filter: 'mine' | 'all',
+  includeLiveOnly: boolean,
+  threadReadSignature?: string,
+  followOverrides?: ReadonlyMap<string, boolean>,
+  threadMutationSignature?: string,
+): BotGroupThreadSummary[] {
+  const parsedReads = parseThreadReadSignature(threadReadSignature);
+  const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignature);
+  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
+  const seen = new Set<string>();
+  const merged: BotGroupThreadSummary[] = [];
+  for (const item of serverItems) {
+    if (deletedRootIds.has(item.rootId.toLowerCase())) continue;
+    seen.add(item.rootId);
+    const read = parsedReads?.get(item.rootId.toLowerCase());
+    const reconciledUnread = reconcileUnreadWithReads(item, read);
+    const localFollow = followOverrides?.get(item.rootId);
+    const reconciledFollowing = localFollow !== undefined
+      ? localFollow
+      : item.following !== undefined && read !== undefined
+        ? read.following
+        : item.following;
+    const live = liveById.get(item.rootId);
+    if (!live) {
+      if (reconciledUnread === item.unread && reconciledFollowing === item.following) {
+        merged.push(item);
+        continue;
+      }
+      merged.push({
+        ...item,
+        unread: reconciledUnread,
+        ...(reconciledFollowing !== undefined ? { following: reconciledFollowing } : {}),
+      });
+      continue;
+    }
+    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
+    // window-truncated 0 wipe out a non-zero server unread count unless authoritative read state
+    // already covers the thread's newest reply sequence.
+    const unreadCount = Math.max(reconciledUnread.count, live.unread.count);
+    const unreadMentioned = reconciledUnread.mentioned || live.unread.mentioned;
+    const unreadLatest = Math.max(reconciledUnread.latest ?? 0, live.unread.latest ?? 0) || undefined;
+    const mergedRefs = liveNewer && live.refs?.length ? mergeThreadCodeRefs(live.refs, item.refs) : undefined;
+    const mergedLastMention = live.lastMention && (!item.lastMention || live.lastMention.createdAt >= item.lastMention.createdAt)
+      ? live.lastMention
+      : item.lastMention;
+    const effectiveFollowing = localFollow !== undefined
+      ? localFollow
+      : live.following !== undefined
+        ? live.following
+        : reconciledFollowing;
+    merged.push({
+      ...item,
+      ...(live.rootText ? { rootText: live.rootText } : {}),
+      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
+      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
+      ...(effectiveFollowing !== undefined ? { following: effectiveFollowing } : {}),
+      replyCount: Math.max(item.replyCount, live.replyCount),
+      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
+      ...(mergedLastMention !== undefined ? { lastMention: mergedLastMention } : {}),
+      ...(mergedRefs ? { refs: mergedRefs } : {}),
+      ...(live.participated ? { participated: true } : {}),
+      ...(live.mentionedMe ? { mentionedMe: true } : {}),
+    });
+  }
+  if (includeLiveOnly) {
+    for (const live of liveThreads) {
+      if (seen.has(live.rootId) || deletedRootIds.has(live.rootId.toLowerCase())) continue;
+      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
+      merged.unshift(live);
+    }
+  }
+  return merged;
 }
 
 /** Spoken summaries and distinct responders have independent limits. */
@@ -756,6 +1175,8 @@ export function chatGroupNotificationPreference(
 
 export interface BotGroupSummary {
   supportsPersonalMentionHistory?: boolean;
+  /** Server supports paginated, server-filtered group thread index (`GET /conversations/:id/threads`). */
+  supportsGroupThreadIndex?: boolean;
   /** Execution snapshot already included by server-backed group summaries; absent on older hosts. */
   round?: BotGroupRoundView;
   /** Manager-controlled friend invitations; absent on old servers/hosts. */
@@ -913,6 +1334,10 @@ export interface BotGroupDetail extends BotGroupSummary {
   threadsSyncing?: boolean;
   /** True once historical thread discovery and summary hydration are complete and cached for this room. */
   threadsReady?: boolean;
+  /** Compact fingerprint of this reader's thread read/follow state across all threads (not bounded to snapshot window). */
+  threadReadSignature?: string;
+  /** Compact fingerprint of out-of-window historical edits and deleted thread roots for server-indexed thread invalidation. */
+  threadMutationSignature?: string;
 }
 
 export type BotGroupErrorCode =
@@ -1343,7 +1768,7 @@ export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): 
 
 
 /** Named, credential-free Desktop chat capabilities. Older/local-only hosts omit them. */
-export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string };
+export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string; retryAt?: number };
 export interface ChatMaskIdentity { id: string; name: string; avatarUrl: string | null }
 export interface ChatMaskSettings {
   access?: 'chat' | 'tools';
@@ -1435,6 +1860,20 @@ export interface ChatServerApi {
     executionFailures?: BotGroupExecutionFailureView[];
     readBefore?: number;
     following?: boolean;
+  }>>;
+  /**
+   * Paginated, server-filtered group thread list (`capabilities.groupThreadIndex === 1`).
+   */
+  listThreads?(input: {
+    groupId: string;
+    scope?: 'mine' | 'all';
+    before?: string;
+    limit?: number;
+    query?: string;
+  }): Promise<ChatServerResult<{
+    threads: BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
   }>>;
   /**
    * Sets whether the reader follows a Thread (bot-group-chat.md §10「关注开关」) and answers what
