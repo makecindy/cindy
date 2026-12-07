@@ -405,6 +405,36 @@ describe('AwayGuardController', () => {
     },
   );
 
+  it.each(['throw', 'null'] as const)(
+    'retains active assertion state across a transient failed probe (%s) so confirmed false still restarts the full countdown',
+    async (failureMode) => {
+      let step: 'active' | 'fail' | 'ended' = 'active';
+      const { state, guard, away } = setup({
+        externalDisplaySleepPrevented: async () => {
+          if (step === 'active') return true;
+          if (step === 'fail') {
+            if (failureMode === 'throw') throw new Error('pmset timeout');
+            return null;
+          }
+          return false;
+        },
+      });
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      step = 'fail';
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      step = 'ended';
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      await away(AWAY_MS - 1_000);
+      expect(state.events).toEqual([]);
+      await away(1_000);
+      expect(state.events).toEqual(['show']);
+      expect(guard.masked).toBe(true);
+    },
+  );
+
   it('re-reads owner input after an in-flight probe so resumed input is not covered and unreadable input releases awake', async () => {
     let resolveProbe!: (value: boolean) => void;
     const { state, guard, away } = setup({

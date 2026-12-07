@@ -227,6 +227,7 @@ export class AwayGuardController {
   private async finishShowing(): Promise<boolean> {
     if (this.mask !== 'showing') return false;
     this.mask = 'shown';
+    this.externalAssertionActive = false;
     if (this.displayAddedWhileShowing && !(await this.coverAddedDisplays('display added while covering')))
       return false;
     this.lastFailure = undefined;
@@ -330,9 +331,9 @@ export class AwayGuardController {
           }
           return;
         }
-        if (this.externalAssertionActive) {
+        if (!failed && this.externalAssertionActive) {
           this.externalAssertionActive = false;
-          if (!failed) this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
+          this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
           deps.log('external display assertion ended');
         }
       }
