@@ -18190,6 +18190,7 @@
       "copyOutput": "复制输出",
       "copied": "已复制",
       "openService": "在侧栏浏览器中打开 {{url}}",
+      "serviceOnOtherComputer": "这个地址在运行命令的那台电脑上，在这台电脑上打不开",
       "footerWork": "命令跑完后，{{appName}} 会自动接着完成这个任务",
       "footerMixed": "工作类命令跑完后 {{appName}} 会自动继续；服务会一直运行，不用时可以停掉",
       "footerService": "任务已经做完，服务仍在运行。不用时可以停掉，释放端口和资源",

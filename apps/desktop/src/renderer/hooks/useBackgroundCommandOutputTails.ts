@@ -5,6 +5,8 @@
  * - 每一轮按顺序逐条读取,同一时刻至多一条在飞(远程会话走隧道,不并发打满通道)。
  * - intervalMs 缺省 = 只读一次(已结束的命令输出不再变化)。
  * - 路径由主进程按 (会话, 任务) 从任务登记解析,这里只传 id。
+ * - 结果只保留当前会话、当前任务集合:任务离开集合(结束、换会话)即释放它的输出文本,
+ *   状态大小以调用方传入的任务数为界。
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -22,6 +24,27 @@ export interface BackgroundCommandOutputSnapshot {
 
 const EMPTY: ReadonlyMap<string, BackgroundCommandOutputSnapshot> = new Map();
 
+/** 只留 wanted 里的任务;没有可删的项时原样返回(引用不变,不触发重渲)。 */
+function keepOnly(
+  snapshots: ReadonlyMap<string, BackgroundCommandOutputSnapshot>,
+  wanted: ReadonlySet<string>,
+): ReadonlyMap<string, BackgroundCommandOutputSnapshot> {
+  let stale = false;
+  for (const id of snapshots.keys()) {
+    if (!wanted.has(id)) {
+      stale = true;
+      break;
+    }
+  }
+  if (!stale) return snapshots;
+  if (wanted.size === 0) return EMPTY;
+  const kept = new Map<string, BackgroundCommandOutputSnapshot>();
+  for (const [id, snapshot] of snapshots) {
+    if (wanted.has(id)) kept.set(id, snapshot);
+  }
+  return kept;
+}
+
 export function useBackgroundCommandOutputTails(
   sessionId: string | null | undefined,
   taskIds: readonly string[],
@@ -35,9 +58,20 @@ export function useBackgroundCommandOutputTails(
     snapshots: ReadonlyMap<string, BackgroundCommandOutputSnapshot>;
   }>({ sessionId, snapshots: EMPTY });
 
+  // 任务集合变化(命令结束离开列表、换会话)时立即释放不再需要的输出文本。
+  useEffect(() => {
+    const wanted = new Set(idsKey ? idsKey.split('\n') : []);
+    setState((prev) => {
+      if (prev.sessionId !== sessionId) return { sessionId, snapshots: EMPTY };
+      const snapshots = keepOnly(prev.snapshots, wanted);
+      return snapshots === prev.snapshots ? prev : { sessionId, snapshots };
+    });
+  }, [sessionId, idsKey]);
+
   useEffect(() => {
     if (!enabled || !shown || !sessionId || !idsKey) return;
     const ids = idsKey.split('\n');
+    const wanted = new Set(ids);
     let disposed = false;
     let inFlight = false;
     const readAll = async () => {
@@ -52,7 +86,7 @@ export function useBackgroundCommandOutputTails(
           if (disposed) return;
           const snapshot = { result, receivedAtMs: Date.now() };
           setState((prev) => {
-            const base = prev.sessionId === sessionId ? prev.snapshots : EMPTY;
+            const base = prev.sessionId === sessionId ? keepOnly(prev.snapshots, wanted) : EMPTY;
             const next = new Map(base);
             next.set(id, snapshot);
             return { sessionId, snapshots: next };
@@ -70,22 +104,9 @@ export function useBackgroundCommandOutputTails(
     };
   }, [enabled, shown, sessionId, idsKey, intervalMs]);
 
-  // 只返回当前会话、当前任务集合的结果:切会话或任务结束后旧条目不再露出。
+  // 只返回当前会话、当前任务集合的结果(释放副作用落地前的那一帧也不露出旧条目)。
   return useMemo(() => {
-    if (state.sessionId !== sessionId || state.snapshots.size === 0) return EMPTY;
-    const wanted = new Set(idsKey ? idsKey.split('\n') : []);
-    let allWanted = true;
-    for (const id of state.snapshots.keys()) {
-      if (!wanted.has(id)) {
-        allWanted = false;
-        break;
-      }
-    }
-    if (allWanted) return state.snapshots;
-    const filtered = new Map<string, BackgroundCommandOutputSnapshot>();
-    for (const [id, snapshot] of state.snapshots) {
-      if (wanted.has(id)) filtered.set(id, snapshot);
-    }
-    return filtered;
+    if (state.sessionId !== sessionId) return EMPTY;
+    return keepOnly(state.snapshots, new Set(idsKey ? idsKey.split('\n') : []));
   }, [state, sessionId, idsKey]);
 }

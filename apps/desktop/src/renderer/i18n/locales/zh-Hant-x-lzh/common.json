@@ -18181,6 +18181,7 @@
       "copyOutput": "錄其所出",
       "copied": "已錄",
       "openService": "於側欄覽器啟 {{url}}",
+      "serviceOnOtherComputer": "此址在行令之機上，此處不可啟",
       "footerWork": "令畢，{{appName}} 自續此差事",
       "footerMixed": "作令畢則 {{appName}} 自續；常役長行，不用可止之",
       "footerService": "差事已畢，常役猶行。不用則止之，以釋其端口與資",

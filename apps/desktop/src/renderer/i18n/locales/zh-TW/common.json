@@ -18189,6 +18189,7 @@
       "copyOutput": "複製輸出",
       "copied": "已複製",
       "openService": "在側欄瀏覽器中開啟 {{url}}",
+      "serviceOnOtherComputer": "這個位址在執行命令的那台電腦上，在這台電腦上無法開啟",
       "footerWork": "命令執行完後，{{appName}} 會自動接著完成這個任務",
       "footerMixed": "工作類命令執行完後 {{appName}} 會自動繼續；服務會持續執行，不用時可以停止",
       "footerService": "任務已經完成，服務仍在執行。不用時可以停止，釋放連接埠和資源",

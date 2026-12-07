@@ -18190,6 +18190,7 @@
       "copyOutput": "출력 복사",
       "copied": "복사됨",
       "openService": "사이드바 브라우저에서 {{url}} 열기",
+      "serviceOnOtherComputer": "이 주소는 명령을 실행 중인 컴퓨터의 주소라서 여기에서는 열 수 없습니다",
       "footerWork": "명령이 끝나면 {{appName}}이(가) 이 작업을 자동으로 이어서 진행합니다",
       "footerMixed": "작업 명령이 끝나면 {{appName}}이(가) 자동으로 계속합니다. 서비스는 중지할 때까지 계속 실행됩니다",
       "footerService": "작업은 끝났지만 서비스가 아직 실행 중입니다. 필요 없으면 중지해 포트와 리소스를 해제하세요",

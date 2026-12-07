@@ -18267,6 +18267,7 @@
       "copyOutput": "Salin output",
       "copied": "Disalin",
       "openService": "Buka {{url}} di browser bilah samping",
+      "serviceOnOtherComputer": "Alamat ini ada di komputer yang menjalankan perintah dan tidak bisa dibuka di sini",
       "footerWork": "Setelah perintah selesai, {{appName}} akan melanjutkan tugas ini secara otomatis",
       "footerMixed": "{{appName}} melanjutkan secara otomatis saat perintah kerja selesai; layanan tetap berjalan sampai Anda menghentikannya",
       "footerService": "Tugas sudah selesai, tetapi layanan masih berjalan. Hentikan jika tidak diperlukan lagi untuk membebaskan port dan sumber daya",

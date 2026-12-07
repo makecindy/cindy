@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   readTail: vi.fn(),
   openPanel: vi.fn(async (..._args: unknown[]) => {}),
   stop: vi.fn(async (..._args: unknown[]) => {}),
+  remote: false,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -32,7 +33,7 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/lib/makerTransport', () => ({
-  isRemoteSessionSticky: () => false,
+  isRemoteSessionSticky: () => h.remote,
   readBackgroundTaskOutputTailFor: (...args: unknown[]) => h.readTail(...args),
 }));
 vi.mock('@/lib/backgroundTaskStop', () => ({
@@ -76,6 +77,7 @@ beforeEach(() => {
   h.readTail.mockReset();
   h.openPanel.mockClear();
   h.stop.mockClear();
+  h.remote = false;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -166,5 +168,26 @@ describe('BackgroundCommandsPopover', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'chat.backgroundCommands.stop' })[1]);
     expect(h.stop).toHaveBeenCalledWith('s1', 'site');
     await flush();
+  });
+
+  // 依据(PR #16243 审阅):远程电脑上的 localhost 地址不能在这台电脑的侧栏浏览器里打开。
+  it('shows the address of a service on another computer without an open action', async () => {
+    h.remote = true;
+    h.snapshot = {
+      messages: [bashCall('tu-s', 'pnpm --filter site dev')],
+      taskUpdates: new Map([['site', update('site', { parentToolUseId: 'tu-s', title: '启动官网预览', backgroundCommandKind: 'service' })]]),
+      isStreaming: false,
+    };
+    h.readTail.mockResolvedValue({ ok: true, text: '  ➜  Local:   http://localhost:5173/\n', size: 40, ageMs: 1_000, truncated: false });
+    render(
+      <BackgroundCommandsPopover sessionId="s1" tasks={[{ taskId: 'site', title: '启动官网预览', toolUseId: 'tu-s', service: true }]}>
+        <span>后台服务运行中（1 个）</span>
+      </BackgroundCommandsPopover>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'chat.backgroundCommands.viewTooltip' }));
+    await flush();
+    expect(screen.getByText('localhost:5173')).toBeTruthy();
+    expect(screen.getByText('chat.backgroundCommands.serviceOnOtherComputer')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /chat\.backgroundCommands\.openService/ })).toBeNull();
   });
 });

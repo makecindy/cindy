@@ -18282,6 +18282,7 @@
       "copyOutput": "Copy output",
       "copied": "Copied",
       "openService": "Open {{url}} in the sidebar browser",
+      "serviceOnOtherComputer": "This address is on the computer running the command and can’t be opened here",
       "footerWork": "When the command finishes, {{appName}} picks this task up again automatically",
       "footerMixed": "{{appName}} continues automatically when work commands finish; services keep running until you stop them",
       "footerService": "The task is done, but the service is still running. Stop it when you no longer need it to free its port and resources",

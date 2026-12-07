@@ -98,6 +98,7 @@ import {
 import { WorkflowProgressTree } from './WorkflowProgressTree';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import { BashCommandDetail } from './BashCommandDetail';
+import { resolveSelectedTaskItem } from './selectedTask';
 
 /** 列表里运行中后台命令的输出刷新间隔(只取最后一行,比详情页慢)。 */
 const LIST_OUTPUT_POLL_LOCAL_MS = 3_000;
@@ -463,7 +464,7 @@ function BashTaskRow({
       </button>
       {serviceUrl && sessionId && (
         <div className="flex min-w-0 max-w-[45%] pt-1.5">
-          <ServiceUrlChip sessionId={sessionId} url={serviceUrl} />
+          <ServiceUrlChip sessionId={sessionId} url={serviceUrl} onOtherComputer={remote} />
         </div>
       )}
       {canStopItem(item, sessionId) && sessionId && item.update?.taskId && (
@@ -808,14 +809,19 @@ export function BackgroundTasksBody({
   // 的 toolCall 不在窗口内 → 列表产不出行,但 wf 文件读取只需 taskId)。key 与
   // 真行同为 taskId:列表稍后真的出现该行时 find 顺序自动切到真行。
   const [syntheticFocusItem, setSyntheticFocusItem] = useState<SessionTaskItem | null>(null);
-  const selectedItem = useMemo(() => {
-    if (!selectedKey) return null;
-    return (
-      runningResolved.find((it) => it.key === selectedKey) ??
-      completedResolved.find((it) => it.key === selectedKey) ??
-      (syntheticFocusItem?.key === selectedKey ? syntheticFocusItem : null)
-    );
-  }, [selectedKey, runningResolved, completedResolved, syntheticFocusItem]);
+  // 后台命令在列表里找不到时(会话空闲后已结束的孤儿命令不再列出)从最新任务更新取,
+  // 打开着的详情不随命令结束消失(见 selectedTask.ts)。
+  const selectedItem = useMemo(
+    () =>
+      resolveSelectedTaskItem({
+        selectedKey,
+        running: runningResolved,
+        completed: completedResolved,
+        synthetic: syntheticFocusItem,
+        taskUpdates: inputs.taskUpdates,
+      }),
+    [selectedKey, runningResolved, completedResolved, syntheticFocusItem, inputs.taskUpdates],
+  );
 
   // focusTaskId(tab state)消费:列表命中 → 进对应详情;未命中(消息窗口外的
   // 老 workflow)→ 合成 file-only 详情兜底,点开面板不落空。消费即清,避免跨
@@ -830,18 +836,8 @@ export function BackgroundTasksBody({
     if (target) {
       setSelectedKey(target.key);
     } else if (focusUpdate?.taskType === 'local_bash') {
-      // 后台命令(状态栏浮层点「在面板中查看」):列表还没排出这一行(例如已结束的孤儿任务
-      // 在空闲态不列出)时,用任务更新合成详情;真行出现后按同一 key 自动切到真行。
-      setSyntheticFocusItem({
-        key: focusTaskId,
-        taskId: focusTaskId,
-        kind: 'bash',
-        title: focusUpdate.title ?? '',
-        status: focusUpdate.status,
-        provider: focusUpdate.provider,
-        update: focusUpdate,
-        orderIndex: -1,
-      });
+      // 后台命令(状态栏浮层点「在面板中查看」):列表还没排出这一行时,详情从任务更新取
+      // (resolveSelectedTaskItem);真行出现后按同一 key 自动切到真行。
       setSelectedKey(focusTaskId);
     } else {
       setSyntheticFocusItem({
@@ -894,6 +890,7 @@ export function BackgroundTasksBody({
         messages={inputs.messages}
         remote={remote}
         deviceName={deviceName}
+        visible={visible}
         onBack={handleBack}
       />
     );

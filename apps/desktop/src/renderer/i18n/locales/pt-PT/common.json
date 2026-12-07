@@ -18427,6 +18427,7 @@
       "copyOutput": "Copiar saída",
       "copied": "Copiado",
       "openService": "Abrir {{url}} no navegador lateral",
+      "serviceOnOtherComputer": "Este endereço está no computador que executa o comando e não pode ser aberto aqui",
       "footerWork": "Quando o comando terminar, o {{appName}} retoma esta tarefa automaticamente",
       "footerMixed": "O {{appName}} continua automaticamente quando os comandos de trabalho terminam; os serviços continuam em execução até os parar",
       "footerService": "A tarefa terminou, mas o serviço continua em execução. Pare-o quando já não precisar dele para libertar a porta e os recursos",

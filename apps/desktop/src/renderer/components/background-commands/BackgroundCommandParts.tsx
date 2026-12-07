@@ -108,9 +108,34 @@ function formatHostPort(url: string): string {
   }
 }
 
-/** 服务地址胶囊:点击在侧栏浏览器里打开。 */
-export function ServiceUrlChip({ sessionId, url }: { sessionId: string; url: string }) {
+/**
+ * 服务地址胶囊:点击在侧栏浏览器里打开。命令跑在另一台电脑上(device-link 远程会话)时,
+ * 地址指向那台电脑,侧栏浏览器在这台电脑上打开会连错机器 —— 只展示地址并说明,不给打开。
+ */
+export function ServiceUrlChip({
+  sessionId,
+  url,
+  onOtherComputer = false,
+}: {
+  sessionId: string;
+  url: string;
+  onOtherComputer?: boolean;
+}) {
   const { t } = useTranslation();
+  if (onOtherComputer) {
+    const note = t('chat.backgroundCommands.serviceOnOtherComputer');
+    return (
+      <Tip text={note} side="bottom">
+        <span
+          data-service-url-remote="true"
+          className="inline-flex h-5 min-w-0 shrink items-center rounded-full bg-[var(--surface-chip)] px-1.5 font-mono text-11 text-[var(--text-secondary)]"
+        >
+          <span className="truncate">{formatHostPort(url)}</span>
+          <span className="sr-only">{note}</span>
+        </span>
+      </Tip>
+    );
+  }
   const label = t('chat.backgroundCommands.openService', { url });
   return (
     <Tip text={label} side="bottom">

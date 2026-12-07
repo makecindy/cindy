@@ -160,6 +160,10 @@ export const useSessionTaskInputs = () => (__inputs ??= {
       about: 'A running service shows the address found in its output',
       data: { view: 'detail', calls, item: detailItem(updates.site), outputs },
     },
+    'detail-remote-service': {
+      about: 'A service on another computer: its address is shown but cannot be opened here',
+      data: { view: 'detail', remote: true, deviceName: 'bobo-workbook', calls, item: detailItem(updates.site), outputs },
+    },
     'detail-remote': {
       about: 'A command on another computer whose output cannot be read here',
       data: { view: 'detail', remote: true, deviceName: 'bobo-workbook', calls, item: detailItem(updates.unit), outputs: {} },
@@ -181,6 +185,13 @@ export const useSessionTaskInputs = () => (__inputs ??= {
         // The address card and the output both show it.
         await detail.getByRole('button', { name: await ui.t('rightSidebar.backgroundTasks.openInSidebar') }).waitFor();
         await detail.getByText('http://localhost:5173/').first().waitFor();
+      } else if (ui.case === 'detail-remote-service') {
+        await detail.getByText(await ui.t('chat.backgroundCommands.serviceOnOtherComputer')).waitFor();
+        assert.equal(
+          await detail.getByRole('button', { name: await ui.t('rightSidebar.backgroundTasks.openInSidebar') }).count(),
+          0,
+          'an address on another computer has no open action',
+        );
       } else if (ui.case === 'detail-remote') {
         await detail.getByText(await ui.t('rightSidebar.backgroundTasks.outputUnavailableTitle')).waitFor();
         await detail.getByText(await ui.t('rightSidebar.backgroundTasks.runsOn', { name: 'bobo-workbook' })).waitFor();

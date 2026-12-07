@@ -79,6 +79,7 @@ function DetailPanel({ data }: { data: Record<string, unknown> }) {
           messages={bashCalls(data)}
           remote={Boolean(data.remote)}
           deviceName={data.deviceName as string | undefined}
+          visible
           onBack={() => {}}
         />
       </aside>

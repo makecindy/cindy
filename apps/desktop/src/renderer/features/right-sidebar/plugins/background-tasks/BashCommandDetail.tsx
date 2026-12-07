@@ -88,6 +88,7 @@ export function BashCommandDetail({
   messages,
   remote,
   deviceName,
+  visible,
   onBack,
 }: {
   item: SessionTaskItem;
@@ -97,6 +98,8 @@ export function BashCommandDetail({
   remote: boolean;
   /** 远程会话所在电脑的名称(读不到时为 undefined)。 */
   deviceName?: string;
+  /** 面板对用户可见(当前页签 + 侧栏展开);不可见时停止读取输出与计时。 */
+  visible: boolean;
   onBack: () => void;
 }) {
   const { t } = useTranslation();
@@ -116,7 +119,7 @@ export function BashCommandDetail({
 
   const taskIds = useMemo(() => (taskId ? [taskId] : []), [taskId]);
   const outputs = useBackgroundCommandOutputTails(sessionId, taskIds, {
-    enabled: Boolean(sessionId && taskId),
+    enabled: visible && Boolean(sessionId && taskId),
     // 结束后输出不再变化:只读一次(状态翻转时 intervalMs 变化会触发重读最终输出)。
     intervalMs: running ? (remote ? REMOTE_POLL_MS : LOCAL_POLL_MS) : undefined,
   });
@@ -126,7 +129,7 @@ export function BashCommandDetail({
     () => (result?.ok ? tailOutputLines(result.text, DETAIL_OUTPUT_MAX_LINES) : []),
     [result],
   );
-  const now = useNowTicker(running);
+  const now = useNowTicker(running && visible);
   const ageMs =
     snapshot && result?.ok ? result.ageMs + Math.max(0, now - snapshot.receivedAtMs) : undefined;
   const stalled = isBackgroundCommandStalled({ running, service, ageMs });
@@ -260,12 +263,19 @@ export function BashCommandDetail({
             <Globe size={16} className="shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <div className="truncate font-mono text-12 text-[var(--text-primary)]">{serviceUrl}</div>
-              <div className="text-11 leading-[1.455] text-[var(--text-tertiary)]">{t('rightSidebar.backgroundTasks.serviceUrlHint')}</div>
+              <div className="text-11 leading-[1.455] text-[var(--text-tertiary)]">
+                {/* 远程会话的地址在运行命令的那台电脑上,侧栏浏览器在这台电脑打开会连错机器,只展示不给打开。 */}
+                {remote
+                  ? t('chat.backgroundCommands.serviceOnOtherComputer')
+                  : t('rightSidebar.backgroundTasks.serviceUrlHint')}
+              </div>
             </div>
-            <Button variant="cta" size="sm" compact onClick={() => void openUrlInSidebarBrowser(sessionId, serviceUrl)}>
-              <ExternalLink size={12} aria-hidden="true" />
-              {t('rightSidebar.backgroundTasks.openInSidebar')}
-            </Button>
+            {!remote && (
+              <Button variant="cta" size="sm" compact onClick={() => void openUrlInSidebarBrowser(sessionId, serviceUrl)}>
+                <ExternalLink size={12} aria-hidden="true" />
+                {t('rightSidebar.backgroundTasks.openInSidebar')}
+              </Button>
+            )}
           </div>
         )}
 

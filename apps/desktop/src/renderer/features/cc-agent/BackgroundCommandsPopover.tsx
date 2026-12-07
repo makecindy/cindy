@@ -291,7 +291,7 @@ function BackgroundCommandRow({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-13 leading-[1.54] text-[var(--text-primary)]">{title}</span>
-            {serviceUrl && <ServiceUrlChip sessionId={sessionId} url={serviceUrl} />}
+            {serviceUrl && <ServiceUrlChip sessionId={sessionId} url={serviceUrl} onOtherComputer={remote} />}
           </div>
           <div className="mt-px flex min-w-0 items-center gap-1.5 whitespace-nowrap text-12 leading-[1.333] text-[var(--text-tertiary)]">
             {entry.service && <span>{t('chat.backgroundCommands.service')}</span>}

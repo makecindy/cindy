@@ -18247,6 +18247,7 @@
       "copyOutput": "Ausgabe kopieren",
       "copied": "Kopiert",
       "openService": "{{url}} im Seitenleisten-Browser öffnen",
+      "serviceOnOtherComputer": "Diese Adresse gehört zum Computer, auf dem der Befehl läuft, und lässt sich hier nicht öffnen",
       "footerWork": "Wenn der Befehl fertig ist, setzt {{appName}} diese Aufgabe automatisch fort",
       "footerMixed": "{{appName}} macht automatisch weiter, wenn Arbeitsbefehle fertig sind; Dienste laufen weiter, bis du sie stoppst",
       "footerService": "Die Aufgabe ist erledigt, der Dienst läuft aber noch. Stoppe ihn, wenn du ihn nicht mehr brauchst, um Port und Ressourcen freizugeben",

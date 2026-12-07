@@ -12,7 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { SessionTaskItem } from '../listSessionTasks';
 
-const h = vi.hoisted(() => ({ readTail: vi.fn(), reveal: vi.fn(async () => ({ success: true })) }));
+const h = vi.hoisted(() => ({
+  readTail: vi.fn(),
+  reveal: vi.fn(async () => ({ success: true })),
+  openUrl: vi.fn(async (..._args: unknown[]) => {}),
+  remote: false,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -21,7 +26,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/lib/makerTransport', () => ({
-  isRemoteSessionSticky: () => false,
+  isRemoteSessionSticky: () => h.remote,
   readBackgroundTaskOutputTailFor: (...args: unknown[]) => h.readTail(...args),
 }));
 vi.mock('@/lib/backgroundTaskStop', () => ({
@@ -30,8 +35,8 @@ vi.mock('@/lib/backgroundTaskStop', () => ({
 }));
 vi.mock('@/lib/backgroundTaskStopFailure', () => ({ reportBackgroundTaskStopFailure: vi.fn() }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
-vi.mock('../../../lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: vi.fn() }));
-vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: vi.fn() }));
+vi.mock('../../../lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: (...args: unknown[]) => h.openUrl(...args) }));
+vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: (...args: unknown[]) => h.openUrl(...args) }));
 
 import { BashCommandDetail } from '../BashCommandDetail';
 
@@ -45,6 +50,8 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.parse('2026-12-07T03:00:00.000Z') });
   h.readTail.mockReset();
   h.reveal.mockClear();
+  h.openUrl.mockClear();
+  h.remote = false;
   (window as unknown as { electronAPI: unknown }).electronAPI = { showItemInFolder: h.reveal };
 });
 afterEach(() => {
@@ -92,7 +99,7 @@ describe('BashCommandDetail', () => {
       },
     };
 
-    render(<BashCommandDetail item={item} sessionId="s1" messages={messages} remote={false} onBack={() => {}} />);
+    render(<BashCommandDetail item={item} sessionId="s1" messages={messages} remote={false} visible onBack={() => {}} />);
     await flush();
 
     expect(screen.getByText('运行 e2e 冒烟测试')).toBeTruthy();
@@ -113,5 +120,53 @@ describe('BashCommandDetail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.backgroundTasks.revealOutput' }));
     expect(h.reveal).toHaveBeenCalledWith({ filePath: '/tmp/claude/tasks/e2e.output' });
     await flush();
+  });
+
+  // 依据(PR #16243 审阅):切走页签或收起侧栏后详情仍在按间隔读输出;远程电脑上的 localhost
+  // 地址在侧栏浏览器打开会连到这台电脑。最小失败输入:运行中的服务命令 + 面板不可见 / 远程会话。
+  function serviceItem(): SessionTaskItem {
+    return {
+      key: 'site', taskId: 'site', kind: 'bash', title: '启动官网预览', status: 'running',
+      provider: 'claude-code', orderIndex: 0,
+      update: { provider: 'claude-code', taskId: 'site', status: 'running', taskType: 'local_bash', backgroundCommandKind: 'service' },
+    };
+  }
+  const SITE_OUTPUT = { ok: true, text: '  ➜  Local:   http://localhost:5173/\n', size: 40, ageMs: 1_000, truncated: false };
+
+  it('stops reading output while the panel is hidden and resumes when it shows again', async () => {
+    h.readTail.mockResolvedValue(SITE_OUTPUT);
+    const { rerender } = render(
+      <BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible={false} onBack={() => {}} />,
+    );
+    await flush(10_000);
+    expect(h.readTail).not.toHaveBeenCalled();
+    rerender(<BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible onBack={() => {}} />);
+    await flush();
+    expect(h.readTail).toHaveBeenCalledTimes(1);
+    await flush(2_000);
+    expect(h.readTail).toHaveBeenCalledTimes(2);
+    rerender(<BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible={false} onBack={() => {}} />);
+    await flush(10_000);
+    expect(h.readTail).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens a local service in the sidebar browser but only shows the address of a service on another computer', async () => {
+    h.readTail.mockResolvedValue(SITE_OUTPUT);
+    const { unmount } = render(
+      <BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible onBack={() => {}} />,
+    );
+    await flush();
+    fireEvent.click(screen.getByText('rightSidebar.backgroundTasks.openInSidebar'));
+    expect(h.openUrl).toHaveBeenCalledWith('s1', 'http://localhost:5173/');
+    unmount();
+
+    h.remote = true;
+    render(
+      <BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote visible deviceName="bobo-workbook" onBack={() => {}} />,
+    );
+    await flush();
+    expect(screen.getAllByText('http://localhost:5173/').length).toBeGreaterThan(0);
+    expect(screen.getByText('chat.backgroundCommands.serviceOnOtherComputer')).toBeTruthy();
+    expect(screen.queryByText('rightSidebar.backgroundTasks.openInSidebar')).toBeNull();
   });
 });
