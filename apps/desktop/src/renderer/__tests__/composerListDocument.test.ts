@@ -167,9 +167,6 @@ describe('composer list document normalization', () => {
     });
   });
 
-  // CJK ordinals are not Markdown list syntax: they stay literal for pasted
-  // text, draft restore and detached voice text alike. Only the typed input
-  // rule (ComposerListNodes) turns them into a list.
   it('keeps CJK ordinal rows literal instead of building a list', () => {
     expect(plainTextToComposerDocument('2、项目\n3、 项目')).toEqual({
       type: 'doc',
@@ -540,21 +537,6 @@ describe('stripHostCapabilityChips', () => {
 
 });
 
-/*
- * 测试价值（修复历史 → 性质）
- * - 生产入口与可观察结果：plainTextToComposerDocument / normalizeComposerDocumentJSON /
- *   stripHostCapabilityChips / insertComposerDocumentForRestore，以及 Enter 接续入口
- *   matchListPrefix；用户看到的是粘贴、恢复草稿与失败重发后输入框里的列表结构。
- * - Bug 依据：2026-07-28 一串列表修复（056af4b1ccc / d100d3ce86b / ac52ef8e90a 逐位放宽
- *   序号位数，e86d764ef70 补 `+` 圆点——都是「文档能建成列表、Enter 接续却不认」的不一致；
- *   0a0e7afe65a / 4cbf5db2f96 围栏内不成列表），2ada3b4508f / ac5e077c683（顿号序号不由
- *   粘贴/恢复文本建成列表），3c6730db83f / f833468e5fc（剥离 Host capability 芯片），
- *   e0ca17d6181（失败发送按 FIFO 恢复）。
- * - 现有覆盖缺口：上方用例逐个钉 7/8 位序号、单个围栏；修复一再出现在下一个位数、下一种
- *   标记或嵌套深度上，这里对整个标记空间与任意嵌套生成输入。
- * - 最小失败输入：`123456789. x`（9 位序号）、`+ x`、` ``` ` 内的 `- x`、`1、x`。
- * - tier：unit（node 环境纯 JSON）。实测耗时：整文件约 0.5 秒。
- */
 describe('properties from fix history', () => {
   const sep = fc.constantFrom(' ', '  ', '\t', ' \t');
   const body = fc.constantFrom('x', '中文 内容', 'a  b', '`code`', '[ ] task', '1.5');
@@ -592,14 +574,9 @@ describe('properties from fix history', () => {
     );
   });
 
-  // Every row the document normalizer turns into a list item must be a row the Enter
-  // continuation also recognizes, with the same marker width — otherwise a restored
-  // draft looks like a list but Enter stops continuing it (056af4b1ccc, d100d3ce86b,
-  // ac52ef8e90a: 7/8/9-digit ordinals; e86d764ef70: `+` bullets).
   it('every promoted list row is also an Enter-continuable row with the same prefix width', () => {
     fc.assert(
       fc.property(fc.oneof(bulletLine, orderedLine), (row) => {
-        // Task rows legitimately continue with the longer `- [ ] ` prefix.
         fc.pre(!/^[-+*•][ \t]+\[[ xX]\]/.test(row));
         const doc = plainTextToComposerDocument(row);
         const list = doc.content?.[0];
@@ -612,8 +589,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 2ada3b4508f / ac5e077c683: the CJK ordinal is not Markdown; pasted, restored or
-  // dictated text never becomes a 、 list, whatever the number.
   it('CJK ordinal rows in text never become lists', () => {
     fc.assert(
       fc.property(fc.array(fc.oneof(cjkLine, line), { minLength: 1, maxLength: 6 }), (lines) => {
@@ -627,10 +602,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 0a0e7afe65a / 4cbf5db2f96 / d100d3ce86b: marker-shaped rows inside a fenced block stay
-  // literal — whether the draft stores each row as its own paragraph or groups rows with
-  // hard breaks — paragraphs wholly inside the fence keep their exact structure, and the
-  // row after the closing fence is promoted again.
   it('fenced blocks keep marker-shaped rows literal under any paragraph grouping', () => {
     const fence = fc.constantFrom('```', '```ts', '~~~', '````');
     const hardBreakParagraph = (rows: string[]): JSONContent => (asHardBreakParagraph(rows).content as JSONContent[])[0];
@@ -643,7 +614,6 @@ describe('properties from fix history', () => {
         (open, inner, after, cuts) => {
           const close = open.startsWith('~') ? '~~~' : open.replace(/[a-z]+$/, '');
           const rows = [open, ...inner.filter((l) => !/^ {0,3}(`{3,}|~{3,})/.test(l)), close, after];
-          // Group rows into paragraphs: a cut after row i starts a new paragraph.
           const groups: string[][] = [[]];
           rows.forEach((row, i) => {
             groups.at(-1)!.push(row);
@@ -654,7 +624,6 @@ describe('properties from fix history', () => {
           const lists = normalized.filter((b) => listTypes.has(b.type ?? ''));
           expect([rows, lists.length]).toEqual([rows, 1]);
           expect(normalized.at(-1)?.type).toBe('bulletList');
-          // Groups that lie strictly between the opening and closing fence rows are untouched.
           let row = 0;
           groups.forEach((group, gi) => {
             const first = row;
@@ -667,7 +636,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 3c6730db83f / f833468e5fc: retired routing chips vanish at any depth, nothing else does.
   it('host capability chips are stripped at any depth and everything else survives', () => {
     const leaf = fc.oneof(
       fc.constant<JSONContent>({ type: 'mentionChip', attrs: { kind: 'plugin-capability', label: 'cap' } }),
@@ -696,8 +664,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // e0ca17d6181: consecutive failed optimistic sends come back in FIFO order at a stable
-  // cursor, each sealed by an empty paragraph, without disturbing the newer draft.
   it('sequential failed-send restores keep FIFO order around the current draft', () => {
     const para = (t: string): JSONContent => ({ type: 'paragraph', content: [{ type: 'text', text: t }] });
     fc.assert(

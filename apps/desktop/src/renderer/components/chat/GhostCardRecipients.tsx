@@ -13,7 +13,6 @@ const chipClass =
 const moreClass =
   'inline-block shrink-0 rounded-full px-1 py-1 text-12 text-muted-foreground focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/** Measure real names and card width; expanding replaces the summary. */
 export function GhostCardRecipients({
   fields,
   disabled,

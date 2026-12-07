@@ -1,7 +1,3 @@
-/**
- * Quiet local subscription capacity reference strip shown beneath an account's quota windows
- * in Settings -> Model Providers -> Subscription Accounts.
- */
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -175,7 +171,6 @@ export function SubscriptionCapacityStrip({
   );
 }
 
-/** Compute weighted pool summary across active (non-paused) accounts in a Settings section. */
 export function computeSettingsAccountsPool(
   accounts: readonly SubscriptionAccountView[],
   family: string,
@@ -198,11 +193,6 @@ export function computeSettingsAccountsPool(
   return computed.measuredMemberCount >= 2 && computed.usableNowPercent !== null ? computed : null;
 }
 
-/**
- * Quiet pool summary banner rendered above multi-account lists in Settings
- * (local SubscriptionAccountsSection, remote OwnRemoteProviders / OwnRemotePluginEngines,
- * and ProviderGroup member lists).
- */
 export function PoolQuotaSummaryBanner({
   pool,
   nowMs = Date.now(),

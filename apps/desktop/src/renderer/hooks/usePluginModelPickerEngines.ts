@@ -35,11 +35,6 @@ export interface PluginModelPickerActiveRoute {
   agentDeviceId?: string | null;
 }
 
-/**
- * Builds `PluginEnginesPickerProps` for plugin-surface model pickers (in-card dropdown,
- * Host model picker popover/dialog, plugin "Model & tasks" preferences) with the exact
- * same local / remote / shared plugin engine discovery used by ordinary tasks.
- */
 export function usePluginModelPickerEngines({
   enabled,
   allowRemote,
@@ -50,7 +45,6 @@ export function usePluginModelPickerEngines({
 }: {
   enabled: boolean;
   allowRemote: boolean;
-  /** Plugin execution computer when editing remotely; omitted for this computer. */
   hostDeviceId?: string;
   active: PluginModelPickerActiveRoute | null | undefined;
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;

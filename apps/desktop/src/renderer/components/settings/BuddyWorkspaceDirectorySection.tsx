@@ -5,7 +5,6 @@ import { additionalSettings } from './AdditionalSettings.settings-search';
 import { StorageDirectoryRow, useOwnerScopedDirectory } from './StorageDirectoryRow';
 import { useSettingDefinition } from './useSettingDefinition';
 
-/** Default parent folder for brand-new buddies' workspaces (decoupled from Cindy's app data). */
 export function BuddyWorkspaceDirectorySection() {
   const setting = useSettingDefinition(additionalSettings.buddyWorkspaceDirectory);
   const { t } = useTranslation();

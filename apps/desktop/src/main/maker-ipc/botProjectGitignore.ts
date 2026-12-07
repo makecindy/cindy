@@ -1,10 +1,3 @@
-/**
- * The `.gitignore` of a teammate project (botProjectMode.ts): what keeps credentials, environments,
- * worktrees and the memory's derived files out of its versions, and the gate every version and
- * savepoint of the project waits for (snapshotTeammateProject, the repository's first commit, cloud
- * rule arrivals, createShadowSavepoint). Kept free of Electron and database modules: the Git snapshot
- * kernel, shared with the Node host, imports it.
- */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -12,17 +5,8 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('maker-ipc:bot-project-gitignore');
 
-/**
- * Written once the teammate project's `.gitignore` has both lists, beside the project
- * (`bots/<teammate>/`), so an entry the owner removes afterwards stays removed.
- */
 export const TEAMMATE_GITIGNORE_RECEIPT_FILE = 'project-gitignore.json';
 
-/**
- * Whether the teammate project at `workspace` has its `.gitignore` entries. Until it does, Cindy
- * records no version or savepoint of the project: an untracked credential would enter the history
- * before the rule could keep it out (maintainer review, 2026-11-24).
- */
 export async function isTeammateProjectIgnoreReady(workspace: string): Promise<boolean> {
   return fs.lstat(path.join(path.dirname(workspace), TEAMMATE_GITIGNORE_RECEIPT_FILE)).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return false;
@@ -40,19 +24,7 @@ async function writeIfMissing(filePath: string, content: string): Promise<boolea
   }
 }
 
-/**
- * The memory records are the teammate's own work and are versioned; what the memory store derives
- * beside them (the rebuilt MEMORY.md index, search database, folder metadata, temp files) is not.
- * The store's copy receipt is versioned too: a `git clean` must not make it copy the old records
- * again over later deletions.
- */
-/** The memory folder, relative to the teammate's project (botProjectMemory.ts re-exports it). */
 export const TEAMMATE_PROJECT_MEMORY_SEGMENTS = ['.cindy', 'memory'] as const;
-/**
- * The memory store's copy receipt, `MEMORY_STORAGE_MIGRATION_RECEIPT` in @cindy/maker-core, spelled
- * out so this module needs no package that the snapshot kernel's tests replace (botProjectMode.test.ts
- * checks they match).
- */
 const MEMORY_STORE_RECEIPT = '.cindy-memory-migration-v1.json';
 const MEMORY_DIR = TEAMMATE_PROJECT_MEMORY_SEGMENTS.join('/');
 export const BOT_PROJECT_MEMORY_GITIGNORE = [
@@ -61,12 +33,6 @@ export const BOT_PROJECT_MEMORY_GITIGNORE = [
   `!${MEMORY_DIR}/${MEMORY_STORE_RECEIPT}`,
 ];
 
-/**
- * A teammate puts whatever its work needs in its project: a skill's `.env` or token file, Python
- * environments, worktrees of the repositories it works on. Versions are for its own work, so these
- * stay out of Git (and out of every automatic snapshot's file count). Env templates stay versioned;
- * their exceptions follow `.env.*`, which they must, also when appended to an existing file.
- */
 export const BOT_PROJECT_LOCAL_GITIGNORE = [
   '.env', '.env.*', '!.env.example', '!.env.sample', '!.env.template',
   'token.json', 'credentials.json', 'client_secret*.json', '*.pem', '*.p12', '*.pfx',
@@ -82,13 +48,6 @@ export const BOT_PROJECT_GITIGNORE = [
   '',
 ].join('\n');
 
-/**
- * Both lists in their order, as one block. A rule only counts when nothing below it matches the same
- * file the other way (Git applies the last matching line: ` token.json` is another pattern, an
- * exception above `.env.*` is overridden, a later `!*.json` lets `token.json` back in). So the first
- * completion puts the whole block at the end of the file, after the owner's rules (maintainer review,
- * 2026-11-24); a file that already ends with it, like every new project's, is left as it is.
- */
 const TEAMMATE_PROJECT_IGNORE_BLOCK: readonly string[] = [...BOT_PROJECT_LOCAL_GITIGNORE, ...BOT_PROJECT_MEMORY_GITIGNORE];
 const BLOCK_COMMENT = '# Cindy: keep credentials, environments, worktrees and memory caches out of versions';
 
@@ -99,41 +58,20 @@ function endsWithBlock(current: string): boolean {
   return tail.length === TEAMMATE_PROJECT_IGNORE_BLOCK.length && tail.every((line, index) => line === TEAMMATE_PROJECT_IGNORE_BLOCK[index]);
 }
 
-/**
- * Puts the block at the end of a project's `.gitignore` unless it already ends with it, keeping the
- * owner's lines as they are; a missing file gets the whole default list. `unavailable` when the
- * `.gitignore` is not a regular file (a folder, or a link, which Git does not read either): it is
- * left alone and its entries are not in effect. Write failures (a read-only file) throw.
- */
 async function ensureIgnored(workspace: string): Promise<'changed' | 'unchanged' | 'unavailable'> {
   const file = path.join(workspace, '.gitignore');
-  // Exclusive create: an existing entry of any kind, even a dangling link, is never written through.
   if (await writeIfMissing(file, BOT_PROJECT_GITIGNORE)) return 'changed';
   if (!(await fs.lstat(file)).isFile()) return 'unavailable';
   const current = await fs.readFile(file, 'utf8');
   if (endsWithBlock(current)) return 'unchanged';
   const newline = current.includes('\r\n') ? '\r\n' : '\n';
   const separator = current === '' ? '' : current.endsWith('\n') ? newline : `${newline}${newline}`;
-  // Append only: the owner's text is never rewritten, so nothing can read it half-written or lose it,
-  // even if another process completes the same project; its mode stays as it is.
   await fs.appendFile(file, `${separator}${[BLOCK_COMMENT, ...TEAMMATE_PROJECT_IGNORE_BLOCK].join(newline)}${newline}`, 'utf8');
   return 'changed';
 }
 
-/** In-flight completions by project folder. */
 const completing = new Map<string, Promise<'ready' | 'failed'>>();
 
-/**
- * The one place a teammate project's `.gitignore` is completed: the local entries
- * ({@link BOT_PROJECT_LOCAL_GITIGNORE}) and the memory's derived files
- * ({@link BOT_PROJECT_MEMORY_GITIGNORE}), once, with one receipt for both. Only `.gitignore` changes:
- * files already in the history stay versioned and nothing on disk is removed. No version is recorded
- * here: the teammate's next version includes the change, and a startup snapshot has no size bound.
- * Never throws. `failed` (a read-only file, a folder or a link) keeps the teammate usable and its
- * memory moving, but defers its versions; it is retried on the next start or repository retry.
- * Callers on the same project share one attempt: the startup upgrade and a task's savepoint can ask
- * at once, and two in-place rewrites could read each other's truncated file (Codex review, 2026-11-24).
- */
 export function ensureTeammateProjectIgnored(input: { workspace: string; botId?: string }): Promise<'ready' | 'failed'> {
   const key = path.resolve(input.workspace);
   const pending = completing.get(key);
@@ -162,11 +100,6 @@ async function readGitignoreReceiptVersion(workspace: string): Promise<number | 
   }
 }
 
-/**
- * Legacy v1 `.gitignore` blocks included `.cindy/memory/MEMORY.md`. On upgraded projects that
- * already carry a v1 receipt, append `!.cindy/memory/MEMORY.md` once so core MEMORY.md enters Git
- * snapshots without rewriting or losing any owner rules.
- */
 async function unignoreLegacyCoreMemory(workspace: string): Promise<'changed' | 'unchanged' | 'unavailable'> {
   const file = path.join(workspace, '.gitignore');
   let stat;
@@ -199,7 +132,6 @@ async function completeTeammateProjectIgnore(input: { workspace: string; botId?:
     const existingVersion = await readGitignoreReceiptVersion(input.workspace);
     if (existingVersion !== null && existingVersion >= GITIGNORE_RECEIPT_VERSION) return 'ready';
     if (existingVersion !== null) {
-      // Existing v1 project already has credential/worktree ignores; only unignore legacy MEMORY.md once.
       const upgraded = await unignoreLegacyCoreMemory(input.workspace);
       if (upgraded === 'unavailable') return 'ready';
       await fs.writeFile(
@@ -211,7 +143,6 @@ async function completeTeammateProjectIgnore(input: { workspace: string; botId?:
       return 'ready';
     }
     const result = await ensureIgnored(input.workspace);
-    // Left alone, but its entries are not in effect: no receipt, so versions keep waiting.
     if (result === 'unavailable') throw new Error('.gitignore is not a regular file');
     await fs.writeFile(receiptPath,
       `${JSON.stringify({ version: GITIGNORE_RECEIPT_VERSION, at: new Date().toISOString(), changed: result === 'changed' }, null, 2)}\n`, 'utf8');

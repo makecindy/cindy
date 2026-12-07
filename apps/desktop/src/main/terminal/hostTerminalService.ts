@@ -6,7 +6,6 @@ import type { WebContents } from 'electron';
 import { PtyManager, type CreateOptions, type DataPayload, type ExitPayload, type PtyEventSink, type PtyOwner, type PtySnapshot } from './ptyManager.js';
 import type { PtySpawnFn } from './ptyFactory.js';
 
-/** Host attestation, never an object supplied by a plugin or model. */
 export interface HostTerminalScope {
   key: string;
   revision: string;
@@ -47,12 +46,9 @@ interface ScopeEntry {
   unsubscribeClose?: () => void;
 }
 
-// DSH jobs-local/src/index.ts:34 uses 10 active jobs per exact owner.
 const MAX_CONCURRENT_JOBS_PER_OWNER = 10;
-// Cindy additionally bounds terminal history even when callers never forget it.
 const MAX_SETTLED_JOBS_PER_OWNER = 100;
 
-/** Stable admission failure shared by the native tool and plugin result. */
 class TerminalJobLimitError extends Error {
   readonly limit = MAX_CONCURRENT_JOBS_PER_OWNER;
   constructor(readonly current: number) { super('TERMINAL_JOB_LIMIT'); }
@@ -70,7 +66,6 @@ export interface OwnerTerminalSink {
   emitExit(payload: ExitPayload): void;
 }
 
-/** One PTY registry and output implementation for UI tabs and managed commands/jobs. */
 export class HostTerminalService {
   readonly manager: PtyManager<PtyOwner>;
   private readonly scopes = new Map<string, ScopeEntry>();
@@ -165,8 +160,6 @@ export class HostTerminalService {
     const entry = this.resolve(scope, true)!;
     const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
     if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
-    // Reserve synchronously before filesystem work so parallel starts cannot
-    // oversubscribe. Disposal invalidates this exact entry rather than recreating it.
     const pending = { id, startedAt: Date.now(), cancelled: false };
     entry.pendingStarts.add(pending);
     let createdGeneration: string | undefined;

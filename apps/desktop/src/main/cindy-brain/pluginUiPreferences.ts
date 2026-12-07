@@ -6,7 +6,6 @@ import type { GhostUiPromptSummary } from './ghostRuntimeQueriesCore.js';
 export const GHOST_UI_PROMPTS_CHANGED = 'ghosts:ui-prompts-changed';
 const MAX_DECLINE_GROWTH_BYTES = 64 * 1024;
 
-// Desktop owns one preference view per process. Only the refusal survives a restart.
 export function createPluginUiPromptPreferences(filePath: () => string) {
   const store = createOverrideSettingsFile<Record<string, string>>({
     filePath,

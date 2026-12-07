@@ -61,8 +61,6 @@ it('probes service status only while settings are mounted and after setup', asyn
   expect(state).toHaveBeenCalledTimes(calls);
 });
 
-// Unit: enabling on Windows must show fresh service status before the next poll,
-// even if an older settings read is still outstanding.
 it('shows the Windows service on enable and discards the older settings read', async () => {
   vi.useFakeTimers();
   let complete!: (value: { enabled: boolean; active: null }) => void;
@@ -88,8 +86,6 @@ it('shows the Windows service on enable and discards the older settings read', a
   expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
 });
 
-// Unit: a user can switch off before the enable-time probe finishes. Its old
-// result must not switch remote desktop back on or expose the service action.
 it('keeps the switch off when the preceding enable-time probe finishes late', async () => {
   vi.useFakeTimers();
   const probe = Promise.withResolvers<{ enabled: boolean; windowsSupport: string }>();
@@ -107,8 +103,6 @@ it('keeps the switch off when the preceding enable-time probe finishes late', as
   expect(screen.queryByRole('button', { name: 'remoteDesktop.windowsDisable' })).toBeNull();
 });
 
-// Unit: closing settings during service setup used to start another native
-// probe when the administrator action finished, even though the row was gone.
 it('skips the service refresh if setup finishes after unmount', async () => {
   vi.useFakeTimers();
   const setup = Promise.withResolvers<void>();

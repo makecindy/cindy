@@ -1,18 +1,3 @@
-/**
- * AttachmentTypeThumb — 输入框附件卡左侧的 40×40 缩略区。
- *
- * 「文件需要根据文件类型有图片或者预览」(2026-07-27):
- *   1. 先要系统缩略图(main 的 file:thumbnail → macOS QuickLook / Windows Shell)。
- *      它给的是**文件真实内容**:PDF 首页、docx/pptx 版面、代码的排版、图片视频的
- *      画面 —— 一个入口覆盖多种格式,且比在 renderer 里塞 pdfjs 更快更轻。
- *   2. 拿不到时(remote 会话的远端路径、系统不认的冷门扩展名、超时),以及 Windows
- *      Markdown 为规避 Shell 阻塞而主动跳过时,回落到自绘文件图标:纸张 + 折角 +
- *      类型色角标,矢量绘制,40px / 80px 都锐利,双模式跟着 token 走。
- *
- * 图片附件本身在 ChatInput 里直接走 56×56 缩略图,不会走到这里 —— 只有缓存写
- * 失败、既无 url 也无 base64 的图片才会落到这个组件。
- */
-
 import { useEffect, useRef, useState } from 'react';
 
 import { FileTypeTile } from '@/components/ui/file-type-tile';
@@ -21,59 +6,31 @@ import { createLogger } from '@/lib/logger';
 
 const log = createLogger('AttachmentTypeThumb');
 
-/** 缩略区边长(CSS px)。按 2x 要图,retina 下不糊。 */
 const THUMB_PX = 40;
 
 interface Thumb {
   url: string;
-  /**
-   * 系统给的是「类型图标」而不是文件内容缩略图(dmg / zip / 冷门扩展名走这条)。
-   * 图标型位图四周是透明的,展示规则跟内容图完全不同,见渲染处。
-   */
   isIcon: boolean;
 }
 
-/**
- * 已取回的缩略图(key = 路径),只用来消掉重挂载时的闪烁 —— 托盘会随会话切换 /
- * HMR / 草稿恢复反复重挂载,没有它每次都要空一帧再补图。
- *
- * 它**不是**事实源:每次挂载仍会向 main 复核一次(stale-while-revalidate),因为
- * 这里按路径存,而同一路径的文件可能被覆盖(main 侧按 mtime+size 判失效)。
- * 长会话里拖入的文件数没有上限,所以这里也必须有上限,不能无限长。
- */
 const THUMB_CACHE_LIMIT = 64;
 const thumbCache = new Map<string, Thumb>();
 
-/**
- * 焦点复核的**单例**广播:托盘里的附件数量没有上限,每张卡各挂一个 focus 监听、
- * 各自发一次 IPC 的话,一次切窗口就能打出成百上千次 realpath/stat。这里收敛成
- * 一个监听器 + 节流窗口,订阅者共享同一次广播。
- *
- * 真正昂贵的原生缩略图那一层另有防线(main 的 4 名额闸门 + mtime/size 缓存),
- * 这里挡住的是「切一次窗口就全量重问」的放大效应。
- */
 const REVALIDATE_MIN_INTERVAL_MS = 30_000;
 const revalidateSubscribers = new Set<() => void>();
 let lastRevalidateAt = 0;
 let trailingTimer: ReturnType<typeof setTimeout> | null = null;
 let focusListenerBound = false;
 
-/** 一批唤醒多少张卡,以及批与批之间的间隔。 */
 const REVALIDATE_BATCH_SIZE = 6;
 const REVALIDATE_BATCH_GAP_MS = 120;
 
-/**
- * 分批广播:节流只压住了**频率**,压不住**扇出** —— 托盘附件数没有上限,一次性
- * 唤醒全部订阅者仍会瞬间打出 N 次 IPC(每次都要 realpath + stat)。按 6 张一批、
- * 隔 120ms 铺开,峰值压到个位数,总时长对用户无感(60 个附件也就 1.2s 内铺完)。
- */
 function broadcastRevalidate(): void {
   lastRevalidateAt = Date.now();
   const queue = [...revalidateSubscribers];
   const pump = () => {
     const batch = queue.splice(0, REVALIDATE_BATCH_SIZE);
     for (const notify of batch) {
-      // 期间可能有卡片卸载:退订过的就别叫了。
       if (revalidateSubscribers.has(notify)) notify();
     }
     if (queue.length > 0) setTimeout(pump, REVALIDATE_BATCH_GAP_MS);
@@ -81,11 +38,6 @@ function broadcastRevalidate(): void {
   pump();
 }
 
-/**
- * 节流是 leading + **trailing**:光掐掉窗口内的事件会把最新一次改动整个吞掉
- * (改一次 → 切回来 → 再改 → 30s 内切回来,第二次改动就看不见了,而发送用的是
- * 当前内容)。窗口内的多次 focus 合并成一次尾部补播,既不丢最新状态也不放大 IPC。
- */
 function requestRevalidate(): void {
   const elapsed = Date.now() - lastRevalidateAt;
   if (elapsed >= REVALIDATE_MIN_INTERVAL_MS) {
@@ -96,7 +48,7 @@ function requestRevalidate(): void {
     broadcastRevalidate();
     return;
   }
-  if (trailingTimer) return; // 已经排好补播,后续 focus 合并进去
+  if (trailingTimer) return;
   trailingTimer = setTimeout(() => {
     trailingTimer = null;
     broadcastRevalidate();
@@ -118,11 +70,6 @@ function rememberThumb(key: string, value: Thumb): void {
   thumbCache.set(key, value);
 }
 
-/**
- * 判断系统返回的是类型图标还是内容缩略图:图标画在透明画布中央,四边都是空的;
- * PDF 首页 / 视频首帧这类内容图则铺满画布。采样四边中点与四角,全透明即图标。
- * 读不到像素(解码失败等)时按内容图处理 —— 多一圈边框远好过给内容图裁错。
- */
 async function looksLikeIconBitmap(dataUrl: string): Promise<boolean> {
   try {
     const img = new Image();
@@ -151,31 +98,20 @@ async function looksLikeIconBitmap(dataUrl: string): Promise<boolean> {
   }
 }
 
-// ── 组件 ─────────────────────────────────────────────────────────────────
-
 export function AttachmentTypeThumb({
   file,
   onByteSize,
 }: {
   file: AttachedFile;
-  /**
-   * 复核缩略图时顺带带回的**当前**字节数。`file.size` 是拖入那一刻的快照,文件在
-   * 托盘期间被改写后就会跟真正发出去的内容对不上,卡片的「类型 · 大小」用这个刷新。
-   */
   onByteSize?: (bytes: number) => void;
 }) {
   const filePath = file.path && !file.path.startsWith('clipboard://') ? file.path : null;
   const [thumb, setThumb] = useState<Thumb | null>(() =>
     filePath ? (thumbCache.get(filePath) ?? null) : null,
   );
-  // 走 ref:回调换引用不该触发重新取图(effect 只认 filePath / revalidateTick)。
   const onByteSizeRef = useRef(onByteSize);
   onByteSizeRef.current = onByteSize;
 
-  // 附件挂在托盘上的这段时间里,用户完全可能切出去把文件改了再切回来发送 —— 只在
-  // 挂载时复核一次的话,预览和大小描述的还是旧内容。窗口重新获得焦点就是这个场景
-  // 的自然触发点(切到编辑器改完再切回来),比轮询或 fs.watch 都便宜。监听与节流
-  // 都在模块级单例里,见 ensureFocusListener。
   const [revalidateTick, setRevalidateTick] = useState(0);
   useEffect(() => {
     if (!filePath) return;
@@ -192,8 +128,6 @@ export function AttachmentTypeThumb({
       setThumb(null);
       return;
     }
-    // 先用缓存顶上(可能是旧内容),再无条件向 main 复核一次:main 按 mtime+size
-    // 判失效,文件被覆盖时会给回新图;之前出不了图的文件后来变得可读也能补上。
     const cached = thumbCache.get(filePath) ?? null;
     setThumb(cached);
     let cancelled = false;
@@ -202,14 +136,11 @@ export function AttachmentTypeThumb({
         const result = await window.electronAPI.getFileThumbnail({
           path: filePath,
           size: THUMB_PX * 2,
-          // 首次挂载走缓存(消闪烁);焦点复核是"用户可能刚改过这个文件"的信号,
-          // 跳过正缓存重新生成,否则粗时间戳文件系统上的同尺寸改写要等 TTL 才自愈。
           revalidate: revalidateTick > 0,
         });
         if (cancelled) return;
         if (result) onByteSizeRef.current?.(result.byteSize);
         if (!result?.dataUrl) {
-          // 现在拿不到图:清掉可能过期的缓存,回落自绘图标。
           thumbCache.delete(filePath);
           setThumb(null);
           return;
@@ -221,7 +152,6 @@ export function AttachmentTypeThumb({
         rememberThumb(filePath, next);
         if (!cancelled) setThumb(next);
       } catch (err) {
-        // 取不到缩略图是常态(冷门格式 / 文件已被移走),回落图标即可,不打扰用户。
         log.debug('file thumbnail unavailable', { error: String(err) });
       }
     })();
@@ -231,8 +161,6 @@ export function AttachmentTypeThumb({
   }, [filePath, revalidateTick]);
 
   if (thumb) {
-    // 透明边缘只能提示排版方式，不能可靠区分系统图标与留白的文档预览。
-    // 保留已取得的缩略图，避免为了统一图标而误藏真实内容。
     return (
       <img
         src={thumb.url}
@@ -244,9 +172,6 @@ export function AttachmentTypeThumb({
           height: '100%',
           objectFit: thumb.isIcon ? 'contain' : 'cover',
           objectPosition: 'top center',
-          // 用 1px Board 描边而不是 inset 阴影:DESIGN.md §6 只允许 token 化的浮层
-          // 阴影,in-page 元素一律靠边框区分。outline + 负 offset 画在元素内沿,
-          // 不占布局也不撑大缩略区。
           outline: thumb.isIcon ? undefined : '1px solid var(--border-default)',
           outlineOffset: '-1px',
         }}

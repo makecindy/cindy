@@ -1,11 +1,9 @@
-/** Image options shared by the invocation guide and the actual provider serializers. */
 export type ImageProtocol = 'openai' | 'gemini' | 'xai';
 export interface ImageParameters {
   aspectRatio?: string;
   size?: string;
   resolution?: string;
   quality?: string;
-  /** Native request-body fields, kept separate from host-owned invocation data. */
   nativeParameters?: Record<string, unknown>;
 }
 
@@ -43,7 +41,6 @@ function choices(values: string[], description?: string): Record<string, unknown
   return { type: 'string', enum: values, ...(description ? { description } : {}) };
 }
 
-/** Protocol comes from the selected execution channel, never inferred from account IDs. */
 export function imageParameterSchema(
   protocol: ImageProtocol | undefined,
   model: string,
@@ -141,7 +138,6 @@ function aspectSize(model: string, aspect: string): string {
   return size;
 }
 
-/** Normalize convenience options while retaining native fields for the selected protocol. */
 export function normalizeImageParameters(
   protocol: ImageProtocol | undefined,
   model: string,
@@ -155,8 +151,6 @@ export function normalizeImageParameters(
       if (Object.hasOwn(native, key))
         throw new Error(`${key} is host-controlled; use prepare and the prompt/image fields.`);
     }
-    // The existing delivery path consumes one final JSON image result. Never
-    // charge for a batch/stream whose remaining results would be discarded.
     if (
       (native.n !== undefined && native.n !== 1) ||
       (native.stream !== undefined && native.stream !== false)

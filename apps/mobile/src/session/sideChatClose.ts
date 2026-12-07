@@ -26,7 +26,6 @@ export interface CloseMobileSideChatParams {
   ) => Promise<RemoteSession | void>;
   confirm: (kind: SideChatCloseConfirmKind) => Promise<boolean>;
   isCurrent: () => boolean;
-  /** Optional hook to defer store removal until a native sheet finishes dismissing. */
   deferCommit?: (commit: () => void) => void;
   cancelOutbox?: (sessionId: string, deviceId: string) => Promise<void>;
   discardPending: (
@@ -60,13 +59,6 @@ function matchesSideChat(
   );
 }
 
-/**
- * Close a mobile side chat using the same host protocol as Desktop SideChatTabBody:
- * - Unconfirmed local creation draft -> discard locally (offline-safe) and fence any in-flight fork.
- * - Unpromoted host side chat -> delete with `deleteTarget: 'side-chat'` (legacy host fallback via shared helper).
- * - Promoted side chat -> confirm and archive via `{ status: 'archived', archiveSideChatParentId }`
- *   without degrading to an ordinary archive on legacy hosts.
- */
 export async function closeMobileSideChat(
   params: CloseMobileSideChatParams,
 ): Promise<SideChatCloseOutcome> {
@@ -157,7 +149,6 @@ export async function closeMobileSideChat(
         if (!(await confirm('promoted-running')) || !isCurrent()) return 'cancelled';
       }
     }
-    // Must not downgrade to plain `{ status: 'archived' }` if an old host rejects `archiveSideChatParentId`.
     await invokePatchMeta(childId, {
       status: 'archived',
       archiveSideChatParentId: parentId,

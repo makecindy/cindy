@@ -14,7 +14,6 @@ export function notificationIdentity(notification: PresentedNotification): Notif
     return { identifier: request.identifier, id: row.notificationId, recipientId: row.recipientId, chat: row.category === 'chat-message' };
   }
 }
-/** Responses may retire only identities in the captured request. New deliveries are untouched. */
 export async function reconcileDeliveredNotifications(options: {
   presented: () => Promise<PresentedNotification[]>;
   current: () => boolean;

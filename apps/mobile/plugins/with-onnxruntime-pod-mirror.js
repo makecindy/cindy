@@ -2,10 +2,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { withDangerousMod, withPodfile } = require('@expo/config-plugins');
 
-// 上游 download.onnxruntime.ai 自定义域名证书失效且历史归档均返回 404，
-// CocoaPods trunk 又已转为只读。通过仓内固定版本的 .podspec.json 将
-// onnxruntime-c / onnxruntime-objc 指向官方双区 OSS 镜像并强制校验 sha256，
-// 同时兼容 scripts/personal-build/mobile.mjs 的 vendor-pods 纯离线回退。
 const ONNX_VERSION = '1.30.0';
 const DEFAULT_GLOBAL_MIRROR_BASE =
   'https://hotfix.cindy.app/cindy/onnxruntime-ios-pods/1.30.0';
@@ -164,8 +160,6 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// 移除个人交付脚本 appendLocalOnnxPodFallback 追加的旧本地回退块，
-// 避免在增量 prebuild（如 sim-rebuild.mjs）切换模式或删除 vendor-pods 后产生重复或悬空声明。
 const LEGACY_PERSONAL_FALLBACK_RE =
   /\n?# Local fallback for the pinned onnxruntime archive when its upstream URL is unavailable\.\n[ \t]*pod 'onnxruntime-c', :path => '\.\.\/vendor-pods\/onnxruntime-c'\n[ \t]*pod 'onnxruntime-objc', :path => '\.\.\/vendor-pods\/onnxruntime-objc'\n?/g;
 

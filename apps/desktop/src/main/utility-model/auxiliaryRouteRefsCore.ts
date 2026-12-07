@@ -1,8 +1,3 @@
-/**
- * 辅助模型与 Subagent 引用智能路由的纯 Node 核心(Desktop 与 Node Host 共用，architecture-invariants §5)。
- * - 展开：路由里本机、没停用的来源换成一次性请求用的目录钉，路由此刻会选的排第一，其余按路由先后兜底。
- * - 选项：把每条可用本机路由投影为 AuxiliaryModelOption 供设置页与云端设置共用。
- */
 import { encodeAuxiliaryRouteRef } from '../../shared/auxiliaryModelChain.js';
 import { OWN_ROUTES_PROVIDER_ID, type AuxiliaryModelOption } from '../../shared/auxiliaryModelSettings.js';
 import { encodeCatalogModelPin, type CatalogModelPinRoute } from '../../shared/catalogModelPin.js';
@@ -33,7 +28,6 @@ function pinOf(candidate: Pick<BuiltinModelGroupCandidate, 'agentKind' | 'provid
   return encodeCatalogModelPin({ providerId: candidate.providerId, agentKind: agentOf(candidate.agentKind), model: candidate.model });
 }
 
-/** 路由里辅助请求能用的来源：本机、没停用、非插件引擎(直接 HTTP 一次性请求)。 */
 function localCandidates(route: ModelGroupRoute): BuiltinModelGroupCandidate[] {
   return route.candidates.filter(
     (candidate): candidate is BuiltinModelGroupCandidate =>
@@ -51,10 +45,6 @@ function readRoutesSafely(): ModelGroupRoute[] {
 
 export interface AuxiliaryRouteRefsPorts {
   resolveLocalRoute(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
-  /**
-   * Whether the route's current pick may be resolved now. The dry run reads the provider views and the
-   * prices; when it may not, the expansion keeps the last pick it knows, or the route order.
-   */
   mayResolve?: () => boolean;
   scope?: () => string;
   now?: () => number;
@@ -161,7 +151,6 @@ export function buildAuxiliaryRouteOptions(
       route: { kind: route.parent ? 'merged' : 'route', name: route.parent?.name ?? route.name, members: members.length },
     });
   }
-  // 选着的路由已经删掉或仅含插件引擎(轻量调用不能拉起 ACP 进程)：留一项不可用的，界面能认出它、能换掉。
   for (const ref of selected) {
     if (!ref.startsWith('route:') || options.some((option) => option.id === ref)) continue;
     const existing = knownRoutes.find((route) => encodeAuxiliaryRouteRef(route.id) === ref);

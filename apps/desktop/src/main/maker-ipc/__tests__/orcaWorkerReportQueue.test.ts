@@ -7,18 +7,6 @@ import {
 } from '../orcaWorkerReportQueue.js';
 import type { WorkerReportWithdrawalStanding } from '../orcaTeamService.js';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：createOrcaWorkerReportQueue 的 list / update / cancel / merge——
- *   Worker 能看到、改到 Lead 队列里的哪些消息，以及改完后 Lead 实际会读到什么。
- * - Bug／规则依据：2026-11-10 一个 reviewer Worker 往忙碌的 Lead 连发三条回报，无法查看或
- *   撤回，只能再发一条「请跳过前面三条」；规则见 orca-team-architecture.md
- *   「消息派发与 auto-bridge」第 12 条。
- * - 现有覆盖缺口：既有用例只覆盖 Lead 管理自己发给 Worker 的排队消息，这个方向是新模块。
- * - 最小失败输入：见各用例的队列。
- * - tier：unit（进程内内存队列，不启动 coordinator）。
- */
-
 const WORKER = { workerId: 'w-review', workerSessionId: 'worker-session', leadSessionId: 'lead-session' };
 
 function queued(
@@ -55,7 +43,6 @@ const otherWorkerReport = (clientId: string, text: string) =>
     senderSessionId: 'other-worker-session',
   });
 const typedByUser = (clientId: string, text: string) => queued(clientId, text, undefined);
-// 系统合批产物：首条 senderSessionId 仍是首个 Worker，但整批含多个 Worker 的报告。
 const ownBatch = (clientId: string, text: string) =>
   queued(clientId, text, {
     kind: 'orca',
@@ -66,7 +53,6 @@ const ownBatch = (clientId: string, text: string) =>
     autoBridgeBatchCount: 2,
   });
 
-/** The Lead's queue with the coordinator's documented rules: identity-preserving replace, merge of consecutive rows only. */
 function makeLeadQueue(
   initial: AgentInputQueuedMessage[],
   opts: { standing?: (queuedIds: string[]) => WorkerReportWithdrawalStanding } = {},
@@ -106,7 +92,6 @@ function makeLeadQueue(
       return true;
     },
     resolveWorkerRole: async () => 'reviewer',
-    // Default: no Lead assignment is running, so only the queue itself can be consulted.
     adoptQueuedReport: (_workerSessionId, queuedMessageId) => {
       adopted.push(queuedMessageId);
     },
@@ -116,7 +101,6 @@ function makeLeadQueue(
   };
   return {
     service: createOrcaWorkerReportQueue(deps),
-    /** What the Lead would read, in order. */
     leadReads: () => queue.map((item) => `${item.clientId}:${item.text}`),
     withdrawn,
     adopted,
@@ -176,7 +160,6 @@ describe('Worker management of its own reports queued at the Lead', () => {
     await expect(service.cancel({ ...WORKER, queuedMessageId: 'o1' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'NOT_YOUR_MESSAGE' });
 
-    // Same id and position, in the worker→lead wire format the Lead prompt describes.
     expect(leadReads()).toEqual([
       'user-1:typed',
       'r1:[From Orca Worker reviewer (worker_id: w-review)]\nBlocking issues only',
@@ -188,7 +171,6 @@ describe('Worker management of its own reports queued at the Lead', () => {
     { name: 'the assignment has another accepted report', queue: ['r1'], standing: 'covered', allowed: true },
     { name: 'it belongs to an earlier assignment', queue: ['r1'], standing: 'other-assignment', allowed: true },
     { name: 'no assignment is running but another report stays queued', queue: ['r1', 'r2'], standing: 'untracked', allowed: true },
-    // Review case: an earlier assignment's report still queued does not cover this one.
     { name: 'it is the assignment\'s only report', queue: ['r1', 'older'], standing: 'last', allowed: false },
     { name: 'no assignment is running and nothing else is queued', queue: ['r1'], standing: 'untracked', allowed: false },
   ])('withdraws a queued report only while the Lead still gets one: $name', async ({ queue, standing, allowed }) => {
@@ -202,14 +184,12 @@ describe('Worker management of its own reports queued at the Lead', () => {
       expect(result).toEqual({ ok: true, queuedMessageId: 'r1' });
       expect(withdrawn).toEqual(['r1']);
     } else {
-      // Accepting a report already settled the Worker's reporting duty, so nothing would be auto-bridged later.
       expect(result).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
       expect(withdrawn).toEqual([]);
     }
   });
 
   it('keeps one report when two withdrawals are issued in the same tool batch', async () => {
-    // The host forgets a report the moment it is withdrawn, so the second call sees one left.
     const { service, leadReads } = makeLeadQueue(
       [ownReport('r1', 'first'), ownReport('r2', 'second')],
       { standing: (queuedIds) => (queuedIds.length > 1 ? 'covered' : 'last') },
@@ -224,9 +204,6 @@ describe('Worker management of its own reports queued at the Lead', () => {
     expect(leadReads()).toEqual(['r2:second']);
   });
 
-  // Review finding: a failed Lead turn's retry / auto-resume copies the failed input, origin
-  // included. Those rows are the Lead's own recovery; treating them as Worker reports would let
-  // a Worker rewrite or cancel the Lead's resume.
   it.each([
     { name: 'hidden continue instruction', patch: { originalSyntheticTrigger: 'continue' as const, autoResume: true } },
     { name: 'zero-output resend', patch: { supersedesUserClientId: 'r0', retrySourceClientId: 'r0' } },
@@ -245,10 +222,6 @@ describe('Worker management of its own reports queued at the Lead', () => {
     expect(withdrawn).toEqual([]);
   });
 
-  // Review finding (#9594): merging an earlier assignment's report with the current assignment's
-  // only report keeps the first id, so the survivor must take over the current assignment's
-  // record — otherwise it reads as "earlier assignment" and can be withdrawn, leaving the Lead
-  // with nothing from this assignment. Unit tier.
   it.each([
     { name: 'a merged report is the current assignment\'s', standing: 'last' as const, adopts: true },
     { name: 'all merged reports belong to earlier assignments', standing: 'other-assignment' as const, adopts: false },
@@ -262,7 +235,6 @@ describe('Worker management of its own reports queued at the Lead', () => {
       .resolves.toMatchObject({ ok: true, queuedMessageId: 'r1' });
     expect(adopted).toEqual(adopts ? ['r1'] : []);
 
-    // A refused merge must not move the record.
     const refused = makeLeadQueue(
       [ownReport('r1', 'earlier'), typedByUser('user-1', 'typed'), ownReport('r2', 'current')],
       { standing: () => 'last' },
@@ -284,7 +256,6 @@ describe('Worker management of its own reports queued at the Lead', () => {
       'user-1:typed',
     ]);
 
-    // Folding r2 into r1 across the user's message would move its content ahead of that message.
     const split = makeLeadQueue([
       ownReport('r1', 'Full report'),
       typedByUser('user-1', 'typed'),

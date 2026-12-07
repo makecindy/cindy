@@ -44,8 +44,6 @@ import {
 } from '../maker-ipc/sessionRuntimeControl.js';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, setDataOwnerGeneration } from '../../renderer/contexts/dataOwnerGeneration';
 
-// Execute the actual private auth commit with real session state and an IPC
-// queue double, without importing credentials or the full Electron runtime.
 const authSource = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8').replace(/\r\n/g, '\n');
 const commitStart = authSource.indexOf('function commitCloudAppSession(');
 const commitSource = authSource.slice(commitStart, authSource.indexOf('\n}\n', commitStart) + 2);
@@ -136,7 +134,6 @@ describe('application session boundary isolation', () => {
       const hook = vi.fn();
       setAppSessionCommitBoundaryHook(hook);
       try {
-        // Auth commits force this bump only when the issuing realm changes.
         commit('cloud', 'shared-membership-id', true);
         expect(activeOwnerScopeKey()).not.toBe(oldScope);
         expect(getActiveDataOwnerPushStamp()).toEqual({
@@ -194,8 +191,6 @@ describe('cloud session realm publication', () => {
       commit('shared-membership-id', true);
       await migration;
     })();
-    // No process-local boundary is needed on the stable same-owner fast path.
-    // The auth frame must already precede any response to a new-realm read.
     expect(isAppSessionBoundaryPending()).toBe(false);
     expect(frames).toEqual([{ ...previous, generation: previous.generation + 1 }]);
     for (const frame of frames) setDataOwnerGeneration(frame.dataOwnerId, frame.generation);

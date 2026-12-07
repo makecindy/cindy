@@ -21,7 +21,6 @@ use windows::{
 
 const FAMILIES: [&str; 4] = ["xbox", "playstation", "nintendo", "generic"];
 
-/// Keep Windows' hotplug subscription alive, but mutate devices only on the polling thread.
 struct HotplugWatch {
     added: i64,
     removed: i64,
@@ -54,7 +53,6 @@ impl Drop for HotplugWatch {
     }
 }
 
-/// One active controller per family matches the existing Cindy accessory slots.
 #[derive(Clone)]
 struct Device {
     pad: Gamepad,
@@ -88,8 +86,6 @@ fn presence_message(family: &str, name: Option<&str>) -> Value {
     }
 }
 
-/// Pure wire projection shared with contract tests; replacement releases the old
-/// slot before exposing the new device, while unchanged snapshots preserve holds.
 fn snapshot_messages(
     family: &str,
     old: Option<(&str, &str)>,
@@ -107,7 +103,6 @@ fn snapshot_messages(
     messages
 }
 
-/// Re-enumeration handles hotplug without callbacks racing the polling thread.
 fn discover(
     current: &BTreeMap<&'static str, Device>,
     xinput_products: &xinput_devices::XInputProducts,
@@ -151,26 +146,20 @@ fn discover(
             Err(_) => true,
         });
     let mut selected = select_devices(candidates, &preferred, |device| device.id.as_str());
-    // Xbox has one owner across USB/Bluetooth: XInput. Do not publish WGI's
-    // enumerated-but-unreadable USB handle or mix its neutral frames into XInput.
     selected.remove("xbox");
     Ok(selected)
 }
 
-/// Called only for a handle still present in the fresh Gamepads snapshot.
 fn reuse_live_device<T: Clone, E>(
     existing: Option<(&'static str, &T)>,
     probe: impl FnOnce() -> std::result::Result<(&'static str, T), E>,
 ) -> std::result::Result<(&'static str, T), E> {
-    // Metadata is stable for the lifetime of a WGI object. Fresh-list membership
-    // and GetCurrentReading determine liveness, not a repeated DisplayName query.
     if let Some((family, device)) = existing {
         return Ok((family, device.clone()));
     }
     probe()
 }
 
-/// Select one stable device per family from independent metadata probes.
 fn select_devices<T, E>(
     candidates: impl IntoIterator<Item = std::result::Result<(&'static str, T), E>>,
     preferred: &BTreeMap<&'static str, String>,
@@ -178,7 +167,6 @@ fn select_devices<T, E>(
 ) -> BTreeMap<&'static str, T> {
     let mut devices = BTreeMap::new();
     for candidate in candidates {
-        // Hot-unplug and broken metadata belong to this device, not the host's crash budget.
         let Ok((family, device)) = candidate else {
             continue;
         };
@@ -194,10 +182,8 @@ fn select_devices<T, E>(
 mod discovery_tests;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // SAFETY: initialize WinRT once on the polling thread, before constructing any WinRT objects.
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
     let result = poll();
-    // SAFETY: all WinRT objects from poll have been dropped on this thread.
     unsafe { RoUninitialize() };
     result
 }
@@ -212,12 +198,10 @@ fn poll() -> Result<(), Box<dyn std::error::Error>> {
             if line == "stop" {
                 break;
             }
-            // The Switch 2 USB claim command belongs to the macOS HID backend.
             if line == "probe" && tx.send(()).is_err() {
                 return;
             }
         }
-        // Dropping the sender also stops on parent EOF/crash.
     });
     let mut devices = BTreeMap::<&'static str, Device>::new();
     let mut xbox = xinput::XboxInput::default();
@@ -253,8 +237,6 @@ fn poll() -> Result<(), Box<dyn std::error::Error>> {
                 if unchanged {
                     if let (Some(old), Some(new)) = (old, new) {
                         new.triggers = old.triggers;
-                        // Cached live devices also carry their last frame. Explicit
-                        // probes must still emit a fresh sample for layout preview.
                         new.last_frame = if refresh {
                             None
                         } else {
@@ -310,7 +292,6 @@ fn poll() -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     if let Err(error) = run() {
-        // stderr is consumed by the existing main-process logger and restart budget.
         eprintln!("Windows gamepad helper failed: {error}");
         std::process::exit(1);
     }

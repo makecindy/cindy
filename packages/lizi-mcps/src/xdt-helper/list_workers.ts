@@ -1,7 +1,3 @@
-/**
- * xdt-helper/list_workers.ts —— 列出当前 workflow 所有 worker。
- */
-
 import { z } from 'zod';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
@@ -14,7 +10,6 @@ export interface WorkerSummary {
   workerId: string;
   sessionId: string;
   role: string;
-  /** 'acp' = 插件引擎 Worker。 */
   agent: ControlWorkerEngine;
   model: string;
   effort: string | null;

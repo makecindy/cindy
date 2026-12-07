@@ -21,7 +21,6 @@ await esbuild.build({
   sourcemap: false,
 });
 
-// Structural guard: ensure zero Electron references entered the standalone bundle.
 const bundleText = fs.readFileSync(outfile, 'utf8');
 if (/from\s+["']electron["']|require\(["']electron["']\)/.test(bundleText)) {
   throw new Error('ELECTRON_IMPORT_LEAKED_INTO_REMOTE_DAEMON_BUNDLE');

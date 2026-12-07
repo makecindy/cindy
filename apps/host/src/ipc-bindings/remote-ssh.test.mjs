@@ -31,8 +31,6 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
 const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: true };
-// ssh2 can truncate Ed25519 keys whose public key starts with a zero byte.
-// These fixtures exercise SSH behavior independently of the key algorithm.
 const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
@@ -62,7 +60,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
     const hold = queue.profileHoldReason();
     if (hold) throw holdError(hold);
   };
-  // Desktop registration and SSH persistence are observed independently.
   const desktopProfile = path.join(root, 'desktop-registration');
   const registry = path.join(desktopProfile, '.dev-instances');
   await fs.mkdir(registry, { recursive: true });
@@ -164,6 +161,15 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
       ipcLog(entry);
     },
   });
+  let windowAttachment;
+  const platformClient = {
+    ...bridge,
+    accept(socket) {
+      const accepted = bridge.accept(socket);
+      windowAttachment.resolve(accepted);
+      return accepted;
+    },
+  };
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true,
@@ -172,7 +178,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
       await afterRoute(request.channel, reply);
       return reply;
     } } : ipcRoute,
-    platformClient: () => bridge, events: hub,
+    platformClient: () => platformClient, events: hub,
   });
   let rpc;
   let windowSocket;
@@ -225,22 +231,18 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
           userDataDir: desktopProfile, state: 'ready', startedAtMs: Date.now(),
         }));
       }
-      // Real bearer+instance WebSocket and RPC. The window adapter has its own
-      // Desktop test with Electron dialog stand-ins.
+      const attachment = windowAttachment = Promise.withResolvers();
       const socket = windowSocket = new WebSocket(`ws://${url}/control/platform/socket`, {
         headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': INSTANCE },
       });
-      const identified = Promise.withResolvers();
       rpc = createHostPlatformRpc(socket, {
         assertCurrent() {},
         async execute(operation, signal) {
           if (operation.method === 'identity') {
             assert.equal(operation.ownerId, OWNER.dataOwnerId);
-            identified.resolve();
             return { id: 'fixture-window', pid: process.pid, protocol: 1, frozen: false,
               ...(supportsConfirmation && { sshWindowRegistrationId: registrationId }) };
           }
-          // A bare response allows the same fixture to serve as the pre-fix control.
           if (operation.method !== 'ssh.window-confirmation') return answer(operation, signal);
           assert.equal(operation.registrationId, registrationId);
           assert.equal(operation.ownerId, OWNER.dataOwnerId);
@@ -248,14 +250,8 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
             answer: await answer(operation.request, signal) });
         },
       });
-      await identified.promise;
-      // The server finishes attaching on receipt of the identity reply. An
-      // authenticated status probe provides the same transport boundary as Desktop.
-      for (let remaining = 20; remaining > 0; remaining--) {
-        await fetch(`http://${url}/control/attachment`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
-        if (bridge.status().attached) return;
-      }
-      assert.fail('platform client did not attach');
+      await attachment.promise;
+      assert.equal(bridge.status().attached, true);
     },
     async closeWindow() {
       const detached = once(windowSocket, 'close');
@@ -268,8 +264,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
 
 }
 
-// Integration: real SSH handshake behind the production Host route/proxy and
-// authenticated platform request. No trust file before the explicit yes.
 test('first fingerprint requires approval, persists only after yes, and accepted SSH work survives window close',
   { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -364,8 +358,6 @@ for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
     });
 }
 
-// Integration: suspend production resolveAuth at its private-key read and
-// observe new dials and the terminal state on the loopback SSH server.
 for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
   test(`reconnect rechecks ${change} target after resolving credentials`, { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -404,7 +396,6 @@ for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
       releaseKey.resolve();
     }
     const snapshot = await outcome.promise;
-    // Let the reconnect rejection handler decide whether to schedule again.
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.connects.length - before, change === 'unchanged' ? 1 : 0);
     assert.equal(snapshot.status, change === 'unchanged' ? 'ready' : 'failed');
@@ -563,7 +554,6 @@ test('disconnect invalidates a connect waiting on SSH config without dialing', {
   });
   const dials = f.connects.length;
   const connecting = f.connect();
-  // Always release the fixture even on the red run.
   try {
     await Promise.race([
       started.promise,
@@ -629,16 +619,6 @@ test('SSH task creation is explicitly rejected before opening a runtime', async 
 });
 
 
-/*
- * 测试价值
- * - 生产入口：Desktop Host IPC 代理 → Host HTTP 路由、SSH binding 和 pool →
- *   ssh2 回环 → 生产 Codex transport 与模拟 daemon 的原生 JSON-RPC。
- * - 依据／缺口：原目录走安装路径；Host 目录必须在现有 daemon 上只读，
- *   晚到的探测与模型结果不能跨 hold 或账号边界。
- * - 最小失败输入：未信任的 SSH key / 已加密的私钥 / 本机 hold / 三种缺失
- *   状态 / daemon 停机 / 暂停 model/list 后 A→B→A。
- * - tier：进程内联调，临时密钥与 profile，TCP/HTTP/SSH 均为回环。
- */
 async function codexFixture(t) {
   let state = 'ready';
   let beforeModelPage;
@@ -784,8 +764,6 @@ test('a borrowed catalog connection rejects endpoint or pin changes without disc
   assert.deepEqual(remote.calls, []);
 });
 
-// Integration: exercise logger wiring through the same binding and HTTP
-// route. A production-style profile sink still receives neighbouring actions.
 test('SSH catalog diagnostics leave the profile unchanged while connect remains logged', { timeout: 20_000 }, async t => {
   const remote = await codexFixture(t);
   const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
@@ -874,8 +852,6 @@ test('late SSH model pages after A→B→A are rejected on the production HTTP r
   assert.equal(remote.calls.filter(call => call.method === 'model/list').length, 1);
 });
 
-// Explicit install shares the real Host HTTP/SSH path. The remote fixture
-// receives the actual streamed script and returns controlled receipts.
 function remoteInstaller(state = 'missing') {
   const calls = [];
   let onProbe;
@@ -912,12 +888,6 @@ function remoteInstaller(state = 'missing') {
   };
 }
 
-/*
- * Test value: a single explicit IPC action through the production proxy,
- * HTTP router, SSH family and window confirmation. Minimal inputs are
- * duplicate requests, a paused reply or exec acknowledgement, and a lost
- * receipt. The remote endpoint is a loopback ssh2 server, with no downloader.
- */
 test('Host explicit Codex install merges two requests and returns only display data', { timeout: 20_000 }, async t => {
   const remote = remoteInstaller();
   const f = await fixture(t, { onRemoteExec: remote.exec });
@@ -1102,12 +1072,6 @@ test('Host explicit Codex install preserves the receipt when hold cycles after s
   assert.equal(remote.installs.length, 1);
 });
 
-/*
- * Integration regressions from the independent review. Each case uses the production
- * proxy, HTTP route, SSH family and pool, with a loopback SSH peer. Explicit gates
- * separate dispatch, receipt and delivery. Shell cases run the shared installer with
- * a disposable synthetic remote home and a local replacement for the release download.
- */
 function whenInstallTargetChecked(t, pool) {
   const borrowed = Promise.withResolvers();
   const capture = pool.captureInstallTarget;

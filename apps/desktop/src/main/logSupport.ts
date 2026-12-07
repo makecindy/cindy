@@ -7,7 +7,6 @@ import { t } from './i18n.desktop';
 
 const log = createLogger('log-support');
 
-/** Uses the active logger destination, including isolated/dev instances; requires no auth or DB. */
 export async function openLogsDirectory(): Promise<{ success: boolean }> {
   try {
     const directory = getLogDir() || path.join(app.getPath('userData'), 'logs');
@@ -24,11 +23,6 @@ export async function openLogsDirectory(): Promise<{ success: boolean }> {
   }
 }
 
-/**
- * Self-help recovery entry for damaged/unverifiable PI Subagent state blocking login.
- * Derives the path solely from userData (never renderer input) and opens the
- * nearest existing non-symlink directory without mutating or deleting user files.
- */
 export async function openSubagentRunsDirectory(): Promise<{ success: boolean }> {
   try {
     const userData = app.getPath('userData');
@@ -47,7 +41,6 @@ export async function openSubagentRunsDirectory(): Promise<{ success: boolean }>
           break;
         }
       } catch {
-        // Walk up to the nearest existing directory without mutating user data.
       }
     }
     if (!target) {
@@ -66,7 +59,6 @@ export async function openSubagentRunsDirectory(): Promise<{ success: boolean }>
   }
 }
 
-/** Native escape hatch: remains usable when the renderer cannot receive menu commands. */
 export function createOpenLogsMenuItem(): MenuItemConstructorOptions {
   return {
     label: t('credentialStore.dialog.openLogs'),

@@ -13,18 +13,6 @@ import {
 import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet.ios';
 import type { HostedAutomationItem } from '@/scheduler/automationsModel';
 
-/**
- * Basis: `docs/design-rules/ios-native-design.md` requires iOS automations screens and sheets
- * to use native Stack.Toolbar / UISearchBar, SwiftUI insetGrouped List, segmented/menu Pickers,
- * native Toggle switches, SwipeActions, ContentUnavailableView, ComposerSheet BottomSheet,
- * DatePicker, and IME-safe native TextFields.
- * Gap: `AutomationsScreen.test.tsx` resolves `.tsx` fallbacks under Vitest and never mounts
- * the `.ios.tsx` SwiftUI production views.
- * Minimal failing input: rendering the real `.ios.tsx` modules with multi-device targets,
- * active/paused schedules, long prompt runs, and create/edit form interactions.
- * Tier: unit/component (real `.ios.tsx` views with mocked `@expo/ui/swift-ui` and `expo-router`).
- */
-
 const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
   stackOptions: null as any,
@@ -416,25 +404,20 @@ describe('iOS native automations views', () => {
       );
     });
 
-    // Native segmented Picker switches status filter.
     h.props.get('automations.statusFilter').onSelectionChange('paused');
     expect(onStatusFilterChange).toHaveBeenCalledWith('paused');
 
-    // Native computer Menu Picker switches active device.
     h.props.get('automations.computerPicker').onSelectionChange('mac-1');
     expect(onDeviceFilterChange).toHaveBeenCalledWith('mac-1');
 
-    // Native Toggle switch fires toggle callback.
     h.props.get('automations.switch.sched-1').onIsOnChange(false);
     expect(onToggleItem).toHaveBeenCalledWith(sampleItem, false);
 
-    // Leading/trailing native SwipeActions trigger Run Now and Delete.
     h.props.get('automations.swipeRun.sched-1').onPress();
     expect(onRunNowItem).toHaveBeenCalledWith(sampleItem);
     h.props.get('automations.swipeDelete.sched-1').onPress();
     expect(onDeleteItem).toHaveBeenCalledWith(sampleItem);
 
-    // Partial error banner triggers targeted retry, and footer triggers progressive load-more.
     h.props.get('automations.retryFailedDevices').onPress();
     expect(onRetryFailedDevices).toHaveBeenCalledTimes(1);
     h.props.get('automations.list.loadMore').onPress();
@@ -491,7 +474,6 @@ describe('iOS native automations views', () => {
     h.props.get('automations.detail.runNow').onPress();
     expect(onRunNow).toHaveBeenCalledTimes(1);
 
-    // Delete action is grouped directly after Edit (above configuration and runs).
     const editAction = container.querySelector('[data-testid="automations.detail.edit"]')!;
     const deleteAction = container.querySelector('[data-testid="automations.detail.delete"]')!;
     const promptEl = container.querySelector('[data-testid="automations.detail.prompt"]')!;
@@ -499,7 +481,6 @@ describe('iOS native automations views', () => {
     expect(editAction.compareDocumentPosition(deleteAction) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(deleteAction.compareDocumentPosition(promptEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Long prompt starts collapsed with lineLimit(4) and expands on toggle.
     const collapsedMods = h.props.get('automations.detail.prompt').modifiers as Array<Record<string, unknown>>;
     expect(collapsedMods.some((m) => m.lineLimit === 4)).toBe(true);
     await act(async () => {
@@ -508,7 +489,6 @@ describe('iOS native automations views', () => {
     const expandedMods = h.props.get('automations.detail.prompt').modifiers as Array<Record<string, unknown>>;
     expect(expandedMods.some((m) => m.lineLimit === 4)).toBe(false);
 
-    // Tapping run opens session and swipe-deleting run invokes onDeleteRun.
     h.props.get('automations.run.run-1').onPress();
     expect(onOpenSession).toHaveBeenCalledWith('sess-1', 'run-1');
     h.props.get('automations.run.delete.run-1').onPress();
@@ -535,12 +515,10 @@ describe('iOS native automations views', () => {
       );
     });
 
-    // Switch target computer via native Picker.
     await act(async () => {
       h.props.get('automations.form.deviceDropdown').onSelectionChange('pc-2');
     });
 
-    // Switch cadence to weekdays and pick 18:37 via native DatePicker.
     await act(async () => {
       h.props.get('automations.form.preset').onSelectionChange('weekdays');
     });
@@ -548,7 +526,6 @@ describe('iOS native automations views', () => {
       h.props.get('automations.form.timePicker').onDateChange(new Date(2026, 0, 1, 18, 37, 0, 0));
     });
 
-    // Type into native observable TextFields without waiting on controlled re-renders.
     await act(async () => {
       const nameField = h.props.get('automations.form.name');
       nameField.text.set('Evening Digest');

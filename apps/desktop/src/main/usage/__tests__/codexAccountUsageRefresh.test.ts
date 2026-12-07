@@ -18,7 +18,6 @@ function makeSnapshot(source: string, accountId: string | null = 'account-id'): 
 
 describe('createCodexAccountUsageSnapshotReader', () => {
   it('fresh reads wait out a pre-reset request and bypass the UI throttle', async () => {
-    // Reset recovery needs a post-reset response, not the 100% request already in flight.
     let cached = { ...makeSnapshot('openai-web'), secondary: { usedPercent: 100 } };
     const oldRequest = deferred<RateLimitSnapshot | null>();
     const fresh = { ...cached, secondary: { usedPercent: 0 } };
@@ -326,8 +325,6 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     expect(onRefreshError).not.toHaveBeenCalled();
   });
 
-  // Adaptive throttling: idle polls stay on 30m cadence, turn activity switches to 5m,
-  // crossing resetsAt triggers a single re-check after 5m, and failures back off exponentially.
   it('throttles idle polls for 30m, shortens to 5m after turn activity, and rechecks once across reset boundary', async () => {
     let now = 1_000_000;
     const resetSec = Math.floor((now + 10 * 60_000) / 1000);
@@ -349,30 +346,24 @@ describe('createCodexAccountUsageSnapshotReader', () => {
       onRefreshError: vi.fn(),
     });
 
-    // Cold read fetches immediately.
     await reader();
     await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
 
-    // Passive poll at +8m stays throttled (idle TTL = 30m, reset at +10m not yet crossed).
     now += 8 * 60_000;
     await reader();
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
 
-    // Crossing resetsAt (+10m, age >= 5m) triggers one re-check even while idle.
     now += 2 * 60_000;
     await reader();
     await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2));
 
-    // Stale reset timestamp after refresh does not cause a loop.
     now += 6 * 60_000;
     await reader();
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
 
-    // Real turn activity switches to the 5m active cadence (age is already 6m >= 5m).
     await reader({ activity: true });
     await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3));
 
-    // Another turn within 5m is throttled, then triggers at +5m.
     now += 4 * 60_000;
     await reader({ activity: true });
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
@@ -380,7 +371,6 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await reader();
     await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(4));
 
-    // Without further turns, idle polls wait the full 30m.
     now += 29 * 60_000;
     await reader();
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(4);
@@ -410,12 +400,10 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await reader({ activity: true });
     await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(1));
 
-    // Inside 5m backoff: even active read is suppressed.
     now += 4 * 60_000;
     await reader({ activity: true });
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
 
-    // At 5m: retries once, fails -> doubles backoff to 10m.
     now += 60_000;
     await reader({ activity: true });
     await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(2));
@@ -424,7 +412,6 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await reader({ activity: true });
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);
 
-    // Fresh recovery read bypasses backoff immediately and resets it on success.
     await expect(reader({ fresh: true })).resolves.toEqual(makeSnapshot('recovered'));
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(3);
   });
@@ -445,7 +432,6 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await reader();
     await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
 
-    // Minor backward jitter (<60s) stays throttled; major jump (>60s) allows a fresh read.
     now -= 30_000;
     await reader();
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
@@ -476,7 +462,6 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await reader();
     await vi.waitFor(() => expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1));
 
-    // Manual refresh within 15s is suppressed; at +60s it runs even inside the 30m idle window.
     now += 10_000;
     await reader({ manual: true });
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(1);
@@ -485,7 +470,6 @@ describe('createCodexAccountUsageSnapshotReader', () => {
     await reader({ manual: true });
     await vi.waitFor(() => expect(onRefreshError).toHaveBeenCalledTimes(1));
 
-    // After the 5m failure backoff expires (still well inside 30m idle TTL from t=0), passive read retries.
     now += 4 * 60_000;
     await reader();
     expect(fetchWebUsageSnapshot).toHaveBeenCalledTimes(2);

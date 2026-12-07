@@ -1,11 +1,3 @@
-/**
- * chatEmbeddingStore — 对话语义索引开关的 renderer 镜像。
- *
- * Main 的 owner-scoped settings file 是唯一真值；这里按 dataOwnerId 缓存完整 UI 快照，
- * 仅用于设置页即时渲染。账号切换、Provider 刷新和用户拨动都带 revision fence，旧账号或
- * 旧请求的迟到结果不能覆盖当前 owner。
- */
-
 import { extractIpcError } from '@/utils/ipcError';
 
 const STORAGE_KEY_PREFIX = 'chatEmbedding.settings';
@@ -77,13 +69,11 @@ function publishSnapshot(next: ChatEmbeddingSnapshot, persist = true): void {
     try {
       localStorage.setItem(storageKey(), JSON.stringify(inMemorySnapshot));
     } catch {
-      // localStorage is only a cache; Main remains authoritative.
     }
   }
   subscribers.forEach((cb) => cb({ ...inMemorySnapshot }));
 }
 
-/** Stable chat-embedding IPC errors to localized settings copy. */
 export function chatEmbeddingFailureKey(error: unknown): string {
   return extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
     ? 'settings.chatEmbedding.toast.unavailable'
@@ -94,10 +84,6 @@ export function getChatEmbeddingSnapshot(): ChatEmbeddingSnapshot {
   return { ...inMemorySnapshot };
 }
 
-/**
- * Switch the renderer mirror synchronously at the auth boundary. Returns true when the owner or
- * its account-derived default changed and Main should be refreshed.
- */
 export function setChatEmbeddingSettingsOwner(
   ownerId: string | null,
   ownerGeneration: number,
@@ -212,7 +198,6 @@ export function rollbackChatEmbeddingMutation(token: ChatEmbeddingMutationToken)
   return true;
 }
 
-/** Load the current Main truth and drop stale owner/provider/mutation responses. */
 export async function refreshChatEmbeddingFromMain(): Promise<void> {
   const requestOwnerRevision = ownerRevision;
   const requestMutationRevision = mutationRevision;
@@ -236,7 +221,6 @@ export async function refreshChatEmbeddingFromMain(): Promise<void> {
       defaultEnabled: Boolean(settings.defaultEnabled),
     });
   } catch {
-    // Main may still be starting. Auth/provider changes and component mount retry.
   }
 }
 

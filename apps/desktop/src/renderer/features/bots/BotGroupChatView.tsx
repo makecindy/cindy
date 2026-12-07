@@ -18,29 +18,6 @@ import { RemoveChatFromListButton } from './RemoveChatFromListButton';
 import { ChatInviteDialog } from './ChatInviteDialog';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { cn } from '@/lib/utils';
-/**
- * 群聊页：顶栏（成员头像、群名、成员与负责人、此刻谁在做什么、群设置入口）+ 多作者时间线 +
- * 进行中条 + 输入框。
- *
- * 数据全部来自 main（docs/product-rules/bot-group-chat.md §3）：进入时读一页最新消息，之后每条
- * `onBotGroupChanged` 推送（含分工的 `'plan'`）都重读最新一页。读取同一时刻只有一个在飞，期间
- * 来的推送合并成一次补读——一阵推送也会边到边显示，较新的结果从不被丢掉。新的一页**并入**
- * 屏幕上已有的消息（BotGroupTimelineModel.ts）：被新消息挤出最新页的旧消息留着，不出缺口、
- * 不跳；内容没变的消息沿用原对象，memo 过的消息行不重绘。账号（data owner）代次照旧作废
- * 迟到的回包。更早的消息按需翻页，连同其引用的安排合并进当前时间线。
- *
- * 发送是乐观的：按下发送，自己的消息立刻出现在末尾（发送中略淡），main 的详情里出现这条消息
- * 后原地换成正式那条（同一个 React key，不闪不跳）；失败优先放回空输入框，否则留在原行重试。
- *
- * 分工（§7）：安排卡、交接文件与「下一步 · 继续」「没做完 · 重试」见 BotGroupPlan.tsx；进行中
- * 条、发言行与顶栏状态见 BotGroupLiveStatus.tsx；这里把安排快照接到对应消息上并调用 main。
- *
- * 引用回复（§10）：页面持有本群的待发引用（随群切换整页重建，不会串群）；已发消息上的
- * 引用块以已加载的原消息为准，点击跳到原消息并高亮，原消息不在已加载范围时向前翻几页找。
- *
- * 附件（§3.1）：托盘状态（`useAttachments`）由页面持有，文件拖到页面任意位置都进托盘，
- * 与普通任务的整区拖入一致；消息上的图片与文件复用普通聊天用户气泡的图片视图与附件 chip。
- */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type DragEvent } from 'react';
 import { ArrowLeft, CircleAlert, MessagesSquare, RefreshCcw, Settings2 } from 'lucide-react';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
@@ -199,7 +176,6 @@ function timelineHasMoreBefore(timeline: BotGroupLoadedTimeline): boolean {
     ? timeline.olderHasMore : timeline.group.hasMoreBefore;
 }
 
-/** Toast copy when a plan action fails without a more specific cause. */
 const PLAN_ACTION_FAILED: Record<BotGroupPlanAction, string> = {
   start: 'bots.groupChat.plan.startFailed',
   dismiss: 'bots.groupChat.plan.dismissFailed',
@@ -209,23 +185,14 @@ const PLAN_ACTION_FAILED: Record<BotGroupPlanAction, string> = {
 
 type PlanPending = { planId: string; action: BotGroupPlanAction | 'edit' };
 
-/** A read that lands within this needs no progress indicator, so a fast switch does not flash. */
 const TIMELINE_LOADING_REVEAL_MS = 200;
-/** Older pages read while looking for a quoted message before saying it is out of reach. */
 const QUOTE_LOCATE_MAX_PAGES = 5;
 const QUOTE_HIGHLIGHT_MS = 2000;
-/** The reader counts as at the bottom within this distance. */
 const STICK_TO_BOTTOM_PX = 48;
-/** Read marks follow scrolling at most this often (leading edge, plus one trailing mark). */
 const ACKNOWLEDGE_THROTTLE_MS = 150;
-/** Match the phone's direct-chat recovery without polling healthy timelines. */
 const TIMELINE_READ_RECOVERY_MS = 30_000;
 const NO_IDS: ReadonlySet<string> = new Set();
 
-/**
- * Originals that loaded quotes point at and that sit only on older pages, newest first. A push
- * refresh re-reads just the latest page, so these may have been edited or deleted since.
- */
 function quotedOlderOriginals(
   older: readonly BotGroupMessageView[],
   latest: readonly BotGroupMessageView[],
@@ -239,24 +206,18 @@ function quotedOlderOriginals(
   return [...ids].map((id) => olderById.get(id)!).sort((a, b) => b.sequence - a.sequence);
 }
 
-/** The previous value while `key` is unchanged (member arrays are new on every read). */
 function useStableByKey<T>(value: T, key: string): T {
   const ref = useRef<{ key: string; value: T } | null>(null);
   if (!ref.current || ref.current.key !== key) ref.current = { key, value };
   return ref.current.value;
 }
 
-/** Same objects for unchanged rows, so memoized rows skip rendering. */
 function useStableRows<T extends { id: string }>(rows: T[]): T[] {
   const ref = useRef<T[]>(rows);
   ref.current = stabilizeById(ref.current, rows);
   return ref.current;
 }
 
-/**
- * Files from the system or media dragged out of a Plugin panel. Plain text keeps its
- * native drop into the input.
- */
 function isAttachmentDrag(event: DragEvent): boolean {
   const types = Array.from(event.dataTransfer.types);
   return types.includes('Files') || types.includes('text/uri-list');
@@ -276,7 +237,6 @@ export function BotGroupChatView() {
       return;
     }
     setCreatedInvite({ groupId, owner: getDataOwnerGeneration() });
-    // Consume the one-off intent so Back, Forward or a refresh cannot create another link.
     navigate(location.pathname + location.search, { replace: true, state: { ...location.state, createdGroupInvite: null } });
   }, [groupId, direct, location.state, location.pathname, location.search, navigate]);
   return <>
@@ -290,7 +250,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  // Groups have no single task session; namespace their existing composer UI state.
   const shareScope = `bot-group:${groupId}`;
   const focused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
@@ -302,10 +261,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const navigate = useNavigate();
   const location = useLocation();
   const paneNavigationType = useNavigationType();
-  // A split pane overrides its route location, but the outer router owns navigation.
   const navigationType = useContext(UNSAFE_DataRouterStateContext)?.historyAction ?? paneNavigationType;
   const inviteMenuRequest = location.state?.openGroupInviteMenu;
-  // A history traversal or reload does not count as arriving from the create dialog.
   const canAutoOpenInviteMenu = navigationType === 'PUSH' && inviteMenuRequest?.groupId === groupId;
   const consumeInviteMenuRequest = useCallback(() => {
     if (!canAutoOpenInviteMenu || !inviteMenuRequest.owner || !isDataOwnerGenerationCurrent(inviteMenuRequest.owner)) return false;
@@ -399,7 +356,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     owner: getDataOwnerGeneration(),
     at: getBotLastReadAt(botGroupReadKey(groupId)),
   });
-  /** Unread boundary captured on entry and held fixed while this group stays open. */
   const unreadBoundaryRef = useRef<{
     owner: ReturnType<typeof getDataOwnerGeneration>;
     finalized: boolean;
@@ -435,7 +391,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     navigate(`/bots/${encodeURIComponent(member.botId)}`);
   }, [localBots, navigate]);
   const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
-  /** 引用回复 waiting in this group's composer; the page is rebuilt per group. */
   const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
     () => quoteDraftScope.get()?.botGroupQuote ?? null,
   );
@@ -447,7 +402,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       botGroupQuote: quoteDraft ?? undefined,
     });
   }, [quoteDraftScope, quoteDraft]);
-  /** The quote went out with a message: clear only that quote, never one picked meanwhile. */
   const acceptQuote = useCallback((sent: BotGroupQuoteView) => {
     const existing = quoteDraftScope.get();
     if (existing?.botGroupQuote === sent) quoteDraftScope.save({ ...existing, botGroupQuote: undefined });
@@ -455,14 +409,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [quoteDraftScope]);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  /** Quoted originals on older pages not re-read since the last push: quotes use their snapshot. */
   const [unverifiedOriginals, setUnverifiedOriginals] = useState<ReadonlySet<string>>(NO_IDS);
   const loadingOlderRef = useRef(false);
   const locatingRef = useRef(false);
   const quoteLocateGeneration = useRef(0);
-  // Buffer incremental `attachments` pushes with a monotonic sequence so a push that
-  // settles while `getBotGroup()` is still in flight is not overwritten by a stale
-  // `loading` placeholder when the IPC response returns.
   const readingRef = useRef<BotGroupUnreadWindow | null>(null);
   const readingHistoryRevisionRef = useRef<string | undefined>(undefined);
   const attachmentSeqRef = useRef(0);
@@ -507,8 +457,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     };
   }, [applyBufferedAttachments]);
 
-  // Every older-page read belongs to the generation visible when it started. A
-  // reset discovered here must also cancel in-flight latest-page/auxiliary reads.
   const acceptHistoryPage = useCallback((page: BotGroupDetail, revision: string | undefined) => {
     const current = stateRef.current;
     if (current.kind !== 'ready' || current.group.historyRevision !== revision) return false;
@@ -526,12 +474,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       discardBotGroupOutbox(groupId);
       if (shown.kind === 'ready' && shown.group.id !== groupId) discardBotGroupOutbox(shown.group.id);
     };
-    /** Bumped when a read starts (and on delete): re-checks spawned by older reads stop. */
     let version = 0;
     let inFlight = false;
     let deltaVersion = 0;
     let queued: { sources: string[]; changed: string[] } | null = null;
-    // A queued read can finish before React commits the previous successful snapshot.
     let hasTimeline = stateRef.current.kind === 'ready';
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let readAfter = 0;
@@ -542,14 +488,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       retryTimer = undefined;
     };
     const retryRead = (owner: ReturnType<typeof getDataOwnerGeneration>, sources: string[], changed: string[], deadline?: number) => {
-      // A first read already has an explicit retry; keep the visible history on a failed refresh.
       if (!hasTimeline && !deadline) return;
       readAfter = deadline ?? 0;
       clearRetry();
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
-        // Long HTTP dates can exceed the range of a native timer.
         if (readAfter > Date.now()) { retryRead(owner, sources, changed, readAfter); return; }
         readAfter = 0;
         load(sources, changed);
@@ -573,8 +517,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       };
       const api = botGroupApi();
       const isCurrent = () => !cancelled && current === version && isDataOwnerGenerationCurrent(owner);
-      // Reads run one at a time, so a result is never older than what is on screen; only the
-      // account (data owner) or a delete can make it stale.
       const isApplicable = () => !cancelled && isDataOwnerGenerationCurrent(owner) && current <= version;
       try {
         if (!api || !groupId) {
@@ -584,8 +526,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const cacheDetail = beginBotGroupDetailRead(owner, groupId, direct);
         const displayed = stateRef.current;
         const readAttachmentSeq = attachmentSeqRef.current;
-        // 本地群聊摘要不带 serverBacked=true，其 getBotGroup 本身就是本地 SQLite 直读且不支持 cacheOnly，
-        // 跳过重复预读；未加载列表、直聊或已升级别名仍保留磁盘缓存预读路径。
         const listedGroup = !direct
           ? getBotGroupListSnapshot().groups.find((item) => item.id === groupId)
           : undefined;
@@ -606,7 +546,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           ...(shown ? readingMessages.map(message => message.id) : []),
           ...additionalSources,
         ])];
-        // Older pages are not re-read, so their shares ask for the reply's current state.
         const shownShares = shown ? botGroupShownShares([...displayed.older, ...readingMessages]) : [];
         const supportsServerThreadIndex = shown && displayed.group.supportsGroupThreadIndex === true;
         const includeHistoricalThreads = !direct && threadListOpenRef.current && !supportsServerThreadIndex;
@@ -619,8 +558,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             })
           : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
         if (!isApplicable()) return;
-        // A committed stream delta overtook this full read. Keep it on screen;
-        // the already queued read starts after the delta and reconciles everything.
         if (result.ok && readDeltaVersion !== deltaVersion) return;
         if (result.ok) {
           haltedAuthCode = null;
@@ -656,8 +593,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           }
           if (shown.kind === 'ready') {
             const quoted = quotedOlderOriginals([...shown.older, ...shown.group.messages], nextGroup.messages);
-            // A message changed here (a reaction) that sits only on an opened older page: the
-            // latest page cannot refresh its copy, so its page is re-read like a quoted original's.
             const latestIds = new Set(nextGroup.messages.map((message) => message.id));
             const changed = shown.older.filter((message) => changedIds.includes(message.id)
               && !latestIds.has(message.id) && !quoted.some((target) => target.id === message.id));
@@ -691,8 +626,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           }
         } else if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') {
           haltedAuthCode = null;
-          // A disk read started beside this request may finish after the rejection.
-          // It must never restore a conversation whose access was just revoked.
           forgetBotGroupDetail(groupId);
           version += 1;
           hasTimeline = false;
@@ -702,7 +635,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           discardOutbox();
           setState({ kind: 'missing' });
         } else {
-          // Keep a timeline that is already on screen; only a first read fails loudly.
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
             haltedAuthCode = null;
@@ -729,11 +661,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         if (queued && !haltedAuthCode && !cancelled && isDataOwnerGenerationCurrent(owner)) load();
       }
     };
-    /**
-     * One read in flight; pushes meanwhile collapse into one follow-up read. `changedIds` are
-     * messages this client just changed (a reaction): their copies on opened older pages are
-     * re-read, since the latest page does not cover them.
-     */
     const load = (additionalSources: string[] = [], changedIds: string[] = []) => {
       if (inFlight || readAfter > Date.now()) {
         queued = { sources: [...new Set([...(queued?.sources ?? []), ...additionalSources])],
@@ -746,13 +673,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       queued = null;
       void run([...(pending?.sources ?? []), ...additionalSources], [...(pending?.changed ?? []), ...changedIds]);
     };
-    /**
-     * Re-reads the older pages holding quoted originals (and copies this client changed) after a
-     * push and updates only messages already loaded; history that was never opened is not fetched.
-     * Each read covers at least the newest remaining target, so it ends after at most one read per
-     * target. A newer read supersedes this one; a failed read leaves the rest unverified, so their
-     * quotes show the snapshot, not the stale copy.
-     */
     const recheckOlderCopies = async (
       api: NonNullable<ReturnType<typeof botGroupApi>>,
       targets: BotGroupMessageView[],
@@ -780,7 +700,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         setState((previous) => previous.kind === 'ready'
           ? { ...previous, older: previous.older.map((message) => fresh.get(message.id) ?? message) }
           : previous);
-        // An original missing from a page that covers it is no longer readable here: it stays unverified.
         setUnverifiedOriginals((previous) => {
           const next = new Set(previous);
           for (const target of covered) if (fresh.has(target.id)) next.delete(target.id);
@@ -812,12 +731,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           clearRetry();
           bufferedAttachmentsRef.current.clear();
           bufferedMessageUpdatesRef.current.clear();
-          // Unsent attachments go with the group (staged copies included).
           discardDraftTree(botGroupAttachmentScope(groupId));
           discardOutbox();
           setState({ kind: 'missing' });
-          // The authoritative hide can unmount the drawer before its IPC reply.
-          // This mounted page owns selection, so clear the route here as well.
           if (payload.change === 'list') navigate('/bots');
           return;
         }
@@ -867,10 +783,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               ? (previous.group.pageOldestSequence ?? previous.group.messages[0]?.sequence)
               : undefined;
             const existingLatestIds = new Set(previous.group.messages.map(message => message.id));
-            // Plan messages reference details absent from a message-only push. Adopt them
-            // with the full read's plans, so loading never masquerades as a missing arrangement.
-            // Out-of-window edits to older messages update `older` / `reading` without pulling
-            // the latest page's continuous boundary backward.
             const latestIncoming = incoming.filter(message =>
               floor === undefined || message.sequence >= floor || existingLatestIds.has(message.id),
             );
@@ -883,8 +795,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             if (nextMessages === previous.group.messages && nextOlder === previous.older) return previous;
             return {
               ...previous,
-              // A single confirmed row proves no coverage between it and the previous page.
-              // Preserve that page's boundary across every delta until a full read reconciles it.
               latestPageCeiling: previous.latestPageCeiling ?? previous.group.pageNewestSequence
                 ?? previous.group.messages.reduce((max, message) => Math.max(max, message.sequence), Number.NEGATIVE_INFINITY),
               group: nextMessages === previous.group.messages
@@ -921,9 +831,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     };
   }, [groupId, reloadVersion, navigate, acceptHistoryPage, reactionReads, applyBufferedAttachments, applyBufferedAttachmentsToGroup, recordBufferedMessageUpdates]);
 
-  // An older page may land across a refresh. Recheck that set once per version; source
-  // and attachment completion pushes then refresh every displayed share together.
-  // The derived key stays unchanged if a read cannot confirm a source, avoiding a loop.
   const staleSharesKey = state.kind === 'ready' && staleBotGroupShares(state.older, state.group.threadShareVersion).length
     ? JSON.stringify([state.group.threadShareVersion, staleBotGroupShares(state.older, state.group.threadShareVersion).map(message => message.id)]) : '';
   useEffect(() => {
@@ -931,7 +838,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [staleSharesKey]);
 
   const group = state.kind === 'ready' ? state.group : null;
-  // Until the timeline arrives, the header comes from the group's sidebar row (same account).
   const listed = useBotGroupSummary(state.kind === 'loading' || state.kind === 'error' ? groupId : null);
   const headerGroup = group ?? listed;
   const members = useStableByKey(headerGroup?.members ?? [], JSON.stringify(headerGroup?.members ?? []));
@@ -969,7 +875,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const readMessageSeq = messageUpdateSeqRef.current;
       const result = await botGroupApi()?.getBotGroup(groupId, { afterSequence, limit: GROUP_READING_PAGE_SIZE });
       if (result?.ok && result.group.forwardCursor === undefined) {
-        // A host on the earlier contract only serves backward pages.
         reading.showLatest();
         return { messages: [], plans: [], next: null };
       }
@@ -993,20 +898,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const realMessages = useMemo(() => separate ? page.messages
     : start !== null ? mergeReadingMessages(page.messages, tailMessages) : tailMessages,
   [separate, page.messages, start, tailMessages]);
-  /** Thread replies already in the loaded main chat, with the share to reveal. */
   const sharedReplies = useMemo(() => {
     const shares = new Map<string, { messageId: string; bySelf: boolean }>();
     for (const message of realMessages) {
       const share = message.threadShare;
-      // Only a share the server resolved inside its claimed thread stands for that reply.
       if (share?.status !== 'available') continue;
       const bySelf = message.authorKind === 'user' && message.isSelf !== false;
-      // Prefer the reader's own share: it is the one a repeat would return.
       if (!shares.has(share.messageId) || bySelf) shares.set(share.messageId, { messageId: message.id, bySelf });
     }
     return shares;
   }, [realMessages]);
-  // The composer sends under the group's own id; an older local route can still lead here.
   const outboxGroupId = group?.id ?? groupId;
   const outbox = useBotGroupOutbox(outboxGroupId);
   useLayoutEffect(() => {
@@ -1016,7 +917,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => projectBotGroupOutbox(outbox, realMessages, getBotGroupOutboxClaims(outboxGroupId), getBotGroupOutboxPreviews(outboxGroupId)),
     [outboxGroupId, realMessages, outbox],
   );
-  /** Retain the same row when a queue entry becomes the server's message. */
   const adoptedKeysRef = useRef(new Map<string, string>());
   for (const [messageId, clientId] of replacements) adoptedKeysRef.current.set(messageId, pendingBotGroupMessageId(clientId));
   const activePendingShares = useMemo(() => pendingShares.filter(item => {
@@ -1053,11 +953,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const messageByIdRef = useRef(new Map<string, BotGroupMessageView>());
   messageByIdRef.current = new Map(realMessages.map((message) => [message.id, message]));
   const lastRealSequence = realMessages[realMessages.length - 1]?.sequence ?? 0;
-  /** Rows after this sequence arrived while the page was open: they fade in. */
   const enterAfterRef = useRef<number | null>(null);
   if (enterAfterRef.current === null && state.kind === 'ready') enterAfterRef.current = lastRealSequence;
 
-  // Quotes resolve against verified copies only; an unverified original falls back to the snapshot.
   const quoteSources = useMemo(
     () => (unverifiedOriginals.size > 0 ? realMessages.filter((message) => !unverifiedOriginals.has(message.id)) : realMessages),
     [realMessages, unverifiedOriginals],
@@ -1076,9 +974,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return next;
   }, [rows, quoteSources]);
 
-  // Read marks: the newest incoming message (a Bot or another human) once it is in view.
-  // Same range as the unread count (`incomingMessageTimes`): spoken messages and a Bot's
-  // plan card; notices never count, so a plan card at the tail cannot leave a stuck badge.
   const latestIncomingAt = useMemo(() => realMessages.reduce((latest, message) =>
     (message.kind === 'message' || message.kind === 'plan') && (message.authorKind === 'bot' || message.isSelf === false)
       ? Math.max(latest, message.createdAt) : latest, 0), [realMessages]);
@@ -1101,8 +996,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   if (!isDataOwnerGenerationCurrent(unreadBoundaryRef.current.owner)) {
     unreadBoundaryRef.current = { owner: currentReadOwner, finalized: false, boundary: null };
   }
-  // A cached server cursor may predate reads on another device. Capture it from the
-  // first fresh page before this visit sends its own read receipt.
   const waitingForServerRead = !direct && state.kind === 'ready' && !!state.group.serverBacked && state.readToken === 0;
   if (!direct && state.kind === 'ready' && !waitingForServerRead && !unreadBoundaryRef.current.finalized) {
     const throughSequence = BigInt(latestSequence);
@@ -1146,7 +1039,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [groupId, direct, waitingForServerRead, separate]);
   const lastAcknowledgeRef = useRef(0);
   const acknowledgeTimerRef = useRef<number | null>(null);
-  /** Leading-edge throttle for scroll: the first event marks at once, a burst marks once more after. */
   const acknowledgeSoon = useCallback(() => {
     const now = Date.now();
     if (now - lastAcknowledgeRef.current >= ACKNOWLEDGE_THROTTLE_MS) {
@@ -1193,9 +1085,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     headerGroup?.serverBacked
       ? botGroupSidebarSessionId(headerGroup.id)
       : null;
-  // Must run in useLayoutEffect (same commit phase as CCAgentSessionView / NewMakerDraftRoute);
-  // a passive useEffect cleanup would fire after the next chat's layout registration and wipe
-  // available=false / sessionId=null when switching between a group chat and a companion DM/task.
   useLayoutEffect(() => {
     if (!rightSidebarHost || !nativeSidebarSessionId) return;
     rightSidebarHost.setAvailable(true);
@@ -1242,7 +1131,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const effectiveThreadPanelKey = useNativeSidebar
     ? nativeOpenThreadRootId ?? (nativeThreadListActive ? '__list__' : null)
     : threadPanelKey;
-  /** A reply to bring into view when a main-chat share opens its thread. */
   const [threadFocus, setThreadFocus] = useState<{ messageId: string; nonce: number } | null>(null);
   const threadOpenerRef = useRef<HTMLElement | null>(null);
   const threadLayoutRef = useRef<HTMLDivElement>(null);
@@ -1267,7 +1155,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (threadCloseAnimationRef.current) return;
     const panel = threadLayoutRef.current?.querySelector('aside');
     const animation = panel && animateThreadPanel(panel, 'close');
-    // The exit starts at the computed transform before releasing an unfinished entrance.
     threadOpenAnimationRef.current?.cancel();
     threadOpenerRef.current?.focus();
     if (!panel || !animation) {
@@ -1331,9 +1218,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (group.threadsReady) threadListHydratedGroupRef.current = null;
       return;
     }
-    // Warm rooms already carry their full cached thread index (`threadsReady: true`) and open
-    // in place with zero IPC/HTTP round trips. Cold or dirty rooms request hydration once per
-    // open/group without turning a failed backfill into a tight retry loop.
     if (threadListHydratedGroupRef.current === group.id) return;
     threadListHydratedGroupRef.current = group.id;
     loadRef.current();
@@ -1342,7 +1226,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     threadCloseAnimationRef.current?.cancel();
     threadCloseAnimationRef.current = null;
   }, [threadPanelKey]);
-  /** From a thread reply back to where it was shared in the main chat. */
   const revealMainMessage = useCallback((messageId: string) => {
     const target = findThreadMessageElement(contentRef.current, messageId);
     if (!target) return false;
@@ -1445,16 +1328,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const { header, contentActions } = useMemo(() => {
     if (!headerGroup) return { header: null, contentActions: null };
     const shown = direct ? members.filter(member => !member.isSelf) : members;
-    // On Windows the native tooltip can cover the conversation when the group has a long roster.
     const showMemberNames = direct || window.electronAPI?.platform !== 'win32';
     const names = showMemberNames
       ? botGroupMemberNames(shown.map((member) => ({ name: botGroupMemberDisplayName(member) })), separator)
       : undefined;
-    // The header shows the group size or live activity. The settings drawer lists members.
     const summary = direct ? names : t('bots.groupChat.memberCount', { count: members.length });
     const actions = (
       <div className="ml-auto flex shrink-0 items-center gap-0.5 text-[hsl(var(--titlebar-icon))]">
-        {/* One 邀请 entry for every member; what each can use inside follows the server. */}
         {showInviteMenu &&
           <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
             variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
@@ -1529,16 +1409,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [actionsInContent, direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
   useRegisterContentHeader(header);
 
-  // Group-level stopping remains available even when all visible work belongs to topics.
   const running = group?.round.status === 'running';
-  // Several Bots think at once in a broadcast round's first circle; the key follows the set.
   const speakingKey = running && group ? group.round.speakers.map((speaker) => (speaker.executionId ?? `${speaker.botId}:${speaker.activity}`)).join(',') : '';
   const lastRowKey = rows[rows.length - 1]?.id ?? '';
   const firstRealSequence = realMessages[0]?.sequence ?? 0;
 
   useLayoutEffect(() => { viewportRef.current?.connect(); });
 
-  // Older rows were prepended: keep the reader's place (applied before the bottom pin below).
   useLayoutEffect(() => {
     const element = scrollRef.current;
     const anchor = prependAnchorRef.current;
@@ -1548,7 +1425,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [firstRealSequence]);
   const entryBoundaryReady = unreadBoundaryRef.current.finalized;
   const { pinToBottom } = processScroll;
-  // Set the first viewport before paint, then leave scrolling to the reader.
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element || prependAnchorRef.current) return;
@@ -1569,8 +1445,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setNearBottom(element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX);
   }, [lastRowKey, speakingKey, rows.length, firstUnreadId, entryBoundaryReady, notificationTarget, direct, separate, page.loaded, start, pinToBottom]);
 
-  // Markdown, code blocks and avatars finish layout after the first paint, and the composer or
-  // progress strip may grow: keep a reader who is at the bottom pinned there.
   const ready = state.kind === 'ready';
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -1602,7 +1476,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return { messages: projectBotGroupExecutionFailures(patched, executionFailures), plans, next: hasMoreBefore && oldest ? String(oldest) : null };
   }).catch(() => toast.error(t('bots.groupChat.timeline.loadEarlierFailed')));
 
-  /** Reads one older page; returns its boundary so 引用 can keep paging toward the original. */
   const loadOlder = async (beforeSequence?: number, rereadOnly = false): Promise<{ messages: BotGroupMessageView[]; nextBefore: number | null } | null> => {
     const base = stateRef.current;
     if (base.kind !== 'ready' || loadingOlderRef.current) return null;
@@ -1630,8 +1503,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (!acceptHistoryPage(nextGroup, base.group.historyRevision)) return null;
       const oldest = nextGroup.pageOldestSequence ?? Math.min(...nextGroup.messages.map(message => message.sequence));
       const nextBefore = nextGroup.hasMoreBefore && oldest && oldest < before ? oldest : null;
-      // The latest page started over meanwhile (more than a page arrived): this page was read
-      // below a timeline that is gone and would sit under the new one with the gap still in it.
       const stillLoaded = (timeline: GroupViewState) => timeline.kind === 'ready'
         && timeline.group.historyRevision === base.group.historyRevision
         && (!anchorId || timeline.group.messages.some(message => message.id === anchorId) || timeline.older.some(message => message.id === anchorId));
@@ -1639,7 +1510,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const element = scrollRef.current;
       const current = stateRef.current;
       const shownFirst = current.kind === 'ready' ? mergeBotGroupMessages(current.older, current.group.messages)[0]?.sequence : undefined;
-      // Only rows that land above the first one move the content; a re-read in place does not.
       const prepends = nextGroup.messages.some((message) => shownFirst === undefined || message.sequence < shownFirst);
       if (element && prepends) prependAnchorRef.current = { height: element.scrollHeight, top: element.scrollTop };
       const newerRefresh = current.kind === 'ready' && current.group !== base.group;
@@ -1649,7 +1519,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
       setState((previous) => {
         if (previous.kind !== 'ready' || !stillLoaded(previous)) return previous;
-        // A newer push refresh wins over an older in-flight pagination request.
         const executionFailures = previous.group === base.group
           ? nextGroup.executionFailures ?? previous.group.executionFailures
           : previous.group.executionFailures;
@@ -1668,7 +1537,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             ? { olderHasMore: nextBefore !== null, olderBeforeSequence: nextBefore } : {}),
         };
       });
-      // A push may have refreshed before these sources were displayed. Reconcile their current state too.
       if (newerRefresh) loadRef.current(nextGroup.messages.map(message => message.id));
       return { messages: nextGroup.messages, nextBefore };
     } catch {
@@ -1680,10 +1548,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  /**
-   * Goes to a quoted message in this group's main timeline, paging back a bounded number
-   * of times. A deleted or unreachable original says so instead of jumping anywhere else.
-   */
   const locateQuoted = async (quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>) => {
     entryScroll.current.settled = true;
     if (locatingRef.current) return;
@@ -1703,12 +1567,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const latest = find(base.group.messages);
     if (latest) { settle(latest); return; }
     locatingRef.current = true;
-    // Push refreshes re-read only the newest page, so an original on an older page may have
-    // changed since it was paged in: re-read its page first and go by what that says.
     const paged = find(base.older);
     if (paged) {
       try {
-        // A failed re-read is not a verified original: stay put rather than jump to a stale copy.
         const read = await loadOlder(paged.sequence + 1, true);
         if (!read || generation !== quoteLocateGeneration.current) return;
         const original = find(read.messages);
@@ -1741,7 +1602,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  // The original is on screen after the render that loaded it: center it, move focus, light it up.
   useEffect(() => {
     if (!jumpTarget) return;
     const target = [...(contentRef.current?.querySelectorAll<HTMLElement>('[data-bot-group-message-id]') ?? [])]
@@ -1751,8 +1611,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setJumpTarget(null);
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
-    // scrollIntoView also scrolls clipped ancestors, pulling the composer upward
-    // when a recent message cannot be centered within the timeline itself.
     const targetRect = target.getBoundingClientRect();
     const scrollRect = scroller.getBoundingClientRect();
     const centeredTop = scroller.scrollTop + targetRect.top - scrollRect.top - scroller.clientTop
@@ -1785,7 +1643,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  /** Stops your own work; owners and admins may choose `all` (bot-group-chat.md §4.4). */
   const stopRound = async (scope?: 'all') => {
     const api = botGroupApi();
     if (!api || stopping) return;
@@ -1800,7 +1657,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  /** 开始 / 不用了 / 继续 / 重试 / 结束分工; main pushes 'plan' and the view re-reads. */
   const runPlanAction = async (action: BotGroupPlanAction, planId: string) => {
     if (planPendingRef.current) return;
     planPendingRef.current = true;
@@ -1859,7 +1715,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  // Stable handlers for the memoized rows; each reads the latest page state through refs.
   const actionsRef = useRef({ locateQuoted, continueRound, runPlanAction, editPlanStep, setAutoContinue });
   actionsRef.current = { locateQuoted, continueRound, runPlanAction, editPlanStep, setAutoContinue };
   const onLocateQuote = useCallback((quote: BotGroupQuoteView) => void actionsRef.current.locateQuoted(quote), []);
@@ -1904,7 +1759,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (state.kind !== 'ready' || handledNotification.current === location.key) return;
     const navigated = previousNavigationKey.current !== location.key;
     previousNavigationKey.current = location.key;
-    // A sidebar group-row click returns from an open topic to the main chat.
     if (!notificationTarget) {
       if (navigated && !location.search) closeThread();
       handledNotification.current = null;
@@ -1946,7 +1800,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [displayRows, firstUnreadId, timelineDay],
   );
   const stepNumbers = useMemo(() => botGroupHandoffStepNumbers(realMessages, planById), [realMessages, planById]);
-  /** Finish time of each done step (1-based) per plan, from the hand-off messages; stable per content. */
   const doneAtCache = useRef(new Map<string, { key: string; value: ReadonlyMap<number, number> }>());
   const planDoneAt = useMemo(() => {
     const byPlan = new Map<string, Map<number, number>>();
@@ -1976,7 +1829,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const member = memberById.get(speaker.botId);
         const runsOn = speaker.executor;
         const deviceName = runsOn && !runsOn.here ? remoteDevices.find(device => device.deviceId === runsOn.deviceId)?.deviceName ?? '' : '';
-        // The group's Cindy runs on another of the requester's computers: its task opens there.
         const target = (speaker.executionId ? workTargets.get(speaker.executionId) : undefined)
           ?? (runsOn && !runsOn.here && runsOn.sessionId ? { sessionId: runsOn.sessionId, deviceId: runsOn.deviceId, deviceName, botId: speaker.botId } : undefined);
         const name = member ? botGroupMemberDisplayName(member) : '';
@@ -2009,9 +1861,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setDragOver(false);
   };
 
-  /** Same drop routing as a task's chat area, minus folder references a group does not have. */
   const dropAttachments = (event: DragEvent) => {
-    // .cindy / .cshare drops belong to the window-level import; only clear the hint.
     if (isGlobalDropIntercepted(event.nativeEvent)) return;
     const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(event.dataTransfer);
     if (ghostMediaUri) {
@@ -2131,7 +1981,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         }}
         onWheel={event => {
           interruptJumpToBottom();
-          // A short timeline can resume following without emitting onScroll.
           if (processScroll.onWheel(event)) acknowledgeSoon();
         }}
         onTouchStart={interruptJumpToBottom}
@@ -2274,7 +2123,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   planDoneAt={message.planId ? planDoneAt.get(message.planId)?.value : undefined}
                   onPlanAction={onPlanAction}
                   onEditStep={onEditStep}
-                  // The choice is the group's on this computer; the open 分工 you started shows it.
                   onPlanAutoContinue={isOpenPlanCard && plan?.autoContinue !== undefined && !group.archived && !group.dissolvedAt
                     ? onPlanAutoContinue : undefined}
                   joinedNames={joinedNamesByMessageId.get(message.id)}
@@ -2304,11 +2152,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
       <div className="relative shrink-0">
-        {/* Keep the shared bubbles mounted and their space reserved while navigation takes the slot. */}
         <div data-group-bottom-bubbles inert={messageNavigationVisible}
           className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
           {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (
-            // Floats over the bottom of the timeline, at the column's right edge (bot-group-chat.md §10).
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
                 <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
@@ -2356,7 +2202,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
       {group.migrationPending && <p role="status" className="px-4 py-2 text-13 text-[var(--text-secondary)]">{t('bots.groupChat.migrationPending')}</p>}
-      {/* Whole-page drop hint, as over a task's chat area; the card repeats it. */}
       {dragOver ? (
         <div
           aria-hidden
@@ -2404,29 +2249,21 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   );
 }
 
-/** Mount the observer with the ready view, after the loading/error early returns. */
 function BotGroupChatMain(props: ComponentProps<'main'>) {
-  // Share the task/private-chat cap, padding and narrow-pane behavior.
   const { containerRef } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH);
   return <main {...props} ref={containerRef} />;
 }
 
-/** Older shares checked before the latest edit, deletion or reset: they may be out of date. */
 function staleBotGroupShares(older: readonly BotGroupMessageView[], version: number | undefined) {
   return older.filter(message => message.threadShare && version !== undefined && (message.threadShare.version ?? 0) < version);
 }
 
-/** One refresh covers all loaded references, including pending sources and attachments. */
 function botGroupShownShares(older: readonly BotGroupMessageView[]) {
   return older.filter(message => message.threadShare).map(message => ({
     id: message.id, messageId: message.threadShare!.messageId, threadRootId: message.threadShare!.threadRootId,
     ...(message.authorBotId ? { sharerId: message.authorBotId } : {}) }));
 }
 
-/**
- * Apply the refreshed older shares. One this refresh could not check that is older than the
- * latest version stops quoting its old text until a later refresh confirms it.
- */
 function patchBotGroupExistingMessages(
   messages: BotGroupMessageView[],
   updates: ReadonlyMap<string, BotGroupMessageView>,

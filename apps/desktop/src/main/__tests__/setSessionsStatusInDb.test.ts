@@ -1,11 +1,3 @@
-/**
- * setSessionsStatusInDb 回归测试。
- *
- * 批量归档/取消归档必须原子:走单个 sessions.setStatus 事务,成功后才逐个广播
- * sessions:patched + 通知 agent-island;事务抛错(任一 id 不存在)时整批回滚,
- * 不能广播任何部分成功的 patch。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,7 +43,6 @@ vi.mock('electron', () => ({
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.webContentsSend } }],
   },
 }));
-// These broadcast fixtures represent mounted, trusted app windows.
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: (w: { isDestroyed: () => boolean }) => !w.isDestroyed(),
@@ -153,7 +144,6 @@ afterEach(async () => {
   configureTaskArchivePlatform(null);
   configureTaskArchiveRuntime(null);
   setSessionRestoreObserver(null);
-  // Finish queued cleanup before removing its hooks or resetting the next test's mocks.
   await queueSessionWorktreeRecycle(async () => {});
   setSessionWorktreeRecycle(null);
   setSessionRuntimeCleanup(null);
@@ -162,10 +152,6 @@ afterEach(async () => {
 });
 
 describe('setSessionsStatusInDb', () => {
-  // Windows DB CI regression (run 46420442789, unit): importing task-management/service.ts
-  // must not register the global restore observer as a module top-level side effect; late
-  // dynamic imports otherwise re-install recordTaskArchiveRestores mid-test after beforeEach
-  // clears it. Binding happens only via configureTaskArchivePlatform and tears down on null.
   it('binds the task-management restore observer only while the platform is configured', async () => {
     h.tx.mockResolvedValueOnce([]);
     await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
@@ -188,8 +174,6 @@ describe('setSessionsStatusInDb', () => {
     expect(h.tx).toHaveBeenCalledTimes(2);
   });
 
-  // #16491: an idle proxy does not prove the execution/supplier runtime stopped.
-  // Run the real batch entry with a remote Worker mapping among ordinary tasks.
   it('rejects an entire archive batch containing a remote Orca Worker proxy before side effects', async () => {
     h.getRemoteWorkerByProxySession.mockImplementation(async id =>
       id === 'worker-proxy' ? { workerId: 'worker', deviceId: 'execution', remoteSessionId: 'remote' } : null);
@@ -212,8 +196,6 @@ describe('setSessionsStatusInDb', () => {
     expect(h.getRemoteWorkerByProxySession).not.toHaveBeenCalled();
   });
 
-  // #13601 (unit): existing batch tests cover idle writes and revoked callers.
-  // One running target must reject the entire batch before any archive side effect.
   it('rejects the whole batch when a target starts running during archive preparation', async () => {
     h.readBindings.mockImplementationOnce(async () => {
       h.isTurnRunning.mockImplementation(id => id === 'running');
@@ -237,8 +219,6 @@ describe('setSessionsStatusInDb', () => {
     }
   });
 
-  // #10310, unit: restored retention introduces an asynchronous boundary before
-  // activation. Revocation at that boundary must prevent the status write.
   it('rechecks authorization after persisting restore retention', async () => {
     let current = true;
     setSessionRestoreObserver(async () => { current = false; });
@@ -249,8 +229,6 @@ describe('setSessionsStatusInDb', () => {
     expect(h.tx).not.toHaveBeenCalled();
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
-  // #6399, unit: existing lifecycle tests do not revoke the admitted input while
-  // route/resource preparation or recycle intent waits. No status write may follow.
   it.each([
     ['archived', 'read'],
     ['active', 'read'],
@@ -419,14 +397,12 @@ describe('setSessionsStatusInDb', () => {
       sessionIds: ['s1', 's2'],
       status: 'active',
     });
-    // 提交后逐个广播
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(2);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 's1',
       patch: { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null },
     });
     expect(h.webContentsSend).toHaveBeenCalledTimes(2);
-    // 返回值是精简后的行(不含 workspaceKind)
     expect(result).toEqual([
       { sessionId: 's1', title: 'T1', workingDir: '/repo', status: 'active' },
       { sessionId: 's2', title: 'T2', workingDir: null, status: 'active' },
@@ -627,8 +603,6 @@ describe('setSessionsStatusInDb', () => {
       expect(h.isSessionStillRemovable).toHaveBeenCalledWith('s1', h.drizzle);
     });
 
-    // The status transaction itself is serialized; the delayed cleanup exits
-    // before acquiring a second lock because the task is no longer removable.
     expect(h.withSendToSessionLock).toHaveBeenCalledTimes(1);
     expect(h.withSendToSessionLock).toHaveBeenCalledWith('s1', expect.any(Function));
     expect(h.closeSession).not.toHaveBeenCalled();
@@ -665,8 +639,6 @@ describe('setSessionsStatusInDb', () => {
   });
 
   it('broadcasts worktree:changed only after the recycle chain finishes', async () => {
-    // renderer 靠这条推送按 sessionId 查询回收后的真实状态；状态 IPC 返回时
-    // store 条目仍可能存在，不能提前发送。
     h.tx.mockResolvedValueOnce([
       {
         sessionId: 's1',
@@ -697,7 +669,6 @@ describe('setSessionsStatusInDb', () => {
       );
     });
 
-    // 回收还没结束 —— 此时只该有 sessions:patched，不能提前报 worktree 已变。
     expect(h.webContentsSend).not.toHaveBeenCalledWith('worktree:changed', expect.anything());
 
     finishRecycle();
@@ -707,7 +678,6 @@ describe('setSessionsStatusInDb', () => {
   });
 
   it('still broadcasts worktree:changed when the recycle chain fails', async () => {
-    // 回收失败时条目仍在 store 里，单条查询拿到「徽标还在」也是真实状态。
     h.tx.mockResolvedValueOnce([
       {
         sessionId: 's1',
@@ -942,7 +912,6 @@ describe('recycleSessionWorktreeForStatusChange', () => {
     await recycleSessionWorktreeForStatusChange('shared', 'archived');
 
     expect(h.closeSession).toHaveBeenCalledWith('owner');
-    // Close errors are caught (.catch(() => undefined)), so owner is still recycled.
     expect(h.recycleWorktreeForRemovedSession).toHaveBeenCalledTimes(2);
     expect(h.recycleWorktreeForRemovedSession).toHaveBeenCalledWith(
       'shared',
