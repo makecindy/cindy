@@ -5153,9 +5153,9 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
-      onRetiredTasksChanged: (ids, status) => {
-        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
-          sessionId, status, patch: { status } });
+      onRetiredTasksChanged: (states) => {
+        for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId: id, status, patch: { status, source } });
       },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
