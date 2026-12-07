@@ -11,7 +11,8 @@ const {
   DEFAULT_GLOBAL_MIRROR_BASE,
   DEFAULT_CN_MIRROR_BASE,
   PINNED_PODS,
-  MARKER,
+  MARKER_START,
+  MARKER_END,
   resolveMirrorBase,
   hasLocalVendorPods,
   trackedPodspecPath,
@@ -27,7 +28,8 @@ const {
     archive: string;
     sha256: string;
   }>;
-  MARKER: string;
+  MARKER_START: string;
+  MARKER_END: string;
   resolveMirrorBase: (env?: Record<string, string | undefined>) => string;
   hasLocalVendorPods: (projectRoot: string) => boolean;
   trackedPodspecPath: (projectRoot: string, podName: string) => string;
@@ -138,7 +140,8 @@ describe('with-onnxruntime-pod-mirror config plugin', () => {
     expect(fs.existsSync(path.join(iosDir, 'onnxruntime-podspecs'))).toBe(false);
 
     const patched = patchPodfile(SAMPLE_PODFILE, 'tracked');
-    expect(patched).toContain(`# ${MARKER}`);
+    expect(patched).toContain(MARKER_START);
+    expect(patched).toContain(MARKER_END);
     expect(patched).toContain(
       "pod 'onnxruntime-c', :podspec => '../modules/cindy-speaker-onnx/ios/podspecs/onnxruntime-c.podspec.json'",
     );
@@ -176,6 +179,54 @@ describe('with-onnxruntime-pod-mirror config plugin', () => {
     expect(patched).toContain(
       "pod 'onnxruntime-objc', :podspec => './onnxruntime-podspecs/onnxruntime-objc.podspec.json'",
     );
+  });
+
+  it('replaces managed Podfile block and cleans stale generated podspecs across incremental mode switches', () => {
+    // 1) vendor-pods -> tracked (e.g. local vendor-pods removed before non-clean prebuild)
+    const fromVendor = patchPodfile(SAMPLE_PODFILE, 'vendor-pods');
+    expect(fromVendor).toContain("pod 'onnxruntime-c', :path => '../vendor-pods/onnxruntime-c'");
+
+    const toTracked = patchPodfile(fromVendor, 'tracked');
+    expect(toTracked).not.toContain('../vendor-pods/onnxruntime-c');
+    expect(toTracked).not.toContain('../vendor-pods/onnxruntime-objc');
+    expect(toTracked).toContain(
+      "pod 'onnxruntime-c', :podspec => '../modules/cindy-speaker-onnx/ios/podspecs/onnxruntime-c.podspec.json'",
+    );
+    expect(toTracked.match(/pod 'onnxruntime-c'/g)).toHaveLength(1);
+    expect(toTracked.match(/pod 'onnxruntime-objc'/g)).toHaveLength(1);
+
+    // 2) tracked (Global) -> generated (CN) -> tracked (Global)
+    const iosDir = makeTempDir('cindy-onnx-ios-switch-');
+    expect(
+      prepareMirroredPodspecs(MOBILE_ROOT, iosDir, { EXPO_PUBLIC_CINDY_AUTH_REGION: 'cn' }).mode,
+    ).toBe('generated');
+    expect(fs.existsSync(path.join(iosDir, 'onnxruntime-podspecs'))).toBe(true);
+
+    const toGenerated = patchPodfile(toTracked, 'generated');
+    expect(toGenerated).toContain(
+      "pod 'onnxruntime-c', :podspec => './onnxruntime-podspecs/onnxruntime-c.podspec.json'",
+    );
+    expect(toGenerated).not.toContain('../modules/cindy-speaker-onnx/ios/podspecs');
+
+    expect(prepareMirroredPodspecs(MOBILE_ROOT, iosDir, {}).mode).toBe('tracked');
+    expect(fs.existsSync(path.join(iosDir, 'onnxruntime-podspecs'))).toBe(false);
+
+    const backToTracked = patchPodfile(toGenerated, 'tracked');
+    expect(backToTracked).toBe(toTracked);
+
+    // 3) Legacy personal-build appended fallback block is replaced instead of duplicated
+    const withLegacyPersonalFallback =
+      SAMPLE_PODFILE +
+      "\n# Local fallback for the pinned onnxruntime archive when its upstream URL is unavailable.\n" +
+      "pod 'onnxruntime-c', :path => '../vendor-pods/onnxruntime-c'\n" +
+      "pod 'onnxruntime-objc', :path => '../vendor-pods/onnxruntime-objc'\n";
+    const migrated = patchPodfile(withLegacyPersonalFallback, 'tracked');
+    expect(migrated).not.toContain('../vendor-pods/onnxruntime-c');
+    expect(migrated).toContain(
+      "pod 'onnxruntime-c', :podspec => '../modules/cindy-speaker-onnx/ios/podspecs/onnxruntime-c.podspec.json'",
+    );
+    expect(migrated.match(/pod 'onnxruntime-c'/g)).toHaveLength(1);
+    expect(migrated.match(/pod 'onnxruntime-objc'/g)).toHaveLength(1);
   });
 
   it('prefers local vendor-pods when both podspecs are present', () => {

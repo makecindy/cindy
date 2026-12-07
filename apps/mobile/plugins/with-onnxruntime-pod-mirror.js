@@ -14,6 +14,8 @@ const DEFAULT_CN_MIRROR_BASE =
 const TRACKED_PODSPEC_REL_DIR = '../modules/cindy-speaker-onnx/ios/podspecs';
 const GENERATED_PODSPEC_DIR = 'onnxruntime-podspecs';
 const MARKER = 'cindy-onnxruntime-pod-mirror-v1';
+const MARKER_START = `# ${MARKER}:start`;
+const MARKER_END = `# ${MARKER}:end`;
 
 const PINNED_PODS = Object.freeze([
   Object.freeze({
@@ -98,8 +100,16 @@ function loadPinnedPodspec(projectRoot, pod) {
   return parsed;
 }
 
+function removeGeneratedPodspecDir(platformProjectRoot) {
+  const outDir = path.join(platformProjectRoot, GENERATED_PODSPEC_DIR);
+  if (fs.existsSync(outDir)) {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
 function prepareMirroredPodspecs(projectRoot, platformProjectRoot, env = process.env) {
   if (hasLocalVendorPods(projectRoot)) {
+    removeGeneratedPodspecDir(platformProjectRoot);
     return { mode: 'vendor-pods' };
   }
   const mirrorBase = resolveMirrorBase(env);
@@ -108,6 +118,7 @@ function prepareMirroredPodspecs(projectRoot, platformProjectRoot, env = process
     spec: loadPinnedPodspec(projectRoot, pod),
   }));
   if (mirrorBase === DEFAULT_GLOBAL_MIRROR_BASE) {
+    removeGeneratedPodspecDir(platformProjectRoot);
     return { mode: 'tracked', mirrorBase };
   }
   const outDir = path.join(platformProjectRoot, GENERATED_PODSPEC_DIR);
@@ -143,22 +154,46 @@ function buildPodLines(mode) {
   );
 }
 
+function buildManagedBlock(mode, indent = '  ') {
+  return [MARKER_START, ...buildPodLines(mode), MARKER_END]
+    .map((line) => `${indent}${line}`)
+    .join('\n');
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// 移除个人交付脚本 appendLocalOnnxPodFallback 追加的旧本地回退块，
+// 避免在增量 prebuild（如 sim-rebuild.mjs）切换模式或删除 vendor-pods 后产生重复或悬空声明。
+const LEGACY_PERSONAL_FALLBACK_RE =
+  /\n?# Local fallback for the pinned onnxruntime archive when its upstream URL is unavailable\.\n[ \t]*pod 'onnxruntime-c', :path => '\.\.\/vendor-pods\/onnxruntime-c'\n[ \t]*pod 'onnxruntime-objc', :path => '\.\.\/vendor-pods\/onnxruntime-objc'\n?/g;
+
+const MANAGED_BLOCK_RE = new RegExp(
+  `([ \\t]*)${escapeRegExp(MARKER_START)}[\\s\\S]*?${escapeRegExp(MARKER_END)}`,
+);
+
 function patchPodfile(source, mode) {
-  if (
-    source.includes(`# ${MARKER}`) ||
-    (source.includes('../vendor-pods/onnxruntime-c') &&
-      source.includes('../vendor-pods/onnxruntime-objc'))
-  ) {
-    return source;
+  const cleaned = source.replace(LEGACY_PERSONAL_FALLBACK_RE, '\n');
+
+  if (MANAGED_BLOCK_RE.test(cleaned)) {
+    return cleaned.replace(MANAGED_BLOCK_RE, (_, indent) =>
+      buildManagedBlock(mode, indent),
+    );
   }
-  if (!source.includes('use_expo_modules!')) {
+
+  const hookMatch = /^([ \t]*)use_expo_modules!/m.exec(cleaned);
+  if (!hookMatch) {
     throw new Error(
       'with-onnxruntime-pod-mirror: Podfile missing use_expo_modules! hook',
     );
   }
-  const lines = buildPodLines(mode);
-  const block = [`# ${MARKER}`, ...lines].map((line) => `  ${line}`).join('\n');
-  return source.replace(/use_expo_modules!/, `use_expo_modules!\n${block}`);
+  const indent = hookMatch[1] || '  ';
+  const block = buildManagedBlock(mode, indent);
+  return cleaned.replace(
+    /^([ \t]*)use_expo_modules!/m,
+    `$1use_expo_modules!\n${block}`,
+  );
 }
 
 function withOnnxruntimePodMirror(config) {
@@ -197,6 +232,8 @@ module.exports.__testing = {
   DEFAULT_CN_MIRROR_BASE,
   PINNED_PODS,
   MARKER,
+  MARKER_START,
+  MARKER_END,
   normalizeHttpsBaseUrl,
   resolveMirrorBase,
   hasLocalVendorPods,
@@ -204,5 +241,6 @@ module.exports.__testing = {
   loadPinnedPodspec,
   prepareMirroredPodspecs,
   buildPodLines,
+  buildManagedBlock,
   patchPodfile,
 };
