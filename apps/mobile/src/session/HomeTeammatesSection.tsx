@@ -1,3 +1,4 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
@@ -12,7 +13,7 @@ import { useTeammateStatus, useRosterActivities, teammateAttention } from './use
  * 再由本段重新提供。
  */
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
@@ -347,7 +348,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       actionTestID="home.teammatesSettings"
     >
       <View style={styles.header}>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed, disabled: !!search }} disabled={!!search}
+        <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: !collapsed, disabled: !!search }} disabled={!!search}
           accessibilityActions={hasOptions ? [{ name: 'options', label: t('session.row.moreOptions') }] : undefined}
           onAccessibilityAction={hasOptions ? (event) => {
             if (event.nativeEvent.actionName === 'options') openOptions();
@@ -357,21 +358,21 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
-          style={({ pressed }) => [list.projectRow, styles.headerToggle, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesHeader">
+          rowStyle={[list.projectRow, styles.headerToggle]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
           {collapsed
             ? <ChevronRight color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />}
           <Text style={list.projectTitle} numberOfLines={1}>{title}</Text>
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
           {summaryOnHeader && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
-        </Pressable>
+        </HomeReadingRow>
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? null : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={press}
-      style={({ pressed }) => [styles.addRow, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesAdd">
+    {headerOnly ? null : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+      rowStyle={styles.addRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesAdd">
       <View style={[styles.addCircle, styles.addCircleRow]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
       <Text style={styles.addText} numberOfLines={1}>{t('devices.companions.createTeammate')}</Text>
-    </Pressable>)}</DisclosureItem> : null)
+    </HomeReadingRow>)}</DisclosureItem> : null)
       : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
@@ -379,29 +380,29 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             connected={entry.kind === 'bot' ? (roster.connectionState ? roster.connectionState(entry.row.host) : roster.isOnline(entry.row.host)) : null}
             quiet={entry.kind === 'bot' && quietPresence(entry.row)}
             onPress={() => entry.kind === 'group' ? openGroup(entry.row) : openTeammate(entry.row)} />)}
-          {create((press, label) => <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={press}
-            style={({ pressed }) => [styles.cell, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesStripCreate">
+          {create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+            rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesStripCreate">
             <View style={[styles.addCircle, styles.addCircleStrip]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
             <View style={styles.cellNameSpace} />
-          </Pressable>)}
+          </HomeReadingRow>)}
         </ScrollView>
       </DisclosureItem>
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
         {hasMore && showAll ? <DisclosureItem exit>{extra.map(entry => renderRow(entry, false))}</DisclosureItem> : null}
-        {hasMore ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }}
+        {hasMore ? <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: showAll }}
           accessibilityLabel={showAll ? t('devices.companions.section.showLess') : [
             t('devices.companions.section.showAllA11y', { count: entries.length }), attentionLabel,
           ].filter(Boolean).join(', ')}
           onPress={() => runDisclosure(() => setShowAll(value => !value))} onPressIn={prepareDisclosure}
-          style={({ pressed }) => [styles.moreRow, pressed && mobileInteractionStyles.pressed]} testID="home.teammatesShowAll">
+          rowStyle={styles.moreRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesShowAll">
           <Text style={styles.moreText} numberOfLines={1}>{t(showAll ? 'devices.companions.section.showLess' : 'devices.companions.section.showAll')}</Text>
           {showAll ? null : <Text style={styles.moreCount} numberOfLines={1}>{entries.length}</Text>}
           {!showAll && attentionLabel ? <View style={attentionStyle} testID="home.teammatesMoreAttention" /> : null}
           {showAll
             ? <ChevronUp color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
-        </Pressable> : null}
+        </HomeReadingRow> : null}
       </DisclosureItem>}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
@@ -497,9 +498,9 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const dimmed = connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <Pressable accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false }}
+  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
-    onPress={onPress} style={({ pressed }) => [styles.cell, pressed && mobileInteractionStyles.pressed]}
+    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
@@ -508,7 +509,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
       <TeammateStatusDot status={status} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
-  </Pressable>;
+  </HomeReadingRow>;
 });
 
 function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellProps) {
@@ -530,9 +531,9 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
   const status = resolveTeammateStatus({ online, unread, working, activities: [activity] });
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <Pressable accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online }}
+  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
-    onPress={onPress} style={({ pressed }) => [styles.cell, pressed && mobileInteractionStyles.pressed]}
+    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
@@ -545,7 +546,7 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
       <TeammateStatusDot status={status} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
-  </Pressable>;
+  </HomeReadingRow>;
 }
 
 function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteResourceHostTarget[]): boolean {

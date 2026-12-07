@@ -79,7 +79,7 @@ export function SimpleStackHeader({
   scrollEdge?: boolean;
   wallpaper?: WallpaperChoice;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeNativeTitleStyles);
 
@@ -106,7 +106,8 @@ export function SimpleStackHeader({
         headerShown: true,
         headerShadowVisible: false,
         headerBackVisible: false,
-        headerStyle: { backgroundColor: scrollEdge ? "transparent" : colors.surface },
+        headerStyle: { backgroundColor: scrollEdge ? navigationSurface?.backgroundColor ?? "transparent" : colors.surface },
+        headerBlurEffect: scrollEdge && navigationSurface ? (mode === 'dark' ? 'systemMaterialDark' : 'systemMaterialLight') : undefined,
         headerTransparent: scrollEdge,
         scrollEdgeEffects: scrollEdge
           ? { bottom: "soft", left: "hidden", right: "hidden", top: "soft" }

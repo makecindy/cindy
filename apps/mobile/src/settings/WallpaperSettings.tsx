@@ -9,8 +9,6 @@ import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { NativePullDownMenu, SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges, usesNativePullDownMenu } from '@/platform/chrome';
 import { ActionInfoRow, SettingsCardFill, SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { iconSize, radius, spacing, useTheme } from '@/theme';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
@@ -46,7 +44,6 @@ export function WallpaperSettings({
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
   const router = useRouter();
-  const headerHeight = useOptionalHeaderHeight();
   const row = useSettingsRowStyles();
   const isBuddyMode = Boolean(companionKey);
   useFocusedCompanionWallpaper(companionKey);
@@ -218,7 +215,6 @@ export function WallpaperSettings({
         </SettingsGroup>}
       </SettingsCardFill.Provider>
     </ScrollView>
-    {backdropActive && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
   </SafeAreaView>;
 }
 

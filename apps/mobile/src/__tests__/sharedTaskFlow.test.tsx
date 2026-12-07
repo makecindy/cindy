@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { parseSharedTaskInvitation, sharedTaskHostPeer } from '@cindy/device-link';
 import { writeClipboardText } from '@/session/messageActions';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -34,7 +34,11 @@ vi.mock('lucide-react-native', () => ({ Check: () => null, Laptop: () => null, L
 vi.mock('@/device-link/accessRevoked', () => ({ markDeviceAccessRevoked: h.revoked }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
-  return { Stack: { Screen: () => null }, useLocalSearchParams: () => h.params, useRouter: () => h.router, useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) };
+  return { Stack: {
+    Screen: ({ options }: { options?: { headerStyle?: { backgroundColor?: string }; headerBlurEffect?: string } }) =>
+      createElement('header', { 'data-native-fill': options?.headerStyle?.backgroundColor, 'data-material': options?.headerBlurEffect }),
+    Toolbar: Object.assign(() => null, { Button: () => null }),
+  }, useLocalSearchParams: () => h.params, useRouter: () => h.router, useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, accountGeneration: h.generation, user: { name: 'Account Guest' } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
@@ -74,7 +78,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowEmptyState: ({ title, copy, children }: { title: string; copy: string; children?: ReactNode }) => createElement('section', null, title, copy, children),
 }));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({ SimpleStackHeader: ({ title, onBack }: { title: string; onBack(): void }) => createElement('header', null, title, createElement('button', { onClick: onBack }, 'back')), simpleScreenSafeAreaEdges: () => [], simpleScrollInsetProps: {}, simpleScrollScreenSafeAreaEdges: () => [] }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }),
+vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }),
   useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[h.mode]) }));
 vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(),
@@ -111,6 +115,25 @@ beforeEach(() => {
   element = document.createElement('div'); root = createRoot(element);
 });
 afterEach(async () => { await act(async () => root.unmount()); clearSharedTaskInvitationIntent(); setMobileDebugSink(undefined); vi.useRealTimers(); });
+it.each(['dark', 'light'] as const)('backs the native shared-task title over artwork in %s mode', async mode => {
+  const header = await vi.importActual<typeof import('@/platform/chrome/SimpleStackHeader')>('@/platform/chrome/SimpleStackHeader');
+  const live = vi.spyOn(await import('@/platform/chrome/SimpleStackHeader'), 'SimpleStackHeader').mockImplementation(header.SimpleStackHeader);
+  onTestFinished(() => { live.mockRestore(); });
+  Platform.OS = 'ios'; h.mode = mode; h.params = { mode: 'manage' };
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const bar = element.querySelector('header[data-native-fill]')!;
+    expect(bar.getAttribute('data-native-fill')).toBe(selected === 'none' ? 'transparent' :
+      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+    expect(bar.getAttribute('data-material')).toBe(selected === 'none' ? null : mode === 'dark' ? 'systemMaterialDark' : 'systemMaterialLight');
+    if (selected !== 'none') {
+      const frame = mode === 'dark' ? '#ffffff' : '#000000';
+      expect(contrastRatio(palettes[mode].textPrimary, compositeFill(bar.getAttribute('data-native-fill')!, frame))).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
 // Exercise the real management route, including tab selection and the uncovered area outside its content.
 it.each(['dark', 'light'] as const)('backs Android shared-task management content in %s mode', async mode => {
   h.mode = mode; h.params = { mode: 'manage' };

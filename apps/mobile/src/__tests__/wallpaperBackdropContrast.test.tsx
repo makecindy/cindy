@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import Module from 'node:module';
 import { render } from '@testing-library/react';
-import { type ReactNode, useEffect } from 'react';
+import { type ReactNode, useEffect, useImperativeHandle } from 'react';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
@@ -13,7 +13,7 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { contrastRatio, compositeColor, compositeFill } from './wallpaperContrast';
 
-const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', localTopInset: 0, pressed: false }));
+const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', localTopInset: 0, windowY: 0, pressed: false }));
 vi.mock('@/theme/ThemeProvider', () => ({ useTheme: () => ({ mode: theme.mode, colors: palettes[theme.mode] }) }));
 vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'),
@@ -32,7 +32,7 @@ vi.mock('@/components/AppText', () => ({
 vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => {} }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
-  useAdaptiveWindow: () => ({ width: 390, height: 844 }),
+  useAdaptiveWindow: () => ({ width: 390, height: 844, insets: { top: 28 } }),
   PaneViewportProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('@/session/ResidentHomeList', () => ({
@@ -47,7 +47,8 @@ vi.mock('react-native', () => ({
   },
   Platform: { get OS() { return theme.os; } },
   StyleSheet: { absoluteFill: {}, create: (styles: object) => styles }, Image: () => <div data-image />,
-  View: ({ style, children, onLayout, testID }: any) => {
+  View: ({ ref, style, children, onLayout, testID }: any) => {
+    useImperativeHandle(ref, () => ({ measureInWindow: (read: (x: number, y: number) => void) => read(0, theme.windowY) }), []);
     useEffect(() => { onLayout?.({ nativeEvent: { layout: { width: 390, height: 844 } } }); }, [onLayout]);
     const props = Object.assign({}, ...[style].flat());
     return <div data-testid={testID} data-height={props.height} data-color={props.backgroundColor} data-opacity={props.opacity}>{children}</div>;
@@ -55,7 +56,8 @@ vi.mock('react-native', () => ({
 }));
 
 function MockLocalInsets({ onChange, children }: { onChange: (event: { insets: { top: number } }) => void; children: ReactNode }) {
-  useEffect(() => { onChange({ insets: { top: theme.localTopInset } }); }, [onChange]);
+  const top = theme.localTopInset;
+  useEffect(() => { onChange({ insets: { top } }); }, [onChange, top]);
   return <div>{children}</div>;
 }
 
@@ -151,6 +153,29 @@ it.each(['dark', 'light'] as const)('protects only the status-bar overlap of the
   } finally {
     theme.localTopInset = 0;
     view.unmount();
+  }
+});
+
+// UIKit can include its navigation bar in a local safe inset. Only the window status bar needs backing here.
+it.each(['dark', 'light'] as const)('clips the iPad status backing to actual window overlap in %s mode', mode => {
+  theme.os = 'ios'; theme.mode = mode;
+  const scene = (visibility: number) => <WallpaperBackdrop choice={{ selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur: 0 } }} />;
+  const view = render(scene(0));
+  try {
+    for (const [y, localInset, overlap] of [[0, 76, 28], [16, 60, 12], [40, 36, 0], [0, 0, 0]] as const) {
+      theme.windowY = y; theme.localTopInset = localInset;
+      view.rerender(scene(0));
+      view.rerender(scene(100));
+      const bar = view.queryByTestId('wallpaper.statusBar');
+      expect(bar?.dataset.height ?? '0').toBe(String(overlap));
+      if (bar) {
+        const icon = mode === 'dark' ? '#ffffff' : '#000000';
+        expect(contrastRatio(icon, compositeFill(bar.dataset.color, icon))).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(view.container.querySelector('[data-opacity]')?.getAttribute('data-opacity')).toBe('0');
+    }
+  } finally {
+    view.unmount(); theme.os = 'android'; theme.localTopInset = 0; theme.windowY = 0;
   }
 });
 

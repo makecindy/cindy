@@ -1,7 +1,5 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
@@ -122,7 +120,6 @@ export default function SettingsScreen() {
   const { colors, mode, preference: themePreference } = useTheme();
   const appWallpaper = useAppWallpaper();
   const { selected: wallpaper, appearance } = appWallpaper;
-  const headerHeight = useOptionalHeaderHeight();
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
@@ -617,7 +614,6 @@ export default function SettingsScreen() {
         {homeContent}
       </ScrollView>
       </SettingsCardFill.Provider>
-      {wallpaper !== 'none' && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
       {sheets}
     </SafeAreaView>
   );
