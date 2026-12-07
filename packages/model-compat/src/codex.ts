@@ -6,11 +6,6 @@ import { createResponsesCustomToolFunctionAdapter, type ResponsesCustomToolFunct
 import { chainResponseTransforms } from './cindy/responses-null-array-repair';
 import { createResponsesCompatibilityAdapter } from './responses';
 
-/** Codex's code-mode contract includes Cindy's helper names and collision-safe aliases.
- * Keep that conversion ahead of upstream generic custom/namespace/tool-search lowering,
- * and restore in reverse order. This adapter is selected only for Responses routes whose
- * actual routing descriptor declares that Codex custom tools are unsupported.
- */
 export function createCodexResponsesCompatibilityAdapter(options: ResponsesCustomToolFunctionAdapterOptions = {}) {
   const codeMode = createResponsesCustomToolFunctionAdapter(['exec'], options);
   const makeUpstream = (lowerNamespaces: boolean) => createResponsesCompatibilityAdapter({
@@ -24,8 +19,6 @@ export function createCodexResponsesCompatibilityAdapter(options: ResponsesCusto
   const selected = new Map<number, { adapter: typeof generic; at: number }>();
   return {
     adaptRequest(body: unknown, requestId: number, route?: CompatibilityRoute, lowerNamespaces = false): unknown | null {
-      // The host supplies namespace support from the effective route, independently of
-      // custom-tool support. A familiar model name is not a routing capability.
       codeMode.releaseResponse(requestId);
       selected.get(requestId)?.adapter.releaseResponse(requestId);
       selected.delete(requestId);

@@ -1,4 +1,3 @@
-/** Real-process acceptance; separate from the unit suite. Never uses a real profile. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -43,7 +42,6 @@ async function attachFromShortLivedLauncher() {
     args: releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
       : ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'],
     cwd: releaseDir ? profile : appDir };
-  // A real launcher exits completely; no parent object can keep its child alive.
   const child = spawn(process.execPath, ['--input-type=module', '-e',
     'const {ensureBackgroundHost}=await import(process.argv[1]); console.log(JSON.stringify(await ensureBackgroundHost(JSON.parse(process.argv[2]))));',
     new URL('../src/background.mjs', import.meta.url).href, JSON.stringify(options)],
@@ -91,12 +89,6 @@ function launch({ profile: dataDir = profile, env: childEnv = env } = {}) {
   listening.catch(() => undefined);
   return { child, exit, listening };
 }
-// Test value (integration): start the real Linux serve CLI for a freshly signed-in
-// profile and observe authenticated readiness. #14827 field acceptance found two
-// missing keyring application arguments: first owner discovery and provider route
-// store setup. The existing locked-owner test explicitly names the owner, and its
-// secret-tool always returns one key. Here a profile has no owner DB, and the
-// default and custom application names return different keys and record lookups.
 async function checkKeyringStartup() {
   const bin = path.join(profile, 'fixture-bin');
   const ca = path.join(profile, 'fixture-ca.pem');
@@ -120,7 +112,6 @@ esac
   const accessToken = 'synthetic-lifecycle-access';
   const refreshToken = 'synthetic-lifecycle-refresh';
   const keyFile = path.join(profile, 'fixture-key.pem');
-  // This helper runs before any tracked Host process. Bound the wait even if it ignores SIGTERM.
   await promisify(execFile)('openssl', [
     'req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
     '-keyout', keyFile, '-out', ca, '-subj', '/CN=localhost',
@@ -216,8 +207,6 @@ try {
   assert.equal(endpoint.pid, first.child.pid);
   assert.equal((await readHostProcessStatus(profile)).running, true);
   if (releaseDir) {
-    // A copied release must serve its compiled adapter without esbuild, tsx,
-    // a development cwd, or a neighboring Desktop renderer directory.
     const shim = await fetch(`${endpoint.baseUrl}/shim.js`);
     assert.equal(shim.status, 200);
     assert.match(shim.headers.get('content-type'), /javascript/);
@@ -233,7 +222,6 @@ try {
   assert.equal((await first.exit).code, 0);
   assert.equal(readHostEndpoint(profile), null);
   assert.deepEqual(await readHostProcessStatus(profile), { running: false });
-  // The operating-system lease must be reusable after an orderly stop.
   beginStage('replacement');
   const replacement = launch();
   await replacement.listening;
@@ -245,7 +233,6 @@ try {
   background = await attachFromShortLivedLauncher();
   assert.equal(background.started, true);
   assert.equal((await readHostProcessStatus(profile)).instanceId, background.instanceId);
-  // New launcher (possibly from a new source checkout) reuses the live backend.
   beginStage('reattach');
   const reattached = await attachFromShortLivedLauncher();
   assert.equal(reattached.started, false);
@@ -264,8 +251,6 @@ try {
     ? Promise.resolve() : once(child, 'exit'));
   for (const child of remaining) child.kill('SIGTERM');
   await Promise.all(exits);
-  // A detached child can have published its endpoint before the launcher fails
-  // to return its receipt. The private fixture profile remains the authority.
   if (background || readHostEndpoint(profile)) await stopBackground();
   await fs.rm(profile, { recursive: true, force: true });
 }

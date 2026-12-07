@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// #16314: drive the Review opener, maximize control and sidebar shortcut; the
-// plugin preference tests do not exercise a built-in tab or the sidebar width.
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';

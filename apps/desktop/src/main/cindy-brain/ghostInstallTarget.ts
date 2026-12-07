@@ -36,7 +36,6 @@ export function ghostInstallTargetContext(
   };
 }
 
-/** Local authoring can target root or the current organization, never another organization. */
 export function resolveForgeInstallTarget(
   ghosts: InstalledGhost[],
   ghostId: string,
@@ -70,8 +69,6 @@ export function resolveForgeInstallTarget(
       throwIpcError('PRECONDITION_FAILED', '目标插件已变化或不属于当前身份，请重新选择');
     return { namespace: installed.namespace!, installed };
   }
-  // A login's organization is not the provenance of a local package. New
-  // installs default to local; organization installs require an explicit target.
   const namespace = options.namespace === undefined ? LOCAL_PLUGIN_NAMESPACE : options.namespace;
   const installed = permitted.find((g) => g.namespace === namespace);
   if (options.installCopy === true) {

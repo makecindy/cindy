@@ -28,7 +28,6 @@ import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import { applyDeviceRename } from '@/features/device-link/useDeviceLinkDeviceList';
 import { buildSidebarDeviceIndex } from '@/features/cc-agent/lib/sidebarDeviceGrouping';
 
-/** 构造最小设备视图(只填 buildSwitcherDevices 关心的字段)。 */
 function mkDevice(
   deviceId: string,
   over: Partial<DeviceLinkDeviceView> = {},
@@ -48,7 +47,6 @@ function mkDevice(
   };
 }
 
-/** 构造最小会话对象(只填本测试关心的字段)。 */
 function mkSession(id: string, deviceLinkDeviceId?: string): Session {
   return { id, status: 'active', deviceLinkDeviceId } as unknown as Session;
 }
@@ -67,9 +65,6 @@ describe('selectVisibleSessions', () => {
   const local = [mkSession('l1'), mkSession('l2')];
   const remote = [mkSession('r1', 'dev-a'), mkSession('r2', 'dev-a'), mkSession('r3', 'dev-b')];
 
-  // Unit, #6529: side-chat details enter the mirror for full-page navigation.
-  // Extend the existing companion fixture: ordinary pickers must still hide
-  // both local and remote attached tasks in every device-selection mode.
   it.each<{ selection: MachineSelection; expected: string[] }>([
     { selection: MACHINE_ALL, expected: ['l1', 'l2', 'r1', 'r2', 'r3'] },
     { selection: [MACHINE_LOCAL], expected: ['l1', 'l2'] },
@@ -170,7 +165,6 @@ describe('normalizeSelectedMachineId', () => {
     expect(normalizeSelectedMachineId(['dev-a', 'dev-c'], ['dev-a', 'dev-b'])).toEqual(['dev-a']);
     expect(normalizeSelectedMachineId(['dev-c'], ['dev-a', 'dev-b'])).toBe(MACHINE_ALL);
     expect(normalizeSelectedMachineId(['dev-a'], [])).toBe(MACHINE_ALL);
-    // 本机不受设备列表影响:裁掉设备后仍剩本机 → 保留。
     expect(normalizeSelectedMachineId([MACHINE_LOCAL, 'dev-c'], [])).toEqual([MACHINE_LOCAL]);
   });
 
@@ -194,8 +188,6 @@ describe('断网后远端选择的逃生路径', () => {
   });
 
   it('目录不可用但仍记着远端选择时,旧逃生 helper 仍为真;菜单是否画设备列表另看 devices.length', () => {
-    // shouldShowMachineSwitcher 仍给其它调用方用。范围标题恒在后,MachineSwitcherMenu
-    // 不再拿它决定要不要画「所有 / 本机」——目录空了只留远程连接设置。
     expect(shouldShowMachineSwitcher(['dev-a'], [])).toBe(true);
     expect(shouldShowMachineSwitcher([MACHINE_LOCAL], [])).toBe(false);
     expect(shouldShowMachineSwitcher(MACHINE_ALL, [])).toBe(false);
@@ -241,24 +233,20 @@ describe('toggleMachineSelection(菜单多选点选)', () => {
   });
 
   it('隐藏半保留:勾选集中暂时不可选的设备不因无关点选被冲掉(codex P2)', () => {
-    // dev-offline 不在可选集(离线/未加载),点选 dev-a 后仍留在勾选集里。
     expect(toggleMachineSelection([MACHINE_LOCAL, 'dev-offline'], 'dev-a', selectable)).toEqual([
       MACHINE_LOCAL,
       'dev-a',
       'dev-offline',
     ]);
-    // 取消可见项同样不动隐藏半。
     expect(
       toggleMachineSelection([MACHINE_LOCAL, 'dev-a', 'dev-offline'], 'dev-a', selectable),
     ).toEqual([MACHINE_LOCAL, 'dev-offline']);
   });
 
   it('隐藏半的两个收敛例外:可见半清空 → 回落「所有」;可见半勾满 → 收敛「所有」', () => {
-    // 可见半只剩 local,取消它 → 视觉上清空 → 回落「所有」(隐藏半一并放下,「所有」已覆盖)。
     expect(toggleMachineSelection([MACHINE_LOCAL, 'dev-offline'], MACHINE_LOCAL, selectable)).toBe(
       MACHINE_ALL,
     );
-    // 可见半勾满本机 + 全部可选设备 → 收敛「所有」。
     expect(
       toggleMachineSelection([MACHINE_LOCAL, 'dev-a', 'dev-offline'], 'dev-b', selectable),
     ).toBe(MACHINE_ALL);
@@ -305,8 +293,6 @@ describe('机器选择持久化(serialize / parse 往返)', () => {
 });
 
 describe('buildSwitcherDevices', () => {
-  // App routing, unit: a stale synced/rejected shard must not put a controller App
-  // back into the computer switcher. Existing cases excluded only mobile platforms.
   it.each(['cindy-friend', 'other-app'])('excludes app=%s even with cached projects or a rejected row', app => {
     expect(buildSwitcherDevices({ fullList: [mkDevice('friend', { app, platform: 'darwin' })],
       syncedDevices: [{ deviceId: 'friend', deviceName: 'Mac', sessionCount: 1, connected: true }],
@@ -362,7 +348,6 @@ describe('buildSwitcherDevices', () => {
     const result = buildSwitcherDevices({
       fullList: [mkDevice('dev-x')],
       syncedDevices: [],
-      // dev-x 仍在线可控,但被拒优先 → rejected 而非 connecting。
       revoked: new Set(['dev-x']),
     });
     expect(result).toEqual([
@@ -373,14 +358,13 @@ describe('buildSwitcherDevices', () => {
   it('按名字稳定排序,与连接状态无关(状态只决定显示、不决定位置)', () => {
     const result = buildSwitcherDevices({
       fullList: [
-        mkDevice('dev-z', { name: 'Zeta' }), // connected
-        mkDevice('dev-a', { name: 'Alpha' }), // rejected
-        mkDevice('dev-m', { name: 'Mike' }), // connecting
+        mkDevice('dev-z', { name: 'Zeta' }),
+        mkDevice('dev-a', { name: 'Alpha' }),
+        mkDevice('dev-m', { name: 'Mike' }),
       ],
       syncedDevices: [{ deviceId: 'dev-z', deviceName: 'Zeta', sessionCount: 0, connected: true }],
       revoked: new Set(['dev-a']),
     });
-    // 名字序 Alpha < Mike < Zeta;若按状态(connected→connecting→rejected)会是 Zeta,Mike,Alpha。
     expect(result.map((d) => [d.name, d.status])).toEqual([
       ['Alpha', 'rejected'],
       ['Mike', 'connecting'],
@@ -475,7 +459,6 @@ describe('sidebar device grouping across disconnection', () => {
         revoked: new Set(['rejected']),
       }),
     );
-    // connecting 只是「还没同步」,不是「设备不在」:设备目录说它在线,侧栏就按在线画。
     expect([...index]).toEqual([['connecting', { name: 'CONNECTING', online: true }]]);
   });
 
@@ -487,7 +470,6 @@ describe('sidebar device grouping across disconnection', () => {
           mkDevice('offline-cached', { online: false }),
         ],
         syncedDevices: [
-          // 断线缓存:分片还在,设备已经离线。
           { deviceId: 'offline-cached', deviceName: '', sessionCount: 2, connected: false },
         ],
         revoked: new Set(),
@@ -500,7 +482,6 @@ describe('sidebar device grouping across disconnection', () => {
   });
 
   it('presence 不受本机「是否允许控这台设备」的本地偏好影响 (#9329)', () => {
-    // controlEnabled 只是本机偏好:关掉它不该把这台明明在线的设备说成离线。
     const index = buildSidebarDeviceIndex(
       buildSwitcherDevices({
         fullList: [mkDevice('not-controllable', { controlEnabled: false })],
@@ -538,7 +519,7 @@ describe('compareDevicesByName（切换栏与设置共用,稳定身份排序）'
         .sort(compareDevicesByName)
         .map((d) => d.deviceId),
     ).toEqual([
-      'a1', // alpha + deviceId 兜底(a1 < a2)
+      'a1',
       'a2',
       'm',
       'z',
@@ -560,7 +541,7 @@ describe('selectableDeviceIds', () => {
 
 describe('normalizeSelectedMachineId 配合可选中集(连接中可保留,被拒回落)', () => {
   it('勾选的连接中设备保留;被拒 / 消失的设备被裁掉,裁空回落「所有」', () => {
-    const selectable = ['connected-1', 'connecting-1']; // 不含被拒 / 已消失
+    const selectable = ['connected-1', 'connecting-1'];
     const raw = ['connecting-1'];
     expect(normalizeSelectedMachineId(raw, selectable)).toBe(raw);
     expect(normalizeSelectedMachineId(['rejected-1'], selectable)).toBe(MACHINE_ALL);
@@ -833,7 +814,7 @@ describe('getSelectedMachinePlaceholder', () => {
     };
 
     try {
-      expect(placeholder(false)).toBeNull(); // 无分片的离线设备沿用原范围回落。
+      expect(placeholder(false)).toBeNull();
       remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', []);
       expect(placeholder(true)).toBeNull();
 
@@ -914,7 +895,6 @@ describe('remoteProjectsStore.getDeviceList', () => {
   it('会话内容变化但设备数/名/数量不变 → 引用稳定(不触发切换栏重渲染)', () => {
     remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', [mkSession('s1'), mkSession('s2')]);
     const ref1 = remoteProjectsStore.getDeviceList();
-    // 同设备、同名、同数量,但会话 id 不同 → recompute 运行,但设备摘要无变化。
     remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', [mkSession('s1x'), mkSession('s2x')]);
     expect(remoteProjectsStore.getDeviceList()).toBe(ref1);
   });
@@ -943,14 +923,13 @@ describe('applyDeviceRename(切换栏全量设备就地改名)', () => {
 
   it('改中目标设备 → 新数组,目标名更新,其它设备原对象保持', () => {
     const next = applyDeviceRename(list, 'dev-a', 'New A');
-    expect(next).not.toBe(list); // 换新引用 → 触发订阅者重渲染
+    expect(next).not.toBe(list);
     expect(next?.map((d) => d.name)).toEqual(['New A', 'Old B']);
-    expect(next?.[1]).toBe(list[1]); // 未改的设备复用原对象引用
+    expect(next?.[1]).toBe(list[1]);
   });
 
   it('名字会 trim;首尾空白不算变化时仍按 trim 后比较', () => {
     expect(applyDeviceRename(list, 'dev-a', '  New A  ')?.[0].name).toBe('New A');
-    // trim 后与原名相同 → 视为无变化,返回原引用(no-op)。
     expect(applyDeviceRename(list, 'dev-a', '  Old A  ')).toBe(list);
   });
 
@@ -962,9 +941,6 @@ describe('applyDeviceRename(切换栏全量设备就地改名)', () => {
   });
 
   it('回归:改名后,连接中(无同步分片)设备的切换栏 chip 名即时刷新', () => {
-    // dev-c 在线可控但未同步 → 'connecting',其 chip 名只能来自 fullList。改名后 fullList 经
-    // applyDeviceRename 就地更新(= useDeviceLinkSettings.rename 里 renameDeviceLinkDevice 的效果),
-    // buildSwitcherDevices 应立刻吐出新名(此前会停在旧名直到无关 refresh — Codex P2 修复点)。
     const fullList = [mkDevice('dev-c', { name: 'Old C' })];
     const renamed = applyDeviceRename(fullList, 'dev-c', 'New C') as DeviceLinkDeviceView[];
     const devices = buildSwitcherDevices({

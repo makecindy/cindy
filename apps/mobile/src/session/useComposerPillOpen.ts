@@ -1,18 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 
-/** Native focuses the input as the card opens; JS only covers a missing native view. */
 const FALLBACK_FOCUS_MS = 320;
-/** Long enough for onFocus to arrive after focus(); only a fallback release. */
 const FOCUS_GRACE_MS = 400;
 
-/**
- * iOS composer dock: a tap on the compact pill first pulls it open into
- * the card (native glass growth keyed by `expandToken`), then the input is
- * focused so the keyboard follows.
- * `opening` holds the card open until focus lands; it is released shortly
- * after either way so a refused focus cannot leave the card stuck open.
- */
 export function useComposerPillOpen(enabled: boolean, focus: () => void) {
   const reduceMotion = useReduceMotionEnabled();
   const [opening, setOpening] = useState(false);
@@ -37,7 +28,6 @@ export function useComposerPillOpen(enabled: boolean, focus: () => void) {
   return {
     opening,
     onCollapsedPress: active ? open : undefined,
-    // Mounted while enabled so native already knows the pill's frame on the first open.
     expandToken: active ? String(openCount) : undefined,
   };
 }

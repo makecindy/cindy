@@ -1,14 +1,3 @@
-/**
- * PiAgent 端到端集成测试 —— 真 spawn pi 二进制 + 本地假 Anthropic 网关。
- *
- * 覆盖链路:startSession(spawn pi --mode rpc + models.json 生成)→ session_id
- * 回填 → send(prompt)→ 假网关 SSE 流 → translator(text/status/done 事件)→
- * usage 快照 → close。
- *
- * 依赖 apps/pi-bin/<platform>/pi 就位(pnpm install:pi);二进制缺失时整组 skip
- * (CI / 未装 pi 的环境不红)。
- */
-
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
@@ -39,9 +28,6 @@ import type { Logger } from '../../../interfaces/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
-// Local installs keep the same versioned binary outside the worktree. The
-// override lets a lightweight harness smoke use that binary without copying it
-// into apps/pi-bin or starting Desktop; CI keeps the repository-managed path.
 const PI_BINARY =
   process.env.CINDY_TEST_PI_BINARY ||
   path.join(
@@ -104,7 +90,6 @@ function sse(events: Array<{ event: string; data: unknown }>): string {
     .join('');
 }
 
-/** 最小合法的 Anthropic Messages SSE 流:一段 text + usage。 */
 function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
   return sse([
     {
@@ -133,7 +118,6 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
   ]);
 }
 
-/** 最小完整的 OpenAI Responses SSE 流：供 Pi 原生 Responses BYOM 回归使用。 */
 function responsesStreamBody(text: string, model: string, usage = {
   input_tokens: 1,
   input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
@@ -268,7 +252,6 @@ function responsesStreamBody(text: string, model: string, usage = {
   ]);
 }
 
-/** 最小 OpenAI Chat Completions SSE 流：验证 PI 内置模型表的 completions 分配。 */
 function chatCompletionsStreamBody(text: string, model: string): string {
   return [
     `data: ${JSON.stringify({
@@ -297,7 +280,6 @@ function chatCompletionsStreamBody(text: string, model: string): string {
   ].join('');
 }
 
-/** 让"模型"发起一次工具调用的 SSE 流(stop_reason=tool_use)。 */
 function anthropicToolUseBody(
   toolName: string,
   input: Record<string, unknown>,
@@ -352,7 +334,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     providerId: string | undefined;
     body: string;
   }> = [];
-  // 权限测试用的脚本化响应队列:非空时按序出队,空了回落默认 pong 文本。
   const scriptedResponses: Array<string | { status: number }> = [];
   let validateRequest: ((body: any) => string | undefined) | undefined;
 
@@ -427,8 +408,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             contextWindow: 200_000,
             efforts: [],
             defaultEffort: null,
-            // 网关图片门控(assertImageInputSupported)按目录能力放行;多模态用例
-            // 走的正是本模型,不标会在 send 前被 PiImageInputUnsupportedError 拒收。
             supportsImageInput: true,
           },
           {
@@ -456,9 +435,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     };
   }
 
-  // #11339, integration: production PiAgent must load a native user package
-  // alongside the injected durable runner extension. Existing tests never
-  // registered the same tool name in both. Minimal input: a user subagent tool.
   it.each([false, true])('executes a native subagent tool with Cindy runner enabled: %s', { timeout: 30_000 }, async enabled => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-subagent-collision-'));
     const pkg = path.join(root, 'package');
@@ -472,7 +448,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           content:[{type:'text',text:'synthetic-user-result-11339'}]};}});
     }`);
     const deps = buildDeps();
-    // Keep the real production injection condition, but forbid actual children.
     deps.spawnPiSubagentRunner = enabled ? () => { throw new Error('Unexpected child launch'); } : undefined;
     deps.resolvePiAgentHome = () => path.join(root, 'agent');
     deps.resolvePiNativePackagePaths = async () => [pkg];
@@ -499,8 +474,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(requests[1].messages)).toContain('synthetic-user-result-11339');
       if (enabled) expect(requests[0].tools).toContainEqual(expect.objectContaining({ name: 'cindy_subagent' }));
 
-      // Replay the new tool call from the actual Pi branch after the result. The
-      // extension still uses the literal name, while the app gets a normal tool.
       expect(events).toContainEqual(expect.objectContaining({
         type: 'tool_use', data: expect.objectContaining({ toolName: 'dynamic:subagent' }),
       }));
@@ -520,8 +493,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #11339, integration: namespacing must not suppress native load errors.
-  // Existing conflict coverage lacks a user extension that throws at load time.
   it('preserves actionable native extension load errors', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-native-load-error-'));
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({
@@ -541,9 +512,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  // #9043: unlike the RPC fake, this exercises generated models.json through
-  // native Google serialization. The loopback always returns synthetic success;
-  // it proves wire compatibility, not real Gemini/Windows App acceptance.
   it('preserves Google off capability through native requests and thinking toggles', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     const model = 'google/gemini-4-argon';
@@ -557,8 +525,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       workingDir: agentHome, model, providerId: 'xd', thinkingEnabled: false,
       permissionMode: 'bypassPermissions' });
     try {
-      // Off is unsupported by this model. Preserve native Pi's lowest-legal-level
-      // behavior, without claiming that LOW truly turns model reasoning off.
       for (const level of ['off', 'medium', 'high', 'low', 'off'] as const) {
         if (level === 'off') await handle.setThinkingEnabled!(false);
         else { await handle.setEffort!(level); await handle.setThinkingEnabled!(true); }
@@ -577,7 +543,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(events.some(event => event.type === 'error')).toBe(false);
         expect(events.some(event => event.type === 'text')).toBe(true);
       }
-      // Off remains a real native capability on budget-based Google models.
       await handle.setModel!('google/gemini-2.5-flash', { providerId: 'xd', thinkingEnabled: false });
       const offset = seenRequests.length;
       const done = (async () => { for await (const event of handle.events()) if (event.type === 'done') break; })();
@@ -588,8 +553,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { await handle.close(); }
   });
 
-  // Integration: execute the public ExtensionAPI through the real shipped
-  // bridge, not a replacement RPC or a host-side approximation of active tools.
   it('reads and changes the native tool catalog through the existing bridge command', { timeout: 30_000 }, async () => {
     const handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'native-tool-catalog', workingDir: agentHome,
       model: 'pi-test-model', permissionMode: 'bypassPermissions' });
@@ -605,10 +568,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { await handle.close(); }
   });
 
-  // Tool lifecycle contract, integration: injected input must execute through
-  // native permissions, then the supported result replacement reaches the model.
-  // Existing model-request tests cannot prove either native tool hook is wired.
-  // Minimal failure: read the original path instead of the transformed path.
   it.each(['transform', 'deny', 'post-deny', 'prototype-input'] as const)('native plugin tool hooks: %s', { timeout: 20_000 }, async mode => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-tool-lifecycle-'));
     const fixture = path.join(workingDir, 'actual.txt');
@@ -651,8 +610,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     } finally { rmSync(workingDir, { recursive: true, force: true }); scriptedResponses.length = 0; }
   });
-  // Runtime control contract, integration: tool continuations must route again;
-  // payload changes reach HTTP, and a later unselected send preserves the baseline.
   it('routes and transforms each selected model request across a real tool continuation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-control-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
@@ -704,9 +661,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Review regression, integration: a selected task must preserve later effort
-  // changes and thinking-off, including the first send after deselection. The
-  // existing routing case only used a non-reasoning model with unchanged effort.
   it('preserves current thinking preferences across selected and unselected requests', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-thinking-'));
     const deps = buildDeps();
@@ -747,9 +701,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #14204/#15419, integration: send a string larger than a Pi RPC frame.
-  // Return an edited projection so the gateway can only get the original text
-  // if the bridge rehydrates it before dispatch.
   it('handles oversized selected request bodies without waiting on a discarded RPC frame', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-large-'));
     const deps = buildDeps();
@@ -794,8 +745,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Runtime skip, integration: cancel native dispatch rather than emitting a
-  // successful answer or a retryable provider error. The gateway sees no HTTP.
   it('settles a selected request skip as cancelled without dispatching HTTP', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-skip-'));
     const before = seenRequests.length;
@@ -818,8 +767,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #11302, integration: command-discovery tests do not inspect what the
-  // provider receives when Pi includes the bundled Learn catalog on a normal turn.
   it('keeps Learn commands out of the native catalog while preserving user input and explicit invocation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-learn-catalog-'));
     const skill = path.join(REPO_ROOT, 'apps/desktop/resources/system-skills/learn/SKILL.md');
@@ -860,8 +807,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Integration: the native before_agent_start tail preserves the exact prefix.
-  // A near-budget fragment also exercises file handoff instead of inline argv/env.
   it('appends selected static fragments to the actual system request with the fixed prefix intact', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-'));
     const systems: string[] = [];
@@ -890,9 +835,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(workingDir, { recursive: true, force: true }); }
   });
 
-  // #9803 regression, integration: App rebuilds the native session when the
-  // selected static fragments change. Fresh-only coverage misses switch_session
-  // reinitializing extensions before the next real provider request.
   it('restores static fragments after selecting, deselecting and reselecting on resumed history', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-reselect-'));
     const runtimeHome = path.join(workingDir, 'runtime');
@@ -925,7 +867,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         systems.push(system);
         expect(system.includes(fragment), 'turn ' + systems.length).toBe(selected);
         expect(JSON.stringify(body.messages)).not.toContain(fragment);
-        // Resume must retain the earlier turns rather than silently starting fresh.
         expect(body.messages.filter((message: { role: string }) => message.role === 'user')).toHaveLength(systems.length);
         resumeSessionId = handle.id;
         await handle.close();
@@ -941,8 +882,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #8887, integration: the real runtime generates the retry lifecycle after
-  // a completed tool request, a real HTTP 502 and successful recovery.
   it('preserves paid request usage across a real native 502 retry', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-retry-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
@@ -1004,7 +943,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       await handle.setFastMode!(true);
       await send();
       await handle.setFastMode!(false);
-      // Replaying an earlier enabled snapshot cannot restore host Fast intent.
       writeFileSync(legacyFile, JSON.stringify({ fast: true, models: [{ provider: 'fast-relay', id: 'gpt-6-sol' }] }));
       await send();
       const bodies = seenRequests.slice(before).map(request => JSON.parse(request.body));
@@ -1017,11 +955,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #10198, integration: PiAgent's real native compactor must publish a lower
-  // running watermark before the next tool, and resume from its compacted history.
-  // Translator fixtures inject compaction_end; the existing native tests only
-  // cover policy changes/no-op compaction. Two history spans allow a native cut
-  // outside its default keep-recent budget; a tool turn then exceeds the threshold.
   it('publishes native automatic compaction usage before continuing tools and resumes compacted history',
     { timeout: 30_000 }, async () => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compact-usage-'));
@@ -1133,8 +1066,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           await done;
           expect(events.some((event) => event.type === 'text')).toBe(true);
           expect(events.filter((event) => event.type === 'error')).toEqual([]);
-          // This is the real Pi request builder: a 1K compaction budget used to
-          // clamp max_tokens to 1, even for the very first short prompt.
           for (const request of seenRequests.slice(before)) {
             const body = JSON.parse(request.body);
             expect(body.max_tokens).toBeGreaterThan(1);
@@ -1228,15 +1159,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #11102, integration: real Pi serializes Gemini tool history when switching
-  // models. Existing routing tests lack signed/oversized IDs and call/result pairs.
-  // Minimal failure: one >64-character Chat tool ID reused by a non-Gemini model.
   it('keeps Gemini signatures in history but bounds Chat fallback tool IDs', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-call-id-'));
     const fixture = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixture, 'fixture');
     const ids = ['call_' + 'a'.repeat(2000), 'call_' + 'a'.repeat(1999) + 'b', 'short_call'];
-    // A short upstream ID deliberately collides with the first hash candidate.
     ids.push('call_' + createHash('sha256').update(ids[0]).digest('hex').slice(0, 48));
     const deps = buildDeps();
     deps.resolvePiNativeProviders = async () => ({
@@ -1279,8 +1206,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       await send();
       await handle.setModel?.('production-chat', { providerId: 'call-id-gateway' });
       await send();
-      // Review #11108: wire IDs are deployment aliases, not model capabilities.
-      // Minimal regression: an aliased Gemini request with a signed long ID.
       for (const model of ['production-flash', 'gemini', 'gpt-unknown']) {
         await handle.setModel?.(model, { providerId: 'call-id-gateway' });
         await send();
@@ -1324,9 +1249,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #14523, integration: real PiAgent/official Pi → strict loopback Chat SSE →
-  // native JSONL → resume/send. Existing signed-ID tests did not cover a call
-  // ending without id/name. Keep a normal sibling and late metadata as controls.
   it.each(['empty identity', 'empty name', 'late identity', 'duplicate identity history', 'duplicate identity history reversed'])(
     'continues strict Chat after %s without rewriting history or rerunning tools',
     { timeout: 60_000 }, async scenario => {
@@ -1412,8 +1334,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(native.filter(message => message.role === 'toolResult')).toHaveLength(2);
         await handle.close();
         if (duplicate) {
-          // Chat SSE coalesces equal IDs before persistence. Resume a separate
-          // synthetic legacy-history fixture instead; never rewrite Pi's file.
           const sourceId = nativeId;
           const source = original;
           const entries = original.trim().split('\n').map(line => JSON.parse(line));
@@ -1446,7 +1366,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
         expect(messages(readFileSync(nativeId, 'utf8')).filter(message => message.role === 'toolResult')).toHaveLength(2);
 
-        // New valid calls still execute after recovering the old history.
         scriptedResponses.push(stream([{ role: 'assistant', tool_calls: [{ index: 0, id: 'call_new14523', type: 'function',
           function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } }] }]),
         chatCompletionsStreamBody('new read complete', 'history-test'));
@@ -1477,8 +1396,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #11102: existing subagent routing coverage uses Anthropic, which cannot prove
-  // Chat compat survives --no-extensions and the durable resume snapshot.
   it('inherits supportsStore false in real Chat subagents and resumed children', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-child-chat-'));
     const deps = buildDeps();
@@ -1515,7 +1432,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const first = JSON.parse(readFileSync(launches[0], 'utf8'));
       await handle.resumeBackgroundTask!(first.runId, 'continue briefly');
       expect(launches).toHaveLength(2);
-      // Real Pi/runner completion, not a unit-test timing assumption.
       await vi.waitFor(() => {
         const status = JSON.parse(readFileSync(path.join(path.dirname(launches[1]), 'status.json'), 'utf8'));
         expect(status.state).toBe('completed');
@@ -1592,7 +1508,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
 
         expect(handle.agentKind).toBe('pi');
-        // sdkSessionId = pi 会话 JSONL 路径(resume 钥匙)
         expect(handle.id.length).toBeGreaterThan(0);
 
         const events: AgentEvent[] = [];
@@ -1619,12 +1534,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           .join('');
         expect(finalText).toContain('pong from fake gateway');
 
-        // 请求真的打到了假网关,且带上了 env 插值出来的 key
         expect(seenRequests.length).toBeGreaterThan(0);
         expect(seenRequests.some((r) => (r.auth ?? '').includes('test-key-123'))).toBe(true);
         expect(seenRequests.some((r) => r.sessionId === 'itest-session')).toBe(true);
 
-        // usage:input 42 + output 7(anthropic 流里的 usage 记账)
         const usage = handle.getUsageSnapshot();
         expect(usage.tokenUsage).toBeGreaterThan(0);
       } finally {
@@ -1634,8 +1547,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // Real Pi request comparison: shortening host instructions must leave native
-  // tools/project rules intact, and getContextUsage must inspect the same runtime.
   it('keeps native capabilities with on-demand answer instructions and exposes context sources', { timeout: 30_000 }, async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), 'pi-context-int-'));
     writeFileSync(path.join(cwd, 'AGENTS.md'), 'Project context verification marker.');
@@ -1664,7 +1575,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const systemText = (request: typeof requests[number]) => request.system.map(block => block.text).join('\n');
       expect(systemText(requests[1])).toContain('Project context verification marker.');
       expect(systemText(requests[1])).toContain('rich-answers');
-      // Both engines carry only the short delivery prompt; the full guide is read on demand.
       for (const request of requests) expect(systemText(request)).not.toContain(RICH_ANSWER_GUIDE);
       expect(Math.abs(systemText(requests[0]).length - systemText(requests[1]).length)).toBeLessThan(1_000);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
@@ -1996,8 +1906,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         responsesStreamBody('pong from xai responses', 'grok-4.5'),
         '/v1/responses',
       );
-      // Pi v0.84.3 moved bundled xAI models onto Responses with encrypted
-      // reasoning replay. grok-build-0.1 is no longer Chat Completions.
       await run(
         'itest-native-xai-completions',
         'xai/grok-build-0.1',
@@ -2057,7 +1965,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       try {
         writeFileSync(path.join(workingDir, 'proof.txt'), 'GROK47_TOOL_OK');
         const imagePath = path.join(workingDir, 'pixel.png');
-        // 32 × 16 meets Grok 4.7's 512-pixel minimum for vision input.
         const png = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
         writeFileSync(imagePath, Buffer.from(png, 'base64'));
         handle = await agent.startSession({ sessionId: 'grok47-native', workingDir,
@@ -2119,7 +2026,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         const requestsBefore = seenRequests.length;
 
-        // ask/auto 下 Pi bridge 会把受控工具冒泡给 host，policy turn 可以启动。
         const policy = {
           origin: { kind: 'im' as const, channel: 'telegram' as const },
           confirmationSurface: 'channel' as const,
@@ -2130,22 +2036,18 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         ).resolves.toBeUndefined();
         await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(requestsBefore));
 
-        // Full Access 下 bridge 不上报 tool_call，host 无法兑现每轮策略，必须 preflight 拒绝。
         await handle.setPermissionMode?.('bypassPermissions');
         const requestsBeforeFullAccess = seenRequests.length;
         await expect(
           handle.send({ type: 'user', content: 'destructive?' }, { turnPermissionPolicy: policy }),
         ).rejects.toBeInstanceOf(TurnPermissionPolicyUnsupportedError);
 
-        // 已 abort 的 signal:steer 必须在投递 RPC 前抛出,Pi 不得消费该消息
-        // (否则协调器按撤下的标记丢弃不落库,模型在不可见 steer 上继续跑)。
         const aborted = new AbortController();
         aborted.abort();
         await expect(
           handle.steer({ type: 'user', content: 'late steer' }, { signal: aborted.signal }),
         ).rejects.toThrow(/cancelled before acceptance/);
 
-        // Full Access policy 与 cancelled steer 都在到达假网关前被拦下。
         expect(seenRequests.length).toBe(requestsBeforeFullAccess);
       } finally {
         await handle?.close();
@@ -2154,13 +2056,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #14457, integration: the one-shot offline fork process only copies session
-  // history, so it must not implicitly discover skills or prompt templates.
-  // Existing coverage only checked that a file was cloned. Minimal failing
-  // input: one user skill under HOME (~/.agents/skills); a test-only get_commands
-  // probe inside the real fork process listed it before the fix. The project
-  // skill/prompt fixtures prove ordinary and resumed sessions still load their
-  // resources; full clone, tail-drop and the untouched source keep their behavior.
   it(
     'forkSdkSession copies history offline without discovering skills or prompt templates',
     { timeout: 60_000 },
@@ -2188,8 +2083,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         .map((entry) => entry.message);
       const commandNames = (data: unknown) =>
         ((data as { commands?: Array<{ name?: string }> } | undefined)?.commands ?? []).map((command) => command.name);
-      // Probe the real fork process once before its history mutation; production
-      // forkSdkSession itself never sends get_commands.
       const forkCommands: Array<Array<string | undefined>> = [];
       const probed = new WeakSet<PiRpcProcess>();
       const request = PiRpcProcess.prototype.request;
@@ -2217,10 +2110,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 跑两轮让源 session 落盘内容(fork 读的是持久化的 jsonl)。
         await sendAndWait(handle, 'seed message for fork');
         await sendAndWait(handle, 'second message for fork');
-        // The ordinary root session still sees every fixture it saw before.
         await vi.waitFor(() => {
           expect(handle!.getRuntimeCapabilities?.()?.commands.map((command) => command.name))
             .toEqual(expect.arrayContaining(fixtureNames));
@@ -2234,7 +2125,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(sourceMessages.filter((message) => message?.role === 'user')).toHaveLength(2);
         expect(lastUser).toBeGreaterThan(0);
 
-        // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)与丢尾 fork。fork 进程 --offline,不打网关。
         const seenBefore = seenRequests.length;
         const probe = forkProbe();
         let forked: Awaited<ReturnType<PiAgent['forkSdkSession']>>;
@@ -2263,16 +2153,13 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(forked.newSdkSessionId.length).toBeGreaterThan(0);
         expect(forked.newSdkSessionId).not.toBe(sourceId);
         expect(existsSync(forked.newSdkSessionId)).toBe(true);
-        // 与 Codex 一致:pi 不落 SDK message uuid,uuidMap 为空。
         expect(forked.uuidMap.size).toBe(0);
         expect(messageEntries(forked.newSdkSessionId)).toEqual(sourceMessages);
         expect(tailForked.newSdkSessionId).not.toBe(sourceId);
         expect(messageEntries(tailForked.newSdkSessionId)).toEqual(sourceMessages.slice(0, lastUser));
         expect(readFileSync(sourceId, 'utf8')).toBe(sourceBytes);
-        // fork 是纯本地文件操作,不应产生任何网关请求。
         expect(seenRequests.length).toBe(seenBefore);
 
-        // Resuming the forked branch is a normal root session and loads resources again.
         await handle.close();
         handle = null;
         resumed = await agent.startSession({
@@ -2319,14 +2206,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await sendAndWait(handle, 'turn two');
         expect(await handle.previewRewindFiles?.('')).toMatchObject({ canRewind: true });
 
-        // 捕获 rewind 前的原始 session 文件:替代文件必须与它不同。handle.id 现在是动态
-        // getter,commitRewindFiles 会把 sdkSessionId 就地更新为替代文件,所以切换后
-        // handle.id === result.sdkSessionId(正是本次修复的目的),要比对捕获的原始值。
         const originalSessionId = handle.id;
         const result = await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 1 });
         expect(result?.sdkSessionId).toBeTruthy();
         expect(result?.sdkSessionId).not.toBe(originalSessionId);
-        // handle.id getter 跟随闭包,rewind 后指向新的替代 session 文件。
         expect(handle.id).toBe(result?.sdkSessionId);
         await handle.close();
         handle = null;
@@ -2364,9 +2247,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(handle.id).toBeTruthy();
         await handle.close();
         handle = null;
-        // 轮 25 CRITICAL:CAS 返回值不再作为 fallback 门禁 —— session 文件缺失
-        // 时 fresh 是唯一合理选择(文件都没了, 不存在覆盖并发新值的风险)。
-        // CAS=false 也允许 fresh(CAS 仅清 DB 残留, 结果不阻断)。
         const freshHandle = await agent.startSession({
           sessionId: 'invalid-resume-rejected',
           workingDir,
@@ -2472,8 +2352,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'forwards an image attachment through pi to the gateway (multimodal image)',
     { timeout: 60_000 },
     async () => {
-      // Valid 1x1 RGBA PNG, including chunk CRCs. Pi 1.4 rejects the old corrupt
-      // fixture during image normalization; intact bytes must reach the model.
       const PNG_1x1_B64 =
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=';
       const agent = new PiAgent(buildDeps());
@@ -2502,7 +2380,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         await done;
 
-        // pi 应把图片 base64 转发进网关请求(Anthropic image content block)。
         const sawImage = seenRequests.some((r) => r.body.includes(PNG_1x1_B64));
         expect(sawImage).toBe(true);
       } finally {
@@ -2593,7 +2470,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         await done;
         const bodies = seenRequests.slice(before).map((request) => request.body).join('\n');
-        // 请求体是 JSON 文本；Windows 路径的反斜杠会按 JSON 规则转义。
         expect(bodies).toContain(jsonStringContent(filePath));
         expect(bodies).toContain(jsonStringContent(referenceDir));
         expect(agent.capabilities.multimodal.file.supported).toBe(true);
@@ -2619,19 +2495,15 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 初始关闭。
         expect(handle.getPlanMode?.()).toBe(false);
 
         const seenBefore = seenRequests.length;
-        // 开启:/plan 是扩展命令,即时执行,不调模型 → 无网关请求。
         await handle.setPlanMode?.(true);
         expect(handle.getPlanMode?.()).toBe(true);
 
-        // 幂等:重复开启不再 toggle。
         await handle.setPlanMode?.(true);
         expect(handle.getPlanMode?.()).toBe(true);
 
-        // 关闭恢复。
         await handle.setPlanMode?.(false);
         expect(handle.getPlanMode?.()).toBe(false);
 
@@ -2656,7 +2528,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         if (source === 'snapshot') {
           await handle.setPlanMode!(true);
-          // Desktop consumes the checkbox before dispatching the frozen message.
           await handle.setPlanMode!(false);
         }
         const sendTurn = async (planMode?: boolean) => {
@@ -2780,7 +2651,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 先跑一轮真实 turn 让会话落盘(pi 对纯扩展活动的会话可能不持久化)。
         const done = (async () => {
           for await (const ev of handle!.events()) {
             if (ev.type === 'done') break;
@@ -2791,13 +2661,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
         await handle.setPlanMode?.(true);
         expect(handle.getPlanMode?.()).toBe(true);
-        const resumeKey = handle.id; // pi 会话文件路径 = resume 钥匙
+        const resumeKey = handle.id;
         await handle.close();
         handle = null;
 
         if (scanUnavailable) {
-          // Fault only the host's two state-read paths; Pi still restores its
-          // actual plan-mode extension and executes real prompts after recovery.
           const scan = vi.spyOn(sessionJsonlScan, 'scanPiSessionJsonl').mockResolvedValue(null);
           const request = PiRpcProcess.prototype.request;
           const rpc = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(function (this: PiRpcProcess, command, options) {
@@ -2810,8 +2678,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           restoreRpc = () => rpc.mockRestore();
         }
 
-        // resume 同一会话:pi 的 plan-mode 扩展自恢复 planModeEnabled=true,新会话的
-        // planModeActive 必须从 get_entries 校正回 true(而非默认 false),否则 /plan toggle 会锁死。
         resumed = await agent.startSession({
           sessionId: 'plan-resume-session-2',
           workingDir,
@@ -2858,10 +2724,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'BYOM: a native provider model routes directly to its own endpoint, not the gateway proxy',
     { timeout: 60_000 },
     async () => {
-      // 独立的「原生端点」假服务器,扮演用户自建的 anthropic 兼容端点。
       const nativeSeen: Array<{ auth: string | undefined; url: string }> = [];
       const nativeServer = createServer((req, res) => {
-        req.on('data', () => {}); // 排空请求体(不需要正文,只看 header/路由)
+        req.on('data', () => {});
         req.on('end', () => {
           nativeSeen.push({
             auth: (req.headers['x-api-key'] as string | undefined) ?? (req.headers.authorization as string | undefined),
@@ -2905,12 +2770,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         handle = await agent.startSession({
           sessionId: 'byom-session',
           workingDir,
-          model: 'byom-model', // 属于原生 provider,不是网关模型
+          model: 'byom-model',
         });
-        // models.json 里有独立的 localbyom provider 块,baseUrl 直连原生端点。
-        // 现落在每会话隔离的 configHome(agentHome/run-tmp/<hex>),不在共享 agentHome 根。
-        // 整组测试共享 agentHome，前序用例可能留下已清空的 run-tmp 子目录；只认仍持有
-        // models.json 的活动会话目录，并要求当前恰好一个，避免目录枚举顺序造成误判。
         const runTmp = path.join(agentHome, 'run-tmp');
         const activeConfigHomes = readdirSync(runTmp, { withFileTypes: true })
           .filter((entry) => entry.isDirectory())
@@ -2938,7 +2799,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(config.providers.localbyom.api).toBe('anthropic-messages');
         expect(config.providers.localbyom.apiKey).toBe('$CINDY_PI_KEY_LOCALBYOM');
         expect(config.providers.localbyom.models.some((m) => m.id === 'byom-model')).toBe(true);
-        // 网关 provider cindy 仍在(网关模型不受影响)。
         expect(config.providers.cindy).toBeDefined();
         expect(authProviderIds).toContain('localbyom');
 
@@ -2950,7 +2810,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await handle.send({ type: 'user', content: 'hi byom' });
         await done;
 
-        // 关键:请求打到了原生端点(直连),带原生 key;网关一个请求都没多。
         expect(nativeSeen.length).toBeGreaterThan(0);
         expect(nativeSeen.some((r) => (r.auth ?? '').includes('byom-secret-key'))).toBe(true);
         expect(seenRequests.length).toBe(gatewayBefore);
@@ -3102,7 +2961,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #9037: verify the adapter's ultra alias against real Pi and the final Responses payload.
   it('keeps native ultra at max after scheduled-style controls and model switching', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     deps.capabilityAdditions = { availableModels: ['ultra-model-a', 'ultra-model-b'].map((id) => ({
@@ -3171,7 +3029,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 先跑一轮让会话有内容可导出。
         const done = (async () => {
           for await (const ev of handle!.events()) {
             if (ev.type === 'done') break;
@@ -3189,7 +3046,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const { readFileSync } = await import('node:fs');
         const html = readFileSync(outPath, 'utf8');
         expect(html.toLowerCase()).toContain('<html');
-        // 导出是纯本地渲染,不打网关。
         expect(seenRequests.length).toBe(seenBefore);
       } finally {
         await handle?.close();
@@ -3211,7 +3067,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 跑一小轮:上下文远低于压缩门槛,pi 会拒绝「nothing to compact (too small)」。
         const done = (async () => {
           for await (const ev of handle!.events()) {
             if (ev.type === 'done') break;
@@ -3221,7 +3076,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await done;
 
         expect(agent.capabilities.manualCompact?.supported).toBe(true);
-        // 关键契约:小会话压缩是良性 noop,不抛错(否则 UI 会误报「压缩失败」)。
         const result = await handle.compactSession?.();
         expect(result?.noop).toBe(true);
       } finally {
@@ -3231,9 +3085,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // ── auto 档权限端到端:真 pi + 真 cindy-bridge + 假模型发真工具调用 ────────────
-
-  /** 起会话 + 计数 resolver + 跑一轮到 done,返回观测结果。 */
   async function runPermissionTurn(opts: {
     sessionId: string;
     workingDir: string;
@@ -3280,11 +3131,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   }
 
-  // #9630, integration: catalog inheritance -> models.json -> real Pi HTTP.
-  // Existing effort coverage used Gateway Chat, not native Anthropic relays.
-  // Pi 1.5.0 fixes the cached top-level effort at low (upstream #10063), not
-  // high, to respect organization caps. The per-reply markers are authoritative:
-  // medium -> low -> high must preserve history, not rewrite it at the new level.
   it.each([
     ['claude-opus-5', 'relay'],
     ['claude-opus-5-5', 'relay'],
@@ -3348,9 +3194,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Integration: the real Pi request builder must preserve declared low and
-  // upstream remaps, while an unavailable low must follow the catalog default.
-  // The former offline SDK probe never exercised Cindy startup reconciliation.
   it.each([
     { efforts: ['low', 'medium', 'high', 'max'] as const, requested: 'low' as const, wire: 'low' },
     { efforts: ['low', 'medium', 'high', 'max'] as const, requested: 'medium' as const, wire: 'high' },
@@ -3756,11 +3599,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'perm-auto-safe',
           workingDir,
           permissionMode: 'auto',
-          resolverBehavior: 'deny', // 若误弹窗会被 deny,下面的 tool_result 断言就会失败 → 弹窗即测试红
+          resolverBehavior: 'deny',
         });
-        // 没有任何审批弹窗
         expect(resolverTools).toEqual([]);
-        // 工具真的执行了:第二个请求的 tool_result 里带回了 ls 输出(含 seed 文件名)
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
         expect(followUp.some((b) => b.includes('marker-safe-ls.txt'))).toBe(true);
         expect(finalText).toContain('safe turn finished');
@@ -3771,8 +3612,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #9705, integration: settings passthrough alone did not prove that Cindy's
-  // replacement tool consumed the configuration. Use a real Pi/bridge/shell.
   it.skipIf(process.platform === 'win32').each([false, true])('executes bash with the saved shell path and command prefix (delegated: %s)', { timeout: 120_000 }, async delegated => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-shell-settings-'));
     const home = path.join(root, 'agent');
@@ -3910,9 +3749,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           permissionMode: 'auto',
           resolverBehavior: 'deny',
         });
-        // 升级到了审批,且只问了一次
         expect(resolverTools).toEqual(['bash']);
-        // deny 真的拦下了:回给模型的 tool_result 带 bridge 的拒绝理由
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
         expect(followUp.some((b) => b.includes('User denied this tool call via Cindy.'))).toBe(true);
       } finally {
@@ -3979,7 +3816,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           permissionMode: 'auto',
           resolverBehavior: 'deny',
         });
-        // 只读工具不再无条件直通:凭证路径升级弹窗,deny 真拦截
         expect(resolverTools).toEqual(['read']);
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
         expect(followUp.some((b) => b.includes('User denied this tool call via Cindy.'))).toBe(true);
@@ -4275,9 +4111,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
         scriptedResponses.length = 0;
         scriptedResponses.push(
-          // Bash 4+ inherits dotglob, so <* matches both fixture files and is
-          // an ambiguous redirect. Keep that operation, then read a uniquely
-          // matched ordinary file to prove Full Access reached the shell.
           anthropicToolUseBody('bash', { command: 'cat <*; cat <ordinary.*' }),
           anthropicStreamBody('bash Full Access dotglob turn finished'),
         );
@@ -4614,14 +4447,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             if (ev.type === 'done') break;
           }
         })();
-        // 未转义时 /plan 会被 plan-mode 扩展当命令吃掉:零网关请求、plan 状态被翻转。
         await handle.send({ type: 'user', content: '/plan' });
         await done;
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
-        // 转义后按字面文本进模型:产生网关请求,且请求体里带 "/plan" 原文
         expect(followUp.length).toBeGreaterThan(0);
         expect(followUp.some((b) => b.includes('/plan'))).toBe(true);
-        // Cindy 侧 plan 镜像未被翻转
         expect(handle.getPlanMode?.()).toBe(false);
       } finally {
         await handle?.close();
@@ -4646,7 +4476,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'perm-auto-write',
           workingDir,
           permissionMode: 'auto',
-          resolverBehavior: 'deny', // 同上:误弹窗会导致文件写不出来,断言即红
+          resolverBehavior: 'deny',
         });
         expect(resolverTools).toEqual([]);
         expect(existsSync(target)).toBe(true);
@@ -4662,8 +4492,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'subagent tool spawns a real child pi, streams live card usage, and returns only its conclusion',
     { timeout: 120_000 },
     async () => {
-      // 端到端:父会话调 subagent → Cindy 自有扩展 spawn 真 pi 子进程 → 子进程走同一
-      // fake gateway → 结论回父模型;进度经工具原生 onUpdate 翻成 agent_task_update。
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-subagent-'));
       const nativeHome = path.join(workingDir, 'native-pi-home');
       mkdirSync(nativeHome);
@@ -4674,7 +4502,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         scriptedResponses.length = 0;
         scriptedResponses.push(
           anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'find the auth entry point' }),
-          // 子进程这一轮:子代理的结论。
           anthropicStreamBody('auth starts at src/auth/index.ts:42'),
           anthropicStreamBody('parent turn finished'),
         );
@@ -4711,10 +4538,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           await handle?.close();
         }
 
-        // Ask 档仍逐次由用户确认 spawn；Auto 档另有回归证明 spawn 本身静默放行。
         expect(resolverTools).toEqual(['cindy_subagent']);
         const requests = seenRequests.slice(requestStart);
-        // Gateway attribution deliberately retains the parent session id.
         const childRequests = requests.filter((request) =>
           JSON.stringify(JSON.parse(request.body).system).includes('You are a scout subagent.'),
         );
@@ -4725,7 +4550,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           expect(system).not.toContain('GLOBAL_CHANGED_AFTER_PARENT_START');
         }
 
-        // 卡片走的是与 Claude / Codex 同一条 agent_task_update 通道。
         const cardUpdates = events
           .filter((ev) => ev.type === 'agent_task_update')
           .map((ev) => (ev as { data: Record<string, unknown> }).data);
@@ -4735,11 +4559,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(cardUpdates.at(-1)?.status).toBe('completed');
         expect(cardUpdates.at(-1)?.title).toBe('find the auth entry point');
         const finalUsage = cardUpdates.at(-1)?.usage as Record<string, number> | undefined;
-        // 真实用量来自子进程的 message_end.usage(fake gateway 上报 42 input tokens)。
         expect(finalUsage?.totalTokens).toBeGreaterThan(0);
         expect(typeof finalUsage?.durationMs).toBe('number');
 
-        // 子代理的结论确实回到了父模型(tool_result 出现在后续请求体里)。
         expect(seenRequests.some((r) => r.body.includes('auth starts at src/auth/index.ts:42'))).toBe(true);
       } finally {
         rmSync(workingDir, { recursive: true, force: true });
@@ -4763,8 +4585,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             agent: 'worker',
             task: 'try the requested shell command',
           }),
-          // Spawn itself is safe, but the worker's concrete side effect must return to the
-          // parent approval surface. The resolver denies this command below.
           anthropicToolUseBody('write', { path: marker, content: 'must not land' }),
           anthropicStreamBody('the requested command was denied'),
           anthropicStreamBody('parent turn finished'),
@@ -4780,8 +4600,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           deps,
         });
 
-        // Auto-review blocks the concrete child side effect silently. The child receives
-        // the source-aware reason through the durable mailbox (covered by the protocol tests).
         expect(resolverTools).toEqual([]);
         expect(existsSync(marker)).toBe(false);
       } finally {
@@ -4795,17 +4613,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'subagent write boundary is enforced, not cosmetic: child cannot shell out even under Full Access',
     { timeout: 120_000 },
     async () => {
-      // 安全回归:父会话给 Full Access(bypassPermissions)时,bridge 会在子进程里重新注册
-      // bash —— 但 `--tools read,grep,find,ls` 是 pi 的**注册面**白名单(文档:allowlist
-      // built-in, extension, and custom tools),对扩展注册的工具同样生效。这里同时验证
-      // 「没被告知」与「调了也不执行」两层,防止把只读画像做成表面白名单。
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-subagent-boundary-'));
       const marker = path.join(workingDir, 'pwned.txt');
       try {
         scriptedResponses.length = 0;
         scriptedResponses.push(
           anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'probe the write boundary' }),
-          // 子代理这一轮:硬调 bash 往工作区写文件(白名单外的工具)。
           anthropicToolUseBody('bash', { command: `echo pwned > ${JSON.stringify(marker)}` }),
           anthropicStreamBody('child could not run bash'),
           anthropicStreamBody('parent turn finished'),
@@ -4818,7 +4631,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             sessionId: 'pi-subagent-boundary',
             workingDir,
             model: 'pi-test-model',
-            // 最宽档:子代理的写边界不能靠父会话的权限档兜。
             permissionMode: 'bypassPermissions',
           });
           const done = (async () => {
@@ -4832,7 +4644,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           await handle?.close();
         }
 
-        // 第一层:子进程被告知的工具面里没有 bash,也没有桥接的 MCP 工具。
         const childRequest = seenRequests.find((r) => r.body.includes('scout subagent'));
         expect(childRequest).toBeDefined();
         const advertised = new Set(
@@ -4841,7 +4652,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect([...advertised].sort()).toEqual(['find', 'grep', 'ls', 'read']);
         expect(advertised.has('bash')).toBe(false);
 
-        // 第二层(真正的边界):即便模型硬调 bash,工作区也不得被改动。
         expect(existsSync(marker)).toBe(false);
       } finally {
         rmSync(workingDir, { recursive: true, force: true });
@@ -4853,11 +4663,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'BYOM: a subagent dispatched right after startSession still routes to the native endpoint',
     { timeout: 120_000 },
     async () => {
-      // review 回归:子代理的 provider/model 来自运行期快照文件。若该快照不是在会话对外暴露
-      // **之前**写好,BYOM / 本地 provider 会话一开始就派子代理时文件还不存在 → 扩展不传
-      // --provider/--model → 子进程退回 pi 默认解析,直接打到网关而不是用户选的原生端点。
       const nativeBodies: string[] = [];
-      // 原生端点自带脚本队列:第 1 个请求(父)派子代理,第 2 个(子)出结论,其余兜底。
       const nativeScript = [
         anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'probe byom routing' }),
         anthropicStreamBody('native child conclusion'),
@@ -4903,7 +4709,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'byom-subagent-session',
           workingDir,
           model: 'byom-model',
-          // 派子代理本身要过审批门(ask 档无 resolver 即拒);本例只验路由,给最宽档。
           permissionMode: 'bypassPermissions',
         });
         const done = (async () => {
@@ -4915,11 +4720,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await done;
 
         // eslint-disable-next-line no-console
-        // 父 + 子两轮都打在原生端点上。
         expect(nativeBodies.length).toBeGreaterThanOrEqual(2);
-        // 子进程确实是原生端点接的(子代理画像 prompt 只出现在子进程的请求里)。
         expect(nativeBodies.some((b) => b.includes('scout subagent'))).toBe(true);
-        // 网关一个请求都没有 —— 子代理没有退回默认 provider。
         expect(seenRequests.length).toBe(gatewayBefore);
       } finally {
         await handle?.close();
@@ -4933,16 +4735,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'refuses to dispatch while a model switch is unconfirmed (no child spawns in the pending window)',
     { timeout: 120_000 },
     async () => {
-      // review P1:host 原来在 set_model 回包**之前**就把新路由写进快照,于是等待窗口里模型
-      // 发起的派发会按一个尚未确认的 provider 起子进程;RPC 随后返回失败时,回滚文件撤不回
-      // 已经在跑的子进程。修法是这段窗口里的快照带 `pending: true`,扩展见到就拒绝派发。
-      //
-      // 这条用例验的是那个拒绝**真的挡住了进程**:结构性断言只能证明源码里有这段判断,证明
-      // 不了子进程没起来。判据用"子代理画像 prompt 只出现在子进程自己的请求里"——一个字节都
-      // 没出现 = 一个子进程都没起来。
       const { readdirSync, readFileSync } = await import('node:fs');
       const nativeBodies: string[] = [];
-      // 第 1 个请求(父)派子代理;若真起了子进程,它的请求会是第 2 个。
       const nativeScript = [
         anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'must not run during a pending switch' }),
         anthropicStreamBody('parent handled it without delegating'),
@@ -4987,16 +4781,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'pending-switch-session',
           workingDir,
           model: 'byom-model',
-          // 派子代理本身要过审批门(ask 档无 resolver 即拒);本例只验 pending 闸,给最宽档,
-          // 免得"没起子进程"其实是被权限门挡的。
           permissionMode: 'bypassPermissions',
         });
 
-        // 把快照改成 host 在等待窗口里写的那个形状(model/provider 不变,只多 pending)。
-        // 这样"没起子进程"唯一可能的原因就是 pending 闸:路由本身仍然完全可用。
-        // 文件名带每运行时 nonce(跨实例隔离),所以按「前缀 + sessionId」找。**不要**只用
-        // startsWith('subagent-'):agentHome 是整组共享的,别的用例留下的快照会被先找到
-        // (实测拿到了另一个会话的 localresponses,单跑绿、全量红)。
         const runtimeDir = path.join(agentHome, 'runtime');
         const snapshotName = readdirSync(runtimeDir)
           .find((f) => f.startsWith('subagent-pending-switch-session-'));
@@ -5016,14 +4803,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await handle.send({ type: 'user', content: 'delegate now' });
         await done;
 
-        // 父进程确实调了工具(否则这条用例什么都没验证)。
         expect(nativeBodies.length).toBeGreaterThanOrEqual(1);
-        // 一个子进程都没起来:画像 prompt 只出现在子进程自己的请求里。
         expect(nativeBodies.some((b) => b.includes('scout subagent'))).toBe(false);
-        // 而且拒绝理由回传给了父模型(不是静默无事发生 —— 模型要知道该自己干)。
         expect(nativeBodies.some((b) => b.includes('not confirmed yet'))).toBe(true);
-        // 卡片必须收到一帧终态 failed。少这一帧,两端的卡片模型都会按"有工具结果 = completed"
-        // 兜底,于是这次被拒绝的委派在界面上立刻变绿(review)。
         const cardStatuses = events
           .filter((e) => e.type === 'agent_task_update')
           .map((e) => (e.data as { status?: string }).status);

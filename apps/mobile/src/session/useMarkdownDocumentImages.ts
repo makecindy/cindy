@@ -1,13 +1,3 @@
-/**
- * useMarkdownDocumentImages — progressive remote image loader and ImageLightbox
- * gallery builder for Markdown files previewed on Mobile.
- *
- * Inline WebView previews request `thumbnail: true` (1024px WebP inline base64
- * from Desktop mediaFetch, zero OSS upload on current hosts) and fall back to
- * bounded data-URI download with guaranteed OSS cleanup on older hosts or
- * SVG/GIF assets. Tapping any image opens Mobile ImageLightbox with the inline
- * thumbnail as an instant backdrop while fetching the full-resolution original.
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
@@ -82,7 +72,6 @@ export function useMarkdownDocumentImages({
   const deleteOssObjectRef = useRef(deleteOssObject);
   deleteOssObjectRef.current = deleteOssObject;
 
-  // Clean up any OSS objects created while viewing full-resolution images in ImageLightbox.
   useEffect(() => {
     const keys = fullOssKeysRef.current;
     return () => {
@@ -164,8 +153,6 @@ export function useMarkdownDocumentImages({
         if (media.url.startsWith('file://')) {
           peerUrlToRelease = media.url;
         }
-        // Reject oversize fallback responses before starting an HTTP download
-        // (e.g. older Desktop hosts that do not enforce `maxBytes`).
         if (media.size > limits.maxBytes) {
           return null;
         }

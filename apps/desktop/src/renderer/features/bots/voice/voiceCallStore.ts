@@ -7,16 +7,12 @@ import type {
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
 import type { FloatingVoicePopoverSide } from './floatingVoiceGeometry';
 
-/** Where one window can show the call of a task it currently has on screen. */
 export type VoiceCallSlot = {
   element: HTMLElement;
   openTask(clientId: string): void;
-  /** Present only while this page's question card is on screen to take a spoken answer. */
   questionBridge?: VoiceQuestionBridge;
-  /** Page-local reasons the call must stay paused; the host reads them live. */
   blocked: boolean;
 };
-/** Stable between audio frames, so task pages do not rerender with the level meter. */
 export type VoiceCallSummary = {
   open: boolean;
   botName: string | null;
@@ -26,7 +22,6 @@ export type VoiceCallSummary = {
 
 const CLOSED: VoiceCallSummary = { open: false, botName: null, sessionId: null, callId: null };
 
-/** Shared presentation signals from the out-of-flow floating slot to its portalled toolbar. */
 export type FloatingVoiceSurfaceState = {
   popoverSide: FloatingVoicePopoverSide;
   dragStartSeq: number;
@@ -42,7 +37,6 @@ let floatingSurfaceState: FloatingVoiceSurfaceState = {
   dragStartSeq: 0,
 };
 const slots = new Map<string, VoiceCallSlot>();
-/** Tasks whose page left while holding the call paused; only the page can say it cleared. */
 const latchedBlocked = new Set<string>();
 const statusListeners = new Set<() => void>();
 const slotListeners = new Set<() => void>();
@@ -78,7 +72,6 @@ function subscribeStatus(listener: () => void): () => void {
   if (!removeRemote) {
     const api = window.electronAPI?.voiceConversation;
     removeRemote = api?.onCallStatus?.(applyRemote) ?? (() => {});
-    // A window opened mid-call must show it without waiting for the next update.
     void api?.callStatus?.().then(
       (current) => {
         if (current && !status) setStatus(current);
@@ -94,7 +87,6 @@ function subscribeStatus(listener: () => void): () => void {
   };
 }
 
-/** The main window's call host is the source of the status it publishes. */
 export function installVoiceCallHost(
   handleCommand: (command: VoiceCallCommand) => boolean,
 ): () => void {
@@ -107,9 +99,7 @@ export function installVoiceCallHost(
 
 export const publishVoiceCallStatus = setStatus;
 
-/** Operations run locally in the main window; starts and other windows go through Main. */
 export async function sendVoiceCallCommand(command: VoiceCallCommand): Promise<boolean> {
-  // Main arbitrates every start, so two windows cannot both be told they got the line.
   if (localCommands && command.type !== 'start') return localCommands(command);
   const result = await window.electronAPI.voiceConversation.callCommand(command);
   return result.ok;
@@ -139,7 +129,6 @@ export function useVoiceCallSlot(sessionId: string | null | undefined): VoiceCal
   );
 }
 
-/** Page-local pause reasons of a task, kept after its page unmounts. */
 export function useVoiceCallPageBlocked(sessionId: string): boolean {
   return useSyncExternalStore(
     subscribeSlots,
@@ -157,13 +146,11 @@ export function useFloatingVoiceCallSlot(): HTMLElement | null {
 
 export function registerVoiceCallSlot(sessionId: string, slot: VoiceCallSlot): () => void {
   slots.set(sessionId, slot);
-  // The page is back and reports its live state again.
   latchedBlocked.delete(sessionId);
   notify(slotListeners);
   return () => {
     if (slots.get(sessionId) !== slot) return;
     slots.delete(sessionId);
-    // Leaving the task page does not end its handoff or Make lock: stay paused.
     if (slot.blocked) latchedBlocked.add(sessionId);
     notify(slotListeners);
   };
@@ -192,7 +179,6 @@ export function notifyFloatingVoiceDragStart(): void {
   notify(floatingSurfaceListeners);
 }
 
-/** Publishes a mounted element after commit, so portals never target a detached node. */
 export function useFloatingVoiceCallSlotElement(): (element: HTMLElement | null) => void {
   const [element, setElement] = useState<HTMLElement | null>(null);
   useEffect(() => {

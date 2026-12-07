@@ -1,10 +1,3 @@
-/*
- * Tier: integration, Desktop IPC proxy → authenticated loopback Host → production assembly,
- * with a temporary owner DB and real on-disk companion resources. The parent writers seed
- * the old Home, active/disabled shelves, memory and project directory before the Host binds.
- * Minimal failing inputs: an unbound channel, a cold read of an old shelf, and a paused
- * write or reply whose account, DB, or hold generation changes while the request is in flight.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -104,6 +97,7 @@ async function fixture(t: TestContext) {
     github: {
       owner: admission.readOwnerStamp, isBoundaryPending: admission.isOwnerBoundaryPending,
       profileHoldGeneration: admission.profileHoldGeneration, held: () => held, realm: () => 'global',
+      deviceId: () => 'fixture-device',
       serverApi() { throw new Error('This fixture serves only companion resources'); },
       onHold() {}, onOwnerStop() {},
     },
@@ -111,7 +105,7 @@ async function fixture(t: TestContext) {
       refreshes.push(id);
       onRefresh?.(id);
     } },
-  } satisfies Omit<HostAssemblySources, 'providerCustom'>);
+  } satisfies Pick<HostAssemblySources, 'profileDir' | 'runtime' | 'eventHub' | 'assertWritable' | 'github' | 'botResources'>);
   const bindings = mergeHostIpcBindings(assembleHostFamilies(
     HOST_FAMILY_ASSEMBLY.filter(family => family.family === 'bot-resources'), assembly,
   ));
@@ -151,8 +145,6 @@ async function fixture(t: TestContext) {
     files: fs.readdirSync(profile, { recursive: true }).map(String).sort().flatMap(name => {
       const file = path.join(profile, name);
       const st = fs.lstatSync(file);
-      // SQLite's shared-memory read marks can change on SELECT. The DB, WAL and
-      // total_changes still cover persistence, as do the byte hashes of resource files.
       return st.isFile() && !name.endsWith('.db-shm')
         ? [[name, st.mtimeMs, createHash('sha256').update(fs.readFileSync(file)).digest('hex')]]
         : [[name]];
@@ -1073,8 +1065,6 @@ test('a changed Host launch directory recovers memory from the known install roo
   assert.deepEqual(await h.invoke('memory:list', bot), []);
   assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
 
-  // A developer can switch shells while keeping the same checkout or installation.
-  // The candidate tries both bounded locations and checks each bot's scope marker.
   const decoy = path.resolve(nextCwd, botProfileMemoryDir(bot, h.root));
   await fsp.mkdir(decoy, { recursive: true });
   await fsp.writeFile(path.join(decoy, 'meta.json'), JSON.stringify({ absPath: 'bot:other-partner' }));
@@ -1087,9 +1077,6 @@ test('a changed Host launch directory recovers memory from the known install roo
   assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
 });
 
-// Integration: the real Host migration and memory IPC previously shared one
-// global receipt. Two old launch directories are the smallest input that can
-// expose a new source after a successful import.
 test('sequential discovery of two legacy Host memory sources preserves each source and the current Home',
   { timeout: 60_000 }, async t => {
     const h = await fixture(t);
@@ -1116,8 +1103,6 @@ test('sequential discovery of two legacy Host memory sources preserves each sour
     const revision = await read(deleted.filename);
     await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: revision.updatedAt });
 
-    // B is newly in range. The install root is another spelling of A, whose
-    // deleted shard must stay hidden even before an admitted startup migration.
     h.launchFrom(second, alias);
     await h.reopen();
     h.hold(true);
@@ -1176,8 +1161,6 @@ test('a version-one legacy Host memory receipt allows discovery of a second sour
     }
   });
 
-// Integration: a parent writer can add a shard after this exact legacy path
-// has been imported. A previously deleted shard is still present at the source.
 test('a parent write during rollback adds a new shard without restoring a deleted shard from the same source',
   { timeout: 60_000 }, async t => {
     const h = await fixture(t);

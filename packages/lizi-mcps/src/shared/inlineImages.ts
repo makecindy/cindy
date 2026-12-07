@@ -5,7 +5,6 @@ export interface InlineImage {
   mimeType: string;
 }
 
-/** Share one tool-result budget; never fall back to oversized original bytes. */
 export async function fitInlineImages(
   images: readonly InlineImage[],
   compress?: CompressInlineImageFn,

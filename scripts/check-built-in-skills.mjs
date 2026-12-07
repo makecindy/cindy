@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Build-time counterpart of prepareBuiltInSkills' immutable bundle-version guard.
-// Read-only: no index, userData, installed Skills, or synchronization settings are touched.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -9,15 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 export const SKILLS_ROOT = 'apps/desktop/resources/system-skills';
 export const VERSION_FILE = 'apps/desktop/src/main/maker-host/built-in-skills.ts';
-/** Inside SKILLS_ROOT: one `*.md` record per bundle change; the version is base + count. */
 export const RECORDS_DIRECTORY = '_versions';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// Up to bundle 96 the version was one hand-incremented number that every Skill change edited.
 const LEGACY_VERSION_PATTERN = /^export const BUILT_IN_SKILLS_BUNDLE_VERSION = (\d+);\r?$/m;
 const BASE_PATTERN = /^export const BUILT_IN_SKILLS_BUNDLE_VERSION_BASE = (\d+);\r?$/m;
 const isRecord = name => name.endsWith('.md');
 
-/** Mirrors readBuiltInSkillsBundleVersion; `records` is only consulted for the record scheme. */
 function versionOf(source, records) {
   const base = BASE_PATTERN.exec(source);
   if (!base) {
@@ -28,7 +23,6 @@ function versionOf(source, records) {
   return count > 0 ? Number(base[1]) + count : null;
 }
 
-/** Compare the candidate with *all* reachable versions, including merge side parents. */
 export function assertBundleVersion(candidate, history) {
   if (!Number.isSafeInteger(candidate.version) || candidate.version < 1) {
     throw new Error(`The built-in Skill bundle version must be a positive safe integer: ${VERSION_FILE} needs BUILT_IN_SKILLS_BUNDLE_VERSION_BASE and ${SKILLS_ROOT}/${RECORDS_DIRECTORY}/ needs at least one record file.`);
@@ -44,7 +38,6 @@ export function assertBundleVersion(candidate, history) {
 }
 
 function filesFingerprint(files) {
-  // Git object IDs are only a compact byte comparison here, not the runtime manifest format.
   return JSON.stringify(files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -78,7 +71,6 @@ function treeFingerprint(tree, git) {
   return filesFingerprint(files);
 }
 
-/** No dependencies or app initialization: safe to run before installation and packaging. */
 export function checkBuiltInSkills({ repoRoot = ROOT, baseRefs = [] } = {}) {
   const git = (args, input) => execFileSync('git', args, {
     cwd: repoRoot, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
@@ -90,8 +82,6 @@ export function checkBuiltInSkills({ repoRoot = ROOT, baseRefs = [] } = {}) {
     git(['rev-parse', '--verify', `${ref}^{commit}`]).toString().trim()))];
   const recordsRoot = path.join(repoRoot, SKILLS_ROOT, RECORDS_DIRECTORY);
   const versionSource = fs.readFileSync(path.join(repoRoot, VERSION_FILE), 'utf8');
-  // A merge that keeps a branch's old-style bump would pass this gate on a number the
-  // runtime no longer reads, and ship changed bytes under an unchanged version.
   if (BASE_PATTERN.test(versionSource) && LEGACY_VERSION_PATTERN.test(versionSource)) {
     throw new Error(`${VERSION_FILE} still declares BUILT_IN_SKILLS_BUNDLE_VERSION; delete that line and add a record file under ${SKILLS_ROOT}/${RECORDS_DIRECTORY}/ instead.`);
   }
@@ -103,8 +93,6 @@ export function checkBuiltInSkills({ repoRoot = ROOT, baseRefs = [] } = {}) {
     git(['rev-parse', '--show-object-format']).toString().trim());
   assertBundleVersion({ version, fingerprint }, []);
 
-  // full-history retains side parents: two branches may each bump to the same number.
-  // Batch object lookups keep this bounded by history size, not one process per commit.
   const commits = git(['rev-list', '--full-history', ...refs, '--', VERSION_FILE, SKILLS_ROOT])
     .toString().trim().split('\n').filter(Boolean);
   const objects = git(['cat-file', '--batch-check'], commits.flatMap(ref =>
@@ -130,7 +118,6 @@ export function checkBuiltInSkills({ repoRoot = ROOT, baseRefs = [] } = {}) {
       offset += size + 1;
     }
   }
-  // Record counts are read per distinct Skill tree, and only for commits on the record scheme.
   const recordCounts = new Map();
   const recordsIn = tree => {
     if (!recordCounts.has(tree)) {
@@ -142,7 +129,6 @@ export function checkBuiltInSkills({ repoRoot = ROOT, baseRefs = [] } = {}) {
   const trees = new Map();
   for (const snapshot of snapshots) {
     const previousVersion = versionOf(sourceTexts.get(snapshot.source), () => recordsIn(snapshot.tree));
-    // Older, already shipped conflicts are not retroactively rejected by a new version.
     if (previousVersion === null || previousVersion < version) continue;
     let previousFingerprint;
     if (previousVersion === version) {

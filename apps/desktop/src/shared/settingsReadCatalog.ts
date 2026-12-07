@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { BROWSER_BACKEND_KINDS } from './browserBackend.js';
 
-/** 只读公开目录，不是 mutation 协议；元数据只供 Host 投影与 CIS 排版，不随报告上传。 */
 export const SETTINGS_READ_TABS = [
   'general', 'appearance', 'personalization', 'providers', 'billing', 'usage', 'model-groups', 'voice-input', 'im-bot',
   'shortcuts', 'agent-island', 'import', 'remote-control', 'shared-tasks', 'ghosts', 'builtin-tools',
@@ -14,7 +13,6 @@ export type SettingsReadPrivacy = 'value' | 'configured' | 'publicReference' | '
 export const SETTINGS_READ_PLATFORMS = ['darwin', 'win32', 'linux'] as const;
 export const SETTINGS_READ_HARNESSES = ['claude-code', 'codex', 'pi'] as const;
 export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
-/** Native IM default channels. `imessage` is newer than the frozen v2 wire and stays native-only. */
 export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
 export const SETTINGS_READ_SHORTCUT_IDS = [
   'command-palette', 'command-palette-commands', 'search-tasks', 'toggle-inbox',
@@ -63,7 +61,6 @@ const number = (min: number, max: number) => z.number().finite().min(min).max(ma
 const harness = z.enum(SETTINGS_READ_HARNESSES);
 const effort = z.enum(SETTINGS_READ_EFFORTS);
 const permission = z.enum(['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']);
-/** 语法只是第二道防线。Host 必须先以受信公共目录的精确成员关系证明公开性。 */
 export const settingsReadPublicIdentifierSchema = z.string().min(1).max(96)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*){0,3}$/u)
   .refine(value => !value.split('/').some(part => /^(?:sk-|Bearer|cpca_|cpcr_|eyJ|https?|localhost$)/iu.test(part)));
@@ -75,7 +72,6 @@ const sound = z.union([
   z.strictObject({ type: z.literal('builtin'), id: z.enum(SETTINGS_READ_ISLAND_SOUNDS) }),
   z.strictObject({ type: z.literal('custom'), configured: z.literal(true) }),
 ]);
-/** 不传 key 显示兜底；键码是封闭物理键词表，绝不接受任意按键文字。 */
 export const SETTINGS_READ_KEY_CODES = [
   'KeyA', 'KeyB', 'KeyC', 'KeyD', 'KeyE', 'KeyF', 'KeyG', 'KeyH', 'KeyI', 'KeyJ', 'KeyK', 'KeyL', 'KeyM',
   'KeyN', 'KeyO', 'KeyP', 'KeyQ', 'KeyR', 'KeyS', 'KeyT', 'KeyU', 'KeyV', 'KeyW', 'KeyX', 'KeyY', 'KeyZ',
@@ -109,7 +105,6 @@ const route = z.strictObject({
 });
 const modelRoute = z.strictObject({ model: settingsReadReferenceSchema, provider: settingsReadReferenceSchema });
 
-/** 字段来源及排版元数据。reader 是纯 inspection 域，不是可调用的写入口。 */
 export interface SettingsReadFieldDefinition<T extends z.core.$ZodType = z.core.$ZodType> {
   tab: SettingsReadTab;
   group: string;
@@ -183,9 +178,7 @@ const core = {
     codexSmartSubagentRouting: bool }, 'personalization', 'SubagentModelSection', 'shared/subagentModelSettings.ts#SUBAGENT_MODEL_CARD_KEYS', 'owner', 'nextAgentStart', 'publicReference'),
   ...group('auxiliaryModel', { models: z.array(modelRoute).max(3) }, 'personalization', 'AuxiliaryModelSection', 'shared/auxiliaryModelSettings.ts#AuxiliaryModelSettings', 'owner', 'nextTask', 'safeProjection'),
   ...group('botModelChain', { modelChain: z.array(route).max(5) }, 'general', 'BotsGlobalSettingsSection', 'shared/botModelChain.ts#BotModelRoute', 'owner', 'nextTask', 'safeProjection'),
-  // The app has no vision bridge; the frozen v2 fields always read unsupported.
   ...group('visionBridge', { enabled: bool, primary: modelRoute.nullable(), fallback: modelRoute.nullable() }, 'personalization', 'VisionBridgeSection', 'main/host-settings/readers/core.ts', 'profile', 'nextTask', 'safeProjection'),
-  // Smart Contacts lives in the cindy-contacts plugin; the frozen v2 fields always read unsupported.
   ...group('contacts', { enabled: bool, deviceSyncEnabled: bool }, 'personalization', 'ContactsSection', 'main/host-settings/readers/core.ts', 'owner'),
   ...group('silentEncryptedRetry', { enabled: bool }, 'general', 'SilentEncryptedRetryCell', 'main/maker-host/silent-encrypted-retry-store.ts'),
   ...group('chatEmbedding', { enabled: bool }, 'general', 'ChatEmbeddingCell', 'main/maker-host/chat-embedding-settings-store.ts', 'owner'),
@@ -198,7 +191,6 @@ const core = {
   ...group('autoUpdate', { autoRelaunchOnIdle: bool }, 'about', 'AboutSection', 'main/auto-update-settings-store.ts'),
   ...group('analytics', { analyticsEnabled: bool }, 'about', 'AboutSection', 'shared/analyticsSettings.ts'),
   ...group('logUpload', { crashAutoUploadEnabled: bool }, 'about', 'AboutSection', 'shared/logUpload.ts'),
-  // Retired; the field id stays in the snapshot wire and always reads as unsupported.
   ...group('iosSimulator', { autoOpenEmbeddedPanel: bool }, 'computer-use', 'ComputerUseSection', 'shared/featureRetirements.ts', 'owner', 'immediate', 'value', ['darwin']),
   ...group('browser', { backend: z.enum(BROWSER_BACKEND_KINDS), useRealProfile: bool }, 'computer-use', 'BrowserBackendSubsection', 'main/browser-backend-settings-store.ts', 'profile', 'nextConnection'),
   ...group('browser', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
@@ -206,10 +198,6 @@ const core = {
   ...group('android', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
   ...group('computer', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
 };
-/**
- * Display languages on the CIS wire, including `system`. Every Host understands the first six; a Host
- * lists the newer ones in its `desktopGeneral` locale choices before a cloud page offers them.
- */
 export const SETTINGS_DISPLAY_LOCALES = [
   'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
 ] as const;
@@ -291,12 +279,10 @@ const gamepad = family(SETTINGS_READ_GAMEPAD_FAMILIES, model => ({
   })),
 }));
 
-/** 固定叶子全部必报，包括不适用平台的明确状态；不能为预算丢弃任何一个叶子。 */
 export const SETTINGS_READ_CATALOG = { ...core, ...desktop, ...voice, ...im, ...imPreferences, ...shortcuts, ...worklouder, ...gamepad };
 export type SettingsSnapshotFieldId = keyof typeof SETTINGS_READ_CATALOG;
 export const SETTINGS_READ_FIELD_IDS = Object.keys(SETTINGS_READ_CATALOG) as SettingsSnapshotFieldId[];
 
-/** 动态列表只读已知持久项，序号仅在这一份快照内有效，不是用户配置身份。 */
 const ordinal = integer(1, Number.MAX_SAFE_INTEGER);
 const entrySource = z.enum(['default', 'override', 'unknown']);
 const entryBase = { ordinal, source: entrySource };
@@ -331,27 +317,20 @@ export const SETTINGS_READ_COLLECTION_CATALOG = {
 export type SettingsSnapshotCollectionId = keyof typeof SETTINGS_READ_COLLECTION_CATALOG;
 export const SETTINGS_READ_COLLECTION_IDS = Object.keys(SETTINGS_READ_COLLECTION_CATALOG) as SettingsSnapshotCollectionId[];
 
-/** 资源、操作和远端归属不伪装成已读取 Host 设置值，也不进入快照字段。 */
 export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'localAgent.applications', tab: 'remote-control', control: 'LocalAgentSection', kind: 'authorization', entry: 'local-agent' },
   { id: 'account.profile', tab: 'general', control: 'UserProfileCard', kind: 'external', entry: 'account' },
   { id: 'account.logout', tab: 'general', control: 'LogoutSection', kind: 'action', entry: 'account' },
-  // The new-task default permission is renderer-local and not part of the deployed v2 snapshot.
   { id: 'general.newChatDefaultPermission', tab: 'general', control: 'NewChatDefaultPermissionSection', kind: 'external', entry: 'newTask' },
-  // The default new-task folder is renderer-local per data owner; not a v2 snapshot field.
   { id: 'general.defaultNewTaskWorkingDir', tab: 'general', control: 'DefaultNewTaskWorkingDirSection', kind: 'external', entry: 'newTask' },
-  // Setup migration from another computer is an action on that computer's own window, not a v2 snapshot field.
   { id: 'general.setupMigration', tab: 'general', control: 'SetupMigrationSection', kind: 'action', entry: 'setupMigration' },
-  // The get-started guide is reopened on the window itself; it holds no setting.
   { id: 'general.firstRunGuide', tab: 'general', control: 'FirstRunGuideSection', kind: 'action', entry: 'help' },
   { id: 'billing.account', tab: 'billing', control: 'BillingSettingsSection', kind: 'external', entry: 'billing' },
   { id: 'usage.history', tab: 'usage', control: 'UsageHistorySection', kind: 'resource', entry: 'usage' },
-  // Model groups are a provider resource, not a v2 snapshot field.
   { id: 'modelGroups.groups', tab: 'model-groups', control: 'ModelGroupsSection', kind: 'resource', entry: 'providers' },
   { id: 'personalization.memoryContent', tab: 'personalization', control: 'MemorySection', kind: 'resource', entry: 'memory' },
   { id: 'providers.connections', tab: 'providers', control: 'ProvidersSection', kind: 'authorization', entry: 'providers' },
   { id: 'voice.dictionary', tab: 'voice-input', control: 'VoiceInputSection', kind: 'resource', entry: 'voice' },
-  // Local microphone filtering is not part of the deployed v2 snapshot contract.
   { id: 'voice.speakerFilter', tab: 'voice-input', control: 'VoiceInputSection', kind: 'external', entry: 'voice' },
   { id: 'voice.conversation', tab: 'voice-input', control: 'VoiceInputSection', kind: 'external', entry: 'voice' },
   { id: 'voice.history', tab: 'voice-input', control: 'VoiceInputSection', kind: 'resource', entry: 'voice' },
@@ -362,8 +341,6 @@ export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'sharedTasks.sharing', tab: 'shared-tasks', control: 'SharedTaskDialog', kind: 'resource', entry: 'sharedTasks' },
   { id: 'cloud.instances', tab: 'remote-control', control: 'CloudDeviceDirectory', kind: 'external', entry: 'remote' },
   { id: 'remote.connections', tab: 'remote-control', control: 'RemoteControlSection', kind: 'authorization', entry: 'remote' },
-  // The away-from-computer section guards this computer's own display: keep awake is
-  // deviceLink.keepAwake, and the privacy screen is not a v2 snapshot field.
   { id: 'remote.awayFromComputer', tab: 'general', control: 'AwayFromComputerSection', kind: 'external', entry: 'remote' },
   { id: 'plugins.settingsHtml', tab: 'ghosts', control: 'SettingsCatalogPanel', kind: 'external', entry: 'plugin' },
   { id: 'plugins.resources', tab: 'ghosts', control: 'SettingsCatalogPanel', kind: 'resource', entry: 'plugin' },

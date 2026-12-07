@@ -106,7 +106,6 @@ describe('Bot remote resource message invalidation', () => {
     expect(h.tap).not.toHaveBeenCalled();
   });
 
-  // Roster rows link only open tasks: restoring one must refresh its followers' rows (#7066 review).
   it('refreshes the teammates that started or took over a task whose archive state changed', async () => {
     h.realDb = true;
     h.records = { 'bot-taker': { 'task-1': { responsible: true, updatedAt: '2026-10-24T00:00:00Z' } },

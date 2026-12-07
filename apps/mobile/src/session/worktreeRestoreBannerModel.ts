@@ -10,7 +10,6 @@ export type MobileWorktreeRestoreStatus =
       state: 'restorable';
       worktreePath: string;
       hasSnapshot: boolean;
-      /** The computer's send-time automatic rebuild failed. Older computers omit it. */
       autoRestoreFailed?: boolean;
     }
   | { state: 'gone'; worktreePath: string };
@@ -25,7 +24,6 @@ export interface MobileWorktreeRestoreResult {
 const STORAGE_KEY_PREFIX = 'cindy:worktreeRestoreDismissal:';
 const dismissedMemory = new Map<string, string>();
 
-/** Extract managed worktree folder name from POSIX or Windows absolute path. */
 export function worktreeNameFromPath(worktreePath: string): string {
   return worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? '';
 }
@@ -37,11 +35,6 @@ export function worktreeRestoreBannerSignature(
   return `${variant}:${worktreePath}`;
 }
 
-/**
- * A missing worktree alone needs no prompt on current computers: sending a message rebuilds it.
- * Only a failed automatic rebuild is shown. Computers without `autoRestoreFailed` keep the
- * older behaviour of prompting whenever the directory is missing.
- */
 export function resolveWorktreeRestoreBannerVariant(
   status: MobileWorktreeRestoreStatus | null | undefined,
 ): { variant: WorktreeRestoreBannerVariant; worktreePath: string; autoRestoreFailed: boolean } | null {
@@ -108,7 +101,6 @@ export async function dismissWorktreeRestoreBanner(
   try {
     await AsyncStorage.setItem(`${STORAGE_KEY_PREFIX}${key}`, signature);
   } catch {
-    // Memory cache still suppresses repeat prompts for this session.
   }
 }
 
@@ -121,7 +113,6 @@ export async function clearWorktreeRestoreBannerDismissal(
   try {
     await AsyncStorage.removeItem(`${STORAGE_KEY_PREFIX}${key}`);
   } catch {
-    // Non-fatal storage cleanup failure.
   }
 }
 

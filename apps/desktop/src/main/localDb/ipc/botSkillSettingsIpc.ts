@@ -18,12 +18,6 @@ import { getBotRemoteResourceSource, getBotRemoteSettingsSource } from './bots';
 import type { BotSkillDetail, BotSkillSaveInput } from '../../../shared/botSkill.js';
 export { readBotCoreSkill };
 
-/**
- * The capability page's Skill actions (cindy-bots-runtime.md §6「伙伴技能分层」): read the shared core, and view,
- * edit, turn off or delete a learned Skill. Local IPC and the remote settings host share these
- * functions so a change on any computer refreshes the teammate at its next safe turn boundary.
- */
-
 function captureOwner() {
   const scopeKey = activeOwnerScopeKey();
   const assertCurrent = () => {
@@ -35,7 +29,6 @@ function captureOwner() {
   return { assertCurrent };
 }
 
-/** Another computer only reaches teammates it can see; this computer's own page also opens hidden ones. */
 export interface BotSkillSettingsScope { remote?: boolean }
 
 async function canonicalSessionOf(botId: string, scope: BotSkillSettingsScope): Promise<string | null> {
@@ -58,7 +51,6 @@ export async function saveBotSkillForSettings(botId: string, input: BotSkillSave
   const source = await readBotSkillSourceForBot(botId, input.slug);
   owner.assertCurrent();
   if (!canonical) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
-  // An imported skill keeps its own frontmatter (allowed-tools and the like); name, description and body change.
   const patched = source === null ? null : patchBotSkillForSettings(source, input);
   if (patched !== null) {
     try { await saveBotSkillSourceForBot(botId, input.slug, patched, { expectedUpdatedAt: input.expectedUpdatedAt }); }
@@ -75,7 +67,6 @@ export async function saveBotSkillForSettings(botId: string, input: BotSkillSave
   if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Skill could not be saved; refresh before retrying');
 }
 
-/** Off keeps the files but stops mounting the Skill (the folder moves to disabled-skills/). */
 export async function setBotSkillEnabledForSettings(botId: string, slug: string, enabled: boolean, scope: BotSkillSettingsScope = {}): Promise<void> {
   const owner = captureOwner();
   const canonical = await canonicalSessionOf(botId, scope);
@@ -111,7 +102,6 @@ function readSaveInput(raw: unknown): BotSkillSaveInput {
     slug: text(input.slug, 'slug', 128),
     name: text(input.name, 'name', 64),
     description: text(input.description, 'description', 280),
-    // Body keeps its own whitespace; the store also validates its 64 KB cap.
     body: typeof input.body === 'string' && input.body.trim() && input.body.length <= 64 * 1024
       ? input.body : throwIpcError('INVALID_PARAMS', 'body 不能为空且不超过 64 KB'),
     ...(typeof input.expectedUpdatedAt === 'string' ? { expectedUpdatedAt: input.expectedUpdatedAt } : {}),

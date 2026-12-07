@@ -8,22 +8,16 @@ export interface CompanionProfileNativeViewProps {
   panel?: ProfilePanel; values: ProfileValues; busy: boolean; online: boolean; dirty: boolean;
   loading: boolean; error: boolean; errorLabel?: string; conflict: boolean; receipt: string | null;
   confirmation: ProfilePanel | null; deleted: boolean; channels: ReactNode; artifacts: ReactNode; models: ReactNode;
-  /** Saved-memories page (list / detail / edit), and whether the host offers it. */
   memoryPage: ReactNode; hasMemoryEntries: boolean;
   onClose(): void; onClosed?(): void; onBack?(): void; onOpen(page: string): void;
   onChange(values: ProfileValues): void; onSubmit(panel: ProfilePanel, confirmed?: boolean): void;
   onConfirm(panel: ProfilePanel | null): void; onRetry(): void; onDiscard(reload: boolean): void;
   onEditor(resourceId: string): void; onEditorPanel(panel: ProfilePanel): void;
   onSearch?(): void;
-  /** Open the companion realtime voice model & voice settings sheet. */
   onOpenVoice?(): void;
-  /** Open per-buddy wallpaper settings (iOS / platforms supporting app wallpaper). */
   onOpenWallpaper?(): void;
   wallpaperValue?: string;
-  /** Change the computer this companion runs on (cloud companions). */
   onHome?(): void;
-  /** The teammate project's automations, listed in place with a switch each. */
   automations?: ReturnType<typeof useCompanionAutomations>;
 }
-// SwiftUI is isolated from Android's bundle. The shared component owns all draft/save logic.
 export function CompanionProfileNativeView(_props: CompanionProfileNativeViewProps) { return null; }

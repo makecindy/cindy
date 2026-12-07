@@ -7,7 +7,6 @@ export default {
   entry: '../group-control/group-control-fixture.tsx',
   stubs: {
     ...group.stubs,
-    // Unrelated ?url asset imports are unsupported by the single-page builder.
     'src/renderer/features/cc-agent/workdir-browse/DrawioPreview': 'export const DrawioPreview = () => null;',
     'src/renderer/features/cc-agent/workdir-browse/PdfPreview': 'export const PdfPreview = () => null;',
   },
@@ -163,8 +162,6 @@ export default {
   },
 };
 
-// Regression: the actual group timeline used to pin to bottom on every disclosure
-// resize (109px live / 156px history). Sample animation frames, not just endpoints.
 async function checkProcessDisclosure(page, ui) {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   let surface = page;
@@ -197,7 +194,6 @@ async function checkProcessDisclosure(page, ui) {
     }, preview);
     await page.locator('[data-thread-preview]').first().click();
     surface = page.locator('aside.thread-panel');
-    // Measure disclosure drift after the independent panel entrance finishes.
     await surface.evaluate(async el => {
       await Promise.all(el.getAnimations().map(animation => animation.finished));
     });
@@ -220,9 +216,6 @@ async function checkProcessDisclosure(page, ui) {
     }, preview);
     await page.locator('[data-bot-group-message-id="history-29"]').waitFor();
   } else if (!ui.data.processRecord) {
-    // This scenario needs history above the live process: the shared work
-    // fixture otherwise timestamps 39 messages after it, so clicking its heading
-    // scrolls to the very top and an upward wheel cannot shrink the reserve.
     await page.evaluate(async () => {
       const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
       const at = group.round.speakers[0].timelineAt;
@@ -243,8 +236,6 @@ async function checkProcessDisclosure(page, ui) {
   if (ui.data.processRecord || ui.data.threadPanel) {
     const image = surface.getByRole('button', { name: 'wheel-preview.png', exact: true });
     const diagram = surface.getByRole('button', { name: await ui.t('chat.mermaid.clickToZoom'), exact: true });
-    // Keep fixture thumbnails compact so real pointer input can open them next to
-    // the inspected heading without scrolling the underlying list first.
     await image.evaluate(el => { el.style.height = '32px'; el.style.width = '32px'; });
     await diagram.evaluate(el => { el.style.maxHeight = '32px'; el.style.overflow = 'hidden'; });
   }
@@ -307,11 +298,8 @@ async function checkProcessDisclosure(page, ui) {
     const el = document.querySelector('[data-process-scroll-check]');
     return el.scrollHeight - el.scrollTop - el.clientHeight < 2 && !el.firstElementChild.style.minHeight;
   });
-  // A subsequent real layout change must follow the tail again.
   await timeline.evaluate(el => {
     el.querySelector('article:last-of-type').style.minHeight = '500px';
-    // Deliver the previous scroll notification before ResizeObserver, as can
-    // happen when sending while the process is still animating open.
     el.dispatchEvent(new Event('scroll', { bubbles: true }));
   });
   await page.waitForFunction(() => {
@@ -343,8 +331,6 @@ async function checkProcessDisclosure(page, ui) {
     });
     await ui.capture('thread-send-restores-follow');
   }
-  // Real pointer press on root padding may end inside the list or over the
-  // sibling composer; either stationary gesture only pauses follow temporarily.
   for (const release of ['inside', 'composer']) {
     await page.mouse.move(box.x + (ui.data.threadPanel ? 12 : 2), box.y + box.height / 2);
     await page.mouse.down();
@@ -366,21 +352,14 @@ async function checkProcessDisclosure(page, ui) {
   }
   if (ui.data.processRecord || ui.data.threadPanel) {
     const table = surface.locator('table').last();
-    // Position the actual table next to the inspected process without changing
-    // its normal overflowing table wrapper or dispatching a synthetic wheel.
     await table.evaluate(el => { el.style.minWidth = '1400px'; el.parentElement.style.height = '50px'; el.parentElement.style.overflowY = 'hidden'; });
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await heading.click();
     await page.waitForFunction(() => !!document.querySelector('[data-process-scroll-check]').firstElementChild.style.minHeight);
     const before = await timeline.evaluate(el => ({ top: el.scrollTop, reserve: el.firstElementChild.style.minHeight }));
-    // Send actual Chromium wheel input with zoom modifiers through the real
-    // main/topic handlers; zoom must not release the reserved reading position.
     for (const modifier of ['Control', 'Meta']) {
       await page.evaluate(() => {
         window.__uiPage.zoomWheelReceived = false;
-        // React's root handler runs before this document bubble listener. Only
-        // the fixture cancels the browser's default scroll/zoom afterwards, so
-        // the position assertion measures the product handler's own mutations.
         document.addEventListener('wheel', event => {
           window.__uiPage.zoomWheelReceived = event.ctrlKey || event.metaKey;
           event.preventDefault();
@@ -406,9 +385,6 @@ async function checkProcessDisclosure(page, ui) {
     await timeline.evaluate(el => { el.tabIndex = -1; el.focus({ preventScroll: true }); });
     await timeline.press('End');
   }
-  // Deliver the native scroll input boundary in the problematic order: layout
-  // already moved the real range by 10px, click enters inspection, then the old
-  // notification arrives. jsdom alone cannot run the actual resize/animation.
   const inspected = await timeline.evaluate(el => {
     el.dispatchEvent(new Event('scroll', { bubbles: true }));
     const last = el.querySelector('article:last-of-type');
@@ -430,8 +406,6 @@ async function checkProcessDisclosure(page, ui) {
     const el = document.querySelector('[data-process-scroll-check]');
     return el.scrollHeight - el.scrollTop - el.clientHeight < 2 && !el.firstElementChild.style.minHeight;
   });
-  // Native keys act while the content changes in the same input turn. A later
-  // ResizeObserver must respect the reader; wheel navigation then returns to the tail.
   for (const key of ['PageUp', 'Home']) {
     await timeline.evaluate(el => {
       el.tabIndex = -1; el.focus({ preventScroll: true });
@@ -465,8 +439,6 @@ async function checkProcessDisclosure(page, ui) {
       throw new Error(`${key} wheel reset failed: ${JSON.stringify(state)}; ${error.message}`);
     });
   }
-  // Drive the scrollbar input boundary against the real native scroll range;
-  // jsdom cannot execute the observer that used to pull this move back down.
   await timeline.evaluate(el => {
     el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
     const last = el.querySelector('article:last-of-type');
@@ -487,8 +459,6 @@ async function assertBrowsingSurvivesResize(timeline) {
   assert.ok(away > 200, `content resize overrode manual browsing (${away}px from tail)`);
 }
 
-// PR #9249 r4500734691: real production handlers and native zero-range input.
-// The UI runner is hidden; focus and server receipts are explicit host fixtures.
 async function checkShortMainRead(page, ui) {
   const timeline = page.getByTestId('bot-group-timeline');
   const heading = page.locator('[data-teammate-process] > button').last();
@@ -543,8 +513,6 @@ async function checkShortMainRead(page, ui) {
   }
 }
 
-// PR #9249 r4500848903: real range and ResizeObserver, without a scroll event
-// for the original upward input. Existing growth cases begin with a long list.
 async function checkShortUpGrowth(page, ui, timeline, heading) {
   await timeline.evaluate(el => { el.dataset.shortFollowCheck = ''; });
   const resetShort = async () => {

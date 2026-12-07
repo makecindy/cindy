@@ -30,30 +30,10 @@ type PendingPrewarm = {
   expireTimer: ReturnType<typeof setTimeout>;
 };
 
-// How long a prewarmed ASR connection stays claimable. Press-down to press-up is
-// normally ~100ms; anything much older means the tap never completed (drag-out,
-// permission dialog, navigation), and a stale socket must be closed rather than
-// handed to a later run — the ASR server kills idle sessions itself, so holding
-// one longer buys nothing.
 const PREWARM_MAX_AGE_MS = 15_000;
 
 let pendingPrewarm: PendingPrewarm | null = null;
 
-/**
- * Speculative voice-input warm-up, called on touch-down (pressIn) of the mic
- * button. Two independent warm-ups run so both cold-start costs overlap the
- * press gesture instead of following it:
- *
- * - Native: activate the iOS audio session (~100-150ms) so capture is live
- *   almost immediately when recording starts — see prewarmMobileRealtimeAudio.
- * - ASR: resolve the voice credential and open the ASR WebSocket now, so the
- *   ~seconds-long connect handshake starts before the finger even lifts. The
- *   recording that follows claims this connection via
- *   takePrewarmedMobileVoiceAsr instead of connecting from scratch.
- *
- * Fire-and-forget and never throws: a failed prewarm just means the recording
- * falls back to the regular startup path and surfaces errors there.
- */
 export function prewarmMobileVoiceStart(
   deviceId: string,
   options?: {
@@ -83,12 +63,6 @@ export function prewarmMobileVoiceStart(
   pendingPrewarm = entry;
 }
 
-/**
- * Claims the pending prewarmed ASR connection for an actual recording. Returns
- * null when there is nothing fresh for this device — the caller then resolves
- * the credential and connects as usual. The returned provider's first start()
- * joins the already in-flight connect instead of reconnecting.
- */
 export function takePrewarmedMobileVoiceAsr(
   deviceId: string,
 ): Promise<PrewarmedMobileVoiceAsr | null> | null {
@@ -101,7 +75,6 @@ export function takePrewarmedMobileVoiceAsr(
   return entry.promise;
 }
 
-/** Discards (and closes) any unclaimed prewarmed connection, e.g. on unmount. */
 export function discardPendingPrewarm(): void {
   const entry = pendingPrewarm;
   if (!entry) return;
@@ -120,7 +93,6 @@ async function buildPrewarm(
     apiFetch: <T>(path: string, options: Omit<ApiFetchOptions, 'token'>) => Promise<T>;
   },
 ): Promise<PrewarmedMobileVoiceAsr | null> {
-  // 手机语音只保留 Cindy 官方托管路径:没有登录态(auth)就没有可预热的连接。
   if (!auth) return null;
   try {
     const credential = createMobileCindyVoiceCredential(deviceId);
@@ -145,8 +117,6 @@ async function buildPrewarm(
       recognitionHints: hasAsrRecognitionHints(rawHints) ? rawHints : undefined,
     });
     const startPromise = provider.start();
-    // Parked until claimed: don't let a failed speculative connect become an
-    // unhandled rejection. The claiming run re-observes the outcome via start().
     startPromise.catch(() => undefined);
     return { credential, voiceContext, asr: withPrewarmedStart(provider, startPromise) };
   } catch {
@@ -154,26 +124,8 @@ async function buildPrewarm(
   }
 }
 
-/**
- * Makes the speculative start() call transparent to the eventual consumer:
- * the first start() joins the already in-flight connect (and reports its
- * outcome) instead of restarting the provider; later start() calls — a new run
- * reusing the same session — behave normally. stop() is passed to the inner
- * provider immediately, including while a managed provider is still waiting
- * for its ticket, so a discarded prewarm cannot open a socket or continue to
- * the next fallback candidate after it has been cancelled.
- */
 function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>): AsrProvider {
   let firstStartConsumed = false;
-  // Sentinel listener for the parked window (pressIn → claim): providers
-  // replace their event callback on onEvent and do not buffer past events, so
-  // a transport death AFTER the speculative connect succeeded would otherwise
-  // vanish into the default no-op callback. The claiming run would then treat
-  // the ASR as healthy while every appendAudio no-ops — a silent dead mic that
-  // submits empty text. Similarly, a `connected` event emitted while parked must
-  // be replayed once when claimed so the controller records `asr_connected` and
-  // `sessionStartedAt` accurately.
-  // The consumer's own onEvent replaces this listener when the run attaches.
   let transportDroppedWhileParked = false;
   let connectedWhileParked: number | null = null;
   let consumerCallback: ((event: AsrEvent) => void) | null = null;
@@ -189,16 +141,6 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
     start(): Promise<void> {
       if (!firstStartConsumed) {
         firstStartConsumed = true;
-        // The speculative connect can fail for transient reasons (the press
-        // happened during a network blip). Falling back to one fresh connect
-        // keeps a failed prewarm from blocking the recording it was supposed
-        // to speed up; if the retry fails too, that error surfaces normally.
-        // The same applies to a POST-ready drop recorded by the parked
-        // sentinel above: the connect promise resolved, but the socket died
-        // before the run attached — reconnect instead of handing over a dead
-        // transport.
-        // An account rate limit is not transient: a second session request hits
-        // the same limit and only delays the error, so surface it unchanged.
         return startPromise.then(
           () => {
             if (transportDroppedWhileParked) return provider.start();
@@ -233,8 +175,6 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
     dispose(): Promise<void> {
       return provider.dispose?.() ?? Promise.resolve();
     },
-    // Only expose recover while the inner provider does (it is assigned
-    // dynamically by the fallback chain); consumers feature-detect it.
     get recover(): (() => Promise<void>) | undefined {
       const innerRecover = provider.recover;
       if (typeof innerRecover !== 'function') return undefined;

@@ -1,9 +1,3 @@
-/**
- * 首页下拉菜单面板。
- * iOS 26+:GlassView 包住内容(和顶栏圆钮同一用法),写死宽度,圆角走系统玻璃。
- * 不要把玻璃绝对铺满,也不要对玻璃做透明度动画——会掏空底板。
- * 无系统玻璃时回退 BlurBackdrop + sheet 色卡片。
- */
 import { GlassView } from 'expo-glass-effect';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { controlRegion } from '@/platform/windowGeometry';
@@ -55,7 +49,6 @@ export function HomeGlassMenuPanel({
   );
 }
 
-/** 背板自己淡入淡出;玻璃面板不参与 opacity,避免 UIGlassEffect 被打成全透明。 */
 export function HomeMenuScrim({
   backdropTestID,
   children,

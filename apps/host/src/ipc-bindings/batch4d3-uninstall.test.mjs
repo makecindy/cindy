@@ -1,12 +1,3 @@
-/*
- * 测试价值
- * - 生产入口为 Desktop 代理、真实回环 Host HTTP、SkillHub binding 与原生卸载编排。
- * - 依据为凭据绑定当前文档与账号、卸载准备可恢复、原生回收站只执行一次。
- * - 最小失败输入为一个真实目录、一个重用的凭据或一个声明完成但对象仍在的回执。
- * - tier 为进程内联调。原生回收站替身只移动隔离临时目录内的对象。
- * - 2026-12-06：真实同账号控制端在一笔卸载租约期间 mkdir；已批准插件跨过快照根 mkdir
- *   进入账号排空或桌面 hold。核对目录拒绝、只读成功、快照不发布及启用按准入回 409。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -191,7 +182,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   held = false;
   generation++;
 
-  // The original write admission also covers an async project check before the journal.
   beforeProjectRead = async () => { generation += 2; };
   const switchedHold = await request(prepareInput(), getActiveDataOwnerPushStamp(), document.id);
   beforeProjectRead = async () => {};
@@ -238,7 +228,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     fs.renameSync(skillPath, stage(id));
     await trashItem(stage(id));
   });
-  // A fresh Node process has no live receipt or document state from the original Host.
   const oldHostOwner = getActiveDataOwnerPushStamp();
   const modules = [new URL('../skills/skillhub-uninstall.ts', import.meta.url),
     new URL('../../../desktop/src/main/userDataPath.ts', import.meta.url),
@@ -261,7 +250,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     '--input-type=module', '--eval', script,
   ], { timeout: 8_000 });
   assert.deepEqual(getActiveDataOwnerPushStamp(), oldHostOwner);
-  advance(30_000); // Expire leases in the old in-process fixture after cold recovery.
+  advance(30_000);
   assert.equal(readUninstallCleanup(id, false), null);
   assert.equal(fs.existsSync(skillPath), false);
   assert.equal(trashes, 1);
@@ -298,7 +287,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     await assert.rejects(attempt, { code: 'PRECONDITION_FAILED' });
     assert.notEqual(fileIdentity(skillPath), initial);
     assert.equal(trashes, 1);
-    // The journal intentionally retains uncertainty when a different object now owns the path.
     fs.rmSync(skillPath, { recursive: true });
     fs.renameSync(moved, skillPath);
     await recover(getActiveDataOwnerPushStamp(), 'restarted-host');
@@ -396,9 +384,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   await assert.rejects(invoke({ phase: 'settle', token: interrupted }), { code: 'PRECONDITION_FAILED' });
   assert.equal(fingerprint(), expiredBytes);
   advance(100);
-  assert.equal(fs.existsSync(mdPath), true); // Scheduled retry restored the original before an explicit recovery call.
-  // The timeout's first pass found an active lock. Its delayed pass joins
-  // the same recovery as the explicit startup hook and restores the inode.
+  assert.equal(fs.existsSync(mdPath), true);
   await recover(activeStamp, 'restarted-host');
   assert.equal(readUninstallCleanup(interrupted, false), null);
   assert.equal(fs.existsSync(mdPath), true);
@@ -431,7 +417,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     await begin(expiredRetry, nonce);
     fs.renameSync(skillPath, stage(expiredRetry));
   });
-  // Wall clock has passed the lease end, but the timer turn has not run yet.
   clock += 30_001;
   const staleReplyBytes = fingerprint();
   await assert.rejects(invoke({ phase: 'settle', token: expiredRetry }), { code: 'PRECONDITION_FAILED' });
@@ -470,8 +455,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   assert.equal(trashes, 3);
   fs.unlinkSync(changedLock);
 
-  // Embedded receipts are interpreted by their recorded state, without
-  // pretending a persisted legacy receipt is a native execution permit.
   const legacy = await prepare();
   const previous = readUninstallCleanup(legacy, false);
   writeUninstallCleanup({ ...previous, phase: 'prepared', nativeTrash: undefined });
@@ -543,8 +526,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   await recover(getActiveDataOwnerPushStamp(), 'restarted-host');
   assert.match(fs.readFileSync(skillPath, 'utf8'), /Original/);
 
-  // Exercise service admission and an already admitted request at the real
-  // installed-plugin commit frontier during an owner-only handoff.
   const profileDir = path.join(root, 'profile');
   const hostHello = Promise.withResolvers();
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'],
@@ -660,8 +641,6 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   assert.match(fs.readFileSync(skillPath, 'utf8'), /Clock rollback/);
   await recover(getActiveDataOwnerPushStamp(), 'after-monotonic-host');
 
-  // The production worker must not publish a rebuilt snapshot once its
-  // preparation crosses either account handoff or an actual monitor hold.
   assert.equal((await disable()).status, 200);
   const snapshots = path.join(ownerScopedPath(profileDir, 'skill-owner'), 'ghost-install-state', 'skill-snapshots');
   const originalMkdir = fs.promises.mkdir;

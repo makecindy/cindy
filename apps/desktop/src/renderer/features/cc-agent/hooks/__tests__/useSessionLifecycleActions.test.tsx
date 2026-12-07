@@ -160,11 +160,6 @@ beforeEach(() => {
 });
 
 describe('unsent composer draft across archive / restore / delete', () => {
-  // Regression: archive used to call discardDraft like delete, so archive →
-  // restore silently lost the unsent text and deleted the staged attachment
-  // copy, although archive is reversible and asks nothing about the draft.
-  // Real composerDraftStore; unit tier. Failing input before the fix: one
-  // saved draft with a staged `.bin` attachment, then archive.
   const stagedPath = 'C:/cache/chat-attachments/report.bin';
   const saveUnsentDraft = () =>
     saveDraft('session-1', {
@@ -201,9 +196,6 @@ describe('unsent composer draft across archive / restore / delete', () => {
 });
 
 describe('archive uses current state after asynchronous checks', () => {
-  // Regression: remote preflight used to block the optimistic row update.
-  // Unit: a deferred preflight must hide the row before any write/navigation,
-  // then cancellation/failure restores it; a newer intent prevents a late write.
   it.each(['confirm', 'discard', 'cancel', 'fail', 'superseded', 'running'] as const)(
     'updates the remote list during preflight and handles %s', async (outcome) => {
       mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
@@ -323,8 +315,6 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // #11574, unit: the ID-only lookup resolves to another computer. Archive and
-  // restore from an explicit inbox row must transition only that row's host.
   it('archives and restores on the explicit row device when the ID lookup points elsewhere', async () => {
     mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'other' });
     const { result } = renderHook(() => useSessionLifecycleActions());
@@ -435,8 +425,6 @@ describe('archive uses current state after asynchronous checks', () => {
 
 describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it('drops the row before navigating away when the row leaves the list', async () => {
-    // active 桶:store 已把行就地移出,高亮随行消失 → 先让行消失,别把
-    // navigate 的整屏视图切换同步渲染堵在前面。
     const { result } = renderHook(() =>
       useSessionLifecycleActions({ includeArchived: 'active' }),
     );
@@ -481,8 +469,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   });
 
   it('navigates first when the archived row stays visible in the all bucket', async () => {
-    // 'all' 桶:行只是重排到归档段,还在列表里 → 必须先 paint 掉 isActive 高亮,
-    // 否则会看到"归档后的行在新位置还高亮"。
     const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
 
     await act(async () => {
@@ -685,7 +671,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // 两次叠加层都已当帧切换,但恢复的写库要等归档那笔结算,被控端按操作顺序落库。
     expect(mocks.beginPendingStatus).toHaveBeenCalledWith('device-1', 'remote-session', 'active');
     expect(mocks.setStatus.mock.calls.map((call) => call[1])).toEqual(['archived']);
 
@@ -759,8 +744,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
 });
 
 describe('useSessionLifecycleActions delete cache invalidation', () => {
-  // Unit: deleting the last visible task enters the real generic new-task route.
-  // Existing delete tests have no active route and cannot catch a missing default-directory marker.
   it('marks the new-task redirect as generic after deleting the last visible task', async () => {
     window.history.replaceState(null, '', '#/cc-agent/session-1');
     const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'active' }));
@@ -942,8 +925,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
-  // 2026-11-27: deleting linked automations chosen in the archive dialog must run only
-  // after the archive write succeeds, pass discardWorktreeChanges through, and toast on failure.
   it('deletes confirmed linked automations only after archive write succeeds, and keeps them on archive failure', async () => {
     const schedules = [
       { id: 'sched-local', name: 'PR #1', deviceId: null, deletable: true },
@@ -951,7 +932,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     ];
     const { result } = renderHook(() => useSessionLifecycleActions());
 
-    // 1. Archive succeeds with discard + deleteSchedules.
     await act(async () => {
       await result.current.runSessionAction('session-1', 'archive', {
         activeSessionId: 'session-1',
@@ -970,7 +950,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     );
     expect(mocks.toastError).not.toHaveBeenCalled();
 
-    // 2. Archive write fails -> must NOT delete any linked automation.
     mocks.scheduleDelete.mockClear();
     mocks.deviceLinkInvoke.mockClear();
     mocks.toastError.mockClear();
@@ -990,7 +969,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.deviceLinkInvoke).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
 
-    // 3. Archive succeeds, but schedule delete fails -> surfaces partial failure toast.
     mocks.toastError.mockClear();
     mocks.scheduleDelete.mockRejectedValueOnce(new Error('scheduler busy'));
 
@@ -1008,8 +986,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
   });
 });
 
-// Unit, lifecycle UI: if the old controlled end cannot confirm deletion, the
-// sidebar keeps the task and displays an unconfirmed state without a retry.
 it('displays an unconfirmed remote deletion as a warning', async () => {
   mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
   mocks.setStatus.mockRejectedValueOnce(new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed'));
@@ -1021,8 +997,6 @@ it('displays an unconfirmed remote deletion as a warning', async () => {
   expect(mocks.toastError).not.toHaveBeenCalled();
 });
 
-// Unit, lifecycle UI: a minimal read-back receipt must remove the remote row
-// immediately even when the original response and status push were both lost.
 it('applies a confirmed deletion to the original remote shard without a list read', async () => {
   mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
   mocks.setStatus.mockResolvedValueOnce({ id: 'session-1', status: 'deleted' });
@@ -1034,9 +1008,6 @@ it('applies a confirmed deletion to the original remote shard without a list rea
   expect(mocks.toastError).not.toHaveBeenCalled();
 });
 
-// Unit regression: marking a task handled (archive) must reset its saved
-// reading bookmark to latest so when it later returns to Inbox it opens at
-// the newest messages instead of an earlier mid-history anchor; deleting clears it.
 it('resets saved scroll bookmark on archive and clears it on delete', async () => {
   const sessionId = 'session-archive-scroll-reset';
   clearSessionScroll(sessionId);
@@ -1064,7 +1035,6 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
     window.location.hash = prevHash;
   }
 
-  // Deleting a local session removes its scroll memory completely.
   saveSessionScroll(sessionId, {
     windowAnchorKey: 'msg-early',
     viewportTopKey: 'msg-early',

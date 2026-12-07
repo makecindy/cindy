@@ -137,7 +137,6 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     if (errors.length) throw new AggregateError(errors, 'Companion resource migration could not finish');
   }
 
-  // The service stays shared across calls. Ports forward to the request's captured DB and manager.
   const call = new AsyncLocalStorage<{
     scope: ReturnType<typeof capture>;
     bot: Awaited<ReturnType<typeof readBot>>;
@@ -148,7 +147,6 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       const { scope, bot } = call.getStore()!;
       const scopeKey = bot.projectMode ? await resolveMemoryScopeKey(teammateWorkspaceDir(scope.root, bot.botId)) : undefined;
       scope.assertCurrent();
-      // A committed edit can still queue its runtime refresh after the caller closes.
       return { canonicalSessionId: bot.sessionId, scopeKey, assertCurrent: scope.assertOwner, deferIndexWrites: scope.deferIndexWrites };
     },
     async getStore(scopeKey) {

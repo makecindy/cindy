@@ -6,12 +6,12 @@ import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-erro
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { pathRevision, type createHostSshPool } from './pool.js';
+import { waitForAction, type SharedAction } from './explicit-action.js';
 
 const installed = () => ({
   ok: true as const,
   result: { agentKind: 'codex' as const, ready: true as const, installed: true as const,
     installedVersion: PINNED_CODEX_RELEASE_VERSION,
-    // Keep the existing window envelope while redacting remote paths and diagnostics.
     nodeReady: false as const, nodeVersion: null, installDir: '', binaryPath: null, error: null },
 });
 
@@ -22,48 +22,7 @@ function isPinnedVersion(version: string | null) {
   return version?.trim().split(/\s+/).at(-1) === PINNED_CODEX_RELEASE_VERSION;
 }
 
-interface SharedAction<T> {
-  abort: AbortController;
-  promise: Promise<T>;
-  waiters: number;
-}
-
-async function waitForAction<T>(
-  pending: Map<string, SharedAction<T>>,
-  key: string,
-  signal: AbortSignal | undefined,
-  start: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  signal?.throwIfAborted();
-  let action = pending.get(key);
-  if (!action) {
-    const abort = new AbortController();
-    const promise = start(abort.signal);
-    const created = { abort, promise, waiters: 0 };
-    action = created;
-    pending.set(key, created);
-    const forget = () => { if (pending.get(key) === created) pending.delete(key); };
-    void promise.then(forget, forget);
-  }
-  action.waiters++;
-  const cancelled = Promise.withResolvers<never>();
-  const onAbort = () => cancelled.reject(signal?.reason);
-  signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    if (signal?.aborted) onAbort();
-    return await Promise.race([action.promise, cancelled.promise]);
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    if (--action.waiters === 0 && pending.get(key) === action) {
-      pending.delete(key);
-      action.abort.abort();
-    }
-  }
-}
-
-/** One explicit action per verified endpoint in this owner runtime. */
 export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPool>) {
-  const connecting = new Map<string, SharedAction<RemoteHost>>();
   const installing = new Map<string, SharedAction<boolean>>();
 
   async function run(host: RemoteHost, assertAdmitted: () => void, assertTarget: () => void, actionSignal: AbortSignal) {
@@ -122,8 +81,6 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       }
       return true;
     } catch (error) {
-      // A same-owner hold can reject a dispatch, but cannot make an already
-      // dispatched write safe to retry. The route separately fences the owner.
       if (isIpcError(error) && error.code === 'RESULT_UNKNOWN') throw error;
       if (!sent) assertAdmitted();
       if (error instanceof RemoteCodexInstallPreflightError) {
@@ -144,13 +101,13 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
 
   return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => {
     const assertAdmitted = pool.captureAdmission();
-    const host = await waitForAction(connecting, id, signal, shared => pool.connectForInstall(id, shared));
+    const host = await pool.connectForExplicitAction(id, signal);
     assertAdmitted();
     signal?.throwIfAborted();
     const config = host.config;
     const identityFile = config.authMethod === 'key' ? config.identityFile : undefined;
     const identityRevision = identityFile ? pathRevision(identityFile) : null;
-    const assertConfigured = await pool.captureInstallTarget(config);
+    const assertConfigured = await pool.captureActionTarget(config);
     const key = await host.captureReadyHostKey().catch(error => {
       if ((error as { code?: string })?.code === 'SSH_HOST_UNVERIFIED') {
         throw createIpcError('SSH_HOST_UNVERIFIED', 'SSH host key was not confirmed');
@@ -187,7 +144,7 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       try {
         assertReceiptTarget();
         try { assertReceiptConfig(); } catch {
-          const refreshed = await pool.captureInstallTarget(config);
+          const refreshed = await pool.captureActionTarget(config);
           if (identityFile && pathRevision(identityFile) !== identityRevision) {
             throw createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
           }

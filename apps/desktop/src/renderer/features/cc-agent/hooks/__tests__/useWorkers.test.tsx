@@ -159,7 +159,6 @@ describe('useWorkers / worker projection store', () => {
       reachable: false,
       workingDir: '/Users/demo/Interviews',
     });
-    // 缺远端任务 id 的记录不当成远端 Worker。
     expect(hook.result.current.workers[1]).not.toHaveProperty('executionDevice');
   });
 
@@ -187,7 +186,6 @@ describe('useWorkers / worker projection store', () => {
     });
     const versionBeforeRelease = getAllWorkerProjectionVersion();
     act(() => release());
-    // 快照仍留在 store,但无人持有后不再作为派生依据,且整表视图要被通知收敛。
     expect(listRetainedWorkerProjections()).toEqual([]);
     expect(getAllWorkerProjectionVersion()).toBeGreaterThan(versionBeforeRelease);
   });

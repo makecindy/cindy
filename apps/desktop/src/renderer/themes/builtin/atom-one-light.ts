@@ -1,16 +1,5 @@
 import type { Theme } from '../types';
 
-/*
- * Atom One Light — VSCode 经典亮色主题,签名是温柔的 off-white 底 (#FAFAFA) +
- * 函数蓝 accent (#4078F2)。色板取自
- * https://github.com/akamud/vscode-theme-onelight 的官方 OneLight.json。
- *
- * 这是项目里第一个非默认 light 主题,所有 light 默认值已经接近 Atom One Light,
- * 主要差异在 accent (默认是近黑灰,这里换成蓝色) 和 surface (默认 #f8f8f6
- * 偏暖,这里换成 #FAFAFA 偏中性)。
- */
-// 既有分组/对比度/否决依据：docs/design-rules/design-decision-log.md
-// 「2026-09-11 DS-8 内置主题依据迁移」→ atom-one-light（生成区外保留）。
 // BEGIN GENERATED DS-8: theme
 const GENERATED_OVERRIDES = {
   "surface": "#FAFAFA",
@@ -91,8 +80,8 @@ const GENERATED_OVERRIDES = {
   "muted-foreground": "220 6% 44%",
   "perm-allow-btn-bg": "#4078F2",
   "perm-allow-btn-text": "#FFFFFF",
-  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.30)", // kbd bg：叠黑 30%，键帽比按钮更深，白字才看得清（产品 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
-  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.42)", // 边框：叠黑 42%，同上
+  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.30)",
+  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.42)",
   "perm-code-bg": "#EAEAEB",
   "perm-item-selected-bg": "#EAEAEB",
   "plan-outline-active-bg": "#EAEAEB",

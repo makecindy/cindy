@@ -9,12 +9,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/**
- * Self-host-only write-ahead journal. Compiled into the isolated Expo Updates
- * source adapter, never autolinked into EAS builds. The journal is authoritative;
- * Expo's persisted override is repaired from it before configuration is read.
- * No account, consent, device identifier, token or user Beta preference lives here.
- */
 internal object CindyOtaJournal {
   private const val VERSION = 1
   private const val MAX_ATTEMPTS = 2
@@ -48,8 +42,6 @@ internal object CindyOtaJournal {
     activeAttempt = null
     embeddedUpdate = null
     appContext = context.applicationContext
-    // Explicitly ignore any persisted legacy URL/header override while reading
-    // the new binary's identity. This also resolves file:fingerprint natively.
     val original = UpdatesConfiguration(context, null, false, null)
     check(original.originalEmbeddedRequestHeaders == headers("release")) { "Invalid native OTA header contract" }
     check(!original.disableAntiBrickingMeasures) { "Native OTA requires anti-bricking protection" }
@@ -63,7 +55,6 @@ internal object CindyOtaJournal {
       val next = if (compatible) JSONObject(old.toString()) else JSONObject()
         .put("version", VERSION).put("runtime", original.getRuntimeVersion())
         .put("url", original.updateUrl.toString())
-      // A process death abandons the request, not an already committed download.
       next.remove("request")
       persist(next)
       saveOverride(if (compatible) currentHeaders() else null)
@@ -75,7 +66,7 @@ internal object CindyOtaJournal {
       state = null
       runCatching { saveOverride(null) }
       Log.w("CindySelfHostOTA", "Journal unavailable; using embedded safety configuration")
-      return original // Do not reread an override that could not be repaired.
+      return original
     }
   }
 
@@ -93,8 +84,6 @@ internal object CindyOtaJournal {
   private fun validState(value: JSONObject): Boolean =
     validReceipt(value.optJSONObject("good")) && validReceipt(value.optJSONObject("pending"))
 
-  // Called only with the manifest read from this signed binary, before Expo's
-  // embedded loader / launch selection. Never from a remote manifest response.
   @Synchronized
   fun observeEmbedded(update: UpdateEntity) {
     embeddedUpdate = update
@@ -146,7 +135,6 @@ internal object CindyOtaJournal {
     if (requestHeaders == null || requestHeaders == headers("release")) {
       editor.remove("updatesConfigOverride")
     } else {
-      // Rebuild the complete entry: saveRequestHeaders alone preserves old URLs.
       editor.putString("updatesConfigOverride", JSONObject().put("requestHeaders", JSONObject(requestHeaders)).toString())
     }
     check(editor.commit()) { "Unable to persist self-host OTA headers" }
@@ -173,7 +161,7 @@ internal object CindyOtaJournal {
     check(!next.has("request")) { "Self-host OTA request already in progress" }
     val token = UUID.randomUUID().toString()
     next.put("request", JSONObject().put("token", token).put("channel", channel))
-    persist(next) // Must complete before Expo persists a target header override.
+    persist(next)
     try {
       UpdatesController.instance.setUpdateRequestHeadersOverride(target)
     } catch (error: Exception) {
@@ -213,7 +201,7 @@ internal object CindyOtaJournal {
     if (receipt.getString("id") == next.optJSONObject("good")?.optString("id")) return
     if (receipt.getString("id") == next.optJSONObject("pending")?.optString("id")) return
     next.put("pending", receipt)
-    persist(next) // Native download has finished; do not depend on a JS callback.
+    persist(next)
   }
 
   private fun matches(update: UpdateEntity, receipt: JSONObject, config: UpdatesConfiguration): Boolean {
@@ -241,8 +229,6 @@ internal object CindyOtaJournal {
     state?.optJSONObject("good")?.let { good ->
       updates.find { matches(it, good, config) }?.let { return LaunchChoice(it) }
     }
-    // Only the two explicit receipts may cross channel/filter boundaries. Never
-    // broaden selection to arbitrary cached OTA updates or an abandoned download.
     return LaunchChoice(safeEmbedded)
   }
 
@@ -291,7 +277,6 @@ internal object CindyOtaJournal {
     if (!writable || update == null || state?.optJSONObject("pending")?.optString("id") != update.id.toString()) return false
     return try {
       reject(update.id.toString())
-      // Same-process error recovery also needs the controller's in-memory config.
       UpdatesController.instance.setUpdateRequestHeadersOverride(currentHeaders())
       true
     } catch (_: Exception) {

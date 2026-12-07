@@ -13,7 +13,6 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invo
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => mocks.push }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 function mount() { render(<SettingsLinkSpan target={{ tab: 'appearance', deviceId: 'studio' }} label="Open Studio settings" />); }
-// Unit: a mobile link must preserve its source computer and not open a viewer on old-host failure.
 it('opens the remote screen after that computer confirms settings navigation', async () => {
   mocks.invoke.mockResolvedValue({ ok: true, deviceId: 'studio' });
   mount();
@@ -29,10 +28,6 @@ it('keeps the task visible and explains an unsupported or offline target', async
   expect(mocks.push).not.toHaveBeenCalled();
 });
 
-// Unit regression for #10635 / r4577204474: real renderInline must pass the
-// caller's native-text component through SettingsLinkSpan. Existing button-only
-// tests missed iOS UITextView's requirement that descendants use native spans.
-// This adapter marks the native boundary; no UIKit layout is claimed here.
 it('preserves the iOS selectable span through the production inline renderer', async () => {
   const NativeSpan = ({ children, onPress, style }: { children?: ReactNode; onPress?: () => void; style?: unknown }) =>
     createElement('span', { 'data-testid': 'native-span', 'data-style': JSON.stringify(style), onClick: onPress }, children);

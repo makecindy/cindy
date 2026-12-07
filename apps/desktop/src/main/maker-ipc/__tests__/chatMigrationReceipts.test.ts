@@ -33,8 +33,6 @@ it('restores device workspace choices in the same account without sharing them w
   const store = chatServerWorkspaces('https://chat.example.test', 'alice', () => current);
   store.save(room, value);
   expect(chatServerWorkspaces('https://chat.example.test', 'alice', () => true).read(room)).toEqual(value);
-  // Existing nonempty preferences survive adding progress, and a fresh store reads
-  // exact sequence strings. This supplies restart/old-format coverage for the group latency fix.
   const upgraded = { ...store.read(room)!, attachmentAfter: { 'lane-owner': '9007199254740993', 'lane-chat': '12' } };
   store.save(room, upgraded);
   expect(chatServerWorkspaces('https://chat.example.test', 'alice', () => true).read(room)).toEqual(upgraded);
@@ -44,9 +42,6 @@ it('restores device workspace choices in the same account without sharing them w
   expect(() => store.save(room, value)).toThrow('OWNER_CHANGED');
 });
 
-// The task card store keeps what it last read while the file is unchanged (a sync pass reads it per
-// card); a cached read must still see a file replaced or removed outside this store, never hand out a
-// map whose change would leak into the next read, and still refuse a stale owner.
 it('reads task cards as the file now is, through the cache of its last read', () => {
   fixture.root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-task-cards-'));
   const card: ChatLiveTaskCardRecord = { roomId: '10000000-0000-4000-8000-000000000001', botId: '10000000-0000-4000-8000-000000000002',
@@ -58,7 +53,6 @@ it('reads task cards as the file now is, through the cache of its last read', ()
   const first = store.read();
   delete first.a;
   expect(store.read()).toEqual({ a: card });
-  // The cache holds one file: another account's store in between reads its own cards, never these.
   expect(chatServerTaskCards('https://chat.example.test', 'bob', () => true).read()).toEqual({});
   expect(store.read()).toEqual({ a: card });
   const settings = path.join(fixture.root, 'chat-workspace-settings');
@@ -72,7 +66,6 @@ it('reads task cards as the file now is, through the cache of its last read', ()
     { op: 'already-prepared', kind: 'result' as const, text: '@Owner done', postText: '@Owner done' },
   ] };
   store.save({ b: pending });
-  // Read through a fresh file cache, retaining both old unprepared and new frozen outbox entries.
   chatServerTaskCards('https://chat.example.test', 'bob', () => true).read();
   expect(store.read()).toEqual({ b: pending });
   rmSync(file);
@@ -103,8 +96,6 @@ it.each([
   store().save({ card });
   chatServerTaskCards('https://chat.example.test', 'bob', () => true).read();
   const expected = { operationId, mentions: [requesterId], threadRootId, content: [{ type: 'text', text: `@Alice ${text}` }] };
-  // The server has already accepted this operation, but its receipt was lost. Replaying
-  // a different body for the same operation would be a final operation conflict.
   const post = vi.fn<GroupTaskCardsDeps['post']>(async (_room, _actor, body) => {
     if (JSON.stringify(body) !== JSON.stringify(expected)) throw new Error('OPERATION_CONFLICT');
     return { id: 'posted' };

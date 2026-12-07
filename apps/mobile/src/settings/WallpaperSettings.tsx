@@ -37,7 +37,6 @@ export function WallpaperSettings({
   companionKey = null,
   companionName,
 }: {
-  /** When provided, configures this buddy's independent wallpaper with a "Follow app" option. */
   companionKey?: string | null;
   companionName?: string;
 } = {}) {

@@ -20,7 +20,7 @@ export function onRemoteAgentLimitsChanged(listener: () => void): () => void {
 
 function notifyRemoteAgentLimitsChanged(): void {
   for (const listener of [...listeners]) {
-    try { listener(); } catch { /* ignore listener error */ }
+    try { listener(); } catch { }
   }
 }
 
@@ -55,7 +55,6 @@ export async function saveRemoteAgentLimits(value: Partial<RemoteAgentLimits> | 
   if (value === null) await store.resetAtomic();
   else {
     if (!isRemoteAgentLimitsPatch(value)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
-    // 显式保存默认值也是用户选择；恢复默认才删除 overrides。
     await store.updateAtomic(current => {
       if (!isRemoteAgentLimits({ ...current.value, ...value })) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
       return value;

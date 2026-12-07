@@ -58,8 +58,6 @@ describe('chat execution core', () => {
 });
 
 
-// Unit regression for #14792: the task-card terminal entry itself starts a refresh. Existing Desktop
-// tests cover success and cadence, but do not throw from the first scope check after saving an outbox item.
 describe('group task card refresh', () => {
   it.each([
     { sessionId: 'child', kind: 'reply', threadRootId: 'card' },
@@ -212,7 +210,6 @@ describe('group task card refresh', () => {
     });
     await cards.sync();
     expect(stored.card.outbox?.[0]).toMatchObject({ postText: expected, attempts: 1 });
-    // The caller's next sync happens after the existing outbox backoff.
     stored.card.outbox![0]!.retryAt = Date.now();
     await cards.sync();
     expect(competingMentionLabels).toHaveBeenCalledTimes(rosterReads);

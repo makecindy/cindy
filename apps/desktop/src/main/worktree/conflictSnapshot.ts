@@ -9,15 +9,8 @@ import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 const OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SHORT_OID_PATTERN = /^[a-f0-9]{7,64}$/;
 const UNMERGED_MODE_PATTERN = /^(?:100644|100755|120000|160000)$/;
-// Matches Git wt-status.c semantics: active rebase is indicated by `rebase-merge/` or
-// `rebase-apply/`, NOT an isolated `REBASE_HEAD` (which Git leaves behind after `rebase --continue`).
 const GIT_OP_TRIGGER_FILES = ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'] as const;
 const GIT_OP_TRIGGER_DIRS = ['rebase-merge', 'rebase-apply', 'sequencer'] as const;
-/**
- * Historical markers left by Git after a completed operation. They do NOT indicate an active
- * operation for archive preflight, but ARE captured and restored during worktree recycling so
- * historical commit references (like pre-rebase `REBASE_HEAD`) are never lost.
- */
 const GIT_OP_ORPHAN_HISTORY_FILES = ['REBASE_HEAD'] as const;
 const GIT_OP_COMPANION_FILES = ['MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'AUTO_MERGE', 'SQUASH_MSG', 'ORIG_HEAD', 'REBASE_HEAD'] as const;
 const GIT_OP_SINGLE_FILES: ReadonlySet<string> = new Set([
@@ -50,7 +43,6 @@ const MAX_HASH_OBJECT_BATCH = 100;
 const MAX_COMMIT_PARENTS_PER_STEP = 32;
 const CONFLICT_TREE_ENTRIES = new Set(['stage1', 'stage2', 'stage3', 'gitdir', 'auto-merge']);
 
-/** Live index contains unmerged conflict stages that cannot be captured safely. */
 export class WorktreeUnmergedIndexError extends Error {
   readonly code = 'WORKTREE_UNMERGED_INDEX';
   constructor(message = 'worktree index contains unmerged conflict entries') {
@@ -59,7 +51,6 @@ export class WorktreeUnmergedIndexError extends Error {
   }
 }
 
-/** Git operation state changed (or held a transient lock) while snapshotting. */
 export class WorktreeGitStateLockedError extends Error {
   constructor(message = 'worktree git operation state is locked') {
     super(message);
@@ -78,7 +69,6 @@ export function isValidGitOid(value: unknown): value is string {
   return typeof value === 'string' && OID_PATTERN.test(value);
 }
 
-/** Allowlist for operation-state files stored under `<gitdir>` in a conflict snapshot. */
 export function isAllowedGitStatePath(relPosixPath: string): boolean {
   if (!relPosixPath || relPosixPath.startsWith('/') || relPosixPath.endsWith('/')
     || relPosixPath.includes('\\') || relPosixPath.includes('\0')
@@ -114,11 +104,6 @@ export async function resolveWorktreeGitDir(
   return gitDir;
 }
 
-/**
- * Fast-path `<gitdir>` resolution reading `<worktreePath>/.git` directly without spawning Git.
- * Returns `null` when `GIT_DIR` overrides resolution or `.git` is missing, a symlink, or non-standard,
- * letting callers fall back to {@link resolveWorktreeGitDir}.
- */
 export async function resolveWorktreeGitDirFast(worktreePath: string): Promise<string | null> {
   if (process.env.GIT_DIR) return null;
   const dotGitPath = path.join(worktreePath, '.git');
@@ -139,7 +124,6 @@ export async function resolveWorktreeGitDirFast(worktreePath: string): Promise<s
   }
 }
 
-/** Read all unmerged (stage 1/2/3) entries from a temporary copy of the live index. */
 export async function readUnmergedIndexEntries(
   worktreePath: string,
   extraEnv: Record<string, string>,
@@ -165,7 +149,6 @@ export async function readUnmergedIndexEntries(
   return entries;
 }
 
-/** Resolve both `<gitdir>/index` and `<gitdir>` in a single Git process. */
 export async function resolveWorktreeIndexAndGitDir(
   worktreePath: string,
 ): Promise<{ indexPath: string; gitDir: string }> {
@@ -181,12 +164,6 @@ export async function resolveWorktreeIndexAndGitDir(
 
 export type GitOperationStateKind = 'none' | 'active' | 'orphan-rebase-head';
 
-/**
- * Inspect `<gitdir>` for active Git operations vs. orphan historical markers.
- * Active triggers match Git `wt-status.c` (`MERGE_HEAD`, `MERGE_AUTOSTASH`, `CHERRY_PICK_HEAD`,
- * `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `sequencer/`). An isolated `REBASE_HEAD`
- * without `rebase-merge/` or `rebase-apply/` is classified as `'orphan-rebase-head'`.
- */
 export async function inspectGitOperationStateInDir(gitDir: string): Promise<GitOperationStateKind> {
   for (const name of [...GIT_OP_TRIGGER_FILES, ...GIT_OP_TRIGGER_DIRS]) {
     try {
@@ -217,17 +194,14 @@ export async function inspectGitOperationState(
   return inspectGitOperationStateInDir(gitDir);
 }
 
-/** Whether a resolved `<gitdir>` has an active merge, cherry-pick, revert, rebase, or sequencer state. */
 export async function hasActiveGitOperationInDir(gitDir: string): Promise<boolean> {
   return (await inspectGitOperationStateInDir(gitDir)) === 'active';
 }
 
-/** Whether a resolved `<gitdir>` has an active operation or historical markers to preserve on recycle. */
 export async function hasPreservableGitDirStateInDir(gitDir: string): Promise<boolean> {
   return (await inspectGitOperationStateInDir(gitDir)) !== 'none';
 }
 
-/** Whether `<gitdir>` has an active merge, cherry-pick, revert, rebase, or sequencer state. */
 export async function hasActiveGitOperation(
   worktreePath: string,
   opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
@@ -247,7 +221,6 @@ async function readRewrittenRefs(worktreePath: string): Promise<Map<string, stri
     worktreePath,
     { extraEnv: { GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: MAX_GIT_STATE_BYTES, repairSafeDirectory: false },
   );
-  // Git may skip a broken ref with a warning and still exit successfully.
   if (stderr.trim()) throw new WorktreeUnmergedIndexError('unable to read all rebase label references');
   const refs = new Map<string, string>();
   for (const line of stdout.split(/\r?\n/)) {
@@ -262,11 +235,6 @@ async function readRewrittenRefs(worktreePath: string): Promise<Map<string, stri
   return refs;
 }
 
-/**
- * Read active Git operation metadata files from `<gitdir>` (bounded by count/size, rejecting
- * symlinks and active `.lock` files). Companion files like `ORIG_HEAD` or `MERGE_MSG` are only
- * captured when an active operation trigger or unmerged index is present.
- */
 async function readGitOperationFiles(
   worktreePath: string,
   gitDir: string,
@@ -387,7 +355,6 @@ async function readGitOperationFiles(
     await walkDir(name, path.join(gitDir, name));
   }
   if (presentTriggerDirs.includes('rebase-merge')) {
-    // Use Git's ref store for labels. They are worktree-local even though they are refs.
     for (const [name, oid] of await readRewrittenRefs(worktreePath)) {
       recordBytes(name, Buffer.from(`${oid}\n`));
     }
@@ -396,10 +363,6 @@ async function readGitOperationFiles(
   return { hasActiveOp, files };
 }
 
-/**
- * Compute stage-0 `indexTree` from a copied index by stripping any unmerged paths first.
- * Scales with the number of conflicted paths rather than total repository file count.
- */
 export async function computeStage0IndexTree(
   worktreePath: string,
   copiedIndexPath: string,
@@ -594,11 +557,6 @@ export interface CapturedConflictState {
   conflictCommit: string;
 }
 
-/**
- * Capture unmerged index stages (1/2/3) and active `<gitdir>` operation files into a single
- * deterministic `conflictTree` + GC-pinning `conflictCommit`. Returns `null` when neither
- * unmerged index entries nor an active Git operation exist.
- */
 export async function captureWorktreeConflictState(
   worktreePath: string,
   tempDir: string,
@@ -684,10 +642,6 @@ async function listSubtreeBlobs(
   return items;
 }
 
-/**
- * Read `conflictTree` without ever recursing into `auto-merge` (which is a full-repo tree pinned
- * solely for GC reachability).
- */
 async function readConflictTree(
   worktreePath: string,
   conflictTree: string,
@@ -739,13 +693,6 @@ async function readConflictTree(
   return { stages, gitdirTreeSha, gitdirBlobs };
 }
 
-/**
- * Verify that live stage-0 index, unmerged stage 1/2/3 entries, and `<gitdir>` operation files
- * match the recorded `(indexTree, conflictTree)` without writing to Git's object database.
- * When `allowPartialRestore` is true (crash-resumed restore only), allows the intermediate state
- * where stage-0 `indexTree` is already loaded or a subset of exact snapshot `<gitdir>` files has
- * been written, while still rejecting any modified or unexpected entry.
- */
 export async function liveConflictStateMatches(
   worktreePath: string,
   expectedIndexTree: string,
@@ -834,10 +781,6 @@ async function ensureSafeSubdir(rootDir: string, segments: readonly string[]): P
   return current;
 }
 
-/**
- * Restore stage-0 index entries, unmerged stage 1/2/3 conflict stages, and `<gitdir>` operation
- * state files without touching working-tree files. Idempotent across crash-resumed restores.
- */
 export async function restoreWorktreeConflictState(
   worktreePath: string,
   indexTree: string,
@@ -918,14 +861,9 @@ export async function restoreWorktreeConflictState(
       }
     }
 
-    // Write companion files (e.g. ORIG_HEAD, MERGE_MSG) before installing unmerged index stages
-    // and trigger files so a crash at any step leaves a valid resumable state (never exposing a
-    // stale ORIG_HEAD from `git worktree add` beside restored conflict stages).
     for (const relPosix of companionPaths) {
       await writeGitDirFile(relPosix);
     }
-    // `git worktree add --detach` can leave a synthetic ORIG_HEAD pointing at the recovery
-    // commit; remove it when the captured state had no ORIG_HEAD so retries see exact state.
     if (!parsed.gitdirBlobs.has('ORIG_HEAD')) {
       await fs.rm(path.join(gitDir, 'ORIG_HEAD'), { force: true });
     }
@@ -948,7 +886,6 @@ export async function restoreWorktreeConflictState(
       await writeGitDirFile(relPosix);
     }
 
-    // Restore labels after the rebase files so a resumed restore can discover and verify them.
     if (refUpdates.length > 0) {
       await gitExec(['update-ref', '--stdin', '-z'], worktreePath, { input: refUpdates.join('') });
     }

@@ -8,7 +8,6 @@ export interface MemberTokenSnapshot {
   nextWindowAt: number;
   models: Array<{ model: string; tokens: number }>;
 }
-/** Exact arithmetic over the available ledger, not a claim of complete upstream accounting. */
 export function memberBudgetStatus(snapshot: MemberTokenSnapshot, policy: ProviderShareMemberBudget): ProviderShareBudgetStatus {
   const models = new Map<string, number>();
   let valid = snapshot.available;
@@ -23,8 +22,6 @@ export function memberBudgetStatus(snapshot: MemberTokenSnapshot, policy: Provid
   const rules = policy.rules.map(rule => {
     const tokens = valid ? models.get(unifiedModelKeyId(rule.models[0]!)) ?? 0 : null;
     const usedPercent = total && tokens !== null ? tokens / total * 100 : null;
-    // No observations: allow a first request. 100% is unrestricted, including exactly 100%.
-    // Existing requests finish; a later request sees the newly recorded ratio.
     const wouldBlock = rule.maxPercent < 100 && (total === null || (total > 0 && tokens! * 100 >= total * rule.maxPercent));
     return { id: rule.id, models: [...rule.models], tokens, usedPercent, limitPercent: rule.maxPercent,
       wouldBlock, blocked: policy.enabled && wouldBlock };

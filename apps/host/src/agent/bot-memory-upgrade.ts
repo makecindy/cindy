@@ -8,8 +8,6 @@ import { assertBotSkillDirectory, BotSkillStoreError } from '../../../desktop/sr
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 const receiptName = '.cindy-host-memory-path-v1.json';
-// V2 recorded a whole directory. Keep that promise until its filenames can
-// be captured under write admission, including if the directory is out of range.
 type ProcessedSources = Map<string, Set<string> | null>;
 function absent(error: NodeJS.ErrnoException) {
   if (error.code !== 'ENOENT') throw error;
@@ -17,14 +15,11 @@ function absent(error: NodeJS.ErrnoException) {
 }
 
 function processedSources(receipt: string): ProcessedSources {
-  // The atomic replacement can leave a backup on Windows. Reads may use it
-  // directly and must never repair it on disk.
   for (const file of [receipt, `${receipt}.bak`]) {
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat) continue;
     if (!stat.isFile()) throw new Error('Invalid companion memory migration receipt');
     const value = JSON.parse(readFileSync(file, 'utf8'));
-    // V1 cannot identify the source. Reconcile with exclusive copies.
     if (value?.schemaVersion === 1) return new Map();
     const sources: unknown = value?.sources;
     if (value?.schemaVersion === 2 && Array.isArray(sources) &&
@@ -48,7 +43,6 @@ function processedSources(receipt: string): ProcessedSources {
 }
 
 function unprocessedFilenames(filenames: readonly string[], processed: Set<string> | null | undefined): string[] {
-  // Remember an imported filename even after the Home copy has been deleted.
   return processed === null ? [] : filenames.filter(filename => !processed?.has(filename));
 }
 
@@ -70,7 +64,6 @@ async function misplacedSources(launchDirs: readonly string[], ownerRoot: string
   const targetPhysicalPath = await fs.realpath(target).catch(absent) ?? target;
   assertBotSkillDirectory(ownerRoot, target);
   const receipt = path.join(target, receiptName);
-  // The old bot path includes the full sanitized owner root, including its owner hash.
   const relative = botProfileMemoryDir(botId, ownerRoot);
   const scope = buildBotMemoryScopeKey(botId);
   const candidates = new Map<string, { cwd: string; candidate: string; directory: string }>();
@@ -88,7 +81,6 @@ async function misplacedSources(launchDirs: readonly string[], ownerRoot: string
   return { target, receipt, scope, sources };
 }
 
-/** Check the current cwd and the known install root used by the source launchers. */
 export async function misplacedBotMemory(launchDirs: readonly string[], ownerRoot: string, botId: string) {
   const plan = await misplacedSources(launchDirs, ownerRoot, botId);
   if (!plan?.sources.length) return [];

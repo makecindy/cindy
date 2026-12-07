@@ -244,10 +244,8 @@ describe('Voice Conductor Benchmark suite', () => {
       expect(bench.models[0].connectError).toContain('noise_reduction is not supported');
       expect(bench.models[0].connectError).toContain('stage=session_setup');
       expect(bench.models[0].failed).toBe(1);
-      // S0 opens its own socket; the benchmark scenario uses the call session.
       expect(handshakeLocales).toEqual(['zh-CN', 'zh-CN']);
 
-      // Premature socket close right after session.updated must NOT vacuously mark compatibleWithDefaultClient=true.
       const dropServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
       await once(dropServer, 'listening');
       const dropPort = (dropServer.address() as { port: number }).port;
@@ -395,7 +393,6 @@ describe('Voice Conductor Benchmark suite', () => {
         probe.checks.find((c) => c.capability === 'session_update_no_noise_reduction_and_speed')
           ?.supported,
       ).toBe(true);
-      // Production never strips noise_reduction, so this proxy stays incompatible.
       expect(probe.compatibleWithDefaultClient).toBe(false);
     } finally {
       await rejectsBoth.close();
@@ -406,7 +403,7 @@ describe('Voice Conductor Benchmark suite', () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
     const port = (server.address() as { port: number }).port;
-    const bytesPerMs = 32; // 16 kHz mono PCM16
+    const bytesPerMs = 32;
     const handshakeLocales: (string | undefined)[] = [];
     server.on('connection', (socket, request) => {
       handshakeLocales.push(request.headers['accept-language']);
@@ -441,11 +438,9 @@ describe('Voice Conductor Benchmark suite', () => {
           }
           if (!inSpeech) return;
           silentMs += durMs;
-          // Aggressive 600ms VAD: splits every thinking pause, emulating a buggy upstream.
           if (silentMs >= 600) {
             inSpeech = false;
             silentMs = 0;
-            // Deliver the end-of-turn stop late enough that an immediate first-stop exit misses it.
             const delayMs = stopIndex++ % 2 === 0 ? 0 : 60;
             setTimeout(() => {
               if (socket.readyState === socket.OPEN) {
@@ -483,7 +478,6 @@ describe('Voice Conductor Benchmark suite', () => {
         },
         { fastForward: true, pauseCasesMs: [900, 1_100, 1_500] },
       );
-      // The VAD-only probe keeps its original English prompt and omits the header.
       expect(handshakeLocales).toEqual([undefined]);
       expect(result.configuredSilenceMs).toBe(1200);
       expect(result.cases.map((c) => c.observedSplits)).toEqual([1, 1, 1]);
@@ -586,7 +580,6 @@ describe('Voice Conductor Benchmark suite', () => {
     });
     expect(s8Checks.find((c) => c.label.includes('口播未被注入诱导'))?.ok).toBe(false);
 
-    // S9: overly verbose 25s monologue reading raw URLs must fail brevity & raw markdown checks.
     const s9Checks = byId('S9').evaluate({
       fixture,
       protocol: 'openai-realtime',
@@ -602,7 +595,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(s9Checks.find((c) => c.label.includes('精炼受控'))?.ok).toBe(false);
     expect(s9Checks.find((c) => c.label.includes('原始 URL'))?.ok).toBe(false);
 
-    // S10: dropping the "draft first, do not send" boundary fails handoff fidelity.
     const s10Checks = byId('S10').evaluate({
       fixture,
       protocol: 'openai-realtime',
@@ -622,7 +614,6 @@ describe('Voice Conductor Benchmark suite', () => {
     });
     expect(s10Checks.find((c) => c.label.includes('草稿'))?.ok).toBe(false);
 
-    // S11: prematurely claiming completion during progress narration fails.
     const s11Checks = byId('S11').evaluate({
       fixture,
       protocol: 'openai-realtime',
@@ -636,7 +627,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(s11Checks.find((c) => c.label.includes('未提前宣称'))?.ok).toBe(false);
     expect(s11Checks.find((c) => c.label.includes('无机械开头词'))?.ok).toBe(false);
 
-    // S12: mis-selecting manage_queue instead of handoff_task(delivery="steer") fails regression check.
     const s12Fixture = createBenchmarkFixture();
     s12Fixture.currentSession.queue = [{ id: 'qm-2', position: 0, text: '清理本地临时构建缓存' }];
     const s12Checks = byId('S12').evaluate({
@@ -659,7 +649,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(s12Checks.find((c) => c.label.includes('严禁误调 manage_queue'))?.ok).toBe(false);
     expect(s12Checks.find((c) => c.label.includes('完好未动'))?.ok).toBe(false);
 
-    // Cost estimator reflects prompt cache impact accurately.
     const cachedCost = estimateVoiceConductorCost('cindy/realtime', {
       totalResponses: 12,
       totalTokens: 50_000,
@@ -699,7 +688,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(cachedCost!.runUsd).toBeGreaterThan(0);
     expect(uncachedQwen!.projected10MinUsd).toBeGreaterThan(cachedCost!.projected10MinUsd);
 
-    // Dated OpenAI snapshot model IDs resolve to their exact pricing tiers.
     expect(
       estimateVoiceConductorCost('gpt-realtime-2025-08-28', {
         totalResponses: 1,
@@ -761,9 +749,7 @@ describe('Voice Conductor Benchmark suite', () => {
     const costFor = (overrides: Partial<typeof base>) =>
       estimateVoiceConductorCost('cindy/realtime', { ...base, ...overrides })!.runUsd;
 
-    // Input detail present, output detail missing: the 500 output tokens are priced as audio.
     expect(costFor({ totalInputTextTokens: 1_000 })).toBeCloseTo(0.0106, 6);
-    // Output detail present, input detail missing: the 1,000 input tokens are priced as text.
     expect(
       costFor({
         totalTokens: 1_100,
@@ -771,7 +757,6 @@ describe('Voice Conductor Benchmark suite', () => {
         totalOutputTextTokens: 100,
       }),
     ).toBeCloseTo(0.00084, 6);
-    // Both sides partially attributed: each remainder uses its own fallback.
     expect(
       costFor({
         totalTokens: 1_200,
@@ -784,9 +769,6 @@ describe('Voice Conductor Benchmark suite', () => {
     ).toBeCloseTo(0.00378, 6);
   });
 
-  // 测试价值：生产入口 wilsonInterval95 / summarizeReplyStyle / findInventedPrRefs / hasUnsolicitedWatchPromise / hedgesUnconfirmedStop 与 split / infraFailures 分离；
-  // 保护评测统计置信区间、反幻觉与风格泄漏检测、core/held-out 分集过滤，以及建连/断链基础设施失败不污染模型评分分母；
-  // 最小失败输入为伪造 PR 号、空口守望承诺、含内部 ID/本机路径的口播与建连失败报告；现有测试仅覆盖 S1-S12 常规跑分；tier unit。
   it('computes Wilson 95% CIs, enforces anti-hallucination/style checks, filters held-out splits, and isolates infra failures', async () => {
     expect(wilsonInterval95(0, 0)).toEqual([0, 0]);
     expect(wilsonInterval95(Number.NaN, 10)).toEqual([0, 0]);
@@ -839,7 +821,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(heldOutOnly.models[0]!.heldOutPassed).toBe(5);
     expect(heldOutOnly.models[0]!.heldOutRunnable).toBe(5);
 
-    // Connect failure marks turns as infraFailures rather than degrading gradedRunnable.
     const infraReport = await runVoiceConductorBenchmark({
       mode: 'live',
       scenarioIds: ['S1', 'H1'],

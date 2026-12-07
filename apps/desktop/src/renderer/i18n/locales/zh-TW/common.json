@@ -4432,8 +4432,6 @@
           "apiKeyEditPlaceholder": "保持不變（已儲存）",
           "apiKeyHelp": "選填。如果你透過請求標頭管理認證，可留空。",
           "apiKeySaved": "已儲存",
-          "models": "模型",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "顯示名稱",
           "modelContextWindowPlaceholder": "上下文（tokens）",
           "modelType": "模型類型",
@@ -4950,7 +4948,6 @@
       "wizard": {
         "title": "新增供應商",
         "titleWith": "新增 · {{name}}",
-        "closeAria": "關閉",
         "stepPick": "選擇供應商",
         "stepConnect": "連線",
         "stepModels": "選擇模型",
@@ -4964,14 +4961,12 @@
           "subscription": "訂閱帳號"
         },
         "groupApiKey": "更多供應商",
-        "groupCustom": "自訂",
         "metaOAuth": "訂閱帳號",
         "metaApiKey": "API key",
         "metaNoAuth": "本機 / 自行託管 · 無需驗證",
         "customAction": "找不到？新增自訂",
         "oauthDesc": "在瀏覽器中登入帳號，無需 API key。",
         "deviceOAuthDesc": "使用一次性裝置碼，在供應商驗證頁面完成授權",
-        "authorizeInBrowser": "在瀏覽器中授權",
         "authorizeWithDeviceCode": "使用裝置碼",
         "copilot": {
           "hostLabel": "GitHub 帳號類型",
@@ -7282,7 +7277,8 @@
         "allowInboundAria": "切換是否允許 {{name}} 控制本機",
         "peerControlOff": "對方未允許遠端控制",
         "masterOffHint": "需先開啟上方總開關",
-        "controllingThisMac": "已連接到 Cindy"
+        "controllingThisMac": "已連接到 Cindy",
+        "identityUntrustedHint": "該裝置未通過 Agent-Net 身分驗證，連線已被安全攔截。請在該裝置的「遠端連線」中重新加入 Agent-Net；如仍被拒，可先在本頁移除該裝置後再重新加入。"
       },
       "toast": {
         "revoked": "已撤銷該裝置的存取權限",
@@ -7653,7 +7649,8 @@
           "offline": "離線"
         },
         "attention": {
-          "unresponsive": "連線無回應，正在重試"
+          "unresponsive": "連線無回應，正在重試",
+          "identityUntrusted": "Agent-Net 身分未通過驗證"
         },
         "relay": {
           "official": "Cindy 中轉"
@@ -7964,7 +7961,12 @@
           "agentNet": "支援端對端加密（E2EE）與區域網路/P2P 直連最佳化，延遲更低，並可檢視即時連線拓撲、延遲與最近活動。",
           "deviceLink": "一律經中轉伺服器轉發（中轉鏈路不提供端對端加密），適用於特殊網路排查或相容舊版裝置；切換後不顯示連線拓撲。",
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
-        }
+        },
+        "refused": "這台裝置的 Agent-Net 身分被拒絕，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。",
+        "refusedNeedsApproval": "這台裝置的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedRejoin": "重新加入 Agent-Net",
+        "refusedRejoining": "正在重新加入…",
+        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。"
       },
       "sshAccess": {
         "title": "允許我的其他裝置透過 SSH 連線這台電腦",
@@ -10047,6 +10049,8 @@
         "agentModelPreferencesDetail": "可讀取這台電腦上的模型收藏和最近使用的模型（含推理強度與 Fast 設定），並新增、修改或移除收藏，變更會同步顯示在 Cindy 的模型選擇器裡。在插件裡選擇的模型不會記入最近使用。不包含你其他電腦上或別人分享給你的模型，也不提供任何憑證。",
         "harnesses": "提供執行引擎：{{names}}",
         "harnessesDetail": "可以在你的任務裡讀寫工作目錄、執行命令，並使用與內建 Pi 相同範圍的 Cindy 工具。",
+        "byokModelRelay": "使用企業 BYOK 模型：{{names}}",
+        "byokModelRelayDetail": "這些任務引擎可以透過 Cindy 呼叫企業為你設定的 BYOK 模型。用量計入目前的任務，插件不會取得金鑰。",
         "runtimeDefaultOn": "對本機所有任務預設生效",
         "runtimeDefaultOnDetail": "可以讀取並調整本機所有任務裡發給模型的內容，包括系統提示詞和對話歷史；出錯或逾時時請求原樣發出。停用或解除安裝該插件後不再生效。",
         "agentErrand": "可建立任務、執行工作並讀取結果",
@@ -12489,6 +12493,7 @@
       "restart": "重啟",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "無法啟動終端：{{detail}}",
+      "restoreFailed": "無法恢復終端輸出。",
       "remoteUnavailableTitle": "遠端任務暫不可用",
       "remoteUnavailableDescription": "終端目前僅適用於在此裝置上執行的本機任務。"
     },
@@ -18101,6 +18106,7 @@
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+      "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",
@@ -19503,7 +19509,9 @@
         "version-mismatch": "與伺服器協定版本不一致，請更新應用程式後重試",
         "unstable": "本機連線反覆斷開又重連，遠端操作可能一直逾時；請檢查網路，或重新啟動 Cindy 後重試",
         "agent-net-relay-down": "本機連不上 Agent-Net 中轉，正在重新連線；對方電腦不是直連時，遠端操作會失敗"
-      }
+      },
+      "identityUntrusted": "該裝置未通過 Agent-Net 身分驗證，已暫停同步；請在該裝置重新加入 Agent-Net",
+      "openRemoteSettings": "前往設定處理"
     },
     "common": {
       "openFolderFailed": "開啟資料夾失敗",
@@ -19693,7 +19701,8 @@
         "deselect": "取消勾選",
         "menuTrigger": "任務範圍",
         "selectedCount_one": "{{count}} 臺裝置",
-        "selectedCount_other": "{{count}} 臺裝置"
+        "selectedCount_other": "{{count}} 臺裝置",
+        "tasksIdentityUntrusted": "{{device}} 未通過 Agent-Net 身分驗證，已拒絕連線；請在該裝置的「遠端連線」中重新加入 Agent-Net"
       },
       "pinned": "置頂",
       "pinnedToggleExpand": "展開置頂",
@@ -23388,7 +23397,8 @@
       "remoteDirLabel": "{{device}} 上的工作目錄",
       "remoteDirChat": "對話",
       "remoteDirPath": "指定目錄",
-      "remoteDirChatHint": "在 {{device}} 上建立對話任務，不連結專案。",
+      "remoteDirChatHint": "Worker 會在 {{device}} 上使用自己的新目錄工作，不更動任何專案。",
+      "remoteDirProjectHint": "將直接在 {{device}} 的 {{project}} 中修改。其他電腦上暫不支援為 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上檢查；不存在時報錯，不會換成這台電腦的目錄。",
       "remoteDirInvalid": "請輸入 {{device}} 上的絕對路徑。",
       "errors": {
