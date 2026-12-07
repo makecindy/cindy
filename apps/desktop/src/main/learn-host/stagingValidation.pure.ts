@@ -40,16 +40,29 @@ export const PROPOSAL_NOISE_ENTRIES: ReadonlySet<string> = new Set([
  * 提案内容指纹 —— 扫描通过时记录,apply 时对冻结副本重算比对:
  * "装进系统的 == 用户最后审查过的"必须逐字节成立,冻结只能挡住扫描之后的
  * 写入,挡不住"修订回合已改写、但尚未 done/重扫"的点击前写入(Codex review)。
- * 输入即扫描器产出的文件清单(路径排序,二进制以 size 参与)。
+ * 输入即扫描器产出的文件清单(路径排序，按原始字节及 owner 执行位比对)。
  */
 export function computeProposalFingerprint(files: ProposalFile[]): string {
+  return `v2:${hashProposal(files, false)}`;
+}
+
+export function computeLegacyProposalFingerprint(files: ProposalFile[]): string {
+  return hashProposal(files, true);
+}
+
+function hashProposal(files: ProposalFile[], legacy: boolean): string {
   const h = createHash('sha256');
   for (const f of [...files].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
     h.update(f.relPath);
     h.update('\0');
     h.update(String(f.size));
     h.update('\0');
-    h.update(f.text ?? `binary:${f.contentHash ?? '<unhashed>'}`);
+    if (legacy) {
+      h.update(f.text ?? `binary:${f.contentHash ?? '<unhashed>'}`);
+    } else {
+      h.update(f.contentHash ?? f.text ?? '<unhashed>');
+      h.update(f.executable ? '\0x' : '\0-');
+    }
     h.update('\0');
   }
   return h.digest('hex');
@@ -81,9 +94,9 @@ export interface ProposalFile {
   size: number;
   /** 文本文件的内容;二进制/超大文件为 null(不参与 redaction 扫描)。 */
   text: string | null;
-  /** text=null 时的内容 sha256 —— 指纹必须覆盖字节,同尺寸换字节不能绕过
-   *  apply 的 reviewed == installed 校验(Codex review)。 */
+  /** 扫描时从已打开的文件读取的原始字节摘要。 */
   contentHash?: string;
+  executable?: boolean;
 }
 
 export interface ProposalInput {

@@ -392,6 +392,7 @@ function CreateWorkerPopoverForm({
   const leadFullAccess = isFullAccessLeadPermissionMode(leadPermissionMode);
   const [prefsRestored, setPrefsRestored] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [animateDismissal, setAnimateDismissal] = useState(false);
   const [submittingVoice, setSubmittingVoice] = useState(false);
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
@@ -1076,6 +1077,7 @@ function CreateWorkerPopoverForm({
       appliedLeadModelKeyRef.current = null;
       return;
     }
+    setAnimateDismissal(false);
     interactedRef.current = false;
     setPermissionChosen(false);
     setPermissionResetError(null);
@@ -2280,12 +2282,16 @@ function CreateWorkerPopoverForm({
   const handleClose = useCallback(() => {
     if (submittingRef.current) return;
     if (taskVoiceRef.current.isBusy) void taskVoiceRef.current.cancel();
+    setAnimateDismissal(true);
     onClose();
   }, [onClose]);
 
   return (
     <><Dialog.Root open={open} onOpenChange={(next) => { if (!next) handleClose(); }}>
-      <Dialog.Portal>
+      {/* A successful create closes via the controlled open prop. Release the
+          overlay immediately, rather than depending on a background renderer
+          delivering animationend. Keep the normal dismissal animation. */}
+      {(open || animateDismissal) && <Dialog.Portal>
       <Dialog.Overlay
         className={cn('modal-scrim fixed inset-0 z-modal flex items-center justify-center', className)}
         // 遮罩不是拖拽区:标 drag 会把整块视口变成拖拽命中区,只给 500px 的 Content 挖洞,
@@ -2828,7 +2834,7 @@ function CreateWorkerPopoverForm({
         </Button>
       </Dialog.Content>
       </Dialog.Overlay>
-      </Dialog.Portal>
+      </Dialog.Portal>}
     </Dialog.Root>
     {open && executionRunsHere && agentLocationSelectable
       ? <LocalExecutionAgentDevices onChange={setLocalExecutionAgentDevices} />
