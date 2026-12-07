@@ -295,6 +295,47 @@ describe('FileBodyView Markdown outline', () => {
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
   });
 
+  it('yields Escape to foreground menus (e.g. Shift+F10 context menu) and resumes after menu closes', () => {
+    mockClientWidth = 480;
+    render(
+      <FileBodyView
+        workdir="/repo"
+        relPath="docs/guide.md"
+        content={{ kind: 'text', relPath: 'docs/guide.md', content: THREE_HEADINGS_MD, size: 120, mtimeMs: 1, truncated: false }}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
+    expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
+
+    // 模拟经 Shift+F10 键盘打开的前景右键菜单（无 pointerdown，大纲浮层仍保持打开）。
+    const foregroundMenu = document.createElement('div');
+    foregroundMenu.setAttribute('role', 'menu');
+    const menuItem = document.createElement('div');
+    menuItem.setAttribute('role', 'menuitem');
+    foregroundMenu.appendChild(menuItem);
+    document.body.appendChild(foregroundMenu);
+
+    const menuEscapeSpy = vi.fn();
+    document.addEventListener('keydown', menuEscapeSpy);
+    try {
+      const escapeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      menuItem.dispatchEvent(escapeEvent);
+      expect(escapeEvent.defaultPrevented).toBe(false);
+      expect(menuEscapeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener('keydown', menuEscapeSpy);
+      foregroundMenu.remove();
+    }
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+  });
+
   it('gates auto-dock on heading count, updates live on debounced edits, and hides for non-markdown', () => {
     vi.useFakeTimers();
     const twoHeadings = '# Alpha\ntext\n## Beta\n';

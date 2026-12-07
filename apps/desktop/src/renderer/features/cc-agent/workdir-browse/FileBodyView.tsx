@@ -491,13 +491,22 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       if (outlineToggleRef.current?.contains(target)) return;
       setOutlinePopoverOpen(false);
     };
-    const hasForegroundModalAbove = () => {
+    const hasForegroundLayerAbove = (event: KeyboardEvent) => {
       const root = bodyRootRef.current;
       if (hasOpenLightboxLayer(root)) return true;
-      const modals = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
-      for (const modal of modals) {
-        if (modal.hasAttribute('hidden') || modal.getAttribute('aria-hidden') === 'true') continue;
-        if (!root || !modal.contains(root)) return true;
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-radix-popper-content-wrapper]') &&
+        !outlinePopoverRef.current?.contains(event.target)
+      ) {
+        return true;
+      }
+      const overlays = document.querySelectorAll(
+        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]',
+      );
+      for (const overlay of overlays) {
+        if (overlay.hasAttribute('hidden') || overlay.getAttribute('aria-hidden') === 'true') continue;
+        if (!root || !overlay.contains(root)) return true;
       }
       return false;
     };
@@ -509,20 +518,18 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         barVisible ||
         document.body.dataset.mermaidEditorOpen === '1' ||
         getTextPreviewHost() ||
-        hasForegroundModalAbove()
+        hasForegroundLayerAbove(event)
       ) {
         return;
       }
       event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
       setOutlinePopoverOpen(false);
     };
     window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [showOutlinePopover, barVisible]);
 
