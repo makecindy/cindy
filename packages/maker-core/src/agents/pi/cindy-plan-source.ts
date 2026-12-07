@@ -65,7 +65,9 @@ function summarize(todos) {
   if (count('in_progress') > 0) parts.push(count('in_progress') + ' in progress');
   if (count('pending') > 0) parts.push(count('pending') + ' pending');
   if (count('completed') > 0) parts.push(count('completed') + ' completed');
-  return parts.join(' · ') + UPDATE_REMINDER;
+  // 全部完成时不带续单提醒:此时没有剩余工作,模型若照「保持一个 in_progress」
+  // 执行会把已完成项重开,让已收口的计划在下一轮对账里重新变成未完成。
+  return parts.join(' · ') + (count('pending') + count('in_progress') > 0 ? UPDATE_REMINDER : '');
 }
 
 export default async function cindyPlan(pi) {

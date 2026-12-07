@@ -105,12 +105,24 @@ describe('cindy-plan extension source', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'Todo list cleared.' }]);
   });
 
-  it('reminds non-empty submissions to keep the list current, but not clear calls', async () => {
+  it('reminds submissions with remaining work to keep the list current, but not clear or all-completed calls', async () => {
     const tool = await loadExtension();
     const update = await tool.execute('call-3', {
-      todos: [{ content: 'implement tool', status: 'completed' }],
+      todos: [
+        { content: 'implement tool', status: 'completed' },
+        { content: 'write tests', status: 'pending' },
+      ],
     });
     expect(update.content[0]?.text).toContain('Call TodoWrite again');
+    // 全部完成时不带提醒:没有剩余工作,照「保持一个 in_progress」执行会重开已完成项。
+    const finished = await tool.execute('call-3b', {
+      todos: [
+        { content: 'implement tool', status: 'completed' },
+        { content: 'write tests', status: 'completed' },
+      ],
+    });
+    expect(finished.content[0]?.text).not.toContain('Call TodoWrite again');
+    expect(finished.content[0]?.text).toContain('2 items · 2 completed');
     const cleared = await tool.execute('call-4', { todos: [] });
     expect(cleared.content[0]?.text).toBe('Todo list cleared.');
   });
