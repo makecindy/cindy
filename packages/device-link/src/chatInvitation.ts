@@ -39,6 +39,13 @@ export function foreignChatInvitationRegion(input: string, ownShareBaseUrl: stri
   const share = chatInvitationShare(input);
   return share ? foreignShareRegion(share.url, ownShareBaseUrl, ownRegion) : null;
 }
+export function chatInvitationShareHostRegion(input: string): ChatInvitationShareRegion | null {
+  const share = chatInvitationShare(input);
+  if (!share) return null;
+  const host = share.url.hostname.toLowerCase().replace(/\.$/, '');
+  return SHARE_HOST_REGION.get(host) ?? null;
+}
+
 
 function foreignShareRegion(url: URL, ownShareBaseUrl: string,
   ownRegion: 'cn' | 'global' | 'dev'): ChatInvitationShareRegion | null {

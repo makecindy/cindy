@@ -120,6 +120,18 @@ it('does not revive a copied public address after opening its native link', asyn
   await state('background'); await state('active');
   expect(getChatInviteIntent()).toBeNull();
 });
+it('does not let a dismissed cross-region link swallow the same share ID on this region', async () => {
+  const id = 'R'.repeat(32);
+  const foreign = `https://share.cindy.app/chat-invite/${id}`;
+  const own = `https://share.cindy.com.cn/chat-invite/${id}`;
+  h.read.mockResolvedValue(foreign);
+  receiveChatInviteLink(foreign); await render(); close();
+  await state('background'); await state('active');
+  expect(getChatInviteIntent()).toBeNull();
+  h.version = '2'; h.read.mockResolvedValue(own);
+  await state('background'); await state('active');
+  expect(getChatInviteIntent()?.link).toBe(own);
+});
 it('keeps an explicit invitation ahead of automatic detection', async () => {
   receiveChatInviteLink(canonical); await render(); expect(h.read).not.toHaveBeenCalled(); close();
   await state('background'); await state('active'); expect(getChatInviteIntent()).toBeNull();

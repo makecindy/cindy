@@ -1,4 +1,4 @@
-import { groupPublicAddressHostRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
+import { chatInvitationShareHostRegion, groupPublicAddressHostRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { useSyncExternalStore } from 'react';
 
 export interface ChatInviteIntent {
@@ -32,7 +32,10 @@ export function chatInviteDedupeKey(link: string): string {
   const address = parseGroupPublicAddress(link);
   if (address) return `public-group:${address}`;
   const shareId = parseChatInvitationShareId(link);
-  if (shareId) return `chat-invite:${shareId}`;
+  if (shareId) {
+    const region = chatInvitationShareHostRegion(link);
+    return region ? `chat-invite:${region}:${shareId}` : `chat-invite:${shareId}`;
+  }
   const token = parseChatInvitationToken(link);
   return token ? `chat-invite:${token}` : link;
 }

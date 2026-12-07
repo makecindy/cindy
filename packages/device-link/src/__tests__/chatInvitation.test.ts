@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foreignChatInvitationRegion, foreignGroupPublicAddressRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '../chatInvitation.js';
+import { chatInvitationShareHostRegion, foreignChatInvitationRegion, foreignGroupPublicAddressRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '../chatInvitation.js';
 
 const token = 'Ab0_-'.repeat(8) + 'xyz';
 const id = 'A_0-'.repeat(8);
@@ -53,6 +53,11 @@ describe('chat invitation links', () => {
     expect(foreignChatInvitationRegion(token, 'https://share.cindy.com.cn', 'cn')).toBeNull();
     expect(foreignChatInvitationRegion(`https://constructor/chat-invite/${id}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
     expect(foreignChatInvitationRegion(`https://__proto__/chat-invite/${id}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(chatInvitationShareHostRegion(cnPage)).toBe('cn');
+    expect(chatInvitationShareHostRegion(globalPage)).toBe('global');
+    expect(chatInvitationShareHostRegion(page)).toBeNull();
+    expect(chatInvitationShareHostRegion(`cindy://chat-invite/${token}`)).toBeNull();
+    expect(chatInvitationShareHostRegion(`https://constructor/chat-invite/${id}`)).toBeNull();
     expect(foreignChatInvitationRegion('not a link', 'https://share.cindy.com.cn', 'cn')).toBeNull();
     expect(foreignChatInvitationRegion(globalPage, 'not a url', 'cn')).toBeNull();
   });
