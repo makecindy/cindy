@@ -2264,6 +2264,27 @@ describe('pi translator', () => {
     }
   });
 
+  it('keeps Compacting... visible when a deferred phase was queued before compaction starts', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-slow', toolName: 'bash', args: {} }), queue, ctx);
+      expect(ctx.deferredStatusText).toContain('bash');
+      translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Compacting...');
+      vi.advanceTimersByTime(1000);
+      expect(statuses().at(-1)).toBe('Compacting...');
+      expect(ctx.deferredStatusText).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('drops the latched turn-start phrase once the run settles', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

@@ -1462,6 +1462,8 @@ function translatePiEventInternal(
         ? 'threshold-compaction' : null;
       const background = !ctx.isStreaming;
       ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
+      clearDeferredPhaseStatus(ctx);
+      ctx.lastStatusPushAt = Date.now();
       pushStatus(queue, ctx, PI_STATUS_COMPACTING, true, background ? { turnScope: 'background' } : undefined);
       return;
     }
