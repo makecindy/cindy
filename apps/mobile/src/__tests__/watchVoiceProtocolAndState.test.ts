@@ -93,7 +93,7 @@ it.each([['pcm16', 48_000], ['ima_adpcm', 16_000]] as const)(
         if (finished) expect(samples.length).toBe(0);
       }
       expect(finished).toBe(true);
-      expect(frames).toBe(expectedRate); // exactly one second
+      expect(frames).toBe(expectedRate);
       expect(risingCrossings).toBe(440);
 
       const nextSeq = flags.length;
