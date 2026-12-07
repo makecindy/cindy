@@ -7,9 +7,11 @@ vi.mock('../worktree/gitExec', () => ({
 }));
 
 import {
+  gitDriverIsolationArgs,
   isolatedGitExec,
   snapshotGitIsolationArgs,
   SnapshotGitIsolationError,
+  withScopedGitDriverIsolation,
 } from '../git-snapshot/isolatedGitExec';
 
 describe('isolatedGitExec', () => {
@@ -44,7 +46,7 @@ describe('isolatedGitExec', () => {
           stdout: [
             'filter.evil.process',
             'filter.evil.required',
-            'filter.evil=x.process',
+            'filter.evil.sub.process',
             'diff.evil.textconv',
             'filter.lfs.required',
             'user.name',
@@ -60,10 +62,33 @@ describe('isolatedGitExec', () => {
     const commandArgs = gitExecMock.mock.calls[1][0] as string[];
     expect(commandArgs).toContain('filter.evil.process=');
     expect(commandArgs).toContain('filter.evil.required=false');
-    expect(commandArgs).toContain('filter.evil=x.process=');
+    expect(commandArgs).toContain('filter.evil.sub.process=');
     expect(commandArgs).toContain('diff.evil.textconv=');
     expect(commandArgs).toContain('filter.lfs.required=false');
     expect(commandArgs.slice(-2)).toEqual(['add', '-A']);
+  });
+
+  it('fails closed when a discovered executable driver key contains "=" or line breaks', async () => {
+    expect(() => gitDriverIsolationArgs('filter.evil=x.clean')).toThrow(SnapshotGitIsolationError);
+    expect(() => gitDriverIsolationArgs('diff.bad\nname.textconv')).toThrow(SnapshotGitIsolationError);
+
+    gitExecMock.mockImplementation(async (args: readonly string[]) => {
+      if (args.includes('config')) {
+        return { stdout: 'filter.evil=x.process\0user.name', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await expect(isolatedGitExec(['add', '-A'], '/repo')).rejects.toBeInstanceOf(
+      SnapshotGitIsolationError,
+    );
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
+    expect((gitExecMock.mock.calls[0][0] as string[]).slice(-4)).toEqual([
+      'config',
+      '--null',
+      '--name-only',
+      '--list',
+    ]);
   });
 
   it('injects --no-textconv and --no-ext-diff for snapshot diffs', async () => {
@@ -92,5 +117,109 @@ describe('isolatedGitExec', () => {
     expect(args.indexOf('core.fsmonitor=')).toBeLessThan(args.length);
     expect(args[1]).toBe('core.hooksPath=/tmp/empty-hooks');
     expect(args).toContain('filter.lfs.required=false');
+  });
+
+  it('deduplicates static isolation keys while preserving case-distinct subsections', async () => {
+    const stdout = [
+      'filter.lfs.clean',
+      'Filter.lfs.Clean',
+      'filter.lfs.smudge',
+      'filter.lfs.process',
+      'filter.lfs.required',
+      'DIFF.External',
+      'filter.LFS.clean',
+      'filter.evil.Process',
+      'filter.evil.process',
+      'filter.Evil.process',
+    ].join('\0');
+
+    expect(gitDriverIsolationArgs(stdout)).toEqual([
+      '-c',
+      'filter.LFS.clean=',
+      '-c',
+      'filter.evil.process=',
+      '-c',
+      'filter.Evil.process=',
+    ]);
+
+    gitExecMock.mockImplementation(async (args: readonly string[]) => {
+      if (args.includes('config')) return { stdout, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+
+    await isolatedGitExec(['status', '--porcelain=v1', '-z'], '/repo');
+
+    const commandArgs = gitExecMock.mock.calls[1][0] as string[];
+    expect(commandArgs.filter((arg) => arg === 'filter.lfs.clean=')).toHaveLength(1);
+    expect(commandArgs.filter((arg) => arg === 'filter.lfs.required=false')).toHaveLength(1);
+    expect(commandArgs.filter((arg) => arg === 'diff.external=')).toHaveLength(1);
+    expect(commandArgs).toContain('filter.LFS.clean=');
+    expect(commandArgs.filter((arg) => arg === 'filter.evil.process=')).toHaveLength(1);
+    expect(commandArgs).toContain('filter.Evil.process=');
+  });
+
+  it('reuses discovered drivers within one scoped operation without leaking across operations, repos, env, or failures', async () => {
+    let configVersion = 1;
+    gitExecMock.mockImplementation(async (args: readonly string[]) => {
+      if (args.includes('config')) {
+        return {
+          stdout:
+            configVersion === 1
+              ? 'filter.v1.clean\0filter.lfs.clean'
+              : 'filter.v2.clean\0filter.lfs.clean',
+          stderr: '',
+        };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await withScopedGitDriverIsolation('/repo', async () => {
+      await isolatedGitExec(['status', '--porcelain=v1', '-z'], '/repo', {
+        extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+      });
+      await isolatedGitExec(['add', '-A'], '/repo', {
+        extraEnv: { GIT_INDEX_FILE: '/tmp/idx' },
+      });
+      await isolatedGitExec(['diff', '--cached'], '/repo');
+
+      // Different repo inside the same scope must enumerate independently.
+      await isolatedGitExec(['status'], '/other-repo');
+
+      // Config-altering env must bypass the scope cache.
+      await isolatedGitExec(['status'], '/repo', {
+        extraEnv: { GIT_CONFIG_PARAMETERS: "'filter.injected.clean=evil'" },
+      });
+    });
+
+    const configCallsInFirstScope = gitExecMock.mock.calls.filter(([args]) =>
+      (args as readonly string[]).includes('config'),
+    );
+    expect(configCallsInFirstScope).toHaveLength(3);
+    expect(gitExecMock.mock.calls[2][0]).toContain('filter.v1.clean=');
+    expect(gitExecMock.mock.calls[3][0]).toContain('filter.v1.clean=');
+
+    // Next operation must re-enumerate fresh so newly added .git/config drivers are isolated.
+    configVersion = 2;
+    gitExecMock.mockClear();
+    await withScopedGitDriverIsolation('/repo', async () => {
+      await isolatedGitExec(['status'], '/repo');
+    });
+    expect(gitExecMock).toHaveBeenCalledTimes(2);
+    expect(gitExecMock.mock.calls[1][0]).toContain('filter.v2.clean=');
+
+    // Failed config discovery must remain fail-closed and never cache a failure.
+    gitExecMock.mockReset();
+    gitExecMock
+      .mockRejectedValueOnce(new Error('transient config error'))
+      .mockResolvedValueOnce({ stdout: 'filter.recovered.clean', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '', stderr: '' });
+    await withScopedGitDriverIsolation('/repo', async () => {
+      await expect(isolatedGitExec(['status'], '/repo')).rejects.toBeInstanceOf(
+        SnapshotGitIsolationError,
+      );
+      await isolatedGitExec(['status'], '/repo');
+    });
+    expect(gitExecMock).toHaveBeenCalledTimes(3);
+    expect(gitExecMock.mock.calls[2][0]).toContain('filter.recovered.clean=');
   });
 });

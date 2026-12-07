@@ -8,7 +8,13 @@
 
 import { promises as nativeFs } from 'node:fs';
 import { operationFileSystem } from '../utils/operationFileSystem';
-import { operationCheckpoint, operationWait, operationYield } from '../utils/operationBudget';
+import {
+  currentOperationBudget,
+  operationCheckpoint,
+  operationWait,
+  operationYield,
+  SnapshotOperationDeadlineError,
+} from '../utils/operationBudget';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -16,7 +22,12 @@ import { createLogger } from '../logger';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { ensureTeammateProjectIgnored } from '../maker-ipc/botProjectGitignore';
 import { gitExec, GitExecError, type GitExecOpts } from '../worktree/gitExec';
-import { isolatedGitExec, snapshotGitIsolationArgs } from './isolatedGitExec';
+import {
+  isolatedGitExec,
+  snapshotGitIsolationArgs,
+  snapshotNoHooksArgs,
+  withScopedGitDriverIsolation,
+} from './isolatedGitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import {
   buildSnapshotFilePlan,
@@ -169,14 +180,28 @@ export class SnapshotBlockedByGitStateError extends Error {
 }
 
 /** Current HEAD commit hash. */
-export async function getHead(repoPath: string): Promise<string> {
-  const { stdout } = await gitExec(['rev-parse', 'HEAD'], repoPath);
+export async function getHead(
+  repoPath: string,
+  opts?: Pick<GitExecOpts, 'deadlineAtMs'>,
+): Promise<string> {
+  const { stdout } = await gitExec(
+    ['rev-parse', 'HEAD'],
+    repoPath,
+    opts?.deadlineAtMs !== undefined ? { deadlineAtMs: opts.deadlineAtMs } : undefined,
+  );
   return stdout.trim();
 }
 
 /** Current branch name; detached HEAD falls back to `HEAD`. */
-export async function getCurrentBranch(repoPath: string): Promise<string> {
-  const { stdout } = await gitExec(['branch', '--show-current'], repoPath);
+export async function getCurrentBranch(
+  repoPath: string,
+  opts?: Pick<GitExecOpts, 'deadlineAtMs'>,
+): Promise<string> {
+  const { stdout } = await gitExec(
+    ['branch', '--show-current'],
+    repoPath,
+    opts?.deadlineAtMs !== undefined ? { deadlineAtMs: opts.deadlineAtMs } : undefined,
+  );
   return stdout.trim() || 'HEAD';
 }
 
@@ -229,6 +254,15 @@ export async function createSnapshotMarker(
 
 /** Creates a snapshot commit while preserving included/skipped file details. */
 export async function createSnapshotDetailed(
+  repoPath: string,
+  input: CreateSnapshotInput,
+): Promise<CreateSnapshotDetailedResult> {
+  return withScopedGitDriverIsolation(repoPath, () =>
+    createSnapshotDetailedScoped(repoPath, input),
+  );
+}
+
+async function createSnapshotDetailedScoped(
   repoPath: string,
   input: CreateSnapshotInput,
 ): Promise<CreateSnapshotDetailedResult> {
@@ -481,6 +515,15 @@ export async function createShadowSavepoint(
   repoPath: string,
   input: CreateShadowSavepointInput,
 ): Promise<ShadowSavepointResult> {
+  return withScopedGitDriverIsolation(repoPath, () =>
+    createShadowSavepointScoped(repoPath, input),
+  );
+}
+
+async function createShadowSavepointScoped(
+  repoPath: string,
+  input: CreateShadowSavepointInput,
+): Promise<ShadowSavepointResult> {
   const deadlineAtMs = input.captureBudget
     ? performance.now() + input.captureBudget.timeoutMs
     : undefined;
@@ -552,24 +595,46 @@ export async function createShadowSavepoint(
   const renameOldPaths = renameOldPathsToRemove(plan.includedFiles);
 
   const readCommitMeta = () =>
-    Promise.all([
-      getCurrentBranch(repoPath).catch(() => undefined),
-      getHead(repoPath).catch(() => undefined),
-      readSavepointTip(repoPath, input.sessionId),
-    ]);
+    Promise.allSettled([
+      getCurrentBranch(repoPath, { deadlineAtMs }).catch((err) => {
+        if (isBudgetOrAbortError(err)) throw err;
+        checkSnapshotCaptureDeadline(deadlineAtMs);
+        return undefined;
+      }),
+      getHead(repoPath, { deadlineAtMs }).catch((err) => {
+        if (isBudgetOrAbortError(err)) throw err;
+        checkSnapshotCaptureDeadline(deadlineAtMs);
+        return undefined;
+      }),
+      readSavepointTip(repoPath, input.sessionId, deadlineAtMs),
+    ]).then(([branchResult, headResult, tipResult]) => {
+      operationCheckpoint();
+      checkSnapshotCaptureDeadline(deadlineAtMs);
+      if (branchResult.status === 'rejected') throw branchResult.reason;
+      if (headResult.status === 'rejected') throw headResult.reason;
+      if (tipResult.status === 'rejected') throw tipResult.reason;
+      return [branchResult.value, headResult.value, tipResult.value] as const;
+    });
 
   // Fast path for clean worktrees: when nothing needs to be staged or removed,
   // a temporary index seeded from HEAD writes the exact same tree as HEAD^{tree}.
   // Skipping mkdtemp + read-tree HEAD + write-tree saves 2 full-index git spawns
   // on every clean turn-start (and unchanged after-edit).
   if (stagePathspecs.length === 0 && missingPaths.length === 0 && renameOldPaths.length === 0) {
+    operationCheckpoint();
     checkSnapshotCaptureDeadline(deadlineAtMs);
-    const [headTree, baselineTree] = await Promise.all([
+    const [headTreeResult, baselineTreeResult] = await Promise.allSettled([
       resolveTreeOf(repoPath, 'HEAD', deadlineAtMs),
       input.skipIfTreeEquals
         ? resolveTreeOf(repoPath, input.skipIfTreeEquals, deadlineAtMs)
         : Promise.resolve(null),
     ]);
+    operationCheckpoint();
+    checkSnapshotCaptureDeadline(deadlineAtMs);
+    if (headTreeResult.status === 'rejected') throw headTreeResult.reason;
+    if (baselineTreeResult.status === 'rejected') throw baselineTreeResult.reason;
+    const headTree = headTreeResult.value;
+    const baselineTree = baselineTreeResult.value;
     if (headTree) {
       const unchanged = !!input.skipIfTreeEquals && !!baselineTree && baselineTree === headTree;
       if (unchanged && !input.recordUnchanged) {
@@ -595,12 +660,16 @@ export async function createShadowSavepoint(
           ...(branch ? { branch } : {}),
           ...(baseHead ? { baseHead } : {}),
         });
-        const commit = await commitTreeToSavepointRef(repoPath, {
-          sessionId: input.sessionId,
-          tree: headTree,
-          parent,
-          message,
-        });
+        const commit = await commitTreeToSavepointRef(
+          repoPath,
+          {
+            sessionId: input.sessionId,
+            tree: headTree,
+            parent,
+            message,
+          },
+          deadlineAtMs,
+        );
         return {
           commit,
           tree: headTree,
@@ -623,11 +692,11 @@ export async function createShadowSavepoint(
       );
     }
     for (const chunk of chunkRawPaths(missingPaths)) {
-      await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv, deadlineAtMs });
+      await isolatedGitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv, deadlineAtMs });
     }
     await removeRenameOldPaths(repoPath, renameOldPaths, extraEnv, deadlineAtMs);
 
-    const tree = (await gitExec(['write-tree'], repoPath, { extraEnv, deadlineAtMs })).stdout.trim();
+    const tree = (await isolatedGitExec(['write-tree'], repoPath, { extraEnv, deadlineAtMs })).stdout.trim();
 
     let unchanged = false;
     if (input.skipIfTreeEquals) {
@@ -652,6 +721,7 @@ export async function createShadowSavepoint(
     // Only start read-only commit metadata after skip/checkpoint checks and settle in finally
     // so early exits or throws never leave git subprocesses outliving the repo write lock.
     const commitMetaPromise = readCommitMeta();
+    void commitMetaPromise.catch(() => {});
     try {
       const label = unchanged ? '保存改动' :
         typeof input.label === 'function'
@@ -670,12 +740,16 @@ export async function createShadowSavepoint(
         ...(baseHead ? { baseHead } : {}),
       });
 
-      const commit = await commitTreeToSavepointRef(repoPath, {
-        sessionId: input.sessionId,
-        tree,
-        parent,
-        message,
-      });
+      const commit = await commitTreeToSavepointRef(
+        repoPath,
+        {
+          sessionId: input.sessionId,
+          tree,
+          parent,
+          message,
+        },
+        deadlineAtMs,
+      );
       return {
         commit,
         tree,
@@ -730,6 +804,8 @@ export interface CreateShadowMarkerInput {
   sessionId: string;
   label: string;
   meta: Omit<SnapshotMeta, 'sessionId' | 'branch' | 'baseHead'>;
+  /** Optional monotonic performance.now() deadline shared across marker Git calls. */
+  deadlineAtMs?: number;
 }
 
 /**
@@ -743,30 +819,57 @@ export async function createShadowMarker(
   repoPath: string,
   input: CreateShadowMarkerInput,
 ): Promise<string | null> {
-  const parent = await readSavepointTip(repoPath, input.sessionId);
-  const tree = parent ? await resolveTreeOf(repoPath, parent) : await writeEmptyTree(repoPath);
+  const deadlineAtMs = resolveEffectiveDeadlineAtMs(input.deadlineAtMs);
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  const parent = await readSavepointTip(repoPath, input.sessionId, deadlineAtMs);
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  const tree = parent
+    ? await resolveTreeOf(repoPath, parent, deadlineAtMs)
+    : await writeEmptyTree(repoPath, deadlineAtMs);
   if (!tree) {
     log.warn('[createShadowMarker] marker tree unresolved, marker skipped', {
       sessionId: input.sessionId,
     });
     return null;
   }
-  const [branch, baseHead] = await Promise.all([
-    getCurrentBranch(repoPath).catch(() => undefined),
-    getHead(repoPath).catch(() => undefined),
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  const [branchResult, headResult] = await Promise.allSettled([
+    getCurrentBranch(repoPath, { deadlineAtMs }).catch((err) => {
+      if (isBudgetOrAbortError(err)) throw err;
+      checkSnapshotCaptureDeadline(deadlineAtMs);
+      return undefined;
+    }),
+    getHead(repoPath, { deadlineAtMs }).catch((err) => {
+      if (isBudgetOrAbortError(err)) throw err;
+      checkSnapshotCaptureDeadline(deadlineAtMs);
+      return undefined;
+    }),
   ]);
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  if (branchResult.status === 'rejected') throw branchResult.reason;
+  if (headResult.status === 'rejected') throw headResult.reason;
+  const branch = branchResult.value;
+  const baseHead = headResult.value;
   const message = buildCindyCommitMessage(input.label, {
     ...input.meta,
     sessionId: input.sessionId,
     ...(branch ? { branch } : {}),
     ...(baseHead ? { baseHead } : {}),
   });
-  return commitTreeToSavepointRef(repoPath, {
-    sessionId: input.sessionId,
-    tree,
-    parent,
-    message,
-  });
+  return commitTreeToSavepointRef(
+    repoPath,
+    {
+      sessionId: input.sessionId,
+      tree,
+      parent,
+      message,
+    },
+    deadlineAtMs,
+  );
 }
 
 /** Result of reading one session's shadow savepoint chain. */
@@ -859,44 +962,46 @@ export async function writeWorktreeTreeForPaths(
   repoPath: string,
   paths: readonly string[],
 ): Promise<string> {
-  return withTemporaryIndex(repoPath, async (extraEnv) => {
-    const repoReal = await fs.realpath(repoPath);
-    const present: string[] = [];
-    const absent: string[] = [];
-    for (const rawPath of uniqueRawPaths(paths)) {
-      const abs = resolveSnapshotGitPath(repoPath, rawPath);
-      if (!abs) continue;
-      // A directory means the *file* at this path is gone (e.g. a turn
-      // replaced a file with a directory); update-index --add would be fatal
-      // on it, and tree-wise the right record is "absent" — the directory's
-      // children are their own paths in the affected set.
-      const stats = await fs.lstat(abs).catch(() => null);
-      if (!stats || stats.isDirectory()) {
-        absent.push(rawPath);
-        continue;
+  return withScopedGitDriverIsolation(repoPath, () =>
+    withTemporaryIndex(repoPath, async (extraEnv) => {
+      const repoReal = await fs.realpath(repoPath);
+      const present: string[] = [];
+      const absent: string[] = [];
+      for (const rawPath of uniqueRawPaths(paths)) {
+        const abs = resolveSnapshotGitPath(repoPath, rawPath);
+        if (!abs) continue;
+        // A directory means the *file* at this path is gone (e.g. a turn
+        // replaced a file with a directory); update-index --add would be fatal
+        // on it, and tree-wise the right record is "absent" — the directory's
+        // children are their own paths in the affected set.
+        const stats = await fs.lstat(abs).catch(() => null);
+        if (!stats || stats.isDirectory()) {
+          absent.push(rawPath);
+          continue;
+        }
+        // A path whose real parent left the repository (a parent segment became
+        // a symlink pointing outside) is also "absent" as a repo file:
+        // update-index refuses paths beyond a symbolic link, and readers must
+        // never act on out-of-repo content.
+        const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
+        if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
+          absent.push(rawPath);
+          continue;
+        }
+        present.push(rawPath);
       }
-      // A path whose real parent left the repository (a parent segment became
-      // a symlink pointing outside) is also "absent" as a repo file:
-      // update-index refuses paths beyond a symbolic link, and readers must
-      // never act on out-of-repo content.
-      const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
-      if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
-        absent.push(rawPath);
-        continue;
+      // Removals first: file ↔ directory conversions leave a conflicting stale
+      // entry in the HEAD-seeded index (e.g. blob `swap` vs `swap/child.txt`),
+      // and update-index --add refuses D/F conflicts it did not clear itself.
+      for (const chunk of chunkRawPaths(absent)) {
+        await isolatedGitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv });
       }
-      present.push(rawPath);
-    }
-    // Removals first: file ↔ directory conversions leave a conflicting stale
-    // entry in the HEAD-seeded index (e.g. blob `swap` vs `swap/child.txt`),
-    // and update-index --add refuses D/F conflicts it did not clear itself.
-    for (const chunk of chunkRawPaths(absent)) {
-      await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv });
-    }
-    for (const chunk of chunkRawPaths(present)) {
-      await gitExec(['update-index', '--add', '--', ...chunk], repoPath, { extraEnv });
-    }
-    return (await gitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
-  });
+      for (const chunk of chunkRawPaths(present)) {
+        await isolatedGitExec(['update-index', '--add', '--', ...chunk], repoPath, { extraEnv });
+      }
+      return (await isolatedGitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
+    }),
+  );
 }
 
 /**
@@ -927,14 +1032,42 @@ export async function listUnprotectedPaths(
   return out;
 }
 
-/** Writes (or reuses) the canonical empty tree object for root gap markers. */
-async function writeEmptyTree(repoPath: string): Promise<string | null> {
+function resolveEffectiveDeadlineAtMs(explicitDeadlineAtMs?: number): number | undefined {
+  const operationDeadlineAtMs = currentOperationBudget()?.deadlineAtMs;
+  if (explicitDeadlineAtMs === undefined) return operationDeadlineAtMs;
+  if (operationDeadlineAtMs === undefined) return explicitDeadlineAtMs;
+  return Math.min(explicitDeadlineAtMs, operationDeadlineAtMs);
+}
+
+function isBudgetOrAbortError(err: unknown): boolean {
+  return (
+    err instanceof SnapshotCaptureBudgetExceededError ||
+    err instanceof SnapshotOperationDeadlineError ||
+    (err instanceof GitExecError && (err.timedOut || err.aborted)) ||
+    Boolean(currentOperationBudget()?.signal.aborted)
+  );
+}
+
+/**
+ * Writes (or reuses) the canonical empty tree object for root gap markers
+ * directly via `git mktree` with empty stdin (SHA-1/SHA-256 agnostic, O(1),
+ * no temporary index or `read-tree HEAD`).
+ */
+async function writeEmptyTree(
+  repoPath: string,
+  deadlineAtMs?: number,
+): Promise<string | null> {
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
   try {
-    return await withTemporaryIndex(repoPath, async (extraEnv) => {
-      await gitExec(['read-tree', '--empty'], repoPath, { extraEnv });
-      return (await gitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
+    const { stdout } = await gitExec(['mktree'], repoPath, {
+      ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+      input: '',
     });
-  } catch {
+    return stdout.trim() || null;
+  } catch (err) {
+    if (isBudgetOrAbortError(err)) throw err;
+    checkSnapshotCaptureDeadline(deadlineAtMs);
     return null;
   }
 }
@@ -944,13 +1077,16 @@ async function resolveTreeOf(
   commitish: string,
   deadlineAtMs?: number,
 ): Promise<string | null> {
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
   try {
     const { stdout } = await gitExec(['rev-parse', `${commitish}^{tree}`], repoPath, {
       deadlineAtMs,
     });
     return stdout.trim() || null;
   } catch (err) {
-    if (err instanceof SnapshotCaptureBudgetExceededError) throw err;
+    if (isBudgetOrAbortError(err)) throw err;
+    checkSnapshotCaptureDeadline(deadlineAtMs);
     return null;
   }
 }
@@ -958,7 +1094,10 @@ async function resolveTreeOf(
 async function commitTreeToSavepointRef(
   repoPath: string,
   input: { sessionId: string; tree: string; parent: string | null; message: string },
+  deadlineAtMs?: number,
 ): Promise<string> {
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
   const { stdout } = await gitExec(
     [
       '-c',
@@ -970,13 +1109,23 @@ async function commitTreeToSavepointRef(
       input.message,
     ],
     repoPath,
-    { extraEnv: SHADOW_IDENTITY_ENV },
+    {
+      extraEnv: SHADOW_IDENTITY_ENV,
+      ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+    },
   );
   const commit = stdout.trim();
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  const noHooksArgs = await snapshotNoHooksArgs();
+  operationCheckpoint();
+  checkSnapshotCaptureDeadline(deadlineAtMs);
   // CAS on the chain tip: an empty old value means "must not exist yet".
+  // Override core.hooksPath so repository reference-transaction hooks never run.
   await gitExec(
-    ['update-ref', savepointRefForSession(input.sessionId), commit, input.parent ?? ''],
+    [...noHooksArgs, 'update-ref', savepointRefForSession(input.sessionId), commit, input.parent ?? ''],
     repoPath,
+    deadlineAtMs !== undefined ? { deadlineAtMs } : undefined,
   );
   return commit;
 }
@@ -1168,7 +1317,7 @@ async function seedTemporaryIndex(
   writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   try {
-    await gitExec(['read-tree', 'HEAD'], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
+    await isolatedGitExec(['read-tree', 'HEAD'], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return;
     throw err;
@@ -1199,7 +1348,7 @@ async function removeRenameOldPaths(
   writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   for (const chunk of chunkRawPaths(oldPaths)) {
-    await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
+    await isolatedGitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
   }
 }
 

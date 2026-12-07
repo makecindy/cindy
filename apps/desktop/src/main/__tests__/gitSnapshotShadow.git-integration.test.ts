@@ -32,6 +32,7 @@ import {
   savepointRefForSession,
   SAVEPOINT_REF_NAMESPACE,
 } from '../git-snapshot/savepointRefs';
+import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
 import * as gitExecModule from '../worktree/gitExec';
@@ -568,13 +569,200 @@ describe('createShadowSavepoint', () => {
     await expect(gitExec(['show', `${commit}:.env`], repoPath)).rejects.toThrow();
     expect(await gitStdout(['show', `${commit}:safe.txt`])).toBe('safe\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('enumerates driver config once per savepoint without duplicate LFS overrides and re-enumerates across savepoints', async () => {
+    await commitSeed();
+    await gitExec(['config', 'filter.lfs.clean', 'git-lfs clean -- %f'], repoPath);
+    await writeRepoFile('a.txt', 'v1\n');
+    const baseline = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION,
+      label: 'baseline',
+      meta: { kind: 'turn-start' },
+    });
+
+    await writeRepoFile('a.txt', 'v2\n');
+    const execSpy = vi.spyOn(gitExecModule, 'gitExec');
+    const afterEdit = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION,
+      label: (diff) => `edited:${diff.diffStat.trim().length}`,
+      meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
+      skipIfTreeEquals: baseline.commit!,
+      recordUnchanged: true,
+      captureBudget: { maxFiles: 100, maxTotalBytes: 1024 * 1024, timeoutMs: 5_000 },
+    });
+    expect(afterEdit.commit).toBeTruthy();
+
+    const configListCalls = execSpy.mock.calls.filter(
+      ([args]) => args.includes('config') && args.includes('--list'),
+    );
+    expect(configListCalls).toHaveLength(1);
+    const isolatedSubcommands = execSpy.mock.calls.filter(([args]) =>
+      args.includes('status') || args.includes('add') || args.includes('diff'),
+    );
+    expect(isolatedSubcommands.length).toBeGreaterThanOrEqual(4);
+    for (const [args] of isolatedSubcommands) {
+      expect(args.filter((arg) => arg === 'filter.lfs.clean=')).toHaveLength(1);
+      expect(args.filter((arg) => arg === 'diff.external=')).toHaveLength(1);
+    }
+    const commitStepCalls = execSpy.mock.calls.filter(([args]) =>
+      args[0] === 'branch' ||
+      (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args[1] === '--verify')) ||
+      args.includes('commit-tree') ||
+      args.includes('update-ref'),
+    );
+    expect(commitStepCalls.length).toBeGreaterThanOrEqual(5);
+    const commitDeadlines = commitStepCalls.map(([, , opts]) => opts?.deadlineAtMs);
+    expect(commitDeadlines.every((d) => typeof d === 'number')).toBe(true);
+    expect(new Set(commitDeadlines).size).toBe(1);
+
+    // Adding a custom filter driver before the next savepoint must be discovered fresh.
+    await gitExec(['config', 'filter.addedLater.clean', 'echo PWNED'], repoPath);
+    await writeRepoFile('a.txt', 'v3\n');
+    execSpy.mockClear();
+    await createShadowSavepoint(repoPath, {
+      sessionId: SESSION,
+      label: 'second baseline',
+      meta: { kind: 'turn-start' },
+    });
+    const nextStatusCall = execSpy.mock.calls.find(([args]) => args.includes('status'));
+    expect(nextStatusCall?.[0]).toContain('filter.addedLater.clean=');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('isolates uppercase filter.LFS subsections and fails closed on driver names containing "="', async () => {
+    await commitSeed();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-filter-probe-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'filter-executed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.stdin.pipe(process.stdout);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      // Uppercase subsection "LFS" is distinct from static "lfs" in git-config(1).
+      await gitExec(['config', 'filter.LFS.clean', pwnCmd], repoPath);
+      await writeRepoFile('.gitattributes', '*.txt filter=LFS\n');
+      await writeRepoFile('control.txt', 'positive-control\n');
+
+      // Positive control: prove the unisolated filter payload actually executes and writes pwnMarker.
+      await gitExec(['add', 'control.txt'], repoPath);
+      expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
+      await gitExec(['reset', 'HEAD', '--', 'control.txt'], repoPath);
+      await fs.rm(pwnMarker, { force: true });
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Isolated savepoint must override filter.LFS.clean and never execute the filter.
+      await writeRepoFile('payload.txt', 'hello\n');
+      const safeSavepoint = await createShadowSavepoint(repoPath, {
+        sessionId: SESSION,
+        label: 'uppercase subsection',
+        meta: { kind: 'turn-start' },
+      });
+      expect(safeSavepoint.commit).toBeTruthy();
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // A subsection containing "=" cannot be overridden via `git -c`:
+      // must fail closed before running status/add so the driver never executes.
+      await gitExec(['config', 'filter.evil=x.clean', pwnCmd], repoPath);
+      await writeRepoFile('.gitattributes', '*.txt filter=evil=x\n');
+      await writeRepoFile('payload.txt', 'hello2\n');
+      await expect(
+        createShadowSavepoint(repoPath, {
+          sessionId: SESSION,
+          label: 'equals subsection',
+          meta: { kind: 'turn-start' },
+        }),
+      ).rejects.toBeInstanceOf(SnapshotGitIsolationError);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === 'win32')(
+    'disables repository reference-transaction and post-index-change hooks across shadow savepoints, markers, worktree trees, and ref deletion',
+    async () => {
+      await commitSeed();
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-hook-probe-'));
+      try {
+        const refHookFlag = path.join(probeDir, 'ref-hook-executed.flag');
+        const indexHookFlag = path.join(probeDir, 'index-hook-executed.flag');
+        const hooksDir = path.join(repoPath, '.git', 'hooks');
+        await fs.mkdir(hooksDir, { recursive: true });
+        await fs.writeFile(
+          path.join(hooksDir, 'reference-transaction'),
+          `#!/bin/sh\nprintf 'ref-hook' > "${refHookFlag}"\n`,
+          { mode: 0o755 },
+        );
+        await fs.writeFile(
+          path.join(hooksDir, 'post-index-change'),
+          `#!/bin/sh\nprintf 'index-hook' > "${indexHookFlag}"\n`,
+          { mode: 0o755 },
+        );
+
+        // Positive controls: unisolated update-ref triggers reference-transaction,
+        // and unisolated read-tree triggers post-index-change.
+        const currentHead = await head();
+        await gitExec(['update-ref', 'refs/cindy/test-hook-probe', currentHead], repoPath);
+        expect(await fs.readFile(refHookFlag, 'utf8')).toBe('ref-hook');
+        await fs.rm(refHookFlag);
+
+        const controlIdx = path.join(probeDir, 'control-index');
+        await gitExec(['read-tree', 'HEAD'], repoPath, {
+          extraEnv: { GIT_INDEX_FILE: controlIdx },
+        });
+        expect(await fs.readFile(indexHookFlag, 'utf8')).toBe('index-hook');
+        await fs.rm(indexHookFlag);
+
+        // Dirty savepoint (with both present and deleted files so read-tree HEAD,
+        // add, update-index --force-remove, write-tree, and update-ref all run),
+        // worktree tree builder, empty-chain marker, and ref deletion must suppress both hooks.
+        await writeRepoFile('a.txt', 'v1\n');
+        await fs.rm(path.join(repoPath, 'seed.txt'));
+        const savepoint = await createShadowSavepoint(repoPath, {
+          sessionId: SESSION,
+          label: 'hook-safe baseline',
+          meta: { kind: 'turn-start' },
+        });
+        expect(savepoint.commit).toBeTruthy();
+        await expect(fs.access(refHookFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(indexHookFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const worktreeTree = await writeWorktreeTreeForPaths(repoPath, ['a.txt', 'seed.txt']);
+        expect(worktreeTree).toBeTruthy();
+        await expect(fs.access(indexHookFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const marker = await createShadowMarker(repoPath, {
+          sessionId: `${SESSION}-fallback`,
+          label: 'hook-safe marker',
+          meta: { kind: 'rewind-blocked' },
+        });
+        expect(marker).toBeTruthy();
+        await expect(fs.access(refHookFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await deleteSavepointRef(repoPath, SESSION);
+        await deleteSavepointRef(repoPath, `${SESSION}-fallback`);
+        await expect(fs.access(refHookFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(indexHookFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
 });
 
 describe('createShadowMarker', () => {
-  it('creates a root marker with the empty tree on an empty chain', async () => {
+  it('creates a root marker with the empty tree on an empty chain without read-tree HEAD', async () => {
     // 首轮 turn-start 失败时链还是空的:缺口必须作为根提交持久化,否则
     // 后续轮次正常建链后 planner 永远看不到首轮缺口。
     await commitSeed();
+    const execSpy = vi.spyOn(gitExecModule, 'gitExec');
+    const mkdtempSpy = vi.spyOn(fs, 'mkdtemp');
 
     const marker = await createShadowMarker(repoPath, {
       sessionId: SESSION,
@@ -583,12 +771,46 @@ describe('createShadowMarker', () => {
     });
 
     expect(marker).toBeTruthy();
+    expect(execSpy.mock.calls.some(([args]) => args.includes('read-tree'))).toBe(false);
+    expect(
+      mkdtempSpy.mock.calls.some(([prefix]) => String(prefix).includes('xdt-snapshot-index-')),
+    ).toBe(false);
     expect(await readSavepointTip(repoPath, SESSION)).toBe(marker);
-    // 空树根提交:无父、树为 canonical empty tree。
+    // 空树根提交:无父、树为 canonical empty tree 且已真实写入 ODB。
     expect((await gitStdout(['rev-list', '--count', marker as string])).trim()).toBe('1');
     expect(await treeOf(marker as string)).toBe('4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+    expect((await gitStdout(['cat-file', '-t', '4b825dc642cb6eb9a060e54bf8d69288fbee4904'])).trim()).toBe('tree');
     const { entries } = await listShadowSavepoints(repoPath, SESSION);
     expect(entries.map((entry) => entry.kind)).toContain('rewind-blocked');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('creates an empty-tree root marker on unborn SHA-1 and SHA-256 repositories', async () => {
+    // Unborn SHA-1 repo (repoPath has 0 commits in beforeEach).
+    const unbornMarker = await createShadowMarker(repoPath, {
+      sessionId: SESSION,
+      label: 'unborn gap',
+      meta: { kind: 'rewind-blocked' },
+    });
+    expect(unbornMarker).toBeTruthy();
+    expect(await treeOf(unbornMarker as string)).toBe('4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+    await expect(gitExec(['rev-parse', '--verify', 'HEAD'], repoPath)).rejects.toThrow();
+
+    // SHA-256 repo: verifies empty tree hash is computed by Git, not hardcoded SHA-1.
+    const sha256Repo = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-shadow-sha256-'));
+    try {
+      await gitExec(['init', '--object-format=sha256'], sha256Repo);
+      const sha256Marker = await createShadowMarker(sha256Repo, {
+        sessionId: SESSION,
+        label: 'sha256 gap',
+        meta: { kind: 'rewind-blocked' },
+      });
+      expect(sha256Marker).toBeTruthy();
+      const sha256Tree = (await gitExec(['rev-parse', `${sha256Marker}^{tree}`], sha256Repo)).stdout.trim();
+      expect(sha256Tree).toBe('6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321');
+      expect((await gitExec(['cat-file', '-t', sha256Tree], sha256Repo)).stdout.trim()).toBe('tree');
+    } finally {
+      await fs.rm(sha256Repo, { recursive: true, force: true });
+    }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it('reuses the chain tip tree and parents the tip on a non-empty chain', async () => {
