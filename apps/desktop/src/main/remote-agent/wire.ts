@@ -40,6 +40,7 @@ import {
   channelGuestForceConfirmToolCall,
   sharedTaskGuestForceConfirmToolCall,
 } from '../im/shared/channelToolPolicy';
+import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
 export const REMOTE_AGENT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_PROJECT_FILES = 512;
@@ -137,6 +138,11 @@ export interface RemoteAgentWireStartOptions {
   vendorOptions?: Record<string, unknown>;
   /** 控制端注入了 invalid-resume CAS 回调。 */
   invalidResumeCallback?: boolean;
+  /**
+   * 任务的工作上下文预算(tokens)。控制端收敛不出值时带的是保存值，执行端启动内置引擎前按本机线路
+   * 再收敛一次(host/hostedStartOptions.ts)。旧执行端解码时丢弃，旧控制端不带，两个方向都兼容。
+   */
+  contextWindowBudget?: number;
 }
 
 /** 项目上级目录里的说明文件(相对工作目录向上 up 级)。 */
@@ -392,6 +398,8 @@ export function encodeStartOptions(opts: StartSessionOptions): RemoteAgentWireSt
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
   if (opts.onInvalidResumeSession) wire.invalidResumeCallback = true;
+  const contextWindowBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
+  if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
   return wire;
 }
 
@@ -424,6 +432,8 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
   if (value.invalidResumeCallback === true) wire.invalidResumeCallback = true;
+  const contextWindowBudget = normalizeContextWindowBudget(value.contextWindowBudget);
+  if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
   return wire;
 }
 

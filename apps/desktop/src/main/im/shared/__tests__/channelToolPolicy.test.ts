@@ -9,6 +9,7 @@ import {
   checkChannelDestructiveToolCall,
   isCindyMemoryToolCall,
   isGuestTurnAuthority,
+  isReadOnlyChannelToolName,
   withGuestMemoryConfirmation,
 } from '../channelToolPolicy';
 
@@ -189,5 +190,14 @@ describe('channel policy for Cindy memory in guest turns', () => {
     expect(custom.forceConfirmToolCall('Bash', {})).toBe(true);
     expect(custom.forceConfirmToolCall(...read)).toBe(true);
     expect(custom.forceConfirmToolCall('Read', {})).toBe(false);
+  });
+});
+
+describe('isReadOnlyChannelToolName', () => {
+  it('matches namespaced readonly tool leaves without catastrophic backtracking', () => {
+    expect(isReadOnlyChannelToolName('mcp__cindy_helper__list_tools')).toBe(true);
+    expect(isReadOnlyChannelToolName('plugin::fs::Read')).toBe(true);
+    expect(isReadOnlyChannelToolName('mcp__cindy_helper__run_tool')).toBe(false);
+    expect(isReadOnlyChannelToolName(`a${'-__'.repeat(50)}!`)).toBe(false);
   });
 });

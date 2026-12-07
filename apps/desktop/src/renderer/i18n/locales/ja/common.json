@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "アイドル時の更新インストールを無効にしました",
       "autoUpdateSaveFailed": "自動更新設定を保存できませんでした",
       "analyticsLabel": "利用統計",
-      "analyticsDescription": "オンにすると、アカウント ID と端末 ID の代わりに仮名を使い、再訪の状況とモデルの利用量集計を製品の改善に役立てます。会話、ファイル、プロンプトは統計に含まれず、非公開のモデル名、チャネル名、エンドポイントアドレスも送信されません。",
+      "analyticsDescription": "オンにすると、アカウント ID と端末 ID の代わりに仮名を使い、再訪の状況とモデルの利用量集計を製品の改善に役立てます。プラグインのインストール元、アンインストール、無効化、有効なプラグイン、利用状況、呼び出しの失敗も集計し、重複カウントを防ぐために短期間だけアカウントの仮名を使います。この統計のために会話、ファイル、プロンプト、検索語句、エラーの詳細を送信することはありません。非公開のモデル名、チャネル名、エンドポイントアドレスも送信されません。",
       "analyticsEnabledToast": "利用統計を有効にしました",
       "analyticsDisabledToast": "利用統計を無効にしました",
       "analyticsSaveFailed": "利用統計の設定を保存できませんでした",
@@ -4510,7 +4510,8 @@
           "updated": "プロバイダーを更新しました",
           "saveFailed": "保存に失敗しました",
           "deleted": "プロバイダーを削除しました",
-          "deleteFailed": "削除に失敗しました"
+          "deleteFailed": "削除に失敗しました",
+          "credentialsNotWritten": "Cindy デスクトップ版が設定を使用中のため、この接続は完全には保存されず、キーが欠けている可能性があります。しばらくしてから接続を開いて確認し、キーを入力し直してください。"
         },
         "deleteConfirm": {
           "title": "プロバイダーを削除しますか？",
@@ -10748,27 +10749,7 @@
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
         "downloadsValue": "{{value}} ダウンロード",
         "usesValue": "{{value}} 利用",
-        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。",
-        "author": {
-          "title": "アクティブなデバイス",
-          "average": "過去 7 日間の 1 日平均",
-          "caption": "日付は UTC 基準です。同じデバイスが複数の項目に含まれる場合があります。合計ではデバイスごとに 1 日 1 回数えます。",
-          "kind": "項目",
-          "below_minimum": "5 未満",
-          "suppressed": "非表示",
-          "unavailable": "データなし",
-          "kinds": {
-            "total": "合計",
-            "tool": "ツール呼び出し",
-            "execution": "実行",
-            "main-view": "プラグインページ",
-            "panel": "サイドパネル",
-            "task-view": "タスクページ",
-            "card-action": "カード操作",
-            "control-point": "制御ポイント",
-            "engine-turn": "エンジンのターン"
-          }
-        }
+        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。"
       },
       "contribution": {
         "unreadReview": "新しい処理結果があります",
@@ -12920,7 +12901,32 @@
       "back": "戻る",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "進行状況の詳細はまだありません"
+      "noProgress": "進行状況の詳細はまだありません",
+      "serviceRunning": "常駐サービス · 実行中",
+      "exitCode": "終了コード {{code}}",
+      "duration": "所要時間 {{duration}}",
+      "startedAt": "開始",
+      "endedAt": "終了",
+      "lastOutput": "最後の出力",
+      "ago": "{{time}} 前",
+      "outputSize": "出力サイズ",
+      "runsOn": "{{name}} で実行中",
+      "serviceUrlHint": "出力から見つかったローカルアドレス",
+      "openInSidebar": "サイドバーで開く",
+      "command": "コマンド",
+      "output": "出力",
+      "outputUpdated": "{{time}} 前に更新",
+      "finalOutput": "最終結果",
+      "wrap": "折り返し",
+      "revealOutput": "出力全体をフォルダーで表示",
+      "truncated": "最後の {{limit}} のみ表示 · 出力全体 {{size}}",
+      "jumpToLatest": "最新へ移動",
+      "locateInChat": "会話内で表示",
+      "viewInChat": "会話で確認",
+      "hintWork": "終了すると {{appName}} が自動でタスクを続けます",
+      "hintService": "サービスは自動では終了しません",
+      "hintEnded": "{{appName}} はこの結果を受け取りました",
+      "outputUnavailableTitle": "出力を表示できません"
     },
     "resourceUsage": {
       "sections": {
@@ -15715,6 +15721,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "タスク"
         },
+        "remoteAgent": {
+          "offlineNamed": "Agent を実行しているパソコン「{{device}}」がオフラインのため、このタスクを一時的に続行できません。",
+          "accessDeniedNamed": "パソコン「{{device}}」へのリモートアクセスが拒否されたため、このタスクを一時的に続行できません。",
+          "unresponsiveNamed": "Agent を実行しているパソコン「{{device}}」が繰り返し応答しなかったため、呼び出しを一時停止しました。",
+          "recoveryModelCommand": "/model を送信してこのタスクのモデルを変更し、このメッセージを再送してください。",
+          "recoveryOpenTaskOrNew": "Cindy でこのタスクを開いてモデルを変更するか、/new を送信して新しいタスクを開始してください。",
+          "recoveryOpenTask": "Cindy でこのタスクを開いてモデルを変更し、ここに戻ってこのメッセージを再送してください。"
+        },
         "outputLimit": {
           "usage": "今回のモデルリクエストは {{outputTokens}} tokens を出力しました。",
           "usageWithReasoning": "今回のモデルリクエストは {{outputTokens}} tokens を出力し、そのうち {{reasoningTokens}} tokens を思考に使いました。",
@@ -16937,6 +16951,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "このウィンドウでは操作を取り戻せません。",
+      "desktopOnly": "タスクの引き継ぎと解除はデスクトップ実行モードで利用できます。",
+      "bindingUnavailable": "引き継ぎの状態を一時的に取得できません。",
       "remoteUser": "リモートユーザー",
       "channels": {
         "feishu": "Feishu"
@@ -18172,6 +18189,35 @@
       "remoteStopUnsupported": "リモートのパソコンの {{appName}} のバージョンが古いため、ここからバックグラウンドタスクを停止できません。アップデート後にもう一度お試しください",
       "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
     },
+    "backgroundCommands": {
+      "title": "バックグラウンドコマンド",
+      "viewTooltip": "バックグラウンドコマンドを表示",
+      "workingCount_one": "{{count}} 件が作業中",
+      "workingCount_other": "{{count}} 件が作業中",
+      "serviceCount_one": "サービス {{count}} 件",
+      "serviceCount_other": "サービス {{count}} 件",
+      "openInPanel": "パネルで表示",
+      "groupWork": "作業中",
+      "groupService": "常駐サービス",
+      "service": "常駐サービス",
+      "outputAgo": "{{time}} 前に出力",
+      "stalled": "{{time}} 新しい出力なし",
+      "expand": "詳細を表示",
+      "collapse": "詳細を隠す",
+      "stop": "このコマンドを停止",
+      "copyCommand": "コマンドをコピー",
+      "copyOutput": "出力をコピー",
+      "copied": "コピーしました",
+      "openService": "{{url}} をサイドバーのブラウザで開く",
+      "serviceOnOtherComputer": "このアドレスはコマンドを実行しているコンピューター上のもので、ここでは開けません",
+      "footerWork": "コマンドが終わると、{{appName}} が自動でこのタスクの続きを進めます",
+      "footerMixed": "作業コマンドが終わると {{appName}} が自動で続行します。サービスは停止するまで動き続けます",
+      "footerService": "タスクは完了していますが、サービスはまだ実行中です。不要になったら停止して、ポートとリソースを解放してください",
+      "outputUnavailable": "このコマンドの出力を今は読み込めません",
+      "outputUnavailableRemote": "もう一方のコンピューターの出力を表示できません。相手の {{appName}} が古い可能性があります。更新すると表示できます",
+      "outputUnavailableEnded": "コマンドは終了しており、出力は読み込めなくなりました",
+      "outputCleaned": "出力ファイルは削除されています"
+    },
     "interruptedBanner": {
       "text": "実行中にアプリが終了したため、タスクが中断されました。",
       "continueAction": "タスクを再開",
@@ -18225,6 +18271,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+      "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
       "restoreAction": "worktree を復元",
       "applySnapshotAction": "変更を適用",
@@ -18757,13 +18804,6 @@
       "openInCurrentWindow": "現在のウィンドウで開く",
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
-    },
-    "pluginRecommendation": {
-      "title": "おすすめのプラグイン",
-      "install": "{{name}} をインストール",
-      "mute": "今後はおすすめしない",
-      "muteNamed": "今後 {{name}} をおすすめしない",
-      "installed": "インストール済み"
     },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
@@ -19484,6 +19524,11 @@
       "markedAsRead_one": "{{count}} 件の実行を既読にしました",
       "markedAsRead_other": "{{count}} 件の実行を既読にしました",
       "markAllReadFailed": "すべて既読の処理に失敗：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "リモート接続の状態が変化しました。もう一度お試しください",
+        "gaveUp": "リモートコンピュータに一時的に接続できません。接続を確認してもう一度お試しください",
+        "revoked": "このコンピュータへのアクセスが取り消されました"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI の接続が必要です",
         "description": "メッセージを送信する前に、モデルプロバイダーで Cindy AI に接続してください。下のボタンで設定画面を開きます",
@@ -22604,6 +22649,7 @@
       "managementApiUnavailable": "Hub 管理 API はまだ利用できません。しばらくしてから再試行してください",
       "invalidVisibility": "この組織ではその公開範囲を利用できません。公開を選択してください",
       "unsupportedCapability": "このコンピューターに接続している間は、この操作を利用できません。",
+      "resultUnknown": "結果はまだ確認できていません。再試行する前に更新して確認してください。",
       "default": "操作に失敗しました。しばらくしてから再試行してください"
     },
     "installPicker": {
@@ -23785,9 +23831,42 @@
         "emailSubject": "Cindy 返金申請 - {{orderId}}",
         "sendAction": "返金申請を送信",
         "gmailFallbackDescription": "返金申請には注文情報が含まれます。Gmailを開くと、この情報がGoogleに共有されます。続行しますか？",
-        "emailBody": "以下の注文の返金を申請したく、ご連絡しました。ご対応をお願いいたします。\n\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n支払金額：{{amount}}\n\nお困りのこと：\n（状況を簡単にご記入ください）\n\nよろしくお願いいたします。",
+        "emailBody": "以下の注文の返金を申請したく、ご連絡しました。ご対応をお願いいたします。\n\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n支払金額：{{amount}}\n\nお困りのこと：\n{{reason}}\n\nよろしくお願いいたします。",
         "fields": {
           "amount": "支払金額"
+        }
+      },
+      "refundRequest": {
+        "title": "返金を申請",
+        "progressTitle": "返金の状況",
+        "viewAction": "状況を見る",
+        "description": "返金の理由を簡単にお書きください。承認されると元の支払い方法に返金され、結果はメールでお知らせします。",
+        "reasonLabel": "返金の理由",
+        "reasonPlaceholder": "例：誤って購入した、二重に支払った、期待した機能ではなかった",
+        "submit": "申請する",
+        "submitted": "返金を申請しました",
+        "submitFailed": "申請できませんでした。しばらくしてからもう一度お試しください。",
+        "notAvailable": "この注文は現在返金を申請できません",
+        "cancelAction": "申請を取り下げる",
+        "canceled": "返金申請を取り下げました",
+        "cancelFailed": "取り下げできませんでした。しばらくしてからもう一度お試しください。",
+        "status": {
+          "SUBMITTED": "返金審査中",
+          "WAITING_INVOICE_VOID": "請求書の取消待ち",
+          "REFUNDING": "返金処理中",
+          "REFUNDED": "返金済み",
+          "REJECTED": "返金不可",
+          "ESCALATED": "担当者が確認中",
+          "CANCELED": "取り下げ済み"
+        },
+        "statusHint": {
+          "SUBMITTED": "申請を受け付け、確認しています。結果はメールでお知らせします。",
+          "WAITING_INVOICE_VOID": "この注文は請求書（発票）が発行済みのため、先に取り消す必要があります。完了後、自動で返金されます。",
+          "REFUNDING": "返金を開始しました。決済サービスでの反映をお待ちください。",
+          "REFUNDED": "元の支払い方法に返金しました。",
+          "REJECTED": "今回の申請は承認されませんでした。ご不明な点があれば、詳しい説明を添えて再度申請できます。",
+          "ESCALATED": "担当者による確認が必要です。結果はメールでお知らせします。",
+          "CANCELED": "この申請は取り下げられました。"
         }
       },
       "invoice": {

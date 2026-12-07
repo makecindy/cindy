@@ -231,8 +231,8 @@
 | `billing:retry-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:reveal-purchased-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `binding:list-attached` | invoke | A（伙伴与 IM） | — | 4 | `im/index.ts` |
-| `binding:resolve-session` | invoke | A（伙伴与 IM） | — | 15 | `im/index.ts` |
+| `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
+| `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
 | `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
@@ -1072,10 +1072,10 @@
 | `maker:provider-share:received-catalogs` | invoke | A（供应商与模型） | — | 0 | `device-link/providerShareRuntime.ts` |
 | `maker:provider:account-usage` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:bailian-quota-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:create` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:delete` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:disconnect` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:update` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:create` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:delete` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:disconnect` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:update` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:detect` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:import:cancel` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:import:confirm` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |

@@ -3264,7 +3264,7 @@
       "autoUpdateDisabledToast": "Instalación de actualizaciones en inactividad deshabilitada",
       "autoUpdateSaveFailed": "No se pudo guardar la configuración de actualización automática",
       "analyticsLabel": "Estadísticas de uso",
-      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo para conocer las visitas recurrentes y los totales de uso de los modelos y mejorar el producto. Se excluyen tus conversaciones, archivos e instrucciones, y nunca se suben nombres de modelos, canales ni direcciones de servicio que no sean públicos.",
+      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo para conocer las visitas recurrentes y los totales de uso de los modelos y mejorar el producto. También recopilamos cifras agregadas sobre el origen de las instalaciones de complementos, las desinstalaciones, las desactivaciones, los complementos activados, su uso y los errores en las llamadas. Usamos alias temporales de cuenta para evitar contar dos veces a una misma persona. Estas estadísticas no incluyen tus conversaciones, archivos, instrucciones, términos de búsqueda, detalles de errores ni nombres de modelos, canales o direcciones de servicio que no sean públicos.",
       "analyticsEnabledToast": "Estadísticas de uso habilitadas",
       "analyticsDisabledToast": "Estadísticas de uso deshabilitadas",
       "analyticsSaveFailed": "No se pudo guardar la configuración de estadísticas de uso",
@@ -4640,7 +4640,8 @@
           "updated": "Proveedor actualizado",
           "saveFailed": "Error al guardar",
           "deleted": "Proveedor eliminado",
-          "deleteFailed": "Error al eliminar"
+          "deleteFailed": "Error al eliminar",
+          "credentialsNotWritten": "La app de escritorio de Cindy está usando la configuración, así que esta conexión no se guardó por completo y puede que le falte la clave. Ábrela de nuevo en un momento, revísala y vuelve a introducir la clave."
         },
         "deleteConfirm": {
           "title": "¿Eliminar proveedor?",
@@ -10913,27 +10914,7 @@
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado.",
-        "author": {
-          "title": "Dispositivos activos",
-          "average": "Promedio diario de 7 días",
-          "caption": "Las fechas se rigen por UTC. Un dispositivo puede figurar en varias categorías. El total cuenta cada dispositivo una vez al día.",
-          "kind": "Categoría",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sin datos",
-          "kinds": {
-            "total": "Total",
-            "tool": "Llamadas a herramientas",
-            "execution": "Ejecuciones",
-            "main-view": "Páginas del complemento",
-            "panel": "Paneles laterales",
-            "task-view": "Páginas de tareas",
-            "card-action": "Acciones de tarjetas",
-            "control-point": "Puntos de control",
-            "engine-turn": "Turnos del motor"
-          }
-        }
+        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado."
       },
       "contribution": {
         "unreadReview": "Nuevo resultado del complemento",
@@ -13102,7 +13083,32 @@
       "back": "Atrás",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "Aún no hay detalles de progreso"
+      "noProgress": "Aún no hay detalles de progreso",
+      "serviceRunning": "Servicio · en ejecución",
+      "exitCode": "Código de salida {{code}}",
+      "duration": "Duración {{duration}}",
+      "startedAt": "Inicio",
+      "endedAt": "Fin",
+      "lastOutput": "Última salida",
+      "ago": "hace {{time}}",
+      "outputSize": "Tamaño de la salida",
+      "runsOn": "En ejecución en {{name}}",
+      "serviceUrlHint": "Dirección local encontrada en la salida",
+      "openInSidebar": "Abrir en la barra lateral",
+      "command": "Comando",
+      "output": "Salida",
+      "outputUpdated": "actualizada hace {{time}}",
+      "finalOutput": "resultado final",
+      "wrap": "Ajustar líneas",
+      "revealOutput": "Mostrar la salida completa en la carpeta",
+      "truncated": "Solo los últimos {{limit}} · salida completa {{size}}",
+      "jumpToLatest": "Ir a lo más reciente",
+      "locateInChat": "Mostrar en la conversación",
+      "viewInChat": "Ver en la conversación",
+      "hintWork": "Al terminar, {{appName}} continuará la tarea automáticamente",
+      "hintService": "Los servicios siguen activos y no terminan por sí solos",
+      "hintEnded": "{{appName}} ya recibió este resultado",
+      "outputUnavailableTitle": "Salida no disponible"
     },
     "resourceUsage": {
       "sections": {
@@ -15936,6 +15942,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tarea"
         },
+        "remoteAgent": {
+          "offlineNamed": "La computadora que ejecuta el Agent («{{device}}») está sin conexión, por lo que esta tarea no puede continuar por ahora.",
+          "accessDeniedNamed": "Se denegó el acceso remoto a «{{device}}», por lo que esta tarea no puede continuar por ahora.",
+          "unresponsiveNamed": "La computadora que ejecuta el Agent («{{device}}») no respondió en varios intentos, por lo que las llamadas se pausaron temporalmente.",
+          "recoveryModelCommand": "Envía /model para cambiar el modelo de esta tarea y vuelve a enviar este mensaje.",
+          "recoveryOpenTaskOrNew": "Abre esta tarea en Cindy para cambiar de modelo o envía /new para iniciar una nueva tarea.",
+          "recoveryOpenTask": "Abre esta tarea en Cindy para cambiar de modelo y vuelve aquí para reenviar este mensaje."
+        },
         "outputLimit": {
           "usage": "Esta solicitud al modelo generó {{outputTokens}} tokens.",
           "usageWithReasoning": "Esta solicitud al modelo generó {{outputTokens}} tokens, {{reasoningTokens}} de ellos para razonar.",
@@ -17167,6 +17181,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "No se puede recuperar el control desde esta ventana.",
+      "desktopOnly": "Puedes tomar y recuperar el control de tareas en modo de escritorio.",
+      "bindingUnavailable": "El estado de control no está disponible temporalmente.",
       "remoteUser": "Usuario remoto",
       "channels": {
         "feishu": "FeiShu"
@@ -18409,6 +18426,37 @@
       "bashWorkStatus_many": "Trabajando en segundo plano ({{count}} comandos)…",
       "bashServiceStatus_many": "{{count}} servicios en segundo plano en ejecución"
     },
+    "backgroundCommands": {
+      "title": "Comandos en segundo plano",
+      "viewTooltip": "Ver comandos en segundo plano",
+      "workingCount_one": "{{count}} en curso",
+      "workingCount_other": "{{count}} en curso",
+      "workingCount_many": "{{count}} en curso",
+      "serviceCount_one": "{{count}} servicio",
+      "serviceCount_other": "{{count}} servicios",
+      "serviceCount_many": "{{count}} servicios",
+      "openInPanel": "Ver en el panel",
+      "groupWork": "En curso",
+      "groupService": "Servicios",
+      "service": "Servicio",
+      "outputAgo": "Salida hace {{time}}",
+      "stalled": "Sin salida nueva desde hace {{time}}",
+      "expand": "Mostrar detalles",
+      "collapse": "Ocultar detalles",
+      "stop": "Detener este comando",
+      "copyCommand": "Copiar comando",
+      "copyOutput": "Copiar salida",
+      "copied": "Copiado",
+      "openService": "Abrir {{url}} en el navegador lateral",
+      "serviceOnOtherComputer": "Esta dirección está en el equipo que ejecuta el comando y no se puede abrir aquí",
+      "footerWork": "Cuando termine el comando, {{appName}} retomará esta tarea automáticamente",
+      "footerMixed": "{{appName}} continúa automáticamente cuando terminan los comandos de trabajo; los servicios siguen activos hasta que los detengas",
+      "footerService": "La tarea ya terminó, pero el servicio sigue en ejecución. Detenlo cuando no lo necesites para liberar el puerto y los recursos",
+      "outputUnavailable": "No se puede leer la salida de este comando ahora",
+      "outputUnavailableRemote": "La salida del otro equipo no está disponible. Puede que su {{appName}} esté desactualizado; actualízalo para verla aquí",
+      "outputUnavailableEnded": "El comando terminó y ya no se puede leer su salida",
+      "outputCleaned": "El archivo de salida ya se eliminó"
+    },
     "interruptedBanner": {
       "text": "Esta tarea se interrumpió porque la aplicación se cerró mientras se ejecutaba.",
       "continueAction": "Continuar tarea",
@@ -18465,6 +18513,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta sesión (falta el directorio).",
+      "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
       "textPendingSnapshot": "El worktree «{{name}}» de esta sesión tiene una instantánea de cambios sin aplicar.",
       "restoreAction": "Restaurar worktree",
       "applySnapshotAction": "Aplicar cambios",
@@ -19006,13 +19055,6 @@
       "openInCurrentWindow": "Abrir en la ventana actual",
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
-    },
-    "pluginRecommendation": {
-      "title": "Complementos recomendados",
-      "install": "Instalar {{name}}",
-      "mute": "No volver a recomendar",
-      "muteNamed": "No volver a recomendar {{name}}",
-      "installed": "Instalado"
     },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",
@@ -19789,6 +19831,11 @@
       "markedAsRead_one": "Se marcó {{count}} ejecución como leída",
       "markedAsRead_other": "Se marcaron {{count}} ejecuciones como leídas",
       "markAllReadFailed": "No se pudo marcar todo como leído: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "El estado de la conexión remota cambió; inténtalo de nuevo",
+        "gaveUp": "La computadora remota no está disponible temporalmente; comprueba la conexión e inténtalo de nuevo",
+        "revoked": "El acceso a esta computadora fue revocado"
+      },
       "apiKeyDialog": {
         "title": "Se requiere Cindy AI",
         "description": "Conecta Cindy AI en Proveedores de modelos antes de enviar mensajes. Toca abajo para abrir la configuración",
@@ -22995,6 +23042,7 @@
       "managementApiUnavailable": "La API de administración del Hub no está lista. Inténtalo más tarde",
       "invalidVisibility": "Esta organización no admite esa visibilidad. Elige Público",
       "unsupportedCapability": "Esta acción no está disponible mientras estás conectado a este equipo.",
+      "resultUnknown": "El resultado no está confirmado. Actualiza para comprobarlo antes de reintentar.",
       "default": "La operación falló. Inténtalo más tarde"
     },
     "installPicker": {
@@ -24184,9 +24232,42 @@
         "emailSubject": "Solicitud de reembolso de Cindy - {{orderId}}",
         "sendAction": "Enviar solicitud de reembolso",
         "gmailFallbackDescription": "Tu solicitud de reembolso incluye los detalles del pedido. Al abrir Gmail, se compartirá esta información con Google. ¿Quieres continuar?",
-        "emailBody": "Hola, quisiera solicitar el reembolso del siguiente pedido. ¿Podrían ayudarme a tramitarlo?\n\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte pagado: {{amount}}\n\nProblema encontrado:\n(Describe brevemente lo ocurrido)\n\nGracias.",
+        "emailBody": "Hola, quisiera solicitar el reembolso del siguiente pedido. ¿Podrían ayudarme a tramitarlo?\n\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte pagado: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nGracias.",
         "fields": {
           "amount": "Importe pagado"
+        }
+      },
+      "refundRequest": {
+        "title": "Solicitar reembolso",
+        "progressTitle": "Estado del reembolso",
+        "viewAction": "Ver estado",
+        "description": "Cuéntanos brevemente por qué quieres el reembolso. Si se aprueba, el dinero vuelve a tu método de pago original y te avisaremos por correo.",
+        "reasonLabel": "Motivo",
+        "reasonPlaceholder": "Por ejemplo: compra por error, cobro duplicado, no era lo que esperaba",
+        "submit": "Enviar solicitud",
+        "submitted": "Solicitud de reembolso enviada",
+        "submitFailed": "No se pudo enviar. Inténtalo de nuevo más tarde.",
+        "notAvailable": "Ahora mismo no se puede solicitar el reembolso de este pedido",
+        "cancelAction": "Retirar solicitud",
+        "canceled": "Solicitud de reembolso retirada",
+        "cancelFailed": "No se pudo retirar. Inténtalo de nuevo más tarde.",
+        "status": {
+          "SUBMITTED": "Reembolso en revisión",
+          "WAITING_INVOICE_VOID": "Pendiente de anular factura",
+          "REFUNDING": "Reembolso en curso",
+          "REFUNDED": "Reembolsado",
+          "REJECTED": "Reembolso rechazado",
+          "ESCALATED": "En revisión manual",
+          "CANCELED": "Retirada"
+        },
+        "statusHint": {
+          "SUBMITTED": "Hemos recibido tu solicitud y la estamos revisando. Te enviaremos el resultado por correo.",
+          "WAITING_INVOICE_VOID": "Este pedido tiene una factura emitida. Primero hay que anularla y después el reembolso se hará automáticamente.",
+          "REFUNDING": "El reembolso se ha iniciado y lo está procesando el proveedor de pago.",
+          "REFUNDED": "El dinero se ha devuelto a tu método de pago original.",
+          "REJECTED": "Esta solicitud no se aprobó. Si tienes dudas, puedes volver a solicitarlo con más detalles.",
+          "ESCALATED": "Una persona del equipo necesita revisarlo. Te enviaremos el resultado por correo.",
+          "CANCELED": "Retiraste esta solicitud."
         }
       },
       "invoice": {

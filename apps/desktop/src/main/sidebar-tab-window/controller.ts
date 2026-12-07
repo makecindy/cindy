@@ -495,6 +495,35 @@ export class SidebarTabWindowsController {
     return slot.win.webContents;
   }
 
+  /**
+   * 返回当前承载了指定会话页签且 renderer 已就绪的弹出窗口列表（只读查询用）。
+   * 仅包含已进入可见或已提交首帧的窗口，避免向仍在冷启或拆卸中的窗口派发只读 IPC；
+   * 每项附带该窗口在 `sessionId` 下实际承载的 `tabIds`，供调用方按归属过滤合并。
+   */
+  getReadOnlyTabHostsForSession(
+    sessionId: string,
+  ): Array<{ webContents: WebContents; tabIds: string[] }> {
+    const out: Array<{ webContents: WebContents; tabIds: string[] }> = [];
+    for (const slot of this.slots.values()) {
+      if (
+        !slot.assignment
+        || !slot.rendererReady
+        || (!slot.presentationReady && !slot.visible)
+        || slot.tearingDown
+        || slot.destroyingWindow
+        || slot.win.isDestroyed()
+      ) {
+        continue;
+      }
+      const tabIds = slot.assignment.tabs
+        .filter((tab) => tab.sessionId === sessionId)
+        .map((tab) => tab.tabId);
+      if (tabIds.length === 0) continue;
+      out.push({ webContents: slot.win.webContents, tabIds });
+    }
+    return out;
+  }
+
   isTabPoppedOut(tabId: string): boolean {
     const slot = this.slotForTab(tabId);
     return Boolean(slot && !slot.win.isDestroyed());

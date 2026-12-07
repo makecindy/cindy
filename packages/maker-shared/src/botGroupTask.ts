@@ -155,15 +155,64 @@ const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/
 const NAME_MAX = 80;
 const LINE_MAX = 80;
 
+const MARKDOWN_BLOCK_PREFIX_RE = /^(?:#{1,6}\s+|>\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/;
+
+function stripMarkdownBlockPrefixes(raw: string): string {
+  const trimmed = raw.trimStart();
+  let rest = trimmed;
+  let matched = false;
+  for (;;) {
+    if (rest.startsWith('```')) return '';
+    const m = MARKDOWN_BLOCK_PREFIX_RE.exec(rest);
+    if (!m) break;
+    matched = true;
+    rest = rest.slice(m[0].length);
+  }
+  return matched ? rest : raw;
+}
+
+function stripMarkdownLinks(input: string): string {
+  if (!input.includes('[')) return input;
+  let out = '';
+  let i = 0;
+  let nextCloseBracket = -1;
+  let noCloseBracket = false;
+  let nextCloseParen = -1;
+  let noCloseParen = false;
+  while (i < input.length) {
+    const isImg = input[i] === '!' && input[i + 1] === '[';
+    if ((isImg || input[i] === '[') && !noCloseBracket && !noCloseParen) {
+      const openBracket = isImg ? i + 1 : i;
+      if (nextCloseBracket <= openBracket) {
+        nextCloseBracket = input.indexOf(']', openBracket + 1);
+        if (nextCloseBracket < 0) noCloseBracket = true;
+      }
+      if (!noCloseBracket && input[nextCloseBracket + 1] === '(') {
+        const parenSearchStart = nextCloseBracket + 2;
+        if (nextCloseParen < parenSearchStart) {
+          nextCloseParen = input.indexOf(')', parenSearchStart);
+          if (nextCloseParen < 0) noCloseParen = true;
+        }
+        if (!noCloseParen) {
+          out += input.slice(openBracket + 1, nextCloseBracket);
+          i = nextCloseParen + 1;
+          continue;
+        }
+      }
+    }
+    out += input[i]!;
+    i += 1;
+  }
+  return out;
+}
+
 /**
  * The card's one line for a task reply: its first non-empty line as plain text (Markdown markers
  * dropped, a link reads as its words), clipped. Empty when the reply has no text.
  */
 export function botGroupLiveTaskReplyLine(reply: string): string {
   for (const raw of reply.split(/\r?\n/)) {
-    const line = raw
-      .replace(/^\s*(?:```.*|#{1,6}\s+|>\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)+/, '')
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    const line = stripMarkdownLinks(stripMarkdownBlockPrefixes(raw))
       .replace(/(\*\*|__|~~|`)/g, '')
       .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2');
     const text = clip(line, LINE_MAX);

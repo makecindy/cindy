@@ -142,6 +142,12 @@ export function RemoteDesktopViewerWindow() {
   }, [clipboardNotice, clipboardNoticeVersion, t]);
   // Only the latest clipboard click reports; queued earlier transfers stay silent.
   const clipboardAttempt = useRef(0);
+  const handoffView = !!state?.target?.handoff;
+  // A paste shortcut in a 代输入 window view reports like the paste button.
+  const pasteFailure = state?.pasteFailure;
+  useEffect(() => {
+    if (pasteFailure) setNotice(t(clipboardFailureKey(new Error(pasteFailure.code), 'paste')));
+  }, [pasteFailure, t]);
   activePanel.current = settings;
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -809,12 +815,14 @@ export function RemoteDesktopViewerWindow() {
             restoreFocus={() => activePanel.current === null}
             onOpenChange={(open) => openPanel('clipboard', open)}
           >
-            {preference('clipboardSync')}
+            {/* A 代输入 window view only pastes into the window: nothing of that computer's clipboard comes back. */}
+            {!handoffView && preference('clipboardSync')}
             {state && (
               <>
-                {(state.caps?.clipboardText || state.caps?.clipboardContent) && (
+                {/* A 代输入 window view pastes text only (the paste shortcut does the same). */}
+                {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
                   <div className="flex gap-2">
-                    {(['copy', 'paste'] as const).map((action) => (
+                    {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map((action) => (
                       <Button
                         key={action}
                         variant="secondary"
@@ -846,7 +854,7 @@ export function RemoteDesktopViewerWindow() {
                 )}
               </>
             )}
-            <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>
+            {!handoffView && <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>}
           </ViewerPanel>
           <ViewerPanel
             label={t('remoteDesktop.viewer.securityPanel')}

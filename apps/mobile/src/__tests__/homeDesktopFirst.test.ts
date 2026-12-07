@@ -1162,7 +1162,7 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
-      isCurrentHomeSyncTarget: () => true, getScheduleIndexInvalidationVersion: () => 0,
+      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: () => true,
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
       loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },

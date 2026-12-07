@@ -36,6 +36,7 @@ export type InvokeResultPatch =
 export const INVOKE_DELTA_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
   'maker:remote-resources:list',
+  'maker:schedule:list-sidebar-index-runs',
 ]);
 
 export function isInvokeDeltaChannel(channel: string | undefined): boolean {
@@ -188,10 +189,8 @@ export function computeInvokeResultPatch(baseText: string, nextText: string, max
 }
 
 const MAX_BASE_ENTRIES = 64;
-/** 同一控制端最多占几份（sessions 的 active / all / archived 与 remote-resources 各 collection 等各一份），不能挤掉其它控制端。 */
-const MAX_BASE_ENTRIES_PER_PEER = 8;
-/** JS 字符串按 UTF-16 计，约 8MB 内存；与控制端结果缓存同量级。 */
-const MAX_BASE_CHARS = 4 * 1024 * 1024;
+const MAX_BASE_ENTRIES_PER_PEER = 10;
+const MAX_BASE_CHARS = 8 * 1024 * 1024;
 /** 同一控制端最多占总预算的一半。 */
 const MAX_BASE_CHARS_PER_PEER = MAX_BASE_CHARS / 2;
 

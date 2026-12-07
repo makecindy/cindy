@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { createDesktopPluginMarketApi } from '../api.desktop';
-import sceneFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/scene-wire.v3.json';
+import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
+import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
 const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
 
@@ -95,22 +96,44 @@ it('sends only the six approved v2 bucket fields even when a caller holds task c
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
-it('probes once per owner, hides an unauthorized author read and leaves old servers on legacy usage', async () => {
+it('uses the golden v2 shape with a measured zero and an omitted failure count', async () => {
+  const { request, ack } = opsFixture.usage;
+  const api = new PluginMarketApi(vi.fn().mockImplementation(async (_path, options) => {
+    expect(options?.bodyFactory?.()).toEqual(request);
+    return ack;
+  }));
+  await api.reportUsageBuckets(PLUGIN_A, request.buckets.map(row => ({ ...row, error: 'private' })),
+    { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }, 'usage-buckets-v2');
+});
+
+it('uses the golden lifecycle endpoint and drops any context outside the event whitelist', async () => {
+  const { request, ack } = opsFixture.operations;
+  const events = request.events.slice(0, 4) as PluginUsageOperationInput[];
+  const fetcher = vi.fn().mockImplementation(async (_path, options) => {
+    expect(options).toMatchObject({ method: 'POST', token: 'test-token', redirect: 'error', skipSessionInvalidation: true });
+    expect(() => options.beforeHop('https://wrong.example')).toThrow('endpoint changed');
+    options.beforeHop('https://market.example');
+    expect(options.bodyFactory()).toEqual({ format: request.format, events });
+    return { ...ack, rejected: [] };
+  });
+  await expect(new PluginMarketApi(fetcher).reportUsageOperations(events.map(event => ({
+    ...event, ownerId: 'private', search: 'private', deviceId: 'private',
+  })), { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }))
+    .resolves.toEqual({ ...ack, rejected: [] });
+  expect(fetcher.mock.calls[0]?.[0]).toBe('/api/plugins/usage/operations');
+});
+
+it('probes once per owner and leaves old servers on legacy usage', async () => {
   const { supported, oldServer } = usageFixture.handshake;
-  const { authorized, notAnAuthor } = usageFixture.authorUsage;
-  const rejection = (statusCode: number) => Object.assign(new Error('unavailable'), { statusCode });
   const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
-    .mockResolvedValueOnce(authorized.body)
-    .mockRejectedValueOnce(rejection(notAnAuthor.status))
-    .mockRejectedValueOnce(rejection(oldServer.status));
+    .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: oldServer.status }));
   const api = new PluginMarketApi(fetcher);
-  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'author', assertCurrent: () => {} };
-  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toEqual(authorized.body);
-  await expect(api.authorUsage(PLUGIN_B, context)).resolves.toBeNull();
-  await expect(api.authorUsage(PLUGIN_A, { ...context, ownerScope: 'different-account' })).resolves.toBeNull();
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
+  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  await expect(api.usageCapabilities({ ...context, ownerScope: 'different-account' })).resolves.toBeUndefined();
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
-    '/api/plugins/usage/capabilities', `/api/plugins/${PLUGIN_A}/author-usage`,
-    `/api/plugins/${PLUGIN_B}/author-usage`, '/api/plugins/usage/capabilities',
+    '/api/plugins/usage/capabilities', '/api/plugins/usage/capabilities',
   ]);
 });
 
@@ -190,40 +213,6 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
 function httpError(status: number) {
   return Object.assign(new Error(`请求失败 (${status})`), { code: status === 0 ? 'NETWORK_ERROR' : `HTTP_${status}`, statusCode: status });
 }
-
-describe('task scene index transport', () => {
-  // Unit, D6: pages are sparse (including an empty intermediate page). A read accepts no matching inputs.
-  it('sends only the fixed index route and opaque pagination parameters', async () => {
-    const fetcher = vi.fn();
-    for (const page of sceneFixture.ranking.pages) fetcher.mockResolvedValueOnce(page);
-    const api = new PluginMarketApi(fetcher, () => '2.0.0');
-    expect(await api.sceneIndex(() => {})).toEqual(sceneFixture.ranking.pages.map(page => page.plugins).flat());
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      '/api/plugins/catalog/scene-index?limit=50',
-      '/api/plugins/catalog/scene-index?limit=50&cursor=opaque-page-two',
-      '/api/plugins/catalog/scene-index?limit=50&cursor=opaque-page-three',
-    ]);
-    for (const [, options] of fetcher.mock.calls) {
-      expect(options.body).toBeUndefined();
-      expect(options.headers['x-cindy-version']).toBe('2.0.0');
-    }
-  });
-
-  it('memoizes a missing route without requesting the legacy catalog', async () => {
-    const fetcher = vi.fn().mockRejectedValue(httpError(404));
-    const api = new PluginMarketApi(fetcher);
-    expect(await api.sceneIndex(() => {})).toEqual([]);
-    expect(await api.sceneIndex(() => {})).toEqual([]);
-    expect(fetcher).toHaveBeenCalledTimes(1);
-  });
-
-  it('discards a partial index when the task-device account changes', async () => {
-    const fetcher = vi.fn().mockResolvedValue(sceneFixture.ranking.pages[0]);
-    const guard = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('scope changed'); });
-    await expect(new PluginMarketApi(fetcher).sceneIndex(guard)).rejects.toThrow('scope changed');
-    expect(fetcher).toHaveBeenCalledTimes(1);
-  });
-});
 
 /** 模拟尚未部署 v7.5 读取接口的旧 plugin-server。 */
 function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (path) => {

@@ -95,6 +95,17 @@ it('starts recovery only when the failed task is focused', async () => {
   expect(state.recover).toHaveBeenCalledTimes(1);
 });
 
+it('opens the editor when an outbox retry discovers a deleted task', async () => {
+  props.task = null;
+  await render();
+  expect(state.recover).not.toHaveBeenCalled();
+  props.task = { ...failedTask(), readyForEdit: 'durable' };
+  await render();
+  const params = { deviceId: 'device', deviceName: 'PC', recoverySessionId: 'task' };
+  await act(async () => { await pending.onReady(params); finish(); });
+  expect(props.onReady).toHaveBeenCalledExactlyOnceWith(params);
+});
+
 // A failure can arrive while the second send is retaining bytes. Navigation
 // must wait for that send's durable handoff, not strand it under the old task.
 it('waits for an in-progress send before recovering the failed creation', async () => {

@@ -2602,7 +2602,7 @@ export class CodexAgent extends BaseAgent {
   ): Promise<{
     affectedHostKeys: readonly string[];
     assertIdle(): void;
-    retireActiveHost(): Promise<void>;
+    retireActiveHost(assertWritable?: () => void): Promise<void>;
     finalize(): Promise<void>;
     release(): void;
   }> {
@@ -2658,8 +2658,9 @@ export class CodexAgent extends BaseAgent {
         : (this.hostSessionBindingLeases.get(candidate) ?? 0))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
-    const retire = async (): Promise<void> => {
+    const retire = async (assertWritable?: () => void): Promise<void> => {
       for (const candidate of affectedKeys()) {
+        assertWritable?.();
         await this.retireHostKey(candidate, reason, {
           failIfActive: options.allLocalHosts === true && options.forceRetire !== true,
           rejectBeforeMutation: options.allLocalHosts === true && options.forceRetire !== true,
@@ -2667,6 +2668,7 @@ export class CodexAgent extends BaseAgent {
           throwOnShutdownFailure: true,
         });
       }
+      assertWritable?.();
       commitConfigurationChange();
     };
 
@@ -2680,9 +2682,9 @@ export class CodexAgent extends BaseAgent {
           );
         }
       },
-      retireActiveHost: async () => {
+      retireActiveHost: async (assertWritable) => {
         if (released || hostRetired) return;
-        await retire();
+        await retire(assertWritable);
         hostRetired = true;
       },
       finalize: async () => {
@@ -12488,7 +12490,7 @@ assertRouteCurrent();
       const info = error?.codexErrorInfo;
       // The shared redaction helper deliberately extracts only auth/rate-limit
       // statuses. Parse Codex's explicit HTTP failure wording locally as well.
-      const explicitStatuses = Array.from(text.matchAll(/\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/gi), match => Number(match[1]));
+      const explicitStatuses = Array.from(text.matchAll(/\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*(?::\s*)?(\d{3})\b/gi), match => Number(match[1]));
       // A status field describes the upstream result; the wrapper's code does
       // not. Use the shared signal extractor's boundaries, without limiting
       // contextual statuses to its auth/rate-limit subset.

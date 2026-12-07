@@ -27,6 +27,7 @@ import { createLogger } from "../../../desktop/src/main/logger.js";
 import {
   reconcileCorrectedMessagePrRefs,
   reconcileUpdatedMessagePrRefs,
+  reconcileUpdatedToolResultCards,
 } from "../../../desktop/src/main/localDb/messagePrRefs.js";
 import {
   hostChatAttachments,
@@ -168,6 +169,8 @@ export function createHostEventPersistence(deps: {
       if (originalRow) await settleOriginal(originalRow);
       else if (row.role === "user" || row.role === "assistant")
         await reconcileUpdatedMessagePrRefs(client, sessionId, row.id, isCurrent);
+      else if (row.role === "tool_result" && isCurrent())
+        await reconcileUpdatedToolResultCards(row);
       return message;
     },
     async discardPersistedAssistantMessage(sessionId, clientId, current) {

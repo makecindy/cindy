@@ -5352,6 +5352,18 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (oldest !== undefined) bashCommandByToolUseId.delete(oldest);
       }
     }
+    // 最近结束的后台任务输出文件(按 taskId,有界):命令结束后任务登记即出表,任务卡与
+    // 后台任务面板仍要读得到它的最终输出。只记路径不读内容;超限丢最老的。
+    const endedBackgroundTaskOutputFiles = new Map<string, string>();
+    const ENDED_BACKGROUND_TASK_OUTPUT_LIMIT = 32;
+    function rememberEndedBackgroundTaskOutput(taskId: string, outputFile: string): void {
+      endedBackgroundTaskOutputFiles.delete(taskId);
+      endedBackgroundTaskOutputFiles.set(taskId, outputFile);
+      if (endedBackgroundTaskOutputFiles.size > ENDED_BACKGROUND_TASK_OUTPUT_LIMIT) {
+        const oldest = endedBackgroundTaskOutputFiles.keys().next().value;
+        if (oldest !== undefined) endedBackgroundTaskOutputFiles.delete(oldest);
+      }
+    }
     // SDK task progress can race behind its terminal notification. Once a task
     // is terminal within the current Query generation, a late running/progress
     // patch must not resurrect it into runningBackgroundTasks and manufacture
@@ -5707,6 +5719,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           pendingBashContinuationBehindTurn = turnInFlight;
           pendingBashContinuationUntil = turnInFlight ? 0 : performance.now() + WAKE_CONTRACT_GRACE_MS;
         }
+        const endedOutputFile =
+          typeof data?.outputFile === 'string' && data.outputFile ? data.outputFile : prev?.outputFile;
+        if (endedOutputFile) rememberEndedBackgroundTaskOutput(taskId, endedOutputFile);
         runningBackgroundTasks.delete(taskId);
         terminalBackgroundTaskIds.add(taskId);
         const claim = activeContinuationClaim();
@@ -8239,6 +8254,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(info.outputFile ? { outputFile: info.outputFile } : {}),
           ...(info.commandKind ? { backgroundCommandKind: info.commandKind } : {}),
         }));
+      },
+
+      findBackgroundTaskOutputFile(taskId: string) {
+        // 运行中的任务以登记为准;已结束的取最近结束记录(有界)。会话关闭后不再提供。
+        if (closed) return undefined;
+        return runningBackgroundTasks.get(taskId)?.outputFile ?? endedBackgroundTaskOutputFiles.get(taskId);
       },
 
       countPendingWakeContinuations() {

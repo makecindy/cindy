@@ -1,14 +1,26 @@
-import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { parseGithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { HostAssemblyContext, HostReplyScopeClaim } from '../assembly/context.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from './index.js';
 type Github = ReturnType<typeof import('../git-context/github.js').createHostGithubService>;
 export interface GitGithubDeps { github: Github }
 
-export function captureGithubReplyScope(channel: string, github: Github): (() => boolean) | undefined {
-  if (!HOST_IPC_FAMILIES['git-github'].some(entry => entry.channel === channel)) return undefined;
-  return github.captureReplyScope(channel);
+/**
+ * Every git-github reply keeps the GitHub endpoint it was answered from; app access also keeps its
+ * authorization generation (github.ts captureReplyScope). Registered in assembly/manifest.ts.
+ */
+export function gitGithubReplyClaim(github: (ctx: HostAssemblyContext) => Github): HostReplyScopeClaim {
+  return {
+    family: 'git-github',
+    replyChannels: [
+      'git-context:github-app:access', 'git-context:github-app:connect', 'git-context:github-app:disconnect',
+      'git-context:github-app:install', 'git-context:github-app:status', 'git-context:github-setup:cancel',
+      'git-context:github-setup:connection', 'git-context:github-setup:start', 'git-context:github-setup:status',
+      'git-context:github-star:add', 'git-context:github-star:check',
+    ],
+    replyScope: (ctx, channel) => github(ctx).captureReplyScope(channel),
+  };
 }
 
 export function gitGithubIpcBindings({ github }: GitGithubDeps): Record<string, HostIpcBinding> {

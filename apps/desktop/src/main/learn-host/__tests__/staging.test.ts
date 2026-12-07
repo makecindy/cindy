@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const TEST_ROOT = '/tmp/xdt-learn-staging-test';
+const fixture = vi.hoisted(() => ({ root: '' }));
 
 // Windows 未开发者模式/无特权时创建文件 symlink 会 EPERM(junction 只适用于目录);
 // 探测一次,不可用则跳过依赖文件 symlink 的用例。
@@ -19,11 +19,11 @@ const canSymlink = (() => {
 })();
 
 vi.mock('electron', () => ({
-  app: { getPath: vi.fn(() => '/tmp/xdt-learn-staging-test/userData') },
+  app: { getPath: vi.fn(() => path.join(fixture.root, 'userData')) },
 }));
 vi.mock('../../appSessionState', () => ({
   ownerScopedUserDataPath: (...parts: string[]) =>
-    `/tmp/xdt-learn-staging-test/userData/owners/test-owner/${parts.join('/')}`,
+    path.join(fixture.root, 'userData', 'owners', 'test-owner', ...parts),
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -43,7 +43,11 @@ import {
 import { MAX_PROPOSAL_FILES } from '../stagingValidation.pure';
 
 beforeEach(async () => {
-  await fs.promises.rm(TEST_ROOT, { recursive: true, force: true });
+  fixture.root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-learn-staging-'));
+});
+
+afterEach(async () => {
+  await fs.promises.rm(fixture.root, { recursive: true, force: true });
 });
 
 async function seedSkill(runId: string, name: string): Promise<string> {
@@ -146,7 +150,7 @@ describe('freezeProposal / unfreezeProposal(apply 的 TOCTOU 防线)', () => {
 });
 
 describe('collectFiles 内容哈希', () => {
-  it('二进制文件带 contentHash(同尺寸换字节可被 apply 指纹识别)', async () => {
+  it('文本和二进制的 contentHash 都覆盖原始字节', async () => {
     const dir = await seedSkill('run-6', 'my-skill');
     await fs.promises.writeFile(path.join(dir, 'logo.bin'), Buffer.from([0, 1, 2, 3]));
 
@@ -155,7 +159,8 @@ describe('collectFiles 内容哈希', () => {
     expect(bin?.text).toBeNull();
     expect(bin?.contentHash).toMatch(/^[0-9a-f]{64}$/);
     const text = candidates[0].files.find((f) => f.relPath === 'SKILL.md');
-    expect(text?.contentHash).toBeUndefined();
+    expect(text?.text).toContain('name: my-skill');
+    expect(text?.contentHash).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 
@@ -191,14 +196,14 @@ describe('cleanupStaging 冻结区收尾 / 超大文件防线', () => {
       await fs.promises.writeFile(path.join(assets, `f-${String(i).padStart(3, '0')}.txt`), 'x', 'utf8');
     }
 
-    const readSpy = vi.spyOn(fs.promises, 'readFile');
+    const readSpy = vi.spyOn(fs.promises, 'open');
     const { candidates } = await scanStaging('run-9');
     const readCalls = readSpy.mock.calls.length;
     readSpy.mockRestore();
 
     expect(candidates[0].violations).toHaveLength(1);
     expect(candidates[0].files.length).toBeLessThanOrEqual(MAX_PROPOSAL_FILES);
-    expect(readCalls).toBeLessThanOrEqual(MAX_PROPOSAL_FILES);
+    expect(readCalls).toBe(MAX_PROPOSAL_FILES);
   });
 });
 

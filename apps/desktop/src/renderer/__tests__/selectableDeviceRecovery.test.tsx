@@ -6,7 +6,7 @@ import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 
 type LinkStatus = 'stopped' | 'connecting' | 'online';
-type Directory = { devices: DeviceLinkDeviceView[]; displayBudget?: { remainingMs: number } };
+type Directory = { devices: DeviceLinkDeviceView[]; displayBudget?: { remainingMs: number }; partial?: boolean; stale?: boolean };
 
 function device(overrides: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDeviceView {
   return {
@@ -209,6 +209,36 @@ describe('new-task device picker recovery', () => {
     expect(result.current).toEqual({
       devices: [{ deviceId: 'studio-pc', name: 'Studio PC', platform: 'linux', online: false }],
       loaded: false,
+    });
+  });
+
+  // 依据：混合目录单边返回(partial: true)或陈旧缓存(stale: true)只证明已有设备，不证明缺失设备已移除；
+  // 此前 useSelectableDevices 把 status === 'ready' 一律当成 loaded: true，导致冷启动恢复远程设备/模型
+  // 在收到局部目录时立刻被误清回本机。
+  it.each([
+    { label: 'partial', flag: { partial: true } },
+    { label: 'stale', flag: { stale: true } },
+  ])('displays $label directory rows while keeping loaded=false until an authoritative snapshot arrives', async ({ flag }) => {
+    const partialRow = device({ deviceId: 'office-mac', name: 'Office Mac', platform: 'darwin', online: true, remoteControlEnabled: true });
+    const fullRow = device({ deviceId: 'studio-pc', name: 'Studio PC', platform: 'linux', online: true, remoteControlEnabled: true });
+    api.listDevices
+      .mockResolvedValueOnce({ devices: [partialRow], ...flag })
+      .mockResolvedValueOnce({ devices: [partialRow, fullRow] });
+
+    const { result } = await mountOnline(useSelectableDevices);
+    expect(result.current).toEqual({
+      devices: [{ deviceId: 'office-mac', name: 'Office Mac', platform: 'darwin', online: true }],
+      loaded: false,
+    });
+
+    api.controls();
+    await flush();
+    expect(result.current).toEqual({
+      devices: [
+        { deviceId: 'office-mac', name: 'Office Mac', platform: 'darwin', online: true },
+        { deviceId: 'studio-pc', name: 'Studio PC', platform: 'linux', online: true },
+      ],
+      loaded: true,
     });
   });
 });

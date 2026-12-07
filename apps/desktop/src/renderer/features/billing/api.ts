@@ -1,6 +1,8 @@
 import type {
+  BillingCancelRefundRequestResult,
   BillingCancelTaxInvoiceResult,
   BillingCatalog,
+  BillingCreateRefundRequestResult,
   BillingCreateTaxInvoiceResult,
   BillingCurrentSubscription,
   BillingGiftCardPurchasePolicy,
@@ -8,6 +10,7 @@ import type {
   BillingGiftCardRedeemResult,
   BillingOrderList,
   BillingPaymentHistory,
+  BillingPaymentHistoryRecord,
   BillingPaymentOrder,
   BillingPlanChange,
   BillingPurchasedGiftCardCode,
@@ -37,6 +40,19 @@ export const billingApi = {
   },
   listPaymentHistory(limit = 10, cursor?: string): Promise<BillingPaymentHistory> {
     return window.electronAPI.billing.listPaymentHistory({ limit, ...(cursor ? { cursor } : {}) });
+  },
+  createRefundRequest(
+    source: Pick<BillingPaymentHistoryRecord, 'sourceType' | 'sourceId'>,
+    reason: string,
+  ): Promise<BillingCreateRefundRequestResult> {
+    return window.electronAPI.billing.createRefundRequest({
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
+      reason,
+    });
+  },
+  cancelRefundRequest(requestId: string): Promise<BillingCancelRefundRequestResult> {
+    return window.electronAPI.billing.cancelRefundRequest({ requestId });
   },
   getOrder(orderId: string): Promise<BillingPaymentOrder> {
     return window.electronAPI.billing.getOrder({ orderId });
