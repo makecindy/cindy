@@ -938,9 +938,9 @@ describe('update_plan tool_use persistence', () => {
       state: 'active' as const,
     };
 
-    it('seals an all-completed pi snapshot when the pi turn ends', async () => {
+    it('seals an all-completed pi snapshot only when the done reports success', async () => {
       vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
-      persistSessionPlanOnDone(SESSION);
+      persistSessionPlanOnDone(SESSION, { status: 'completed' });
       await flushWrites();
 
       expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
@@ -950,13 +950,40 @@ describe('update_plan tool_use persistence', () => {
       );
     });
 
+    it('keeps the interrupted seal-lost reminder when a failed done arrives after a terminal error', async () => {
+      // 失败轮:terminal error 先写 interrupted,随后 status:'failed' 的 done
+      // 不得把它改写成 sealed(否则全完成计划的收口提醒丢失)。(Greptile P1)
+      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
+      persistSessionPlanOnDone(SESSION, { status: 'failed' });
+      await flushWrites();
+
+      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
+        SESSION,
+        { turnId: 'todo-1', plan: completedSnapshot.plan },
+        'interrupted',
+      );
+    });
+
+    it('marks an all-completed pi snapshot interrupted when the user cancels the turn', async () => {
+      // 用户停止:cancelled 的 done 没有 error 事件伴随,中断印记在这里补上。
+      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
+      persistSessionPlanOnDone(SESSION, { status: 'cancelled' });
+      await flushWrites();
+
+      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
+        SESSION,
+        { turnId: 'todo-1', plan: completedSnapshot.plan },
+        'interrupted',
+      );
+    });
+
     it('keeps an open pi snapshot active when the pi turn ends', async () => {
       vi.mocked(readCodexPlanState).mockResolvedValueOnce({
         turnId: 'todo-1',
         plan: [{ step: 'Package 0.1.166', status: 'in_progress' }],
         state: 'active',
       });
-      persistSessionPlanOnDone(SESSION);
+      persistSessionPlanOnDone(SESSION, { status: 'completed' });
       await flushWrites();
 
       expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
@@ -976,7 +1003,7 @@ describe('update_plan tool_use persistence', () => {
 
     it('no-ops the pi terminal transition without a snapshot', async () => {
       vi.mocked(readCodexPlanState).mockResolvedValueOnce(null);
-      persistSessionPlanOnDone(SESSION);
+      persistSessionPlanOnDone(SESSION, { status: 'completed' });
       await flushWrites();
 
       expect(writeCodexPlanUpdate).not.toHaveBeenCalled();

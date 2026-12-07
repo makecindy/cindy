@@ -1866,9 +1866,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return true;
   }
 
-  function persistSessionPlanOnDone(sessionId: string): void {
+  function persistSessionPlanOnDone(sessionId: string, data: unknown): void {
+    // Pi 的 done 覆盖全部轮终形态(translator: status ∈ completed/failed/cancelled):
+    // 只有确实成功才允许 seal;失败/用户取消一律收敛为 interrupted,保住全完成
+    // 计划的收口提醒(不能把刚写入的 interrupted 改写成「已完成并收口」)。
+    // status 缺失按失败兜底(宁可多提醒)。(Greptile P1: 失败计划被当作完成)
+    const doneStatus = (data as { status?: string } | null)?.status;
     enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
-      persistSessionPlanTerminal(sessionId, 'sealed'),
+      persistSessionPlanTerminal(sessionId, doneStatus === 'completed' ? 'sealed' : 'interrupted'),
     );
   }
 

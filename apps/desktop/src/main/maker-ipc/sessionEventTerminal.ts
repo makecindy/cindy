@@ -513,7 +513,7 @@ export function finishSessionTerminalEvent(
       persistSessionPlanOnTerminalError(session.id);
     }
     if (!isContinuationBoundary && event.source === 'pi' && event.type === 'done') {
-      persistSessionPlanOnDone(session.id);
+      persistSessionPlanOnDone(session.id, event.data);
     }
     if (!isContinuationBoundary) {
       deps.markTurnEndedAfterPersistDrain(session.id, event);
