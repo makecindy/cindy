@@ -1,12 +1,3 @@
-/**
- * Dev `--mock` sandbox seeding (docs/dev-rules/ui-mock-data.md).
- *
- * Runs seedUiMockData against a database built by the real migration chain, so a
- * schema change that the shared catalog no longer satisfies (new NOT NULL column,
- * narrowed enum) fails here instead of leaving `--mock` with an empty task list.
- * A second start must keep what the developer changed while testing, and finish a
- * start that was interrupted between writing a task and its messages.
- */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,7 +12,6 @@ import { runMigrationReplay } from '../migrationRunner';
 import * as schema from '../schema';
 import { seedUiMockData } from '../uiMockSeed';
 
-// Bundled sqlite-vec ships for macOS / Windows only, same guard as migrationReplay.
 const canReplayMigrations = process.platform === 'win32' || process.platform === 'darwin';
 const desktopRoot = path.resolve(__dirname, '../../../..');
 
@@ -62,13 +52,10 @@ describe.skipIf(!canReplayMigrations)('ui mock seed', () => {
       const readme = path.join(projectRoot, 'cindy-demo', 'README.md');
       expect(existsSync(readme)).toBe(true);
 
-      // What a developer does while testing: rename a task, delete one, edit a file.
       sqlite.prepare("UPDATE sessions SET title = 'renamed' WHERE id = 'ui-mock-english'").run();
       sqlite.prepare("DELETE FROM sessions WHERE id = 'ui-mock-dialogue'").run();
       writeFileSync(readme, 'edited\n');
 
-      // An interrupted first start (task written, messages not) must finish next time,
-      // while a message deleted in the app (tombstone) must not come back.
       sqlite.prepare("DELETE FROM messages WHERE session_id = 'ui-mock-long-title'").run();
       sqlite.prepare("DELETE FROM messages WHERE session_id = 'ui-mock-archived'").run();
       sqlite.prepare(

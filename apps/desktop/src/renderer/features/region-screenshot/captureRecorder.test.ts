@@ -4,21 +4,16 @@ import { finalizeWebmDuration } from './webmDuration';
 import { GifEncoding, type GifRequest } from './gifEncoding';
 import { GIFEncoder, quantize, applyPalette } from 'gifenc';
 
-// Real playback reported Infinity and could not show a timeline. Existing tests
-// only decoded pixels. Minimal streaming WebM Info without Duration; tier: unit.
 it('finalizes streaming WebM duration without changing its encoded frames', () => {
   const stream = new Uint8Array([0x18, 0x53, 0x80, 0x67, 0xff, 0x15, 0x49, 0xa9, 0x66, 0x87, 0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40, 0x1f, 0x43, 0xb6, 0x75, 0x83, 1, 2, 3]);
   const result = finalizeWebmDuration(stream, 1234);
-  expect(result[9]).toBe(0x92); // Info grows by the eleven-byte Duration element.
+  expect(result[9]).toBe(0x92);
   expect(new DataView(result.buffer).getFloat64(20)).toBe(1234);
   expect(result.subarray(28)).toEqual(stream.subarray(17));
   expect(finalizeWebmDuration(result, 999)).toBe(result);
   expect(() => finalizeWebmDuration(stream.subarray(0, 12), 100)).toThrow('Invalid WebM metadata');
 });
 
-// Unit regression: the UI matrix produced an empty short WebM that was reported
-// as saved. Exercise the encoder's real finish boundary with an empty browser
-// stop event; geometry and browser playback tests do not cover this outcome.
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 it('rejects a recording when the browser stops without encoded frames', async () => {
@@ -38,9 +33,6 @@ it('rejects a recording when the browser stops without encoded frames', async ()
   expect(track.stop).toHaveBeenCalled();
 });
 
-// Unit: selected audio must reach the actual MediaRecorder together with the
-// canvas, pause with video, and be released. The prior pixel-only tests could
-// pass while every saved WebM was silent. Minimal input: one audio track.
 it('encodes audio with video and releases both tracks after pause/resume and finish', async () => {
   const video = { stop: vi.fn(), requestFrame: vi.fn() };
   const audio = { stop: vi.fn() } as unknown as MediaStreamTrack;
@@ -72,9 +64,6 @@ it('encodes audio with video and releases both tracks after pause/resume and fin
   expect(audio.stop).toHaveBeenCalled(); expect(video.stop).toHaveBeenCalled();
 });
 
-// Unit: consecutive identical GIF frames may coalesce, but their display time
-// and a one-pixel change must survive pause/resume. WebM tests miss this path.
-// Read standard GIF block metadata independently of the encoder's state.
 function frameDelays(bytes: Uint8Array): number[] {
   let at = 13 + (bytes[10] & 128 ? 3 * 2 ** ((bytes[10] & 7) + 1) : 0);
   const delays: number[] = [];
@@ -89,7 +78,7 @@ function frameDelays(bytes: Uint8Array): number[] {
     } else if (block === 0x2c) {
       const packed = bytes[at + 8];
       at += 9 + (packed & 128 ? 3 * 2 ** ((packed & 7) + 1) : 0);
-      at++; // LZW code size
+      at++;
       skipBlocks();
       delays.push(delay);
     } else throw new Error(`Unexpected GIF block ${block}`);
@@ -118,8 +107,6 @@ it('coalesces identical GIF frames without losing elapsed time or changes after 
   recorder.dispose();
 });
 
-// The unit transport delivers the actual encoder's results; the Electron benchmark
-// exercises the real Worker separately. Structured clone models buffer ownership.
 class TestGifWorker {
   onmessage: Worker['onmessage'] = null;
   onerror: Worker['onerror'] = null;
@@ -152,9 +139,6 @@ const gifCanvas = () => ({ width: 2, height: 1, getContext: () => ({
   getImageData: () => ({ data: new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255]) }),
 }) }) as unknown as HTMLCanvasElement;
 
-// Unit: equal rgb444 bin counts alone do not imply equal palettes. Compare the
-// real worker-facing encoder with independent, unconditionally quantized frames.
-// Spatial permutations may reuse quantization; RGB-sum changes must invalidate it.
 it('preserves every GIF byte for moved colors, same-bin color changes and resume', () => {
   const encoder = new GifEncoding(32, 16), reference = GIFEncoder();
   const original = new Uint8ClampedArray(32 * 16 * 4);
@@ -177,9 +161,6 @@ it('preserves every GIF byte for moved colors, same-bin color changes and resume
   expect(encoder.finish(500)).toEqual(reference.bytes());
 });
 
-// Worker migration creates new timing boundaries. Existing synchronous GIF tests
-// cannot cover pause/finish during encoding, cancellation or worker failure. Unit:
-// one accepted 2x1 frame must settle before finish, without buffering a second frame.
 it('orders pause and finish behind an in-flight GIF frame and bounds the queue', async () => {
   const worker = new TestGifWorker(false);
   const recorder = new CaptureRecorder(gifCanvas(), 'gif', () => {}, () => worker as unknown as Worker);

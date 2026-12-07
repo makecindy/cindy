@@ -15,8 +15,6 @@ export default {
   async check(page, ui) {
     const dialog = page.getByRole('dialog');
     await dialog.waitFor();
-    // DESIGN.md §4: a theme overriding the dialog roles must be reflected
-    // in both titles and descriptions, even when the default colors match.
     const headerColors = await dialog.getByRole('heading').evaluate((heading) => {
       const header = heading.parentElement;
       header.style.setProperty('--confirm-title', 'rgb(12, 34, 56)');
@@ -39,8 +37,6 @@ export default {
     }
     await ui.capture(ui.case);
     if (ui.case === 'issued') {
-      // DESIGN.md §14.6: the icon's accessible name alone does not cover a
-      // visible hover hint. Exercise the real copy control in the UI fixture.
       const copyLabel = await ui.t('billing.orders.invoice.selfService.copyNumber');
       await dialog.getByRole('button', { name: copyLabel, exact: true }).hover();
       await page.getByRole('tooltip', { name: copyLabel, exact: true }).waitFor();

@@ -37,8 +37,6 @@ function toClaudeItem(): MigrationItem {
   };
 }
 
-// #8858: unit 回归经 detect/convertHooks 验证真实配置写入和再次检测；
-// 旧用例只覆盖 JSON 整项转换，没有 TOML、增量与无脚本目录的往返状态。
 async function writeConfig(relativePath: string, contents: string): Promise<void> {
   const file = path.join(wd, relativePath);
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -126,8 +124,6 @@ describe('hooks migration — incremental detection (#8858)', () => {
     expect(await fs.readFile(path.join(wd, '.codex', 'config.toml'), 'utf8')).toBe(toml);
   });
 
-  // PR #12283: detect/convertHooks must fill an existing TOML reference like JSON.
-  // The previous unit case only covered an unrelated TOML command and had no script.
   it.each(['json', 'toml'] as const)('fills only the missing script referenced by an existing %s event', async (format) => {
     await writeConfig('.claude/settings.json', JSON.stringify({ hooks: {
       Stop: commandGroup('sh .claude/hooks/new.sh', 'sh .claude/hooks/other.sh'),
@@ -170,8 +166,6 @@ describe('hooks migration — incremental detection (#8858)', () => {
     expect(await pendingHooks()).toBeUndefined();
   });
 
-  // PR #8862 的审阅复现：省略 matcher 和空 matcher 都表示无条件，不能重复安装同一命令。
-  // 保留原转换器的同名事件跳过契约后，含不同 matcher / 新 handler 的同名事件也不盲目合并。
   it.each(['codex', 'claude-code'] as const)('to %s skips an existing event with omitted versus empty matcher', async (agentKind) => {
     const source = { Stop: commandGroup('true') };
     const target = { Stop: [{ matcher: '', hooks: commandGroup('true')[0].hooks }] };
@@ -208,7 +202,6 @@ describe('hooks migration — incremental detection (#8858)', () => {
   });
 
   it('deduplicates a shared script command from JSON and TOML before reverse path rewriting', async () => {
-    // command 是配置中的逻辑路径，不是宿主文件系统路径。
     await writeConfig('.codex/config.toml', '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = ".codex/hooks/done.sh"\n');
     await writeConfig('.codex/hooks.json', JSON.stringify({ hooks: { Stop: commandGroup('.codex/hooks/done.sh') } }));
     expect((await convertHooks(toClaudeItem())).status).toBe('success');
@@ -242,8 +235,6 @@ describe('hooks migration — incremental detection (#8858)', () => {
   });
 });
 
-// Regression (unit): the old converter reported success for a Claude-only edit
-// payload and left the Bash script path dependent on Claude's environment.
 describe('Claude command hooks offered to Codex', () => {
   const guard = [
     'import json',
@@ -333,8 +324,6 @@ describe('convertHooks — to-codex', () => {
 
     expect(await fs.readFile(path.join(wd, '.codex', 'hooks', 'pre.sh'), 'utf8')).toContain('echo hi');
     const json = JSON.parse(await fs.readFile(path.join(wd, '.codex', 'hooks.json'), 'utf8'));
-    // Codex 用 camelCase 与 Claude 完全一致
-    // Codex 规范：事件放在顶层 "hooks" 对象内
     expect(json.PreToolUse).toBeUndefined();
     expect(json.hooks.PreToolUse).toBeDefined();
     expect(JSON.stringify(json.hooks.PreToolUse)).toContain('.codex/hooks/pre.sh');
@@ -400,8 +389,6 @@ describe('convertHooks — to-codex', () => {
     expect(json).toEqual({ hooks: { Stop: commandGroup('true') } });
   });
 
-  // PR #12283, unit: the previous flat-format case used an inline command.
-  // A legacy relative script command must trigger the same upgrade through detect and convertHooks.
   it.each(['present', 'missing'])('upgrades a flat hook with an unquoted command and a %s script', async (scriptState) => {
     const legacy = { Stop: commandGroup('sh .codex/hooks/new.sh') };
     await writeConfig('.claude/settings.json', JSON.stringify({ hooks: { Stop: commandGroup('sh .claude/hooks/new.sh') } }));
@@ -434,7 +421,6 @@ describe('convertHooks — to-claude', () => {
     const settings = JSON.parse(await fs.readFile(path.join(wd, '.claude', 'settings.json'), 'utf8'));
     expect(settings.hooks.PreToolUse).toBeDefined();
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('.claude/hooks/p.sh');
-    // 不得把 Codex 的外层 "hooks" 包装当作事件名写进 settings.hooks
     expect(settings.hooks.hooks).toBeUndefined();
   });
 

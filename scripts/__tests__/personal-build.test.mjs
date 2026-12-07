@@ -10,12 +10,6 @@ import { localPluginsIdentity } from '../personal-build/automatic.mjs';
 import { exportBuild, parseManifest, syncPlugins } from '../personal-build/managed.mjs';
 import { auditPlugins, configFrom, copyPlugin, discover, packageHash, prepare, prepareLocalPlugins, run, verifyReport, verifyFreshSelection, verifyUpgradeSnapshot } from '../personal-build.mjs';
 
-// Script integration tier, explicit in test:runner like the existing worktree runner tests.
-// Production entry: prepare/discover/copyPlugin/auditPlugins. Previous personal scripts hardcoded
-// the author/paths, truncated PR lists and missed independently installed local copies.
-// No existing runner covers composition. Fixtures use only temp repositories and fake GitHub
-// Measured standalone on macOS: ~1.8 seconds (7 cases).
-// GitHub replies are injected; real Git checks that dirty source checkouts survive and conflicts cannot look successful.
 const tmp = t => { const p = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-personal-test-')); t.after(() => fs.rmSync(p, { recursive: true, force: true })); return p; };
 const put = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
 const repoId = { full_name: 'example/app' };
@@ -41,10 +35,6 @@ print(json.dumps(results))
   assert.deepEqual(JSON.parse(result).map(p => p.registrationEnvironment), ['sandbox', 'prod']);
 });
 
-// Delivery integration contract: earlier one-off scripts could reuse old signing profiles,
-// install into the other app/device, or reinstall after an interrupted tool call. Existing
-// composition tests do not cover device receipts. Minimal inputs are plugin metadata/errors;
-// this runner tier exercises production transitions without contacting a phone or Apple.
 const mobileIdentity = {
   enabled:true, platform:'ios', bundleId:'com.example.personal', appGroupId:'group.com.example.personal',
   teamId:'ABCDEFGHIJ', signingCertificateSha256:'A'.repeat(64), region:'global',
@@ -56,10 +46,6 @@ const appInfo = build => ({ok:true, result:{ok:true, udid:mobileIdentity.deviceI
   bundleId:mobileIdentity.bundleId, installed:true,
   app:{bundleIdentifier:mobileIdentity.bundleId, bundleVersion:build}, matchesLocal:null}});
 
-// Distribution regressions exercise mobileConfig and the production Python verifier/exporter.
-// Minimum failures: incomplete extension profiles, development/debug signing and a traversal IPA.
-// Script integration tier; existing registration tests do not cover native export.
-// Standalone file measured 4.37s on macOS; fixtures never read developer credentials.
 test('distribution is explicit without changing historical delivery identities', () => {
   const validate = value => mobileConfig(value, '/personal', 'global');
   assert.equal(Object.hasOwn(validate(mobileIdentity), 'distribution'), false);
@@ -78,8 +64,6 @@ test('distribution is explicit without changing historical delivery identities',
   assert.throws(() => validate({...mobileIdentity, exportProvisioningProfiles:profiles}), /exportProvisioningProfiles/);
 });
 
-// Regression: personal mobile builds must carry EXPO_PUBLIC_CINDY_PERSONAL_BUILD=1 without inheriting
-// dev/OTA overrides, and local ONNX fallback pods must only be appended when both podspecs exist.
 test('personalMobileBuildEnv marks personal builds and appendLocalOnnxPodFallback requires both podspecs', t => {
   const env = personalMobileBuildEnv({
     EXISTING: 'keep',
@@ -296,7 +280,7 @@ test('uncertain installation reconciles metadata instead of blindly retrying', (
   assert.equal(mobileNext(unresolved), null);
   const done = mobileReceipt(d, 'install', {udid:mobileIdentity.deviceId, bundleId:mobileIdentity.bundleId,
     installed:true, state:'done', execution:'executed'});
-  assert.equal(done.phase, 'installing'); // Tool success still requires installed metadata.
+  assert.equal(done.phase, 'installing');
   assert.equal(mobileReceipt(done, 'info', appInfo('2026110902')).phase, 'installed-metadata-verified');
 });
 
@@ -363,8 +347,6 @@ test('local plugins preserve source versions and compatibility instead of relabe
   assert.equal(packageHash(src), packageHash(dest));
   assert.equal(JSON.parse(fs.readFileSync(path.join(src, 'ghost.json'))).version, '1.2.0');
   put(path.join(dest, 'main.js'), 'changed'); assert.notEqual(packageHash(dest), copied.sha256);
-  // Windows file symlinks require an elevated token or Developer Mode. A
-  // junction exercises the same non-regular-entry rejection without either.
   if (process.platform === 'win32') fs.symlinkSync(dest, path.join(src, 'link'), 'junction');
   else fs.symlinkSync(path.join(dest, 'main.js'), path.join(src, 'link.js'));
   assert.throws(() => copyPlugin('sample', src, path.join(root, 'rejected'), {}), /non-regular/);
@@ -414,7 +396,6 @@ function fixture(t, conflict = false) {
       if (args[1].includes('/pulls?')) return JSON.stringify([{ ...pr(1, 'first'), head: { ...pr(1, 'first').head, sha: first } }, { ...pr(2, 'second'), head: { ...pr(2, 'second').head, sha: second } }]);
       return JSON.stringify({ default_branch: 'main' });
     }
-    // Fetch exact commits from the temp repo; no network, no user Git config writes.
     return run(cmd, args.map(a => a === 'https://github.com/example/app.git' ? checkout : a), cwd);
   };
   return { root, checkout, config, exec, baseSha };
@@ -425,7 +406,6 @@ test('prepare creates an immutable composition and report, preserving dirty sour
   const report = prepare(f.config, out, f.exec);
   assert.equal(report.state, 'prepared'); assert.equal(report.author, 'somebody');
   assert.equal(report.app.prs.length, 2);
-  // Git may check out CRLF on Windows runners (core.autocrlf); the content, not the EOL, is under test.
   const checkedOut = name => fs.readFileSync(path.join(report.directory, name), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(checkedOut('file'), 'first\n');
   assert.equal(checkedOut('second'), 'second\n');
@@ -526,8 +506,6 @@ test('local plugin release identity ignores where and when a bundle was prepared
   assert.notEqual(localPluginsIdentity(a), localPluginsIdentity(b));
 });
 
-// Regression: an old checked build used to bypass current draft/new PRs during upgrades.
-// Integration-script tier, injected GitHub replies; exercise the real selection gate without network.
 test('upgrade freshness rejects changed main, draft heads, new/closed PRs and plugin selections', () => {
  const repo={repository:'example/app',checkout:'.'}, config={author:'somebody',app:repo,plugins:{...repo,repository:'example/plugins'}};
  let base='b'.repeat(40), app=[pr(1,'draft')], plugins=[];
@@ -544,8 +522,6 @@ test('upgrade freshness rejects changed main, draft heads, new/closed PRs and pl
  assert.throws(()=>verifyFreshSelection(config,report,()=>{throw Error('offline')}),/offline/);
 });
 
-// Upgrade-start policy: snapshot validation must stay offline while detecting omitted/changed PRs.
-// Existing freshness tests cover live comparison, not a long-running build's fixed selection.
 test('each preparation captures a new selection; activation checks the fixed snapshot offline', t => {
  const f=fixture(t), report=prepare(f.config,path.join(f.root,'first-build'),f.exec);
  assert.equal(verifyUpgradeSnapshot(f.config,report).author,'somebody');
@@ -581,8 +557,6 @@ test('browser seeds build native hosts before hashing and reject incomplete pack
   assert.equal(fs.existsSync(path.join(source, 'native-host/bin')), false);
 });
 
-// Real Git runner: a personal merge contains another open PR, while the target
-// and PR both advanced outside the conflict. The ordinary build tests never push.
 test('conflict forwarding keeps live context, gates push on both checks, and verifies the original branch', async (t) => {
   const { forward, checkInventory } = await import('../personal-build/conflict-forward.mjs');
   const { replayConflict } = await import('../personal-build/conflict-resolution.mjs');
@@ -668,7 +642,6 @@ test('conflict forwarding keeps live context, gates push on both checks, and ver
   assert.equal(remoteHead(), head);
   let typecheck = pass;
   if (process.platform === 'win32') {
-    // npm/Corepack install a .cmd alongside the JS entry. Validation must bypass the shell.
     const bin = path.join(root, 'tool shims');
     fs.mkdirSync(bin);
     put(path.join(bin, 'pnpm.cmd'), '@echo off\r\nexit /b 1\r\n');

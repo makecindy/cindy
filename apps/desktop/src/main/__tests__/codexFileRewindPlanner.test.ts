@@ -61,8 +61,6 @@ function expectPlanError(
 }
 
 describe('buildCodexFileRewindPlan', () => {
-  // #7259 follow-up, unit: the message anchor alone cannot prove retry coverage.
-  // Minimal failure: two durable attempts, only the old attempt completed in Git.
   it('requires every durable attempt even when a retry never wrote a baseline or gap marker', () => {
     const repo = {
       kind: 'local-git' as const, repoRoot: '/repo', currentHead: 'head', currentBranch: 'main',
@@ -77,7 +75,6 @@ describe('buildCodexFileRewindPlan', () => {
     expect(plan({ targetMessageClientId: 'm3', repo, snapshotAttempts })).toMatchObject({
       mode: 'conversation-only', fallbackReason: 'savepoint-gap',
     });
-    // A later successful attempt must not erase the middle hole either.
     snapshotAttempts.push({ id: 'attempt-3', anchor: 'm3' });
     repo.savepointsNewestFirst.unshift(savepoint({
       commit: 'new', sessionId: 's1', source: 'shadow', kind: 'after-edit',
@@ -98,8 +95,6 @@ describe('buildCodexFileRewindPlan', () => {
     expect(plan({ snapshotAttempts: [{ id: 'failed' }] }).mode).toBe('conversation-only');
   });
 
-  // #7259: a gap commit is best effort and can be absent after timeout/crash.
-  // Unit tier: positive coverage must include all messages, including retries.
   it.each(['shadow', 'legacy'] as const)('rejects a missing middle or final turn even without a %s gap marker', (source) => {
     for (const missing of ['m2', 'm3']) {
       const result = plan({
@@ -426,7 +421,6 @@ describe('buildCodexFileRewindPlan', () => {
       if (result.mode !== 'file-restore') throw new Error('expected file-restore plan');
       expect(result.repoRoot).toBe('/repo');
       expect(result.currentHead).toBe('head');
-      // 文件回到区间内最老一轮 (m2) 的 turn-start 基线。
       expect(result.baselineCommit).toBe('ts2');
       expect(result.restoreCommitsNewestFirst).toEqual([
         { commit: 'sc3', baselineCommit: 'ts3', anchor: 'm3', label: 'third' },
@@ -443,7 +437,6 @@ describe('buildCodexFileRewindPlan', () => {
           currentHead: 'head',
           currentBranch: 'main',
           shadowSavepointsTruncated: true,
-          // 窗口内仍有可入选的 after-edit,但窗口外的历史未知 → 不得部分回退。
           savepointsNewestFirst: [
             savepoint({ commit: 'sc2', sessionId: 's1', kind: 'after-edit', source: 'shadow', anchor: 'm2', baselineCommit: 'ts2' }),
           ],
@@ -572,7 +565,6 @@ describe('buildCodexFileRewindPlan', () => {
           currentHead: 'head',
           currentBranch: 'main',
           savepointsNewestFirst: [
-            // 区间外的 shadow 保存点不入选, 不该触发 mixed-savepoint-formats。
             savepoint({ commit: 'sc1', sessionId: 's1', kind: 'after-edit', source: 'shadow', anchor: 'm1', baselineCommit: 'ts1' }),
             savepoint({ commit: 'c3', sessionId: 's1', kind: 'after-edit', anchor: 'm3' }),
             savepoint({ commit: 'c2', sessionId: 's1', kind: 'after-edit', anchor: 'm2' }),
@@ -583,7 +575,6 @@ describe('buildCodexFileRewindPlan', () => {
       expect(result.mode).toBe('file-rewind');
       if (result.mode !== 'file-rewind') throw new Error('expected file-rewind plan');
       expect(result.revertCommitsNewestFirst).toEqual(['c3', 'c2']);
-      // legacy commits 快照只覆盖 legacy 桶, shadow 保存点不混入。
       expect(result.commits.map((commit) => commit.commit)).toEqual(['c3', 'c2']);
     });
   });

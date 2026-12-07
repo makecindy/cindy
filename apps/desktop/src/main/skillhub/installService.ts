@@ -1,28 +1,3 @@
-/**
- * skillhub/installService.ts — Market install / uninstall 链路（Hub + registry 版）。
- *
- * 流程：
- *   install:  Hub broker download info → fetch signed zip → sha256 校验
- *             → JSZip 解压到 staging → final switch 到目标位置
- *             → registry.addInstall → best-effort Claude symlink → emit done
- *   uninstall: 路径白名单校验 → 系统回收站 → registry.removeInstall
- *
- * 安装目标：
- *   - 未传 installPath → 默认 `~/.agents/skills/<name>/`（双引擎共享）
- *     + 额外创建 `~/.claude/skills/<name>` symlink（#9282：仅当允许 Claude 投影，
- *       即 opt-in 或本地已有 `~/.claude`）
- *   - 传入项目级 `.agents/skills/<name>` → 直接使用，并创建 Claude 兼容链接
- *   - 其它自定义 installPath（完整路径）→ 直接使用，main 不做语义拼接
- *
- * 同名冲突（finalDir 已存在）的两个分支：
- *   1. finalDir 存在 + !force → 返回 errorCode='CONFLICT_USER_OWNED'（UI 弹二次确认）
- *   2. finalDir 存在 +  force → staging 完整解压后再替换旧目录
- *      - skipBackup=false → 旧目录临时移开,新版落地后移到 userData/skillhub/backups
- *      - skipBackup=true  → 旧目录临时移开,新版落地后删除旧目录
- *
- * v0.6 重构：废弃 xdt-manifest.json 目录内 manifest，改用集中 registry。
- */
-
 import crypto from 'node:crypto';
 import { stageIo } from './installStage.js';
 import { runInstallTransaction, type InstallTransactionGuard } from './installTransaction.js';
@@ -80,34 +55,17 @@ import type { DownloadProgress } from '../../shared/downloadProgress';
 import { createLogger } from '../logger';
 
 const log = createLogger('skillhub:installService');
-const MAX_SKILL_ZIP = 200 * 1024 * 1024; // 200 MB
-const MAX_SKILL_UNCOMPRESSED = 500 * 1024 * 1024; // 500 MB
+const MAX_SKILL_ZIP = 200 * 1024 * 1024;
+const MAX_SKILL_UNCOMPRESSED = 500 * 1024 * 1024;
 const MAX_SKILL_ZIP_ENTRIES = 10_000;
-
-// ── 类型 ─────────────────────────────────────────────────────────────────────
 
 export interface InstallParams {
   name: string;
   version?: string;
-  /** Generic catalog context returned by the list flow; absent on older installs. */
   catalogScope?: SkillhubCatalogScope;
-  /** 由产品自动同步服务发起的安装 / 更新。 */
   autoSync?: boolean;
-  /**
-   * 安装目标路径（完整 installPath）。
-   *   - 不传 → 默认 `~/.agents/skills/<name>/`（global scope）
-   *   - 传入 → 直接使用（basename 必须等于 name，否则返回 INTERNAL 错）
-   *
-   * 约定：UI 传 baseDir + name，由 UI 拼成 `${baseDir}/.agents/skills/${name}` 传入；
-   *       或 UI 直接传完整 installPath。main 不再做语义拼接，降低耦合。
-   */
   installPath?: string;
   force?: boolean;
-  /**
-   * force 覆盖时是否跳过持久备份。
-   *   - false / 缺省 → 旧目录移到 userData/skillhub/backups 留作安全网
-   *   - true        → 直接 rmrf 旧目录,完整替换(用于 detail "更新到 vN" 场景)
-   */
   skipBackup?: boolean;
 }
 
@@ -124,7 +82,6 @@ export type InstallErrorCode =
 
 export type InstallProgressEvent =
   | { phase: 'fetching-info'; name: string }
-  /** `download` (local IPC only) drives the shared DownloadMeter; remote receipts ignore it. */
   | { phase: 'downloading'; name: string; download?: DownloadProgress }
   | { phase: 'verifying'; name: string }
   | { phase: 'extracting'; name: string }
@@ -152,9 +109,7 @@ interface RegistryInstallSnapshot {
   entry: StoredInstall;
 }
 
-/** 仅供 main 内部调用层消费的项目级 Skill 变更元数据。 */
 export interface ProjectSkillMutationMetadata {
-  /** 项目级 Skill 发生安装 / 更新 / 删除后需要失效 Codex cwd 缓存。 */
   projectWorkingDir?: string;
 }
 
@@ -172,8 +127,6 @@ export type UninstallResult =
   | ({ success: true; cleanupToken?: string } & ProjectSkillMutationMetadata)
   | { success: false; errorCode: InstallErrorCode; message: string; cleanupToken?: string };
 
-// ── 内部状态：记录每个 name 当前正在跑的 AbortController ────────────────────────
-
 const inflight = new Map<string, AbortController>();
 
 export function isInstalling(name: string): boolean {
@@ -187,8 +140,6 @@ export function cancelInstall(name: string): boolean {
   return true;
 }
 
-// ── 工具 ─────────────────────────────────────────────────────────────────────
-
 async function pathExists(p: string): Promise<boolean> {
   try {
     await fs.promises.access(p);
@@ -198,10 +149,6 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
-/**
- * Skill 目录变化后维护项目级双 Agent 兼容链接，并返回需要失效缓存的 cwd。
- * 链接维护本身保持 best-effort；即使失败也返回 cwd，让调用层刷新实际磁盘状态。
- */
 function projectWorkingDirForSkillPaths(...skillPaths: string[]): string | undefined {
   const projectWorkingDir = skillPaths
     .map((skillPath) => projectWorkingDirFromSkillPath(skillPath))
@@ -303,12 +250,10 @@ function isSubPathOrSame(parent: string, child: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/** 安装目标目录：`~/.agents/skills/`，双引擎共享。 */
 function globalSkillsDir(): string {
   return path.join(os.homedir(), '.agents', 'skills');
 }
 
-/** Structural metadata for a direct project/global Skill discovery path. */
 interface DirectSkillDiscoveryPath {
   workingDir: string;
   discoveryRoot: '.agents' | '.claude';
@@ -344,7 +289,6 @@ function uniqueNormalizedPaths(paths: string[]): string[] {
   return result;
 }
 
-/** Parse only direct `<workingDir>/.{agents,claude}/skills/<name>` children. */
 function parseDirectSkillDiscoveryPath(skillPath: string): DirectSkillDiscoveryPath | null {
   const absolutePath = path.resolve(skillPath);
   const skillsDir = path.dirname(absolutePath);
@@ -362,7 +306,6 @@ function parseDirectSkillDiscoveryPath(skillPath: string): DirectSkillDiscoveryP
   };
 }
 
-/** Verify that the discovery root is not reached through a symlink/junction. */
 async function hasUnlinkedDiscoveryRoot(shape: DirectSkillDiscoveryPath): Promise<boolean> {
   let current = shape.workingDir;
   for (const segment of [shape.discoveryRoot, 'skills']) {
@@ -376,14 +319,6 @@ async function hasUnlinkedDiscoveryRoot(shape: DirectSkillDiscoveryPath): Promis
   return true;
 }
 
-/**
- * Preserve a managed cross-agent compatibility link during an install/update.
- *
- * Only one link hop is followed, and only when the opposite discovery root has
- * no symlink/junction parent components. If the opposite-side Skill itself is
- * a user symlink, the final switch replaces that symlink rather than touching
- * its external target.
- */
 async function resolvePhysicalInstallDir(
   logicalFinalDir: string,
   skillName: string,
@@ -418,7 +353,6 @@ async function resolvePhysicalInstallDir(
   return (await hasUnlinkedDiscoveryRoot(targetShape)) ? target : logicalFinalDir;
 }
 
-/** Capture logical plus physical/realpath registry entries before migration. */
 async function readRegistryInstallSnapshots(
   skillName: string,
   logicalFinalDir: string,
@@ -445,7 +379,6 @@ async function readRegistryInstallSnapshots(
   return snapshots;
 }
 
-/** 共享安装锁被占时的用户可读文案（按持有方区分）。 */
 function skillLockBusyMessage(skillName: string): string {
   const owner = getSkillInstallLockOwner(skillName);
   if (owner === 'learn-apply') return `${skillName} 正在被 learn 提案应用，请等待当前任务完成`;
@@ -454,11 +387,6 @@ function skillLockBusyMessage(skillName: string): string {
   return `${skillName} 正在安装中，请等待当前任务完成`;
 }
 
-/**
- * 推导安装目标目录。
- * - installPath 提供 → finalDir = normalize(installPath)，验证 basename === name
- * - 未提供 → 走 globalSkillsDir() + name
- */
 function resolveTargetDir(
   p: InstallParams,
 ): { finalDir: string } | { error: InstallErrorCode; message: string } {
@@ -476,15 +404,6 @@ function resolveTargetDir(
   return { finalDir };
 }
 
-/**
- * 确保 linkPath 是指向 target 的 symlink（Claude 侧发现用）。
- * - 已是正确 symlink → skip
- * - 是实体目录 → skip（不覆盖用户手写的同名 skill）
- * - 是指向别处的 symlink → 重建
- * - 不存在 → 新建
- *
- * export 给 learn-host/apply.ts 复用(蒸馏产物落盘后同样要建 Claude 侧 link)。
- */
 export async function ensureSymlinkToShared(linkPath: string, target: string): Promise<void> {
   try {
     const stat = await fs.promises.lstat(linkPath);
@@ -502,9 +421,7 @@ export async function ensureSymlinkToShared(linkPath: string, target: string): P
   await fs.promises.symlink(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-// 防 zip-slip：解压时拒绝跳出 dest 的相对路径
 function safeJoin(dest: string, relPath: string): string | null {
-  // JSZip entry name 是 POSIX 分隔符，先归一化
   const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
   const resolved = path.resolve(dest, normalized);
   return isSubPathOrSame(dest, resolved) ? resolved : null;
@@ -560,8 +477,6 @@ async function marketAuthor(ports: SkillInstallPorts, p: InstallParams, signal: 
   }
 }
 
-// ── 主入口：install ─────────────────────────────────────────────────────────
-
 export interface SkillInstallPorts {
   userDataDir(): string;
   getCurrentDataOwnerId(): string | null;
@@ -604,7 +519,6 @@ export async function install(
     return { success: false, errorCode: 'AUTH_REQUIRED', message: '无可用数据空间' };
   }
 
-  // 推导目标目录
   const resolved = resolveTargetDir(p);
   if ('error' in resolved) {
     onProgress({
@@ -617,7 +531,6 @@ export async function install(
   }
   const logicalFinalDir = transaction?.target ?? resolved.finalDir;
 
-  // 共享安装锁（与 learn apply / uninstall 互斥,按 name 串行,fail-fast 不排队）
   const releaseLock = tryAcquireSkillInstallLock(p.name, 'market-install');
   if (!releaseLock) {
     const msg = skillLockBusyMessage(p.name);
@@ -655,18 +568,15 @@ export async function install(
       onProgress({ phase: 'failed', name: p.name, errorCode: 'INTERNAL', message });
       return { success: false, errorCode: 'INTERNAL', message };
     }
-    // 链接拓扑必须在持锁后读取，避免 install / learn final-switch 之间的 TOCTOU。
     const finalDir = transaction ? logicalFinalDir : await resolvePhysicalInstallDir(logicalFinalDir, p.name);
     const stagingDir = path.join(path.dirname(finalDir), `.xdt-installing-${p.name}-${rand()}`);
 
-    // 1) 取下载信息（走 hub broker）
     onProgress({ phase: 'fetching-info', name: p.name });
     if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
 
     let info: DownloadInfoResponse;
     let downloadVersion: string = p.version ?? '';
     try {
-      // 如果没传版本号，先查 hub 拿最新版本
       if (!downloadVersion) {
         const detail = await ports.fetch<{ version: string }>(
           withSkillhubCatalogScope(
@@ -697,7 +607,6 @@ export async function install(
 
     if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
 
-    // 2) Shared verified download; unpacking and install ownership stay here.
     if (
       !Number.isSafeInteger(info.fileSize) ||
       info.fileSize <= 0 ||
@@ -711,7 +620,6 @@ export async function install(
       initialPhase: 'downloading',
       total: info.fileSize,
       emit: (download) => {
-        // Verifying and later phases keep their existing events.
         if (download.phase === 'downloading' || download.phase === 'retrying')
           onProgress({ phase: 'downloading', name: p.name, download });
       },
@@ -738,7 +646,6 @@ export async function install(
           ? AbortSignal.any([signal, AbortSignal.timeout(HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS)])
           : signal,
         resume: false,
-        // Up to 3 tries (user decision 2026-11-17); the signed URL is reused within its expiry.
         retry: { maxAttempts: 3 },
         onProgress: reporter.callbacks.onProgress,
         onRetry: reporter.callbacks.onRetry,
@@ -762,12 +669,8 @@ export async function install(
         await fs.promises.rm(downloadDir, { recursive: true, force: true }).catch(() => undefined);
     }
     if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
-    // A resolved download has already passed size and SHA-256 verification.
     onProgress({ phase: 'verifying', name: p.name });
 
-    // 4) 同名冲突判定（F-DATA-4）:
-    //    - finalDir 不存在                       → 直接装
-    //    - finalDir 存在 + !force                → 返回 CONFLICT_USER_OWNED（UI 弹二次确认）
     if (transaction ? transaction.guard.original !== null : await pathExists(finalDir)) {
       if (!p.force) {
         const msg = `目标位置已存在 ${p.name}/`;
@@ -781,7 +684,6 @@ export async function install(
       }
     }
 
-    // 5) 解压到 staging 目录。先完整解压/校验,再触碰 finalDir,避免失败时破坏旧版本。
     onProgress({ phase: 'extracting', name: p.name });
     if (transaction) {
       const guard = transaction.guard;
@@ -822,7 +724,6 @@ export async function install(
       await unpackMarketSkill(zipBuf, stagingDir, signal);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      // 尝试清理 staging
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       const code: InstallErrorCode = message === 'CANCELLED' ? 'CANCELLED' : 'EXTRACT_FAILED';
       onProgress({ phase: 'failed', name: p.name, errorCode: code, message });
@@ -834,14 +735,10 @@ export async function install(
       return { success: false, errorCode: 'CANCELLED', message: '已取消' };
     }
 
-    // A remote approval is tied to the scanned physical instance/content. Recheck
-    // after download/extraction while the original mutation leases are held.
     if (remoteGuard && !(await remoteGuard.beforeCommit())) {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       return { success: false, errorCode: 'CANCELLED', message: '已取消' };
     }
-    // 6) final switch: staging → final。只有此时才移动/删除旧目录。
-    // 物理 Skill 自身可能还是一层用户链接；替换后再 realpath 已看不到旧 registry key。
     const preSwitchPhysicalRealDir = !pathTextEquals(
       path.normalize(logicalFinalDir),
       path.normalize(finalDir),
@@ -878,8 +775,6 @@ export async function install(
       return { success: false, errorCode: 'WRITE_FAILED', message };
     }
 
-    // Owner boundaries can happen while the final switch is in progress. Do
-    // not allow the old owner's files to become visible to the new owner.
     if (checkAbort()) {
       await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
         log.error('[skillInstall] rollback after owner change failed:', rollbackErr);
@@ -888,7 +783,6 @@ export async function install(
       return { success: false, errorCode: 'CANCELLED', message: '已取消' };
     }
 
-    // 7) 同步 registry
     onProgress({ phase: 'registering', name: p.name });
     if (checkAbort()) {
       await rollbackFinalSwitch(finalDir, rollbackState).catch((rollbackErr) => {
@@ -897,8 +791,6 @@ export async function install(
       return { success: false, errorCode: 'CANCELLED', message: '已取消' };
     }
 
-    // 拉 hub 元数据 — 落盘 authorId 给渲染层兜底用（离线 fallback）。
-    // 与 info / batch sync 使用同一 owner slug，组织归属不能换成当前成员 ID。
     let authorId = await marketAuthor(ports, p, signal);
 
     const folderHash = (await computeFolderHash(finalDir).catch(() => null)) ?? '';
@@ -919,8 +811,6 @@ export async function install(
     );
     const existingRegistryEntry =
       logicalRegistrySnapshot?.entry ?? physicalRegistrySnapshots[0]?.entry ?? null;
-    // Replacing the same catalog record updates its content baseline, not its publication provenance.
-    // This local metadata never grants publish rights; those still require fresh server authority.
     const preservePublication =
       existingRegistryEntry?.origin === 'published' &&
       existingRegistryEntry.catalogScope === p.catalogScope;
@@ -956,9 +846,6 @@ export async function install(
       for (const { installPath } of physicalRegistrySnapshots) {
         await registryService.removeInstall(p.name, installPath);
       }
-      // Fresh installs reset a stale override only after registration succeeds.
-      // A failed reset uses the same file/registry rollback; existing installs
-      // keep their preference, including when a later backup step fails.
       if (!rollbackState.backupDir && !isCindySkillEnabled(finalDir)) {
         await setCindySkillEnabled(finalDir, true, () => !checkAbort());
       }
@@ -1045,8 +932,6 @@ export async function install(
       });
     }
 
-    // best-effort:让同一份 Skill 同时出现在两个 Agent 的 discovery root。
-    // #9282:未 opt-in 且本地没有 ~/.claude 时不主动创建 Claude 侧链接。
     if (!p.installPath && await shouldProjectToClaudeSkills()) {
       const claudeLink = path.join(os.homedir(), '.claude', 'skills', p.name);
       try {
@@ -1090,11 +975,6 @@ export async function install(
   }
 }
 
-// ── uninstall ───────────────────────────────────────────────────────────────
-
-/** Move a registered installation or Main-scanned standalone Skill to the system trash.
- * Local management is available offline. External imports remove only their links.
- */
 export async function uninstall(
   ports: SkillUninstallPorts,
   absolutePath: string,
@@ -1106,16 +986,13 @@ export async function uninstall(
   if (nativeTrash ? !target || target.linkOnly : !ports.trashItem) {
     return { success: false, errorCode: 'INTERNAL', message: 'Native trash is unavailable' };
   }
-  // 防御：resolve 后验证路径是精确的 skill 根目录（只允许一层 slug，防 traversal）
   let resolved: string;
   try {
-    // Match the scan snapshot's native canonical path, including Windows 8.3 aliases.
     resolved = fs.realpathSync.native(absolutePath);
   } catch {
     resolved = path.resolve(absolutePath);
   }
   const normResolved = resolved.replace(/\\/g, '/');
-  // 必须匹配 <prefix>/.{claude,agents,codex}/skills/<slug> 形式，slug 不含 /
   if (
     !target &&
     !/\/(\.(claude|agents|codex)\/skills|codex-home\/skills)\/[^/.][^/]*$/.test(normResolved)
@@ -1123,11 +1000,8 @@ export async function uninstall(
     return { success: false, errorCode: 'INTERNAL', message: 'absolutePath 不在合法 skill 目录下' };
   }
 
-  // 推导 skillName（目录最后一段）
   const skillName = path.basename(resolved);
 
-  // 共享安装锁:同名 install / learn apply 的 final-switch 进行中时拒绝删除,
-  // 避免 rm 掉对方刚切入的目录、registry 写入交错。
   const releaseLocks: Array<() => void> = [];
   const lockNames = skillMutationNames([
     skillName,
@@ -1136,8 +1010,6 @@ export async function uninstall(
     ...(target?.aliases ?? []).map((alias) => path.basename(alias)),
     ...(target?.pendingAliases ?? []).map((alias) => path.basename(alias)),
   ]);
-  // An imported discovery link can have a different name from its source. Install
-  // replaces that entry under its discovery name, so hold both locks through trash.
   for (const lockName of lockNames) {
     const release = tryAcquireSkillInstallLock(lockName, 'market-uninstall');
     if (!release) {
@@ -1152,7 +1024,6 @@ export async function uninstall(
     releaseShared = await acquireSharedSkillMutationLease(lockNames, undefined, { beforeAttempt: check });
     if (!releaseShared)
       return { success: false, errorCode: 'INTERNAL', message: skillLockBusyMessage(skillName) };
-    // Keep the exact registry identity for metadata cleanup after trash succeeds.
     const registryMatch = target?.linkOnly
       ? ((await registryService.listAllInstalls()).find(
           (record) =>
@@ -1202,18 +1073,12 @@ export async function uninstall(
   }
 }
 
-/** Registry entry plus the exact key that must be removed after uninstall. */
 interface RegistryInstallMatch {
   skillName: string;
   installPath: string;
   entry: StoredInstall;
 }
 
-/**
- * Find the registry key for either a logical discovery path or its physical target.
- * Scanner deduplication exposes physical paths, while installs through managed
- * compatibility links deliberately keep their registry key on the logical path.
- */
 async function findRegistryInstallForPath(
   skillName: string,
   absolutePath: string,
@@ -1242,7 +1107,6 @@ async function findRegistryInstallForPath(
     try {
       realInstallPath = fs.realpathSync(installPath);
     } catch {
-      // 目录已删时仍允许用规范化路径与候选路径直接比对
       if (
         candidatePaths.some((candidate) => pathTextEquals(path.normalize(installPath), candidate))
       ) {
@@ -1254,21 +1118,17 @@ async function findRegistryInstallForPath(
       return { skillName, installPath, entry };
     }
   }
-  // A case-only directory rename does not rename the registry manifest. Resolve
-  // its original key by physical identity; do not loosen manifest self-validation.
   const installs = await registryService.listAllInstalls({ readOnly });
   for (const record of installs) {
     if (skillInstallLockKey(record.skillName) !== skillInstallLockKey(skillName)) continue;
     try {
       if (fs.realpathSync.native(record.installPath) === resolved) return record;
     } catch {
-      /* Missing records do not prove ownership of a live source. */
     }
   }
   return null;
 }
 
-/** The durable receipt owns cleanup; window grants only authorize execution. */
 async function uninstallLocked(
   ports: SkillUninstallPorts,
   absolutePath: string,
@@ -1299,8 +1159,6 @@ async function uninstallLocked(
     resolved,
     ...(registryMatch ? [registryMatch.installPath] : []),
   ];
-  // A repair can finish after the UI scan but before this lease. Include the
-  // sibling discovery entries for each known scope in the locked snapshot.
   const compatibilityEntries = knownEntries.flatMap((entry) => {
     if (!/\/\.(?:agents|claude|codex)\/skills\/[^/]+$/.test(entry.replace(/\\/g, '/'))) return [];
     const base = path.dirname(path.dirname(path.dirname(entry)));
@@ -1372,8 +1230,6 @@ async function uninstallLocked(
       deferIgnore: true,
       cloudUserId,
     };
-    // Journal first, then the shared barrier, then side effects. A crash in any
-    // gap leaves either no effects or enough information to finish without trashing twice.
     if (!allowed()) throw new Error('Skill mutation context changed');
     lease.retainUntilComplete(cleanup.token, () => writeUninstallCleanup(cleanup));
   } catch (error) {
@@ -1405,13 +1261,9 @@ async function uninstallLocked(
   }
 
   if (!trashAttempted) {
-    // No opt-out has been written. Cancellation needs no compensating write;
-    // even a prepared receipt left by failed finalization cannot leak one.
     cleanup.cancelledBeforeTrash = true;
   }
 
-  // Even a rejected trash call can have removed its entry. Recovery inspects
-  // the original identity; it never repeats the destructive operation.
   const complete = await finishUninstallCleanup(ports, cleanup, lease, allowed);
   if (
     !trashAttempted ||
@@ -1425,8 +1277,6 @@ async function uninstallLocked(
       ...(!complete ? { cleanupToken: cleanup.token } : {}),
     };
   }
-  // Cache invalidation needs the cwd, not a broad link reconciliation: that
-  // would project a remaining import back into an entry we just removed.
   const projectWorkingDir = projectWorkingDirForSkillPaths(operationPath, resolved, absolutePath);
   return {
     success: true,
@@ -1435,7 +1285,6 @@ async function uninstallLocked(
   };
 }
 
-/** Only the current profile/data owner can receive a new window grant. */
 export function listPendingUninstallCleanups(ports: Pick<SkillUninstallPorts, 'getCurrentDataOwnerId'>): Array<{ token: string; name: string }> {
   const ownerId = ports.getCurrentDataOwnerId();
   return listUninstallCleanups()
@@ -1443,7 +1292,6 @@ export function listPendingUninstallCleanups(ports: Pick<SkillUninstallPorts, 'g
     .map((record) => ({ token: record.token, name: record.skillName }));
 }
 
-/** A changed saved target disproves a link even when its old inode was rounded. */
 function compareUninstallEntryIdentity(
   file: string,
   identity: string,
@@ -1468,8 +1316,6 @@ async function finishUninstallCleanup(
   if (!canMutate()) return false;
   try {
     if (cleanup.phase !== 'completed') {
-      // Inspect all saved evidence before cleanup. Target changes can disprove
-      // rounded link IDs; genuinely ambiguous entries retain receipt and barrier.
       lease.retainUntilComplete(cleanup.token);
       const operationLink = cleanup.links.find((link) => link.path === cleanup.operationPath);
       const compareOperation = () => compareUninstallEntryIdentity(
@@ -1491,9 +1337,6 @@ async function finishUninstallCleanup(
         ((cleanup.phase === 'prepared' || cleanup.phase === 'pending-trash') &&
           (operationState === 'same' || (cleanup.deferIgnore && operationState === 'different')))
       ) {
-        // A known no-trash cancellation only undoes this operation's opt-out;
-        // it never cleans paths, even if the source has since been replaced.
-        // Legacy prepared receipts also roll back when the original remains.
         if (cleanup.undoIgnore && !cleanup.deferIgnore)
           await ports.clearIgnoredAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined, guarded ? canMutate : undefined);
       } else {
@@ -1501,8 +1344,6 @@ async function finishUninstallCleanup(
           cleanup.phase === 'removed' ||
           operationState === 'missing'
         )) {
-          // The original is proven removed. Commit that outcome before the
-          // preference so every retry knows whether the opt-out may exist.
           cleanup.phase = 'removed';
           writeUninstallCleanup(cleanup);
           await ports.ignoreAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined, guarded ? canMutate : undefined);
@@ -1519,8 +1360,6 @@ async function finishUninstallCleanup(
             ? compareOperation()
             : null;
           if (currentOperation === 'unknown') return false;
-          // Remove only links still serving the old source (external imports),
-          // or broken links whose source is still absent. A replaced source wins.
           if (
             (cleanup.linkOnly &&
               currentTarget === 'same' &&
@@ -1546,8 +1385,6 @@ async function finishUninstallCleanup(
         }
       }
       if (!canMutate()) return false;
-      // Completion is durable before the barrier opens. Failure to delete a
-      // completed receipt can only retry finalization, never old cleanup effects.
       writeUninstallCleanup({ ...cleanup, phase: 'completed' });
       cleanup.phase = 'completed';
     }
@@ -1586,8 +1423,6 @@ export async function retryUninstallCleanup(
       if (!allowed()) throw new Error('Skill mutation context changed');
     } });
     if (!lease) return false;
-    // A second process may have completed the same receipt while this caller
-    // waited for a lease. Always re-read under the acquired lock.
     const current = readUninstallCleanup(token, false);
     if (!current) return true;
     if (current.ownerId !== cleanup.ownerId || Boolean(current.nativeTrash) !== native) return false;
@@ -1610,6 +1445,5 @@ async function shouldRecordAutoSyncIgnore(
 ): Promise<boolean> {
   if (registryEntry.autoSynced === true) return true;
   if (registryEntry.origin !== 'installed' || registryEntry.autoSynced !== undefined) return false;
-  // 兼容 auto-sync 首版：当时 registry 没有 autoSynced 字段，候选集合来自最近一次 auto-sync 配置。
   return ports.isKnownAutoSyncCandidateSkill(skillName, userId).catch(() => false);
 }

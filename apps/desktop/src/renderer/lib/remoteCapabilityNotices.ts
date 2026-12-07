@@ -40,12 +40,6 @@ export function isRemoteGoalUnsupported(
     || (ipc.code === 'NOT_FOUND' && message === `no local IPC handler for channel '${channel}'`);
 }
 
-/**
- * 将 Goal IPC 失败解析为用户可读的本地化文案。
- * 先用 `exists(key)` 确认条目存在再翻译，避免未收录的 `ipcError.<CODE>` 落入
- * `i18n/index.ts` 的 `parseMissingKeyHandler`（它会优先于 `defaultValue` 返回
- * `ipcError.INTERNAL`）而吞掉具体场景的 `fallbackKey`。
- */
 export function resolveGoalIpcErrorMessage(
   error: unknown,
   options: {

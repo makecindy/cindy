@@ -80,9 +80,6 @@ function mockGoalApi(overrides: Partial<ReturnType<typeof goalApiFor>> = {}) {
   return api;
 }
 
-// #15924 Batch 4F-1: GoalIndicator renders in Host client mode while maker:goal:update
-// remains an unsupported fallback; GoalEditor previously exposed raw Electron/IPC strings.
-// Minimal input: open editor and submit against typed IPC errors; component/unit tier.
 it.each([
   [
     'local client mode unsupported',
@@ -126,10 +123,6 @@ it.each([
   expect(api.updateGoal).toHaveBeenCalledOnce();
 });
 
-// #15924 Batch 4F-1: pause/resume/clear buttons previously ignored rejections with bare
-// `void goalApiFor(...)`, causing unhandled Promise rejections and silent failures when
-// Host client mode returns UNSUPPORTED_CAPABILITY or remote devices reject the channel.
-// Minimal input: one rejected action per button; component/unit tier.
 it.each([
   [
     'pause in client mode',
@@ -213,9 +206,6 @@ it.each([
   }
 });
 
-// Verify against a real i18next instance configured with desktop's parseMissingKeyHandler:
-// an unmapped `ipcError.<CODE>` must still resolve to the caller's scene fallback instead of
-// being hijacked into `ipcError.INTERNAL` when defaultValue is ignored by parseMissingKeyHandler.
 it('uses scene fallback instead of parseMissingKeyHandler ipcError.INTERNAL for unmapped codes', async () => {
   const instance = i18next.createInstance();
   await instance.init({
@@ -237,12 +227,10 @@ it('uses scene fallback instead of parseMissingKeyHandler ipcError.INTERNAL for 
     returnNull: false,
   });
 
-  // Prove the production parseMissingKeyHandler trap exists when calling t() directly:
   expect(
     instance.t('ipcError.DEVICE_LINK_TIMEOUT', { defaultValue: instance.t('goal.newGoalDialog.failed') }),
   ).toBe(enCommon.ipcError.INTERNAL);
 
-  // resolveGoalIpcErrorMessage checks exists() first, so it preserves the scene fallback:
   expect(
     resolveGoalIpcErrorMessage(
       new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] invoke timed out"),

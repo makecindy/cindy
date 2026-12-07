@@ -20,7 +20,6 @@ type Field = Action['fields'][number];
 type Auth = ReturnType<typeof useCloudAuthorization>;
 type Phase = Extract<ManagementResult, { kind: 'operation' }>['phase'];
 
-/** One choice of the instance's add actions; an API preset option becomes its own row. */
 interface Choice {
   key: string;
   item: ManagementItem;
@@ -45,10 +44,6 @@ const FIELD_PLACEHOLDER: Record<string, string> = {
   models: 'settings.providers.custom.fields.modelIdPlaceholder',
 };
 
-/**
- * @param unlisted Built-in providers not shown in the rail; their sign-in is offered here,
- *   as the local wizard offers a built-in subscription that is not connected.
- */
 export function cloudAddChoices(
   items: readonly ManagementItem[],
   unlisted: ReadonlySet<string> = new Set(),
@@ -143,7 +138,6 @@ function ChoiceIcon({ choice }: { choice: Choice }) {
   );
 }
 
-/** The local wizard's first step, listing what the instance can add; connecting runs on the instance. */
 export function CloudAddProviderDialog({
   open,
   onOpenChange,
@@ -159,7 +153,6 @@ export function CloudAddProviderDialog({
   disabled: boolean;
   run: (item: ManagementItem, action: Action, values?: Record<string, string>) => Promise<Phase>;
   unlisted?: ReadonlySet<string>;
-  /** Provider id to begin with, as a local CLI suggestion opens the wizard at its sign-in. */
   start?: string | null;
 }) {
   const { t } = useTranslation();
@@ -200,7 +193,6 @@ export function CloudAddProviderDialog({
     if (!picked) return;
     setChoice(picked);
     if (!picked.action.fields.length) void submit(picked, {});
-    // Only when opened for a suggestion; later choice changes are the user's.
   }, [open, start]);
   const q = query.trim().toLowerCase();
   const visible = q ? choices.filter((c) => c.name.toLowerCase().includes(q)) : choices;
@@ -319,7 +311,6 @@ export function CloudAddProviderDialog({
                     <OAuthBrowserLink url={prompt.url} onOpen={auth.open} />
                   ) : owns ? (
                     <CloudAuthProgress
-                      // A sign-in that did not finish says so here, not only behind the dialog.
                       text={
                         auth.phaseText ??
                         (auth.failure === 'authNotDone' ? t('cloudSettings.authNotDone') : undefined)

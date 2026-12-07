@@ -4,8 +4,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 
-// The fixture's custom origin lacks secure-context randomUUID. These IDs only
-// identify in-memory send snapshots; production uses Chromium's secure implementation.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;

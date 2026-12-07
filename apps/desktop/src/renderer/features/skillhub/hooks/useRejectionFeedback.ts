@@ -9,7 +9,6 @@ interface RejectionFeedbackTarget {
   canManage: boolean;
 }
 
-/** Keep already displayed automatic results inside the same owner generation and entry. */
 export function usePublicationFeedback(entryKey: string | null) {
   const owner = getDataOwnerGeneration();
   const scope = useMemo(() => ({ entryKey, owner }), [entryKey, owner]);
@@ -23,7 +22,6 @@ export function usePublicationFeedback(entryKey: string | null) {
   return { result, setResult };
 }
 
-/** User-requested feedback is scoped separately from automatic publication results. */
 export function useRejectionFeedback({ entryKey, name, version, canManage }: RejectionFeedbackTarget) {
   const owner = getDataOwnerGeneration();
   const scope = useMemo(() => ({ entryKey, name, version, canManage, owner }),
@@ -41,7 +39,6 @@ export function useRejectionFeedback({ entryKey, name, version, canManage }: Rej
   const open = useCallback(async () => {
     if (!scope.name || !scope.version || !scope.canManage || !isDataOwnerGenerationCurrent(scope.owner)) return;
     const id = ++requestId.current;
-    // Publishing targets the native Hub even when the local copy came from a team catalog.
     const response = await window.electronAPI.skillhub.getScanStatus({
       slug: scope.name, version: scope.version,
     }).catch(() => null);
@@ -54,7 +51,6 @@ export function useRejectionFeedback({ entryKey, name, version, canManage }: Rej
     });
   }, [scope]);
 
-  // Hide previous feedback during render, before effect cleanup can run.
   const result = feedback?.scope === scope && isDataOwnerGenerationCurrent(scope.owner)
     ? feedback.result : null;
   return { result, open, dismiss };

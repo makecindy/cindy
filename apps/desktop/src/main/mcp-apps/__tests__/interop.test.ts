@@ -40,7 +40,6 @@ afterEach(async () => {
   await Promise.allSettled(cleanups.splice(0).map((close) => close()));
 });
 
-/** Independent official View SDK, using the production Host transport operations. */
 class TestViewTransport implements Transport {
   onmessage?: Transport['onmessage'];
   onclose?: Transport['onclose'];
@@ -229,7 +228,6 @@ async function fixture(
   };
 }
 
-/** Real SDK requests with server completion controlled independently of the Host clock. */
 async function controlledToolFixture(transport: 'http' | 'sse' = 'http') {
   const calls: {
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>;
@@ -431,7 +429,6 @@ describe('official MCP Apps interoperability', () => {
     const connect = Client.prototype.connect;
     let release: (() => void) | undefined;
     cleanups.push(async () => release?.());
-    // Exercise the real shared connection attempt and per-waiter cancellation.
     vi.spyOn(Client.prototype, 'connect').mockImplementationOnce(function (this: Client, ...args: Parameters<Client['connect']>) {
       return new Promise<void>((resolve, reject) => {
         release = () => {
@@ -478,7 +475,6 @@ describe('official MCP Apps interoperability', () => {
     expect(Buffer.byteLength(JSON.stringify({ mcpApp: persisted }))).toBeLessThan(
       MCP_APPS_MAX_CARD_BYTES,
     );
-    // A history row transports content as a JSON-escaped string, not as the raw card object.
     expect(
       Buffer.byteLength(JSON.stringify({ content: JSON.stringify({ mcpApp: persisted }) })),
     ).toBeLessThan(MCP_APPS_MAX_BYTES);
@@ -694,7 +690,6 @@ describe('official MCP Apps interoperability', () => {
     await f.app.updateModelContext({ structuredContent: { draft: 'first' } });
     const first = await f.host.modelContext('task');
     expect(first.text).toContain('first');
-    // Reading prepares a send but must not consume data if dispatch later fails.
     expect((await f.host.modelContext('task')).text).toBe(first.text);
     first.consume();
     expect((await f.host.modelContext('task')).text).toBe('');
@@ -841,7 +836,6 @@ describe('official MCP Apps interoperability', () => {
     registerAppServer(f.config.id, () => f.config);
     const register = vi.spyOn(f.host, 'registerConnection');
     const release = vi.spyOn(f.host, 'releaseConnection');
-    // Unused first instances from retired bridge generations exceed the Host limit.
     const facades = Array.from({ length: 300 }, () =>
       createAppServerProxy(() => f.config, {
         agentKind: 'codex',
@@ -901,7 +895,6 @@ describe('official MCP Apps interoperability', () => {
     expect(result.content).toEqual([{ type: 'text', text: 'Draft: Vault unavailable' }]);
     expect(result).not.toHaveProperty('_meta');
     expect(f.write).not.toHaveBeenCalled();
-    // No transient revision is persisted as a substitute for the inaccessible vault.
     await expect(f.host.open('renderer:1', 'task', 'card', {}))
       .rejects.toThrow('MCP_APP_REVISION_KEY_UNAVAILABLE');
     f.config.url += '/changed';

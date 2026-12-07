@@ -26,7 +26,6 @@ const basename = (value: string) =>
     .split(/[\\/]/)
     .pop() || value;
 
-/** 选中项目的显示名:主仓目录名,不带 worktree 后缀。 */
 export function workerProjectName(context: WorkerProjectContext): string {
   return basename(context.selected.baseRepo ?? context.selected.directory);
 }
@@ -71,8 +70,6 @@ export function useWorkerProjectSelection(
     if (baseSnapshot.current?.scope !== baseScope || !open || (!deviceId && !active)) baseSnapshot.current = undefined;
   }, [scope, baseScope, open, active, deviceId]);
   useEffect(() => {
-    // Capability eviction invalidates B's opening snapshot, but keeps explicit user
-    // selection intent so a reconnect cannot silently replace the selected directory.
     if (deviceId && active && !enabled) baseSnapshot.current = undefined;
   }, [deviceId, active, enabled]);
   useEffect(() => {
@@ -121,7 +118,6 @@ export function useWorkerProjectSelection(
                 preferredBranch = remembered;
             }
           } catch {
-            /* Old hosts without this read keep the checkout's current branch. */
           }
         }
         const current = getDataOwnerGeneration();
@@ -160,7 +156,6 @@ export function useWorkerProjectSelection(
     sourceBranch || (snapshot?.key === key ? snapshot.preferredBranch : undefined);
   const currentBranch = context?.selected.branch ?? '';
   const branch = explicitBranch || currentBranch;
-  // Picker and preference values already use a full ref for the remote option.
   const checkoutSource =
     explicitBranch || context?.selected.headState === 'branch'
       ? qualifyLocalWorkerBranch(branch)
@@ -178,8 +173,6 @@ export function useWorkerProjectSelection(
     scope,
     useDefault,
     reload: () => setRetry((value) => value + 1),
-    // A failed create is authoritative, but its directory reason also covers policy
-    // denials. Re-probe the selected B directory once to distinguish a missing path.
     refreshRejectedDirectory: async () => {
       const isCurrent = () => rejection.active && rejectionScope.current === rejection
         && isDataOwnerGenerationCurrent(owner);

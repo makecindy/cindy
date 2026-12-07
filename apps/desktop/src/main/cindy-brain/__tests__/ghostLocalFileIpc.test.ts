@@ -337,9 +337,6 @@ function harness(
 }
 
 describe('local file recovery and source gates through production IPC callbacks', () => {
-  // Unit, plugin uninstall recovery. The update IPC can encounter a retained
-  // package before the manager's install path. One startup-pending instance
-  // must surface the same error and leave the existing runtime undisturbed.
   it('blocks a file update while the selected instance is awaiting startup cleanup', async () => {
     const target = harness({ approval: 'invalid' });
     target.manager.startupUninstallRejection.mockReturnValue({
@@ -369,7 +366,6 @@ describe('local file recovery and source gates through production IPC callbacks'
         '_ns__cindy-archive-test__filo-local',
         'prev-source-key',
       );
-      // The operation lease, plus the short owner recheck taken after the browser bridge drains.
       expect(target.release).toHaveBeenCalledTimes(2);
     },
   );
@@ -438,9 +434,6 @@ describe('local file recovery and source gates through production IPC callbacks'
       code: 'INTERNAL',
     });
   });
-  // Unit: real export IPC must validate the existing snapshot as stored data.
-  // Existing export cases accepted every inspection; this boundary rejects a
-  // missing historical UI only when mistakenly sent through fresh-install validation.
   it('exports a historical snapshot whose UI is no longer available', async () => {
     const target = harness();
     const inspect = target.manager.inspect.getMockImplementation()!;

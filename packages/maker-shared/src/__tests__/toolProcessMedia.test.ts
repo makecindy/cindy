@@ -1,5 +1,3 @@
-// User-requested process previews: native extraction + persisted refs used by both UIs.
-// Unit coverage missing from delivered-media tests; image-only and mixed video are minimal inputs.
 import { describe, it, expect } from "vitest";
 import {
   readFailedImageDelivery,
@@ -99,8 +97,6 @@ describe("tool process media", () => {
   });
 });
 
-// Unit: more references than the wire can hold must remain parseable, including
-// when one signed URL alone exceeds the budget. The count records omitted items.
 it("budgets whole references and exposes the original multiline tool text", () => {
   const refs = Array.from({ length: 100 }, (_, i) => ({ kind: "image" as const, url: `https://example.com/${i}.png?token=${"x".repeat(150)}` }));
   refs.unshift({ kind: "image", url: "https://example.com/oversized?" + "x".repeat(9000) });

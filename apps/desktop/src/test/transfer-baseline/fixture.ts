@@ -1,13 +1,3 @@
-/**
- * Deterministic synthetic tasks for the transfer baseline. No user data: every string
- * is generated from fixed vocabularies with a seeded PRNG, so two runs produce
- * byte-identical rows (ids, timestamps and text all have stable lengths).
- *
- * Shapes follow what Desktop actually persists (`packages/maker-shared/src/uiMock.ts`
- * `taskMessageRows`, `messagePersistBroadcaster.ts`): user `{ text, images, files }`,
- * assistant string, thinking `{ kind, text, durationMs, isRedacted }`, tool_use
- * `{ toolUseId, toolName, input }`, tool_result string capped by the real persist cap.
- */
 import { deflateSync } from 'node:zlib';
 import type {
   RemoteCollectionItem,
@@ -54,7 +44,6 @@ function pick<T>(random: () => number, items: readonly T[]): T {
   return items[Math.floor(random() * items.length)];
 }
 
-/** Chinese prose of roughly `chars` characters. */
 export function zhProse(random: () => number, chars: number): string {
   let text = '';
   while (text.length < chars) {
@@ -66,7 +55,6 @@ export function zhProse(random: () => number, chars: number): string {
   return text.slice(0, chars);
 }
 
-/** Code-like / log-like output of roughly `bytes` bytes (ASCII). */
 export function codeText(random: () => number, bytes: number): string {
   const lines: string[] = [];
   let size = 0;
@@ -83,7 +71,6 @@ export function codeText(random: () => number, bytes: number): string {
   return lines.join('\n').slice(0, bytes);
 }
 
-/** Fixed-length ids (cuid-sized) so byte counts never drift between runs. */
 export function fixtureId(prefix: string, n: number): string {
   return `${prefix}${String(n).padStart(25 - prefix.length, '0')}`;
 }
@@ -106,7 +93,6 @@ export interface FixtureSessionRow {
   messageCount: number;
   createdAt: number;
   updatedAt: number;
-  /** Extra `sessions` columns (drizzle field names); realistic-row mode only. */
   columns?: Record<string, unknown>;
   tagIds?: string[];
 }
@@ -124,22 +110,18 @@ export interface FixtureTag {
 export interface FixtureTool {
   toolName: string;
   input: Record<string, unknown>;
-  /** Raw output as the agent produced it (the live path sees this). */
   result: string;
 }
 
 export interface TurnShape {
   userChars: number;
   thinkingChars: number;
-  /** Ordinary tool calls per turn. */
   tools: number;
   toolResultBytes: number;
-  /** One large MCP-style result per turn (raw bytes, before the persist cap). */
   largeResultBytes: number;
   answerChars: number;
 }
 
-/** Ten turns × five commands + one ~879 KiB MCP result per turn (T3's fixed transcript shape). */
 export const LONG_TURN: TurnShape = {
   userChars: 160,
   thinkingChars: 600,
@@ -175,7 +157,6 @@ export function turnTools(random: () => number, shape: TurnShape): FixtureTool[]
   return tools;
 }
 
-/** Build persisted rows for `turns` completed turns, exactly as Desktop would store them. */
 export function buildSessionRows(sessionId: string, tag: string, seed: number, turns: number, shape: TurnShape, startAt: number): FixtureMessageRow[] {
   const random = createRandom(seed);
   const rows: FixtureMessageRow[] = [];
@@ -223,7 +204,6 @@ function uuid(random: () => number): string {
   return `${hex(random, 8)}-${hex(random, 4)}-4${hex(random, 3)}-${(8 + Math.floor(random() * 4)).toString(16)}${hex(random, 3)}-${hex(random, 12)}`;
 }
 
-/** Tags for realistic rows: a sidebar tag set like a heavy user's. */
 export function buildFixtureTags(): FixtureTag[] {
   const random = createRandom(11);
   return TAG_COLORS.map((color, index) => ({
@@ -232,17 +212,8 @@ export function buildFixtureTags(): FixtureTag[] {
   }));
 }
 
-/**
- * Every remaining `sessions` column (apps/desktop/src/main/localDb/schema.ts `sessions`) with a
- * per-row value: SDK session ids, usage and cost, paths, model / provider, plan JSON, timestamps.
- * Fields that change which tasks are listed or read ahead (status, source, hidden, activity
- * time) or what a history page holds (clear boundary) keep their default meaning. A few rows
- * are pinned: that reorders the list, while read-ahead ranks by activity time
- * (historyViewPrefetch.ts selectHistoryPrefetchSessions) and so picks the same tasks.
- */
 function realisticColumns(random: () => number, index: number, createdAt: number, updatedAt: number): Record<string, unknown> {
   const drawn = MODELS[Math.floor(random() * MODELS.length)];
-  // The long task stays a Claude Code task, so its history projection is the default one.
   const [model, agentKind, providerId] = index === 0 ? MODELS[0] : drawn;
   const project = `${PROJECT_WORDS[Math.floor(random() * PROJECT_WORDS.length)]}-${PROJECT_WORDS[index % PROJECT_WORDS.length]}`;
   const workingDir = `/Users/dev${1 + (index % 3)}/Code/${project}${index % 4 === 0 ? '' : `/packages/${pick(random, EN)}`}`;
@@ -265,7 +236,6 @@ function realisticColumns(random: () => number, index: number, createdAt: number
     contextWindow: window,
     contextWindowRuntime: random() < 0.5 ? window : null,
     planModeEnabled: random() < 0.2,
-    // Before the first message, so no history range is hidden.
     clearedAt: random() < 0.2 ? createdAt - 60_000 : null,
     pinnedAt: index % 9 === 4 ? updatedAt - 86_400_000 : null,
     notificationsMuted: random() < 0.1,
@@ -284,7 +254,6 @@ function realisticColumns(random: () => number, index: number, createdAt: number
     extraDirs: JSON.stringify(random() < 0.3 ? [`/Users/dev${1 + (index % 3)}/Code/${pick(random, PROJECT_WORDS)}-shared`] : []),
     writableDirs: JSON.stringify(random() < 0.2 ? [`/tmp/${hex(random, 8)}`] : []),
     remoteHostId: later && index % 13 === 0 ? `ssh-${hex(random, 12)}` : null,
-    // Never after updatedAt: activity order (read-ahead ranking) stays the default one.
     lastTurnEndedAt: updatedAt - Math.floor(random() * 5_000),
   };
 }
@@ -292,23 +261,19 @@ function realisticColumns(random: () => number, index: number, createdAt: number
 export const LONG_SESSION_ID = fixtureId('tblong', 1);
 export const LONG_SESSION_TURNS = 10;
 export const SIDEBAR_SESSIONS = 30;
-/** Scenario v3 list-scale variant: the Mobile/Desktop list read limit (sessions:list [200, …]). */
 export const LARGE_SIDEBAR_SESSIONS = 200;
-/** Sessions after the long one carry a short history so the list prefetch has real pages to read. */
 export const SHORT_SESSION_TURNS = 3;
 
 export function buildFixture(sidebarSessions = SIDEBAR_SESSIONS, options: { realisticRows?: boolean } = {}): SidebarFixture {
   const sessions: FixtureSessionRow[] = [];
   const messages: FixtureMessageRow[] = [];
   const random = createRandom(7);
-  // A separate stream, so the default rows stay byte-identical whether or not this mode is on.
   const realistic = createRandom(13);
   const tags = options.realisticRows ? buildFixtureTags() : undefined;
   for (let index = 0; index < sidebarSessions; index++) {
     const id = index === 0 ? LONG_SESSION_ID : fixtureId('tbside', index);
     const turns = index === 0 ? LONG_SESSION_TURNS : SHORT_SESSION_TURNS;
     const shape = index === 0 ? LONG_TURN : SHORT_TURN;
-    // Most recent first: the long task is the newest, then older sidebar tasks.
     const updatedAt = FIXTURE_EPOCH - index * 3_600_000;
     const rows = buildSessionRows(id, String(index).padStart(3, '0'), 100 + index, turns, shape, updatedAt - turns * 200_000);
     messages.push(...rows);
@@ -328,8 +293,6 @@ export function buildFixture(sidebarSessions = SIDEBAR_SESSIONS, options: { real
   }
   return { sessions, messages, ...(tags ? { tags } : {}) };
 }
-
-// ─── deterministic weak-net high-traffic channel fixtures (scenario v5) ─────
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -358,13 +321,6 @@ function pngChunk(type: string, data: Uint8Array): Buffer {
   return chunk;
 }
 
-/**
- * Build a deterministic, spec-compliant RGBA PNG data URL (`data:image/png;base64,...`).
- *
- * Pixel data is filled from a seeded PRNG so the DEFLATE stream carries realistic
- * image entropy (gzip on top of the JSON payload cannot collapse it to a few hundred
- * bytes, mirroring real PNG icons observed on the 2026-12-07 flight).
- */
 export function buildDeterministicPngDataUrl(seed: number, width: number, height: number): string {
   let state = (seed ^ 0x9e3779b9) >>> 0;
   const nextByte = () => {
@@ -375,7 +331,7 @@ export function buildDeterministicPngDataUrl(seed: number, width: number, height
   const raw = Buffer.allocUnsafe(stride * height);
   for (let y = 0; y < height; y++) {
     const rowStart = y * stride;
-    raw[rowStart] = 0; // PNG filter type 0 (None)
+    raw[rowStart] = 0;
     for (let x = 0; x < width; x++) {
       const offset = rowStart + 1 + x * 4;
       raw[offset] = nextByte();
@@ -387,11 +343,11 @@ export function buildDeterministicPngDataUrl(seed: number, width: number, height
   const ihdr = Buffer.allocUnsafe(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const idat = deflateSync(raw, { level: 6 });
   const png = Buffer.concat([
@@ -439,11 +395,6 @@ export interface FixtureScheduleSidebarIndexSnapshot {
   inflightPolicies: FixtureScheduleInflightPolicy[];
 }
 
-/**
- * Deterministic `maker:schedule:list-sidebar-index-runs` snapshot (~230 KiB decoded JSON).
- * Matches `storage.ts` `listSidebarIndexRuns()` ordering: older unread runs first, then
- * retained unresolved failures, running runs, and latest per-session bindings last.
- */
 export function buildScheduleSidebarIndexFixture(seed = 20261207): FixtureScheduleSidebarIndexSnapshot {
   const random = createRandom(seed + 101);
   const schedules = Array.from({ length: 24 }, (_, idx) => ({
@@ -460,7 +411,6 @@ export function buildScheduleSidebarIndexFixture(seed = 20261207): FixtureSchedu
   let seq = 0;
   const makeRunId = () => fixtureId('srun', ++seq);
 
-  // 1) 220 older unread terminal runs (oldest first, unread => readAt omitted).
   for (let i = 0; i < 220; i++) {
     const schedule = schedules[i % schedules.length];
     const firedAt = FIXTURE_EPOCH - (220 - i) * 600_000;
@@ -490,7 +440,6 @@ export function buildScheduleSidebarIndexFixture(seed = 20261207): FixtureSchedu
     });
   }
 
-  // 2) 26 retained unresolved failure / interrupted runs with diagnostic error messages.
   for (let i = 0; i < 26; i++) {
     const schedule = schedules[(i * 3) % schedules.length];
     const firedAt = FIXTURE_EPOCH - (60 - i) * 300_000;
@@ -517,7 +466,6 @@ export function buildScheduleSidebarIndexFixture(seed = 20261207): FixtureSchedu
     });
   }
 
-  // 3) 2 running runs (paired with inflightRunIds & inflightPolicies).
   const inflightRunIds: string[] = [];
   const inflightPolicies: FixtureScheduleInflightPolicy[] = [];
   for (let i = 0; i < 2; i++) {
@@ -547,7 +495,6 @@ export function buildScheduleSidebarIndexFixture(seed = 20261207): FixtureSchedu
     });
   }
 
-  // 4) 270 latest per-session runs at the tail (authoritative sidebar ownership).
   for (let i = 0; i < 270; i++) {
     const schedule = schedules[i % schedules.length];
     const firedAt = FIXTURE_EPOCH - (220 - i) * 120_000;
@@ -573,10 +520,6 @@ export function buildScheduleSidebarIndexFixture(seed = 20261207): FixtureSchedu
   return { runs, inflightRunIds, inflightPolicies };
 }
 
-/**
- * Apply a minimal deterministic mutation (1 newly finished unread run) to measure
- * warm-changed re-transfer cost when `ifNoneMatch` misses.
- */
 export function mutateScheduleSidebarIndex(
   snapshot: FixtureScheduleSidebarIndexSnapshot,
   step: number,
@@ -612,10 +555,6 @@ export const EMPTY_AUTOMATIC_PROJECT_ICON: AutomaticProjectIcon = {
   candidate: false,
 };
 
-/**
- * Deterministic `sidebar-settings:get-project-auto-icon` payloads (~200 KiB PNG data URL each,
- * matching the ~203 KiB per-icon inflight transfers while staying under PROJECT_ICON_UPLOAD_LIMIT).
- */
 export function buildProjectAutoIconsFixture(seed = 20261207): Record<string, AutomaticProjectIcon> {
   const kinds: ReadonlyArray<AutomaticProjectIcon['kind']> = ['local', 'website', 'github', 'local'];
   const icons: Record<string, AutomaticProjectIcon> = {};
@@ -648,11 +587,6 @@ const COMPOSER_PLUGIN_SPECS = [
   { id: 'cindy-legacy-disabled', name: 'Archive Helper', command: 'archive', tools: ['list_snapshots'] },
 ] as const;
 
-/**
- * Deterministic installed plugin catalog (`InstalledGhost[]`) for `ghosts:composer-list`.
- * The 8 enabled plugins carry ~100 KiB deterministic PNG data URLs each (~830 KiB decoded total),
- * served via production `createGhostComposerListHandlerCore` (supporting `iconRefs: 1` / `knownIcons`).
- */
 export function buildComposerPluginsFixture(seed = 20261207): InstalledGhost[] {
   const random = createRandom(seed + 303);
   return COMPOSER_PLUGIN_SPECS.map((spec, idx) => {
@@ -693,7 +627,6 @@ export function buildComposerPluginsFixture(seed = 20261207): InstalledGhost[] {
   });
 }
 
-/** Mutate one plugin's tool metadata without changing any plugin icon (tests `iconRefs` reuse). */
 export function mutateComposerPlugins(ghosts: readonly InstalledGhost[], step: number): InstalledGhost[] {
   return ghosts.map((ghost, idx) => {
     if (idx !== 0) return ghost;
@@ -716,12 +649,6 @@ export interface FixtureRemoteResourcesBundle {
   botGroups: RemoteCollectionItem[];
 }
 
-/**
- * Deterministic multi-collection data for `maker:remote-resources:list`:
- *  - `plugins`: 8 plugin resources carrying deterministic ~93 KiB PNG avatars (~774 KiB decoded);
- *  - `teammates`: 18 teammate resources with realistic localized status, activity & snooze metadata;
- *  - `bot-groups`: 12 group resources with member references & previews.
- */
 export function buildRemoteResourcesFixture(seed = 20261207): FixtureRemoteResourcesBundle {
   const random = createRandom(seed + 404);
   const plugins: RemoteCollectionItem[] = COMPOSER_PLUGIN_SPECS.slice(0, 8).map((spec, idx) => {
@@ -811,7 +738,6 @@ export function buildRemoteResourcesFixture(seed = 20261207): FixtureRemoteResou
   return { plugins, teammates, botGroups };
 }
 
-/** Mutate one item in `plugins` and one in `teammates` (simulating a single-item change between polls). */
 export function mutateRemoteResources(
   bundle: FixtureRemoteResourcesBundle,
   step: number,
@@ -845,7 +771,6 @@ export interface FixtureRemoteDesktopBundle {
   screens: RemoteLiveScreen[];
 }
 
-/** Deterministic `device-link:remote-desktop:v1` (`capabilities` & `screens`) fixture. */
 export function buildRemoteDesktopFixture(): FixtureRemoteDesktopBundle {
   return {
     capabilities: {
@@ -896,10 +821,6 @@ export interface FixtureModelCatalogBundle {
   capabilitiesByLocation: Record<string, Record<string, unknown>>;
 }
 
-/**
- * Deterministic `maker:model-catalog:read` fixture for concurrent background reads
- * (`locations` + per-source `maker:provider:list`, `maker:list-plugin-engines`, `maker:get-capabilities`).
- */
 export function buildModelCatalogFixture(seed = 20261207): FixtureModelCatalogBundle {
   const random = createRandom(seed + 505);
   const locations: ControlledModelLocation[] = [
@@ -990,10 +911,6 @@ export interface WeakNetFixtureBundle {
   modelCatalog: FixtureModelCatalogBundle;
 }
 
-/**
- * Complete deterministic non-empty fixture covering every high-traffic channel exposed
- * in the 2026-12-07 in-flight weak-network log analysis.
- */
 export function buildWeakNetFixture(seed = 20261207): WeakNetFixtureBundle {
   return {
     scheduleIndex: buildScheduleSidebarIndexFixture(seed),

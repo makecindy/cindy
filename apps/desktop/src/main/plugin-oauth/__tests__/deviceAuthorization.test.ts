@@ -155,7 +155,7 @@ describe('private device authorization', () => {
     expect(finished).toBe(false);
     expect(h.cancel).not.toHaveBeenCalled();
     expect(JSON.stringify([wire, h.events])).not.toContain('synthetic-private-code');
-    h.card.finish(true); // The bound Node RPC has now verified its credential use.
+    h.card.finish(true);
     await expect(assisting).resolves.toEqual({ accepted: true });
     expect(h.cancel).not.toHaveBeenCalled();
     expect(h.bridge.pendingSnapshots()).toEqual([]);

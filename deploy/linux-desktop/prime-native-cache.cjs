@@ -1,6 +1,3 @@
-// Cache only locked native dependencies, before the cloud revision is applied.
-// Electron's own cache keys include source bytes, platform, arch, version and ABI;
-// the enclosing prepared Docker layer additionally binds the lock and toolchain.
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -10,8 +7,6 @@ const binaries = { 'better-sqlite3': 'build/Release/better_sqlite3.node', 'node-
 const sha = data => createHash('sha256').update(data).digest('hex');
 
 function clearMetadata(buildPath) {
-  // Do not accept Electron rebuild's ABI-only early return. Removing only the
-  // marker in the packaging copy forces its source/ABI cache lookup instead.
   for (const name of Object.keys(binaries))
     fs.rmSync(path.join(buildPath, 'node_modules', name, 'build/Release/.forge-meta'), { force: true });
 }
@@ -36,8 +31,6 @@ function verifyPackage(buildPath, electronVersion, arch, platform, cacheRoot = '
 }
 
 function restorePackage(buildPath, electronVersion, arch, platform, cacheRoot = '/workspace/native-cache') {
-  // Electron rebuild 4.2 caches file bytes, not modes. Restore only the two
-  // hash-verified build outputs, never source directories or user files.
   const files = verifiedBinaries(buildPath, electronVersion, arch, platform, cacheRoot);
   for (const { file, mode } of files) fs.chmodSync(file, mode);
   verifyPackage(buildPath, electronVersion, arch, platform, cacheRoot);
@@ -60,9 +53,6 @@ async function prime(source, output, electronVersion, rebuild) {
       fs.cpSync(folder, path.join(scratch, 'node_modules', name), { recursive: true, dereference: true });
     }
     fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ name: 'cloud-native-cache', version: '0.0.0', dependencies }));
-    // Physical copies protect the Node ABI dependencies used by the build tools.
-    // force=true disables useCache in electron-rebuild 4.2. Clear the copied
-    // marker instead, so only its source/ABI cache may avoid compilation.
     clearMetadata(scratch);
     await rebuild({ buildPath: scratch, electronVersion, arch: 'x64', force: false, buildFromSource: true,
       onlyModules: Object.keys(binaries), useCache: true, cachePath: path.join(output, 'rebuild') });
