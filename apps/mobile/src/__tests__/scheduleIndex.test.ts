@@ -41,6 +41,33 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it.each([false, true])('refreshes a stale history index at recovery before the event window ends (queued=%s)', async (queued) => {
+    vi.useFakeTimers();
+    resetScheduleIndexThrottleForTesting();
+    try {
+      const deviceId = 'recover-event-invalidated-history';
+      const listSidebarIndexRuns = vi.fn(async () => ({ runs: [] }));
+      const maker = { schedule: { list: async () => [], listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+      const load = () => loadSharedSessionScheduleIndex(deviceId, maker, undefined, { includeHistory: true });
+      await load();
+      await vi.advanceTimersByTimeAsync(1_000);
+      noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
+      const pending = queued ? load() : undefined;
+      expect(listSidebarIndexRuns).toHaveBeenCalledTimes(1);
+      const beforeRecovery = getScheduleIndexInvalidationVersion(deviceId, true);
+      invalidateScheduleIndexesAfterLinkRecovery(queued ? deviceId : undefined);
+      const refreshed = await load();
+      if (pending) expect(await pending).toBe(refreshed);
+      expect(getScheduleIndexInvalidationVersion(deviceId, true)).toBe(beforeRecovery + 1);
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[], []]);
+      await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+      expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
+    } finally {
+      resetScheduleIndexThrottleForTesting();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('clears transient recovery only for its own index (compact failed=%s)', async (compactFailed) => {
     resetScheduleIndexThrottleForTesting();
     const deviceId = 'split-recovery';

@@ -1364,8 +1364,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       },
       markAutomationTaskRead: async (targetDeviceId, session) => {
         const maker = createMobileMakerTransport({ deviceId: targetDeviceId, invoke });
-        if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source)) {
-          await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true);
+        const archived = session.status === 'archived';
+        if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source, archived)) {
+          await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true, { archived });
         }
         await maker.clearSessionAttention(session.id, 'explicit').catch((err: unknown) => {
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
