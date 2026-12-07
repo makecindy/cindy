@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InlineQueueSection, type InlineQueueSectionProps } from '@/session/InlineQueueSection';
+import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import type { InputProjection } from '@/session/types';
 import { i18n } from '@/i18n';
 
@@ -39,7 +40,7 @@ beforeEach(() => {
   host = document.createElement('div'); root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
-const projection = { error: 'Usage limit', errorRetryText: 'Try again', queuePaused: true, pendingQueue: [], steeringQueueClientIds: [], queueEditLocks: [], queueInteractionLocks: [] } as InputProjection;
+const projection = { ...EMPTY_INPUT_PROJECTION, error: 'Usage limit', errorRetryText: 'Try again', queuePaused: true } as InputProjection;
 async function show(props: Partial<InlineQueueSectionProps> = {}) {
   await act(async () => root.render(<InlineQueueSection
     projection={projection}
