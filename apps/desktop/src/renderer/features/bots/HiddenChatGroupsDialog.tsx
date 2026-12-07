@@ -59,7 +59,7 @@ export function HiddenChatGroupsDialog({ onClose }: { onClose(): void }) {
     <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-        <Dialog.Content aria-describedby={undefined} className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(460px,calc(100vw-32px))] flex-col gap-4 p-5 outline-none">
+        <Dialog.Content onPointerDownOutside={event => event.preventDefault()} aria-describedby={undefined} className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(460px,calc(100vw-32px))] flex-col gap-4 p-5 outline-none">
           <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t('bots.groupChat.lifecycle.hiddenGroups')}</Dialog.Title>
           {error && <p role="alert" className="text-13 text-[var(--error-fg)]">{t(chatErrorKey(error))}</p>}
           {busy && <p role="status" className="text-13 text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</p>}
