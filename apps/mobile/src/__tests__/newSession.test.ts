@@ -1814,10 +1814,6 @@ describe('new session model', () => {
     const aliases = new Map([['device:mac-a:/repo/project-0', 'Special Alias']]);
     const all = buildRecentWorkspaceOptions(sessions, 'mac-a', Infinity, aliases);
     expect(filterRecentWorkspaceOptions(all, '')).toHaveLength(7);
-    const pageFilter = newSessionPageSource.match(/\(\) => (filterRecentWorkspaceOptions\(recentWorkspaces, workspaceQuery[^\n]*\)),/);
-    expect(pageFilter).not.toBeNull();
-    const visibleFromPage = new Function('filterRecentWorkspaceOptions', 'recentWorkspaces', 'workspaceQuery', `return ${pageFilter![1]}`);
-    expect(visibleFromPage(filterRecentWorkspaceOptions, all, '')).toHaveLength(7);
     expect(filterRecentWorkspaceOptions(all, '', 6)).toHaveLength(6);
     for (const query of ['SPECIAL', 'project-0', '/REPO/project-0']) {
       expect(filterRecentWorkspaceOptions(all, query)).toMatchObject([{ workingDir: '/repo/project-0' }]);

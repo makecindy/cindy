@@ -604,7 +604,7 @@ export default function NewRemoteSessionScreen() {
   );
 }
 
-function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
+export function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
