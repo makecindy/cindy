@@ -1,7 +1,7 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
-import type { DurableHistoryAnchor, DurableOutboxRecord } from './durableOutbox';
+import { isOutboxHostTimelineRow, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
 import { remoteMessageCompletesTurn } from './messageNormalize';
 import { pendingSendBubbleText } from './pendingSendItems';
 
@@ -66,6 +66,7 @@ export interface OptimisticUserMessage {
   firstInSession?: true;
   /** Newest host-domain `createdAt` visible before this idle send. */
   afterCreatedAt?: string;
+  usesTimelineAnchor?: true;
 }
 
 /**
@@ -118,6 +119,7 @@ export function mergeAnchoredOutboxOptimisticUsers(
         content: { text: record.item.text },
       },
       precedingClientIds: new Set(timelineAnchor?.precedingClientIds ?? []),
+      ...(timelineAnchor ? { usesTimelineAnchor: true as const } : {}),
       ...(record.historyAnchor ? { historyAnchor: record.historyAnchor } : {}),
       ...(timelineAnchor?.firstInSession ? { firstInSession: true as const } : {}),
       ...(timelineAnchor?.afterCreatedAt ? { afterCreatedAt: timelineAnchor.afterCreatedAt } : {}),
@@ -156,10 +158,6 @@ export function appendOptimisticUserMessage(
   }];
 }
 
-function isLocalSystemRow(row: Pick<RemoteMessage, 'id' | 'clientId'>): boolean {
-  return row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-');
-}
-
 /** Preserve observation order; device clocks are not ordering evidence. */
 export function projectOptimisticUserMessages(
   messages: readonly RemoteMessage[],
@@ -167,12 +165,15 @@ export function projectOptimisticUserMessages(
 ): readonly RemoteMessage[] {
   if (optimistic.length === 0) return messages;
   const result = [...messages];
+  const syntheticRows = new Set<RemoteMessage>();
   let minAnchoredIndex = 0;
   for (let index = 0; index < optimistic.length; index++) {
     const entry = optimistic[index];
     const nextSend = optimistic[index + 1];
     const echo = result.findIndex((message) => message.clientId === entry.message.clientId);
     const message = echo < 0 ? entry.message : result.splice(echo, 1)[0];
+    if (echo >= 0 && echo < minAnchoredIndex) minAnchoredIndex--;
+    if (echo < 0 && !entry.historyAnchor) syntheticRows.add(message);
 
     if (entry.historyAnchor) {
       const anchorMs = Date.parse(entry.historyAnchor.createdAt);
@@ -181,7 +182,7 @@ export function projectOptimisticUserMessages(
       if (Number.isFinite(anchorMs)) {
         for (let i = minAnchoredIndex; i < result.length; i++) {
           const row = result[i];
-          if (isLocalSystemRow(row)) continue;
+          if (syntheticRows.has(row) || !isOutboxHostTimelineRow(row)) continue;
           const rowMs = Date.parse(row.createdAt);
           if (!Number.isFinite(rowMs)) continue;
           const rowid = typeof row.rowid === 'number' && Number.isFinite(row.rowid) ? row.rowid : undefined;
@@ -207,23 +208,26 @@ export function projectOptimisticUserMessages(
 
     const afterMs = entry.afterCreatedAt ? Date.parse(entry.afterCreatedAt) : NaN;
     const hasAfterMs = Number.isFinite(afterMs);
-    let after = entry.afterCreatedAt !== undefined ? minAnchoredIndex - 1 : -1;
+    const anchored = entry.afterCreatedAt !== undefined || entry.usesTimelineAnchor === true;
+    let after = anchored ? minAnchoredIndex - 1 : -1;
     let matchedId = false;
     let hasComparableHostRow = false;
     for (let i = 0; i < result.length; i++) {
-      if (entry.precedingClientIds.has(result[i].clientId)) {
+      const row = result[i];
+      const hostRow = anchored && !syntheticRows.has(row) && isOutboxHostTimelineRow(row);
+      if ((!anchored || hostRow) && entry.precedingClientIds.has(row.clientId)) {
         after = Math.max(after, i);
         matchedId = true;
       }
-      if (hasAfterMs && !isLocalSystemRow(result[i])) {
-        const rowMs = Date.parse(result[i].createdAt);
+      if (hasAfterMs && hostRow) {
+        const rowMs = Date.parse(row.createdAt);
         if (Number.isFinite(rowMs)) {
           hasComparableHostRow = true;
           if (rowMs <= afterMs) after = Math.max(after, i);
         }
       }
     }
-    if (hasAfterMs && !matchedId && !hasComparableHostRow) {
+    if (anchored && !matchedId && !hasComparableHostRow) {
       result.push(message);
       minAnchoredIndex = result.length;
       continue;
@@ -234,11 +238,10 @@ export function projectOptimisticUserMessages(
     // even when this row already has a DB echo and no reply has arrived yet.
     while (result[after + 1]?.role === 'agent_switch'
       && (!nextSend || nextSend.precedingClientIds.has(result[after + 1].clientId))) after++;
-    const insertAt = entry.afterCreatedAt !== undefined
-      ? Math.max(minAnchoredIndex, after + 1)
-      : after + 1;
+    const insertAt = after + 1;
     result.splice(insertAt, 0, message);
-    if (entry.afterCreatedAt !== undefined) minAnchoredIndex = insertAt + 1;
+    if (anchored) minAnchoredIndex = insertAt + 1;
+    else if (insertAt < minAnchoredIndex) minAnchoredIndex++;
   }
   return result;
 }

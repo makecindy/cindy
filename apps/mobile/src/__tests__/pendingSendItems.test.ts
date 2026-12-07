@@ -25,7 +25,7 @@ import {
   pendingSendPreparationKey,
   type MobilePendingSendActions,
 } from '@/session/pendingSendItems';
-import type { MobileOutboxDisplayItem } from '@/session/sessionOutbox';
+import { buildOutboxItem, type MobileOutboxDisplayItem } from '@/session/sessionOutbox';
 import type { QueuedRemoteMessage, RemoteMessage } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
@@ -412,6 +412,52 @@ describe('reply before user echo', () => {
       'message-u0',
       'message-u1',
     ]);
+  });
+
+  it.each(['2020-01-01', '2030-01-01'])('keeps reopened sends in order when the phone clock is %s', (clock) => {
+    const reply = row('reply', 'assistant', 4);
+    const laterReply = row('later-reply', 'assistant', 6);
+    const next = queued('next');
+    next.chatMessage.createdAt = new Date(clock).toISOString();
+    const current = appendOptimisticUserMessage([], [reply], next, sessionId);
+    const records: DurableOutboxRecord[] = ['earlier', 'follow-up'].map((clientId, index) => ({
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: Date.parse(clock) + index, state: 'host-owned', uploads: [],
+      item: buildOutboxItem({ clientId, sessionId, text: clientId, permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+      timelineAnchor: { afterCreatedAt: index === 0 ? row('older-reply', 'assistant', 2).createdAt : reply.createdAt },
+    }));
+    const slots = mergeAnchoredOutboxOptimisticUsers(current, records, sessionId, NO_IDS, NO_IDS);
+    expect(projectOptimisticUserMessages([reply, laterReply], slots).map((message) => message.clientId))
+      .toEqual(['earlier', 'reply', 'follow-up', 'next', 'later-reply']);
+  });
+
+  it('does not let an old captured local card or streaming row pull a send past its reply', () => {
+    const previous = row('previous', 'assistant', 1);
+    const reply = row('reply', 'assistant', 3);
+    const card = row('mobile-system-help', 'system', 8);
+    const stream = { ...row('live', 'assistant', 9), agentMeta: { isStreaming: true } };
+    const anchor = { precedingClientIds: [previous.clientId, card.clientId, stream.clientId], afterCreatedAt: previous.createdAt };
+    const source = [previous, reply, card, stream];
+    const slot = { message: row('sent', 'user', 2), precedingClientIds: new Set(anchor.precedingClientIds), afterCreatedAt: anchor.afterCreatedAt };
+    expect(projectOptimisticUserMessages(source, [slot]).map((message) => message.clientId))
+      .toEqual(['previous', 'sent', 'reply', 'mobile-system-help', 'live']);
+    const rendered = source.flatMap((message) => buildMobileMessageRenderItems([message]));
+    const pending = build({ outbox: [outboxItem('sent', { deliveryAccepted: true, dispatching: true, timelineAnchor: anchor })] });
+    const merged = mergePendingSendItems(rendered, pending, NO_IDS);
+    expect(merged.indexOf(pending[0])).toBe(1);
+  });
+
+  it('moves the host anchor cursor back when the next send removes an echo ahead of it', () => {
+    const first = { ...row('first', 'user', 2), rowid: 3 };
+    const next = { ...row('next', 'user', 3), rowid: 4 };
+    const slots = [first, next].map((message) => ({
+      message,
+      precedingClientIds: NO_IDS,
+      historyAnchor: { createdAt: message.createdAt, rowid: message.rowid },
+    }));
+    const staleEcho = { ...next, createdAt: row('stale-time', 'user', 0).createdAt };
+    const projected = projectOptimisticUserMessages([staleEcho, row('previous', 'assistant', 1), row('reply', 'assistant', 4)], slots);
+    expect(projected.map((message) => message.clientId)).toEqual(['previous', 'first', 'next', 'reply']);
+    expect(projected[2]).toBe(staleEcho);
   });
 
   it('orders confirmed outbox items by host historyAnchor (createdAt, rowid) and preserves fork_origin', () => {

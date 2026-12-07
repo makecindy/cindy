@@ -32,6 +32,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
+import { isOutboxHostTimelineRow } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -187,13 +188,6 @@ export function appendPendingSendItems<T extends { key: string }>(
   return remaining.length === 0 ? rendered : [...rendered, ...remaining];
 }
 
-function isLocalSystemRenderItem(item: MobileMessageRenderItem | undefined): boolean {
-  return item?.type === 'message' && (
-    item.message.source.id.startsWith('mobile-system-')
-    || item.message.source.clientId.startsWith('mobile-system-')
-  );
-}
-
 function isAgentSwitchRenderItem(item: MobileMessageRenderItem | undefined): boolean {
   return item?.type === 'message' && item.message.source.role === 'agent_switch';
 }
@@ -201,9 +195,8 @@ function isAgentSwitchRenderItem(item: MobileMessageRenderItem | undefined): boo
 function renderItemHostTimeMs(item: MobileMessageRenderItem): number {
   switch (item.type) {
     case 'message':
-      return isLocalSystemRenderItem(item) ? NaN : Date.parse(item.message.source.createdAt ?? '');
     case 'thinking':
-      return Date.parse(item.message.source.createdAt ?? '');
+      return isOutboxHostTimelineRow(item.message.source) ? Date.parse(item.message.source.createdAt) : NaN;
     case 'tool_group':
     case 'tool_media':
       return Date.parse(item.tools[0]?.source.createdAt ?? '');
@@ -256,8 +249,8 @@ function renderItemMatchesClientIds(
   switch (item.type) {
     case 'message':
     case 'thinking':
-      return targets.has(item.message.source.clientId)
-        || (item.type === 'message' && item.collapsedClientIds?.some((id) => targets.has(id)) === true);
+      return isOutboxHostTimelineRow(item.message.source) && (targets.has(item.message.source.clientId)
+        || (item.type === 'message' && item.collapsedClientIds?.some((id) => targets.has(id)) === true));
     case 'tool_group':
     case 'tool_media':
       return item.tools.some((tool) => targets.has(tool.source.clientId));
@@ -271,7 +264,7 @@ function renderItemMatchesClientIds(
       return (item.sourceClientId ? targets.has(item.sourceClientId) : false)
         || item.childItems.some((child) => renderItemMatchesClientIds(child, targets));
     case 'pending_send':
-      return targets.has(item.clientId);
+      return Boolean(item.historyAnchor) && targets.has(item.clientId);
     default:
       return false;
   }

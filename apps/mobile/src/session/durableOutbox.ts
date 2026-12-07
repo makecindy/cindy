@@ -72,6 +72,13 @@ export function isDurableOutboxTimelineAnchor(value: unknown): value is DurableO
   );
 }
 
+export function isOutboxHostTimelineRow(row: Pick<RemoteMessage, 'id' | 'clientId' | 'agentMeta'>): boolean {
+  return !row.id.startsWith('mobile-system-')
+    && !row.clientId.startsWith('mobile-system-')
+    && row.agentMeta?.isStreaming !== true
+    && row.agentMeta?.streaming !== true;
+}
+
 /** Capture a clock-skew-free send boundary for idle sends; busy follow-ups stay at the tail until history confirms. */
 export function captureOutboxTimelineAnchor(input: {
   busy: boolean;
@@ -95,12 +102,8 @@ export function captureOutboxTimelineAnchor(input: {
     afterCreatedAt = iso ?? new Date(ms).toISOString();
   };
   const considerRow = (row: Pick<RemoteMessage, 'id' | 'clientId' | 'createdAt' | 'agentMeta'>) => {
+    if (!isOutboxHostTimelineRow(row)) return;
     pushId(row.clientId);
-    if (
-      row.id.startsWith('mobile-system-')
-      || row.clientId.startsWith('mobile-system-')
-      || row.agentMeta?.isStreaming === true
-    ) return;
     considerHostTime(row.createdAt);
   };
   const snapshot = input.historySnapshot;

@@ -1371,7 +1371,7 @@ describe("durable mobile outbox ownership", () => {
         { id: 'm2', clientId: 'c2', createdAt: '2030-01-01T00:00:02.000Z', agentMeta: { isStreaming: true } },
       ],
     })).toEqual({
-      precedingClientIds: ['c1', 'mobile-system-1', 'c2'],
+      precedingClientIds: ['c1'],
       afterCreatedAt: '2026-09-12T00:00:01.000Z',
     });
     expect(isDurableOutboxTimelineAnchor({})).toBe(false);
