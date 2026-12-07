@@ -1,3 +1,4 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 /**
  * 首页伙伴段的一行（伙伴与群聊共用，对齐任务行的几何）：固定 78 高；44 头像距左 16，文字列从 72 开始，
@@ -8,7 +9,7 @@ import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
  */
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
@@ -57,15 +58,17 @@ export function CompanionListRow({
   const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
   const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
   const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
-  return <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
+  const hasInlineSuffix = Boolean(titleBadge || device);
+  const fillsTitleRow = !titleBadge || Boolean(device);
+  return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+    disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => pressed && !disabled && styles.pressed} testID={testID}>
     <View style={styles.avatar}>{avatar}</View>
     <View style={[styles.body, !last && styles.divider]}>
       <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={styles.title}>{title}</Text>
+        <Text numberOfLines={1} style={[styles.title, !hasInlineSuffix && styles.titleFill]}>{title}</Text>
         {titleBadge}
-        {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
-        <View style={styles.spacer} />
+        {device ? <Text numberOfLines={1} style={[styles.device, styles.deviceFill]}>{`· ${device}`}</Text> : null}
+        <View style={fillsTitleRow ? styles.trailingGap : styles.spacer} />
         <View style={styles.trailing}>
           {trailing.kind === 'working'
             ? <SessionRightSpinner testID="companion.row.working" />
@@ -86,7 +89,7 @@ export function CompanionListRow({
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
     </View>
-  </Pressable>;
+  </HomeReadingRow>;
 }
 
 function CompanionTime({ iso }: { iso: string }) {
@@ -115,9 +118,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
   // Home list rhythm exception (mobile guide §3): 18/28 title, 15/26 preview, 13/22 metadata.
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },
+  // Fill remaining width when no inline badge/device suffix follows, avoiding zero-slack intrinsic truncation on Android Fabric.
+  titleFill: { flex: 1, minWidth: 0 },
   // Aligned to the title line (alignment exception): the name keeps its width, the computer name truncates first.
   device: { flexShrink: 3, color: colors.textTertiary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.regular },
+  deviceFill: { flexGrow: 1, minWidth: 0 },
   spacer: { flexGrow: 1, minWidth: spacing.sm },
+  trailingGap: { width: spacing.sm },
   trailing: { minWidth: COMPANION_ROW_DOT_SIZE, alignItems: 'flex-end', justifyContent: 'center' },
   time: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.regular, fontVariant: ['tabular-nums'] },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, height: lineHeight.subtitle },

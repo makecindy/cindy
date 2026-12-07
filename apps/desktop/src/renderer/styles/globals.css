@@ -423,6 +423,13 @@ html:lang(ko) {
 .cm-editor .cm-content {
   caret-color: var(--caret-accent) !important;
 }
+/* FileBodyView 展示右上角常驻大纲切换按钮（top: 14px, h: 24px → 底边 38px）时，
+   不分宿主（文档模式窄容器 / 右侧边栏紧凑态）统一为首行预留顶部内边距（48px），
+   避免按钮遮挡首行尾部或拦截点击。 */
+[data-outline-toggle='true'] .cm-editor .cm-content,
+.rsb-fbody-compact [data-outline-toggle='true'] .cm-editor .cm-content {
+  padding-top: var(--space-12) !important;
+}
 .cm-editor .cm-cursor,
 .cm-editor .cm-dropCursor {
   border-left-color: var(--caret-accent) !important;
@@ -1694,7 +1701,7 @@ body.resizing-pane [data-ghost-webview] {
   color: #f5c27a;
 }
 
-/* 选了「像素猫」时状态文字末尾的省略号:三个点像素风依次小跳 2px(steps,无补间),
+/* 选了「像素猫」或「点阵」时状态文字末尾的省略号:三个点像素风依次小跳 2px(steps,无补间),
    只动 transform。 */
 .status-dots-hop > i {
   display: inline-block;
@@ -3976,6 +3983,12 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
   to {
     transform: translate(-50%, -50%);
   }
+}
+/* Radix DismissableLayer locks outside pointer input through body.style.pointerEvents.
+   Body-portaled toasts stay visible, but their pointer-events-auto panels must not
+   override that lock (or a toast action would run and dismiss the dialog). */
+body[style*='pointer-events: none'] > [data-toast-container] * {
+  pointer-events: none;
 }
 @layer components {
   .mcp-app-fullscreen [data-exit-fullscreen] {

@@ -168,6 +168,9 @@ vi.mock('@/session/UnifiedModelPickerView', () => ({
     return createElement('div', { 'data-testid': 'mock-picker-view', 'data-visible': String(props.visible) });
   },
 }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({ status: 'online', connectionEpoch: 1 }),
+}));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({
   useMobileMakerTransport: () => ({
     getModelPricing: () => {

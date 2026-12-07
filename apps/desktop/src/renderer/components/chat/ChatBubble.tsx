@@ -3,8 +3,8 @@ import { cn } from '@/lib/utils';
 import { CHAT_BODY_CLASS } from './chatChrome';
 import './ChatBubble.css';
 
-/** Shared by group messages and the private task runtime, including their thread replies. */
-export const CHAT_BUBBLE_COLUMN_CLASS = 'chat-bubble-column max-w-[min(720px,calc(100%-var(--chat-bubble-gutter,120px)))]';
+/** Leave 14% of the message row free, with room for the side toolbar until it moves inline. */
+export const CHAT_BUBBLE_COLUMN_CLASS = 'chat-bubble-column max-w-[calc(100%-var(--chat-bubble-gutter,max(14%,120px)))]';
 
 export function ChatBubble({ speaker = 'assistant', bare = false, className, ...props }: ComponentProps<'div'> & {
   speaker?: 'assistant' | 'user';

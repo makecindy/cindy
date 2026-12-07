@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useRemoteComposerGhosts } from '../useRemoteComposerGhosts';
+import {
+  __resetRemoteComposerGhostsCacheForTests,
+  useRemoteComposerGhosts,
+} from '../useRemoteComposerGhosts';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
@@ -217,5 +220,49 @@ describe('remote composer plugins', () => {
     rerender({ device: undefined });
     rerender({ device: sharedTaskHostPeer('task', 'host') });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('hydrates persisted plugin icons before the first remote catalog read and persists new icons', async () => {
+    __resetRemoteComposerGhostsCacheForTests();
+    const refCached = 'c'.repeat(32);
+    const refNew = 'd'.repeat(32);
+    const cachedDataUrl = 'data:image/png;base64,CC==';
+    const newDataUrl = 'data:image/png;base64,DD==';
+    const getPluginIcons = vi.fn(async () => ({
+      refs: [refCached],
+      icons: { [refCached]: cachedDataUrl },
+    }));
+    const putPluginIcons = vi.fn(async () => ({ ok: true as const }));
+    Object.assign(window, {
+      electronAPI: {
+        deviceLink: {
+          invoke,
+          onRemotePush: (listener: typeof pushListener) => {
+            pushListener = listener;
+            return () => {};
+          },
+          mirrorCache: { getPluginIcons, putPluginIcons },
+        },
+      },
+    });
+    invoke.mockResolvedValueOnce([
+      { manifest: { id: 'cached-plug', name: 'Cached' }, enabled: true, iconRef: refCached },
+      { manifest: { id: 'new-plug', name: 'New' }, enabled: true, iconRef: refNew, iconDataUrl: newDataUrl },
+    ]);
+
+    const { result } = renderHook(() => useRemoteComposerGhosts('persisted-dev', '/repo', false, 0));
+    await waitFor(() => expect(result.current.ghosts).toHaveLength(2));
+    expect(getPluginIcons).toHaveBeenCalledExactlyOnceWith('persisted-dev');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('persisted-dev', 'ghosts:composer-list', [
+      '/repo',
+      { iconRefs: 1, knownIcons: [refCached] },
+    ]);
+    expect(result.current.ghosts[0]?.iconDataUrl).toBe(cachedDataUrl);
+    expect(result.current.ghosts[1]?.iconDataUrl).toBe(newDataUrl);
+    expect(putPluginIcons).toHaveBeenCalledWith(
+      'persisted-dev',
+      [refCached, refNew],
+      { [refNew]: newDataUrl },
+    );
   });
 });

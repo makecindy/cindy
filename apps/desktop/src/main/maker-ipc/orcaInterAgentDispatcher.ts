@@ -70,6 +70,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   workerId?: string;
   /** Persisted by the remote report owner before handoff; never taken from tool arguments. */
   reportClientId?: string;
+  /** Host-created identity shared by both attempts of a batch first task. */
+  initialTaskClientId?: string;
   /** Optional explicit anchor message clientId in the sender session (UI navigation hint only). */
   senderMessageClientId?: string;
   /** Nonterminal host notice. Retain it under its stable ID while the assignment is current. */
@@ -390,7 +392,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       };
     }
 
-    const clientId = params.reportClientId ?? deps.createId();
+    const clientId = params.initialTaskClientId ?? params.reportClientId ?? deps.createId();
     // worker 回报的前缀要带发件 worker 的 role,需要反查;只查一次,文本与来源标签共用。
     let workerRolePromise: Promise<string | undefined> | undefined;
     const resolveRole = (): Promise<string | undefined> =>
@@ -985,23 +987,26 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
 
   return {
     dispatchOrEnqueueOrcaInterAgentMessage: async (params) => {
-      // Only a host-owned durable report uses this proof to clear its recovery
-      // intent. Preparation failures are safe; invoking any delivery boundary
-      // makes the result unknown until that boundary explicitly rejects it.
+      // Durable reports and batch first tasks distinguish a preparation failure
+      // from losing a receipt after a queue or adapter has seen the input.
       const deliveryAttempt = { started: false };
       try {
         const result = await dispatchOrEnqueueOrcaInterAgentMessage(params, deliveryAttempt);
+        if (params.initialTaskClientId && !deliveryAttempt.started && !result.ok && result.dispatchOutcome.kind === 'host-send') {
+          return { ...result, dispatchOutcome: { ...result.dispatchOutcome, rejectedBeforeDispatch: true } };
+        }
         return params.reportClientId && !result.ok && !deliveryAttempt.started
           ? { ...result, reportRejected: true }
           : result;
       } catch (error) {
         // Preserve the existing exception contract for ordinary messages and
         // uncertain queue writes. Neither can manufacture a rejection receipt.
-        if (!params.reportClientId || deliveryAttempt.started) throw error;
+        if ((!params.reportClientId && !params.initialTaskClientId) || deliveryAttempt.started) throw error;
         return {
           ok: false,
-          reportRejected: true,
+          ...(params.reportClientId ? { reportRejected: true as const } : {}),
           dispatchOutcome: {
+            ...(params.initialTaskClientId ? { rejectedBeforeDispatch: true as const } : {}),
             ...createHostSendFailure('SEND_FAILED', error instanceof Error ? error.message : String(error)),
             source: params.meta.source,
             context: params.meta.context,

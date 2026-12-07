@@ -8,6 +8,7 @@ import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
 import type { PluginMarketInstallResult, PluginMarketItem } from '../../../shared/pluginMarket';
 import { createRemotePluginAgent } from '../../mcp-integrations/remotePluginAgent';
 import { executePluginSettings } from '../agentPluginManagement';
+import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from '../agentPluginUninstall';
 import { GhostPipeDispatcher } from '../pipeDispatcher';
 
 vi.mock('node:timers/promises', async (load) => ({
@@ -19,6 +20,25 @@ function operationIdFrom(result: Record<string, unknown>): string {
   if (typeof result.operation_id !== 'string') throw new Error('Expected a remote operation ID');
   return result.operation_id;
 }
+
+// D6/D7: a same-account controller reads the existing local projection. A
+// shared-task guest never gets to read it, and controller revocation fences mute.
+it('binds task recommendations and muting to the current owner controller', async () => {
+  const f = fixture();
+  const batch = { taskId: 'task', messageClientId: 'accepted', items: [
+    { pluginId: 'fixture', releaseId: 'release', name: 'Fixture' },
+  ] };
+  f.deps.market.taskRecommendations = vi.fn(() => batch);
+  f.deps.market.muteTaskRecommendation = vi.fn(async (_task, _id, assertCurrent) => { assertCurrent(); });
+  expect(await f.invoke('task-recommendations', { taskId: 'task' })).toEqual(batch);
+  await f.invoke('mute-task-recommendation', { taskId: 'task', pluginId: 'fixture' });
+  expect(f.deps.market.muteTaskRecommendation).toHaveBeenCalledOnce();
+  await expect(f.invoke('task-recommendations', { taskId: 'task' }, sharedTaskGuestPeer('task', 'member', 'device'))).rejects.toThrow();
+  f.revoke('desktop-a');
+  await expect(f.invoke('mute-task-recommendation', { taskId: 'task', pluginId: 'fixture' })).rejects.toThrow();
+  expect(f.deps.market.muteTaskRecommendation).toHaveBeenCalledTimes(1);
+  expect(f.deps.market.taskRecommendations).toHaveBeenCalledTimes(1);
+});
 
 function fixture() {
   let owner = 'owner-a',
@@ -119,6 +139,100 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+describe('remote Agent uninstall', () => {
+  function uninstallFixture() {
+    const f = fixture();
+    f.deps.prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
+      f.deps.list,
+      ghost => bindAgentPluginUninstall(ghost, id => f.ghosts.find(item => installedGhostStoragePart(item) === id),
+        f.deps.uninstall),
+    );
+    let loseAnswer = false;
+    const transport = vi.fn<Parameters<typeof createRemotePluginAgent>[0]['invoke']>(async (device, _channel, args, guards) => {
+      expect(device).toBe('desktop-b');
+      const request = parseRemoteActionInvokeRequest(args[0]);
+      if (!request) throw new Error('Invalid device request');
+      guards.preSend();
+      guards.beforeDispatch?.();
+      const result = await f.service.invoke('desktop-a', request);
+      if (loseAnswer && request.actionId === 'management:answer') {
+        const error = new DeviceLinkError('INVOKE_TIMEOUT', 'response lost');
+        error.inFlight = true;
+        throw error;
+      }
+      return { ok: true, result: structuredClone(result) };
+    });
+    const remote = createRemotePluginAgent({ device: 'desktop-b', assertCurrent: () => {}, invoke: transport });
+    return { ...f, remote, transport, loseAnswer: () => { loseAnswer = true; } };
+  }
+
+  it('returns exact candidates and refuses a protected or absent installation before asking', async () => {
+    const f = uninstallFixture();
+    f.ghosts[0].builtin = true;
+    const confirm = vi.fn(async () => true);
+    await expect(f.remote.uninstall({ ghostId: 'weather' }, confirm)).resolves.toMatchObject({
+      ok: false, errorCode: 'GHOST_AMBIGUOUS',
+      candidates: [{ namespace: null, instance_id: 'weather' }, { namespace: 'org-acme', instance_id: '_ns__org-acme__weather' }],
+    });
+    await expect(f.remote.uninstall({ ghostId: 'weather', namespace: null }, confirm))
+      .resolves.toMatchObject({ ok: false, errorCode: 'GHOST_PROTECTED' });
+    await expect(f.remote.uninstall({ ghostId: 'weather', namespace: 'other' }, confirm))
+      .resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(f.deps.uninstall).not.toHaveBeenCalled();
+  });
+
+  it('negotiates support before sending any uninstall request to older targets', async () => {
+    const f = uninstallFixture();
+    delete f.deps.prepareAgentPluginUninstall;
+    const confirm = vi.fn(async () => true);
+    await expect(f.remote.uninstall({ ghostId: 'weather' }, confirm))
+      .resolves.toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(f.transport).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(f.deps.uninstall).not.toHaveBeenCalled();
+  });
+
+  it('waits for the bound confirmation and rejects a replacement at the same version', async () => {
+    const f = uninstallFixture();
+    const [root, org] = f.ghosts;
+    org.enabled = false;
+    const target = { ghostId: 'weather', instanceId: installedGhostStoragePart(org) };
+    const declined = await f.remote.uninstall(target, async (_signal, confirmed) => {
+      expect(confirmed).toMatchObject({ namespace: 'org-acme', installed_version: '1.0.0' });
+      expect(f.deps.uninstall).not.toHaveBeenCalled();
+      return false;
+    });
+    expect(declined).toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(f.ghosts).toEqual([root, org]);
+    const stale = await f.remote.uninstall(target, async () => {
+      org.approval = { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' };
+      return true;
+    });
+    expect(stale).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(f.ghosts).toEqual([root, org]);
+  });
+
+  it('recovers a committed uninstall from its original receipt after losing the answer response', async () => {
+    const f = uninstallFixture();
+    const [root, org] = f.ghosts;
+    const id = installedGhostStoragePart(org);
+    f.loseAnswer();
+    const reply = await f.remote.uninstall({ ghostId: 'weather', namespace: 'org-acme' }, async () => true);
+    expect(reply).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
+    const operationId = operationIdFrom(reply);
+    await f.service.drain();
+    expect(f.ghosts).toEqual([root]);
+    expect(f.deps.uninstall).toHaveBeenCalledExactlyOnceWith(id, ghostInstallApprovalToken(org.approval), expect.any(Function));
+    await expect(f.remote.inspectOperation(operationId)).resolves.toMatchObject({
+      ok: true, phase: 'succeeded', status: 'uninstalled', namespace: 'org-acme', instance_id: id,
+    });
+    await expect(f.invoke('operation', { operationId }, 'desktop-c')).rejects.toThrow();
+    expect(f.transport.mock.calls.flatMap(([, , args]) =>
+      parseRemoteActionInvokeRequest(args[0])?.actionId ?? [])).not.toContain('management:cancel');
+  });
 });
 
 it('routes a declared setting to the exact remote instance and reads back the applied value', async () => {

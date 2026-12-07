@@ -2435,7 +2435,7 @@ describe('maker SEND transaction', () => {
       readAutoSnapshotEnabled: () => true,
       getSessionContext: () => new Promise(() => {}),
       detectRepoRoot: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
       const vendor = vi.fn();
@@ -2468,7 +2468,7 @@ describe('maker SEND transaction', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt: () => intent,
       readAutoSnapshotEnabled: () => true, getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
-      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(), oneShot: vi.fn(),
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {

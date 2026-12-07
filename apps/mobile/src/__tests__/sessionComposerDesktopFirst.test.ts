@@ -453,7 +453,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);');
     expect(composerInputSource).toContain('ref={composerInputRef}');
     expect(composerInputSource).not.toContain('inputRef={composerInputRef}');
-    expect(sharedSource).toContain('ref={inputRef as never}');
+    expect(sharedSource).toContain('ref={setTextInputRef as never}');
     expect(source).toContain('ref={voiceDraftScrollRef}');
     expect(source).toContain('contentContainerStyle={[');
     expect(source).toContain('styles.voiceDraftOverlayContent');

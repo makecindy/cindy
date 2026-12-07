@@ -1,3 +1,4 @@
+import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 
@@ -18,7 +19,7 @@ import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
-import { pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
+import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
 import { ghostPermissionItems } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
@@ -31,6 +32,7 @@ import { releasePluginAppearance } from '../mcp-apps/appearance.js';
 import { checkGhostSecret } from './runtime/ghostSecretCheck.js';
 import { PluginDeviceSync } from './deviceSyncSlot.js';
 import { executePluginSettings, type AgentPluginOperation } from './agentPluginManagement.js';
+import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from './agentPluginUninstall.js';
 import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
 import { pluginAutomationAccount, type AutomationHostChoice } from '../device-link/pluginAutomationHost.desktop.js';
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
@@ -290,19 +292,21 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
   const manager = getGhostManager();
   const isCurrent = () => {
     const current = getActiveDataOwnerPushStamp();
-    const latest = findGhostForInstanceId(id);
+    if (isGhostBoundaryPending() || owner.dataOwnerId !== current.dataOwnerId ||
+      owner.ownerGeneration !== current.ownerGeneration || (!remote && (!target || target.isDestroyed()))) return false;
     try { remote?.assertCurrent(); } catch { return false; }
-    return (remote !== undefined || (target !== undefined && !target.isDestroyed())) && !isGhostBoundaryPending() && owner.dataOwnerId === current.dataOwnerId &&
-      owner.ownerGeneration === current.ownerGeneration && latest?.enabled === true &&
+    const latest = findGhostForInstanceId(id);
+    return latest?.enabled === true &&
       latest.approval.state === 'approved' && latest.approval.revision === revision;
   };
   let declined = false;
   const granted = await taskApprovalGate.request(`ui:${id}`, JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, revision]), explicit, async () => {
+    let declinedByUser = false;
     const confirm = remote ? async (request: Parameters<GhostInstallConsentPrompt>[0]) => {
       const accepted = await remote.prompt(request);
-      if (isCurrent()) declined = !accepted;
+      declinedByUser = !accepted;
       return accepted;
-    } : createWindowGhostInstallConsentPrompt(target!, confirmed => { declined = !confirmed; });
+    } : createWindowGhostInstallConsentPrompt(target!, confirmed => { declinedByUser = !confirmed; });
     const accepted = await confirm({
       installationSource: ghost.installationSource ?? { kind: 'unknown' }, trust: ghost.trust?.level, purpose: 'ui-capability', initiator: 'user', origin: 'local-file', facts: {
         kind: 'update', ghostId: id, name: ghost.manifest.name, version: ghost.manifest.version,
@@ -312,7 +316,15 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
     });
     if (!isCurrent()) return false;
     if (!accepted) {
-      if (declined) { declinePluginUiPrompt(id, ghost.manifest.version); broadcastGhostsChanged(manager.list(), false, { projectionOnly: true }); }
+      if (declinedByUser) {
+        await declinePluginUiPrompt(id, ghost.manifest.version, () => {
+          if (!isCurrent()) throwIpcError('PRECONDITION_FAILED', 'Plugin UI approval expired');
+        });
+        if (isCurrent()) {
+          declined = true;
+          broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+        }
+      }
       return false;
     }
     return manager.approveUiCapability(id, revision, isCurrent);
@@ -4430,7 +4442,14 @@ export function noteGhostSessionFocused(sessionId: string | null): void {
 const ghostSessionFocusByWebContents = new Map<number, string | null>();
 const ghostSessionFocusTrackedWebContents = new Set<number>();
 
-function noteGhostWindowSessionFocused(sender: WebContents, sessionId: string | null): void {
+export function noteHostDelegatedGhostWindowFocus(sender: WebContents, input: unknown): void {
+  ghostSessionFocusTracker.note(recordGhostWindowSessionFocus(sender, input));
+}
+
+function recordGhostWindowSessionFocus(sender: WebContents, input: unknown): string | null {
+  const sessionId = typeof input === 'string' && input.trim().length > 0 && input.trim().length <= 128
+    ? input.trim()
+    : null;
   // Renderer route reports are not an authorization source. They may only
   // pause a stale active mutation grant when the window family moves away;
   // retained Viewer grants require Main/Host confirmation or focus to become
@@ -4446,9 +4465,7 @@ function noteGhostWindowSessionFocused(sender: WebContents, sessionId: string | 
       });
     }
   }
-  // Keep forwarding same-id reports: the primary tracker may have cleared its
-  // raw-id dedupe marker after a transient resolution failure and needs a retry.
-  noteGhostSessionFocused(sessionId);
+  return sessionId;
 }
 
 function mainShellWindows(): BrowserWindow[] {
@@ -9889,6 +9906,17 @@ export async function uninstallGhostAndCleanup(
   });
 }
 
+export const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
+  () => availableGhostsIn(getGhostManager, { readOnly: true }),
+  ghost => {
+    const owner = getActiveDataOwnerPushStamp();
+    const physicalId = installedGhostPhysicalRelId(ghost);
+    const version = ghost.manifest.version;
+    return bindAgentPluginUninstall(ghost, findGhostForInstanceId, (id, approval, assertCurrent) =>
+      uninstallGhostAndCleanup(id, { assertCurrent, confirmed: { owner, physicalId, approval, version } }));
+  },
+);
+
 const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
   withCredentialMutation: (id, remove) => withActiveOwnerGhostOauthMutationLock(id, remove),
   publishedModels: () => publishedModelsStore(),
@@ -10275,7 +10303,10 @@ async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnap
 /** Lazy on purpose: git-context/ipc.ts -> scheduler-host -> script-capability-broker -> this module is a real import cycle. */
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
-export function registerGhostIpc(getHostComposerRead?: () => GhostComposerHostRead | undefined): void {
+export function registerGhostIpc(
+  getHostComposerRead?: () => GhostComposerHostRead | undefined,
+  { sessionFocusDelegated = false, hostClientMode = false } = {},
+): void {
   warmRuntimePluginSettings();
   registerGhostCardRemoteProvider((id) => {
     const ghost = findGhostForRemotePluginIdentity(availableGhosts(), id);
@@ -10386,6 +10417,7 @@ export function registerGhostIpc(getHostComposerRead?: () => GhostComposerHostRe
       }
     },
     agentOperation: executeAgentPluginOperation,
+    prepareAgentPluginUninstall,
     publication: {
       prepare: async (id, expected) => {
         const host = await import('../plugin-contributions/host.js');
@@ -10449,6 +10481,9 @@ export function registerGhostIpc(getHostComposerRead?: () => GhostComposerHostRe
       snapshot: legacy => requireRemotePluginManagementServices().market.snapshot(legacy),
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
+      taskRecommendations: taskId => requireRemotePluginManagementServices().market.taskRecommendations?.(taskId) ?? null,
+      muteTaskRecommendation: async (taskId, pluginId, assertCurrent) =>
+        requireRemotePluginManagementServices().market.muteTaskRecommendation?.(taskId, pluginId, assertCurrent),
       detail: id => requireRemotePluginManagementServices().market.detail(id),
       install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
         requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation),
@@ -11765,15 +11800,12 @@ export function registerGhostIpc(getHostComposerRead?: () => GhostComposerHostRe
     }
   });
 
-  // 会话切换上报(订阅槽①;renderer MainLayout 路由 effect 单向 send,无返回):
-  // 非法载荷按 null(切去非会话页)处理,去重与资格门都在 noteGhostSessionFocused 之后。
-  ipcMain.on('ghosts:session-focused', (event, sessionId: unknown) => {
-    if (!guardTrustedAppRendererIpcOnEvent(event, 'ghosts:session-focused')) return;
-    const normalizedSessionId =
-      typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
-        ? sessionId.trim()
-        : null;
-    noteGhostWindowSessionFocused(event.sender, normalizedSessionId);
+  registerEmbeddedGhostSessionFocus({
+    hostOwnsFocus: sessionFocusDelegated,
+    on: (channel, listener) => { ipcMain.on(channel, listener); },
+    admit: guardTrustedAppRendererIpcOnEvent,
+    record: recordGhostWindowSessionFocus,
+    dispatch: noteGhostSessionFocused,
   });
 
   ipcMain.handle('ghosts:task-archive-status', (event, id: unknown) => {
@@ -12764,10 +12796,11 @@ export function registerGhostIpc(getHostComposerRead?: () => GhostComposerHostRe
   ipcMain.handle('ghosts:defer-ui-prompt', (event, id: unknown, version: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof id !== 'string') throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
-    const ghost = findGhostForInstanceId(id);
+    const ghost = findInstalledGhostByInstanceId(availableGhostsIn(getGhostManager, { readOnly: true }), id);
     if (ghost?.approval.state === 'approved' && ghost.manifest.version === version) {
-      deferPluginUiPrompt(id, ghost.manifest.version);
-      broadcastGhostsChanged(getGhostManager().list(), false, { projectionOnly: true });
+      deferPluginUiPrompt(installedGhostStoragePart(ghost), ghost.manifest.version);
+      sendGhostTrustedWindowPush(GHOST_UI_PROMPTS_CHANGED, {});
+      if (!hostClientMode) notifyMobilePluginsChanged();
     }
   });
 
