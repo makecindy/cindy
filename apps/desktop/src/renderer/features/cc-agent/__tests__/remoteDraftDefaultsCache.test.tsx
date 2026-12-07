@@ -1,13 +1,19 @@
-import { nextRemoteDraftEngine, resetRemoteDraftEngineFollow } from '../remoteDraftEngineFollow';
 // @vitest-environment jsdom
+import { nextRemoteDraftEngine, resetRemoteDraftEngineFollow } from '../remoteDraftEngineFollow';
 import { useRemoteDraftDefaults, useRemoteDraftSelection, useRemoteDraftPush } from '../useRemoteDraftDefaults';
 import type { AgentKind, AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { ProviderView } from '@cindy/model-providers';
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { forgetRemoteDraftDefaults, getRemoteDraftDefaults, rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
+import {
+  forgetRemoteDraftDefaults,
+  getCachedRemoteSelectedAgentKind,
+  getRemoteDraftDefaults,
+  getRemoteDraftEngineConfirmation,
+  rememberRemoteDraftDefaults,
+} from '../remoteDraftDefaultsCache';
 
 // Unit regression: mount the production read/selection/push hooks, with only
 // the Electron transport replaced. Covers cache reuse and authoritative writes.
@@ -30,7 +36,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 beforeEach(() => setDataOwnerGeneration('cache-test'));
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
-function mount(deviceId = 'host', agent: AgentKind = 'codex', catalog: ProviderCatalog = {}) {
+function mount(deviceId = 'host', agent: AgentKind = 'codex', catalog: ProviderCatalog = {}, strictMode = false) {
   act(() => root?.unmount());
   let resolveRead!: (value: unknown) => void;
   let rejectRead!: (error: unknown) => void;
@@ -51,11 +57,92 @@ function mount(deviceId = 'host', agent: AgentKind = 'codex', catalog: ProviderC
   let state!: State;
   function Harness() { state = usePageDefaults(bindings); return null; }
   root = createRoot(document.createElement('div'));
-  const render = () => act(() => root!.render(createElement(Harness)));
+  const render = () => act(() => root!.render(strictMode ? createElement(StrictMode, null, createElement(Harness)) : createElement(Harness)));
   render();
-  return { bindings, render, invoke, resolveRead, rejectRead, reconnect: () => act(() => statusChanged({ status: 'online' })), push: (value: unknown) => act(() => push({ deviceId, channel: 'maker:new-maker-draft:changed', payload: { [agent === 'claude-code' ? 'claudeCode' : agent]: value } }, { dataOwnerId: getDataOwnerGeneration().dataOwnerId, ownerGeneration: getDataOwnerGeneration().generation })), get state() { return state; } };
+  return {
+    bindings, render, invoke, resolveRead, rejectRead,
+    reconnect: () => act(() => statusChanged({ status: 'online' })),
+    push: (value: unknown) => act(() => push({ deviceId, channel: 'maker:new-maker-draft:changed', payload: { [agent === 'claude-code' ? 'claudeCode' : agent]: value } }, { dataOwnerId: getDataOwnerGeneration().dataOwnerId, ownerGeneration: getDataOwnerGeneration().generation })),
+    pushAll: (payload: Record<string, unknown>) => act(() => push({ deviceId, channel: 'maker:new-maker-draft:changed', payload }, { dataOwnerId: getDataOwnerGeneration().dataOwnerId, ownerGeneration: getDataOwnerGeneration().generation })),
+    get state() { return state; },
+  };
 }
 const defaults = (model: string) => ({ model, modelChosenByUser: true, worktreeEnabled: false });
+
+it.each(['pull', 'null', 'push', 'unsupported'] as const)('reverts a stale preview and forgets the cached engine after %s confirms no engine', async (source) => {
+  resetRemoteDraftEngineFollow();
+  rememberRemoteDraftDefaults('host', 'pi', { ...defaults('chosen'), selectedAgentKind: 'codex' });
+  rememberRemoteDraftDefaults('host', 'codex', { ...defaults('chosen'), selectedAgentKind: 'codex' });
+  const page = mount('host', 'pi', {}, true);
+  const follow = (currentVendor: 'pi' | 'codex') => nextRemoteDraftEngine({
+    ownerId: getDataOwnerGeneration().dataOwnerId, deviceId: 'host', currentVendor,
+    defaultsReady: page.state.confirmedEngineRef.current !== null && !page.state.confirmedEngineRef.current.unpublished,
+    selectedAgentKind: page.state.confirmedEngineRef.current?.selectedAgentKind,
+    cachedSelectedAgentKind: getCachedRemoteSelectedAgentKind('host'),
+  });
+  expect(follow('pi')).toBe('codex');
+  page.bindings.capabilityAgentKind = 'codex';
+  page.render();
+  expect(follow('codex')).toBeNull();
+  if (source === 'push') {
+    page.pushAll({ claudeCode: defaults('new-choice'), codex: defaults('new-choice'), pi: defaults('new-choice') });
+    await act(async () => page.resolveRead({ ...defaults('chosen'), selectedAgentKind: 'codex' }));
+    expect(page.state.remoteDraftState.value?.model).toBe('new-choice');
+  }
+  else if (source === 'unsupported') await act(async () => page.rejectRead(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported')));
+  else await act(async () => page.resolveRead(source === 'null' ? null : defaults('new-choice')));
+  expect(follow('codex')).toBe('pi');
+  expect(getCachedRemoteSelectedAgentKind('host')).toBeUndefined();
+  expect(mount('host', 'pi').state.remoteDraftState).toEqual({ status: 'ready', value: defaults(source === 'push' ? 'new-choice' : 'chosen') });
+  resetRemoteDraftEngineFollow();
+});
+
+it.each(['empty pull', 'error', 'empty push', 'partial push'] as const)('does not confirm a missing engine from %s', async (source) => {
+  rememberRemoteDraftDefaults('host', 'codex', { ...defaults('chosen'), selectedAgentKind: 'codex' });
+  const page = mount();
+  if (source === 'empty pull') await act(async () => page.resolveRead({}));
+  else if (source === 'error') await act(async () => page.rejectRead(new Error('offline')));
+  else if (source === 'empty push') page.pushAll({ claudeCode: {}, codex: {}, pi: {} });
+  else {
+    page.pushAll({ pi: defaults('new-choice') });
+    expect(page.state.remoteDraftState.value?.model).toBe('chosen');
+    page.push(defaults('new-choice'));
+    expect(page.state.remoteDraftState.value?.model).toBe('new-choice');
+  }
+  expect(page.state.confirmedEngineRef.current).toEqual(source === 'empty pull'
+    ? { deviceId: 'host', selectedAgentKind: undefined, unpublished: true }
+    : null);
+  expect(getCachedRemoteSelectedAgentKind('host')).toBe('codex');
+  if (source === 'partial push') {
+    await act(async () => page.resolveRead(defaults('chosen')));
+    expect(page.state.confirmedEngine).toEqual({ deviceId: 'host', selectedAgentKind: undefined });
+    expect(getCachedRemoteSelectedAgentKind('host')).toBeUndefined();
+    expect(getRemoteDraftDefaults('host', 'codex')?.model).toBe('new-choice');
+  }
+});
+
+it('treats unpublished inline handoff and RPC results alike without holding defaults in loading', async () => {
+  rememberRemoteDraftDefaults('other', 'codex', { ...defaults('chosen'), selectedAgentKind: 'codex' });
+  const page = mount();
+  const inline = getRemoteDraftEngineConfirmation('other', {});
+  act(() => {
+    page.bindings.effectiveDeviceLinkDeviceId = 'other';
+    page.state.confirmedEngineRef.current = inline;
+    page.state.setConfirmedEngine(inline);
+    page.state.setRemoteDraftState({ status: 'ready', value: {} });
+    page.state.skipDefaultsRefetchRef.current = true;
+    page.render();
+  });
+  expect(page.state.confirmedEngineRef.current).toEqual({ deviceId: 'other', selectedAgentKind: undefined, unpublished: true });
+  expect(page.state.remoteDraftState.status).toBe('ready');
+  expect(getCachedRemoteSelectedAgentKind('other')).toBe('codex');
+  expect(page.invoke).toHaveBeenCalledTimes(1);
+  const rpc = mount('other');
+  await act(async () => rpc.resolveRead({}));
+  expect(rpc.state.confirmedEngine).toEqual(inline);
+  expect(rpc.state.remoteDraftState.status).toBe('ready');
+  expect(getCachedRemoteSelectedAgentKind('other')).toBe('codex');
+});
 
 it('reopens immediately with host defaults, refreshes in the background and preserves them on failure', async () => {
   const first = mount();
@@ -136,6 +223,8 @@ it('keeps initial errors retryable and does not remember an uninitialized host s
   expect(failed.state.remoteDraftState.status).toBe('error');
   const empty = mount();
   await act(async () => empty.resolveRead({}));
+  expect(empty.state.remoteDraftState).toEqual({ status: 'ready', value: {} });
+  expect(empty.state.confirmedEngine).toEqual({ deviceId: 'host', selectedAgentKind: undefined, unpublished: true });
   expect(getRemoteDraftDefaults('host', 'codex')).toBeUndefined();
   const legacy = mount();
   await act(async () => legacy.rejectRead(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported')));
@@ -199,4 +288,38 @@ it.each([
   page.bindings.providers = codexCatalog('manual');
   page.render();
   expect(page.state.dlSel?.model).toBe(after);
+});
+
+// 依据：进入已知使用其他引擎的被控电脑时，不能把错误引擎槽的缓存标成 ready 抢先渲染，
+// 同时推送到达应预热全部三个引擎槽，旧主机返回 CHANNEL_NOT_ALLOWED 时也应收敛 confirmedEngine。
+it('suppresses a wrong-vendor cached preview while engine follow is pending and warms all three vendor slots on push', async () => {
+  resetRemoteDraftEngineFollow();
+  rememberRemoteDraftDefaults('host', 'pi', { ...defaults('old-pi-model'), selectedAgentKind: 'codex' });
+  expect(getCachedRemoteSelectedAgentKind('host')).toBe('codex');
+
+  const page = mount('host', 'pi');
+  expect(page.state.remoteDraftState.status).toBe('loading');
+  expect(page.state.dlSel).toBeNull();
+
+  // Push carrying all three vendor slots warms every slot in cache.
+  page.pushAll({
+    claudeCode: { ...defaults('claude-sonnet-4-6'), selectedAgentKind: 'claude-code' },
+    codex: { ...defaults('gpt-5.4'), selectedAgentKind: 'claude-code' },
+    pi: { ...defaults('qwen3'), selectedAgentKind: 'claude-code' },
+  });
+
+  expect(getRemoteDraftDefaults('host', 'claude-code')?.model).toBe('claude-sonnet-4-6');
+  expect(getRemoteDraftDefaults('host', 'codex')?.model).toBe('gpt-5.4');
+  expect(getRemoteDraftDefaults('host', 'pi')?.model).toBe('qwen3');
+  expect(getCachedRemoteSelectedAgentKind('host')).toBe('claude-code');
+  expect(page.state.confirmedEngine).toEqual({ deviceId: 'host', selectedAgentKind: 'claude-code' });
+  resetRemoteDraftEngineFollow();
+});
+
+it('confirms engine follow as unsupported on legacy hosts returning DEVICE_LINK_CHANNEL_NOT_ALLOWED', async () => {
+  const legacy = mount('legacy-host', 'pi');
+  expect(legacy.state.confirmedEngine).toBeNull();
+  await act(async () => legacy.rejectRead(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported')));
+  expect(legacy.state.remoteDraftState.status).toBe('ready');
+  expect(legacy.state.confirmedEngine).toEqual({ deviceId: 'legacy-host', selectedAgentKind: undefined });
 });

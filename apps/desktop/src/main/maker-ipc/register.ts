@@ -352,6 +352,7 @@ import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPlugi
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
+  isPluginEngineEffort,
   isPluginEngineKind,
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
@@ -9476,6 +9477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
       modelGroup?: unknown;
+      deviceId?: unknown;
     };
     const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
     let modelGroup: { type: 'route'; id: string } | null | undefined;
@@ -9500,8 +9502,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return;
     }
+    if (p.agent === 'acp') {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'acp requires active draft without taskProviderId');
+      }
+      if (typeof p.providerId !== 'string' || !pluginEngineKeyFromProviderId(p.providerId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'acp requires a valid plugin engine providerId');
+      }
+      if (typeof p.modelId !== 'string' || !p.modelId.trim()) {
+        throwIpcError('INVALID_PARAMS', 'modelId required');
+      }
+      if (p.effort !== undefined && (typeof p.effort !== 'string' || !isPluginEngineEffort(p.effort))) {
+        throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
+      }
+      let deviceId: string | undefined;
+      if (p.deviceId !== undefined) {
+        if (typeof p.deviceId !== 'string' || !p.deviceId.trim() || p.deviceId.trim().length > 256) {
+          throwIpcError('INVALID_PARAMS', 'deviceId must be a non-empty string of at most 256 chars');
+        }
+        deviceId = p.deviceId.trim();
+      }
+      broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
+        agent: 'acp',
+        providerId: p.providerId.trim(),
+        modelId: p.modelId.trim(),
+        active: true,
+        selectDraftAgent: true,
+        ...(p.effort !== undefined ? { effort: p.effort } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      });
+      return;
+    }
     if (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') {
-      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi');
+      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi|acp');
     }
     if (p.providerId !== undefined && typeof p.providerId !== 'string') {
       throwIpcError('INVALID_PARAMS', 'providerId must be string');
