@@ -3731,6 +3731,7 @@ export class AgentInputCoordinator {
         sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
+        ...(item.fromDeviceLinkClient ? { fromDeviceLinkClient: true } : {}),
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
           try { await opts.beforeMutation!(); }
           catch (error) { authorizationFailed = true; throw error; }
