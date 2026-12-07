@@ -20,7 +20,6 @@ import {
 
 import { inspectSettingsFile, isSettingsObject, validateOptionalSettingsFields } from './settings-inspection.js';
 
-/** 只取保存的链；缺少 override 时保留存储默认 []，不求解依赖凭据的运行时链。 */
 export function inspectBotModelChainSettings(ownerRoot: string) {
   return inspectSettingsFile({ filePath: () => settingsFilePath(ownerRoot), defaults: DEFAULTS, normalize,
     validate: (raw) => validateOptionalSettingsFields(raw, {
@@ -57,13 +56,11 @@ function settingsFilePath(rootPath: string): string {
   return path.join(rootPath, 'bot-model-chain-settings.json');
 }
 
-/** Read only Profile-owned routes; null means resolving this profile needs owner settings. */
 export function readExplicitBotModelChain(config: Record<string, unknown>): BotModelRoute[] | null {
   if (Array.isArray(config.modelChainOverride)) {
     const explicit = normalizeBotModelChain(config.modelChainOverride);
     if (explicit.length > 0) return explicit;
   }
-  // Preserve old explicit routes; null is the durable follow-default marker.
   if (config.modelChainOverride !== null && config.modelOverride !== null) {
     const legacy = normalizeBotModelChain(config.modelChain, config);
     if (legacy.length || typeof config.model === 'string') return legacy;
@@ -91,8 +88,6 @@ export function createBotModelChainStore(ports: {
 
   function readConnectedProviders(owner: string): Promise<ProviderView[]> {
     if (providerRead?.owner === owner) return providerRead.promise;
-    // A roster read resolves several profiles together. Share only the in-flight
-    // credential read, never a cached connection state or another owner's result.
     const promise = ports.readProviders()
       .finally(() => { if (providerRead?.promise === promise) providerRead = undefined; });
     providerRead = { owner, promise };
@@ -133,7 +128,6 @@ export function createBotModelChainStore(ports: {
     store.invalidateIfChanged();
     const state = store.readState();
     if (state.isCustomized) return state;
-    // Capture the owner before reading live connections; never persist derived defaults.
     const owner = activeOwnerScopeKey();
     await ports.waitForModelVisibility?.();
     const providers = options?.providers ?? await readConnectedProviders(owner);
@@ -152,37 +146,38 @@ export function createBotModelChainStore(ports: {
 
   async function writeBotModelChainSettings(
     modelChain: unknown,
-    options?: { rootPath?: string },
+    options?: { rootPath?: string; assertWritable?: () => void },
   ): Promise<OverrideSettingsState<BotModelChainSettings>> {
     const normalized = normalizeBotModelChain(modelChain);
     if (normalized.length === 0) throw new Error('Bot model chain must contain at least one route');
+    options?.assertWritable?.();
     const store = currentStore(options?.rootPath);
-    await store.writePatchAtomic({ modelChain: normalized }, { preserveDefaults: true });
+    await store.writePatchAtomic({ modelChain: normalized }, {
+      preserveDefaults: true,
+      ...(options?.assertWritable ? { assertWritable: options.assertWritable } : {}),
+    });
     log.info('Bot model chain setting written', { routeCount: normalized.length });
     return store.readState();
   }
 
-  /** Clear only the current owner's global override, then use the normal default resolver. */
   async function resetBotModelChainSettings(
-    options?: Parameters<typeof readBotModelChainSettingsState>[0],
+    options?: Parameters<typeof readBotModelChainSettingsState>[0] & { assertWritable?: () => void },
   ): Promise<OverrideSettingsState<BotModelChainSettings>> {
     const owner = activeOwnerScopeKey();
-    await currentStore(options?.rootPath).resetAtomic();
+    options?.assertWritable?.();
+    await currentStore(options?.rootPath).resetAtomic(
+      options?.assertWritable ? { assertWritable: options.assertWritable } : undefined,
+    );
     if (!options?.rootPath && activeOwnerScopeKey() !== owner) {
       throw new Error('Bot model settings owner changed');
     }
     return readBotModelChainSettingsState(options);
   }
 
-  /**
-   * 保存下来的 Auto 路由在使用时跟随服务端：Auto 被挪到另一家 Cindy 来源后改用新来源，
-   * 不改写伙伴资料或设置里存的值。目录读不到时原样返回，交给既有的路由校验。
-   */
   async function followMovedCindyAuto(
     chain: BotModelRoute[],
     providers: readonly ProviderView[] | undefined,
   ): Promise<BotModelRoute[]> {
-    // 预设 auto 只在 Cindy AI 上、不会被挪动；只有模型组 Auto 才值得为此读一次目录。
     if (!chain.some((route) => route.harness !== 'acp' && !route.agentDeviceId && route.model !== 'auto' && isCindyAutoModelId(route.model)))
       return chain;
     let views = providers;
@@ -211,7 +206,6 @@ export function createBotModelChainStore(ports: {
     });
   }
 
-  /** A null override follows owner settings; explicit per-Bot routes stay in its Profile. */
   async function readEffectiveBotModelSelection(
     config: Record<string, unknown>,
     options?: Parameters<typeof readBotModelChainSettingsState>[0],
@@ -224,7 +218,6 @@ export function createBotModelChainStore(ports: {
       };
     }
     const state = await readBotModelChainSettingsState(options);
-    // 未自定义的伙伴默认由实时目录推导，已经是当前位置；只有用户自定义的设置是存下来的。
     const chain = state.isCustomized
       ? await followMovedCindyAuto(state.value.modelChain, options?.providers)
       : state.value.modelChain;
@@ -238,20 +231,12 @@ export function createBotModelChainStore(ports: {
     return (await readEffectiveBotModelSelection(config, options)).chain;
   }
 
-  /**
-   * 模型组此刻会选的来源(只看不记，不推进「轮流」)；组用不了为 null。由 maker-ipc 注入，
-   * 这里不直接依赖选路模块。未注入时按存下的模型。
-   */
   let previewModelGroup: BotModelGroupPreview | null = null;
 
   function setBotModelGroupPreview(next: BotModelGroupPreview | null): void {
     previewModelGroup = next;
   }
 
-  /**
-   * 新建伙伴对话用的首选模型(model-groups.md §6.2)：首选是模型组时取组此刻会选的来源，用不了才是存下的具体模型，
-   * 这样存下的模型后来断开、组里还有能用的来源时，新对话不会被模型准入挡住。之后由套用流程按组的规则正式选一次。
-   */
   async function readEffectiveBotPrimaryRoute(
     config: Record<string, unknown>,
     options?: Parameters<typeof readBotModelChainSettingsState>[0],

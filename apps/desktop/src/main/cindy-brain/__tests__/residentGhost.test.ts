@@ -10,8 +10,6 @@ const manifest = {
 };
 const deps = () => ({ isAvailable: () => true, startNode: vi.fn(), spawnBrowser: vi.fn(async () => ({ ok: true })), warn: vi.fn() });
 
-// Routines were removed: an installed event publisher still validates, but `routineEvents`
-// alone no longer keeps it running; only `launch: 'resident'` does.
 describe.each([['desktop', validateGhostManifest], ['protocol', validateProtocol]] as const)(
   '%s event publisher compatibility', (_name, validate) => {
     it.each([undefined, 'on-demand'] as const)('installs a publisher with launch=%s without starting it', (launch) => {
@@ -25,8 +23,6 @@ describe.each([['desktop', validateGhostManifest], ['protocol', validateProtocol
   },
 );
 
-// docs/product-rules/plugin-event-triggers.md: while an enabled automation chose this plugin's events,
-// its logic page must be listening; the same disabled/unavailable gates still apply.
 it('starts an event publisher only while an automation subscribes to it', () => {
   const checked = validateGhostManifest(manifest);
   if (!checked.ok) throw new Error(checked.reason);
@@ -37,7 +33,6 @@ it('starts an event publisher only while an automation subscribes to it', () => 
   expect(d.spawnBrowser).not.toHaveBeenCalled();
   spawnResidentGhost(ghost, { ...d, eventSubscribed: true });
   expect(d.spawnBrowser).toHaveBeenCalledOnce();
-  // A subscription never starts a plugin that does not declare events.
   const plain = validateGhostManifest({ ...manifest, id: 'plain', routineEvents: undefined });
   if (!plain.ok) throw new Error(plain.reason);
   spawnResidentGhost({ enabled: true, manifest: plain.manifest } as InstalledGhost, { ...d, eventSubscribed: true });

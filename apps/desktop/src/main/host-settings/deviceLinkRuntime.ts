@@ -1,11 +1,3 @@
-/**
- * Device Link adapter for remote device settings (`device-link:remote-settings:v1`).
- *
- * Serves same-account controllers on any Cindy Desktop (Mac, Windows, Linux desktop,
- * or cloud host) over Device Link without depending on CIS. Reuses the exact same
- * host-settings domain/revision/operationId journal and management ticket engine as
- * Cloud Cindy's web transport, fenced by both owner generation and remote-control access.
- */
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import {
@@ -83,7 +75,6 @@ export function createDeviceRemoteSettingsHandler(
         return { ok: false, code: 'INVALID_PARAMS' } satisfies SettingsWebResult;
       }
       const command = parsed.data;
-      // Channel / remote-desktop / ICE commands travel over native Device Link channels directly.
       if (command.kind === 'channel' || command.kind === 'desktop' || command.kind === 'desktopIce') {
         return { ok: false, code: 'UNSUPPORTED_CAPABILITY' } satisfies SettingsWebResult;
       }

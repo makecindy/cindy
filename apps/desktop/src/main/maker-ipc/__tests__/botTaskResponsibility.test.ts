@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { botProfileDir } from '../botProfileFolder.js';
 import { collectTaskResponsibilityScopes, createdSessionIds, readTaskResponsibilities, responsibleSessionIds, setTaskResponsibility } from '../botTaskResponsibility.js';
 
-// Lock mechanics have their own cross-process suite; exercise this store's guarded write.
 vi.mock('../../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, run: (lock: { held: true }) => unknown) => run({ held: true }),
 }));
@@ -25,8 +24,6 @@ describe('task responsibility', () => {
     expect(await readTaskResponsibilities(root, 'two')).toEqual({});
     expect(await readTaskResponsibilities(root + '-other-owner', 'one')).toEqual({});
   });
-  // 依据：用普通任务工具开的任务也是伙伴「开的」（项目模式不再走委派）；缺口：只记成接手，任务卡归属丢失。
-  // 最小失败输入：一次带 created 的写入后再解除。tier：unit。
   it('remembers who opened a task even after it is released', async () => {
     await setTaskResponsibility(root, 'one', 'opened', true, () => {}, { created: true });
     await setTaskResponsibility(root, 'one', 'taken', true, () => {});
@@ -71,7 +68,6 @@ it('keeps healthy companions visible while failing closed for a damaged release 
     sessionIds: responsibleSessionIds(botId === 'damaged' ? ['created'] : [], await readTaskResponsibilities(root, botId)),
     delegatedSessionIds: botId === 'damaged' ? ['created'] : [],
   }));
-  // A taken-over task is a responsibility, not one of the Bot's own background tasks.
   expect(scopes).toEqual([{ botId: 'healthy', directories: [], sessionIds: ['owned'], delegatedSessionIds: [] }]);
   expect(await fs.readFile(file, 'utf8')).toBe('{broken');
 });
@@ -82,6 +78,5 @@ it('keeps a Bot that released its only background task as that task\'s origin', 
     sessionIds: responsibleSessionIds(botId === 'origin' ? ['child'] : [], await readTaskResponsibilities(root, botId)),
     delegatedSessionIds: botId === 'origin' ? ['child'] : [],
   }));
-  // Nothing followed any more, but the owner chip still names the Bot; a Bot with nothing at all stays out.
   expect(scopes).toEqual([{ botId: 'origin', directories: [], sessionIds: [], delegatedSessionIds: ['child'] }]);
 });

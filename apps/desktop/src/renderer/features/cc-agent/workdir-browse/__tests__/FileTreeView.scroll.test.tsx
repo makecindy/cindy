@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * FileTreeView 的虚拟滚动与滚动位置保持（组件集成层）。
- *
- * 需求对应：
- *   - 使用虚拟滚动：长列表只渲染视口内 + overscan 的行；
- *   - 切 tab 保留原 tab 的滚动位置：同一 store 上不同 scrollScope 各自记位置；
- *   - 隐藏被忽略的目录再显示时恢复原滚动位置：开关切 store（storeKey 变），
- *     放行态自己的锚点仍在，切回来恢复。
- */
-
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,7 +29,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // 先排干 react-virtual 的 150ms「滚动结束」debounce，再卸载（见 treeViewportStub 注释）。
   await flushTreeVirtualizerScrollReset();
   cleanup();
   resetTestViewportSize();
@@ -80,7 +69,6 @@ function makeTree(opts: {
   };
 }
 
-/** FileTreeView 的根节点就是滚动容器。 */
 function viewportOf(container: HTMLElement): HTMLElement {
   return container.firstElementChild as HTMLElement;
 }
@@ -106,7 +94,6 @@ describe('FileTreeView 虚拟滚动', () => {
     expect(rendered.length).toBeLessThan(entries.length);
     expect(rendered[0].getAttribute('data-relpath')).toBe('f000.ts');
 
-    // 滚到近底部：末尾行进入 DOM，顶部行被回收。
     el.scrollTop = 200 * 29;
     fireEvent.scroll(el);
     const afterScroll = el.querySelectorAll('[data-relpath]');
@@ -132,17 +119,9 @@ describe('FileTreeView 虚拟滚动', () => {
       />,
     );
 
-    // 真实隐藏 tab 的机制：getScrollElement 返回 null → 从未测量 → initialRect
-    // {0,0} → range null → 0 行（而不是依赖容器高度为 0 这条等价路径）。
     expect(viewportOf(container).querySelectorAll('[data-relpath]')).toHaveLength(0);
   });
 
-  /**
-   * keep-alive 的另一半：可见过再隐藏的 tab，virtual-core 的 cleanup() 不清
-   * scrollRect，会保留最后一个视口的行。这是**当前实际行为**（成本有界，且顺带
-   * 让编辑行切 tab 不卸载），不是「隐藏即 0 行」——用测试锁住，避免以后有人按
-   * 错误理解改动 getScrollElement / range 逻辑。
-   */
   it('可见过再隐藏（active 翻转）保留最后一个视口的行，且行数有界', () => {
     setTestViewportSize(300);
     const entries: DirEntry[] = Array.from({ length: 300 }, (_, i) => file(`f${i}.ts`));
@@ -163,8 +142,8 @@ describe('FileTreeView 虚拟滚动', () => {
       />,
     );
     const hiddenRows = el.querySelectorAll('[data-relpath]').length;
-    expect(hiddenRows).toBeGreaterThan(0); // 保留陈旧视口，不是 0
-    expect(hiddenRows).toBeLessThan(60); // 有界，不回退全量渲染
+    expect(hiddenRows).toBeGreaterThan(0);
+    expect(hiddenRows).toBeLessThan(60);
   });
 });
 
@@ -177,7 +156,6 @@ describe('FileTreeView 滚动位置保持', () => {
       ],
       storeKey,
     });
-    // 只给 tab-a 存锚点；tab-b 没有锚点应停在顶部。
     saveTreeScrollAnchor(makeTreeScrollScope('tab-a', storeKey), {
       rowKey: 'c.ts',
       offset: 5,
@@ -211,7 +189,6 @@ describe('FileTreeView 滚动位置保持', () => {
     expect(elA.scrollTop).toBe(8 + 2 * 29 + 5);
     expect(elB.scrollTop).toBe(0);
 
-    // tab-b 自己滚到别处：只写 tab-b 的锚点，不污染 tab-a。
     elB.scrollTop = 8 + 3 * 29;
     fireEvent.scroll(elB);
     expect(loadTreeScrollAnchor(makeTreeScrollScope('tab-b', storeKey))).toEqual({
@@ -232,7 +209,6 @@ describe('FileTreeView 滚动位置保持', () => {
       expanded: [''],
       storeKey: hiddenKey,
     });
-    // 放行态：node_modules 展开，行序 src.ts / node_modules / node_modules/pkg.json。
     const revealTree = makeTree({
       entries: [
         ['', [file('src.ts'), directory('node_modules')]],
@@ -252,11 +228,9 @@ describe('FileTreeView 滚动位置保持', () => {
     );
     const el = viewportOf(container);
 
-    // 用户在放行态滚到 node_modules/pkg.json。
     el.scrollTop = 8 + 2 * 29;
     fireEvent.scroll(el);
 
-    // 关掉「显示被忽略的目录」→ 换 store；此刻视角可被浏览器/新布局复位。
     rerender(
       <FileTreeView
         tree={hiddenTree}
@@ -268,7 +242,6 @@ describe('FileTreeView 滚动位置保持', () => {
     el.scrollTop = 0;
     fireEvent.scroll(el);
 
-    // 再打开开关 → 回到放行态自己的锚点。
     rerender(
       <FileTreeView
         tree={revealTree}
@@ -282,7 +255,6 @@ describe('FileTreeView 滚动位置保持', () => {
 
   it('锚点行不存在（首帧数据未到）时不乱滚，行到达后恢复', () => {
     const storeKey = '/repo::reveal';
-    // 直接预置锚点：模拟上一次会话留下的位置（滚动记录路径已由上一条用例覆盖）。
     saveTreeScrollAnchor(makeTreeScrollScope('tab-1', storeKey), {
       rowKey: 'e.ts',
       offset: 0,

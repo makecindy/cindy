@@ -36,23 +36,15 @@ import {
 } from './automationsModel';
 import { remoteScheduleEventStore, type RemoteScheduleTimingPatch } from './remoteScheduleEvents';
 
-/** Keep initial run-history fetch compact for high-frequency heartbeat automations. */
 export const INITIAL_RUNS_LIMIT = 15;
 export const RUNS_PAGE_STEP = 25;
 export const MAX_RUNS_LIMIT = 100;
 
-/** Bound per-session detail and run-history caches so browsing 1,000+ automations stays O(1) memory. */
 const MAX_CACHED_DETAILS = 24;
 const MAX_CACHED_RUN_HISTORIES = 16;
 
-/** Coalesce bursty per-device schedule list mutation events (e.g. concurrent PR heartbeats). */
 const EVENT_LIST_REFRESH_DEBOUNCE_MS = 1_200;
 
-/**
- * Cap how long the pull-to-refresh spinner waits on slow devices.
- * Fast devices paint immediately; slow devices continue syncing non-blockingly in the
- * background via `loadingDevices` once the spinner retracts.
- */
 export const REFRESH_SPINNER_MAX_MS = 2_000;
 
 export interface DeviceAutomationsState {
@@ -148,22 +140,6 @@ function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
   return full;
 }
 
-/**
- * Multi-computer automations data & mutations controller.
- *
- * - Reads `maker:schedule:list` with opt-in `{ summaryOnly: true }` in parallel across online
- *   controllable computers so thousands of automations stay well below the 4 MiB tunnel frame
- *   limit (older desktop hosts ignore the option and return full schedules transparently).
- * - Progressive non-blocking multi-device loading: fast devices render immediately without
- *   waiting for slow/unreachable peers; pull-to-refresh releases within `REFRESH_SPINNER_MAX_MS`
- *   while slow devices keep syncing in the background and failed devices can be retried individually.
- * - Hydrates full schedule configuration (`prompt`, `preRunHook`, `notify`, etc.) on demand via
- *   `maker:schedule:get` when opening detail or editing a projected summary item.
- * - Coalesces bursty `remoteScheduleEventStore` list events per device and deduplicates
- *   overlapping silent loads so high-frequency PR heartbeat schedules never flood the tunnel.
- * - Loads run history on demand with incremental pagination (`INITIAL_RUNS_LIMIT` -> `MAX_RUNS_LIMIT`).
- * - Guards every async continuation with auth owner + generation checks.
- */
 export function useAutomationsData(focused: boolean) {
   const auth = useAuth();
   const {
@@ -196,8 +172,6 @@ export function useAutomationsData(focused: boolean) {
     [targets],
   );
 
-  // Track only list/timing versions here; run-history refreshes subscribe per selected device
-  // inside AutomationsScreen so bursts on other computers never re-render the directory.
   const listEventKey = useSyncExternalStore(
     subscribeScheduleStore,
     () => targets
@@ -294,14 +268,12 @@ export function useAutomationsData(focused: boolean) {
       deviceId: string,
       opts: { silent?: boolean; coalesce?: boolean; showSyncing?: boolean } = {},
     ) => {
-      // Clear any pending debounced reload for this device since we are loading now.
       const pendingTimer = eventDebounceTimersRef.current.get(deviceId);
       if (pendingTimer) {
         clearTimeout(pendingTimer);
         eventDebounceTimersRef.current.delete(deviceId);
       }
 
-      // Deduplicate overlapping background/event reloads per device: queue at most one follow-up.
       if (opts.coalesce && inFlightDeviceLoadsRef.current.has(deviceId)) {
         pendingSilentReloadRef.current.add(deviceId);
         return;
@@ -380,9 +352,6 @@ export function useAutomationsData(focused: boolean) {
     [isCurrent, loadDeviceSchedules],
   );
 
-  // Hold our own focused `sessions` topic subscription per online computer so the host
-  // delivers `maker:schedule:event` pushes even when Automations is opened directly without
-  // the Home screen mounted. Diff per device to avoid churning untouched peers on presence flaps.
   useEffect(() => {
     const subs = topicSubscriptionsRef.current;
     if (!focused) {
@@ -419,13 +388,9 @@ export function useAutomationsData(focused: boolean) {
         }),
       );
     }
-    // Intentionally keyed on focused + targetSignature + subscribe/unsubscribe to diff only membership/online changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, targetSignature, subscribe, unsubscribe]);
 
-  // Initial & presence/connection-driven fetch across online computers independently.
-  // Clear fetched-epoch markers when leaving the screen so re-entering refreshes fresh data,
-  // while avoiding redundant fan-out reloads on already-loaded peers when another peer flaps online.
   useEffect(() => {
     if (!focused) {
       fetchedEpochByDeviceRef.current.clear();
@@ -461,11 +426,9 @@ export function useAutomationsData(focused: boolean) {
         coalesce: true,
       });
     }
-    // Intentionally keyed on targetSignature + connectionEpoch + focused to avoid re-fetching on every state change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, targetSignature, connectionEpoch]);
 
-  // Event-driven single-device list refresh when host emits schedule list mutations (coalesced).
   useEffect(() => {
     if (!focused) return;
     for (const target of targets) {
@@ -496,7 +459,6 @@ export function useAutomationsData(focused: boolean) {
         const loads = onlineTargets.map((t) =>
           loadDeviceSchedules(t.deviceId, { silent: true, showSyncing: true }),
         );
-        // Never hold the pull-to-refresh spinner hostage to a single slow/unreachable computer.
         await Promise.race([
           Promise.allSettled(loads),
           new Promise<void>((resolve) => {
@@ -623,8 +585,6 @@ export function useAutomationsData(focused: boolean) {
     );
   }, []);
 
-  // Project per-device arrays with referential caching so a slow peer resolving or
-  // emitting a timing update never recreates untouched peers' item references.
   const items = useMemo<HostedAutomationItem[]>(() => {
     const cache = deviceItemsCacheRef.current;
     const activeIds = new Set<string>();
@@ -673,7 +633,6 @@ export function useAutomationsData(focused: boolean) {
       if (!activeIds.has(cachedId)) cache.delete(cachedId);
     }
     return out;
-    // listEventKey intentionally included so in-place timing patches re-project.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [byDevice, listEventKey, targets]);
 
@@ -947,7 +906,6 @@ export function useAutomationsData(focused: boolean) {
           await loadRuns(deviceId, scheduleId, { silent: true });
         }
       } catch {
-        // Non-critical read receipt; ignore transient failures.
       }
     },
     [isCurrent, loadRuns, makeTransport, openLink],
@@ -964,7 +922,6 @@ export function useAutomationsData(focused: boolean) {
           await loadRuns(deviceId, scheduleId, { silent: true });
         }
       } catch {
-        // Non-critical read receipt; ignore transient failures.
       }
     },
     [isCurrent, loadRuns, makeTransport, openLink],

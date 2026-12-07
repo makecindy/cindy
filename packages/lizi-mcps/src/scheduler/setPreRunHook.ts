@@ -1,29 +1,9 @@
-/**
- * scheduler/setPreRunHook.ts — schedule_set_pre_run_hook tool
- *
- * 前置检查脚本(preRunHook)的**唯一创建/修改通道**:聊天路径的 agent 与 UI
- * 「AI 生成」按钮共用 host 注入的同一套安装服务(落盘路径规范、命令拼装、
- * 落盘后自测全部由 host 代码保证)——agent 不需要也不应该自己 Write 脚本
- * 文件再手填 preRunHook.command。
- *
- * 两种输入模式(至少给一个,都给时 script 优先):
- *   - script:      agent 自己写好的脚本内容(有项目上下文,通常更准)
- *   - description: 自然语言需求,由 host 侧 utility model 生成(与 UI 同通道)
- *
- * 传 scheduleId 时:自动从该任务继承 workingDir / scheduleName / 现有命令
- * (修改流覆写同一文件),安装成功后直接把命令挂载到任务上——上下文继承与
- * 挂载都是代码确定性完成,不依赖 agent 传对参数。
- *
- * host 未注入 hookScript 服务时本工具不注册(见 cindy_schedulerMcpServer.ts)。
- */
-
 import { z } from 'zod';
 
 import { withScheduler } from './_shared.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
-/** 返回给 agent 的脚本内容上限:自测结果与命令才是关键,正文超长截断防刷上下文。 */
 const CONTENT_PREVIEW_CAP = 4000;
 
 export function registerScheduleSetPreRunHookTool(
@@ -79,12 +59,9 @@ export function registerScheduleSetPreRunHookTool(
         scheduleName?: string;
       };
       return withScheduler(deps, async (scheduler) => {
-        // 校验放在 withScheduler 回调内:registry 只对回调内的异常走
-        // classifySchedulerError('invalid' → INVALID_PARAMS),与 create.ts 同模式。
         if (!script?.trim() && !description?.trim()) {
           throw new Error('invalid request: script 与 description 至少提供一个');
         }
-        // scheduleId 上下文继承:目录/名称/现有命令由代码从任务读,不靠 agent 传对
         let workingDir = argWorkingDir;
         let scheduleName = argScheduleName;
         let currentCommand: string | undefined;
@@ -95,11 +72,6 @@ export function registerScheduleSetPreRunHookTool(
         if (scheduleId) {
           const schedule = await scheduler.get(scheduleId);
           if (!schedule) throw new Error(`Schedule not found: ${scheduleId}`);
-          // Script uses its own cwd; agent heartbeat inherits its bound session cwd.
-          // 目录优先级:显式入参 > 绑定会话的 meta.workDir > schedule.workingDir。
-          // 绑定会话(heartbeat)任务的 schedule.workingDir 通常为空(或"project
-          // 任务改绑会话"后过期),不解析会话目录会把脚本落进 fallbackDir、自测
-          // cwd 也与生产运行不一致。解析失败回落旧行为。
           if (!workingDir && schedule.executionMode !== 'script' && schedule.targetSessionId && hookScript.resolveSessionWorkDir) {
             const sessionDir = await hookScript
               .resolveSessionWorkDir(schedule.targetSessionId)
@@ -110,11 +82,9 @@ export function registerScheduleSetPreRunHookTool(
           scheduleName = scheduleName ?? schedule.name;
           currentCommand = schedule.preRunHook?.command;
           currentTimeoutMs = schedule.preRunHook?.timeoutMs;
-          // 脚本在本机生成;Agent 在另一台电脑运行时它的来源与模型只在那台可用,改走本机辅助模型兜底。
           const remoteAgent = schedule.targetSessionId && hookScript.isSessionAgentOnOtherDevice
             ? await hookScript.isSessionAgentOnOtherDevice(schedule.targetSessionId)
             : !!schedule.agentDeviceId;
-          // 插件引擎的模型只在它自己的引擎里可用，同样改走辅助模型。
           if (!remoteAgent && schedule.agentKind !== 'acp') {
             providerId = schedule.providerId;
             agentKind = schedule.agentKind;
@@ -135,9 +105,6 @@ export function registerScheduleSetPreRunHookTool(
 
         let attached = false;
         if (scheduleId) {
-          // preRunHook 是整对象替换语义(mapper 对 timeoutMs 缺失写 NULL):修改脚本
-          // 不该动超时,显式带上任务现有 timeoutMs,否则用户显式设过的超时会被
-          // 静默清掉(未配置 = 不限时,无默认超时)。
           await scheduler.update(scheduleId, {
             preRunHook: { command: installed.command, timeoutMs: currentTimeoutMs },
           });

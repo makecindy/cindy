@@ -1,15 +1,9 @@
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
-import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { loadBotReadState, loadAcknowledgedBotReadState, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
 import { registerBotReadStateIpc } from '../../maker-ipc/botReadStateIpc.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
-/** Cindy Bots 的 main-side 权威数据边界。
- *
- * Bot profile 与 Session 归属只在这里写入 SQLite；renderer 只读取投影，
- * 不维护第二份资料或决定 canonical Session。
- */
 import { listBotSkillsForBot } from '../../maker-ipc/botSkillService.js';
 import { provisionDefaultBot } from '../../maker-ipc/botDefaultProvisioning.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../shared/botTemplatePreset.js';
@@ -33,7 +27,6 @@ import type {
 import {
   botProfileVersions,
   botProfiles,
-  botRuntimeSnapshots,
   botSessionLinks,
   messages,
   sessions,
@@ -47,8 +40,13 @@ import { isBotVisibleRemotely } from './botRemoteVisibility.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from './botRemoteSessionAccess.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
 import { openSession } from '../sessionOpening.js';
-import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotGender, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
+import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
 import { botSessionPayload, botSessionPermissionMode, botSessionRouteFields } from './botSessionCore.js';
+import {
+  botInboxSnooze, canonicalReplyCompleted, canonicalReplyVisibility, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
+  readBotDirectoryChatPreview, readBotProfileProjection, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
+} from './botDirectoryCore.js';
+export type { BotInboxSnooze } from './botDirectoryCore.js';
 import {
   createBotCanonicalSessionCore, reconcileBotCanonicalLink,
   type CreateBotCanonicalSessionInput, type CreateBotCanonicalSessionResult, type CreateBotCanonicalSessionHostOptions,
@@ -75,7 +73,6 @@ import {
 import { reconcileBotProfileFolderCore } from './botProfileFromFolderCore.js';
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 import { createLogger } from '../../logger.js';
-import { collectTaskResponsibilityScopes } from '../../maker-ipc/botTaskResponsibility.js';
 import { ensureBotProjectAutomations, ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../maker-ipc/botProjectMode.js';
 import { nameBotProject, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.desktop.js';
 import { normalizeRecentWorkdirPath } from './recentWorkdirs.js';
@@ -83,22 +80,19 @@ import { setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { ownTeammateProjectState } from '../../scheduler-host/ownTeammateProject.js';
 import { readBotResponsibilityScope } from '../../maker-ipc/botTaskCreation.js';
-import { normalizeBotModelChain } from '../../../shared/botModelChain.js';
-import { validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
+import { resolveTeammateModelSelections, validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
+import { registerRuntimeSettingsSection } from '../../app-settings/runtime.js';
+import { createTeammateDefaultModelSettingsSection } from '../../maker-ipc/teammateDefaultModelSettings.js';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../../appSessionState.js';
-import {
-  isManagedBotAvatarUrl,
-} from '../../../shared/botAvatarValue.js';
 import { migrateLegacyTeammateAvatar } from './legacyTeammateAvatar.js';
 import { MAKER_PUSH } from '../../maker-ipc/channels.js';
 import { setBotProfileAvatarCore } from './botAvatarProfileCore.js';
 import { decodeBotAvatarImage, validateBotAvatarBuffer, storeTeammateAvatarImage, readDefaultTeammatePortrait } from './botAvatarSelection.js';
 import {
-  inferBotTemplatePresetId,
   isBotTemplatePresetId,
 } from '../../../shared/botTemplatePreset.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions, syncBotPermissionsByBotId } from '../../maker-ipc/botPermissionSync.js';
@@ -110,7 +104,6 @@ import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvat
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
 import type { BotPackageOpening } from '../../../shared/botMarket.js';
 import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
-import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
 import { getAuthState } from '../../authManager.js';
@@ -135,7 +128,6 @@ function queueBotInvitation(botId: string, retry = false): void {
   );
 }
 
-/** Bind async profile work to the account that initiated it. */
 function captureBotOperationOwner(intent?: 'create') {
   if (intent === 'create' && isAppSessionBoundaryPending()) {
     throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
@@ -153,10 +145,6 @@ function captureBotOperationOwner(intent?: 'create') {
 }
 
 let botMemoryService: ReturnType<typeof createBotMemoryService> | null = null;
-/**
- * 伙伴记忆页的唯一服务实例。本机设置页 IPC 与设备互联的远程设置共用它,
- * 同一条记忆的保存 / 删除串行与运行时刷新合并才不会分成两份。
- */
 export function getBotMemoryService(): ReturnType<typeof createBotMemoryService> {
   botMemoryService ??= createBotMemoryService({
     async getStore(scopeKey) {
@@ -193,17 +181,13 @@ import {
   type BotFailureReason,
 } from '../../../shared/botFailureReason.js';
 
-/** Sender of the latest visible message in a Bot's canonical chat. */
-type BotChatRole = 'user' | 'assistant';
 
 let createBotCanonicalSessionImpl:
   ((input: CreateBotCanonicalSessionInput, beforeCommit?: () => Promise<void>, hostOptions?: CreateBotCanonicalSessionHostOptions) => Promise<CreateBotCanonicalSessionResult>) | null =
   null;
 
-/** Main-side canonical creator shared by first creation, restore and missing-task repair. */
 export async function createBotCanonicalSession(
   input: CreateBotCanonicalSessionInput,
-  // Host-only guard, never accepted from the IPC payload or serialized to the worker.
   beforeCommit?: () => Promise<void>,
   hostOptions?: CreateBotCanonicalSessionHostOptions,
 ): Promise<CreateBotCanonicalSessionResult> {
@@ -244,13 +228,6 @@ export type EnsureBotDmThreadResult =
   | { ok: true; sessionId: string; created: boolean }
   | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL' | 'ROOT_UNAVAILABLE'; message: string };
 
-/**
- * The Bot's hidden lane for one private-chat topic (`role = 'thread'`,
- * docs/product-rules/cindy-bots-runtime.md「私聊话题」). Same Profile, Home workspace,
- * model chain and permission profile as the canonical Chat; never a second canonical
- * Session and never visible in the task list. The root is a message of the current
- * canonical Chat, identified by its Session and clientId.
- */
 export async function ensureBotDmThreadSession(input: {
   botId: string;
   rootSessionId: string;
@@ -294,7 +271,6 @@ export async function ensureBotDmThreadSession(input: {
   const config = parseJson(profileVersion.capabilitiesJson);
   const primaryRoute = await readEffectiveBotPrimaryRoute(config);
   if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
-  // The canonical Chat's permission profile, not the default of a new Bot session.
   const [canonical] = await db
     .select({ permissionMode: sessions.permissionMode })
     .from(sessions)
@@ -302,8 +278,6 @@ export async function ensureBotDmThreadSession(input: {
     .limit(1);
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
   const now = Date.now();
-  // Both phone and desktop send a display excerpt. Read the original visible text on
-  // the owning device so attachment labels and stale client previews never reach a title model.
   const [root] = await db.select({ role: messages.role, content: messages.content })
     .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
       eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
@@ -343,16 +317,8 @@ export async function ensureBotDmThreadSession(input: {
   return { ok: true, sessionId: result.sessionId, created: result.created };
 }
 
-/** Rows a topic summary inspects; a topic longer than this still shows the latest activity. */
 const DM_THREAD_STATS_SCAN = 500;
 
-/**
- * The private-chat topics opened on messages of `rootSessionId` (the Bot's canonical
- * Chat), for the entry rows under their root messages. Counts follow the companion
- * transcript's visibility: user messages and sealed companion replies, no rewound
- * rows, hidden auto-resume prompts or `/clear`ed history. Topics with no visible
- * message yet (opened and left empty) are omitted.
- */
 export async function listBotDmThreads(botId: string, rootSessionId: string): Promise<BotDmThreadSummary[]> {
   const owner = captureBotOperationOwner();
   const db = getDbClient().drizzle;
@@ -418,12 +384,6 @@ export async function listBotDmThreads(botId: string, rootSessionId: string): Pr
   return result;
 }
 
-/**
- * Archive IM channel lanes: one lane (`routeKey`, e.g. `/new` in a group) or a
- * whole connection (`routeKeyPrefix = im:<channel>:<botContextId>:`), optionally
- * keeping one Bot's lanes. Returns the archived Session ids so the caller can
- * release their live runtimes.
- */
 export async function archiveBotChannelLanes(input: {
   botId?: string;
   routeKey?: string;
@@ -442,202 +402,18 @@ export async function archiveBotChannelLanes(input: {
   return result.archivedSessionIds;
 }
 
-/**
- * Canonical identity is owned by bot_session_links(role=canonical). The
- * bot_profiles.canonical_session_id column is retained only as a compatibility
- * mirror while old databases are being brought forward.
- */
 function reconcileCanonicalLink(botId: string, client = getDbClient()) {
   return reconcileBotCanonicalLink(botId, client, (message, fields) => log.warn(message, fields));
 }
 
-/**
- * 把伙伴家里的文件收进数据库 —— 用户拿编辑器改完 SOUL.md、或者伙伴自己用文件
- * 工具改完自己的灵魂之后,由这里派生一个新版本。
- *
- * 派生而不是就地改:运行中的任务认版本号,**进行中的对话仍跑在旧版本上,下一轮
- * 才换过去**。就地改会让一个跑到一半的任务中途换身份。
- *
- * 挂在开新任务之前 —— 那正是「下一轮」的起点。整个过程失败不阻断开任务:最坏是
- * 这一轮还用旧身份,下一轮再收。
- */
 export async function reconcileBotProfileFolder(botId: string) {
   return reconcileBotProfileFolderCore(botId, { ...captureBotOperationOwner(), client: getDbClient() },
     app.getPath('userData'), (message, fields) => log.warn(message, fields));
 }
 
-/** How many candidate rows the preview query inspects (see below). */
-const CANONICAL_PREVIEW_SCAN = 100;
-
-/** Explicit group deliveries are complete replies independent of the canonical turn.
- * The transcript also accepts persisted usage/cost as a legacy turn seal. */
-function canonicalReplyCompleted() {
-  return sql`(json_extract(${messages.agentMeta}, '$.turnCompleted') = 1
-    OR json_extract(${messages.agentMeta}, '$.turnMoney.amount') > 0
-    OR json_extract(${messages.agentMeta}, '$.turnCostUsd') > 0
-    OR json_type(${messages.agentMeta}, '$.turnUsageDetails') IS NOT NULL
-    OR (json_type(${messages.agentMeta}, '$.sourceGroup.groupId') = 'text'
-      AND length(trim(json_extract(${messages.agentMeta}, '$.sourceGroup.groupId'))) > 0))`;
-}
-
-/** Visibility shared by the local unread count and remote reply watermark. */
-function canonicalReplyVisibility() {
-  return [
-    // Failed Codex sampling output is work history, not an addressed reply.
-    sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL)`,
-    // Unconfirmed output remains work history after its native runtime closes.
-    sql`(${messages.agentMeta} IS NULL OR COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) = 0)`,
-    sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.assistantPhase') IS NOT 'commentary')`,
-    sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.parentToolUseId') IS NULL)`,
-    sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.parent_tool_use_id') IS NULL)`,
-    // A completed reply remains visible even when the same turn continues with tools.
-    // Only unsealed pre-tool narration is hidden by the companion transcript.
-    // Only the nearest live tool matters: if a new user turn precedes it, every
-    // later tool is also outside this reply's turn. Stop the indexed tool scan at
-    // that first row, then bound the input scan by its time. Searching for the next
-    // input first would rescan the entire tail for each narration in a long turn.
-    sql`(${canonicalReplyCompleted()} OR NOT EXISTS (
-      SELECT 1 FROM (
-        SELECT subsequent_tool.created_at FROM messages AS subsequent_tool
-        WHERE subsequent_tool.session_id = ${messages.sessionId}
-          AND subsequent_tool.created_at > ${messages.createdAt}
-          AND subsequent_tool.rewind_at IS NULL
-          AND subsequent_tool.role IN ('tool_use', 'tool_result', 'thinking')
-        ORDER BY subsequent_tool.created_at LIMIT 1
-      ) AS first_tool
-      WHERE NOT EXISTS (SELECT 1 FROM messages AS next_input
-          WHERE next_input.session_id = ${messages.sessionId}
-            AND next_input.role = 'user' AND next_input.rewind_at IS NULL
-            AND next_input.created_at > ${messages.createdAt}
-            AND next_input.created_at < first_tool.created_at
-            AND (next_input.agent_meta IS NULL OR json_extract(next_input.agent_meta, '$.autoResume') IS NOT 1)
-            AND (next_input.agent_meta IS NULL OR json_extract(next_input.agent_meta, '$.delivery') IS NOT 'steer'))
-    ))`,
-  ];
-}
-
-/**
- * Latest visible message of a Bot's canonical chat, for the Bots list rows.
- *
- * Read-only Bot projection with the ordinary preview
- * boundaries plus companion reply visibility: only
- * user / assistant rows, no rewind-truncated rows, no hidden auto-resume
- * prompts, and nothing before the session's `/clear` boundary. Indexed
- * batches skip empty content without hiding a preceding real reply.
- *
- * A small window instead of `LIMIT 1`: `content` is a serialized structure, and
- * rows whose text cannot be extracted (attachment-only sends, synthetic UI
- * triggers) must be skipped rather than shown as an empty preview.
- */
-async function readCanonicalChatPreview(
-  db: ReturnType<typeof getDbClient>['drizzle'],
-  canonicalSessionId: string | null,
-  clearedAt: number | null,
-  repliesOnly = false,
-): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
-  if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
-  const running = getMakerIfReady()?.getSession(canonicalSessionId)?.isTurnRunning?.() === true;
-  let offset = 0;
-  for (;;) {
-    const rows = await db
-      .select({
-        role: messages.role,
-        content: messages.content,
-        createdAt: messages.createdAt,
-        parentUuid: sql<unknown>`json_extract(${messages.agentMeta}, '$.parentUuid')`,
-      })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.sessionId, canonicalSessionId),
-          repliesOnly ? eq(messages.role, 'assistant') : inArray(messages.role, ['user', 'assistant']),
-          or(eq(messages.role, 'user'), and(...canonicalReplyVisibility())),
-          // During generation, prose blocks are progress. Only a sealed answer is a reply preview.
-          ...(running ? [sql`(${messages.role} != 'assistant' OR ${canonicalReplyCompleted()})`] : []),
-          isNull(messages.rewindAt),
-          sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.autoResume') IS NOT 1)`,
-          sql`(${messages.agentMeta} IS NULL OR json_type(${messages.agentMeta}, '$.botDirectMessage') IS NULL)`,
-          sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.botPrivateReply') IS NOT 1)`,
-          ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
-        ),
-      )
-      .orderBy(desc(messages.createdAt))
-      .limit(CANONICAL_PREVIEW_SCAN).offset(offset);
-    for (const row of rows) {
-      // Share the transcript's classifier: legacy imports also used parentUuid
-      // for ordinary message links, so field presence alone would hide replies.
-      if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
-      const preview = extractMessagePreview(row.content, row.role);
-      if (preview) {
-        return {
-          preview,
-          createdAt: row.createdAt ?? null,
-          role: row.role === 'user' ? 'user' : 'assistant',
-        };
-      }
-    }
-    if (rows.length < CANONICAL_PREVIEW_SCAN) break;
-    offset += rows.length;
-  }
-  return { preview: null, createdAt: null, role: null };
-}
-
-/** Anything above this is rendered as `99+`, so counting further is wasted work. */
-const CANONICAL_UNREAD_SCAN = 100;
-
-/**
- * How many replies landed in a Bot's canonical chat after the user last read it.
- *
- * Read position is renderer state (see `features/bots/botReadState.ts`) and is
- * passed in per request — main never persists it, so this stays a pure read.
- * Only the Bot's own `assistant` output counts: the user's sends and internal
- * Bot-to-Bot conversation traces are never "unread". The remaining visibility
- * rules are exactly the preview's (no rewind-truncated rows, no hidden
- * auto-resume prompts, nothing before the `/clear` boundary). One indexed
- * range scan per Bot on `idx_messages_session_created`, stopping after
- * `CANONICAL_UNREAD_SCAN` visible replies; empty rows cannot consume the cap.
- */
-async function countCanonicalUnread(
-  db: ReturnType<typeof getDbClient>['drizzle'],
-  canonicalSessionId: string | null,
-  clearedAt: number | null,
-  lastReadAt: number | null,
-): Promise<number> {
-  if (!canonicalSessionId || lastReadAt === null) return 0;
-  const boundary = clearedAt !== null ? Math.max(clearedAt, lastReadAt) : lastReadAt;
-  const running = getMakerIfReady()?.getSession(canonicalSessionId)?.isTurnRunning?.() === true;
-  let count = 0;
-  let offset = 0;
-  for (;;) {
-    const rows = await db
-      .select({ content: messages.content, parentUuid: sql<unknown>`json_extract(${messages.agentMeta}, '$.parentUuid')` })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.sessionId, canonicalSessionId),
-          eq(messages.role, 'assistant'),
-          ...(running ? [canonicalReplyCompleted()] : []),
-          ...canonicalReplyVisibility(),
-          isNull(messages.rewindAt),
-          sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.autoResume') IS NOT 1)`,
-          sql`(${messages.agentMeta} IS NULL OR json_type(${messages.agentMeta}, '$.botDirectMessage') IS NULL)`,
-          sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.botPrivateReply') IS NOT 1)`,
-          gt(messages.createdAt, boundary),
-        ),
-      )
-      .orderBy(desc(messages.createdAt), desc(messages.id))
-      .limit(CANONICAL_UNREAD_SCAN).offset(offset);
-    count += rows.filter(row => !(typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid))
-      && Boolean(extractMessagePreview(row.content, 'assistant'))).length;
-    if (count >= CANONICAL_UNREAD_SCAN || rows.length < CANONICAL_UNREAD_SCAN) return Math.min(count, CANONICAL_UNREAD_SCAN);
-    offset += rows.length;
-  }
-}
-
 async function readProfile(
   client: ReturnType<typeof getDbClient>,
   botId: string,
-  /** Renderer-owned read position for this Bot; omitted ⇒ no unread accounting. */
   lastReadAt: number | null = null,
 ) {
   const owner = captureBotOperationOwner();
@@ -650,230 +426,35 @@ async function readProfile(
   }
   const canonicalResolution = await reconcileCanonicalLink(botId, client);
   const canonicalSessionId = canonicalResolution.canonicalSessionId;
-  const links = await db
-    .select()
-    .from(botSessionLinks)
-    .where(eq(botSessionLinks.botId, botId))
-    .orderBy(desc(botSessionLinks.createdAt));
-  const sessionRows = links.length
-    ? await db
-        .select()
-        .from(sessions)
-        .where(
-          inArray(
-            sessions.id,
-            links.map((link) => link.sessionId),
-          ),
-        )
-    : [];
-  const byId = new Map(sessionRows.map((row) => [row.id, row]));
-  // Each batch returns at most one snapshot per linked task. The correlated
-  // lookup uses the session/prepared index inside SQLite; historical capability JSON
-  // stays in the worker instead of crossing one RPC per link (or all at once).
-  const runtimeRows: (typeof botRuntimeSnapshots.$inferSelect)[] = [];
-  const runtimeSessionIds = [...new Set(links.map(link => link.sessionId))];
-  for (let offset = 0; offset < runtimeSessionIds.length; offset += 100) {
-    owner.assertCurrent();
-    const batch = runtimeSessionIds.slice(offset, offset + 100);
-    runtimeRows.push(...await db.select().from(botRuntimeSnapshots)
-      .where(inArray(botRuntimeSnapshots.id, db.select({
-        // Keep the outer column qualified: Drizzle strips column qualifiers in
-        // single-table projections, which would otherwise bind to latest.id.
-        id: sql<string>`(SELECT latest.id FROM bot_runtime_snapshots AS latest
-          WHERE latest.session_id = "sessions"."id"
-          ORDER BY latest.prepared_at DESC, latest.applied_at DESC, latest.id DESC LIMIT 1)`,
-      }).from(sessions).where(inArray(sessions.id, batch)))));
-    owner.assertCurrent();
-  }
-  const runtimeBySession = new Map<string, (typeof runtimeRows)[number]>();
-  for (const row of runtimeRows) {
-    if (!runtimeBySession.has(row.sessionId)) runtimeBySession.set(row.sessionId, row);
-  }
-  const [version] = await db
-    .select()
-    .from(botProfileVersions)
-    .where(
-      and(
-        eq(botProfileVersions.botId, botId),
-        eq(botProfileVersions.version, profile.currentVersion),
-      ),
-    )
-    .limit(1);
-  const canonicalClearedAt = byId.get(canonicalSessionId ?? '')?.clearedAt ?? null;
-  owner.assertCurrent();
   if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
   owner.assertCurrent();
-  const latestMessage = await readCanonicalChatPreview(db, canonicalSessionId, canonicalClearedAt);
-  const unreadCount = await countCanonicalUnread(
-    db,
-    canonicalSessionId,
-    canonicalClearedAt,
-    lastReadAt,
-  );
-  const config = normalizeBotToolCapabilities(parseJson(version?.capabilitiesJson ?? '{}'));
-  setBotProjectSkillsDir(owner.userDataDir, profile.id, readBotProjectMode(config));
-  const modelChain = await readEffectiveBotModelChain(config);
-  const primaryModelRoute = modelChain[0];
-  const invitation = botInvitationProgress(config.invitation);
-  if (invitation && isManagedBotAvatarUrl(profile.avatar)) invitation.avatarSkipped = false;
-  const failureReason = BOT_FAILURE_REASONS.includes(profile.attentionReason as BotFailureReason)
-    ? (profile.attentionReason as BotFailureReason)
-    : null;
-  const needsAttention =
-    profile.attentionAt !== null &&
-    failureReason !== null &&
-    isBotFailureAttentionWorthy(failureReason);
-  owner.assertCurrent();
-  return {
-    id: profile.id,
-    name: profile.displayName,
-    description: profile.description,
-    identitySource: version?.identitySource ?? '',
-    invitation,
-    userContextSource: typeof config.userContextSource === 'string' ? config.userContextSource : '',
-    // 与 userContextSource 同款:存在档案 JSON 里,投影成顶层字段。老档案没有这
-    // 个键 → undefined → 界面回落「用名字称呼」,与升级前行为一致。
-    ...(readBotGender(config.gender) ? { gender: readBotGender(config.gender) } : {}),
-    avatar: profile.avatar,
-    avatarColor: profile.avatarColor,
-    enabled: profile.status === 'active',
-    hiddenAt: profile.hiddenAt,
-    pinnedAt: profile.pinnedAt,
-    failureReason,
-    needsAttention,
-    status: profile.status,
-    templateId: typeof config.templateId === 'string' ? config.templateId : inferBotTemplatePresetId(version?.identitySource ?? '') ?? undefined,
-    currentVersion: profile.currentVersion,
-    canonicalSessionId: canonicalSessionId ?? undefined,
-    /*
-      伙伴的家在磁盘上的位置。文件夹化的全部用户价值就是「能用编辑器改、能备份、
-      能复制一份」—— 而在这之前界面上没有一处告诉用户它在哪。
-
-      Hermes 不需要这个:它是命令行,用户本来就站在文件系统里(`~/.hermes/profiles/<名字>/`,
-      见 bot-mode.md 的 CLI parity 表)。Cindy 是桌面应用,不给入口就等于没有。
-      这一条是 Cindy 自己的产品判断,不是抄来的。
-    */
-    homeDir: botProfileDir(owner.userDataDir, profile.id),
-    lastMessagePreview: latestMessage.preview,
-    lastMessageAt: latestMessage.createdAt,
-    lastMessageRole: latestMessage.role,
-    unreadCount,
-    ...(byId.get(canonicalSessionId ?? '') ? { inboxSnooze: botInboxSnooze(byId.get(canonicalSessionId ?? '')!, latestMessage) } : {}),
-    createdAt: profile.createdAt,
-    updatedAt: profile.updatedAt,
-    skills: Array.isArray(config.skills)
-      ? config.skills.filter((item): item is string => typeof item === 'string')
-      : [],
-    capabilities: {
-      model:
-        primaryModelRoute?.model ??
-        (typeof config.model === 'string' ? config.model : 'claude-sonnet-4-6'),
-      // Renderer treats this as the source-of-truth marker: null means the
-      // concrete model above is only a resolved cache and must follow the
-      // current Gateway/Catalog default.
-      modelOverride:
-        config.modelOverride && typeof config.modelOverride === 'object'
-          ? config.modelOverride
-          : null,
-      providerId:
-        primaryModelRoute?.providerId ??
-        (typeof config.providerId === 'string'
-          ? config.providerId
-          : config.providerId === null
-            ? null
-            : undefined),
-      effort: primaryModelRoute?.effort ?? (typeof config.effort === 'string' ? config.effort : ''),
-      fastMode: primaryModelRoute?.fastMode ?? config.fastMode === true,
-      harness:
-        primaryModelRoute?.harness ??
-        (config.harness === 'codex' || config.harness === 'pi' || config.harness === 'acp' ? config.harness : 'claude'),
-      modelChain,
-      modelChainOverride: Array.isArray(config.modelChainOverride)
-        ? normalizeBotModelChain(config.modelChainOverride)
-        : null,
-      skillMode: config.skillMode === 'allowlist' ? 'allowlist' : 'inherit',
-      // 跟随全局时被单独关掉的那几项(见 botProfileRuntime 的 excludedSkills)。
-      skillsExcluded: Array.isArray(config.skillsExcluded)
-        ? config.skillsExcluded.filter((item): item is string => typeof item === 'string')
-        : [],
-      toolsetMode: config.toolsetMode,
-      toolsets: Array.isArray(config.toolsets)
-        ? config.toolsets.filter((item): item is string => typeof item === 'string')
-        : [],
-      mcpMode: config.mcpMode,
-      mcpServers: Array.isArray(config.mcpServers)
-        ? config.mcpServers.filter((item): item is string => typeof item === 'string')
-        : [],
-      ...(config.mcpServerNames && typeof config.mcpServerNames === 'object' && !Array.isArray(config.mcpServerNames)
-        ? { mcpServerNames: Object.fromEntries(Object.entries(config.mcpServerNames as Record<string, unknown>)
-            .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
-      memory: config.memory !== false,
-      permissions: config.permissions === 'trusted' || config.permissions === 'auto' ? config.permissions : 'ask',
-      // Stored and enforced elsewhere (input handoff policy, scheduler follow); the settings page reads them
-      // back from here, so an explicit choice must survive a reload. Absent keeps the defaults.
-      ...(config.inputHandoff === false ? { inputHandoff: false } : {}),
-      ...(config.allowSchedulerFollow === true ? { allowSchedulerFollow: true } : {}),
-      ...(readBotProjectMode(config) ? { projectMode: true } : {}),
+  return readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
+    isTurnRunning: isBotTurnRunning,
+    readModelChain(config) {
+      setBotProjectSkillsDir(owner.userDataDir, botId, readBotProjectMode(config));
+      return readEffectiveBotModelChain(config);
     },
-    sessions: links.flatMap((link) => {
-      const row = byId.get(link.sessionId);
-      if (!row) return [];
-      const groupId = link.role === 'group' ? parseBotGroupIdFromRouteKey(link.routeKey) : null;
-      const threadRoot = link.role === 'thread' ? parseBotDmThreadRouteKey(link.routeKey) : null;
-      return [
-        {
-          id: row.id,
-          title: row.title,
-          kind:
-            link.role === 'canonical'
-              ? 'chat'
-              : link.role === 'delegation'
-                ? 'worker'
-                : link.role === 'group'
-                  ? 'group'
-                  : link.role === 'channel'
-                    ? 'channel'
-                    : link.role === 'routine'
-                      ? 'routine'
-                      : link.role === 'thread'
-                        ? 'thread'
-                        : 'history',
-          updatedAt: row.updatedAt,
-          status: row.status,
-          role: link.role,
-          // 群专线没有自己的页面:通知 / 灵动岛入口要据此回到它所在的群。
-          ...(groupId ? { groupId } : {}),
-          // 私聊话题没有自己的页面:通知等入口据此打开私聊并展开这个话题。
-          ...(threadRoot ? { threadRoot } : {}),
-          profileVersion: link.profileVersion,
-          runtimeSnapshot: runtimeBySession.has(row.id)
-            ? (() => {
-                const runtime = runtimeBySession.get(row.id)!;
-                return {
-                  profileVersion: runtime.profileVersion,
-                  agentKind: runtime.agentKind,
-                  status: runtime.status,
-                  preparedAt: runtime.preparedAt || runtime.appliedAt || 0,
-                  appliedAt: runtime.appliedAt ?? undefined,
-                  failedAt: runtime.failedAt ?? undefined,
-                  failure: runtime.failureJson ? parseJson(runtime.failureJson) : undefined,
-                  configured: parseJson(runtime.configuredJson),
-                  resolved: parseJson(runtime.resolvedJson),
-                };
-              })()
-            : undefined,
-        },
-      ];
-    }),
-  };
+  });
 }
 
-/** Full profile read for the teammate settings pages (the remote Desktop projects it before sending). */
+function isBotTurnRunning(id: string): boolean {
+  return getMakerIfReady()?.getSession(id)?.isTurnRunning?.() === true;
+}
+
+function readCanonicalChatPreview(
+  db: ReturnType<typeof getDbClient>['drizzle'],
+  canonicalSessionId: string | null,
+  clearedAt: number | null,
+  repliesOnly = false,
+) {
+  return readBotDirectoryChatPreview(db, canonicalSessionId, clearedAt,
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly);
+}
+
 export async function readBotSettingsProfile(botId: string) {
   return readProfile(getDbClient(), botId);
 }
 
-/** Same service for local settings and authorized same-account remote settings. */
 export async function botProjectRepository(botId: string, retry: boolean, assertExternal: () => void = () => {}) {
   const owner = captureBotOperationOwner();
   const [profile] = await getDbClient().drizzle.select({ id: botProfiles.id })
@@ -895,11 +476,6 @@ export async function botProjectRepository(botId: string, retry: boolean, assert
   return status;
 }
 
-/**
- * Device-link only needs enough Bot metadata to render the Mobile directory and
- * open the canonical task. Keep this projection main-side so profile prompts,
- * channel credentials, project paths and runtime state never cross the wire.
- */
 async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botId: string) {
   const owner = captureBotOperationOwner();
   const db = client.drizzle;
@@ -926,8 +502,6 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
   if (!isBotVisibleRemotely(profile)) return null;
   const canonicalResolution = await reconcileCanonicalLink(botId, client);
   owner.assertCurrent();
-  // Personal transcript links let search entries open the exact historical task.
-  // Include only the root binding for private topics, never prompts or runtime configuration.
   const personalSessions = await db.select({
     id: sessions.id,
     role: botSessionLinks.role,
@@ -953,12 +527,6 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
   };
 }
 
-/**
- * User-facing Bot facts consumed by the module-neutral remote resource provider.
- * This is an in-process connection function, not a wire DTO: the provider turns
- * it into portable display/link/action primitives before anything crosses the
- * device-link boundary.
- */
 export interface BotRemoteResourceSource {
   invitation?: BotInvitationProgress;
   id: string;
@@ -972,9 +540,7 @@ export interface BotRemoteResourceSource {
   lastMessageAt: number | null;
   lastMessageRole: BotChatRole | null;
   lastReplyAt?: number;
-  /** Host read position of this conversation (botReadStateStore); 0 when none is known. */
   lastReadAt?: number;
-  /** Inbox snooze of the main conversation's Session; absent while there is no conversation. */
   inboxSnooze?: BotInboxSnooze;
   needsAttention: boolean;
   hiddenAt: number | null;
@@ -982,42 +548,11 @@ export interface BotRemoteResourceSource {
   activityAt: number;
   currentVersion: number;
   updatedAt: number;
-  /** Open tasks this Bot looks after, for the follow mark on remote task rows. Absent = none. */
   followingSessionIds?: string[];
-}
-
-/**
- * The inbox snooze of a teammate's main conversation, in the Session's own ISO fields so
- * controllers reuse the task rule (new input after `snoozedAt` wakes it). `userSendAt` is the
- * latest input: the Session's own value or the newest visible message, whichever is later. A
- * message another task sends with a tool does not move the Session's `userSendAt`, and a
- * teammate asked to get a decision must not stay hidden behind an earlier snooze.
- */
-export interface BotInboxSnooze {
-  snoozedUntil: string | null;
-  snoozedAt: string | null;
-  userSendAt: string | null;
-}
-
-function botInboxSnooze(
-  row: { snoozedUntil: number | null; snoozedAt: number | null; userSendAt: number | null; activeTurnStartedAt: number | null; lastTurnEndedAt: number | null },
-  latest: { role: BotChatRole | null; createdAt: number | null },
-): BotInboxSnooze {
-  const iso = (ms: number | null) => ms == null ? null : new Date(ms).toISOString();
-  // Streamed text keeps its start timestamp. Use the terminal timestamp only when
-  // the visible reply belongs to that turn, so old replies cannot wake a later snooze.
-  const replyEndedAt = latest.role === 'assistant' && row.activeTurnStartedAt != null
-    && (latest.createdAt ?? 0) >= row.activeTurnStartedAt ? row.lastTurnEndedAt ?? 0 : 0;
-  const inputAt = Math.max(row.userSendAt ?? 0, latest.createdAt ?? 0, replyEndedAt);
-  return { snoozedUntil: iso(row.snoozedUntil), snoozedAt: iso(row.snoozedAt), userSendAt: iso(inputAt || null) };
 }
 
 const MAX_FOLLOWED_TASK_LINKS = 200;
 
-/**
- * The tasks the desktop sidebar marks as followed by this Bot (`useSessionFollowers`):
- * active, local, ordinary tasks only, so archived history never grows the roster.
- */
 async function readFollowedTaskIds(
   db: ReturnType<typeof getDbClient>['drizzle'],
   userDataDir: string,
@@ -1027,7 +562,6 @@ async function readFollowedTaskIds(
   try {
     ids = (await readBotResponsibilityScope(userDataDir, botId)).sessionIds;
   } catch {
-    // A damaged store may hold releases: show no mark rather than guess (collectTaskResponsibilityScopes).
     return [];
   }
   const followed: Array<{ id: string; updatedAt: number }> = [];
@@ -1036,13 +570,11 @@ async function readFollowedTaskIds(
       inArray(sessions.id, ids.slice(start, start + 500)),
       eq(sessions.status, 'active'),
       isNull(sessions.remoteHostId),
-      // isWorkbenchTaskSource: ordinary tasks only, never a Bot's own or a channel conversation.
       inArray(sessions.source, ['desktop', 'plugin']),
       or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
     ));
     followed.push(...rows);
   }
-  // Keep the roster row small: the most recently active tasks, in a stable order.
   return followed
     .sort((left, right) => right.updatedAt - left.updatedAt)
     .slice(0, MAX_FOLLOWED_TASK_LINKS)
@@ -1073,7 +605,6 @@ async function readBotRemoteResourceSource(
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
   const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
   const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
-  // Paused or archived companions show no mark, as on the desktop sidebar.
   const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
   owner.assertCurrent();
   return {
@@ -1109,7 +640,6 @@ function readBotInvitationLocale(value: unknown): SupportedLocale {
     : getResolvedMainLocale();
 }
 
-/** Desktop, device-link and resource discovery share the same owner-bound receipt. */
 async function provisionDefaultBotForList(
   client: ReturnType<typeof getDbClient>,
   owner: ReturnType<typeof captureBotOperationOwner>,
@@ -1121,9 +651,8 @@ async function provisionDefaultBotForList(
       ownerRoot: owner.userDataDir, assertOwner: owner.assertCurrent,
       hasBotHistory: async () => {
         const profiles = await client.drizzle.select({ id: botProfiles.id }).from(botProfiles).limit(1);
-        if (profiles.length) return true;
-        const history = await client.drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.source, 'bot')).limit(1);
-        return history.length > 0;
+        owner.assertCurrent();
+        return profiles.length > 0 || await hasPastBotSessions(client);
       },
       create: () => createBotProfile({ id: 'cindy-default', name: 'Cindy', templateId: 'cindy',
         avatar: BOT_TEMPLATE_PRESET_AVATARS.cindy, identitySource: CINDY_DEFAULT_IDENTITY,
@@ -1142,9 +671,6 @@ export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceS
   const profiles = await client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
     .where(isNull(botProfiles.hiddenAt)).orderBy(desc(botProfiles.updatedAt));
   owner.assertCurrent();
-  // The roster reads only identity + canonical preview, never runtime snapshots
-  // or every historical task attached to a long-lived companion.
-  // A large roster must not occupy one DB RPC slot per companion at once.
   const sources = await collectPresentBotRemoteResourceSources(
     profiles.map((profile) => profile.id),
     (id) => readBotRemoteResourceSource(client, id),
@@ -1158,7 +684,6 @@ export async function getBotRemoteResourceSource(botId: string): Promise<BotRemo
   return readBotRemoteResourceSource(getDbClient(), botId);
 }
 
-/** In-process settings projection. Never expose full profiles, runtime snapshots or Home paths. */
 export async function getBotRemoteSettingsSource(botId: string) {
   const owner = captureBotOperationOwner();
   const client = getDbClient();
@@ -1186,54 +711,22 @@ export async function getBotRemoteSettingsSource(botId: string) {
     skills: strings(config.skills),
     connections: strings(config.mcpServers),
     toolsets: strings(config.toolsets),
-    // V2: every session has everything here, so there is no selection to show.
     ...(readBotProjectMode(config) ? { projectMode: true as const } : {}),
   };
-}
-
-/** Upper bound on how many Bot read positions one list call may carry. */
-const MAX_READ_STATE_ENTRIES = 500;
-
-/**
- * Parse the optional `{ lastReadAtByBotId }` body of `local-db:bots:list`.
- *
- * Hostile or stale renderer input must never break the Bots list, so anything
- * unparseable is dropped silently instead of failing the whole projection.
- */
-function readLastReadAtMap(raw: unknown): Map<string, number> {
-  const out = new Map<string, number>();
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-  const value = (raw as { lastReadAtByBotId?: unknown }).lastReadAtByBotId;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
-  for (const [botId, at] of Object.entries(value as Record<string, unknown>)) {
-    if (out.size >= MAX_READ_STATE_ENTRIES) break;
-    if (!botId || botId.length > 128) continue;
-    if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
-    out.set(botId, Math.floor(at));
-  }
-  return out;
 }
 
 function hostReadPosition(botId: string): number {
   try { return readBotReadPosition(botId) ?? 0; } catch { return 0; }
 }
 
-/** Positions advanced on the phone or another Mac live only in the host ledger. */
 export function mergeHostReadPositions(fromRenderer: Map<string, number>): Map<string, number> {
   let host: Record<string, number> = {};
   let acknowledged: Record<string, number> = {};
   try {
     host = loadBotReadState();
     acknowledged = loadAcknowledgedBotReadState();
-  } catch { /* a broken ledger costs badges, never the list */ }
-  for (const [key, at] of Object.entries(host)) {
-    if (key.startsWith('group:') || key.startsWith('thread:')) continue;
-    // A complete window already supplies its earliest seed / explicit ack. Only
-    // real reads from other devices may advance it; a later host seed may not.
-    const readAt = fromRenderer.has(key) ? acknowledged[key] ?? 0 : at;
-    if (readAt > (fromRenderer.get(key) ?? 0)) fromRenderer.set(key, readAt);
-  }
-  return fromRenderer;
+  } catch { }
+  return mergeBotReadPositions(fromRenderer, host, acknowledged);
 }
 
 async function fileExists(candidate: string): Promise<boolean> {
@@ -1247,7 +740,6 @@ async function fileExists(candidate: string): Promise<boolean> {
 
 type NewTeammateSetup = (botId: string, ownerRoot: string, assertCurrent: () => void) => Promise<unknown>;
 let newTeammateSetup: NewTeammateSetup | null = null;
-/** Registered by botV2Migration.ts: every new teammate is set up as a project (V2) right away. */
 export function setNewTeammateSetup(setup: NewTeammateSetup | null): void {
   newTeammateSetup = setup;
 }
@@ -1286,16 +778,11 @@ export function broadcastBotProfileChanged(payload: {
   change: 'created' | 'updated';
 }): void {
   broadcastBotRemoteResourceChanged(payload.botId);
-  // Readers of teammate profiles (Chat Server companion sync) re-read without waiting for their timers.
   signalBotProfilesChanged();
   if (payload.change === 'updated') notifyAgentIslandCompanionChanged(payload.botId);
   sendBotProfileChangedToWindows(payload);
 }
 
-/**
- * Only a teammate's task list changed, no profile field: open windows and remote controllers re-read
- * it, while in-process profile readers (cloud sync) are not woken for nothing.
- */
 export function broadcastBotTaskListChanged(botId: string): void {
   broadcastBotRemoteResourceChanged(botId, { local: false });
   sendBotProfileChangedToWindows({ botId, change: 'updated' });
@@ -1312,7 +799,6 @@ function sendBotProfileChangedToWindows(payload: { botId: string; change: 'creat
   }
 }
 
-/** Resume persisted invitations without reinstalling retired template capabilities. */
 export async function recoverActiveTeammateInvitations(): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const client = tryGetDbClient();
@@ -1333,7 +819,6 @@ export async function recoverActiveTeammateInvitations(): Promise<void> {
 }
 
 
-/** Shared image write; callers supply validated bytes, never a remote filesystem path. */
 export async function setBotProfileAvatar(botId: string, image: { buffer: Buffer; mimeType: string }, expectedVersion?: number, expectedAvatar?: string) {
   const owner = captureBotOperationOwner();
   const client = getDbClient();
@@ -1408,7 +893,6 @@ export async function createBotProfile(...args: Parameters<typeof profileWriter.
   return profileWriter.createBotProfile(...args);
 }
 
-/** Caller holds the original lifecycle lock; only fully saved native imports reach here. */
 export async function prepareImportedBotInvitation(botId: string, requestId: string, locale?: string,
   opening?: BotPackageOpening): Promise<void> {
   const owner = captureBotOperationOwner();
@@ -1422,13 +906,11 @@ export async function prepareImportedBotInvitation(botId: string, requestId: str
   owner.assertCurrent();
   if (!version) throwIpcError('NOT_FOUND', 'Bot 不存在');
   const config = parseJson(version.capabilitiesJson);
-  // The original invitation is the only welcome receipt, including failures and ready.
   if (config.invitation) return;
   await client.tx('bots.updateProfile', { id: botId, expectedCurrentVersion: profile.currentVersion,
     identitySource: version.identitySource,
     capabilitiesJson: JSON.stringify({ ...config, invitation: { id: `import-welcome:${requestId}`,
       stage: 'welcome', locale: readBotInvitationLocale(locale), avatarRequested: false,
-      // The package opening shapes the greeting and its one onboarding turn.
       ...(opening ? { opening } : {}) } }),
     profileContentChanged: true, now: Date.now(),
   });
@@ -1446,7 +928,6 @@ async function findExistingCindy(client: ReturnType<typeof getDbClient>) {
   return row ? readProfile(client, row.id) : null;
 }
 
-/** Teammate history search; the local settings IPC and the remote settings host share it. */
 export async function searchBotHistory(botId: string, query: string, limit: number) {
   const db = getDbClient().drizzle;
   const [profile] = await db
@@ -1455,8 +936,6 @@ export async function searchBotHistory(botId: string, query: string, limit: numb
     .where(eq(botProfiles.id, botId))
     .limit(1);
   if (!profile) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  // All group work, including private catch-up reports, belongs in the owner's
-  // history. IM channel history keeps its existing dedicated entry.
   const links = await db
     .select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
@@ -1474,9 +953,6 @@ export async function searchBotHistory(botId: string, query: string, limit: numb
         sessionIds: links.map((row) => row.sessionId),
       },
     },
-    // The Bot-owned Session id set above is authoritative. Passing null here
-    // allows migrated IM history to retain its original source while keeping
-    // the renderer unable to widen the search scope.
     { sessionSources: null },
   );
 }
@@ -1511,7 +987,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
   });
 
-  // Global model preferences are desktop-local settings, like get/set above.
   ipcMain.handle('local-db:bots:model-chain-settings-reset', async (event) => {
     assertTrustedAppRendererEvent(event);
     const owner = captureBotOperationOwner();
@@ -1525,7 +1000,14 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     }
   });
 
-  // A local metadata query must not provision teammates, resume invitations or hydrate routes.
+  registerRuntimeSettingsSection(createTeammateDefaultModelSettingsSection({
+    readState: () => readBotModelChainSettingsState(),
+    write: (modelChain, options) => writeBotModelChainSettings(modelChain, options),
+    reset: options => resetBotModelChainSettings(options),
+    resolve: resolveTeammateModelSelections,
+    captureOwner: () => captureBotOperationOwner(),
+  }));
+
   ipcMain.handle('local-db:bots:owns-project', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const workingDir = requireString(raw, 'workingDir');
@@ -1552,14 +1034,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       ? readBotInvitationLocale((raw as Record<string, unknown>).locale) : undefined;
     await provisionDefaultBotForList(client, owner, welcomeContext, locale);
     const db = client.drizzle;
-    // Unread accounting is opt-in: device-link callers keep their own projection and get
-    // zeros. Locally the host ledger and the renderer's copy merge forward (newest wins).
     const lastReadAtByBotId = remote ? new Map<string, number>() : mergeHostReadPositions(readLastReadAtMap(raw));
     const profiles = await db
       .select({ id: botProfiles.id, status: botProfiles.status })
       .from(botProfiles)
       .orderBy(desc(botProfiles.updatedAt));
-    // Resume persisted invitations only; listing existing teammates never seeds Skills.
     if (!remote) {
       for (const { id, status } of profiles) {
         if (status !== 'archived') queueBotInvitation(id);
@@ -1593,8 +1072,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return botProjectRepository(requireString(rawId, 'botId'), retry);
   });
 
-  // Source preparation is local-only and account-independent, including for a
-  // Bot that has not been created yet. Saving still uses choose-avatar below.
   ipcMain.handle('local-db:bots:choose-avatar-source', async (event) => {
     assertTrustedAppRendererEvent(event);
     const boundary = captureBotOperationOwner();
@@ -1634,8 +1111,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     if (initial.status === 'archived') {
       throwIpcError('PRECONDITION_FAILED', '已停止的 Bot 不能修改头像');
     }
-    // Gallery selections use the same bounded byte validation as creation.
-    // Omitted bytes retain the native file chooser for existing callers.
     let image = decodeBotAvatarImage(body.avatarImageBase64);
     if (!image) {
       const owner = BrowserWindow.fromWebContents(event.sender);
@@ -1732,7 +1207,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   });
 
   const memory = getBotMemoryService();
-  /** Bind each memory operation to the account that started it. */
   const withMemoryOwner = async <T>(run: () => Promise<T>): Promise<T> => {
     const owner = captureBotOperationOwner();
     const result = await run();
@@ -1750,23 +1224,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       return access.set(id, rawLinked);
     });
   }
-  // Exact per-task responsibility IDs from the current owner, without message bodies.
   ipcMain.handle('local-db:bots:workbench:follow-scopes', async (event) => {
     assertTrustedAppRendererEvent(event);
     const owner = captureBotOperationOwner();
-    const bots = await getDbClient().drizzle
-      .select({ id: botProfiles.id })
-      .from(botProfiles)
-      .where(ne(botProfiles.status, 'deleting'));
-    // Older renderers receive empty directories rather than claiming projects.
-    const scopes = await collectTaskResponsibilityScopes(
-      bots.map((bot) => bot.id),
-      (botId) => readBotResponsibilityScope(owner.userDataDir, botId),
-    );
-    owner.assertCurrent();
-    return scopes;
+    return listBotFollowScopes({ ...owner, client: getDbClient() });
   });
-  // Local settings read; remote clients already use settings:<botId>/skills.
   ipcMain.handle('local-db:bots:skills:list', async (event, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
@@ -1818,7 +1280,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     );
   });
 
-  // 私聊话题：打开话题时建（或复用）它的隐藏 Session；时间线读本私聊的话题入口。
   ipcMain.handle('local-db:bots:dm-thread:ensure', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
     if (!remote) assertTrustedAppRendererEvent(event);
@@ -1870,5 +1331,4 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     }
     return result;
   });
-  // 伙伴自主跟进：工作台「一眼」与「自动跟进所有任务」设置。
 }

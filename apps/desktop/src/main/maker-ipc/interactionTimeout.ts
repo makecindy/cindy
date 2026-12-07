@@ -13,11 +13,9 @@ export interface PendingInteractionTimeoutEntry {
   timeoutDeadlineAt?: number;
   timeoutRemainingMs?: number;
   questionTimerSnoozed?: boolean;
-  /** IM owns presentation/timeouts; Host retains the execution and cancellation boundary. */
   migrated?: boolean;
 }
 
-/** Permission safety time counts only while its owning task can accept input. */
 export function schedulePendingInteractionTimeout<Entry extends PendingInteractionTimeoutEntry>(
   requestId: string,
   entry: Entry,
@@ -44,7 +42,6 @@ export function schedulePendingInteractionTimeout<Entry extends PendingInteracti
     entry.timeoutId = undefined;
     entry.timeoutRemainingMs = 0;
     entry.timeoutDeadlineAt = undefined;
-    // Also guard an already-due callback at the pause boundary.
     if (deps.isExecutionPaused(entry.sessionId)) return;
     const pending = deps.clearPending(requestId);
     if (!pending) return;

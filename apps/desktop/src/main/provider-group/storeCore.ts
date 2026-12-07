@@ -1,8 +1,4 @@
 
-/**
- * 供应商组设置：按账号存在本机(`provider-group-prefs.json`)，不同步到其他电脑。
- * 组只是「这台电脑上这个供应商」的一项设置，没有账号级的组(docs/product-rules/provider-groups.md §3)。
- */
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -21,15 +17,12 @@ import {
 
 interface ProviderGroupFile {
   groups: Record<string, ProviderGroupConfig>;
-  /** 组修改已提交但绑定可能尚未解除；重新加入也不能撤销这次清理。 */
   bindingCleanups?: Record<string, ProviderGroupBindingCleanup>;
-  /** 分享来的电脑离开全部组后，等空名单确认再删除；代次防止迟到确认吞掉再次移出的清理。 */
   reshareCleanups?: Record<string, string>;
 }
 
 export interface ProviderGroupBindingCleanup {
   token: string;
-  /** 多次移出取交集，null 表示整组删除；不能被后续重新加入覆盖。 */
   keepMemberKeys: string[] | null;
   at: number;
 }
@@ -40,7 +33,6 @@ export function createProviderGroupStore(ports: {
 const { withAvailabilityPolicyMutation } = ports;
 
 
-/** 防止损坏文件无限膨胀的存储边界，远高于实际用量。 */
 const MAX_GROUPS = 1024;
 
 function normalize(raw: unknown): ProviderGroupFile {
@@ -80,7 +72,6 @@ function normalize(raw: unknown): ProviderGroupFile {
   };
 }
 
-/** 同一分享可能同时加入几个组；最后一个引用移出时才清空这台电脑的转分享名单。 */
 function sharedDevices(groups: Record<string, ProviderGroupConfig>): Set<string> {
   return new Set(Object.values(groups).flatMap((config) => config.members
     .filter((member) => member.kind === 'share' && member.agentDeviceId)
@@ -120,6 +111,7 @@ function notifyProviderGroupChanged(providerId: string): void {
   providerId: string,
   config: unknown,
   expectedConfig?: ProviderGroupConfig | null,
+  assertCaller?: () => void,
 ): Promise<ProviderGroupConfig | null> {
   const assertCurrent = captureProviderManagementScope();
   if (!isProviderGroupProviderId(providerId)) throw new Error('Invalid provider id');
@@ -127,7 +119,7 @@ function notifyProviderGroupChanged(providerId: string): void {
   const expected = expectedConfig === undefined ? undefined : normalizeProviderGroupConfig(expectedConfig, providerId);
   const next = await withAvailabilityPolicyMutation(providerId, () => withProviderGroupMutation(() => store.updateAtomic(({ value }) => {
     assertCurrent();
-    // 必须在已有跨进程写锁内重读并比较，不能在等待目录或写锁前检查后再无条件覆盖。
+    assertCaller?.();
     if (expected !== undefined && !isDeepStrictEqual(value.groups[providerId] ?? null, expected)) {
       throwIpcError('PROVIDER_GROUP_CHANGED', 'The provider group changed while it was being edited');
     }
@@ -152,7 +144,6 @@ function notifyProviderGroupChanged(providerId: string): void {
         at: Date.now(),
       };
     }
-    // 与移出组同一把锁、同一次原子替换：崩溃、离线、重新加入都不能丢掉清空旧同意的意图。
     return { groups, reshareCleanups, bindingCleanups };
   })));
   assertCurrent();
@@ -161,15 +152,16 @@ function notifyProviderGroupChanged(providerId: string): void {
 } function listProviderGroupBindingCleanups(): Readonly<Record<string, ProviderGroupBindingCleanup>> {
   store.invalidateIfChanged();
   return store.read().bindingCleanups ?? {};
-} async function completeProviderGroupBindingCleanup(providerId: string, token: string): Promise<void> {
+} async function completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
   await store.updateAtomic(({ value }) => {
     assertCurrent();
+    assertCaller?.();
     if (value.bindingCleanups?.[providerId]?.token !== token) return {};
     const bindingCleanups = { ...value.bindingCleanups };
     delete bindingCleanups[providerId];
     return { bindingCleanups };
-  });
+  }, assertCaller ? { assertWritable: assertCaller } : undefined);
   assertCurrent();
 } async function updateProviderGroup(
   providerId: string,

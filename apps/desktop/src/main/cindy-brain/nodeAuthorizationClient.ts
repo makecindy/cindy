@@ -7,7 +7,6 @@ import {
 } from '@cindy/device-link';
 import type { NodeRequestScopes } from './nodeRequestScope.js';
 
-/** Bootstrap-private replies; callback codes never travel through JSON-RPC stdout. */
 export class NodeAuthorizationClient {
   private nextId = 1;
   private readonly pending = new Map<

@@ -1,18 +1,3 @@
-/**
- * 插件提供的执行引擎(Desktop docs/plans/acp-plugin-bridge.md)在手机上的视图与规则。
- *
- * 引擎只在装了插件的那台电脑上运行：手机经 device-link 的 `maker:list-plugin-engines` 读那台的引擎
- * 列表(名称、图标、模型、思考深度、工作模式)，在那台新建任务或把任务换到 / 换出插件引擎。
- * 插件引擎任务存为 `agent_kind = 'acp'`、`providerId = acp-plugin:<插件>:<引擎>`。
- *
- * 规则与 Desktop 相同：
- * - 只在被控电脑本机运行：SSH、Agent 在另一台电脑、协同、IM、伙伴、定时、共享任务不提供。
- * - 模型是引擎自己的取值，`default` = 让引擎自己选；思考深度只认该模型列出的档位；没有 Fast、计划模式。
- * - 权限模式取引擎提供的那几档，否则用该引擎的默认档(新任务起始档)。
- * - 旧电脑不认识这个 channel(CHANNEL_NOT_ALLOWED)时按「没有插件引擎」处理，手机不会发出 'acp'。
- *
- * 列表按电脑缓存在内存里：打开模型选择器时读一次并请那台的插件重新上报模型，不轮询。
- */
 import {
   GOOGLE_GEMINI_MARK_DATA_URL,
   isAntigravityEngine,
@@ -52,9 +37,7 @@ import type { MobileModelFavorite } from './unifiedMobileModels';
 
 export const PLUGIN_ENGINE_AGENT_KIND = 'acp' as const;
 export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
-/** 让引擎自己选模型的取值(引擎还没上报模型前只有这一项)。 */
 export const PLUGIN_ENGINE_DEFAULT_MODEL = 'default';
-/** 插件引擎可声明的思考深度(Cindy 档位 id，低 → 高)。 */
 export const PLUGIN_ENGINE_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type PluginEngineEffort = (typeof PLUGIN_ENGINE_EFFORTS)[number];
 
@@ -69,60 +52,52 @@ export interface MobilePluginEngineModel {
 export interface MobilePluginEngine {
   key: string;
   reportsUsage?: true;
-  /** 任务的 providerId：`acp-plugin:<key>`。 */
   providerId: string;
   ghostId?: string;
   name: string;
   harnessBrand?: 'antigravity';
   description?: string;
-  /** 插件图标(data URL)；缺省 = 通用引擎标识。 */
   iconDataUrl?: string;
   availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };
-  /**
-   * 用户在那台电脑的「设置 → 模型供应商」里把它从模型选择器中隐藏了：选择器不再列出，已经在用它的任务
-   * 照常显示名字、图标和用量。旧电脑不带这个字段。用户在那里停用的引擎由那台电脑报成 unavailable。
-   */
   hidden?: true;
   defaultModelAllowed?: false;
-  /** Whether the owning computer opened this engine for remote use / sharing. */
   remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
-  /** Execution computer or share (`share:<shareId>`) when this engine runs outside the task computer. */
   deviceId?: string;
-  /** Display name of the remote computer or share. */
   deviceName?: string;
-  /** Favorite identity supplied by the task computer for a shared plugin engine. */
   favoriteSource?: ProviderShareFavoriteSource;
+  accountProviderOf?: string;
+  hostModelRouting?: {
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    providers?: string[];
+  };
+  hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
+  hasAccounts?: true;
   models: MobilePluginEngineModel[];
   permissionModes: { id: string; displayName: string }[];
   defaultPermissionMode: string;
 }
 
-/** 已建任务下一条消息要切到的插件引擎(desktop 意图投影 targetAgentKind = 'acp')。 */
 export interface MobilePluginEngineSwitchIntent {
   preparation?: 'preparing' | 'failed';
   preparationError?: string;
   providerId: string;
   model: string;
   effort?: string;
-  /** Null selects the task computer. Omission keeps the current execution computer. */
   agentDeviceId?: string | null;
 }
 
-/** 选择器里选中的插件引擎行。 */
 export interface MobilePluginEngineSelection {
   providerId: string;
   modelId: string;
   effort?: PluginEngineEffort;
-  /** Execution computer or share id; null / undefined = task computer. */
   deviceId?: string | null;
 }
 
-/** Identity of a plugin engine choice inside one picker (same plugin can be installed on several computers). */
 export function pluginEngineChoiceKey(choice: { providerId: string; deviceId?: string | null }): string {
   return choice.deviceId ? `${choice.deviceId}\n${choice.providerId}` : choice.providerId;
 }
 
-/** Whether two plugin engine selections/entries refer to the same engine on the same computer. */
 export function isSamePluginEngineChoice(
   a: { providerId: string; deviceId?: string | null } | null | undefined,
   b: { providerId: string; deviceId?: string | null } | null | undefined,
@@ -130,7 +105,6 @@ export function isSamePluginEngineChoice(
   return !!a && !!b && a.providerId === b.providerId && (a.deviceId ?? null) === (b.deviceId ?? null);
 }
 
-/** Whether another computer's plugin engine is open for remote use right now. */
 export function isPluginEngineOfferedRemotely(
   engine: Pick<MobilePluginEngine, 'availability' | 'remoteUse'>,
 ): boolean {
@@ -139,12 +113,10 @@ export function isPluginEngineOfferedRemotely(
     && engine.availability.state !== 'unavailable';
 }
 
-/** Stable source-filter id for a local or remote plugin engine in UnifiedModelPickerSheet. */
 export function pluginEngineFilterId(providerId: string, deviceId?: string | null): string {
   return deviceId ? `plugin-engine:${JSON.stringify([deviceId, providerId])}` : `plugin-engine:${providerId}`;
 }
 
-/** Whether a favorite's stored providerId refers to a local, remote, or shared plugin engine. */
 export function isPluginEngineFavoriteProviderId(providerId: unknown): boolean {
   if (typeof providerId !== 'string') return false;
   if (isPluginEngineProviderId(providerId)) return true;
@@ -158,15 +130,139 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
-/** `acp-plugin:<插件>:<引擎>` 才是插件引擎标识。 */
-export function isPluginEngineProviderId(providerId: unknown): providerId is string {
-  if (typeof providerId !== 'string' || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
-  const key = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const separator = key.lastIndexOf(':');
-  return separator > 0 && separator < key.length - 1;
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
+export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
+  return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
 }
 
-/** sessions.agent_kind 是否为插件引擎任务(RemoteSession.agentKind 的类型只列内置值，运行时可能是 'acp')。 */
+export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
+  const separator = raw.lastIndexOf(':');
+  if (separator <= 0 || separator >= raw.length - 1) return null;
+  return raw;
+}
+
+export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at <= 0) return null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
+}
+
+export function isPluginEngineProviderId(providerId: unknown): providerId is string {
+  return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
+}
+
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider' | 'hasAccounts' | 'models'>,
+): boolean {
+  if (engine.hasAccounts || engine.standaloneProvider) return false;
+  if (engine.models.length > 0) return false;
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
+}
+
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.auth?.native === 'xai') return true;
+    if (provider.source === 'user' && !provider.auth?.native) return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
+export function matchingHostRoutedPluginHarnesses<
+  T extends Pick<MobilePluginEngine, 'key' | 'availability' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'deviceId'>,
+>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): T[] {
+  if (deviceId != null) return [];
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const entryProtocols = new Set<string>();
+  for (const cap of Object.values(entry.capabilities)) {
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
+  }
+  if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
+      if (!providerMatches) return false;
+    }
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return fallbackModelId ?? entry.modelId;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: { outboundApi?: string | null; wireModelId?: string | null } | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent && matches(entry.capabilities[preferredAgent])) {
+    return entry.capabilities[preferredAgent]?.wireModelId ?? fallbackModelId ?? entry.modelId;
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  return fallbackModelId ?? entry.modelId;
+}
+
 export function isPluginEngineSessionKind(agentKind: unknown): boolean {
   return agentKind === PLUGIN_ENGINE_AGENT_KIND;
 }
@@ -185,7 +281,6 @@ function normalizeModel(raw: unknown): MobilePluginEngineModel | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Record<string, unknown>;
   const { id } = item;
-  // IDs are protocol values. Apply the host's size bound without trimming or shortening them.
   if (typeof id !== 'string' || id.length > 256 || !id.trim()) return null;
   const efforts = Array.isArray(item.efforts)
     ? PLUGIN_ENGINE_EFFORTS.filter((effort) => (item.efforts as unknown[]).includes(effort))
@@ -203,7 +298,6 @@ function normalizeModel(raw: unknown): MobilePluginEngineModel | null {
   };
 }
 
-/** device-link 回包不可信：只保留认识的字段，形状不对的引擎整项丢弃。 */
 export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
   if (!Array.isArray(raw)) return [];
   const engines: MobilePluginEngine[] = [];
@@ -260,6 +354,22 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
             : {}),
         }
       : undefined;
+    const rawRouting = item.hostModelRouting && typeof item.hostModelRouting === 'object' && !Array.isArray(item.hostModelRouting)
+      ? item.hostModelRouting as Record<string, unknown>
+      : null;
+    const validProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      : [];
+    const validProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
+      : undefined;
+    const hostModelRouting = validProtocols.length > 0
+      ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
+      : undefined;
+    const hasAccounts = Boolean(item.accounts && typeof item.accounts === 'object');
+    const standaloneProvider = item.standaloneProvider === true || (Array.isArray(item.disabledModels) && item.disabledModels.length > 0);
+    const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(item.reportsUsage === true ? { reportsUsage: true as const } : {}),
@@ -273,6 +383,11 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ...(item.hidden === true ? { hidden: true as const } : {}),
       ...(item.defaultModelAllowed === false ? { defaultModelAllowed: false as const } : {}),
       ...(remoteUse ? { remoteUse } : {}),
+      ...(accountProviderOf ? { accountProviderOf } : {}),
+      ...(hostModelRouting ? { hostModelRouting } : {}),
+      ...(item.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(standaloneProvider ? { standaloneProvider: true as const } : {}),
+      ...(hasAccounts ? { hasAccounts: true as const } : {}),
       models,
       permissionModes: modes,
       defaultPermissionMode: requestedDefault && modes.some((mode) => mode.id === requestedDefault)
@@ -289,20 +404,25 @@ export function findPluginEngine(
   deviceId?: string | null,
 ): MobilePluginEngine | null {
   if (!providerId) return null;
+  const hostRoutedKey = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? pluginEngineKeyFromProviderId(providerId)
+    : null;
   if (deviceId !== undefined) {
-    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId })) ?? null;
+    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId }))
+      ?? (hostRoutedKey && !deviceId
+        ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) ?? null
+        : null);
   }
   return engines.find((engine) => engine.providerId === providerId && !engine.deviceId)
+    ?? (hostRoutedKey ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) : undefined)
     ?? engines.find((engine) => engine.providerId === providerId)
     ?? null;
 }
 
-/** 'unknown' = 插件从没上报状态：可选，启动失败由任务自己报告(与 Desktop 相同)。 */
 export function isPluginEngineSelectable(engine: Pick<MobilePluginEngine, 'availability'>): boolean {
   return engine.availability.state !== 'unavailable';
 }
 
-/** 引擎下列出的模型行：上报过的模型，或在还没上报时只有「默认模型」一项；当前选的是默认时它也保留。 */
 export function pluginEngineModelRows(
   engine: Pick<MobilePluginEngine, 'models' | 'defaultModelAllowed'>,
   activeModelId?: string | null,
@@ -314,7 +434,29 @@ export function pluginEngineModelRows(
   return activeModelId === PLUGIN_ENGINE_DEFAULT_MODEL ? [defaultRow, ...models] : models;
 }
 
-/** 该模型实际使用的思考深度：选中的档位在它列出的档位里就用，否则用它的默认档；没有档位为 null。 */
+export function resolveNewSessionPluginEngineSelection(
+  engines: readonly MobilePluginEngine[],
+  selection: MobilePluginEngineSelection,
+  permissionMode: string | null,
+) {
+  const engine = findPluginEngine(engines, selection.providerId, selection.deviceId ?? null);
+  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  const hostRouted = pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
+  if (hostRouted && (!engine.hostModelRouting || !selection.modelId || selection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL)) return null;
+  const modelId = hostRouted || pluginEngineModelRows(engine, selection.modelId).some((row) => row.id === selection.modelId)
+    ? selection.modelId
+    : PLUGIN_ENGINE_DEFAULT_MODEL;
+  return {
+    engine,
+    providerId: hostRouted ? selection.providerId : engine.providerId,
+    modelId,
+    effort: hostRouted
+      ? (isPluginEngineEffort(selection.effort) ? selection.effort : null)
+      : resolvePluginEngineEffort(engine, modelId, selection.effort),
+    permissionMode: pluginEnginePermissionMode(permissionMode, engine),
+  };
+}
+
 export function resolvePluginEngineEffort(
   engine: Pick<MobilePluginEngine, 'models'> | null | undefined,
   modelId: string | null | undefined,
@@ -326,7 +468,6 @@ export function resolvePluginEngineEffort(
   return model?.defaultEffort && offered.includes(model.defaultEffort) ? model.defaultEffort : null;
 }
 
-/** 插件引擎任务的权限模式：按跨引擎等价规则（ask <-> default）匹配引擎提供的档位，否则安全回落到引擎默认档；引擎已不在时只保留「完全访问」。 */
 export function pluginEnginePermissionMode(
   mode: string | null | undefined,
   engine: Pick<MobilePluginEngine, 'permissionModes' | 'defaultPermissionMode'> | null | undefined,
@@ -341,7 +482,6 @@ export function pluginEnginePermissionMode(
   return mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
 }
 
-/** 模型在该引擎下的显示名；默认项或不认识的 id 返回 undefined(调用方用本地化的「默认模型」等)。 */
 export function pluginEngineModelName(
   engine: Pick<MobilePluginEngine, 'models'> | null | undefined,
   modelId: string | null | undefined,
@@ -350,10 +490,6 @@ export function pluginEngineModelName(
   return engine.models.find((model) => model.id === modelId)?.displayName;
 }
 
-/**
- * 新建插件引擎任务时 maker:create-session 的引擎字段(Desktop 只接受带 acp-plugin: 标识、
- * 不带远程字段的 'acp')。
- */
 export function pluginEngineCreateSessionFields(
   engine: MobilePluginEngine,
   selection: { modelId: string; effort?: string | null; permissionMode?: string | null },
@@ -370,10 +506,6 @@ export function pluginEngineCreateSessionFields(
   };
 }
 
-/**
- * 插件引擎任务的能力视图：主机级开关(能否切换引擎等)沿用被控电脑上报的那份，模型、思考深度与
- * 权限模式换成引擎自己的；插件引擎没有 Fast，计划模式按引擎是否声明 `plan` 档决定。
- */
 export function pluginEngineSessionCapabilities(
   host: MobileAgentCapabilities | null,
   engine: MobilePluginEngine | null,
@@ -408,7 +540,6 @@ export function pluginEngineSessionCapabilities(
   };
 }
 
-/** desktop 意图投影里的插件引擎意图；不是插件引擎、或没有引擎标识时返回 null。 */
 export function normalizePluginEngineSwitchIntent(value: unknown): MobilePluginEngineSwitchIntent | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
@@ -427,12 +558,10 @@ export function normalizePluginEngineSwitchIntent(value: unknown): MobilePluginE
   };
 }
 
-/** 任务来源是否允许在已有任务内切到 / 换出插件引擎（与 Desktop shared/pluginEngines 保持一致：除 review 外全开放）。 */
 export function isPluginEngineSwitchSourceAllowed(source: string | null | undefined): boolean {
   return source !== 'review';
 }
 
-/** The pending target has priority over the saved execution location, including an explicit return home. */
 export function pluginEngineExecutionDeviceId(
   currentDeviceId: string | null | undefined,
   intent: MobilePluginEngineSwitchIntent | null,
@@ -440,35 +569,28 @@ export function pluginEngineExecutionDeviceId(
   return intent?.agentDeviceId === undefined ? currentDeviceId ?? null : intent.agentDeviceId;
 }
 
-// —— 模型选择器里的插件引擎分组 ——
-
 export interface UnifiedMobilePluginEngineRow {
   key: string;
   providerId: string;
-  /** Execution computer or share id when running on another computer; absent = task computer. */
   deviceId?: string;
-  /** Present when running on another computer or share (renders the remote badge). */
   remoteDevice?: { deviceId: string; name: string };
   modelId: string;
   title: string;
   subtitle?: string;
   quotaLabel?: string;
   engineName?: string;
-  /** 引擎不可用时插件给的说明。 */
   notice?: string;
   iconDataUrl?: string;
-  /** 这一行将使用的思考深度(没有可选档位时为 null)。 */
+  routed?: boolean;
   effort: PluginEngineEffort | null;
   efforts: PluginEngineEffort[];
   defaultEffort?: PluginEngineEffort;
   effortLabel: string;
   selected: boolean;
   disabled: boolean;
-  /** 收藏区行携带原收藏记录，普通引擎行不带。 */
   favorite?: MobileModelFavorite;
 }
 
-/** One independent model pool of an engine (e.g. Antigravity's Gemini or Claude & GPT pool). */
 export interface UnifiedMobilePluginEngineQuotaGroup {
   id: string;
   label: string;
@@ -476,25 +598,23 @@ export interface UnifiedMobilePluginEngineQuotaGroup {
   level: QuotaLevel;
   reset: string | null;
   summary: string;
-  /** Calm neutral exhausted status text when a window in this pool is exhausted (replaces weekly %). */
   statusText?: string;
   accessibilityLabel: string;
 }
 
 export interface UnifiedMobilePluginEngineQuota {
   summary: string;
-  /** Calm neutral exhausted status text for single-pool headers (replaces weekly %). */
   statusText?: string;
-  /** Sources page label aligned with built-in sourceQuota (e.g. "7d · 95% left"). */
   sourceLabel?: string;
   remaining?: number;
+  cycleRemaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
+  expiringLeft?: number;
   resetSoon?: boolean;
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];
   resetDescription?: string;
-  /** True when the engine meters 2+ separate model pools; `groups` then lists each pool. */
   isMultiGroup?: boolean;
   groups?: UnifiedMobilePluginEngineQuotaGroup[];
 }
@@ -558,13 +678,6 @@ function formatMobileExhaustedStatus(
   return [windowLabel, exhaustedText, resetText].filter(Boolean).join(' · ');
 }
 
-/**
- * Formats a plugin engine's usage snapshot into picker group header + Sources page readouts,
- * aligned with built-in subscription providers (weekly primary %, reset-soon countdown, and
- * `[countdown, remaining]` on Sources). When `focus` is supplied on a multi-pool engine, only
- * the single pool matching the active/visible models is returned so viewing Gemini never surfaces
- * unrelated Claude & GPT balances. Exhausted pools stay calm neutral (`level: 'normal'`).
- */
 export function formatPluginEnginePickerQuota(
   usage: GhostHarnessUsage | null | undefined,
   now: number,
@@ -575,8 +688,6 @@ export function formatPluginEnginePickerQuota(
 ): UnifiedMobilePluginEngineQuota | undefined {
   if (!usage) return undefined;
   const formatPercent = labels?.formatRemaining ?? ((percent: number) => `${percent}%`);
-  // Separate model pools (Antigravity: Gemini vs Claude & GPT) are shown per pool, each with its
-  // own weekly-first value; they are never merged into one engine-wide number.
   const allPools = pickPluginEngineQuotaPools(usage, now);
   if (allPools) {
     let pools = allPools;
@@ -612,7 +723,12 @@ export function formatPluginEnginePickerQuota(
       };
     });
     const availablePools = pools.filter((pool) => !pool.overview.limited);
-    const barPools = availablePools.length > 0 ? availablePools : pools;
+    const allPoolsLimited = availablePools.length === 0;
+    const barPools = allPoolsLimited ? pools : availablePools;
+    const minBarRemaining = Math.min(...barPools.map((pool) => pool.remaining));
+    const allShortBlockedWithCycle = allPoolsLimited
+      && minBarRemaining > 0
+      && barPools.every((pool) => pool.overview.shortWindow !== null && pool.overview.shortWindow.remainingPercent <= 0);
     const summary = groups
       .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${group.remaining}%`))
       .join(' · ');
@@ -621,7 +737,8 @@ export function formatPluginEnginePickerQuota(
       sourceLabel: groups
         .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${formatPercent(group.remaining)}`))
         .join(' · '),
-      remaining: Math.min(...barPools.map((pool) => pool.remaining)),
+      remaining: allShortBlockedWithCycle ? 0 : minBarRemaining,
+      ...(allShortBlockedWithCycle ? { cycleRemaining: minBarRemaining } : {}),
       level: strongerQuotaLevel(...groups.map((group) => group.level)),
       accessibilityLabel: groups.map((group) => group.accessibilityLabel).join(' · '),
       isMultiGroup: true,
@@ -634,11 +751,15 @@ export function formatPluginEnginePickerQuota(
     const remaining = Math.round(clampPluginQuotaPercent(primary.remainingPercent));
     const exhaustedStatus = formatMobileExhaustedStatus(overview, now, countdown, labels);
     if (exhaustedStatus) {
+      const shortBlockedWithCycle = overview.shortWindow !== null
+        && overview.shortWindow.remainingPercent <= 0
+        && remaining > 0;
       return {
         summary: exhaustedStatus,
         statusText: exhaustedStatus,
         sourceLabel: exhaustedStatus,
-        remaining,
+        remaining: shortBlockedWithCycle ? 0 : remaining,
+        ...(shortBlockedWithCycle ? { cycleRemaining: remaining } : {}),
         level: 'normal',
         accessibilityLabel: exhaustedStatus,
       };
@@ -709,12 +830,6 @@ export function formatPluginEnginePickerQuota(
   };
 }
 
-/**
- * Formats per-model quota for a plugin engine row, aligned with built-in `modelQuotaLabel`
- * (prefers weekly window when present, supports explicit `models[]`, single-group, and
- * multi-group label matching like Antigravity). When any live window for the model is exhausted,
- * surfaces that exhausted window's reset countdown instead of hiding behind a healthy weekly %.
- */
 export function formatPluginEngineModelQuota(
   usage: GhostHarnessUsage | null | undefined,
   modelId: string,
@@ -759,7 +874,6 @@ export function formatPluginEngineModelQuota(
     .join(' · ');
 }
 
-/** 插件引擎分组：引擎名命中搜索时整组列出，否则只列命中的模型；不可用的引擎可见但不能选。 */
 export function buildPluginEngineGroups(
   options: { engines: readonly MobilePluginEngine[]; active: MobilePluginEngineSelection | null },
   query: string,
@@ -776,8 +890,6 @@ export function buildPluginEngineGroups(
   for (const engine of options.engines) {
     const selectable = isPluginEngineSelectable(engine);
     const active = isSamePluginEngineChoice(options.active, engine) ? options.active : null;
-    // 只装了插件但未登录 / 未就绪的引擎、用户在那台电脑上隐藏的引擎都不在模型选择器里占位；
-    // 仅当前任务已选该引擎时保留以便识别状态。
     if ((!selectable || engine.hidden) && !active) continue;
     const choiceKey = pluginEngineChoiceKey(engine);
     const deviceLabel = engine.deviceId ? (engine.deviceName ?? engine.deviceId) : null;
@@ -807,6 +919,7 @@ export function buildPluginEngineGroups(
           engineName: engine.name,
           ...(!selectable ? { notice: labels.unavailable(engine.name, engine.availability.message) } : {}),
           ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+          ...(engine.providerId.startsWith('sroute:') ? { routed: true } : {}),
           effort,
           efforts: [...model.efforts],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
@@ -829,11 +942,6 @@ export function buildPluginEngineGroups(
   return groups;
 }
 
-/**
- * 解析收藏列表里的插件引擎条目（支持本机、同账号另一台电脑及插件引擎分享）：
- * 已隐藏但可用的引擎照常解析（与内置隐藏供应商同口径）；
- * 不可用引擎或已移除的模型返回 null，不删原收藏。
- */
 export function resolveMobilePluginEngineFavorite(
   item: MobileModelFavorite,
   engines: readonly MobilePluginEngine[],
@@ -903,7 +1011,6 @@ export function resolveMobilePluginEngineFavorite(
   };
 }
 
-/** 插件引擎收藏行是否命中搜索词。 */
 export function matchesPluginEngineFavoriteQuery(
   row: UnifiedMobilePluginEngineRow,
   query: string,
@@ -914,11 +1021,8 @@ export function matchesPluginEngineFavoriteQuery(
     .some((value) => value?.toLowerCase().includes(needle));
 }
 
-// —— 按电脑缓存的引擎列表 ——
-
 interface CacheEntry {
   engines: MobilePluginEngine[];
-  /** 这台电脑支持这个 channel(读到过列表，哪怕是空的)。 */
   supported: boolean;
 }
 
@@ -943,7 +1047,18 @@ const controlledLocationsInvalidationGen = new Map<string, number>();
 const controlledLocationsLoadedGen = new Map<string, number>();
 const controlledLocationsRereadAfterInFlight = new Set<string>();
 const CONTROLLED_REREAD_MS = 15_000;
-/** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
+export const CONTROLLED_CATALOG_FAILURE_BACKOFF_MS = [5_000, 10_000, 20_000, 60_000] as const;
+const MAX_CONTROLLED_BACKOFF_ENTRIES = 256;
+interface TransientFailureBackoff {
+  consecutiveFailures: number;
+  retryAfter: number;
+}
+const controlledFailureBackoff = new Map<string, TransientFailureBackoff>();
+const controlledLocationsFailureBackoff = new Map<string, TransientFailureBackoff>();
+let controlledBackoffResetEpoch = 0;
+const controlledDeviceBackoffEpoch = new Map<string, number>();
+const controlledLocationsBackoffEpoch = new Map<string, number>();
+const controlledSourceBackoffEpoch = new Map<string, number>();
 export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1010,6 +1125,78 @@ function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
     > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
 }
 
+function bumpEpochMap(map: Map<string, number>, key: string): void {
+  const next = (map.get(key) ?? 0) + 1;
+  map.delete(key);
+  map.set(key, next);
+  while (map.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
+    map.delete(map.keys().next().value!);
+  }
+}
+
+function controlledSourceBackoffEpochOf(
+  controlledDeviceId: string,
+  agentDeviceId: string,
+  key: string,
+): number {
+  return controlledBackoffResetEpoch
+    + (controlledDeviceBackoffEpoch.get(controlledDeviceId) ?? 0)
+    + (controlledDeviceBackoffEpoch.get(agentDeviceId) ?? 0)
+    + (controlledSourceBackoffEpoch.get(key) ?? 0);
+}
+
+function controlledLocationsBackoffEpochOf(controlledDeviceId: string): number {
+  return controlledBackoffResetEpoch
+    + (controlledDeviceBackoffEpoch.get(controlledDeviceId) ?? 0)
+    + (controlledLocationsBackoffEpoch.get(controlledDeviceId) ?? 0);
+}
+
+function isWithinTransientFailureBackoff(
+  map: Map<string, TransientFailureBackoff>,
+  key: string,
+  now: number,
+): boolean {
+  const entry = map.get(key);
+  return entry !== undefined && now < entry.retryAfter;
+}
+
+function recordTransientFailureBackoff(
+  map: Map<string, TransientFailureBackoff>,
+  key: string,
+  now: number,
+): void {
+  const prev = map.get(key);
+  const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+  const delay = CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[
+    Math.min(consecutiveFailures - 1, CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.length - 1)
+  ]!;
+  map.delete(key);
+  map.set(key, { consecutiveFailures, retryAfter: now + delay });
+  while (map.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
+    map.delete(map.keys().next().value!);
+  }
+}
+
+export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
+  if (!deviceId) {
+    controlledBackoffResetEpoch += 1;
+    controlledFailureBackoff.clear();
+    controlledLocationsFailureBackoff.clear();
+    return;
+  }
+  bumpEpochMap(controlledDeviceBackoffEpoch, deviceId);
+  controlledLocationsFailureBackoff.delete(deviceId);
+  for (const key of [...controlledFailureBackoff.keys()]) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && pair.length === 2 && (pair[0] === deviceId || pair[1] === deviceId)) {
+        controlledFailureBackoff.delete(key);
+      }
+    } catch {
+    }
+  }
+}
+
 function clearPushNotifyTimers(): void {
   for (const timer of pushNotifyTimers.values()) clearTimeout(timer);
   pushNotifyTimers.clear();
@@ -1028,7 +1215,6 @@ function scheduleTrailingRead(key: string, work: () => void): void {
 }
 
 function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
-  // Keep the first deadline so continuous bursts refresh every 250ms instead of stalling.
   if (pushNotifyTimers.has(key)) return;
   const timer = setTimeout(() => {
     if (pushNotifyTimers.get(key) === timer) pushNotifyTimers.delete(key);
@@ -1073,7 +1259,6 @@ function readControlledFavoriteSource(value: unknown, agentDeviceId: string): Pr
   };
 }
 
-/** Parse task-host `maker:model-catalog:read` `{ op: 'locations' }` reply into remote plugin engine candidates. */
 export function parseControlledModelLocations(
   controlledDeviceId: string,
   raw: unknown,
@@ -1094,7 +1279,6 @@ export function parseControlledModelLocations(
       && typeof (record.favoriteSource as Record<string, unknown>).providerId === 'string'
       ? (record.favoriteSource as Record<string, unknown>).providerId as string
       : undefined;
-    // Built-in provider shares never offer plugin engines.
     if (isProviderShareAgentDeviceId(agentDeviceId) && rawFavoriteProviderId !== undefined && !isPluginEngineProviderId(rawFavoriteProviderId)) {
       continue;
     }
@@ -1108,7 +1292,6 @@ export function parseControlledModelLocations(
   return out;
 }
 
-/** Filter a remote source's engine list to engines opened for remote use with at least one permitted model. */
 export function normalizeOfferedRemotePluginEngines(
   raw: unknown,
   meta: { deviceId: string; deviceName?: string; favoriteSource?: ProviderShareFavoriteSource },
@@ -1124,8 +1307,6 @@ export function normalizeOfferedRemotePluginEngines(
         ...(meta.deviceName ? { deviceName: meta.deviceName } : {}),
         ...(meta.favoriteSource ? { favoriteSource: meta.favoriteSource } : {}),
       };
-      // Owner's local hidden preference does not hide remotely offered engines;
-      // provider shares never expose the sharer's account usage.
       delete next.hidden;
       if (isProviderShareAgentDeviceId(meta.deviceId)) delete next.reportsUsage;
       return next;
@@ -1183,7 +1364,12 @@ function evictMissingControlledCatalogs(
   allowedAgentDeviceIds: ReadonlySet<string>,
 ): boolean {
   let evicted = false;
-  for (const [key, entry] of [...controlledCache.entries()]) {
+  const keys = new Set([
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
+  ]);
+  for (const key of keys) {
     let pair: unknown;
     try {
       pair = JSON.parse(key);
@@ -1193,14 +1379,17 @@ function evictMissingControlledCatalogs(
     if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== controlledDeviceId) continue;
     const agentDeviceId = typeof pair[1] === 'string' ? pair[1] : '';
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
+    const entry = controlledCache.get(key);
     controlledCache.delete(key);
     controlledLastReadAt.delete(key);
-    if (entry.engines.length > 0 || entry.supported) evicted = true;
+    controlledFailureBackoff.delete(key);
+    controlledInFlight.delete(key);
+    controlledRereadAfterInFlight.delete(key);
+    if (entry && (entry.engines.length > 0 || entry.supported)) evicted = true;
   }
   return evicted;
 }
 
-/** Read one remote/shared source's plugin engines through the task computer (`maker:model-catalog:read`). */
 export function loadControlledPluginEngines(
   controlledDeviceId: string,
   agentDeviceId: string,
@@ -1223,10 +1412,14 @@ export function loadControlledPluginEngines(
   const now = Date.now();
   const lastRead = controlledLastReadAt.get(key) ?? 0;
   const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
+  if (!options?.force && isWithinTransientFailureBackoff(controlledFailureBackoff, key, now)) {
+    return Promise.resolve();
+  }
   if (!options?.force && !stale && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve();
   }
   const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+  const startBackoffEpoch = controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{
     op: 'read',
     agentDeviceId,
@@ -1234,7 +1427,8 @@ export function loadControlledPluginEngines(
     args: [],
   }])
     .then((raw) => {
-      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
+      controlledFailureBackoff.delete(key);
       const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
       controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
       if (currentGen === startGen) controlledLastReadAt.set(key, Date.now());
@@ -1246,14 +1440,23 @@ export function loadControlledPluginEngines(
       setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
     })
     .catch((error: unknown) => {
-      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
       if (shouldEvictControlledCatalogError(error)) {
+        controlledFailureBackoff.delete(key);
         if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
           controlledLastReadAt.set(key, Date.now());
         }
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
-      } else if (!controlledCache.has(key)) {
-        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+      } else {
+        if (!controlledCache.has(key)) {
+          setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+        }
+        if (
+          controlledReadGen(controlledDeviceId, agentDeviceId) === startGen
+          && controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key) === startBackoffEpoch
+        ) {
+          recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
+        }
       }
     })
     .finally(() => {
@@ -1281,7 +1484,6 @@ export function loadControlledPluginEngines(
   return run;
 }
 
-/** Prefetch a remote/shared plugin engine catalog once (or when invalidated) for task list icon resolution. */
 export function prefetchControlledPluginEngineIcons(
   controlledDeviceId: string,
   agentDeviceId: string,
@@ -1300,7 +1502,7 @@ export function prefetchControlledPluginEngineIcons(
     : loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
 }
 
-function loadControlledPluginEngineLocations(
+export function loadControlledPluginEngineLocations(
   controlledDeviceId: string,
   invoke: RemoteInvoke,
   force = false,
@@ -1316,13 +1518,18 @@ function loadControlledPluginEngineLocations(
   const now = Date.now();
   const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
   const stale = isControlledLocationsCacheStale(controlledDeviceId);
+  if (!force && isWithinTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, now)) {
+    return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
+  }
   if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
   const startGen = controlledLocationsReadGen(controlledDeviceId);
+  const startBackoffEpoch = controlledLocationsBackoffEpochOf(controlledDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{ op: 'locations' }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
+      controlledLocationsFailureBackoff.delete(controlledDeviceId);
       const parsed = parseControlledModelLocations(controlledDeviceId, raw);
       const complete = !(
         raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -1343,6 +1550,7 @@ function loadControlledPluginEngineLocations(
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
       if (shouldEvictControlledCatalogError(error)) {
+        controlledLocationsFailureBackoff.delete(controlledDeviceId);
         if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
           controlledLocationsReadAt.set(controlledDeviceId, Date.now());
         }
@@ -1355,6 +1563,12 @@ function loadControlledPluginEngineLocations(
       }
       if (!controlledLocationsCache.has(controlledDeviceId)) {
         controlledLocationsCache.set(controlledDeviceId, []);
+      }
+      if (
+        controlledLocationsReadGen(controlledDeviceId) === startGen
+        && controlledLocationsBackoffEpochOf(controlledDeviceId) === startBackoffEpoch
+      ) {
+        recordTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, Date.now());
       }
       return controlledLocationsCache.get(controlledDeviceId) ?? [];
     })
@@ -1375,8 +1589,6 @@ function loadControlledPluginEngineLocations(
             ) return;
             void loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive).then((nextLocs) => {
               if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
-              // Wake active `useControlledRemotePluginEngines` so any newly discovered locations
-              // immediately load their plugin engine catalogues.
               controlledNotifyVersion.set(
                 controlledDeviceId,
                 (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
@@ -1402,7 +1614,6 @@ function sameEngines(a: readonly MobilePluginEngine[], b: readonly MobilePluginE
 
 export const pluginUsageReader = createPluginHarnessUsageReader();
 
-/** 读到的列表写进缓存；内容没变不通知。 */
 export function setCachedPluginEngines(deviceId: string, engines: MobilePluginEngine[], supported: boolean): void {
   const previous = cache.get(deviceId);
   if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return;
@@ -1419,7 +1630,6 @@ export function hasCachedPluginEngineCatalogue(deviceId: string | null | undefin
   return !!deviceId && cache.has(deviceId);
 }
 
-/** Whether a local or same-account remote plugin engine declares `reportsUsage: true`. */
 export function pluginEngineReportsUsage(
   engine: Pick<MobilePluginEngine, 'providerId' | 'reportsUsage' | 'deviceId'>,
 ): boolean {
@@ -1477,7 +1687,6 @@ const pendingAffectedHostsBySource = new Map<string, Set<string>>();
 let mobileAppForeground = true;
 const appForegroundListeners = new Set<() => void>();
 
-/** Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push refreshes in background. */
 export function setMobileAppForegroundForPluginEngines(active: boolean): void {
   if (mobileAppForeground === active) return;
   mobileAppForeground = active;
@@ -1495,7 +1704,6 @@ function useMobileAppForeground(): boolean {
   );
 }
 
-/** 退出账号 / 切换账号时清掉，不把上一个账号的电脑引擎带过去。 */
 export function clearPluginEngineCache(): void {
   clearPushNotifyTimers();
   pendingAffectedHostsBySource.clear();
@@ -1517,6 +1725,12 @@ export function clearPluginEngineCache(): void {
   controlledLocationsInvalidationGen.clear();
   controlledLocationsLoadedGen.clear();
   controlledLocationsRereadAfterInFlight.clear();
+  controlledBackoffResetEpoch += 1;
+  controlledFailureBackoff.clear();
+  controlledLocationsFailureBackoff.clear();
+  controlledDeviceBackoffEpoch.clear();
+  controlledLocationsBackoffEpoch.clear();
+  controlledSourceBackoffEpoch.clear();
   const hadData = cache.size > 0 || controlledCache.size > 0 || controlledLocationsCache.size > 0;
   if (!hadData) return;
   cache.clear();
@@ -1525,11 +1739,6 @@ export function clearPluginEngineCache(): void {
   publish();
 }
 
-/**
- * Mark a computer's cached plugin engines stale after a `maker:plugin-engines:changed` push.
- * Retains the last known list until re-read so UI labels/icons do not flicker, preserves the
- * 60s picker refresh cooldown, and coalesces rapid push bursts for only affected consumers.
- */
 export function invalidatePluginEnginesCache(deviceId: string): void {
   if (!deviceId) return;
   deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
@@ -1543,6 +1752,7 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
     ...controlledLastReadAt.keys(),
     ...controlledCache.keys(),
     ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
   ]);
   for (const key of controlledKeys) {
     try {
@@ -1550,11 +1760,12 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
       if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && pair[1] === deviceId) {
         controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
         controlledLastReadAt.delete(key);
+        controlledFailureBackoff.delete(key);
+        bumpEpochMap(controlledSourceBackoffEpoch, key);
         pendingHosts.add(pair[0]);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }
     } catch {
-      // ignore malformed key
     }
   }
   scheduleCoalescedInvalidationNotify(`device:${deviceId}`, () => {
@@ -1569,13 +1780,14 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
   });
 }
 
-/** Mark routed plugin-engine caches stale for a controlled task computer (scoped to one source when provided). */
 export function invalidateControlledPluginEnginesCache(controlledDeviceId: string, sourceDeviceId?: string): void {
   if (!controlledDeviceId) return;
   if (sourceDeviceId) {
     const key = controlledPluginEngineCacheKey(controlledDeviceId, sourceDeviceId);
     controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
     controlledLastReadAt.delete(key);
+    controlledFailureBackoff.delete(key);
+    bumpEpochMap(controlledSourceBackoffEpoch, key);
     if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
     const knownLocations = controlledLocationsCache.get(controlledDeviceId);
     if (!knownLocations || !knownLocations.some((loc) => loc.agentDeviceId === sourceDeviceId)) {
@@ -1584,6 +1796,8 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
         (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
       );
       controlledLocationsReadAt.delete(controlledDeviceId);
+      controlledLocationsFailureBackoff.delete(controlledDeviceId);
+      bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
       if (controlledLocationsInFlight.has(controlledDeviceId)) {
         controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
       }
@@ -1598,6 +1812,8 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
     (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
   );
   controlledLocationsReadAt.delete(controlledDeviceId);
+  controlledLocationsFailureBackoff.delete(controlledDeviceId);
+  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
   }
@@ -1605,16 +1821,18 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
     ...controlledLastReadAt.keys(),
     ...controlledCache.keys(),
     ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
   ]);
   for (const key of controlledKeys) {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && pair.length === 2 && pair[0] === controlledDeviceId) {
         controlledLastReadAt.delete(key);
+        controlledFailureBackoff.delete(key);
+        bumpEpochMap(controlledSourceBackoffEpoch, key);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }
     } catch {
-      // ignore malformed key
     }
   }
   scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
@@ -1627,7 +1845,6 @@ export interface PluginEngineReader {
   refreshPluginEngines(): Promise<void>;
 }
 
-/** 同一台电脑并发只读一次；临时断开时保留最后一次读到的引擎。 */
 export function loadPluginEngines(
   deviceId: string,
   reader: PluginEngineReader,
@@ -1646,7 +1863,6 @@ export function loadPluginEngines(
       setCachedPluginEngines(deviceId, engines, true);
     })
     .catch(() => {
-      // 旧电脑没有这个 channel，或读失败：保留已读到的列表与失效标记以便下次重试。
       if (isMobileAuthOwnerCurrent(owner) && !cache.has(deviceId)) {
         setCachedPluginEngines(deviceId, [], false);
       }
@@ -1676,7 +1892,6 @@ export function loadPluginEngines(
   return run;
 }
 
-/** Lists with plugin tasks share one initial catalogue read per device (and re-read when invalidated). */
 export function prefetchPluginEngineIcons(
   deviceId: string,
   reader: PluginEngineReader,
@@ -1692,11 +1907,9 @@ export function prefetchPluginEngineIcons(
     : loadPluginEngines(deviceId, reader, options);
 }
 
-/** 插件重新上报模型需要一点时间：请求后只再读一次，不轮询。 */
 const REFRESH_REREAD_DELAY_MS = 2500;
 const lastRefreshAt = new Map<string, number>();
 const REFRESH_MIN_INTERVAL_MS = 60_000;
-// 账号变了：缓存里是上一个账号的电脑，整份丢掉(第一次读列表时才订阅)。
 let ownerSubscribed = false;
 function ensureOwnerSubscription(): void {
   if (ownerSubscribed) return;
@@ -1704,7 +1917,6 @@ function ensureOwnerSubscription(): void {
   subscribeMobileAuthOwner(clearPluginEngineCache);
 }
 
-/** 模型选择器打开：读当前列表，并请那台电脑的插件重新上报模型(那台按插件冷却)。 */
 export function refreshPluginEnginesForPicker(
   deviceId: string,
   reader: PluginEngineReader,
@@ -1739,7 +1951,6 @@ function getVersion(): number {
   return version;
 }
 
-/** Until a computer's catalogue is known, its usage endpoint can still answer directly. */
 export function usePluginEngineUsageSupport(deviceId: string, providerId: string | null | undefined) {
   const snapshot = () => {
     const entry = cache.get(deviceId);
@@ -1749,10 +1960,6 @@ export function usePluginEngineUsageSupport(deviceId: string, providerId: string
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/**
- * 某台电脑的插件引擎列表。enabled 为 false(远程 SSH、另一台电脑上的 Agent 等)时返回空列表且不读。
- * 挂载时读一次；`refresh` 给模型选择器打开时用。
- */
 export function usePluginEngines(
   reader: PluginEngineReader | null,
   deviceId: string | null | undefined,
@@ -1782,16 +1989,10 @@ export function usePluginEngines(
   return { engines: active ? getCachedPluginEngines(deviceId) : EMPTY_ENGINES, refresh };
 }
 
-/**
- * Remote & shared plugin engines available to a controlled task computer, read through that
- * computer's `maker:model-catalog:read` channel (matching Desktop `controlledPluginEngineSources`).
- */
 export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
   enabled: boolean;
-  /** False when the hosting screen is covered or the app is backgrounded; pauses push refreshes until visible. */
   pushRefreshActive: boolean;
-  /** True when the model picker is open and should discover all remote/shared sources. */
   discoverAll?: boolean;
   refreshOnDiscoveryOpen?: boolean;
   invoke: RemoteInvoke | null;
@@ -1872,7 +2073,22 @@ export function useControlledRemotePluginEngines(input: {
 
   const lastInvalidationVersionRef = useRef(currentInvalidationVersion);
   const openDiscoveryDevice = useRef<string | null>(null);
+  const prevConnectionRef = useRef<{ deviceId: string; epoch: number | undefined }>({
+    deviceId: controlledDeviceId,
+    epoch: input.connectionEpoch,
+  });
   useEffect(() => {
+    const prev = prevConnectionRef.current;
+    const reconnected =
+      !!controlledDeviceId
+      && prev.deviceId === controlledDeviceId
+      && prev.epoch !== undefined
+      && input.connectionEpoch !== undefined
+      && prev.epoch !== input.connectionEpoch;
+    prevConnectionRef.current = { deviceId: controlledDeviceId, epoch: input.connectionEpoch };
+    if (reconnected) {
+      resetControlledPluginEnginesBackoff(controlledDeviceId);
+    }
     const openingDevice = visible && discoverAll && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
     const force = openingDevice !== null && openingDevice !== openDiscoveryDevice.current;
     openDiscoveryDevice.current = openingDevice;
@@ -1885,8 +2101,6 @@ export function useControlledRemotePluginEngines(input: {
     if (!visible) return;
     if (currentInvalidationVersion === lastInvalidationVersionRef.current) return;
     lastInvalidationVersionRef.current = currentInvalidationVersion;
-    // Push-driven invalidations only re-read the affected stale route(s) without forcing
-    // a TTL locations/all-sources sweep across unrelated execution computers.
     fetchAll(false, () => hasActiveControlledReader(controlledDeviceId), true);
   }, [visible, controlledDeviceId, fetchAll, currentInvalidationVersion]);
 
@@ -1919,7 +2133,6 @@ export function useControlledRemotePluginEngines(input: {
       const cached = getCachedControlledPluginEngines(controlledDeviceId, agentDeviceId);
       if (cached.length === 0) continue;
       const catalog = catalogByDevice.get(agentDeviceId);
-      // Skip offline sources unless kept by an active/pending task.
       const kept = keepIds.includes(agentDeviceId);
       if (catalog?.offline && !kept) continue;
       const loc = locById.get(agentDeviceId);
@@ -1940,7 +2153,6 @@ export function useControlledRemotePluginEngines(input: {
   return { engines, settled: !active || locationsSettled, refresh };
 }
 
-/** 任务列表等只读场景：已读到过的引擎(没读到过返回 null，调用方显示通用引擎标识)。 */
 export function usePluginEngineFor(
   deviceId: string | null | undefined,
   providerId: string | null | undefined,

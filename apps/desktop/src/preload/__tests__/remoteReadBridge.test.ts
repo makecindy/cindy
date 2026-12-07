@@ -1,28 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 preload 边界 `createRemoteReadBridge`（`openLink` / `closeLink` / `invoke`），
- *   验证可选只读通道在对端缺注册或远端 allowlist 明确拒绝时的按对端短路、非缺失错误的即时可恢复性，
- *   以及重连/版本升级/能力变更/切号后的重探行为。
- * - Bug／规则依据：PR #12556 与线上诊断 `maker:model-context-limit:get`（80 次）、`model-groups:get`（2 次）
- *   重复触发 `CHANNEL_NOT_ALLOWED`；`docs/dev-rules/remote-and-mobile-adaptation.md`。
- * - 现有覆盖缺口：#12556 原用例仅记忆线性通道的 `NOT_FOUND: no local IPC handler`，未覆盖同通道精确
- *   `channel '<channel>' not allowed remotely` 记忆，也未验证 `maker:model-context-limit:get` 冷启动缺 handler
- *   保持可恢复、以及本机传输策略 `CHANNEL_NOT_ALLOWED` 不被误锁死。
- * - 最小失败输入：旧对端返回 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'maker:model-context-limit:get' not allowed remotely`
- *   后连续读取；或本机策略返回 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Transport disabled by current host policy` 后重试。
- * - tier：unit（纯 Node `EventEmitter` 模拟 `ipcRenderer`，无 Electron 进程或真实网络）。
- * - 实测耗时：0.99s（`pnpm --dir apps/desktop exec vitest run src/preload/__tests__/remoteReadBridge.test.ts`）
- *
- * Host 缺失的周期读取（2026-12-05 补充：git-context 只读族与远程任务后台模式）
- * - 生产入口与可观察结果：同一 `invoke` 入口；对 Cindy Host 这类没有对应 handler 的对端，
- *   发往 main 的 `device-link:invoke` 次数，以及断链、升级、切号后的重探。
- * - Bug／规则依据：2026-12-04 Mac Studio 单日 108 组 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list'
- *   not allowed remotely`（侧栏 PR 徽标 90 秒节拍 + 聚焦 + 行重挂载，每次一个约 1.3 秒的中转往返）。
- * - 现有覆盖缺口：上面的用例只覆盖模型、历史、调度类通道；这些通道此前不在可选只读集合里，每轮都会发出
- *   （后台模式每 15 秒两次，调用方把错误降为空状态，界面无感、请求不停）。
- *   超时、背压、本机传输策略等与通道无关的错误由上面的大表覆盖，这里只补与通道相关的分支。
- * - 最小失败输入：同一 Host 上三个任务刷新三轮，对端每次答 `not allowed remotely`；修复前发出 9 次。
- */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
@@ -137,7 +112,6 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     [prRefs, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${prRefs}' not allowed`],
     [prRefs, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${prStatus}' not allowed remotely`],
     [prRefs, `[NOT_FOUND] no local IPC handler for channel '${prRefs}'`],
-    // Host 按请求形态答复：数组请求被拒后控制端逐条读取，同一对端的 projection 请求仍可读。
     ['local-db:sessions:get-many', "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'local-db:sessions:get-many' not allowed remotely"],
   ])('keeps sending %s after %s', async (channel, message) => {
     const { read, invoke } = fixture();
@@ -246,7 +220,6 @@ describe('remote optional reads at the desktop IPC boundary', () => {
       .mockResolvedValueOnce(['upgraded']);
 
     const staleOpen = bridge.openLink('old');
-    // Peer resets and comes back at v2 before the old v1 openLink settles.
     push(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId: 'old' });
     push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {
       deviceId: 'old',
@@ -257,9 +230,7 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     resolveStaleHandshake({ appVersion: '1', allowlistHash: 'old-hash', capabilities: [] });
     await staleOpen;
 
-    // Subsequent probe at v2 caches miss under version '2' (not clobbered back to '1').
     await expect(read('old', modelGroups)).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
-    // Routine v2 heartbeat keeps the cached miss because knownVersions stayed '2'.
     push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {
       deviceId: 'old',
       online: true,
@@ -269,7 +240,6 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     await expect(read('old', modelGroups)).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
     expect(invoke.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE)).toHaveLength(1);
 
-    // Real upgrade to v3 clears the miss and succeeds.
     push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {
       deviceId: 'old',
       online: true,

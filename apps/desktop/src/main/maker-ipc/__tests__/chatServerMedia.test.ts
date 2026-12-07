@@ -13,7 +13,7 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => '/unused-test-owner' }));
 vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: string) => name }));
 import { createChatMedia } from '../chatServerMedia.js';
-import { chatRetryDeadline } from '../chatServerErrors.js';
+import { ChatResponseError, chatRetryDeadline } from '../chatServerErrors.js';
 import type { ChatApi } from '../chatServerMigration.js';
 import type { BotGroupAttachment } from '../../../shared/botGroupChat.js';
 import { startCompanionCloud } from '../../companion-cloud/runtime.js';
@@ -22,8 +22,6 @@ import { fakeApi, memoryState, rejection } from '../../companion-cloud/__tests__
 const attachment: BotGroupAttachment = { id: 'file', name: 'picture.png', category: 'image', mimeType: 'image/png', size: 3, url: 'cindy-media://test', path: null };
 
 type Prepare = { operationId: string; name: string; type: string; size: number };
-// #10544, unit: exercise upload's actual prepare/PUT/seal path. Previous tests never
-// rejected a deterministic prepare ID. Identical bytes under a new name reproduce it.
 function uploadServer() {
   const operations = new Map<string, { body: Prepare; id: string }>();
   const receipts = new Map<string, Prepare>();
@@ -49,7 +47,6 @@ function uploadServer() {
 }
 
 describe('media prepare conflict recovery', () => {
-  // #14954, unit: concurrent upload still seals the valid sibling and propagates permission failures.
   it('omits an unavailable reply file while preserving valid uploads and permission errors', async () => {
     const t = uploadServer();
     const omitted = vi.fn();
@@ -62,8 +59,6 @@ describe('media prepare conflict recovery', () => {
     expect(omitted).toHaveBeenCalledOnce();
   });
 
-  // #7401 / unit: the signed PUT uses a separate HTTP client from prepare and seal.
-  // A 503 with Retry-After must carry its deadline to the caller and skip sealing.
   it.each([429, 503])('preserves a signed PUT retry deadline on %s', async status => {
     const t = uploadServer();
     const retryAt = Math.ceil(Date.now() / 1_000) * 1_000 + 600_000;
@@ -74,8 +69,6 @@ describe('media prepare conflict recovery', () => {
     expect(t.sealed.size).toBe(0);
   });
 
-  // #7401 / unit: a later file can report a cooldown even though an earlier file
-  // owns the error returned by the real concurrent upload entry point.
   it('keeps the later signed PUT deadline when the first attachment fails without one', async () => {
     const t = uploadServer();
     const media = t.media();
@@ -101,7 +94,6 @@ describe('media prepare conflict recovery', () => {
     expect(t.prepares()).toHaveLength(3);
     expect(recovered[0]?.mediaId).not.toBe(original[0]?.mediaId);
     expect(t.receipts.get(recovered[0]!.mediaId!)).toMatchObject({ name: 'renamed.png', type: 'image/png', size: 3 });
-    // A lost caller ACK or process restart cannot create a third stored upload.
     expect(await t.media().upload('room', 'source', [renamed], 'actor')).toEqual(recovered);
     expect(await t.media().upload('room', 'source', [t.file], 'actor')).toEqual(original);
     expect(t.operations.size).toBe(2);
@@ -217,9 +209,6 @@ describe('media prepare conflict recovery', () => {
   });
 });
 
-// #10544, unit: run the real companion scheduler/uploader and room media uploader
-// together. Mocked upload callbacks alone missed conflict omission, lost retention
-// and timer/queue behavior. State I/O and file bytes stay in memory; no real sleeps.
 describe('companion skill media conflict sync', () => {
   const key = 'companion.skill-files.v1:brew';
   function setupSync(t: ReturnType<typeof uploadServer>, saved?: string, partial = false) {
@@ -310,9 +299,6 @@ describe('companion skill media conflict sync', () => {
     } finally { s.runtime.dispose(); restarted?.runtime.dispose(); vi.useRealTimers(); }
   });
 
-  // #10574 review, unit: one successful file before a persistent conflict. The single-file
-  // cases missed full PUTs repeating despite stable IDs. Exercise real sync + persisted restart,
-  // keeping the old manifest/gaps while reusing success, then pruning old receipts after recovery.
   it('retains partial upload receipts across retries and restart without publishing an incomplete list', async () => {
     const t = uploadServer();
     const accept = vi.mocked(t.api).getMockImplementation()!;
@@ -509,7 +495,6 @@ describe('chat private media', () => {
     const api = vi.fn(async (route: string, _method: string, body: { name?: string }) => {
       if (!route.endsWith('/media')) return {};
       inFlight += 1; most = Math.max(most, inFlight);
-      // The first file is prepared last.
       await new Promise(resolve => setTimeout(resolve, body.name === 'a.png' ? 20 : 1));
       inFlight -= 1;
       return { id: `media-${body.name}`, uploadUrl: 'https://upload.example.test/signed' };
@@ -526,6 +511,92 @@ describe('chat private media', () => {
     await expect(createChatMedia(api, () => true, 'https://chat.example.test', undefined, { allowLoopback: true }).upload('room','op',[attachment],'actor')).resolves.toHaveLength(1);
     uploadUrl = 'http://127.0.0.1:3019/private';
     await expect(createChatMedia(api, () => true, 'https://chat.example.test', undefined, { allowLoopback: true }).upload('room','op',[attachment],'actor')).rejects.toThrow('INVALID_MEDIA_URL');
+  });
+
+  it.each([
+    ['metadata-404', 'metadata', 'MEDIA_NOT_FOUND', 404, true],
+    ['size-limit', 'size', 'INVALID_MEDIA_SIZE', undefined, true],
+    ['download-404', 'download', 'MEDIA_DOWNLOAD_FAILED', 404, true],
+    ['download-403', 'download', 'MEDIA_DOWNLOAD_FAILED', 403, false],
+    ['invalid-image', 'cache', 'INVALID_MEDIA_IMAGE', undefined, true],
+    ['download-503', 'download', 'MEDIA_DOWNLOAD_FAILED', 503, false],
+  ] as const)('logs redacted download failure (%s) without leaking filenames or signed URLs, and skips retrying permanent failures', async (kind, stage, code, status, permanent) => {
+    f.fetch.mockReset();
+    f.ingest.mockReset();
+    const log = { warn: vi.fn() };
+    const api = vi.fn(async () => {
+      if (kind === 'metadata-404') throw new ChatResponseError('MEDIA_NOT_FOUND', 404);
+      return {
+        name: 'secret-payroll-report.png',
+        type: 'image/png; name="secret-payroll-report.png"',
+        size: kind === 'size-limit' ? 101 * 1024 * 1024 : 3,
+        url: 'https://download.example.test/private?Signature=top-secret-token',
+      };
+    }) as unknown as ChatApi;
+    if (kind === 'download-404' || kind === 'download-403' || kind === 'download-503') {
+      f.fetch.mockResolvedValue(new Response('raw-error-body-secret', { status }));
+    } else if (kind === 'invalid-image') {
+      f.fetch.mockResolvedValue(new Response('png'));
+      f.ingest.mockResolvedValue(undefined);
+    }
+    const media = createChatMedia(api, () => true, 'https://chat.example.test', log);
+    await expect(media.download('room-1', 'media-1')).rejects.toThrow(code);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith('Chat media download failed', expect.objectContaining({
+      stage,
+      groupId: 'room-1',
+      mediaId: 'media-1',
+      code,
+      permanent,
+      ...(status !== undefined ? { status } : {}),
+      ...(kind !== 'metadata-404' ? { mimeType: 'image/png', size: kind === 'size-limit' ? 101 * 1024 * 1024 : 3 } : {}),
+    }));
+    expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/secret-payroll-report|top-secret-token|raw-error-body|https:/);
+
+    await expect(media.download('room-1', 'media-1')).rejects.toThrow(code);
+    expect(api).toHaveBeenCalledTimes(permanent ? 1 : 2);
+    expect(log.warn).toHaveBeenCalledTimes(permanent ? 1 : 2);
+  });
+
+  it('gets a fresh signed URL after a storage 403 without a manual retry', async () => {
+    const expiredUrl = 'https://download.example.test/a?signature=expired';
+    const freshUrl = 'https://download.example.test/a?signature=fresh';
+    const metadata = { name: 'a.png', type: 'image/png', size: 3 };
+    const api = vi.fn()
+      .mockResolvedValueOnce({ ...metadata, url: expiredUrl })
+      .mockResolvedValueOnce({ ...metadata, url: freshUrl });
+    f.fetch.mockReset()
+      .mockResolvedValueOnce(new Response('Request has expired', { status: 403 }))
+      .mockResolvedValueOnce(new Response('png'));
+    f.ingest.mockResolvedValueOnce({ url: 'cindy-media://ok', mimeType: 'image/png' });
+    const media = createChatMedia(api as ChatApi, () => true, 'https://chat.example.test');
+
+    await expect(media.download('room', 'media')).rejects.toMatchObject({ status: 403 });
+    await expect(media.download('room', 'media')).resolves.toMatchObject({ url: 'cindy-media://ok' });
+    expect(f.fetch.mock.calls.map(([url]) => url)).toEqual([expiredUrl, freshUrl]);
+  });
+
+  it('retries transient room-API 403/401/CONVERSATION_NOT_FOUND and truncated streams, and lets forceRetry recheck permanent failures', async () => {
+    f.fetch.mockReset();
+    const log = { warn: vi.fn() };
+    const api = vi.fn()
+      .mockRejectedValueOnce(new ChatResponseError('CONVERSATION_NOT_FOUND', 404))
+      .mockRejectedValueOnce(new ChatResponseError('ROLE_REQUIRED', 403))
+      .mockResolvedValue({ name: 'a.png', type: 'image/png', size: 10, url: 'https://download.example.test/a' }) as unknown as ChatApi;
+    f.fetch
+      .mockResolvedValueOnce(new Response('1234', { status: 200 }))
+      .mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(new Response('1234567890', { status: 200 }));
+    f.ingest.mockResolvedValueOnce({ url: 'cindy-media://ok', mimeType: 'image/png' });
+    const media = createChatMedia(api, () => true, 'https://chat.example.test', log);
+    await expect(media.download('room-2', 'media-2')).rejects.toThrow('CONVERSATION_NOT_FOUND');
+    await expect(media.download('room-2', 'media-2')).rejects.toThrow('ROLE_REQUIRED');
+    await expect(media.download('room-2', 'media-2')).rejects.toThrow('INVALID_MEDIA_SIZE');
+    await expect(media.download('room-2', 'media-2')).rejects.toMatchObject({ message: 'MEDIA_DOWNLOAD_FAILED', status: 404 });
+    await expect(media.download('room-2', 'media-2')).rejects.toMatchObject({ message: 'MEDIA_DOWNLOAD_FAILED', status: 404 });
+    expect(api).toHaveBeenCalledTimes(4);
+    expect((await media.download('room-2', 'media-2', { forceRetry: true })).url).toBe('cindy-media://ok');
+    expect(api).toHaveBeenCalledTimes(5);
   });
 
 });

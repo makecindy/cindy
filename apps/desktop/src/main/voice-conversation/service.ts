@@ -53,9 +53,7 @@ const SUBTITLE_HEALTHY_RESET_MS = 30_000;
 export type VoiceCallSender = number | string;
 
 export type VoiceCallStartOptions = {
-  /** Remote mobile controllers run their own local speaker gate before uplink. */
   skipLocalAudioGate?: boolean;
-  /** Optional controller UI locale override for dialogue prompts/formatting. */
   locale?: string;
 };
 
@@ -80,7 +78,6 @@ type Call = {
   realtimeReconnecting?: boolean;
   realtimeStandby?: boolean;
   realtimeWakePromise?: Promise<void>;
-  /** Initial realtime connection (including dial retry waits) has not settled yet. */
   realtimeInitialDialing?: boolean;
   suspendedForDictation?: boolean;
   cancelRealtimeReconnect?: () => void;
@@ -110,7 +107,6 @@ type Preview = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-/** One local call or message playback owns the voice lease. Cancellation invalidates pending work. */
 export class VoiceConversationService {
   private call: Call | null = null;
   private preview: Preview | null = null;
@@ -122,7 +118,6 @@ export class VoiceConversationService {
       hasDictation(): boolean;
       readCompletedReply?(sessionId: string, messageId: string): Promise<string>;
       assertCompanion(botId: string, sessionId: string): Promise<void>;
-      /** Validates an active local ordinary task session when `botId` is absent. */
       assertSession?(sessionId: string): Promise<void>;
       models(): VoiceConversationModel[];
       createDialogue?(
@@ -134,7 +129,7 @@ export class VoiceConversationService {
           progress: import('@cindy/maker-core').VoiceCallTaskProgress,
         ) => boolean | void,
         locale?: string,
-        nativeChatSync?: (update: VoiceChatSyncUpdate) => void,
+        nativeChatSync?: (update: VoiceChatSyncUpdate) => unknown,
       ): CompanionCallDialogue;
       realtimeConnection?(selection: RealtimeVoiceSelection): RealtimeConnection;
       realtimeGuide?(modelId: string, force: boolean): Promise<RealtimeVoiceGuide | undefined>;
@@ -230,7 +225,6 @@ export class VoiceConversationService {
     throw new Error('invalid_session');
   }
 
-  /** Audition the selected model under the existing playback-only lease. */
   async startPreview(
     sender: VoiceCallSender,
     selection: SpeechPreviewStart,
@@ -247,7 +241,6 @@ export class VoiceConversationService {
     };
     if (!acquireVoiceConversationLease(preview.id)) throw new Error('busy');
     this.preview = preview;
-    // A crashed/hidden renderer must not retain the global voice lease indefinitely.
     preview.timer = setTimeout(() => this.stopPreview(sender, preview.id), 60_000);
     try {
       if (selection.botId || selection.sessionId) {
@@ -382,8 +375,9 @@ export class VoiceConversationService {
             !call.realtimeStandby &&
             !call.suspendedForDictation
           ) {
-            call.realtime.syncChatContext(update);
+            return call.realtime.syncChatContext(update);
           }
+          return false;
         },
       );
       if (!call.dialogue) throw new Error('call_context_unavailable');
@@ -493,6 +487,7 @@ export class VoiceConversationService {
       call.realtime = connectedSession!;
       call.realtimeInitialDialing = false;
       if (call.realtimeMuted || call.suspendedForDictation) call.realtime.setMuted(true);
+      call.dialogue?.requestChatSync?.();
       const realtimeStartMs = Date.now() - realtimeStartedAt;
       assertCurrent();
       this.deps.log?.info('realtime call ready', {
@@ -600,9 +595,6 @@ export class VoiceConversationService {
             }
           }
         }
-        // While muted or suspended for local dictation with no pending task
-        // results to speak, park the call in zero-socket standby instead of
-        // burning full context tokens in a ~60s idle disconnect/reconnect loop.
         if ((call.realtimeMuted || call.suspendedForDictation) && !call.pendingRealtimeResults?.length) {
           call.realtime = undefined;
           call.realtimeStandby = true;
@@ -638,11 +630,6 @@ export class VoiceConversationService {
     }
   }
 
-  /**
-   * Lazily reopen the upstream realtime socket after a muted/dictation idle
-   * standby. Coalesces concurrent wakes (e.g. unmute + background taskResult)
-   * and falls back into standard bounded reconnect if the initial dial fails.
-   */
   private wakeRealtimeFromStandby(
     call: Call,
     selection: VoiceConversationStart & RealtimeVoiceSelection,
@@ -701,6 +688,7 @@ export class VoiceConversationService {
         for (const item of pendingResults) {
           next.deliverResult(item.taskId, item.text);
         }
+        call.dialogue?.requestChatSync?.();
       } catch {
         next?.stop();
         if (call.pendingRealtime === next) call.pendingRealtime = undefined;
@@ -878,6 +866,7 @@ export class VoiceConversationService {
         for (const item of pendingResults) {
           next.deliverResult(item.taskId, item.text);
         }
+        call.dialogue?.requestChatSync?.();
         return;
       } catch {
         next?.stop();
@@ -998,14 +987,6 @@ export class VoiceConversationService {
     }, delayMs);
   }
 
-  /**
-   * Best-effort passive ASR sidecar for OpenAI Realtime calls (where upstream
-   * `input.transcription` is disabled). Reuses the existing local dictation ASR
-   * chain (e.g. Volcengine SAUC + personal dictionary) purely for live/final
-   * user subtitles, question-card voice answers, and local exit commands.
-   * Failures never disrupt or block the realtime call, and automatically retry
-   * with bounded backoff before permanently degrading.
-   */
   private startRealtimeSubtitleSidecar(call: Call): void {
     this.clearSubtitleRestartTimer(call);
     if (
@@ -1029,9 +1010,6 @@ export class VoiceConversationService {
       !call.realtimeMuted &&
       !call.suspendedForDictation &&
       this.deps.owner() === call.owner;
-    // Reuse voiceprint filtering without double-emitting `speaker-filtered`
-    // (RealtimeVoiceSession already emits that notice). Remote mobile calls
-    // filter audio locally on the phone before uplink.
     const audioGate = call.skipLocalAudioGate
       ? undefined
       : this.deps.createAudioGate?.(() => undefined);
@@ -1068,7 +1046,6 @@ export class VoiceConversationService {
             try {
               call.dialogue?.sidecarUserTurn?.(event.id, event.text);
             } catch {
-              /* Sidecar transcript updates must never fail the live call. */
             }
           }
           this.deps.emit(call.sender, {
@@ -1184,7 +1161,6 @@ export class VoiceConversationService {
           fetch: this.deps.fetch,
           assertCurrent: () => {
             assertCurrent();
-            // Resolving the selected binding rechecks its current catalog, route and key.
             if (JSON.stringify(this.deps.connection(selection)) !== bindingIdentity)
               throw new Error('connection_changed');
           },
@@ -1256,7 +1232,6 @@ export class VoiceConversationService {
     const audioGate = call.skipLocalAudioGate
       ? undefined
       : this.deps.createAudioGate?.(() => {
-          // Muted speech never reaches ASR, so only this notice tells the user why.
           if (!current() || this.deps.owner() !== call.owner) return;
           this.deps.emit(call.sender, { callId: call.id, inputGeneration, event: { type: 'speaker-filtered' } });
         });
@@ -1292,8 +1267,6 @@ export class VoiceConversationService {
         ) {
           call.userSpoke = true;
           this.cancelExitJudgment(call);
-          // Only the most recent ASR final is eligible, once. The renderer
-          // supplies its ID, never an arbitrary prompt or a provider route.
           if (event.type === 'utterance' && event.text.length <= SEMANTIC_VOICE_EXIT_MAX_CHARACTERS)
             call.exitUtterance = { id: event.id, text: event.text };
         }
@@ -1307,8 +1280,6 @@ export class VoiceConversationService {
               : {}),
           });
         this.deps.emit(call.sender, { callId: call.id, inputGeneration, event });
-        // The renderer decides whether a capture failure ends the call. A failed
-        // unmute must leave an already playing reply and its TTS transport alive.
         if (event.type === 'error') void this.stopInput(call);
       },
     });
@@ -1319,13 +1290,10 @@ export class VoiceConversationService {
     const input = call.input;
     call.input = null;
     ++call.inputGeneration;
-    // stop() invalidates the input immediately and disposes a late allocation
-    // when it arrives. Do not block End on an outstanding provider dial.
     call.inputTeardown = Promise.allSettled([call.inputTeardown, input?.stop()]);
     await call.inputTeardown;
   }
 
-  /** Keep the call, reply ownership and synthesis queue while releasing only ASR. */
   async setInputMuted(
     sender: VoiceCallSender,
     id: string,
@@ -1337,8 +1305,6 @@ export class VoiceConversationService {
       call.realtimeMuted = muted;
       const inputGeneration = ++call.inputGeneration;
       if (call.suspendedForDictation) {
-        // Record the user's mute preference; hardware mic & uplink stay held until
-        // local dictation ends and resumeFromDictation() runs.
         return { inputGeneration };
       }
       if (muted) {
@@ -1398,30 +1364,17 @@ export class VoiceConversationService {
     return { inputGeneration: call.inputGeneration };
   }
 
-  /**
-   * Whether local dictation may proceed by temporarily suspending the active
-   * voice call instead of failing with a hard mutex rejection.
-   * Previews and message read-aloud stay exclusive; remote mobile calls do not
-   * use the desktop microphone or speakers and need no suspension.
-   */
   canSuspendForDictation(): boolean {
     if (this.preview) return false;
     if (!this.call) return true;
     return this.call.kind === 'conversation';
   }
 
-  /**
-   * Temporarily pause the active local desktop voice call's uplink capture and
-   * downlink playback so the user can dictate in another task or application
-   * without ending the call. Returns false if a non-suspendable session holds
-   * the lease.
-   */
   async suspendForDictation(): Promise<boolean> {
     if (this.preview) return false;
     const call = this.call;
     if (!call) return true;
     if (call.kind !== 'conversation') return false;
-    // Remote mobile calls use the phone's own microphone and speaker.
     if (typeof call.sender === 'string') return true;
     if (call.suspendedForDictation) return true;
     call.suspendedForDictation = true;
@@ -1447,10 +1400,6 @@ export class VoiceConversationService {
     return true;
   }
 
-  /**
-   * Restore the local desktop voice call after local dictation completes or
-   * cancels, respecting whether the user was already manually muted.
-   */
   async resumeFromDictation(): Promise<void> {
     const call = this.call;
     if (!call || !call.suspendedForDictation) return;
@@ -1505,6 +1454,14 @@ export class VoiceConversationService {
         inputGeneration: call.inputGeneration,
         event: { type: 'dictation-suspended', suspended: false },
       });
+      if (
+        call.selection.mode === 'realtime' &&
+        call.realtime &&
+        !call.realtimeReconnecting &&
+        !call.realtimeStandby
+      ) {
+        call.dialogue?.requestChatSync?.();
+      }
     }
   }
 
@@ -1576,7 +1533,6 @@ export class VoiceConversationService {
         signal: judgment.signal,
         isCurrent,
       });
-      // Fail open on unknown results; never treat a nonempty payload as EXIT.
       return isCurrent() && (shouldExit === true || shouldExit === 'submit_then_exit')
         ? shouldExit
         : false;
@@ -1596,8 +1552,6 @@ export class VoiceConversationService {
   ): Promise<SpeechStartResult> {
     const call = this.requireCall(sender, id);
     if (!call.speech || call.selection.mode === 'realtime') throw new Error('speech_model_required');
-    // The pending UI flag is set only after done. Check the actual hook before
-    // every incremental request so unprocessed text never bypasses that boundary.
     if (streaming && (this.deps.hasReplyHook?.() ?? true)) {
       this.deps.log?.info('speech deferred', { callId: id, requestId, reason: 'reply_hook' });
       return { deferred: true };
@@ -1644,10 +1598,6 @@ export class VoiceConversationService {
     return call.dialogue.submit(inputId, text, forceHandoff);
   }
 
-  /**
-   * Trigger the brief spoken opening greeting once per conversation call,
-   * invoked by the client strictly after microphone open and entry cue finish.
-   */
   playOpeningGreeting(sender: VoiceCallSender, id: string): VoiceOpeningGreetingResult {
     const call = this.requireCall(sender, id);
     if (call.kind !== 'conversation') return { played: false };
@@ -1709,7 +1659,6 @@ export class VoiceConversationService {
         dialogueClosed,
       ]);
     } catch {
-      /* Ownership release must survive provider teardown. */
     } finally {
       releaseVoiceConversationLease(call.id);
     }

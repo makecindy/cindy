@@ -5,7 +5,7 @@ import { aggregateTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   Check,
   CircleUserRound,
@@ -56,6 +56,8 @@ import { useRemoteBots } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { remoteBotKey, isRemoteBotUnread, type RemoteBot } from './remoteBotRoster';
 import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
@@ -66,7 +68,9 @@ import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
+import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
+import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
 import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
@@ -114,7 +118,6 @@ import {
 
 const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 
-/** 段头悬停动作:与置顶 / 项目段头同款,鼠标离开后只保留键盘焦点或打开中的菜单。 */
 const HEADER_HOVER_ACTION_CLASS = cn(
   'pointer-events-none opacity-0 transition-opacity duration-150',
   'group-hover/sidebar-header:pointer-events-auto group-hover/sidebar-header:opacity-100',
@@ -124,17 +127,11 @@ const HEADER_HOVER_ACTION_CLASS = cn(
 const HEADER_ICON_BUTTON_CLASS =
   'flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]';
 
-/** Icon mode is compact: unchanged 36px portrait, 40px target, 4px gap. */
 const AVATAR_SLOT_PX = 44;
 const CHAT_PREVIEW_LIMIT = 5;
 
-/**
- * 展开时的图标模式只占一行:按宽度计算头像容量(含末尾「+N」)。
- * 尚未测量(宽度 0,如首帧或测试环境)时不截断。
- */
 function useAvatarRowCapacity(element: HTMLDivElement | null): number {
   const [width, setWidth] = useState(0);
-  // 跟随实际 DOM 挂载；空提醒、列表模式或空 roster 都会卸载头像行。
   useEffect(() => {
     setWidth(0);
     if (!element || typeof ResizeObserver === 'undefined') return undefined;
@@ -147,18 +144,12 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
 }
 
-/**
- * 侧栏第一层的「伙伴」段(2026-10-13 定稿):固定在置顶段上方,与置顶、全部任务并存。
- * 点伙伴只切换主区域,左栏不再整栏切换。显示方式与收起状态独立，按账号记住。
- * 收起默认仅保留未读或等待处理的聊天，列表模式下可选择收起时显示所有头像。通知由任务侧栏负责。
- */
 export function TeammatesSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { dataOwnerId } = useAuth();
-  // The sidebar lives in the shell, outside the child route's params context.
   const remoteRoute = matchPath('/bots/remote/:deviceId/:botId', pathname);
   const localRoute = [
     '/bots/:botId',
@@ -225,14 +216,12 @@ export function TeammatesSection() {
     setCollapsed(next);
     if (next) {
       setShowAllChats(false);
-      // An explicit collapse overrides the temporary protection of a read chat.
       setKeepSelectedChat(Boolean(selectedChat && needsAttention(selectedChat)));
     }
     writeTeammatesSectionCollapsed(dataOwnerId, next);
   };
   const cloud = useCompanionCloud();
   const rosterRemoteBots = useRemoteBots();
-  // One row per companion, on its main computer (offline rows for computers never listed here).
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [rosterRemoteBots, cloud]);
   const devices = useDeviceLinkDeviceList();
   const self = devices?.find((device) => device.isSelf);
@@ -243,7 +232,6 @@ export function TeammatesSection() {
   const allBots = useBotProfiles();
   const profileLoadState = useBotProfilesLoadState();
   const profilesLoaded = hasLoadedBotProfiles();
-  // A demoted local copy runs on its main computer now; it is listed there, not here.
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
   useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
@@ -315,8 +303,6 @@ export function TeammatesSection() {
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) setArchiveError(t(chatErrorKey('REQUEST_FAILED')));
     } finally {
-      // Cancelled and failed confirmations also lose their menu-item opener.
-      // Recover to the unchanged row after the dialog releases focus.
       if (isDataOwnerGenerationCurrent(owner)) {
         pendingArchiveFocusRef.current = { groupId: group.id, archived: focusArchived, origin };
       }
@@ -325,8 +311,6 @@ export function TeammatesSection() {
     }
   };
 
-  // Roster writes are not optimistic: a failure leaves the row unchanged, so say so.
-  // The cause is unknown here, so the message names the action without advising a retry.
   const rosterAction = (action: Promise<unknown>, failedKey: 'bots.list.pinFailed' | 'bots.list.hideFailed') => {
     const owner = getDataOwnerGeneration();
     action.catch(() => {
@@ -334,7 +318,6 @@ export function TeammatesSection() {
     });
   };
 
-  // Duplicating reads the avatar and waits for the new profile; one at a time keeps names unique.
   const duplicateBot = async (bot: BotProfile) => {
     if (duplicatingRef.current) return;
     duplicatingRef.current = true;
@@ -353,20 +336,14 @@ export function TeammatesSection() {
     }
   };
 
-  // 「正在输入…」读灵动岛活动镜像(全量推送,与任务列表同源),不新增 IPC。
   const islandActivity = useAgentIslandActivityMap();
   const botRunningActivity = (bot: BotProfile) => {
-    // 委派干活发生在子任务,不在主任务。只看 canonical 的话,目标伙伴侧栏会一直是
-    // 静默的,发起方却在等 —— 这正是「目标侧执行过程黑洞」在列表上的样子。
     const canonicalSessionId = canonicalBotSessionId(bot);
     const canonicalActivity = canonicalSessionId ? islandActivity.get(canonicalSessionId) : undefined;
     if (canonicalActivity?.phase === 'running') return canonicalActivity;
-    // 群专线在群聊行上显示运行中,不让这位伙伴自己的行也跟着「正在输入…」;
-    // IM 专线在 IM 里回复,同样不点亮这一行。
     return withoutBotHiddenLanes(bot.sessions).map((session) => islandActivity.get(session.id))
       .find((activity) => activity?.phase === 'running');
   };
-  // 伙伴搜索并入侧栏总搜索(TeammateSearchResults),段内不再单独筛选。
   const roster = partitionBotRoster(rosterBots, { query: '', showHidden });
   const hiddenRemoteKeySet = useMemo(() => new Set(hiddenRemoteKeys), [hiddenRemoteKeys]);
   const remoteRoster = useMemo(
@@ -392,7 +369,6 @@ export function TeammatesSection() {
     setHiddenRemoteState({ ownerId: dataOwnerId, keys: pruned });
     writeHiddenRemoteBotKeys(dataOwnerId, pruned);
   }, [hiddenRemoteState, remoteBots, bots, cloud, dataOwnerId]);
-  // A cloud companion is one row wherever it runs; only per-computer Cindys still merge into one entry.
   const cindyOptions = cindyDeviceOptions(withoutCloudCompanions(bots, cloud), withoutCloudCompanions(visibleRemoteBots, cloud),
     devices ?? [], unreadByBotId, t('bots.devicePicker.local'));
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
@@ -401,21 +377,17 @@ export function TeammatesSection() {
   const cindyStatus = aggregateTeammateStatus(cindyOptions.map(option => statusForBot(option.bot)));
   const hasMultipleCindys = cindyOptions.length > 1;
   const routeCindy = cindyOptions.find(option => option.key === cindyDeviceKey({ id: botId ?? '', deviceId }));
-  // Follow the open Cindy chat; otherwise the local-first roster is the default.
   const currentCindy = routeCindy ?? cindyOptions[0];
   const showCindy = hasMultipleCindys && Boolean(currentCindy);
   const visibleBots = [
     ...roster.visible.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
     ...visibleRemoteBots.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
   ];
-  // 已归档的群不在段内列出,经侧栏总搜索找回(TeammateSearchResults)。
   const visibleGroups = groups.filter(group => !group.archived);
 
   useEffect(() => {
     const previous = previousSelectedGroupRef.current;
     previousSelectedGroupRef.current = groups.find(group => group.id === selectedGroupId);
-    // Settings can archive the selected group without going through the row
-    // menu. Reuse its recovery after the drawer and confirmation release focus.
     if (previous && !previous.archived && !pendingArchiveFocusRef.current &&
       (selectedGroupId === previous.id || pathname === '/bots/list') &&
       groups.some(group => group.id === previous.id && group.archived)) {
@@ -433,18 +405,11 @@ export function TeammatesSection() {
     let cancelled = false;
     const restoreFocus = () => {
       if (cancelled) return;
-      // The confirmation dialog keeps its AlertDialog mounted for its closing
-      // animation. Wait until Radix has released focus before moving it to the
-      // row that replaced the original trigger.
       if (document.querySelector('[role="alertdialog"]')) {
         timer = window.setTimeout(restoreFocus, 50);
         return;
       }
 
-      // Focus recovery is only for the original keyboard path. If the user
-      // has already moved focus to another row, the search field, or any
-      // other control while the refresh was in flight, leave that choice
-      // untouched. A body focus means the original row was unmounted.
       const active = document.activeElement;
       if (active !== pending.origin && active !== document.body) {
         pendingArchiveFocusRef.current = null;
@@ -460,8 +425,6 @@ export function TeammatesSection() {
         return;
       }
 
-      // Archived groups disappear from the section and stay findable through the
-      // sidebar search. Keep focus inside the section when the row is removed.
       if (pending.archived) {
         pendingArchiveFocusRef.current = null;
         const target = sidebarRef.current?.querySelector<HTMLButtonElement>('button');
@@ -469,9 +432,6 @@ export function TeammatesSection() {
         return;
       }
 
-      // The user may have changed the search while the request was in flight.
-      // Do not keep a stale request that could steal focus later when the filter
-      // is cleared.
       pendingArchiveFocusRef.current = null;
     };
 
@@ -500,7 +460,6 @@ export function TeammatesSection() {
       activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
 
-  // Use the existing pinned slots so remote and merged Cindy rows keep their positions.
   const localPinnedChats = visibleChats
     .filter(entry => entry.localPinnedAt > 0)
     .sort((a, b) => b.localPinnedAt - a.localPinnedAt || a.pinTieKey.localeCompare(b.pinTieKey) || a.kind.localeCompare(b.kind));
@@ -511,7 +470,6 @@ export function TeammatesSection() {
     }
   });
 
-  // Keep the open chat in the five-row preview without growing the section.
   const selectedChat = visibleChats.find(entry => entry.kind === 'group'
     ? entry.group.id === selectedGroupId
     : entry.kind === 'cindy' ? Boolean(routeCindy)
@@ -532,8 +490,6 @@ export function TeammatesSection() {
     : selectedChat?.kind === 'cindy' ? 'cindy-devices'
       : selectedChat ? ('deviceId' in selectedChat.bot ? remoteBotKey(selectedChat.bot) : `local:${selectedChat.bot.id}`) : null;
   const selectedNeedsAttention = Boolean(selectedChat && needsAttention(selectedChat));
-  // Switching chats or receiving new attention starts a new retention period.
-  // Manual collapse can end it without changing the currently open conversation.
   useEffect(() => {
     setKeepSelectedChat(true);
   }, [selectedChatKey, dataOwnerId]);
@@ -552,9 +508,6 @@ export function TeammatesSection() {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, [roster.visible.length, visibleRemoteBots.length, groups.length]);
-
-  // 曾经这里还按 bot 逐个拉 `getBotHealth` 只为在行尾画一个状态图标。图标下线之后
-  // 这一轮 N 次 IPC 也一起下线——列表不再为一个不显示的东西查询。
 
   const renderContextMenu = (kind: 'bot' | 'remote' | 'group', id: string, children: ReactNode) => (
     <DropdownMenu
@@ -580,8 +533,6 @@ export function TeammatesSection() {
           menuPointerDownRef.current = event.button === 0 && !event.ctrlKey;
         }}
         onPointerUpCapture={(event) => {
-          // Radix synthesizes a click on release when the press happened
-          // outside an item. Opening a context menu must never select it.
           if (!menuPointerDownRef.current || event.button !== 0 || event.ctrlKey) {
             event.preventDefault();
           }
@@ -726,6 +677,62 @@ export function TeammatesSection() {
     const bot = entry.bot;
     return 'deviceId' in bot ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}` : `/bots/${encodeURIComponent(bot.id)}`;
   };
+  const openLocalBot = (bot: BotProfile) => {
+    const { to, state } = botOpenRoute(bot);
+    if (state) navigate(to, { state });
+    else navigate(to);
+  };
+  const preloadLocalBotIntent = (bot: BotProfile, selected: boolean) => {
+    if (selected) return;
+    preloadBotChatRoute(botOpenRoute(bot).state ? 'local' : 'home');
+  };
+  const isPlainPrimaryPointerDown = (event: PointerEvent) =>
+    event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+  const prefetchLocalBotOnPointerDown = (event: PointerEvent, bot: BotProfile, selected: boolean) => {
+    if (selected || !isPlainPrimaryPointerDown(event)) return;
+    const open = botOpenRoute(bot);
+    preloadBotChatRoute(open.state ? 'local' : 'home');
+    const canonicalId = open.state ? canonicalBotSessionId(bot) : undefined;
+    if (canonicalId) makerChatStore.ensureInitialMessages(canonicalId);
+  };
+  const preloadRemoteBotIntent = (selected: boolean) => {
+    if (!selected) preloadBotChatRoute('remote');
+  };
+  const prefetchRemoteBotOnPointerDown = (event: PointerEvent, bot: RemoteBot, selected: boolean) => {
+    if (selected || !isPlainPrimaryPointerDown(event)) return;
+    preloadBotChatRoute('remote');
+    if (bot.online && bot.sessionId && remoteProjectsStore.getSessionDeviceId(bot.sessionId) === bot.deviceId) {
+      makerChatStore.ensureInitialMessages(bot.sessionId);
+    }
+  };
+  const preloadEntryIntent = (entry: (typeof visibleChats)[number], selected: boolean) => {
+    if (selected) return;
+    if (entry.kind === 'group') {
+      preloadBotChatRoute('group');
+      return;
+    }
+    const bot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
+    if (!bot) return;
+    if ('deviceId' in bot) preloadRemoteBotIntent(false);
+    else preloadLocalBotIntent(bot, false);
+  };
+  const prefetchEntryOnPointerDown = (
+    event: PointerEvent,
+    entry: (typeof visibleChats)[number],
+    selected: boolean,
+  ) => {
+    if (selected || !isPlainPrimaryPointerDown(event)) return;
+    if (entry.kind === 'group') {
+      const direct = entry.group.conversationKind === 'direct';
+      preloadBotChatRoute('group');
+      if (entry.group.serverBacked) void preloadBotGroupDetail(entry.group.id, direct);
+      return;
+    }
+    const bot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
+    if (!bot) return;
+    if ('deviceId' in bot) prefetchRemoteBotOnPointerDown(event, bot, false);
+    else prefetchLocalBotOnPointerDown(event, bot, false);
+  };
 
   const renderHiddenSection = () => (
     <div className="mt-3 border-t border-[var(--border-default)] pt-3">
@@ -740,7 +747,9 @@ export function TeammatesSection() {
       </button>
       {showHiddenRows ? (
         <>
-          {roster.hidden.map((bot) => (
+          {roster.hidden.map((bot) => {
+            const selected = !deviceId && bot.id === botId;
+            return (
             <div
               key={bot.id}
               className="group flex w-full items-center rounded-lg text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
@@ -748,6 +757,9 @@ export function TeammatesSection() {
               <button
                 type="button"
                 {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
+                onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
+                onFocus={() => preloadLocalBotIntent(bot, selected)}
+                onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
                 onMouseDown={preventMiddleClickAutoscroll}
                 onClick={(event) => {
                   const route = `/bots/${encodeURIComponent(bot.id)}`;
@@ -756,7 +768,7 @@ export function TeammatesSection() {
                     void openTargetInNewWindow(route);
                     return;
                   }
-                  navigate(route);
+                  openLocalBot(bot);
                 }}
                 onAuxClick={(event) => {
                   if (event.button !== 1) return;
@@ -792,7 +804,8 @@ export function TeammatesSection() {
                 </Button>
               </Tip>
             </div>
-          ))}
+            );
+          })}
           {hiddenRemoteBots.map((bot) => {
             const route = `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}`;
             const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
@@ -811,6 +824,9 @@ export function TeammatesSection() {
                   type="button"
                   aria-current={selected ? 'page' : undefined}
                   {...companionDragProps(route, bot.name)}
+                  onMouseEnter={() => preloadRemoteBotIntent(selected)}
+                  onFocus={() => preloadRemoteBotIntent(selected)}
+                  onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
                   onMouseDown={preventMiddleClickAutoscroll}
                   onClick={(event) => {
                     if (isSidebarNewWindowActivation(event)) {
@@ -909,7 +925,6 @@ export function TeammatesSection() {
           </DropdownMenuItem>
         </>}
       </>)}
-      {/* 段头与置顶 / 全部任务段头同款:高 24,左 24 / 右 12;动作悬停浮现。 */}
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <button
@@ -972,8 +987,6 @@ export function TeammatesSection() {
       </div>
 
       {showIconStrip && iconChats.length > 0 ? (
-        // 默认收起时待处理头像全部可见；主动显示所有头像时沿用单行 +N。
-        // pl-[22px] = 列表容器 pl-3 + 行 px-2.5，与列表模式头像对齐（DESIGN.md §5 悬挂缩进）。
         <div ref={setAvatarRowElement} className={cn('flex items-center gap-1 py-1 pr-0 pl-[22px]', collapsed && !collapsedAvatars ? 'flex-wrap' : 'flex-nowrap overflow-hidden')}>
           {(() => {
             const entries = iconChats.map((entry) => {
@@ -991,7 +1004,6 @@ export function TeammatesSection() {
                   : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
               const status = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
                 : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
-              // 与展开行的「@」同口径:群(含话题)里有未读且 @ 了本人。
               const mentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
               const label = [name, ...(status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
                 ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
@@ -999,7 +1011,6 @@ export function TeammatesSection() {
             });
             const overflow = (!collapsed || collapsedAvatars) && entries.length > avatarCapacity;
             let shown = overflow ? entries.slice(0, Math.max(0, avatarCapacity - 1)) : entries;
-            // 正在看的聊天始终留在行内,占最后一个可见位。
             const selectedEntry = entries.find((item) => item.selected);
             if (overflow && selectedEntry && !shown.includes(selectedEntry) && shown.length > 0) {
               shown = [...shown.slice(0, -1), selectedEntry];
@@ -1011,7 +1022,6 @@ export function TeammatesSection() {
               && ((item.mentioned && (item.status === 'done' || item.status === 'unread'))
                 || (hiddenStatus === 'unread' && item.status === 'unread')));
 
-            // +N 的悬停提示与读屏名称共用一份文本,收进去的 @ 对鼠标用户同样可读。
             const moreLabel = [`${t('bots.list.sectionExpand')} · +${hidden.length}`,
               ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
             return (
@@ -1029,6 +1039,9 @@ export function TeammatesSection() {
                             ? remoteBotMenuProps(currentCindy.bot)
                             : {})}
                       data-bot-group-id={entry.kind === 'group' ? entry.group.id : undefined}
+                      onMouseEnter={() => preloadEntryIntent(entry, selected)}
+                      onFocus={() => preloadEntryIntent(entry, selected)}
+                      onPointerDown={(event) => prefetchEntryOnPointerDown(event, entry, selected)}
                       onMouseDown={preventMiddleClickAutoscroll}
                       onClick={(event) => {
                         const route = chatRoute(entry);
@@ -1036,6 +1049,14 @@ export function TeammatesSection() {
                         if (isSidebarNewWindowActivation(event)) {
                           event.preventDefault();
                           void openTargetInNewWindow(route);
+                          return;
+                        }
+                        if (entry.kind === 'cindy' && currentCindy && !('deviceId' in currentCindy.bot)) {
+                          openLocalBot(currentCindy.bot);
+                          return;
+                        }
+                        if (entry.kind === 'bot' && !('deviceId' in entry.bot)) {
+                          openLocalBot(entry.bot);
                           return;
                         }
                         navigate(route);
@@ -1122,7 +1143,6 @@ export function TeammatesSection() {
                 const activity = local ? botRunningActivity(local) : undefined;
                 const remoteRunning = 'deviceId' in bot && bot.online
                   && (bot.generation || bot.teammateActivity?.phase === 'running');
-                // Show other computers’ work without switching the selected device.
                 const otherRunning = cindyStatus === 'running' && !activity
                   && !remoteRunning
                   ? cindyOptions.find(option => option.key !== currentCindy.key && statusForBot(option.bot) === 'running')
@@ -1144,14 +1164,26 @@ export function TeammatesSection() {
                   timestamp={formatBotListTimestamp(local
                     ? botListTimestampAt({ lastMessageAt: local.lastMessageAt, working: Boolean(activity) }, now)
                     : 'activityAt' in bot ? bot.activityAt : 0, now, t)}
+                  onIntent={() => {
+                    if (local) preloadLocalBotIntent(local, selected);
+                    else preloadRemoteBotIntent(selected);
+                  }}
+                  onPointerDown={(event) => {
+                    if (local) prefetchLocalBotOnPointerDown(event, local, selected);
+                    else if ('deviceId' in bot) prefetchRemoteBotOnPointerDown(event, bot, selected);
+                  }}
                   onOpen={(event) => {
                     if (event && isSidebarNewWindowActivation(event)) {
                       void openTargetInNewWindow(currentCindy.route);
                       return;
                     }
-                    navigate(currentCindy.route);
+                    if (local) openLocalBot(local);
+                    else navigate(currentCindy.route);
                   }}
-                  onSelect={option => navigate(option.route)}
+                  onSelect={(option) => {
+                    if ('deviceId' in option.bot) navigate(option.route);
+                    else openLocalBot(option.bot);
+                  }}
                   onContextMenu={local ? event => {
                     event.preventDefault(); event.stopPropagation();
                     openContextMenu('bot', local.id, event.currentTarget, event.clientX, event.clientY);
@@ -1176,6 +1208,9 @@ export function TeammatesSection() {
                   <button key={remoteBotKey(bot)} type="button" aria-current={selected ? 'page' : undefined}
                     {...companionDragProps(chatRoute(entry), bot.name)}
                     {...remoteBotMenuProps(bot)}
+                    onMouseEnter={() => preloadRemoteBotIntent(selected)}
+                    onFocus={() => preloadRemoteBotIntent(selected)}
+                    onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
                     onMouseDown={preventMiddleClickAutoscroll}
                     onClick={(event) => {
                       const route = chatRoute(entry);
@@ -1212,7 +1247,6 @@ export function TeammatesSection() {
               }
               const selected = !deviceId && bot.id === botId;
               const unread = unreadByBotId[bot.id] ?? 0;
-              // Running progress temporarily replaces the last message preview.
               const activity = botRunningActivity(bot);
               const typing = Boolean(activity);
               const status = statusForBot(bot);
@@ -1220,18 +1254,11 @@ export function TeammatesSection() {
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
                 : botListSubtitleText(bot, t('bots.list.startChat'));
-              // 正在干活时取此刻 —— 委派/定时任务跑着不产生消息,只看
-              // lastMessageAt 会让一个正忙的伙伴显示成「20 分钟前」,
-              // 和第二行的「正在输入…」自相矛盾。见 botListTimestampAt。
               const timestamp = formatBotListTimestamp(
                 botListTimestampAt({ lastMessageAt: bot.lastMessageAt, working: typing }, now),
                 now,
                 t,
               );
-              // The selected pill is a light/dark gray fill, not an inverse one,
-              // so muted text on it would sit at a far lower contrast than on
-              // the sidebar background. Dim by opacity there, use the sidebar's
-              // tertiary token everywhere else.
               const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
               return (
                 <div
@@ -1243,17 +1270,12 @@ export function TeammatesSection() {
                       : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
                   )}
                 >
-                  {/* 定稿原型 `.row-open{padding:8px 10px;gap:10px}`:整行只有这一个
-                      可点区域,左右内边距对称。行尾曾经还挂过一列齿轮/状态图标,
-                      它下线后 `pr-2` 的占位残留了下来 —— 右边比左边窄一截,
-                      单看不出问题,和左侧头像一比就是歪的。这里的行内边距与下方按钮样式
-                      保持同一套几何基线。行高与任务列表模式的一条任务相同(SIDEBAR_LIST_ROW_HEIGHT_CLASS,
-                      随界面字号缩放),头像与文字垂直居中;py-2 保留,时间列 self-start 靠它
-                      落在名称同一行。头像外层必须是 flex,行内盒会落在
-                      文字基线上把整行撑高。 */}
                   <button
                     type="button"
                     {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
+                    onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
+                    onFocus={() => preloadLocalBotIntent(bot, selected)}
+                    onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
                     onMouseDown={preventMiddleClickAutoscroll}
                     onClick={(event) => {
                       if (isSidebarNewWindowActivation(event)) {
@@ -1261,9 +1283,7 @@ export function TeammatesSection() {
                         void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
                         return;
                       }
-                      const { to, state } = botOpenRoute(bot);
-                      if (state) navigate(to, { state });
-                      else navigate(to);
+                      openLocalBot(bot);
                     }}
                     onAuxClick={(event) => {
                       if (event.button !== 1) return;
@@ -1321,7 +1341,6 @@ export function TeammatesSection() {
                         <TeammateRowStatus status={status} />
                       </span>
                     </span>
-                    {/* Reserve the timestamp column so status changes do not shift the preview. */}
                     <span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">
                       <span data-teammate-timestamp className={cn('min-h-4 text-11 tabular-nums', mutedClass)}>{timestamp}</span>
                       <span className="flex min-h-4 items-center justify-end">

@@ -19,10 +19,6 @@ export interface PluginNoticeProps {
   detail?: string;
   icon?: "info" | "warning" | "offline";
   testID?: string;
-  /**
-   * The whole notice opens this (dispatcher P-2): a tap anywhere on it, not only on its button, so the row stays usable
-   * when its button is pushed off screen or under another control at large text sizes.
-   */
   onPress?: () => void;
   actions?: Array<{
     label: string;

@@ -7,16 +7,6 @@ import {
   type SshProcess,
 } from '../sessionTerminator.js';
 
-// 测试价值
-// - 生产入口与可观察结果：createSessionTerminator 的 terminateFingerprints / terminateAll，经注入的进程表、环境与 sshd 日志
-//   断言实际被发信号的 PID。结束错误的进程（root、别的用户、守护进程、Cindy 自己所在的会话）是不可撤销的。
-//   endsKeySessions 是设置页撤销设备前读的同一能力，必须与 terminateFingerprints 的 supported 一致。
-// - Bug／规则依据：决定 11（优先 SSH_USER_AUTH，其次 sshd 日志；只结束同用户、名为 `sshd: <user>@…` / `sshd-session: <user>@…`
-//   的子进程；映射不到的只报告，不自动全部结束）。
-// - 现有覆盖缺口：新模块。
-// - 最小失败输入：OpenSSH 9.6（`sshd[pid]`）与 9.8+（`sshd-session[pid]`）日志；同指纹的另一用户会话；进程号在列表与发信号
-//   之间换了进程；以 root 运行的 Linux 仍声称能按设备断开会话。
-// - tier：unit（纯内存夹具，无真实进程，单文件 <1s）。
 const FP_A = 'SHA256:djvBZ5K68oGMBtD5pFWRAPELgttcdadkztqINg63Joc';
 const FP_B = 'SHA256:mPr78KSflLHkRNgS3SpYoVqLKVcOT11nnMVTK+2G96Q';
 const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
@@ -46,10 +36,6 @@ const LOG_96 = [
   `Nov 26 10:00:04 cloud sshd[1300]: Accepted publickey for ubuntu from 10.0.0.5 port 51003 ssh2: ED25519 ${FP_A}`,
 ].join('\n');
 
-/**
- * `reads[i]` shapes the i-th process table read: 0 = mapping, 1 = just before SIGTERM, 2 = after the grace period.
- * By default the table is unchanged until a signal, after which signalled sessions are gone.
- */
 function harness(options: { table: string; log?: string; environ?: Record<number, string>; authInfo?: Record<string, string>;
   platform?: string; uid?: number; reads?: Array<(table: SshProcess[]) => SshProcess[]> }) {
   const table = parseProcessTable(options.table);
@@ -84,8 +70,6 @@ describe('session terminator', () => {
       authInfo: { '/tmp/sshauth.Ab12Cd': `publickey ${KEY_A}\n` },
     });
     const report = await terminator.terminateFingerprints(new Set([FP_A]));
-    // 1001 via SSH_USER_AUTH; alice's 1201 has the same key in the log but another uid; 1301 is Cindy's own session;
-    // 1101 used another key; 1401 has no auth info and no log line; root's session and the daemon are never candidates.
     expect(signals).toEqual([[1001, 'SIGTERM']]);
     expect(report).toEqual({ supported: true, terminated: 1, unmapped: 1 });
   });
@@ -108,12 +92,10 @@ describe('session terminator', () => {
 
   it('does not signal a PID that became another process before the signal, and follows up with SIGKILL only on survivors', async () => {
     const same = (table: SshProcess[]) => table;
-    // Between the mapping read and the signal, 1101 exited and its PID was reused by another session.
     const reused = harness({ table: PS_96, log: LOG_96,
       reads: [same, (table) => table.map((row) => (row.pid === 1101 ? { ...row, command: 'sshd: ubuntu@pts/9' } : row))] });
     expect(await reused.terminator.terminateFingerprints(new Set([FP_B]))).toMatchObject({ terminated: 0 });
     expect(reused.signals).toEqual([]);
-    // Still there after SIGTERM → SIGKILL.
     const stubborn = harness({ table: PS_96, log: LOG_96, reads: [same, same, same] });
     await stubborn.terminator.terminateFingerprints(new Set([FP_B]));
     expect(stubborn.signals).toEqual([[1101, 'SIGTERM'], [1101, 'SIGKILL']]);
@@ -127,7 +109,6 @@ describe('session terminator', () => {
     expect(await harness({ table: PS_96, platform: 'darwin' }).terminator.terminateFingerprints(new Set([FP_A])))
       .toEqual({ supported: false, terminated: 0, unmapped: 0 });
     expect(await harness({ table: PS_96, platform: 'win32' }).terminator.terminateAll()).toMatchObject({ supported: false });
-    // The capability the settings UI reads before a revocation is the one that decides terminateFingerprints.
     expect(all.terminator.endsKeySessions).toBe(true);
     for (const options of [{ uid: 0 }, { platform: 'darwin' }, { platform: 'win32' }]) {
       const other = harness({ table: PS_96, ...options });

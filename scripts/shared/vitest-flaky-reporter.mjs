@@ -86,10 +86,6 @@ export function extractFlakyRetriedLines(output) {
   return lines;
 }
 
-/**
- * Lightweight Vitest reporter that surfaces tests which failed at least once
- * and only passed on retry. Emits zero bytes when no tests were retried.
- */
 export default class VitestFlakyReporter {
   constructor({ write = (line) => process.stdout.write(`${line}\n`) } = {}) {
     this.root = process.cwd();

@@ -1,6 +1,3 @@
-/**
- * Explicitly acknowledge a Worker report already read and handled by its Lead.
- */
 import { z } from 'zod';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { errorPayload, okPayload } from './_payload.js';

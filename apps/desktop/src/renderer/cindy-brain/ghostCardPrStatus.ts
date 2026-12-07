@@ -1,17 +1,3 @@
-/**
- * 卡片 PR 状态位 —— 插件在 div 上标 `data-ghost-pr-status="owner/repo#123"`,宿主用标题栏
- * 同一份 PR 状态(PrRefsContext,随标题栏一起定时刷新)替换其内容。
- *
- * 插件卡片在调用结束后是静态快照,PR 的检查状态却随时在变;交给宿主填写后,卡片和标题栏
- * 永远一致,也不必等 Agent 下一轮回写。插件写在里面的内容是兜底:旧版宿主、手机,或这条
- * PR 不在本任务的 PR 列表里(宿主查不到)时原样显示。
- *
- * `data-ghost-pr-open-only="owner/repo#123"` 标的是只在 PR 开着时成立的部分(跟进中、操作按钮):
- * 同一份状态显示已合并或关闭时宿主把它们藏起来,查不到状态时照原样显示。
- *
- * `button[data-ghost-task-archive="owner/repo#123"]` 是归档任务按钮,插件写成 display:none:
- * 整个任务关联的 PR 都确认已合并时才露出；快照、未知状态和关闭未合并均不算完成。
- */
 import { Check, CircleMinus, CircleX, Clock, type LucideIcon } from 'lucide-react';
 import { cardPrLinkKey, cardPrSlotKey, prStatusItemKeys, type PrStatusItemKey, type PrStatusItemTone } from '@cindy/maker-shared';
 import type { PrStatusResult } from '@/lib/gitContext.types';
@@ -27,19 +13,13 @@ const TASK_ARCHIVE_SELECTOR = 'button[data-ghost-task-archive]';
 type Tone = PrStatusItemTone;
 type Label = (key: string, options?: Record<string, unknown>) => string;
 
-/** 状态位的值 → prStatusKey 形式(owner/repo 小写)。不合格返回 null。 */
 export const prStatusSlotKey = cardPrSlotKey;
 
-/** 从净化后的卡片 html 里取第一个状态位或 open-only 标记的 key(订阅用;都没有返回 null)。 */
 export function readPrStatusSlotKey(html: string): string | null {
   const m = SLOT_ATTR_RE.exec(html);
   return m ? prStatusSlotKey(m[1]) : null;
 }
 
-/**
- * 检查数量用标题栏 PR 汇总的同一套文案、图标与颜色(失败 / 进行中 / 通过 / 跳过或中立),
- * 未解决评论数用汇总里的同一句话;合并状态仍是卡片自己的一项。
- */
 const CHECK_ITEMS = {
   checksFailed: { label: 'ccAgent.gitContext.pr.failed', icon: CircleX, color: 'var(--error-fg)' },
   checksPending: { label: 'ccAgent.gitContext.pr.pending', icon: Clock, color: undefined },
@@ -47,14 +27,12 @@ const CHECK_ITEMS = {
   checksSkipped: { label: 'ccAgent.gitContext.pr.skippedLabel', icon: CircleMinus, color: undefined },
 } as const satisfies Partial<Record<PrStatusItemKey, { label: string; icon: LucideIcon; color?: string }>>;
 
-// 状态位多在 effect 里随状态刷新重填,那时同步渲染不会完成,所以图标在模块加载时备好。
 preloadAppIconMarkup([...Object.values(CHECK_ITEMS).map((item) => item.icon), PR_STATUS_ICON.merged, PR_STATUS_ICON.closed]);
 
 type Item =
   | { kind: 'check'; key: keyof typeof CHECK_ITEMS; count: number; label: string }
   | { kind: 'text'; tone: Tone; key: PrStatusItemKey; label: string };
 
-/** 状态条目的取舍与手机端共用(maker-shared prStatusItemKeys),这里只负责翻译。 */
 export function prStatusItems(status: Extract<PrStatusResult, { ok: true }>, t: Label): Item[] {
   return prStatusItemKeys(status).map(({ tone, key, count }): Item => {
     if (key in CHECK_ITEMS) {
@@ -68,9 +46,7 @@ export function prStatusItems(status: Extract<PrStatusResult, { ok: true }>, t: 
   });
 }
 
-/** 状态位被宿主内容替换前的原始子节点:之后查不到状态时据此恢复插件的兜底内容。 */
 const slotFallbacks = new WeakMap<HTMLElement, Node[]>();
-/** 受宿主 PR 显隐控制的元素的原始内联 display(首次改写前记录,用于状态回退时恢复插件快照)。 */
 const initialDisplays = new WeakMap<HTMLElement, { value: string; priority: string }>();
 
 function captureInitialDisplay(el: HTMLElement): { value: string; priority: string } {
@@ -89,7 +65,6 @@ function restoreInitialDisplay(el: HTMLElement): void {
   else el.style.removeProperty('display');
 }
 
-/** PR 已合并或关闭时藏起 open-only 部分;状态回到开着或查不到时还原。可反复调用。 */
 function applyOpenOnly(doc: Document, lookup: (key: string) => PrStatusResult | undefined): Set<HTMLElement> {
   const hidden = new Set<HTMLElement>();
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>(OPEN_ONLY_SELECTOR))) {
@@ -107,12 +82,6 @@ function applyOpenOnly(doc: Document, lookup: (key: string) => PrStatusResult | 
   return hidden;
 }
 
-/**
- * 合并就绪按钮(data-ghost-pr-merge-ready="owner/repo#123"):标题栏同源状态确认 open 且
- * mergeState === 'CLEAN' 时露出,明确非 CLEAN 或已结束时隐藏;查不到状态或旧宿主缺 mergeState 时
- * 恢复插件初始快照的 display。与 data-ghost-pr-open-only 共挂同一按钮时共享同一份初始快照,
- * 且 open-only 已因结束隐藏的按钮不再被露出。
- */
 function applyMergeReady(doc: Document, lookup: (key: string) => PrStatusResult | undefined, hiddenByOpenOnly: Set<HTMLElement>): void {
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>(MERGE_READY_SELECTOR))) {
     captureInitialDisplay(el);
@@ -129,8 +98,6 @@ function applyMergeReady(doc: Document, lookup: (key: string) => PrStatusResult 
   }
 }
 
-// Published GitHub cards have a decorative tile before the linked PR title, but
-// no slot on the tile itself. Keep the saved tile intact for fallback.
 const tileSnapshots = new WeakMap<HTMLElement, { original: HTMLElement; state: 'merged' | 'closed' }>();
 
 function fillPrHeaderTiles(doc: Document, lookup: (key: string) => PrStatusResult | undefined): void {
@@ -170,7 +137,6 @@ function fillPrHeaderTiles(doc: Document, lookup: (key: string) => PrStatusResul
   }
 }
 
-/** Task-wide eligibility is required even when this card's own PR is merged. */
 function applyTaskArchive(doc: Document, lookup: (key: string) => PrStatusResult | undefined, taskEligible: boolean, t: Label): boolean {
   let autoArchive = false;
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>(TASK_ARCHIVE_SELECTOR))) {
@@ -188,7 +154,6 @@ function applyTaskArchive(doc: Document, lookup: (key: string) => PrStatusResult
 
 const AUTO_ARCHIVE_HINT_ATTR = 'data-x-auto-archive-hint';
 
-/** 在归档按钮旁分别呈现自动归档状态与取消操作；取消后保留结果提示。 */
 export function fillGhostCardTaskAutoArchiveHint(
   doc: Document,
   state: GhostCardTaskAutoArchiveState,
@@ -223,11 +188,6 @@ export function fillGhostCardTaskAutoArchiveHint(
   button.parentElement.insertBefore(hint, button);
 }
 
-/**
- * 用宿主的 PR 状态替换卡片文档里的状态位。查不到状态(或状态失败、一项都没有)时保留插件的
- * 兜底内容——已经换成宿主内容的状态位会恢复成它;同一份文档可反复调用(状态刷新时重填)。
- * 返回卡片上是否有可在看过后自动归档的已合并 PR(见 applyTaskArchive)。
- */
 export function fillGhostCardPrStatus(
   doc: Document,
   lookup: (key: string) => PrStatusResult | undefined,
@@ -270,7 +230,6 @@ export function fillGhostCardPrStatus(
         count.textContent = String(item.count);
         el.append(icon, count, doc.createTextNode(item.label));
       } else {
-        // 未解决评论用标题栏的强调色;可以合并用成功色,已合并与标题栏同色;冲突用错误色;其余次要文字色。
         const color = item.key === 'threadsOpen' ? 'var(--status-bar-accent)'
           : item.tone === 'bad' ? 'var(--error-fg)'
             : item.key === 'merged' ? PR_STATUS_COLOR.merged : item.key === 'mergeReady' ? 'var(--status-success)' : '';

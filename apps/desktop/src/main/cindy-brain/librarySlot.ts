@@ -1,22 +1,3 @@
-/**
- * librarySlot.ts — library 持久作品库的协议分派层(2026-08-20)。
- * ---------------------------------------------------------------------------
- * 与 fsSlot 平级,信任边界同源:
- *   - ghostId 一律 webContents 反查(IPC 层),槽内 getGhost 再核资格
- *     (manifest 声明 'library' + 启用态);
- *   - ownerId 插件接触不到:根目录解析走 LibraryBindingStore(默认根 =
- *     ownerScopedUserDataPath('libraries', id);自定义根按 binding 漂移判定),
- *     会话绑定 ownerScopeKey,每请求比对——切换后旧会话作废重解,
- *     在途写入不会跨 owner 落盘;
- *   - 所有路径只是**相对键**(validateLibraryRelPath),宿主解析;dbPath 同纪律;
- *   - db.migrate 前自动在线备份进 .cindy-library/backups/(宿主命名空间,
- *     插件路径语法写不进);
- *   - 结果统一 GhostPipeLibraryResult(结构化 errorCode,对沙箱永不 reject)。
- *
- * 依赖注入(规则 14):binding/vault/sql 工厂、owner scope 捕获、worker 路径
- * 全部经 deps,单测拿 tmpdir + 进程内 core 直测,零 Electron。
- */
-
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -51,22 +32,15 @@ import {
   type LibraryStagingFailure,
 } from './libraryStaging.js';
 
-/** 正本相对键:assets/<hash 前 2 位>/<64-hex>/blob.<ext>(不是 <hash>.<ext>)。 */
 const LIBRARY_BLOB_REL_RE = /^assets\/([0-9a-f]{2})\/([0-9a-f]{64})\/blob\.([A-Za-z0-9]+)$/i;
 const LIBRARY_SIDECAR_BASENAME = new Set(['meta.json', 'preview.webp']);
-/**
- * clipboardWrite 单次 PNG 上限:十进制 20MB(20,000,000 字节,不是 20MiB),必须是有限整数。
- * 只管剪贴板;library 单次 write 的 16MiB 分块阈值独立,不随此变。
- */
 export const LIBRARY_CLIPBOARD_WRITE_MAX_BYTES = 20_000_000;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_IHDR = Buffer.from('IHDR', 'ascii');
 const PNG_IEND = Buffer.from('IEND', 'ascii');
-/** 签名(8) + 完整 IHDR 块(4+4+13+4=25) = 33。缺 IHDR 数据/CRC 的截断头不得写剪贴板。 */
 const PNG_IHDR_DATA_BYTES = 13;
 const PNG_IHDR_CHUNK_BYTES = 4 + 4 + PNG_IHDR_DATA_BYTES + 4;
 const PNG_MIN_BYTES = 8 + PNG_IHDR_CHUNK_BYTES;
-/** 与 getGhostLibrarySlot 生产接线同文案:无可见主壳窗时抛出,槽内映射 UNSUPPORTED。 */
 const CLIPBOARD_NO_HOST_WINDOW = '没有可挂靠的宿主窗口';
 
 function decodeStrictBase64(content: string): Buffer | null {
@@ -133,12 +107,6 @@ export function isLibraryBlobRelPath(relPath: string): boolean {
   return m[1] === m[2].slice(0, 2);
 }
 
-/**
- * 插件回执 available 引用:协议形状不动,只改值。
- * 已授权 + confirmed → library:assets/<2>/<hash>/blob.<ext>;
- * 未授权维持 cindy-media://;SVG 未授权无备胎(返回 null);
- * writing/unconfirmed/unavailable 不放开直读。
- */
 export function libraryAvailableRef(input: {
   authorized: boolean;
   hash: string;
@@ -155,7 +123,6 @@ export function libraryAvailableRef(input: {
 export { parseLibraryAssetRef, resolveLibraryAssetPath } from '@cindy/maker-core';
 const LIBRARY_EPOCH_IDENTITY_NS = 'cindy-library-epoch-v1';
 
-/** opaque 库身份:区分 owner / 迁根 / A→B→A,回执不出现 owner 原值或绝对根。 */
 export function mintLibraryEpochIdentity(input: {
   ghostId: string;
   ownerScopeKey: string | null;
@@ -173,20 +140,15 @@ export function mintLibraryEpochIdentity(input: {
   ].join('\0')).digest('hex');
 }
 
-/** 单插件的库会话(vault + sql 绑定到同一根与 owner scope)。 */
 interface GhostLibrarySession {
   ghostId: string;
   requestTarget: GhostLibraryRequestTarget;
   vault: LibraryVault;
   sql: LibrarySqlService;
-  /** 会话创建时捕获的 owner scope key;每请求比对,变了就整会话作废。 */
   ownerScopeKey: string | null;
   locationKind: 'default' | 'custom';
-  /** 自定义位置漂移(binding-moved/disk-missing):全部操作 unavailable。 */
   drift: 'binding-moved' | 'disk-missing' | null;
-  /** bind/unbind 代次;默认根为 0。不含绝对路径。 */
   generation: number;
-  /** opaque 库身份(64-hex),区分 owner/迁根/A→B→A,不暴露 owner 原值或绝对根。 */
   identity: string;
 }
 
@@ -200,49 +162,30 @@ class GhostLibraryRequestCancelled extends Error {}
 
 export interface GhostLibrarySlotDeps {
   getGhost(id: string): InstalledGhost | null;
-  /** Host work that must settle before this plugin's library request opens a root; undefined when none is due. */
   prepareRequest?(ghostId: string): Promise<void> | undefined;
-  /** 自定义位置 binding 存储(owner-scoped;生产注入)。 */
   bindingStore: LibraryBindingStore;
-  /** 系统默认库根(生产 = ownerScopedUserDataPath('libraries', ghostId))。 */
   getDefaultRoot(ghostId: string): string;
-  /** owner scope key(生产 = activeOwnerScopeKey;null = 无 owner 上下文)。 */
   captureOwnerScope(): string | null;
-  /** vault 工厂(测试可换内存实现;默认真 LibraryVault)。 */
   createVault(deps: LibraryVaultDeps): LibraryVault;
-  /** sql 服务工厂(测试注入进程内 core;默认真 worker 服务)。 */
   createSqlService(deps: LibrarySqlServiceDeps): LibrarySqlService;
   getDiskFreeBytes?(root: string): Promise<number | null>;
   workerScriptPath(): string;
   betterSqliteModulePath(): string;
-  /** Host-selected Electron ABI binding; never supplied by the plugin. */
   betterSqliteNativeBinding?(): string | undefined;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
   };
-  /** 在 Finder/Explorer 显示库内已有文件(生产接 shell.showItemInFolder)。 */
   showItemInFolder?(absPath: string): void;
-  /** 系统另存为(生产接 dialog.showSaveDialog;标题/正文由主机拼装并带已核验插件名)。 */
   showSaveDialog?(opts: { defaultPath: string; ghostName: string }): Promise<{ canceled: boolean; filePath?: string }>;
-  /** 写系统剪贴板 PNG 位图(生产接 nativeImage + clipboard.writeImage;零 Electron 单测注入 fake)。 */
   writeClipboardPng?(pngBytes: Buffer): Promise<void> | void;
-  /** 可注入时钟(单测限速);默认 Date.now。 */
   now?(): number;
-  /**
-   * 库根 realpath 变化后同步当前 Mivo 会话 extraDirs。
-   * root 为 null 则撤槽。失败只记日志,不挡 library 主路径。
-   * 返回 granted = extraDirs 已挂上该库根;not-granted = 确定没挂上;
-   * superseded = 被更新一轮取代,不等于拆槽。void 仅留给旧单测 mock。
-   */
   syncAgentReadonlyExtraDir?(
     ghostId: string,
     root: string | null,
   ): Promise<boolean | 'granted' | 'not-granted' | 'superseded' | void>;
-  /** owner-scoped staging 根(生产 = ownerScopedUserDataPath('library-staging', ghostId))。 */
   getStagingRoot?(ghostId: string): string;
   createStagingStore?(deps: LibraryStagingDeps): LibraryStagingStore;
-  /** Capture owner before staging awaits; beginMutation holds the lease across verify+release. */
   captureMutationOwner?(): unknown;
   beginMutation?(expected?: unknown): () => void;
 }
@@ -281,40 +224,25 @@ export class GhostLibrarySlot {
   private readonly sessions = new Map<string, GhostLibrarySession>();
   private readonly sessionTeardowns = new Map<string, Promise<void>>();
   private closing = false;
-  /** 迁移进行中的插件:全部写操作只读化(切换与 grace 前不再有写入落旧根)。 */
   private readonly relocating = new Set<string>();
   private readonly relocationGenerations = new Map<string, number>();
-  /** 插件 id → 上次 reveal 尝试时刻(按尝试记账;对齐 pick/confirm 骚扰钳制)。 */
   private readonly lastRevealAttemptAt = new Map<string, number>();
-  /** 插件 id → 上次 saveAs 尝试时刻(按尝试记账;对齐 pick/confirm 骚扰钳制)。 */
   private readonly lastSaveAsAttemptAt = new Map<string, number>();
-  /** 插件 id → 上次 clipboardWrite 尝试时刻(按尝试记账;对齐 pick/confirm 骚扰钳制)。 */
   private readonly lastClipboardWriteAttemptAt = new Map<string, number>();
-  /** 全局另存为对话框在场标记(系统弹窗一次一个,不排队)。 */
   private saveAsDialogInFlight = false;
-  /**
-   * extraDirs 注入成功才握手 authorizedReadonly。系统槽同一时刻只有一个根,
-   * 所以只记当前 {ghostId, root};别人挂上或撤槽成功都要清掉这份记录。
-   */
   private extraDirGrant: { ghostId: string; root: string } | null = null;
-  /** 最近一次显式 open 的插件;status 只给它复挂,别人 status 不得抢槽。 */
   private extraDirOpenerGhostId: string | null = null;
-  /** writeBegin 时按 streamId 捕获的写入 epoch,commit 不得事后拼当前全局身份。 */
   private readonly writeEpochByStream = new Map<string, {
     ghostId: string;
     libraryGeneration: number;
     libraryIdentity: string;
   }>();
-  /** owner-scoped staging,独立于可迁移 Library 根;按 owner×ghost 隔离,根捕获后不漂移。 */
   private readonly stagingStores = new Map<string, LibraryStagingStore>();
-  /** In-flight staging.release per ghost. disposeGhost drains these so bind/relocate cannot cut the Library mid-transaction. */
   private readonly stagingReleaseInflight = new Map<string, { count: number; drain: Promise<void> | null; resolveDrain: (() => void) | null }>();
-  /** Mutating Library ops and staging.release share one chain per ghost so hash-then-delete cannot race a concurrent write/delete/rename. */
   private readonly ghostExclusive = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: GhostLibrarySlotDeps) {}
 
-  /** 迁移期只读闸(设置页迁移在 copying 前置位、结束后清除)。 */
   setRelocating(ghostId: string, on: boolean): void {
     if (on) {
       this.advanceRelocationGeneration(ghostId);
@@ -433,7 +361,6 @@ export class GhostLibrarySlot {
     return null;
   }
 
-  /** Relocate/delete/account-boundary gate: reject new release, drain inflight, then teardown. */
   async invalidateGhost(ghostId: string): Promise<void> {
     this.setRelocating(ghostId, true);
     try {
@@ -443,7 +370,6 @@ export class GhostLibrarySlot {
     }
   }
 
-  /** 处理一条 library-request(ghost-pipe:send 的 invoke 返回值即本结果)。 */
   async handleLibraryRequest(ghostId: string, payload: unknown): Promise<GhostPipeLibraryResult> {
     try {
       return await this.dispatch(ghostId, payload);
@@ -469,8 +395,6 @@ export class GhostLibrarySlot {
     if (!GHOST_LIBRARY_OPS.includes(op as never)) {
       return fail('PATH_INVALID', `op 必须是 ${GHOST_LIBRARY_OPS.join(' / ')}`, 'INVALID_REQUEST');
     }
-    // 只读能力查询:资格审与 op 合法性之后、会话创建之前返回。
-    // 不捕获 owner、不解析库根、不 open vault、不弹窗、不碰剪贴板。
     if (op === 'capabilities') {
       return {
         ok: true,
@@ -482,8 +406,6 @@ export class GhostLibrarySlot {
         },
       };
     }
-    // Host work such as an unfinished reattach settles only for a request that
-    // will really open the library.
     const preparing = this.deps.prepareRequest?.(ghostId);
     if (preparing) {
       await preparing;
@@ -501,7 +423,6 @@ export class GhostLibrarySlot {
       }
       return this.dispatchStaging(ghostId, op, req);
     }
-    // 迁移期只读:写类操作在 copying 全程拒绝。
     const writeOps: ReadonlySet<string> = new Set([
       'write', 'writeBegin', 'writeChunk', 'writeCommit', 'writeAbort',
       'mkdir', 'delete', 'rename',
@@ -568,8 +489,6 @@ export class GhostLibrarySlot {
     if (!session) {
       session = this.createSession(ghostId, resolution, scopeKey, target);
       this.sessions.set(ghostId, session);
-      // 会话建立即自动 open vault(幂等):消除"write 前忘 open"的脚枪。
-      // extraDirs 只在显式 open 时挂,status / 首次任意请求不得抢槽。
       if (session.drift === null) {
         const opened = await session.vault.open();
         this.assertRequestCurrent(ghostId, target, session);
@@ -586,8 +505,6 @@ export class GhostLibrarySlot {
             this.assertRequestCurrent(ghostId, target, session);
           }
           if (session.vault.getMeta()?.orphaned) {
-            // 重装自愈:能走到这里 = 插件已装入且启用,清掉卸载时留的 orphaned
-            // 标记(best-effort,失败不影响使用)。
             await session.vault.clearOrphaned().catch(() => {});
             this.assertRequestCurrent(ghostId, target, session);
           }
@@ -600,12 +517,6 @@ export class GhostLibrarySlot {
     return session;
   }
 
-  /**
-   * 面板投影(cindy-ghost://<id>/library/<relPath>)的宿主侧解析:返回已存在
-   * 普通文件的绝对路径,或 null(折叠 404)。经 binding 现解 + vault 路径纪律,
-   * 与 read 同源校验——面板与电子脑看到同一个库。
-   */
-  /** 资格审:装入 + 启用 + 声明 library 能力(dispatch 与面板投影共用)。 */
   private checkEligibility(ghost: InstalledGhost | null): boolean {
     if (!ghost) return false;
     if (ghost.enabled === false) return false;
@@ -613,11 +524,6 @@ export class GhostLibrarySlot {
     return ghost.manifest.library === true;
   }
 
-  /**
-   * 面板投影(cindy-ghost://<id>/library/<relPath>)的宿主侧解析:返回已存在
-   * 普通文件的绝对路径,或 null(折叠 404)。资格审与 dispatch 同源——插件
-   * 停用或更新后移除能力时投影一并熄灭(review:面板路由不复查授权)。
-   */
   async resolvePanelFilePath(ghostId: string, relPath: string): Promise<string | null> {
     try {
       if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
@@ -634,7 +540,6 @@ export class GhostLibrarySlot {
     }
   }
 
-  /** Host file selection / network download share the normal Library session and epoch. */
   async importStream(ghostId: string, input: {
     path: string;
     source: AsyncIterable<Uint8Array>;
@@ -648,8 +553,6 @@ export class GhostLibrarySlot {
     const target = this.captureRequestTarget(ghostId);
     const preparing = this.deps.prepareRequest?.(ghostId);
     if (preparing) await preparing;
-    // Release verifies a canonical copy before deleting staging. Host imports
-    // must not overwrite that copy between its final hash and deletion.
     return this.runGhostExclusive(ghostId, async () => {
       input.assertCurrent();
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
@@ -666,7 +569,6 @@ export class GhostLibrarySlot {
     });
   }
 
-  /** Stale custom resolution after the user parent vanished or was replaced must not open/mkdir. */
   private async confirmLiveCustomRoot(
     resolution: LibraryLocationResolution,
   ): Promise<LibraryLocationResolution> {
@@ -706,7 +608,6 @@ export class GhostLibrarySlot {
     await this.syncAgentReadonlyExtraDir(ghostId, null);
   }
 
-  /** Cached sessions must re-check the live binding; a missing custom root is unavailable, not an empty mkdir. */
   private sessionMatchesResolution(
     session: GhostLibrarySession,
     resolution: LibraryLocationResolution,
@@ -788,7 +689,6 @@ export class GhostLibrarySlot {
     return this.extraDirGrant.ghostId === ghostId && this.extraDirGrant.root === root;
   }
 
-  /** open/status 握手:已授权只读布尔 + 库代次/身份。谁问谁得,不回绝对路径。 */
   private handshakeFields(
     session: GhostLibrarySession,
     state: 'ready' | 'readonly' | 'unavailable',
@@ -802,7 +702,6 @@ export class GhostLibrarySlot {
     };
   }
 
-  /** 实际写入 session 的 epoch;必须在 await vault 之前捕获。 */
   private epochFields(
     session: GhostLibrarySession,
   ): { libraryGeneration: number; libraryIdentity: string } {
@@ -847,7 +746,6 @@ export class GhostLibrarySlot {
         this.clearExtraDirGrant(ghostId);
         return;
       }
-      // void:单测 mock 没回结果时,按 root 非空视为已实写。
       this.rememberExtraDirGrant(ghostId, root);
     } catch (error) {
       this.clearExtraDirGrant(ghostId);
@@ -1096,7 +994,6 @@ export class GhostLibrarySlot {
     }
   }
 
-  /** 停用/卸载/owner 切换收口:作废全部会话(commit 5 的生命周期接线点)。 */
   async disposeGhost(ghostId: string): Promise<void> {
     this.advanceRelocationGeneration(ghostId);
     await this.waitForStagingReleases(ghostId);
@@ -1159,11 +1056,6 @@ export class GhostLibrarySlot {
     }
   }
 
-  /**
-   * 慢 IO / 系统对话框之后再核一次:停用、切账号、disposeAll 都会让这次
-   * 请求作废。reveal 的 resolveExistingFile 与 saveAs 的 copyFile 都不走
-   * vault.invalidated,不能把切换前解析的路径继续交给 Finder 或 rename。
-   */
   private rejectIfSessionStale(
     ghostId: string,
     session: GhostLibrarySession,
@@ -1182,7 +1074,6 @@ export class GhostLibrarySlot {
     return null;
   }
 
-  /** dbPath 相对键 → 库内绝对路径;经 vault 收敛校验(库内 symlink 指根外拒)。 */
   private async resolveDbPath(
     session: GhostLibrarySession,
     dbPath: unknown,
@@ -1197,7 +1088,6 @@ export class GhostLibrarySlot {
     return { abs };
   }
 
-  /** SQLite 写路径的磁盘保留水位(绕过 vault.write 的写也要受同一硬闸)。 */
   private async dbDiskGate(session: GhostLibrarySession): Promise<GhostPipeLibraryResult | null> {
     if (!this.deps.getDiskFreeBytes) return null;
     let free: number | null = null;
@@ -1212,7 +1102,6 @@ export class GhostLibrarySlot {
     return null;
   }
 
-  /** core 结果 → 管道类型(按 op 定形;check 的 ok_check 归一为 healthy)。 */
   private dbResultToPipe(op: string, r: LibraryDbResult<Record<string, unknown>>): GhostPipeLibraryResult {
     if (!r.ok) return { ok: false, errorCode: r.code, message: r.message };
     const rest: Record<string, unknown> = { ...r };
@@ -1230,8 +1119,6 @@ export class GhostLibrarySlot {
     req: Record<string, unknown>,
     requestTarget: GhostLibraryRequestTarget = session.requestTarget,
   ): Promise<GhostPipeLibraryResult> {
-    // 漂移占位会话:open/status 如实报 unavailable+reason,其余操作全拒
-    // (绝不当空库、绝不落默认根冒充)。
     if (session.drift !== null && op !== 'open' && op !== 'status') {
       return fail(
         'LIBRARY_UNAVAILABLE',
@@ -1344,8 +1231,6 @@ export class GhostLibrarySlot {
           libraryIdentity: captured.libraryIdentity,
         };
         const r = await vault.writeCommit({ streamId: req.streamId, assertCurrent });
-        // 可重试失败（如 usage-checkpoint-io）不会中止流；仅在成功或非可重试失败时兜底移除 epoch，
-        // 若流已在 vault 侧中止则 onStreamClosed 回调已先移除，避免破坏后续 writeCommit 重试。
         if (r.ok || r.retryable !== true) this.writeEpochByStream.delete(streamId);
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'writeCommit', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
@@ -1391,7 +1276,6 @@ export class GhostLibrarySlot {
           return fail('UNSUPPORTED', '当前宿主不能在文件夹中显示', 'IMPLEMENTATION_UNSUPPORTED');
         }
 
-        // 骚扰钳制:限速按尝试记账(spam 顺延窗口),PATH_INVALID/NOT_FOUND/UNSUPPORTED 不记账。
         const now = this.deps.now?.() ?? Date.now();
         const last = this.lastRevealAttemptAt.get(ghostId);
         this.lastRevealAttemptAt.set(ghostId, now);
@@ -1422,7 +1306,6 @@ export class GhostLibrarySlot {
           return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
         }
 
-        // 骚扰钳制:限速按尝试记账(spam 顺延窗口),再看全局在场标记。
         const now = this.deps.now?.() ?? Date.now();
         const last = this.lastSaveAsAttemptAt.get(ghostId);
         this.lastSaveAsAttemptAt.set(ghostId, now);
@@ -1459,8 +1342,6 @@ export class GhostLibrarySlot {
           return { ok: true, op: 'saveAs', cancelled: true };
         }
 
-        // 对话框可能挂很久:期间账号切换会 disposeAll 作废旧 vault,但源文件
-        // 仍在磁盘。不得用切换前解析的 abs 拷贝,也不得把用户所选绝对路径回沙箱。
         const afterDialog = this.rejectIfSessionStale(
           ghostId,
           session,
@@ -1472,17 +1353,12 @@ export class GhostLibrarySlot {
         const freshAbs = await live.vault.resolveExistingFile(relPath);
         if (!freshAbs) return fail('NOT_FOUND', `库内没有这个文件:${relPath}`);
         const dest = picked.filePath;
-        // 先拷到目标旁临时文件,成功后再 rename 替换。copyFile 直接写 dest
-        // 会在磁盘满/中断时截断用户已有文件;同目录 rename 在 POSIX 原子,
-        // Windows 经 libuv MoveFileEx REPLACE_EXISTING。失败清 tmp、不碰原文件
-        // (不走先删目标再 rename:那条 Windows 退化会在第二步失败时毁掉原文件)。
         const tmpDest = path.join(
           path.dirname(dest),
           `.cindy-saveas-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
         );
         try {
           await fs.promises.copyFile(freshAbs, tmpDest);
-          // copy 可能很慢:期间 disposeAll 不会取消这份 Node 拷贝,替换前再核一次。
           const afterCopy = this.rejectIfSessionStale(
             ghostId,
             session,
@@ -1567,7 +1443,6 @@ export class GhostLibrarySlot {
         const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
-        // 父目录由宿主建好(better-sqlite3 只建文件不建目录)。
         await fs.promises.mkdir(path.dirname(resolved.abs), { recursive: true }).catch(() => {});
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         const r = await session.sql.open(resolved.abs);
@@ -1597,8 +1472,6 @@ export class GhostLibrarySlot {
         const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
-        // 迁移前自动在线备份(宿主命名空间,插件路径语法写不进);备份失败
-        // 是硬前置——报错中止,不带伤迁移。
         const backupDest = path.join(
           session.vault.getRootDir(), '.cindy-library', 'backups',
           `pre-migrate-${Date.now()}-${Math.floor(Math.random() * 1e6)}.db`,

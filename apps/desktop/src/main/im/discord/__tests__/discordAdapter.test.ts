@@ -1,7 +1,3 @@
-/**
- * Discord adapter characterization test — pins the host-side contract used by
- * the shared IM orchestrator.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import os from 'node:os';
@@ -39,11 +35,7 @@ const CONFIG = {
   effortOverrides: { 'claude-opus-4-7': 'xhigh' as const },
 };
 
-// unit: a delivered text receipt must also protect best-effort media across an awaited
-// channel fetch. Existing transport tests did not exercise the adapter's terminal media loop.
 describe('discord terminal media lease', () => {
-  // #10002 review: adapter terminal sink -> real transport/outbox -> guarded SDK file send.
-  // Previous lease coverage used nonempty text and tool files, missing Markdown and image-only replies.
   it.each(['text-and-image', 'image-only'] as const)('uploads and deduplicates Markdown media for %s finals', async kind => {
     type Factory = NonNullable<DiscordIMOptions['gatewayFactory']>;
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-discord-final-image-'));
@@ -198,8 +190,6 @@ describe('discord ImChannelAdapter characterization', () => {
     });
   });
 
-  // Unit: an incoming message still identifies its channel when its runtime has
-  // no Discord MCP server. Existing desktop cases always have the tools bound.
   it('only describes and binds Discord tools when the runtime can serve them', async () => {
     const event: IMMessageEvent = {
       channelName: 'discord', senderId: '1', chatId: '3', contextId: '2', messageId: '3|4',
@@ -283,7 +273,6 @@ describe('discord server channel lanes', () => {
     expect(channel).toBe(path.join(root, 'discord-app_123-g-200000000000000001-300000000000000001'));
     expect(thread).toBe(`${channel}-400000000000000001`);
     expect(new Set([dm, channel, thread, otherBot]).size).toBe(4);
-    // 目录是并列的，不是私聊目录的子目录；DM 目录不受 userId 参数影响。
     expect(channel.startsWith(`${dm}${path.sep}`)).toBe(false);
     expect(adapter.sessions.ensureWorkingDir('app_123', '9876543210')).toBe(dm);
   });
@@ -337,13 +326,10 @@ describe('discord server channel lanes', () => {
 
   it('labels the speaker for lane turns and leaves DM text untouched', async () => {
     const turn = await adapter.prepareAgentTurnText?.(event(LANE));
-    expect(turn?.agentText).toContain('[发言人] Owner · id:1 · 主人\nhi');
+    expect(turn?.agentText).toContain('[发言人] Owner · id:1 · 绑定用户\nhi');
     expect(await adapter.prepareAgentTurnText?.({ ...event('9876543210'), speaker: undefined })).toBeNull();
   });
 
-  // Unit regression for PR #12389: the adapter's speaker-label test only sends text.
-  // A bare @ with no quote must let the model infer intent from the discussion and ask if unclear.
-  // File runtime: 2.66s.
   it('uses recent discussion to interpret a bare mention without a quote', async () => {
     const turn = await adapter.prepareAgentTurnText?.({ ...event(LANE), text: '', invoked: true });
     expect(turn?.agentText).toContain('结合最近的讨论判断');
@@ -356,7 +342,6 @@ describe('discord server channel lanes', () => {
     expect(teammate.turnPermissionPolicyFor?.(event(LANE))).toBeUndefined();
     const member = teammate.turnPermissionPolicyFor!(event(LANE, false))!;
     expect(member.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
-    // 完全访问是主人对伙伴的明确授权: 成员轮次同样取缔策略而不是拒跑。
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', member)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', member)).toBe(false);
   });

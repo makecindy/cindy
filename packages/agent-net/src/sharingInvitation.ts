@@ -45,8 +45,6 @@ export function buildAgentNetSharingInvitation(receipt: AgentNetSharingInvitatio
   return target + '/api/agent-net/' + receipt.kind + '/join#' + encodeAgentNetSharingInvitation(receipt)
     + (app === 'cindy' ? '' : '?app=' + app);
 }
-/** Explicit invitations choose their own pinned V2 service. Old V1 invitation
- * parsing retains its configured-server restriction and is never widened. */
 export function parseAgentNetSharingInvitation(input: string, expectedKind?: GrantKind): AgentNetSharingInvitationIntent | null {
   if (input.length > 8192) return null;
   try {

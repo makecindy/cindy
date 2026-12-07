@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DialogueDirectorySection } from '../DialogueDirectorySection';
 
-const { t, error, success } = vi.hoisted(() => ({ t: (key: string) => key, error: vi.fn(), success: vi.fn() }));
+const { t, error, success, owner } = vi.hoisted(() => ({
+  t: (key: string) => key,
+  error: vi.fn(),
+  success: vi.fn(),
+  owner: { generation: 1 },
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error, success } }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => owner.generation }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); owner.generation = 1; });
 
 function setup() {
   const api = {
@@ -73,5 +79,30 @@ describe('DialogueDirectorySection', () => {
     await screen.findByText(directory);
     fireEvent.click(screen.getByRole('button', { name: 'settings.about.storage.dialogueDirectoryCopy' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(directory));
+  });
+
+  it('drops previous account path and ignores late responses across owner switches', async () => {
+    let resolveFirst: ((value: { directory: string; isCustomized: boolean }) => void) | undefined;
+    const api = {
+      open: vi.fn(async () => ({ success: true })),
+      get: vi.fn(() => new Promise<{ directory: string; isCustomized: boolean }>((resolve) => {
+        resolveFirst = resolve;
+      })),
+      choose: vi.fn(),
+      reset: vi.fn(),
+    };
+    vi.stubGlobal('electronAPI', { dialogueWorkspace: api, platform: 'win32' });
+    const view = render(<DialogueDirectorySection />);
+
+    owner.generation = 2;
+    api.get.mockResolvedValueOnce({ directory: 'account-b-dir', isCustomized: true });
+    view.rerender(<DialogueDirectorySection />);
+    await screen.findByText('account-b-dir');
+
+    await act(async () => {
+      resolveFirst?.({ directory: 'account-a-stale', isCustomized: false });
+    });
+    expect(screen.queryByText('account-a-stale')).toBeNull();
+    expect(screen.getByText('account-b-dir')).toBeTruthy();
   });
 });

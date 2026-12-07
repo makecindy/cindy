@@ -52,22 +52,11 @@ const DESCRIPTION_LIST =
 const DESCRIPTION_CALL =
   'Invoke a local desktop computer-use tool. After status/permission checks, include session_goal in the first call\'s args as a short English name for the overall objective (not the current step); omit it thereafter. Arguments are validated before dispatching to the host driver. A refused or undelivered input is a result to report, not to work around with shell-simulated keys.';
 
-/**
- * Keyboard shortcuts that act on the whole desktop session rather than the
- * target window: locking, logging out, sleeping. An agent never needs them,
- * and one lock-screen chord (2026-10-05, right after the person unlocked) was
- * enough to stop the task. Checked before dispatch so the driver never sees them.
- */
 const HOTKEY_ALIASES: Record<string, string> = {
   command: 'cmd', meta: 'cmd', super: 'win', windows: 'win', control: 'ctrl', option: 'alt',
   opt: 'alt', del: 'delete', escape: 'esc',
 };
 
-/**
- * One canonical form per chord: entries may themselves be "ctrl+cmd" strings,
- * case and alias spellings collapse, order is irrelevant and a repeated modifier
- * is the same key held once (["ctrl","ctrl","cmd","q"] is still the lock chord).
- */
 function normalizedHotkeyChord(keys: readonly string[]): string {
   const canonical = new Set(
     keys
@@ -80,19 +69,18 @@ function normalizedHotkeyChord(keys: readonly string[]): string {
 }
 
 const SESSION_HOTKEY_BLOCKLIST: ReadonlySet<string> = new Set([
-  ['cmd', 'ctrl', 'q'],          // macOS lock screen
-  ['cmd', 'shift', 'q'],         // macOS log out
-  ['alt', 'cmd', 'shift', 'q'],  // macOS log out without confirmation
-  ['alt', 'cmd', 'eject'], ['alt', 'cmd', 'power'],       // macOS sleep
-  ['ctrl', 'shift', 'eject'], ['ctrl', 'shift', 'power'], // macOS display sleep
-  ['ctrl', 'cmd', 'eject'], ['ctrl', 'cmd', 'power'],     // macOS restart
-  ['alt', 'ctrl', 'cmd', 'eject'], ['alt', 'ctrl', 'cmd', 'power'], // macOS shut down
-  ['ctrl', 'eject'], ['ctrl', 'power'],                   // macOS restart / sleep / shut down dialog
-  ['win', 'l'],                  // Windows lock
-  ['ctrl', 'alt', 'delete'],     // Windows / Linux secure attention
+  ['cmd', 'ctrl', 'q'],
+  ['cmd', 'shift', 'q'],
+  ['alt', 'cmd', 'shift', 'q'],
+  ['alt', 'cmd', 'eject'], ['alt', 'cmd', 'power'],
+  ['ctrl', 'shift', 'eject'], ['ctrl', 'shift', 'power'],
+  ['ctrl', 'cmd', 'eject'], ['ctrl', 'cmd', 'power'],
+  ['alt', 'ctrl', 'cmd', 'eject'], ['alt', 'ctrl', 'cmd', 'power'],
+  ['ctrl', 'eject'], ['ctrl', 'power'],
+  ['win', 'l'],
+  ['ctrl', 'alt', 'delete'],
 ].map(normalizedHotkeyChord));
 
-/** Session-level hotkeys (lock / log out / sleep) never reach the driver. */
 export function blockedSessionHotkey(
   name: ComputerMcpToolName,
   args: Record<string, unknown>,
@@ -107,12 +95,6 @@ export function blockedSessionHotkey(
   return SESSION_HOTKEY_BLOCKLIST.has(chord) ? chord : null;
 }
 
-/**
- * Error payloads carry window discovery as evidence. Keep what identifies a
- * window; drop process command lines and enrichment that bury the actual error
- * (2026-10-29 audit: a launch failure returned the whole window list first).
- */
-/** One window reduced to what identifies it; process command lines and enrichment are dropped. */
 function compactWindowEntry(window: unknown): unknown {
   if (!window || typeof window !== 'object') return window;
   const w = window as Record<string, unknown>;
@@ -172,13 +154,6 @@ const SESSION_LIFECYCLE_TOOLS = new Set<ComputerMcpToolName>([
   'start_recording',
 ]);
 
-/**
- * LLM-supplied local filesystem path args per tool. The driver writes/reads
- * these on the user's disk, so an unconstrained absolute path is a
- * prompt-injection write/read primitive. Every listed arg is resolved and
- * constrained to the session workingDir before dispatch (see guardPathArgs).
- * Omitting the arg leaves the driver's own default behavior untouched.
- */
 const COMPUTER_PATH_ARGS: Partial<Record<ComputerMcpToolName, readonly string[]>> = {
   get_desktop_state: ['screenshot_out_file'],
   get_window_state: ['screenshot_out_file'],
@@ -187,7 +162,6 @@ const COMPUTER_PATH_ARGS: Partial<Record<ComputerMcpToolName, readonly string[]>
   replay_trajectory: ['dir'],
 };
 
-/** 接受 element_index 的动作工具——只有它们参与快照代际校验(见 snapshot-tracker.ts)。 */
 const ELEMENT_INDEX_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   'click',
   'double_click',
@@ -222,12 +196,6 @@ interface ReplayTrajectoryAction {
 interface ComputerDispatchOptions {
   pathWorkingDirOverride?: string;
   preAuthorizedOutsidePaths?: Map<string, AuthorizedOutsidePath>;
-  /**
-   * A run_steps step: the batch reads once at the end, so no per-step postcheck or
-   * batching advice. `after_window_step` marks a step after an earlier one in the
-   * batch that can change the window (anything but text entry), so the pre-batch
-   * observation no longer vouches for targeted text input.
-   */
   batchStep?: 'text_only_so_far' | 'after_window_step';
 }
 
@@ -251,7 +219,6 @@ function serializeJsonSchema(schema: z.ZodObject<z.ZodRawShape>): unknown {
   }
 }
 
-/** Values retained so INVALID_ARGS can explain an alias/canonical mismatch. */
 interface CompatibilityAliasConflict {
   alias: string;
   canonical: string;
@@ -259,7 +226,6 @@ interface CompatibilityAliasConflict {
   canonicalValue: unknown;
 }
 
-/** Browser KeyboardEvent key names mapped to the driver's physical key names. */
 const BROWSER_KEY_NAMES: Record<string, string> = {
   arrowdown: 'down', arrowup: 'up', arrowleft: 'left', arrowright: 'right', spacebar: 'space',
 };
@@ -269,13 +235,6 @@ function driverKeyName(key: string): string {
   return BROWSER_KEY_NAMES[key.trim().toLowerCase()] ?? key;
 }
 
-/**
- * Normalizes only aliases observed in real failed Computer Use calls. An alias
- * is removed only when the canonical arg is absent or equal; conflicting valid
- * values are rejected, while invalid types fall through to strict Zod parsing.
- * If cua-driver adopts either alias as a real field, remove that alias here
- * before exposing the new driver schema so we never shadow a canonical field.
- */
 function normalizeCompatibilityArgs(
   name: string,
   args: Record<string, unknown>,
@@ -299,8 +258,6 @@ function normalizeCompatibilityArgs(
     }
   }
 
-  // Browser KeyboardEvent names are a common guess ("ArrowDown"); cua-driver 0.45
-  // rejects them (2026-11 real task), 0.73 maps them. One physical key, same meaning.
   if (name === 'press_key' && typeof normalized.key === 'string') {
     normalized.key = driverKeyName(normalized.key);
   }
@@ -328,7 +285,6 @@ function normalizeCompatibilityArgs(
   return { args: normalized };
 }
 
-/** Returns alias conflicts through the same schema-bearing INVALID_ARGS shape. */
 function compatibilityAliasConflictError(
   name: string,
   schema: z.ZodObject<z.ZodRawShape>,
@@ -508,8 +464,6 @@ export function createComputerMcpServer(
   options: ComputerMcpServerOptions = {},
 ): HostToolMcpServer {
   const server = new McpServer({ name: 'cindy_computer', version: '0.1.0' });
-  // 快照代际状态。claude 路径下每 session 一个 server 实例;codex HTTP bridge 下
-  // 单实例跨 session 共享,所以 tracker 内部按 sessionId 分键。
   const snapshotTracker = new WindowSnapshotTracker();
   const invalidArgs = new InvalidArgsFeedback(options.getSessionContext);
 
@@ -538,8 +492,6 @@ export function createComputerMcpServer(
     },
     async ({ name, args }, extra) => {
       const result = await handleCallTool(name, args, extra.signal);
-      // errorCode 遥测:UNKNOWN_TOOL / INVALID_ARGS / COMPUTER_DRIVER_ERROR 返回给
-      // 模型自纠之前在这里落一条日志(见 tool-error-telemetry.ts)。
       logToolResultErrorCode({
         logger: deps.logger,
         server: 'cindy_computer',
@@ -591,10 +543,6 @@ export function createComputerMcpServer(
       }
     }
 
-    // Resolve every local path before a guard reads it. In particular,
-    // trajectory inspection must never follow a model-supplied path outside
-    // the current task working directory. Keep the grant map on this call so
-    // concurrent Codex HTTP dispatches cannot steal each other's authorized root.
     const authorizedOutsidePaths = new Map(dispatchOptions?.preAuthorizedOutsidePaths);
     const pathGuardError = await guardPathArgs(
       name as ComputerMcpToolName,
@@ -612,9 +560,6 @@ export function createComputerMcpServer(
       return runStepsWithGuards(parsedData, sessionId, signal, dispatchOptions);
     }
 
-    // 快照代际护栏:element_index 指向"某次 get_window_state 的第几项",观察和
-    // 动作之间 UI 树变化时会静默作用到错误元素。带 snapshot_id 的动作在此校验
-    // 它是否仍是目标窗口最新观察;不带的放行(过渡兼容)但打遥测日志。
     const staleResult = checkSnapshotFreshness(
       name as ComputerMcpToolName,
       parsedData,
@@ -637,7 +582,7 @@ export function createComputerMcpServer(
     }
     const postcondition = parsedData.postcondition;
     const observe = parsedData.observe as Record<string, unknown> | undefined;
-    delete parsedData.postcondition; // Cindy-owned verification, never part of driver action args.
+    delete parsedData.postcondition;
     delete parsedData.observe;
     if (observe && postcondition) {
       return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: {
@@ -664,7 +609,7 @@ export function createComputerMcpServer(
         parsedData.snapshot_id,
       );
       if (driverId) parsedData.snapshot_id = driverId;
-      else delete parsedData.snapshot_id; // Legacy drivers have no native snapshot ids.
+      else delete parsedData.snapshot_id;
     }
     if (name === 'set_value' && parsedData.element_index === undefined && parsedData.element_token === undefined) {
       return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: 'set_value requires element_token or element_index.' } }, true);
@@ -704,8 +649,6 @@ export function createComputerMcpServer(
       parsedData,
       sessionId,
     );
-    // Both delivered and uncertain actions honor an explicit observation request.
-    // Keep its normal read guards and registration in one path; never replay input.
     const readActionObservation = async () => {
       const read = await handleCallTool('get_window_state', {
         ...observationScope,
@@ -734,10 +677,6 @@ export function createComputerMcpServer(
         isUnavailableWindowObservation(data, parsedData)
       ) {
         invalidateWindowSnapshot(name, parsedData, sessionId);
-        // A locked screen explains the failure by itself; asking the driver for windows then
-        // only adds a second failing call. Otherwise every unavailable observation of a known
-        // window gets compact window state, so "not on screen" is reachable without an
-        // identity error (a minimized or other-Space window still has an AX tree).
         const desktop = await deps.describeDesktop?.().catch(() => undefined);
         const screenLocked = desktop?.screen_locked === true;
         const appControlDenied = isAppControlDenied(data);
@@ -788,16 +727,11 @@ export function createComputerMcpServer(
               signal,
             })
           : undefined;
-      // Use the normal explicit-read path: host session ownership, secure-field
-      // frames, output handling and fresh element registration remain identical.
-      // A returned observation is evidence, never a reason to replay the input.
       const observation = observe && !recovery && outcome.ok && !signal?.aborted
         ? await readActionObservation()
         : undefined;
       if (postcondition && postcheck) {
         const checked = computerResultOutcome("verify_state", postcheck.data);
-        // An interrupted multi-chunk input is not a completed action, even if a
-        // weak predicate happens to match the already-written prefix.
         const remaining = (data as { remaining_chars?: number } | null)
           ?.remaining_chars;
         if (postcheck.ok && !(typeof remaining === "number" && remaining > 0))
@@ -868,7 +802,6 @@ export function createComputerMcpServer(
         windowUnresolved && !signal?.aborted && !appControlDenied
           ? await rediscoverWindow(parsedData, { ...callContext, signal })
           : undefined;
-      // A thrown window-identity failure gets the same reason as a degraded read.
       const unresolvedReason = recovery
         ? classifyUnavailableObservation(
             undefined,
@@ -914,8 +847,6 @@ export function createComputerMcpServer(
           )
         : undefined;
       if (bundleId && !signal?.aborted) {
-        // The first call explicitly failed before launching. Resolve the name
-        // once, preserving URLs/options; no recursive fallback after this call.
         try {
           const data = await callComputerTool(
             deps,
@@ -992,7 +923,6 @@ export function createComputerMcpServer(
           tool: name,
           data: {
             ...located,
-            // The located windows are evidence for the next call, not a process dump.
             windows: located.windows.map(compactWindowEntry),
             located: true,
             launched: false,
@@ -1033,8 +963,6 @@ export function createComputerMcpServer(
             ...((err as { outcomeUnknown?: boolean })?.outcomeUnknown
               ? { outcome_unknown: true, next_step: "fresh_state" }
               : {}),
-            // macOS refused the call before it reached the app: rediscovering
-            // windows or re-reading state cannot help until permission changes.
             ...(appControlDenied
               ? { next_step: "check_permissions", hint: APP_CONTROL_DENIED_HINT }
               : windowUnresolved
@@ -1058,8 +986,6 @@ export function createComputerMcpServer(
     if (typeof args.pid === "number" && typeof args.window_id === "number") {
       snapshotTracker.invalidate(context.sessionId, args.pid, args.window_id);
     }
-    // Enumerate afresh without the obsolete PID filter so a dev restart is
-    // visible. Candidates are evidence for the agent, not permission to retarget.
     const discovery = await readForRecovery(
       deps,
       "list_windows",
@@ -1074,13 +1000,6 @@ export function createComputerMcpServer(
     };
   }
 
-  /**
-   * Why an observation produced nothing. The driver reports one failure shape
-   * for a locked screen, a background window that was never redrawn and a real
-   * capture fault; models retried 3–4 times before guessing (2026-10 audit).
-   * Host state (lock screen) is consulted first; the window's own on-screen
-   * flag second; anything else stays a driver error.
-   */
   function classifyUnavailableObservation(
     data: unknown,
     recovery: { requested_target: { window_id?: unknown } ; discovery: { ok: boolean; data?: unknown } } | undefined,
@@ -1093,8 +1012,6 @@ export function createComputerMcpServer(
         hint: 'The screen is locked, so no window can be observed or operated. Do not retry in a loop: tell the person this step needs the screen unlocked, then call get_window_state again after they unlock.',
       };
     }
-    // The window may well exist and be on screen; window discovery does not need
-    // accessibility, so this must win over the window checks below.
     if (appControlDenied) {
       return { reason: 'app_control_not_allowed', hint: APP_CONTROL_DENIED_HINT };
     }
@@ -1139,7 +1056,6 @@ export function createComputerMcpServer(
       );
     }
     const scope = snapshotTracker.observationScope(context.sessionId, args.pid, args.window_id);
-    // Diff against the exact read the agent holds, so an unchanged row layout can keep its indices.
     const baseline = postcondition
       ? undefined
       : snapshotTracker.latestObservation(context.sessionId, args.pid, args.window_id);
@@ -1155,14 +1071,10 @@ export function createComputerMcpServer(
             stable_samples: 2,
             include_screenshot: false,
           }
-        // Automatic evidence must not create unmanaged screenshots of user windows.
-        // The compact Markdown diff is enough: element reuse comes from the baseline.
         : {
             ...scope,
             include_screenshot: false,
             tree_format: "markdown",
-            // CUA 0.37's structured diff fails its own output validation, so
-            // automatic evidence asks for the Markdown diff only.
             ...(baseline?.driverSnapshotId
               ? { since: baseline.driverSnapshotId }
               : scope ? { since: 'latest' } : {}),
@@ -1201,16 +1113,9 @@ export function createComputerMcpServer(
           hint: `${reuseHint} For non-text actions, use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N. Before sending text to an element, call get_window_state for a fresh observation.`,
         };
       }
-      // The driver's diff header invites its new tokens, which Cindy has not
-      // registered here; drop that sentence so the evidence does not contradict
-      // the hint below (bench 2026-12-05: agents followed it into STALE_SNAPSHOT).
       if (typeof evidence.tree_diff === 'string') {
         evidence.tree_diff = evidence.tree_diff.replace(/[ \t]*Use element_tokens\b[^\n]*/, '');
       }
-      // Rows were added, removed or shifted, or the diff was incomplete or
-      // impossible: this read is evidence only. Strip driver snapshot_id /
-      // structured elements so callers cannot copy an unregistered id into a later
-      // element_token.
       return {
         ...read,
         data: data ? evidence : read.data,
@@ -1222,9 +1127,6 @@ export function createComputerMcpServer(
     return read;
   }
 
-  /**
-   * Carry only when the diff against `since` confirms there were no structural changes.
-   */
   function carriedSnapshotId(data: Record<string, unknown>, since: string): string | undefined {
     const snapshotId = data.snapshot_id;
     if (data.since !== since || typeof snapshotId !== 'string' || snapshotId.length === 0) return undefined;
@@ -1348,10 +1250,6 @@ export function createComputerMcpServer(
     const candidates: string[] = [];
     try {
       workingRoot = await fs.realpath(workingDir);
-      // handleCallTool already constrained `directory` against the original
-      // workingDir spelling. Canonicalize both sides before comparing again so
-      // a legitimate symlinked workspace (including macOS /var -> /private/var)
-      // is not rejected by a lexical alias mismatch.
       trajectoryRoot = await fs.realpath(directory);
       const authorizedRoot = authorizedDirPath(authorizedOutsidePaths);
       if (authorizedRoot) {
@@ -1602,8 +1500,6 @@ export function createComputerMcpServer(
         const envelope = payload as Record<string, unknown>;
         const data = envelope.data;
         if (envelope.ok === true && Object.hasOwn(envelope, 'data')) {
-          // Match the driver's replay contract: summarize the recorded tool's
-          // own result, not Cindy's surrounding { ok, tool, data } envelope.
           summary = serializeReplaySummaryValue(data);
         } else if (typeof envelope.errorCode === 'string') {
           const message = data && typeof data === 'object' && !Array.isArray(data)
@@ -1619,7 +1515,6 @@ export function createComputerMcpServer(
         }
       }
     } catch {
-      // Preserve non-JSON text returned by an older or custom host.
     }
     if (summary.length <= maxChars) return summary;
     if (maxChars <= 1) return summary.slice(0, maxChars);
@@ -1884,10 +1779,6 @@ export function createComputerMcpServer(
       const thrownUnknown = payload.data?.outcome_unknown === true;
       const stepOutcomeUnknown = payload.outcome?.status === 'unknown' || thrownUnknown;
       const remainingChars = typeof payload.data?.remaining_chars === 'number' && payload.data.remaining_chars > 0;
-      // Delivered in full with nothing refused, partial or suspected of doing nothing;
-      // only its effect is unconfirmed (background keys, most AXPress clicks, a
-      // selection-only row click). The planned next step still runs, as it would
-      // after a single call; the batch then reports unknown and reads once at the end.
       const deliveredUnverified = result.isError !== true && payload.ok === true
         && payload.outcome?.status === 'unknown' && !thrownUnknown && !remainingChars
         && (payload.data?.effect === 'unverifiable' || payload.data?.effect === 'confirmed');
@@ -1900,7 +1791,6 @@ export function createComputerMcpServer(
         ...(typeof payload.errorCode === 'string' ? { errorCode: payload.errorCode } : {}),
         ...(payload.outcome ? { outcome: payload.outcome } : {}),
         ...(deliveredUnverified ? { unverified: true as const } : {}),
-        // The batch-level hint and final read replace each step's "read before resending" advice.
         ...(payload.data !== undefined ? { data: deliveredUnverified ? withoutStepAdvice(payload.data) : payload.data } : {}),
       });
       if (deliveredUnverified) unverifiedSteps.push(index);
@@ -1964,8 +1854,6 @@ export function createComputerMcpServer(
       observation = JSON.parse(read.content[0].text) as Record<string, unknown>;
     }
 
-    // Without observe, unconfirmed steps get the same one automatic read a single
-    // action would: the diff against the read the batch started from.
     const postcheck = !observe && canReadBack && unverifiedSteps.length > 0
       ? await checkActionState({ pid, window_id: windowId }, undefined, { ...readCallContext(options), signal })
       : undefined;
@@ -2051,13 +1939,7 @@ export function createComputerMcpServer(
         return replayBudgetExceededResult();
       }
       attempted += 1;
-      // Re-enter Cindy's normal dispatch path immediately before every action.
-      // This closes both PID-reuse and mutable-action-file races that a single
-      // preflight followed by the driver's nested replay would leave open.
       const result = await handleCallTool(action.tool, action.args, signal, {
-        // Preflight normalized nested path arguments against this canonical
-        // root. Reuse it so a symlink spelling of the session workingDir does
-        // not make those immutable absolute paths look lexically out of scope.
         pathWorkingDirOverride: prepared.workingRoot,
         preAuthorizedOutsidePaths: action.authorizedOutsidePaths,
       });
@@ -2112,12 +1994,6 @@ export function createComputerMcpServer(
     });
   }
 
-  /**
-   * 把工具入参里的本地文件路径约束到 session workingDir。返回 null 放行(路径
-   * 已被替换为约束后的绝对路径),返回结果对象表示以 PATH_NOT_ALLOWED 拒绝。
-   * 无 workingDir 时对显式传入的路径 fail-closed(driver 侧无 in-package 默认可回落,
-   * 缺省 arg 时才由 driver 自己决定默认,不受影响)。
-   */
   async function guardPathArgs(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2200,10 +2076,6 @@ export function createComputerMcpServer(
     return null;
   }
 
-  /**
-   * element_index 动作的快照新鲜度校验。返回 null 表示放行;
-   * 返回结果对象表示直接以 STALE_SNAPSHOT 拒绝(不派发 driver)。
-   */
   function checkSnapshotFreshness(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2225,8 +2097,6 @@ export function createComputerMcpServer(
       if (windowId === undefined) parsedData.window_id = ref.windowId;
     }
     if (!snapshotId) {
-      // 过渡兼容:老调用方 / 未升级的 agent 不带 snapshot_id,放行但留痕,
-      // 后续可据此评估何时收紧为强制。
       deps.logger?.warn('element_index action without snapshot_id', {
         server: 'cindy_computer',
         tool: name,
@@ -2256,7 +2126,6 @@ export function createComputerMcpServer(
     );
   }
 
-  /** Text entry: the steps the password-field guard checks, and the only ones a batch treats as leaving the window's layout alone. */
   function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
     return name === 'type_text'
       || name === 'set_value'
@@ -2276,11 +2145,6 @@ export function createComputerMcpServer(
     return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
   }
 
-  /**
-   * 代输入 hint: a password field is the owner's to fill. Typing into one from
-   * the agent would put the secret in the model's context, so refuse and point
-   * at request_input_handoff. Runs after the freshness check resolved the target.
-   */
   async function checkSecureField(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2306,13 +2170,11 @@ export function createComputerMcpServer(
         data: {
           tool: name,
           message: 'This element is a password field. Cindy does not let the agent type into password fields.',
-          hint: 'Call request_input_handoff with this pid and window as target so the owner fills it from their phone or another computer; leave the window as it is until it ends.',
+          hint: 'Call request_input_handoff with this pid and window as target so the user fills it from their phone or another computer; leave the window as it is until it ends.',
         },
       },
       true,
     );
-    // AX/UIA metadata marks password fields across macOS, Windows, and Linux
-    // even when a platform probe or element frame is unavailable.
     if (index !== undefined && snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
       return secureRefusal();
     }
@@ -2326,7 +2188,6 @@ export function createComputerMcpServer(
     }
     if (!deps.isSecureTarget) return null;
     const frame = index === undefined ? undefined : snapshotTracker.elementFrame(sessionId, pid, windowId, index, snapshotId);
-    // An element we cannot place is not guessed at; plain typing goes to the focused element.
     if (index !== undefined && !frame) return null;
     const point = frame ? { x: frame.x + frame.w / 2, y: frame.y + frame.h / 2 } : undefined;
     let secure: boolean;
@@ -2357,7 +2218,6 @@ export function createComputerMcpServer(
     return secureRefusal();
   }
 
-  /** get_window_state 成功观察后登记新一代快照;其余工具或观察失败时返回 null。 */
   function recordWindowSnapshot(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2366,7 +2226,6 @@ export function createComputerMcpServer(
   ): string | null {
     if (name !== 'get_window_state') return null;
     if (typeof parsedData.pid !== 'number' || typeof parsedData.window_id !== 'number') return null;
-    // driver 层失败(data.ok === false)不算一次有效观察,不发新代。
     if (!data || typeof data !== 'object' || Array.isArray(data) || !computerResultOutcome(name, data).ok) {
       return null;
     }
@@ -2392,13 +2251,8 @@ export function createComputerMcpServer(
 }
 
 
-/**
- * Cindy asks drivers for both tree formats to register element tokens and frames.
- * The model reads the compact Markdown rows; the structured copy stays host-side.
- */
 function withoutDuplicateElements(name: string, data: unknown): unknown {
   if (name !== 'get_window_state' || !data || typeof data !== 'object' || Array.isArray(data)) return data;
-  // A degraded read can carry elements with an empty tree; they are then the only targets.
   const markdown = (data as { tree_markdown?: unknown }).tree_markdown;
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;
@@ -2406,13 +2260,6 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   return rest;
 }
 
-/**
- * The driver ends an unconfirmed action with next_call get_window_state ("read what changed").
- * When this result already carries a usable read of that window (an explicit observation or a
- * carried-forward postcheck), that advice contradicts it: in the 2026-09..12 audit 469 of 1,034
- * readable action -> same-window re-reads followed an action whose observation was already
- * attached. Drop that next_call and point at the attached read; other driver advice stays.
- */
 function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | undefined): unknown {
   if (!attached || !data || typeof data !== 'object' || Array.isArray(data)) return data;
   const result = data as Record<string, unknown>;

@@ -9,7 +9,6 @@ import { assertContributionOwner, contributionOwnerKey } from './prepared.js';
 
 const issuerCache = new Map<string, { issuer: string; until: number }>();
 
-/** Discover issuer only from the Host's trusted auth endpoint, never from an unverified token URL. */
 async function trustedIssuer(endpoint: string): Promise<string> {
   const cached = issuerCache.get(endpoint);
   if (cached && cached.until > Date.now()) return cached.issuer;
@@ -43,8 +42,6 @@ export class ContributionApi {
     if (!token) throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Login required');
     const issuer = await trustedIssuer(this.authEndpoint);
     assertContributionOwner(this.owner);
-    // Claims here only bind the response to the Host session. Plugin Server
-    // authenticates the signature; decoded claims never grant submission rights.
     let claims: { iss?: string; sub?: string; ctx?: string };
     try {
       claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
@@ -69,6 +66,7 @@ export class ContributionApi {
     method = 'GET',
     body?: unknown,
     headers?: Record<string, string>,
+    expectedErrors?: Array<{ status: number; code?: string }>,
   ): Promise<z.infer<S>> {
     const run = async () => {
       const token = await this.token();
@@ -87,6 +85,7 @@ export class ContributionApi {
         skipSessionInvalidation: true,
         redactErrorDetails: true,
         logLabel: '/api/plugin-contributions',
+        ...(expectedErrors ? { expectedErrors } : {}),
         allowedRedactedErrorCodes: [
           ...wire.CONTRIBUTION_ERROR_CODES,
           'UNAUTHORIZED',
@@ -161,6 +160,12 @@ export class ContributionApi {
   }
   changes() {
     return this.request('/changes', wire.contributionChanges);
+  }
+  reviewReads() {
+    return this.request('/review-reads', wire.contributionReviewReads, 'GET', undefined, undefined, [{ status: 404 }, { status: 405 }]);
+  }
+  markReviewReads(reads: wire.ContributionReviewReadInput[]) {
+    return this.request('/review-reads', wire.contributionReviewReads, 'PUT', { reads }, undefined, [{ status: 404 }, { status: 405 }]);
   }
   list(input: { query: string; filter: string; cursor?: string }) {
     const params = new URLSearchParams({

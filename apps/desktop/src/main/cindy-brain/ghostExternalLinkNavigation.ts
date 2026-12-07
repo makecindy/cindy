@@ -14,16 +14,13 @@ export interface GhostExternalLinkNavigationDeps {
   openExternal(url: string): Promise<void>;
   translate(key: string): string;
   logger: GhostExternalLinkNavigationLogger;
-  /** Captured attach owner is still the committed active owner. */
   isOwnerActive(): boolean;
 }
 
 export interface GhostExternalLinkNavigationParams {
   ghostId: string;
   url: string;
-  /** did-attach-webview 事件所属的宿主 renderer。 */
   hostContents: WebContents;
-  /** 发起 will-navigate 的 Ghost guest。 */
   guestContents: WebContents;
 }
 
@@ -52,14 +49,6 @@ async function openExternalBestEffort(
   }
 }
 
-/**
- * 执行一次 Ghost 主 frame 的 will-navigate 外链导航。
- *
- * 纯策略（URL、焦点、限速、授信域、确认防重入）由 GhostExternalLinkGate
- * 决定；这里仅协调 Electron 的原生确认框与系统浏览器。确认分支始终绑定
- * did-attach-webview 的真实宿主窗口，并在用户确认后重验 guest → host →
- * owner 整条归属链，避免窗口切换或销毁后把旧确认应用到别处。
- */
 export async function runGhostExternalLinkNavigation(
   params: GhostExternalLinkNavigationParams,
   deps: GhostExternalLinkNavigationDeps,
@@ -82,7 +71,6 @@ export async function runGhostExternalLinkNavigation(
     return;
   }
 
-  // outcome.url 是 Gate 在弹窗前固化的规范化 URL；后续只使用这一个值。
   const confirmedUrl = outcome.url;
   let shouldOpen = false;
   try {

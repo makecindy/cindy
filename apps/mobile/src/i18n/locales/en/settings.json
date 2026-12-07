@@ -73,6 +73,8 @@
       "saveFailed": "Couldn’t save the wallpaper setting.",
       "static": "Static",
       "dynamic": "Dynamic",
+      "visibilityLabel": "Wallpaper Visibility",
+      "blurLabel": "Wallpaper Blur",
       "motionLabel": "Display",
       "options": {
         "none": "None",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "Message",
     "actionNotDelivered": "This didn’t reach your computer. Open Cindy to respond.",
     "actionReplyNotDelivered": "Your reply wasn’t sent. Open Cindy to send it again: {{text}}",
-    "actionRequestEnded": "This request was already answered or has expired."
+    "actionRequestEnded": "This request was already answered or has expired.",
+    "liveActivity": "Live Activities",
+    "liveActivityHint": "Show tasks in progress on the Lock Screen and in the Dynamic Island. This is separate from notifications; turning one off doesn’t affect the other.",
+    "liveActivitySystemOff": "Live Activities for {{appName}} are turned off in iOS Settings. Turn them on there to see tasks.",
+    "liveActivityOpenSystem": "Open Settings",
+    "liveActivitySaveFailed": "Applied for now, but it couldn’t be saved."
   },
   "about": {
     "sectionTitle": "About This Phone",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "Pick any compatible Cindy AI or BYOK realtime voice model",
     "realtimeTierOptionWithPrice": "{{model}} · About {{price}} / min",
     "realtimeCustomModelTitle": "Custom realtime voice model"
+  },
+  "connection": {
+    "title": "Connection"
+  },
+  "aboutCindy": {
+    "title": "About {{appName}}"
+  },
+  "sharing": {
+    "title": "Sharing & Gift Cards"
   }
 }
