@@ -28,6 +28,7 @@ let terminalGuard = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let agentRouteSelectionLandedAdapter = '';
+let companionRecoveryStageAdapter = '';
 let applySystemRouteAdapter = '';
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'acquirePendingAgentSwitchForDirectSend' && node.body) {
@@ -66,6 +67,9 @@ function visit(node: ts.Node) {
     }
     if (node.name.getText(source) === 'selectSameAgentModel') applySelectionAdapter = node.initializer.getText(source);
     if (node.name.getText(source) === 'onAgentRouteSelectionLanded') agentRouteSelectionLandedAdapter = node.initializer.getText(source);
+    if (node.name.getText(source) === 'stage' && node.initializer.getText(source).includes('options?.preserveScheduledBaseline')) {
+      companionRecoveryStageAdapter = node.initializer.getText(source);
+    }
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).includes('!internalOptions.applyingUserSelectionOnSend')
     && node.thenStatement.getText(source).includes('pendingUntilSend: true')) {
@@ -348,7 +352,7 @@ describe('complete selection commit boundaries', () => {
     };
     const state = {
       chain: [{
-        harness: 'pi' as const, model: 'configured-model', providerId: 'configured-provider',
+        harness: 'pi' as const, model: 'configured-model', providerId: 'old-builtin-provider',
         effort: '', fastMode: false,
       }],
       current,
@@ -374,14 +378,17 @@ describe('complete selection commit boundaries', () => {
       ownerEpoch: () => 'owner',
       read: async () => state,
       apply: createBotModelRouteApplier({
-        stage: async (id, route, _current, options) => {
-          const intent: PendingAgentSwitchIntent = {
-            runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
-            targetAgentKind: route.agentKind, model: route.model, providerId: route.providerId,
-          };
-          if (options?.preserveScheduledBaseline) intent.preserveScheduledBaseline = true;
-          pending.set(id, intent);
-        },
+        stage: compile(companionRecoveryStageAdapter, {
+          stageSessionRouteSelection: async (id: string, route: { agentKind: string; model: string; providerId: string | null }) => {
+            const resolved = { ...route, providerId: 'xai-provider' };
+            pending.set(id, {
+              runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+              targetAgentKind: resolved.agentKind, model: resolved.model, providerId: resolved.providerId,
+            });
+            return resolved;
+          },
+          agentSwitchPending: pending,
+        }),
         isIdle: () => true,
         applyPendingSwitch: id => applyPendingAgentSwitchIfIdle(handlerDeps, id),
         hasPendingSwitch: id => !!pending.get(id),
@@ -411,7 +418,7 @@ describe('complete selection commit boundaries', () => {
     await scope.restore(sessionId);
 
     expect(unavailableOwnerApply).toHaveBeenCalledOnce();
-    expect(state.current).toMatchObject({ agentKind: 'pi', model: 'configured-model', providerId: 'configured-provider' });
+    expect(state.current).toMatchObject({ agentKind: 'pi', model: 'configured-model', providerId: 'xai-provider' });
     expect(state.scheduledModelBaseline).toBeNull();
     expect(pending.get(sessionId)).toBeUndefined();
     expect(retireFromPendingApply).not.toHaveBeenCalled();

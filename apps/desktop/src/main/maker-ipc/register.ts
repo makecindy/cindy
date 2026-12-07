@@ -17296,12 +17296,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readAppliedGroup: (sessionId) => providerGroupService?.sessionGroup(sessionId) ?? Promise.resolve(null),
     apply: createBotModelRouteApplier({
       stage: async (sessionId, route, current, options) => {
-        await stageSessionRouteSelection(
+        const resolved = await stageSessionRouteSelection(
           sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind);
         if (options?.preserveScheduledBaseline) {
           const intent = agentSwitchPending.get(sessionId);
           if (intent) intent.preserveScheduledBaseline = true;
         }
+        return resolved;
       },
       isIdle: isSessionIdleForRouteApply,
       applyPendingSwitch: (sessionId) => applyPendingAgentSwitchIfIdle(
