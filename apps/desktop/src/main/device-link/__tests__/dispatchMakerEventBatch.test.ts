@@ -173,15 +173,21 @@ it.each([
   ['activity', 'deliver'], ['activity', 'permanent'], ['activity', 'unsubscribe'], ['activity', 'revoke'],
   ['latest', 'deliver'], ['patch', 'deliver'], ['schedule', 'deliver'], ['mixed', 'deliver'],
   ['mixed', 'unsubscribe'], ['mixed', 'revoke'], ['mixed', 'permanent'],
+  ['parked', 'deliver'], ['parked', 'unsubscribe'], ['parked', 'revoke'], ['parked', 'confirm'],
+  ['parked', 'reopen'], ['parked', 'permanent'],
 ] as const)(
   'recovers an upper-layer state push only while still subscribed and authorized (%s, %s)', async (kind, mode) => {
     const hostSocket = new StatePushSocket(), phoneSocket = new StatePushSocket();
+    const defaultTiming = kind === 'parked';
     let acceptConfirm = false;
+    let heldConfirmation: Envelope | undefined;
     for (const [from, socket, target] of [['host', hostSocket, phoneSocket], ['phone', phoneSocket, hostSocket]] as const) {
       const write = socket.send.bind(socket);
       socket.send = text => {
         write(text);
         const env = JSON.parse(text) as Envelope;
+        if (env.kind === 'ping') setTimeout(() => socket.push({ v: 1, kind: 'pong', payload: env.payload }), 0);
+        if (from === 'phone' && parseTransportAck(env)?.linkRequestId) heldConfirmation = { ...env, src: from };
         if (env.dst && (acceptConfirm || !parseTransportAck(env)?.linkRequestId)) {
           setTimeout(() => target.push({ ...env, src: from }), 0);
         }
@@ -190,7 +196,7 @@ it.each([
     const client = (id: string, socket: StatePushSocket) => new DeviceLinkClient({
       getWsUrl: () => 'ws://fixture', getToken: async () => 'fixture', createWebSocket: () => socket,
       getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: '1', remoteControlEnabled: id === 'host', busy: false }),
-      timing: { handshakeTimeoutMs: 100, transportRetryIntervalMs: 100, transportMaxRetryAttempts: 2 },
+      timing: defaultTiming ? undefined : { handshakeTimeoutMs: 100, transportRetryIntervalMs: 100, transportMaxRetryAttempts: 2 },
     });
     const host = client('host', hostSocket), phone = client('phone', phoneSocket);
     const open = () => phone.openLink('host', { controllerName: 'phone', protocolVersion: 1, appVersion: '1' });
@@ -200,10 +206,11 @@ it.each([
       patch: { channel: 'local-db:sessions:patched', payload: { sessionId: 's1', patch: { title: 'updated' } } },
       schedule: { channel: 'maker:schedule:event', payload: { type: 'fired', scheduleId: 's', runId: 'r' } },
     };
-    const expected = kind === 'mixed' ? [items.latest, items.schedule] : [items[kind]];
+    const expected = kind === 'mixed' ? [items.latest, items.schedule] : kind === 'parked' ? [items.latest] : [items[kind]];
+    host.onPeerSendProgress(__testing.wakePeerPushStages);
     const received: unknown[] = [];
     let resets = 0;
-    host.onPeerTransportReset(() => { resets++; if (mode === 'deliver') acceptConfirm = true; });
+    host.onPeerTransportReset(() => { resets++; if (mode === 'deliver' || mode === 'reopen') acceptConfirm = true; });
     host.onFrame(env => {
       if (env.kind === 'link-open') host.sendLinkAccept('phone', env.id!, { appVersion: '1', allowlistHash: 'hash' });
       if (env.kind === 'invoke') host.sendInvokeResult('phone', env.id!, __testing.handleSubscriptionFrame('phone', env.payload as Parameters<typeof __testing.handleSubscriptionFrame>[1]));
@@ -236,14 +243,33 @@ it.each([
         __testing.handleSubscriptionFrame('phone', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
         expect(__testing.sessionActivityStageSize('phone')).toBe(0);
       }
+      if (defaultTiming) __testing.forwardPush(items.latest.channel, { accountId: 'superseded' });
       for (const item of expected) __testing.forwardPush(item.channel, item.payload);
       expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      if (defaultTiming) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(__testing.latestStatePushStageSize('phone')).toBe(1);
+        expect(__testing.latestStatePushStageHasActiveTimer('phone')).toBe(false);
+        expect(resets).toBe(0);
+        if (mode === 'confirm') {
+          acceptConfirm = true;
+          expect(heldConfirmation).toBeDefined();
+          hostSocket.push(heldConfirmation!);
+        }
+        if (mode === 'reopen') {
+          const reopening = open();
+          await vi.advanceTimersByTimeAsync(16_000);
+          await reopening;
+          expect(resets).toBe(0); // The first confirmation deadline has passed.
+        }
+      }
       if (mode === 'unsubscribe') __testing.handleSubscriptionFrame('phone', { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
       if (mode === 'revoke') deviceLinkSettings.value.revokedControllers.push('phone');
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(resets).toBe(mode === 'deliver' ? 1 : mode === 'permanent' ? 3 : 0);
-      expect(received).toHaveLength(mode === 'deliver' ? expected.length : 0);
-      if (mode === 'deliver') for (const item of expected) expect(received).toContainEqual(expect.objectContaining({ channel: item.channel, payload: expect.objectContaining(item.payload) }));
+      await vi.advanceTimersByTimeAsync(defaultTiming && mode === 'permanent' ? 240_000 : 35_000);
+      const delivered = mode === 'deliver' || mode === 'confirm' || mode === 'reopen';
+      expect(resets).toBe(mode === 'deliver' || mode === 'reopen' ? 1 : mode === 'permanent' ? 3 : 0);
+      expect(received).toHaveLength(delivered ? expected.length : 0);
+      if (delivered) for (const item of expected) expect(received).toContainEqual(expect.objectContaining({ channel: item.channel, payload: expect.objectContaining(item.payload) }));
     } finally { __testing.reset(); host.stop(); phone.stop(); }
   });
 

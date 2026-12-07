@@ -974,7 +974,12 @@ interface PeerTransportState {
   relayPeerWentOffline?: boolean;
   /** 本机是否已提交对端 stream 基线；只控制 remote → local 接收。 */
   receiveReady: boolean;
-  stalledRecovery?: { resets: number; timer?: ReturnType<typeof setTimeout> };
+  stalledRecovery?: {
+    resets: number;
+    timer?: ReturnType<typeof setTimeout>;
+    /** Dispatch owns the queues. Recheck their current demand even after its probes park. */
+    hasStagedPush?: () => boolean;
+  };
   /** 新版入站 accept 等待对端回显 request id；新 offer 会原子替换旧代。 */
   pendingLinkConfirmation: PendingLinkConfirmation | null;
   /** 本机已处理出站 accept 后的有界确认 ACK 重发；只由对应确认 ACK 或代际复位撤销。 */
@@ -1806,8 +1811,11 @@ export class DeviceLinkClient {
   canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return false;
     const peer = this.peerTransport.get(dst);
-    if (hasStagedPush && peer && (peer.sendPhase === 'down' || (peer.pendingLinkConfirmation && !peer.pendingLinkConfirmation.timer))) {
-      this.scheduleStalledPeerRecovery(dst, peer, hasStagedPush);
+    if (hasStagedPush && peer?.reliable && peer.linkAcceptedInbound && !this.isPeerSendReady(peer)
+      && (peer.stalledRecovery?.resets ?? 0) < STALLED_PEER_RESET_LIMIT && hasStagedPush()) {
+      const recovery = peer.stalledRecovery ??= { resets: 0 };
+      recovery.hasStagedPush = hasStagedPush;
+      if (!peer.pendingLinkConfirmation?.timer) this.scheduleStalledPeerRecovery(dst, peer);
     }
     return !peer || !peer.reliable || this.isPeerSendReady(peer);
   }
@@ -8257,7 +8265,8 @@ export class DeviceLinkClient {
           this.scheduleStalledPeerRecovery(dst, peer);
           return;
         }
-        peer.stalledRecovery = { resets: 1 };
+        const recovery = peer.stalledRecovery ??= { resets: 0 };
+        recovery.resets = 1;
       }
       this.handleReliableRetryExhausted(dst, confirmation.minimumAckSeq);
     };
@@ -8277,6 +8286,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
     this.cancelStalledPeerTimer(peer);
+    if (peer.stalledRecovery) peer.stalledRecovery.hasStagedPush = undefined;
     peer.sendPhase = 'ready';
     peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
@@ -8413,7 +8423,7 @@ export class DeviceLinkClient {
     peer.stalledRecovery = undefined;
   }
 
-  private canRecoverStalledPeer(dst: string, peer: PeerTransportState, hasStagedPush?: () => boolean): boolean {
+  private canRecoverStalledPeer(dst: string, peer: PeerTransportState): boolean {
     if (this.stopped || this.status !== 'online' || this.recoveryPresence.get(dst) !== true
       || !peer.reliable || !peer.linkAcceptedInbound || !peer.supportsTransportTimeoutClose
       || peer.explicitlyClosed || this.peerOfflineGate.isGated(dst)
@@ -8426,12 +8436,15 @@ export class DeviceLinkClient {
       if ((outboundAllowed || pending.envelope.kind !== 'invoke') && !isTransportSkipPayload(pending.envelope.payload)
         && (pending.expiresAt === undefined || now < pending.expiresAt)) return true;
     }
-    return (outboundAllowed && this.hasPendingRequestsTo(dst)) || hasStagedPush?.() === true;
+    if (outboundAllowed && this.hasPendingRequestsTo(dst)) return true;
+    if (peer.stalledRecovery?.hasStagedPush?.()) return true;
+    if (peer.stalledRecovery) peer.stalledRecovery.hasStagedPush = undefined;
+    return false;
   }
 
-  private scheduleStalledPeerRecovery(dst: string, peer: PeerTransportState, hasStagedPush?: () => boolean): void {
+  private scheduleStalledPeerRecovery(dst: string, peer: PeerTransportState): void {
     if (peer.stalledRecovery?.timer || (peer.stalledRecovery?.resets ?? 0) >= STALLED_PEER_RESET_LIMIT
-      || !this.canRecoverStalledPeer(dst, peer, hasStagedPush)) return;
+      || !this.canRecoverStalledPeer(dst, peer)) return;
     const recovery = peer.stalledRecovery ??= { resets: 0 };
     const phase = peer.sendPhase;
     const confirmation = peer.pendingLinkConfirmation;
@@ -8441,21 +8454,22 @@ export class DeviceLinkClient {
     recovery.timer = setTimeout(() => {
       recovery.timer = undefined;
       if (peer.stalledRecovery !== recovery || this.connEpoch !== epoch || generation !== peer.linkGeneration
-        || peer.sendPhase !== phase || peer.pendingLinkConfirmation !== confirmation || !this.canRecoverStalledPeer(dst, peer, hasStagedPush)) return;
+        || peer.sendPhase !== phase || peer.pendingLinkConfirmation !== confirmation || !this.canRecoverStalledPeer(dst, peer)) return;
       const seq = confirmation?.minimumAckSeq ?? this.getTransportBaseSeq(peer) - 1;
       if (this.opts.reliablePeerTransport?.() === true && this.peerStillDelivering(dst, peer, seq)) {
-        this.scheduleStalledPeerRecovery(dst, peer, hasStagedPush);
+        this.scheduleStalledPeerRecovery(dst, peer);
         return;
       }
       // An existing outbound open owns its eventual accept. Let its normal
       // request deadline settle instead of resetting underneath it.
       for (const pending of this.pending.values()) {
         if (pending.dst === dst && pending.expectKind === 'link-accept') {
-          this.scheduleStalledPeerRecovery(dst, peer, hasStagedPush);
+          this.scheduleStalledPeerRecovery(dst, peer);
           return;
         }
       }
       recovery.resets++;
+      if (recovery.resets >= STALLED_PEER_RESET_LIMIT) recovery.hasStagedPush = undefined;
       this.log.info(`device-link stalled peer recovery dst=${shortDeviceRef(dst)} phase=${phase} attempt=${recovery.resets}`);
       this.resetReliablePeer(dst, peer, seq);
     }, Math.max(1, delay) * 2 ** Math.max(0, recovery.resets - 1));
