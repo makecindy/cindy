@@ -44,6 +44,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.ts';
 import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -175,9 +176,13 @@ async function createFixture(t: TestContext) {
     providerCustom: {
       getConfig: () => config,
       codexHostChange: () => ({
-        prepare: async () => { state.codexCalls.push('prepare'); },
-        finalize: async () => { state.codexCalls.push('finalize'); },
-        cancel: () => { state.codexCalls.push('cancel'); },
+        prepare: async () => {
+          state.codexCalls.push('prepare');
+          return {
+            finalize: async () => { state.codexCalls.push('finalize'); },
+            cancel: () => { state.codexCalls.push('cancel'); },
+          };
+        },
         listBusyLocalSessionIds: () => [],
       }),
       hasProviderGroup: (providerId: string) => groups.readProviderGroup(providerId) !== null,
@@ -849,6 +854,9 @@ test('16. a call a hold stopped refreshes the list as a pure read: another conne
   for (const [label, operation, fail, call, answer] of [
     ['rollback refused', 'UPDATE', true, () => f.invoke('maker:provider:custom:update', renamed('fx-a'), { codex: KEY_2 }), 'fail'],
     ['key after commit refused', 'UPDATE', false, () => f.invoke('maker:provider:custom:update', renamed('fx-a'), { codex: KEY_2 }), 'fail'],
+    ['display-only update crosses hold', 'UPDATE', false, () => f.invoke('maker:provider:custom:update', connection({
+      id: 'fx-a', name: 'New', runtimes: { codex: { ...connection().runtimes.codex, headers: undefined } },
+    }), {}), 'ok'],
     ['delete cleanup stopped', 'DELETE', false, () => f.invoke('maker:provider:custom:delete', 'fx-a'), 'ok'],
   ] as Array<[string, string, boolean, () => Promise<any>, string]>) await t.test(label, async () => {
     await f.invoke('maker:provider:custom:create', connection({ id: 'fx-a', name: 'Old' }), { codex: KEY_1 });
@@ -876,6 +884,85 @@ test('16. a call a hold stopped refreshes the list as a pure read: another conne
       await deleteCustomProvider('fx-a').catch(() => undefined);
     }
   });
+});
+
+test('18. a failed replacement write restores the previous endpoint, key and headers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const fixture = await createFixture(t);
+  await fixture.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+  const original = fixture.stored('fixture-a').row;
+  const writeHeaders = fixture.config.mutationSecrets.writeHeaders;
+  let failures = 0;
+  t.mock.method(fixture.config.mutationSecrets, 'writeHeaders', (...args: Parameters<typeof writeHeaders>) => {
+    if (args[2]['X-Fixture-Auth'] === HEADER_2) {
+      failures += 1;
+      throw new Error('injected header write failure');
+    }
+    writeHeaders(...args);
+  });
+  const error = await captureErrors(fixture.invoke('maker:provider:custom:update', connection({
+    name: 'Renamed',
+    runtimes: { codex: { ...connection().runtimes.codex,
+      baseUrl: 'https://other.invalid/v1', headers: { 'X-Fixture-Auth': HEADER_2 } } },
+  }), { codex: KEY_2 }));
+
+  assert.equal(failures, 1);
+  assert.equal(error.code, 'INTERNAL');
+  assert.equal(fixture.connection('fixture-a').row, 'Fixture A');
+  assert.equal(fixture.stored('fixture-a').row?.runtimes, original?.runtimes);
+  assert.equal(fixture.key(), KEY_1);
+  assert.deepEqual(fixture.header(), { 'X-Fixture-Auth': HEADER_1 });
+  assert.deepEqual(fixture.state.codexCalls, ['prepare', 'finalize', 'prepare', 'cancel']);
+  fixture.assertNoSecretIn(error);
+});
+
+function codexHostChange(begin: NonNullable<Parameters<typeof createHostDeferredCodexRestart>[0]['codex']>['beginLocalHostCredentialChange']) {
+  return createHostDeferredCodexRestart({
+    maker: { listActiveSessions: () => [], closeSession: async () => {} },
+    codex: { beginLocalHostCredentialChange: begin, disposeLocalHostForCredentialChange: async () => {} },
+    isCurrent: () => true, isSessionInTurn: () => false, wakeSession: () => {},
+  }).customProviderHostChange;
+}
+
+test('19. a hold while acquiring the Codex guard releases it without retiring a host', async () => {
+  const acquired = deferred();
+  const resume = deferred();
+  const calls: string[] = [];
+  const change = codexHostChange(async () => {
+    acquired.resolve();
+    await resume.promise;
+    return { affectedHostKeys: [], assertIdle() {}, retireActiveHost: async () => { calls.push('retire'); },
+      finalize: async () => {}, release: () => { calls.push('release'); } };
+  });
+  let held = false;
+  const prepared = change.prepare(() => { if (held) throw holdError('desktop-handover'); });
+  await acquired.promise;
+  held = true;
+  resume.resolve();
+  await assert.rejects(prepared, { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(calls, ['release']);
+});
+
+test('20. stale cancellation cannot release another Codex change guard', async () => {
+  const finalizing = deferred();
+  const resume = deferred();
+  const released: number[] = [];
+  let sequence = 0;
+  const change = codexHostChange(async () => {
+    const guardId = ++sequence;
+    return { affectedHostKeys: [], assertIdle() {}, retireActiveHost: async () => {},
+      finalize: async () => { finalizing.resolve(); await resume.promise; },
+      release: () => { released.push(guardId); } };
+  });
+  const first = await change.prepare(() => {});
+  const finalizingFirst = first.finalize();
+  await finalizing.promise;
+  const second = await change.prepare(() => {});
+  resume.resolve();
+  await finalizingFirst;
+  first.cancel();
+  assert.deepEqual(released, []);
+  second.cancel();
+  assert.deepEqual(released, [2]);
 });
 
 test('17. a Gemini image binding paused at its lock across a whole hold cycle is refused, and its refresh migrates no legacy header', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -47,6 +47,7 @@ import {
   hasCodexAppliedCustomProviderCapability,
 } from '../../../desktop/src/main/maker-host/codex-custom-provider-route.js';
 import * as store from '../../../desktop/src/main/maker-host/custom-provider-store.js';
+import { CustomProviderMigrationHeldError } from '../../../desktop/src/main/maker-host/customProviderHeaderService.js';
 import { bindGeminiImageConnection, geminiImageConnectionId } from '../../../desktop/src/main/maker-host/gemini-image-connection.js';
 import { stageProviderModelCompactionClear } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { stageProviderDisableOverridesClear } from '../../../desktop/src/main/maker-host/model-disable-store.js';
@@ -77,10 +78,13 @@ export interface ProviderWriteAdmission {
   admitWrite(): void;
 }
 
-export interface HostCodexCustomProviderHostChange {
-  prepare(): Promise<void>;
+interface PreparedCodexHostChange {
   finalize(): Promise<void>;
   cancel(): void;
+}
+
+export interface HostCodexCustomProviderHostChange {
+  prepare(assertWritable: () => void): Promise<PreparedCodexHostChange>;
   listBusyLocalSessionIds(): string[];
 }
 
@@ -108,7 +112,7 @@ export interface HostProviderAdmin {
 
 export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProviderAdmin {
   /** A call, and whether a write of it was admitted (it may have written). */
-  type Call = { admission: ProviderWriteAdmission; admitted: boolean };
+  type Call = { admission: ProviderWriteAdmission; admitted: boolean; prepared?: PreparedCodexHostChange };
   const calls = new AsyncLocalStorage<Call>();
   /** Refusals that stopped a call after it was admitted to write. */
   const stoppedAfterWrite = new WeakSet<object>();
@@ -143,14 +147,27 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     try { write(); return true; } catch { return false; }
   };
   const removed = (remove: () => void) => (written(remove) ? { success: true } : { success: false, error: 'remove_failed' });
-  /** Codex hooks of the agent graph that prepared, so finalize/cancel reach the same guard. */
-  let prepared: HostCodexCustomProviderHostChange | null = null;
+  const cancelPrepared = (call: Call) => {
+    const prepared = call.prepared;
+    call.prepared = undefined;
+    prepared?.cancel();
+  };
 
   const core = createProviderMutationCore({
     listProviders: () => deps.listProviderViews(),
     isOrganizationManagedProviderId: providerId => getActiveCatalog().providers.some(
       provider => provider.id === providerId && isOrganizationManagedProvider(provider)),
-    refreshCatalog: async (options) => { await current().config.list(options); },
+    refreshCatalog: async (options) => {
+      const { config, admitWrite } = current();
+      await config.list({ ...options, assertWritable: () => {
+        try { admitWrite(); } catch (error) {
+          if ((error as { code?: unknown })?.code === 'PRECONDITION_FAILED') {
+            throw new CustomProviderMigrationHeldError();
+          }
+          throw error;
+        }
+      } });
+    },
     beginRouteMutation: providerId => beginProviderRouteMutation(providerId),
     broadcastChanged: () => deps.broadcastProviderChanged(),
     codexCustomProviderConfigSignature: config => codexCustomProviderConfigSignature(config),
@@ -158,22 +175,17 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
       hasCodexAppliedCustomProviderCapability(providerId, 'imageGeneration'),
     listBusyLocalCodexSessionIds: () => deps.codexHostChange()?.listBusyLocalSessionIds() ?? [],
     prepareCodexCustomProviderHostChange: async () => {
-      // Checked, not counted as a write: a hold here stops a call that wrote nothing.
-      current().admitWrite();
-      const change = deps.codexHostChange();
-      await change?.prepare();
-      prepared = change;
+      const call = currentCall();
+      const assertWritable = admitFor(call, false);
+      assertWritable();
+      call.prepared = await deps.codexHostChange()?.prepare(assertWritable);
     },
     finalizeCodexCustomProviderHostChange: async () => {
-      const change = prepared;
-      prepared = null;
-      await change?.finalize();
+      const call = currentCall();
+      await call.prepared?.finalize();
+      call.prepared = undefined;
     },
-    cancelCodexCustomProviderHostChange: () => {
-      const change = prepared;
-      prepared = null;
-      change?.cancel();
-    },
+    cancelCodexCustomProviderHostChange: () => cancelPrepared(currentCall()),
     retireCodexAccount: providerId => { admit(); return current().config.codexAccounts.retireCodexAccount(providerId); },
     stageClearProviderOrder: staged(stageProviderOrderClear),
     listPresets: () => getActiveCatalog().presets ?? [],
@@ -209,8 +221,8 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
       createCustomProvider: (config, now) => store.createCustomProvider(config, now, { assertWritable: admit }),
       updateCustomProvider: (id, config, now, options) =>
         store.updateCustomProvider(id, config, now, { ...options, assertWritable: admit }),
-      updateCustomProviderIfUnchanged: (id, expected, config, now) =>
-        store.updateCustomProviderIfUnchanged(id, expected, config, now, { assertWritable: admit }),
+      updateCustomProviderIfUnchanged: (id, expected, config, now, options) =>
+        store.updateCustomProviderIfUnchanged(id, expected, config, now, { ...options, assertWritable: admit }),
       deleteCustomProvider: id => store.deleteCustomProvider(id, { assertWritable: admit }),
     },
     customProviderRuntimeAgents: ['claude-code', 'codex', 'pi'],
@@ -290,7 +302,12 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
   let sweeping: Promise<void> = Promise.resolve();
 
   return {
-    run: (admission, work) => calls.run({ admission, admitted: false }, () => work(core)),
+    run: (admission, work) => {
+      const call: Call = { admission, admitted: false };
+      return calls.run(call, async () => {
+        try { return await work(core); } finally { cancelPrepared(call); }
+      });
+    },
     sweep: (admission) => {
       sweeping = sweeping.then(() => sweepOrphans(admission)).catch(() => { log.warn('provider orphan sweep failed'); });
       return sweeping;

@@ -1170,14 +1170,13 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         assertProviderMutationOwner(ownerAtIngress);
         // Host: only the old values of changed credentials are cleared before the commit; the new
         // ones are written after it (holdStopsWrites).
-        const writesAfterCommit: (() => boolean)[] = [];
-        const clearedFirst = <M extends KeyMutation | HeaderMutation>(mutations: readonly M[], kind: 'key' | 'headers'): M[] =>
+        const keysAfterCommit: KeyMutation[] = [];
+        const headersAfterCommit: HeaderMutation[] = [];
+        const clearedFirst = <M extends KeyMutation | HeaderMutation>(mutations: readonly M[], replacements: M[], kind: 'key' | 'headers'): M[] =>
           !env.holdStopsWrites ? [...mutations] : mutations.flatMap((mutation) => {
             const { agent, replacement } = mutation;
             if (replacement === null) return [mutation];
-            writesAfterCommit.push(kind === 'key'
-              ? () => deps.storeCustomProviderKey(config.id, agent, replacement as string)
-              : () => deps.storeCustomProviderHeaders(config.id, agent, replacement as Record<string, string>));
+            replacements.push(mutation);
             const now = kind === 'key'
               ? deps.readCustomProviderKeyForMutation(config.id, agent)
               : deps.readCustomProviderHeadersForMutation(config.id, agent);
@@ -1186,8 +1185,8 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           });
         const credentialSnapshots = stageProviderCredentials(
           config.id,
-          clearedFirst(keyMutations, 'key'),
-          clearedFirst(headerMutations, 'headers'),
+          clearedFirst(keyMutations, keysAfterCommit, 'key'),
+          clearedFirst(headerMutations, headersAfterCommit, 'headers'),
           commitRouteMutation,
         );
         // 先阻止在途 flow 写回，再改描述符；否则旧 flow 可能在 clear 后迟到落一枚旧 token。
@@ -1237,25 +1236,47 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         assertProviderMutationOwner(ownerAtIngress);
         // Committed. A hold refuses the next write and stops the remaining ones; the call then
         // fails as credentials-not-written once the change below is applied.
-        let credentialsWritten = true;
-        let stoppedBy: unknown = null;
-        for (const write of writesAfterCommit) {
-          try { if (!write()) credentialsWritten = false; } catch (error) {
-            if (!env.holdStopsWrites?.refusedAfterWrite(error)) throw error;
-            stoppedBy = error;
-            break;
+        let stopped = false;
+        let credentialFailure = false;
+        let rollbackFailed = false;
+        try {
+          stageProviderCredentials(config.id, keysAfterCommit, headersAfterCommit, () => { rollbackFailed = true; });
+        } catch (error) {
+          if (env.holdStopsWrites?.refusedAfterWrite(error)) {
+            stopped = true;
+          } else {
+            credentialFailure = true;
+            assertProviderMutationOwner(ownerAtIngress);
+            if (!rollbackFailed) {
+              try {
+                const rowRestored = await store.updateCustomProviderIfUnchanged(config.id, updated, previous, undefined, { restoreSnapshot: true });
+                assertProviderMutationOwner(ownerAtIngress);
+                if (rowRestored) {
+                  const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
+                  const credentialsRestored = restoreProviderCredentials(config.id, credentialSnapshots);
+                  rollbackFailed = !oauthRestored || !credentialsRestored;
+                } else {
+                  rollbackFailed = true;
+                }
+              } catch (rollbackError) {
+                if (env.holdStopsWrites?.refusedAfterWrite(rollbackError)) stopped = true;
+                else rollbackFailed = true;
+                assertProviderMutationOwner(ownerAtIngress);
+              }
+            }
+            if (!stopped && !rollbackFailed) throw error;
           }
         }
         modelSourceConfigGenerations.set(config.id, Symbol(config.id));
         await afterChange(
           codexHostPrepared,
-          codexHostChangeRequired || stoppedBy ? commitRouteMutation : undefined,
-          stoppedBy ? STOPPED_REFRESH : undefined,
+          codexHostChangeRequired || stopped || rollbackFailed ? commitRouteMutation : undefined,
+          stopped ? STOPPED_REFRESH : undefined,
         );
         // Refreshed and broadcast once above; the wrapper passes this failure through as is.
-        if (stoppedBy) throwIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
+        if (stopped) throwIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
         assertProviderMutationOwner(ownerAtIngress);
-        if (!credentialsWritten) throwIpcError('INTERNAL', 'failed to update provider credential');
+        if (credentialFailure) throwIpcError('INTERNAL', 'provider credential update failed and could not be rolled back');
         return { ok: true, ...(speechReferenceAdded ? { speechReferenceAdded: true as const } : {}),
           ...(withdrawnResult ? { withdrawnRemoved: withdrawnResult.removed, withdrawnGoneIds: withdrawnResult.goneIds } : {}) };
       } finally {

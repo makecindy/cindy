@@ -1163,13 +1163,11 @@ export async function updateCustomProviderIfUnchanged(
   expected: CustomProviderConfig,
   config: CustomProviderConfig,
   now: number = Date.now(),
-  options?: { assertWritable?: () => void },
+  options?: { assertWritable?: () => void; restoreSnapshot?: boolean },
 ): Promise<boolean> {
   const expectedConfig = normalizeConfig({ ...expected, id });
-  const nextConfig = invalidateEditedProviderMetadata(
-    expectedConfig,
-    normalizeConfig({ ...config, id }),
-  );
+  const normalized = normalizeConfig({ ...config, id });
+  const nextConfig = options?.restoreSnapshot ? normalized : invalidateEditedProviderMetadata(expectedConfig, normalized);
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
   const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;

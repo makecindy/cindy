@@ -102,7 +102,11 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
    * shared local Codex Host before a custom provider route or credential is persisted, so no old
    * Host keeps running with the previous key. The caller finalizes after the commit or cancels.
    */
-  const prepareCustomProviderHostChange = async (): Promise<void> => {
+  const prepareCustomProviderHostChange = async (assertAdmission: () => void) => {
+    const assertWritable = () => {
+      assertAdmission();
+      if (!deps.isCurrent()) throwIpcError('OWNER_CHANGED', 'Codex runtime belongs to an inactive account');
+    };
     if (activeGuard || preparing) {
       throw new Error('Codex credential mode change is already in progress');
     }
@@ -116,9 +120,19 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
             { allLocalHosts: true, forceRetire: true },
           )
         : null;
-      await guard?.retireActiveHost();
+      assertWritable();
+      await guard?.retireActiveHost(assertWritable);
+      assertWritable();
       activeGuard = guard;
       prepared = true;
+      return {
+        finalize: async () => {
+          if (!guard || activeGuard !== guard) return;
+          assertWritable();
+          await finalize();
+        },
+        cancel: () => { if (guard && activeGuard === guard) cancel(); },
+      };
     } finally {
       preparing = false;
       if (!prepared) guard?.release();
@@ -271,8 +285,6 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     refreshMcpEnvironment,
     customProviderHostChange: {
       prepare: prepareCustomProviderHostChange,
-      finalize: () => finalize(),
-      cancel,
       /** Busy local Codex turns only; remote Codex and other agents are excluded. */
       listBusyLocalSessionIds: () => listLocalCodexSessions()
         .filter((session) => isLocalSessionBusy(session, deps.isSessionInTurn))
