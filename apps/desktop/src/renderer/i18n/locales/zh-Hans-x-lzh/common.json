@@ -9513,6 +9513,18 @@
         "recommendedSection": "所荐",
         "allPlugins": "诸法器",
         "searchResults": "检索所获",
+        "categories": {
+          "label": "以类择器",
+          "all": "诸类",
+          "productivity": "文事",
+          "communication": "通信",
+          "creative": "创作",
+          "knowledge": "博闻",
+          "development": "工器",
+          "assistant": "智辅",
+          "lifestyle": "起居",
+          "other": "余类"
+        },
         "marketSort": {
           "label": "次第"
         },

@@ -9560,6 +9560,18 @@
         "recommendedSection": "Disarankan",
         "allPlugins": "Semua plugin",
         "searchResults": "Hasil pencarian",
+        "categories": {
+          "label": "Filter plugin menurut kategori",
+          "all": "Semua kategori",
+          "productivity": "Produktivitas",
+          "communication": "Komunikasi",
+          "creative": "Kreasi",
+          "knowledge": "Pencarian & pengetahuan",
+          "development": "Pengembangan",
+          "assistant": "Asisten AI",
+          "lifestyle": "Gaya hidup",
+          "other": "Lainnya"
+        },
         "marketSort": {
           "label": "Urutkan"
         },

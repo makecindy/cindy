@@ -9513,6 +9513,18 @@
         "recommendedSection": "추천",
         "allPlugins": "모든 플러그인",
         "searchResults": "검색 결과",
+        "categories": {
+          "label": "용도별 플러그인 필터",
+          "all": "전체 카테고리",
+          "productivity": "생산성",
+          "communication": "커뮤니케이션",
+          "creative": "창작·디자인",
+          "knowledge": "검색·지식",
+          "development": "개발 도구",
+          "assistant": "AI 도우미",
+          "lifestyle": "생활·여가",
+          "other": "기타"
+        },
         "marketSort": {
           "label": "정렬"
         },

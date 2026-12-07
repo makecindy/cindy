@@ -554,6 +554,24 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (official && reason === 'AGENT_NET_CLOSED_4410') turnOffMobileAgentNetAfterRemoval();
         return noteMobileIdentityRefused(reason);
       },
+      onRelayConnected: (connectAttempt) => {
+        if (attempt !== openAttempt) return;
+        const route = current?.socket.relayRoute?.();
+        mobileDebugLog('info', 'device-link', 'agent-net relay connected', {
+          attempt: connectAttempt,
+          via: route?.via ?? null,
+        });
+      },
+      onRelayConnectFailed: (reason, connectAttempt, retryMs) => {
+        if (attempt !== openAttempt) return;
+        if (connectAttempt === 1 || connectAttempt === 3 || connectAttempt % 10 === 0) {
+          mobileDebugLog('warn', 'device-link', 'agent-net relay connect failed', {
+            reason,
+            attempt: connectAttempt,
+            retryMs,
+          });
+        }
+      },
       onRelayClosed: (code, _serverReason, localReason) => {
         if (attempt !== openAttempt) return;
         const route = current?.socket.relayRoute?.();
