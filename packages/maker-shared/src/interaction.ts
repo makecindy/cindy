@@ -285,9 +285,10 @@ export function buildPermissionReviewPresentation(
 
   const autoReviewUnavailable = permissionAutoReviewUnavailable(request);
   const autoReviewReason = permissionAutoReviewReason(request);
-  const autoReviewQuotaExhausted = autoReviewUnavailable
-    && autoReviewReason !== null
-    && matchesDeterministicUsageExhaustionText(autoReviewReason);
+  const autoReviewQuotaExhausted = autoReviewUnavailable && (
+    (isRecord(request.metadata) && request.metadata.autoReviewUnavailableReason === 'quota_exhausted')
+    || (autoReviewReason !== null && matchesDeterministicUsageExhaustionText(autoReviewReason))
+  );
 
   return {
     autoReviewUnavailable,
