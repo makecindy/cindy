@@ -1,6 +1,11 @@
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { openPluginUiView } from './openPluginUiView';
 import { revalidateQueuedPluginFilePreviewCommand } from './openPluginFilePreview';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+  taskPluginResourceKey,
+} from './ephemeralPluginResourceInput';
 import { openMailPreview, openMailCard } from './mailPreview';
 /** 执行 main 已裁决并推给当前 renderer host 的 RSB command。 */
 
@@ -26,21 +31,30 @@ export async function executeSidebarCommand(
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
 ): Promise<void> {
   if (command.type === 'open-plugin-view') {
+    let deliveredInput = command.resourceInput;
     if (command.fileOpenerAuth) {
-      const authorized = await revalidateQueuedPluginFilePreviewCommand({
+      const rebuiltInput = await revalidateQueuedPluginFilePreviewCommand({
         instanceId: command.instanceId,
         resourceViewId: command.resourceViewId,
         scope: 'global',
         fileOpenerAuth: command.fileOpenerAuth,
+        resourceInput: command.resourceInput,
+        workingDir: command.fileOpenerAuth.workingDir,
       });
-      if (!authorized) return;
+      if (!rebuiltInput) {
+        clearEphemeralPluginResourceInput(
+          globalPluginResourceKey(command.instanceId, command.resourceViewId),
+        );
+        return;
+      }
+      deliveredInput = rebuiltInput;
     }
     await openPluginUiView(
       command.instanceId,
       command.resourceViewId,
       null,
-      command.resourceInput,
-      undefined,
+      deliveredInput,
+      command.fileOpenerAuth?.workingDir,
       command.fileOpenerAuth ? { fileOpenerAuth: command.fileOpenerAuth } : undefined,
     );
     return;
@@ -54,22 +68,31 @@ export async function executeSidebarCommand(
     return;
   }
   if (command.type === 'open-plugin-task') {
+    let deliveredInput = command.resourceInput;
     if (command.fileOpenerAuth) {
       if (!command.resourceViewId) return;
-      const authorized = await revalidateQueuedPluginFilePreviewCommand({
+      const rebuiltInput = await revalidateQueuedPluginFilePreviewCommand({
         instanceId: command.instanceId,
         resourceViewId: command.resourceViewId,
         scope: 'task',
         sessionId: command.sessionId,
         fileOpenerAuth: command.fileOpenerAuth,
+        resourceInput: command.resourceInput,
+        workingDir: command.fileOpenerAuth.workingDir ?? command.resourceWorkingDir,
       });
-      if (!authorized) return;
+      if (!rebuiltInput) {
+        clearEphemeralPluginResourceInput(
+          taskPluginResourceKey(command.sessionId, command.instanceId, command.resourceViewId),
+        );
+        return;
+      }
+      deliveredInput = rebuiltInput;
     }
     await openPluginTaskTab(command.sessionId, command.instanceId, {
       userInitiated: command.userInitiated === true,
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
-      ...(command.resourceInput ? { resourceInput: command.resourceInput } : {}),
+      ...(deliveredInput ? { resourceInput: deliveredInput } : {}),
       ...(command.fileOpenerAuth ? { fileOpenerAuth: command.fileOpenerAuth } : {}),
       ...(command.usageActivation ? { usageActivation: command.usageActivation } : {}),
     });

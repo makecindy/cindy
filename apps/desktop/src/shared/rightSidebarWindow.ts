@@ -21,6 +21,8 @@ export interface RsbPluginPreview {
 /** Main-issued authorization envelope for delayed delivery of `fileOpener.view` sidebar opens. */
 export interface RsbPluginFileOpenerAuth {
   filePath: string;
+  /** Optional session working directory used solely to derive a workdir-relative display `path` from `filePath`. */
+  workingDir?: string;
   ownerStamp: DataOwnerPushStamp;
   approvalToken: string;
 }

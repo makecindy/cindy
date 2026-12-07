@@ -96,14 +96,38 @@ describe('right-sidebar-window IPC', () => {
 
     const fileOpenerAuth = {
       filePath: '/repo/docs/report.docx',
+      workingDir: '/repo',
       ownerStamp: getActiveDataOwnerPushStamp(),
       approvalToken: 'approved:rev-1',
     };
-    await handler({ sender: mainWebContents }, { command: { ...command, fileOpenerAuth }, allowOpen: true });
+    const fileOpenerCommand = {
+      ...command,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth,
+    };
+    await handler({ sender: mainWebContents }, { command: fileOpenerCommand, allowOpen: true });
     expect(controller.routeCommand).toHaveBeenLastCalledWith({
-      command: { ...command, fileOpenerAuth },
+      command: fileOpenerCommand,
       allowOpen: true,
     });
+    await expect(
+      handler(
+        { sender: mainWebContents },
+        { command: { ...command, fileOpenerAuth }, allowOpen: true },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      handler(
+        { sender: mainWebContents },
+        {
+          command: {
+            ...fileOpenerCommand,
+            resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+          },
+          allowOpen: true,
+        },
+      ),
+    ).rejects.toThrow();
     await expect(
       handler(
         { sender: mainWebContents },
@@ -113,7 +137,7 @@ describe('right-sidebar-window IPC', () => {
     await expect(
       handler(
         { sender: mainWebContents },
-        { command: { ...command, fileOpenerAuth: { ...fileOpenerAuth, filePath: '' } }, allowOpen: true },
+        { command: { ...fileOpenerCommand, fileOpenerAuth: { ...fileOpenerAuth, filePath: '' } }, allowOpen: true },
       ),
     ).rejects.toThrow();
   });

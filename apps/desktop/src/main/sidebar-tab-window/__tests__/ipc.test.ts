@@ -178,6 +178,14 @@ describe('sidebar-tab-window IPC', () => {
         pluginFilePreview: { ...pluginFilePreview, fileOpenerAuth: { ...pluginFilePreview.fileOpenerAuth, filePath: '' } },
       }),
     ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(focus, { sender: mainSender }, 'tab-a', {
+        pluginFilePreview: {
+          ...pluginFilePreview,
+          resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+        },
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();

@@ -1,7 +1,9 @@
 import { addGlobalPluginTab, setActiveGlobalTabId } from '../globalTabs';
 import {
+  buildAuthorizedPluginFilePreviewInput,
   clearEphemeralPluginResourceInput,
   globalPluginResourceKey,
+  matchesAuthorizedPluginFilePreviewInput,
 } from './ephemeralPluginResourceInput';
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -26,12 +28,23 @@ export async function openPluginUiView(
   const view = ghost?.enabled && getApprovedGhostHostUi(ghost)?.views?.find(view => view.id === viewId);
   if (!ghost || !view) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   const fileOpenerAuth = options?.fileOpenerAuth;
+  let effectiveInput = input;
+  if (fileOpenerAuth) {
+    const effectiveWorkingDir = fileOpenerAuth.workingDir ?? workingDir ?? null;
+    if (!matchesAuthorizedPluginFilePreviewInput(input, fileOpenerAuth.filePath, effectiveWorkingDir)) {
+      if (view.scope !== 'task') {
+        clearEphemeralPluginResourceInput(globalPluginResourceKey(instanceId, viewId));
+      }
+      throw new Error('MCP_APP_HOST_NOT_READY');
+    }
+    effectiveInput = buildAuthorizedPluginFilePreviewInput(fileOpenerAuth.filePath, effectiveWorkingDir);
+  }
   if (view.scope !== 'task') {
     const route = await routeSidebarCommand({
       type: 'open-plugin-view',
       instanceId,
       resourceViewId: viewId,
-      ...(input === undefined ? {} : { resourceInput: input }),
+      ...(effectiveInput === undefined ? {} : { resourceInput: effectiveInput }),
       ...(fileOpenerAuth ? { fileOpenerAuth } : {}),
     });
     if (route !== 'attached' && route !== 'routed' && route !== 'queued') throw new Error('MCP_APP_HOST_NOT_READY');
@@ -39,7 +52,7 @@ export async function openPluginUiView(
       const tab = addGlobalPluginTab(instanceId, {
         ghost,
         resourceViewId: viewId,
-        resourceInput: input,
+        resourceInput: effectiveInput,
         ...(fileOpenerAuth
           ? { ephemeralResourceInput: true, approvalToken: fileOpenerAuth.approvalToken }
           : {}),
@@ -55,7 +68,7 @@ export async function openPluginUiView(
               instanceId,
               resourceViewId: viewId,
               scope: 'global',
-              resourceInput: input ?? {},
+              resourceInput: effectiveInput ?? {},
               fileOpenerAuth,
             },
           }).catch(() => false)
@@ -74,7 +87,7 @@ export async function openPluginUiView(
   const resourceWorkingDir = getApprovedGhostHostUi(ghost)?.capabilities?.includes('context') ? workingDir : undefined;
   const opened = await openPluginTaskTab(sessionId, instanceId, {
     resourceViewId: viewId,
-    resourceInput: input,
+    resourceInput: effectiveInput,
     resourceWorkingDir,
     ...(fileOpenerAuth ? { fileOpenerAuth } : {}),
   });

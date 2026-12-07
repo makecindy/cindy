@@ -7,7 +7,9 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PluginViewUsageActivation } from '../../../../shared/pluginUsage';
 import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
 import {
+  buildAuthorizedPluginFilePreviewInput,
   clearEphemeralPluginResourceInput,
+  matchesAuthorizedPluginFilePreviewInput,
   setEphemeralPluginResourceInput,
   taskPluginResourceKey,
 } from './ephemeralPluginResourceInput';
@@ -35,15 +37,35 @@ export async function openPluginTaskTab(
   const userInitiated = options.userInitiated !== false;
   const { usageActivation, fileOpenerAuth } = options;
   const ephemeralFilePreview = Boolean(fileOpenerAuth && options.resourceViewId);
+  let effectiveResourceInput = options.resourceInput;
+  if (ephemeralFilePreview && fileOpenerAuth && options.resourceViewId) {
+    const effectiveWorkingDir = fileOpenerAuth.workingDir ?? options.resourceWorkingDir ?? null;
+    if (
+      !matchesAuthorizedPluginFilePreviewInput(
+        options.resourceInput,
+        fileOpenerAuth.filePath,
+        effectiveWorkingDir,
+      )
+    ) {
+      clearEphemeralPluginResourceInput(
+        taskPluginResourceKey(sessionId, instanceId, options.resourceViewId),
+      );
+      return false;
+    }
+    effectiveResourceInput = buildAuthorizedPluginFilePreviewInput(
+      fileOpenerAuth.filePath,
+      effectiveWorkingDir,
+    );
+  }
   const resource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
-    ...(options.resourceInput ? { resourceInput: options.resourceInput } : {}),
+    ...(effectiveResourceInput ? { resourceInput: effectiveResourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
   };
   // File-opener preview inputs stay ephemeral in memory and are never persisted to SQLite.
   const persistedResource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
-    ...(!ephemeralFilePreview && options.resourceInput ? { resourceInput: options.resourceInput } : {}),
+    ...(!ephemeralFilePreview && effectiveResourceInput ? { resourceInput: effectiveResourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
   };
   const route = await routeSidebarCommand(
@@ -76,7 +98,7 @@ export async function openPluginTaskTab(
         setEphemeralPluginResourceInput(
           ephemeralKey,
           instanceId,
-          options.resourceInput ?? {},
+          effectiveResourceInput ?? {},
           fileOpenerAuth.approvalToken,
         );
       } else {
@@ -85,7 +107,7 @@ export async function openPluginTaskTab(
     }
     let tabId = existing?.id;
     if (existing) {
-      if (options.resourceViewId || options.resourceInput) {
+      if (options.resourceViewId || effectiveResourceInput) {
         await patchTabState(sessionId, existing.id, state => {
           const prev = state as PluginTaskTabState;
           if (ephemeralFilePreview) {
@@ -94,7 +116,7 @@ export async function openPluginTaskTab(
           }
           return {
             ...prev,
-            resourceInput: options.resourceInput ?? {},
+            resourceInput: effectiveResourceInput ?? {},
             resourceWorkingDir: options.resourceWorkingDir,
           };
         });
@@ -108,7 +130,7 @@ export async function openPluginTaskTab(
               instanceId,
               resourceViewId: options.resourceViewId,
               scope: 'task',
-              resourceInput: options.resourceInput ?? {},
+              resourceInput: effectiveResourceInput ?? {},
               fileOpenerAuth,
             },
           }).catch(() => false)

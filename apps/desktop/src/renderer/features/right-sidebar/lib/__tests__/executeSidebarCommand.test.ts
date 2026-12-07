@@ -19,7 +19,10 @@ vi.mock('../openPluginTaskTab', () => ({
 }));
 vi.mock('../openPluginUiView', () => ({ openPluginUiView: vi.fn(async () => undefined) }));
 vi.mock('../openPluginFilePreview', () => ({
-  revalidateQueuedPluginFilePreviewCommand: vi.fn(async () => true),
+  revalidateQueuedPluginFilePreviewCommand: vi.fn(async () => ({
+    path: 'docs/report.docx',
+    filePath: '/repo/docs/report.docx',
+  })),
 }));
 vi.mock('../openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(async () => undefined),
@@ -66,46 +69,65 @@ describe('executeSidebarCommand', () => {
     expect(ensureHydrated).not.toHaveBeenCalled();
   });
 
-  it('revalidates queued file-opener commands at delivery and drops unauthorized opens', async () => {
+  it('revalidates queued file-opener commands at delivery, drops unauthorized opens, and delivers rebuilt input', async () => {
     const fileOpenerAuth = {
       filePath: '/repo/docs/report.docx',
+      workingDir: '/repo',
       ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
       approvalToken: 'approved:rev-1',
     };
-    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(false);
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(null);
     await executeSidebarCommand({
       type: 'open-plugin-view',
       instanceId: 'sim',
       resourceViewId: 'board',
-      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
       fileOpenerAuth,
     });
     expect(openPluginUiView).not.toHaveBeenCalled();
 
-    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(false);
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(null);
     await executeSidebarCommand({
       type: 'open-plugin-task',
       sessionId: 's1',
       instanceId: 'sim',
       resourceViewId: 'board',
-      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
       fileOpenerAuth,
     });
     expect(openPluginTaskTab).not.toHaveBeenCalled();
 
-    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(true);
+    const rebuilt = { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' };
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(rebuilt);
+    await executeSidebarCommand({
+      type: 'open-plugin-view',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: 'spoofed', filePath: '/spoofed' },
+      fileOpenerAuth,
+    });
+    expect(openPluginUiView).toHaveBeenCalledWith(
+      'sim',
+      'board',
+      null,
+      rebuilt,
+      '/repo',
+      { fileOpenerAuth },
+    );
+
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(rebuilt);
     await executeSidebarCommand({
       type: 'open-plugin-task',
       sessionId: 's1',
       instanceId: 'sim',
       resourceViewId: 'board',
-      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      resourceInput: { path: 'spoofed', filePath: '/spoofed' },
       fileOpenerAuth,
     });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', {
       userInitiated: false,
       resourceViewId: 'board',
-      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      resourceInput: rebuilt,
       fileOpenerAuth,
     });
   });

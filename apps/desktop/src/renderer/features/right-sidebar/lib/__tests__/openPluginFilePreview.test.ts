@@ -121,6 +121,7 @@ describe('openPluginFilePreview', () => {
       {
         fileOpenerAuth: {
           filePath: '/repo/real/report.docx',
+          workingDir: '/repo',
           ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
           approvalToken: 'approved:rev-1',
         },
@@ -389,11 +390,12 @@ describe('openPluginFilePreview', () => {
     mocks.ghosts = [makeGhost()];
     const auth = {
       filePath: '/repo/docs/report.docx',
+      workingDir: '/repo',
       ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
       approvalToken: 'approved:rev-1',
     };
 
-    // 1. Authorized while live state matches.
+    // 1. Authorized while live state matches: returns freshly rebuilt input bound to revalidated path.
     expect(
       await revalidateQueuedPluginFilePreviewCommand({
         instanceId: '_ns__local__doc-editor',
@@ -401,8 +403,43 @@ describe('openPluginFilePreview', () => {
         scope: 'task',
         sessionId: 'sess-1',
         fileOpenerAuth: auth,
+        resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
       }),
-    ).toBe(true);
+    ).toEqual({ path: 'docs/report.docx', filePath: '/repo/docs/report.docx' });
+
+    // 1b. Mismatched or spoofed resourceInput (e.g. blocked/unrelated path paired with a valid envelope) is rejected before IPC.
+    mocks.resolveFileOpenerPreview.mockClear();
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+        resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+      }),
+    ).toBeNull();
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+        resourceInput: { path: '/etc/passwd', filePath: '/repo/docs/report.docx' },
+      }),
+    ).toBeNull();
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+        resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx', extra: true },
+      }),
+    ).toBeNull();
+    expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
 
     // 2. Dropped when Main rejects (e.g. fileOpener toggled off while queued).
     mocks.resolveFileOpenerPreview.mockResolvedValueOnce(null);
@@ -414,7 +451,7 @@ describe('openPluginFilePreview', () => {
         sessionId: 'sess-1',
         fileOpenerAuth: auth,
       }),
-    ).toBe(false);
+    ).toBeNull();
 
     // 3. Dropped when symlink/path resolves differently at delivery time.
     mocks.resolveFileOpenerPreview.mockResolvedValueOnce(
@@ -428,7 +465,7 @@ describe('openPluginFilePreview', () => {
         sessionId: 'sess-1',
         fileOpenerAuth: auth,
       }),
-    ).toBe(false);
+    ).toBeNull();
 
     // 4. Dropped when approval revision changed while queued.
     mocks.ghosts = [makeGhost({ approval: { state: 'approved', revision: 'rev-2' } })];
@@ -440,7 +477,7 @@ describe('openPluginFilePreview', () => {
         sessionId: 'sess-1',
         fileOpenerAuth: auth,
       }),
-    ).toBe(false);
+    ).toBeNull();
 
     // 5. Dropped immediately when data owner switched while queued.
     mocks.ghosts = [makeGhost()];
@@ -453,7 +490,7 @@ describe('openPluginFilePreview', () => {
         sessionId: 'sess-1',
         fileOpenerAuth: auth,
       }),
-    ).toBe(false);
+    ).toBeNull();
   });
 
   it('revalidates popped-out tab file previews in the receiving window and ignores stale or unauthorized payloads', async () => {
@@ -467,6 +504,7 @@ describe('openPluginFilePreview', () => {
       resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
       fileOpenerAuth: {
         filePath: '/repo/docs/report.docx',
+        workingDir: '/repo',
         ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
         approvalToken: 'approved:rev-1',
       },
@@ -482,7 +520,7 @@ describe('openPluginFilePreview', () => {
     ).toBe(false);
     expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
 
-    // 2. Authorized payload writes into this window's in-memory ephemeral store.
+    // 2. Authorized payload writes the rebuilt input into this window's in-memory ephemeral store.
     expect(
       await applyPoppedOutPluginFilePreview({
         tabId: 'tab-1',
@@ -496,6 +534,24 @@ describe('openPluginFilePreview', () => {
         ghost as never,
       ),
     ).toEqual(payload.resourceInput);
+
+    // 2b. Spoofed resourceInput paired with a valid envelope is rejected and clears the stale ephemeral entry.
+    expect(
+      await applyPoppedOutPluginFilePreview({
+        tabId: 'tab-1',
+        sessionId: 'sess-1',
+        payload: {
+          ...payload,
+          resourceInput: { path: '/etc/shadow', filePath: '/etc/shadow' },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      readEphemeralPluginResourceInput(
+        taskPluginResourceKey('sess-1', '_ns__local__doc-editor', 'studio'),
+        ghost as never,
+      ),
+    ).toBeUndefined();
 
     // 3. Newer click supersedes an in-flight older click for the same popped-out tab.
     let resolveSlow!: (value: unknown) => void;

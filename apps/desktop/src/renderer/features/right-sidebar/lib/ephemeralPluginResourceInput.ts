@@ -7,6 +7,47 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../../shared/ghost';
+import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
+
+export interface AuthorizedPluginFilePreviewInput extends Record<string, unknown> {
+  path: string;
+  filePath: string;
+}
+
+/**
+ * Derive the canonical `{ path, filePath }` payload solely from a Main/Host-revalidated
+ * `resolvedFilePath` (plus optional `workingDir` for a strict subpath display relative path).
+ */
+export function buildAuthorizedPluginFilePreviewInput(
+  resolvedFilePath: string,
+  workingDir?: string | null,
+): AuthorizedPluginFilePreviewInput {
+  const relPath = workingDir ? absoluteToWorkdirRelative(resolvedFilePath, workingDir) : null;
+  return {
+    path: relPath || resolvedFilePath,
+    filePath: resolvedFilePath,
+  };
+}
+
+/**
+ * Verify that an accompanying `resourceInput` strictly matches the Main/Host-revalidated
+ * `resolvedFilePath` (exact key set `{ path, filePath }`, exact `filePath`, and `path`
+ * equal to either `resolvedFilePath` or its strict `workingDir`-relative subpath).
+ */
+export function matchesAuthorizedPluginFilePreviewInput(
+  rawInput: Record<string, unknown> | undefined,
+  resolvedFilePath: string,
+  workingDir?: string | null,
+): boolean {
+  if (rawInput === undefined) return true;
+  const keys = Object.keys(rawInput);
+  if (keys.length !== 2 || !keys.every((key) => key === 'path' || key === 'filePath')) {
+    return false;
+  }
+  if (rawInput.filePath !== resolvedFilePath) return false;
+  const expected = buildAuthorizedPluginFilePreviewInput(resolvedFilePath, workingDir);
+  return rawInput.path === expected.path || rawInput.path === resolvedFilePath;
+}
 
 interface EphemeralPluginResourceEntry {
   instanceId: string;

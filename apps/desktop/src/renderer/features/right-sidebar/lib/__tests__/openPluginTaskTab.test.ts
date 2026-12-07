@@ -283,6 +283,7 @@ describe('openPluginTaskTab', () => {
     installed.ghosts = [ghost];
     const fileOpenerAuth = {
       filePath: '/repo/secret/report.docx',
+      workingDir: '/repo',
       ownerStamp: { dataOwnerId: 'tab-owner', ownerGeneration: 1 },
       approvalToken: 'approved:one',
     };
@@ -345,6 +346,7 @@ describe('openPluginTaskTab', () => {
     installed.ghosts = [ghost];
     const fileOpenerAuth = {
       filePath: '/repo/docs/second.docx',
+      workingDir: '/repo',
       ownerStamp: { dataOwnerId: 'tab-owner', ownerGeneration: 1 },
       approvalToken: 'approved:one',
     };
@@ -411,5 +413,19 @@ describe('openPluginTaskTab', () => {
     await expect(
       openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth }),
     ).rejects.toThrow('MCP_APP_HOST_NOT_READY');
+
+    // 4. Mismatched resourceInput vs fileOpenerAuth.filePath is rejected before touching sidebarTabWindow.focus.
+    focus.mockClear();
+    await expect(
+      openPluginUiView('sim', 'board', 'task-1', { path: '/etc/passwd', filePath: '/etc/passwd' }, '/repo', { fileOpenerAuth }),
+    ).rejects.toThrow('MCP_APP_HOST_NOT_READY');
+    expect(
+      await openPluginTaskTab('task-1', 'sim', {
+        resourceViewId: 'board',
+        resourceInput: { path: '/etc/passwd', filePath: '/etc/passwd' },
+        fileOpenerAuth,
+      }),
+    ).toBe(false);
+    expect(focus).not.toHaveBeenCalled();
   });
 });

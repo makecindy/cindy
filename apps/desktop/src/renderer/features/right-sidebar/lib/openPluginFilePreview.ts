@@ -14,11 +14,14 @@ import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
 import type { SidebarTabPluginFilePreviewPayload } from '../../../../shared/sidebarTabWindow';
 import {
+  buildAuthorizedPluginFilePreviewInput,
+  clearEphemeralPluginResourceInput,
   globalPluginResourceKey,
+  matchesAuthorizedPluginFilePreviewInput,
   setEphemeralPluginResourceInput,
   taskPluginResourceKey,
+  type AuthorizedPluginFilePreviewInput,
 } from './ephemeralPluginResourceInput';
-import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
 import { openPluginUiView } from './openPluginUiView';
 
 export interface PluginFilePreviewRequest {
@@ -146,8 +149,9 @@ function isLiveCandidateStillAuthorized(
 /**
  * Revalidate a queued/routed `fileOpener.view` sidebar command immediately before
  * delivery in the receiving renderer host (detached sidebar replay boundary).
- * Re-runs Main/Host path + `fileOpener` toggle + owner + approval checks so any
- * permission, toggle, owner, or symlink change while queued drops the stale open.
+ * Re-runs Main/Host path + `fileOpener` toggle + owner + approval checks, rejects any
+ * `resourceInput` whose path diverges from the revalidated `filePath`, and returns a
+ * freshly rebuilt `{ path, filePath }` derived solely from the revalidated path.
  */
 export async function revalidateQueuedPluginFilePreviewCommand(params: {
   instanceId: string;
@@ -155,26 +159,41 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
   scope: 'global' | 'task';
   sessionId?: string | null;
   fileOpenerAuth: RsbPluginFileOpenerAuth;
-}): Promise<boolean> {
-  const { instanceId, resourceViewId, scope, sessionId, fileOpenerAuth } = params;
-  if (!fileOpenerAuth.filePath || !resourceViewId) return false;
-  if (scope === 'task' && (!sessionId || isSessionRegisteredRemote(sessionId))) return false;
+  resourceInput?: Record<string, unknown>;
+  workingDir?: string | null;
+}): Promise<AuthorizedPluginFilePreviewInput | null> {
+  const {
+    instanceId,
+    resourceViewId,
+    scope,
+    sessionId,
+    fileOpenerAuth,
+    resourceInput,
+    workingDir,
+  } = params;
+  if (!fileOpenerAuth.filePath || !resourceViewId) return null;
+  if (scope === 'task' && (!sessionId || isSessionRegisteredRemote(sessionId))) return null;
+  const effectiveWorkingDir = fileOpenerAuth.workingDir ?? workingDir ?? null;
+  // Reject mismatched parallel input immediately before invoking Main/Host.
+  if (!matchesAuthorizedPluginFilePreviewInput(resourceInput, fileOpenerAuth.filePath, effectiveWorkingDir)) {
+    return null;
+  }
   if (!dataOwnerGenerationModule.isDataOwnerPushStampCurrent(fileOpenerAuth.ownerStamp)) {
-    return false;
+    return null;
   }
   const ownerAtStart = dataOwnerGenerationModule.getDataOwnerGeneration();
   const hasSessionId = scope === 'task';
   const resolved = await resolveFileOpenerPreviewInMain(fileOpenerAuth.filePath, hasSessionId);
-  if (!resolved || resolved.filePath !== fileOpenerAuth.filePath) return false;
-  if (!dataOwnerGenerationModule.isDataOwnerGenerationCurrent(ownerAtStart)) return false;
-  if (!dataOwnerGenerationModule.isDataOwnerPushStampCurrent(resolved.ownerStamp)) return false;
+  if (!resolved || resolved.filePath !== fileOpenerAuth.filePath) return null;
+  if (!dataOwnerGenerationModule.isDataOwnerGenerationCurrent(ownerAtStart)) return null;
+  if (!dataOwnerGenerationModule.isDataOwnerPushStampCurrent(resolved.ownerStamp)) return null;
   if (
     resolved.ownerStamp.dataOwnerId !== fileOpenerAuth.ownerStamp.dataOwnerId ||
     resolved.ownerStamp.ownerGeneration !== fileOpenerAuth.ownerStamp.ownerGeneration
   ) {
-    return false;
+    return null;
   }
-  if (scope === 'task' && isSessionRegisteredRemote(sessionId)) return false;
+  if (scope === 'task' && isSessionRegisteredRemote(sessionId)) return null;
   const matched = resolved.candidates.find(
     (candidate) =>
       candidate.instanceId === instanceId &&
@@ -182,11 +201,17 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
       candidate.scope === scope &&
       candidate.approvalToken === fileOpenerAuth.approvalToken,
   );
-  if (!matched) return false;
+  if (!matched) return null;
   const liveGhost = safeReadInstalledGhosts().find(
     (ghost) => installedGhostStoragePart(ghost) === instanceId,
   );
-  return isLiveCandidateStillAuthorized(liveGhost, matched, resolved.filePath, hasSessionId);
+  if (!isLiveCandidateStillAuthorized(liveGhost, matched, resolved.filePath, hasSessionId)) {
+    return null;
+  }
+  if (!matchesAuthorizedPluginFilePreviewInput(resourceInput, resolved.filePath, effectiveWorkingDir)) {
+    return null;
+  }
+  return buildAuthorizedPluginFilePreviewInput(resolved.filePath, effectiveWorkingDir);
 }
 
 const poppedOutPreviewGen = new Map<string, number>();
@@ -194,8 +219,9 @@ const poppedOutPreviewGen = new Map<string, number>();
 /**
  * Revalidate and apply a cross-window `fileOpener.view` preview payload delivered to an
  * already-popped-out sidebar tab window (`SidebarTabWindowLayout`). Re-checks Main/Host
- * authorization before writing to this window's in-memory ephemeral store and drops stale
- * completions superseded by a newer click for the same tab.
+ * authorization, rejects mismatched paths, rebuilds the delivered input strictly from the
+ * revalidated `filePath`, clears stale ephemeral input on failure, and drops superseded
+ * completions for the same tab.
  */
 export async function applyPoppedOutPluginFilePreview(params: {
   tabId: string;
@@ -205,26 +231,32 @@ export async function applyPoppedOutPluginFilePreview(params: {
 }): Promise<boolean> {
   const { tabId, sessionId, payload, isCancelled } = params;
   if (payload.scope === 'task' ? !sessionId : sessionId !== null) return false;
+  const ephemeralKey =
+    payload.scope === 'task'
+      ? taskPluginResourceKey(sessionId!, payload.instanceId, payload.resourceViewId)
+      : globalPluginResourceKey(payload.instanceId, payload.resourceViewId);
   const gen = (poppedOutPreviewGen.get(tabId) ?? 0) + 1;
   poppedOutPreviewGen.set(tabId, gen);
-  const authorized = await revalidateQueuedPluginFilePreviewCommand({
+  const rebuiltInput = await revalidateQueuedPluginFilePreviewCommand({
     instanceId: payload.instanceId,
     resourceViewId: payload.resourceViewId,
     scope: payload.scope,
     sessionId,
     fileOpenerAuth: payload.fileOpenerAuth,
+    resourceInput: payload.resourceInput,
+    workingDir: payload.fileOpenerAuth.workingDir,
   });
-  if (!authorized || isCancelled?.() || poppedOutPreviewGen.get(tabId) !== gen) {
+  if (isCancelled?.() || poppedOutPreviewGen.get(tabId) !== gen) {
     return false;
   }
-  const key =
-    payload.scope === 'task'
-      ? taskPluginResourceKey(sessionId!, payload.instanceId, payload.resourceViewId)
-      : globalPluginResourceKey(payload.instanceId, payload.resourceViewId);
+  if (!rebuiltInput) {
+    clearEphemeralPluginResourceInput(ephemeralKey);
+    return false;
+  }
   setEphemeralPluginResourceInput(
-    key,
+    ephemeralKey,
     payload.instanceId,
-    payload.resourceInput,
+    rebuiltInput,
     payload.fileOpenerAuth.approvalToken,
   );
   return true;
@@ -257,11 +289,7 @@ export async function tryOpenLocalFileInPluginSidebar(
   if (!isStillCurrent()) return false;
 
   const workingDir = request.workingDir || '';
-  const relPath = workingDir ? absoluteToWorkdirRelative(resolved.filePath, workingDir) : null;
-  const input: Record<string, unknown> = {
-    path: relPath ?? resolved.filePath,
-    filePath: resolved.filePath,
-  };
+  const input = buildAuthorizedPluginFilePreviewInput(resolved.filePath, workingDir);
 
   for (const candidate of resolved.candidates) {
     if (!isStillCurrent()) return false;
@@ -281,6 +309,7 @@ export async function tryOpenLocalFileInPluginSidebar(
         {
           fileOpenerAuth: {
             filePath: resolved.filePath,
+            ...(workingDir ? { workingDir } : {}),
             ownerStamp: resolved.ownerStamp,
             approvalToken: candidate.approvalToken,
           },

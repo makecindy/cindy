@@ -214,6 +214,10 @@ function parseOptionalPluginFilePreview(
     typeof auth.filePath !== 'string' ||
     auth.filePath.length === 0 ||
     auth.filePath.length > MAX_PLUGIN_FILE_PATH_LENGTH ||
+    (auth.workingDir !== undefined &&
+      (typeof auth.workingDir !== 'string' ||
+        auth.workingDir.length === 0 ||
+        auth.workingDir.length > MAX_PLUGIN_FILE_PATH_LENGTH)) ||
     !isDataOwnerPushStamp(auth.ownerStamp) ||
     typeof auth.approvalToken !== 'string' ||
     auth.approvalToken.length === 0 ||
@@ -221,14 +225,26 @@ function parseOptionalPluginFilePreview(
   ) {
     throwIpcError('INVALID_PARAMS', `${name}.fileOpenerAuth is invalid`);
   }
+  const inputRecord = obj.resourceInput as Record<string, unknown>;
+  const inputKeys = Object.keys(inputRecord);
+  if (
+    inputKeys.length !== 2 ||
+    !inputKeys.every((key) => key === 'path' || key === 'filePath') ||
+    inputRecord.filePath !== auth.filePath ||
+    typeof inputRecord.path !== 'string' ||
+    inputRecord.path.length === 0
+  ) {
+    throwIpcError('INVALID_PARAMS', `${name}.resourceInput must match fileOpenerAuth.filePath`);
+  }
   const { dataOwnerId, ownerGeneration } = auth.ownerStamp;
   return {
     instanceId: obj.instanceId,
     resourceViewId: obj.resourceViewId,
     scope: obj.scope,
-    resourceInput: obj.resourceInput as Record<string, unknown>,
+    resourceInput: inputRecord,
     fileOpenerAuth: {
       filePath: auth.filePath,
+      ...(auth.workingDir !== undefined ? { workingDir: auth.workingDir } : {}),
       ownerStamp: { dataOwnerId, ownerGeneration },
       approvalToken: auth.approvalToken,
     },

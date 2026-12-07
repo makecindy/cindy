@@ -103,6 +103,10 @@ function parsePluginFileOpenerAuth(raw: unknown) {
     typeof auth.filePath !== 'string' ||
     auth.filePath.length === 0 ||
     auth.filePath.length > MAX_CONTEXT_PATH_LENGTH ||
+    (auth.workingDir !== undefined &&
+      (typeof auth.workingDir !== 'string' ||
+        auth.workingDir.length === 0 ||
+        auth.workingDir.length > MAX_CONTEXT_PATH_LENGTH)) ||
     !isDataOwnerPushStamp(auth.ownerStamp) ||
     typeof auth.approvalToken !== 'string' ||
     auth.approvalToken.length === 0 ||
@@ -113,9 +117,27 @@ function parsePluginFileOpenerAuth(raw: unknown) {
   const { dataOwnerId, ownerGeneration } = auth.ownerStamp;
   return {
     filePath: auth.filePath,
+    ...(auth.workingDir !== undefined ? { workingDir: auth.workingDir } : {}),
     ownerStamp: { dataOwnerId, ownerGeneration },
     approvalToken: auth.approvalToken,
   };
+}
+
+function assertFileOpenerInputMatchesAuth(
+  resourceInput: Record<string, unknown> | undefined,
+  filePath: string,
+): void {
+  if (resourceInput === undefined) return;
+  const keys = Object.keys(resourceInput);
+  if (
+    keys.length !== 2 ||
+    !keys.every((key) => key === 'path' || key === 'filePath') ||
+    resourceInput.filePath !== filePath ||
+    typeof resourceInput.path !== 'string' ||
+    resourceInput.path.length === 0
+  ) {
+    throwIpcError('INVALID_PARAMS', 'Plugin file opener resourceInput must match authorized filePath');
+  }
 }
 
 function parsePluginResource(r: Record<string, unknown>) {
@@ -128,6 +150,12 @@ function parsePluginResource(r: Record<string, unknown>) {
   if (r.fileOpenerAuth !== undefined && r.resourceViewId === undefined)
     throwIpcError('INVALID_PARAMS', 'Plugin file opener authorization requires a resource view');
   const fileOpenerAuth = parsePluginFileOpenerAuth(r.fileOpenerAuth);
+  if (fileOpenerAuth !== undefined) {
+    assertFileOpenerInputMatchesAuth(
+      r.resourceInput as Record<string, unknown> | undefined,
+      fileOpenerAuth.filePath,
+    );
+  }
   return { instanceId: r.instanceId,
     ...(r.resourceViewId === undefined ? {} : { resourceViewId: r.resourceViewId as string }),
     ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }),
