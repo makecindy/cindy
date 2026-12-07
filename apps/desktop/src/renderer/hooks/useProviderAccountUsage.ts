@@ -112,11 +112,13 @@ function observePendingOpenCodeRead(
   return { pending, resumed };
 }
 
+const NO_FALLBACK_AGENTS: readonly AgentKind[] = [];
+
 export function useProviderAccountUsage(
   provider: ProviderView | undefined,
   agent?: AgentKind,
   deviceId: string | null = null,
-  options: { live?: boolean; active?: boolean; refreshEpoch?: number } = {},
+  options: { live?: boolean; active?: boolean; refreshEpoch?: number; credentialFallbackAgents?: readonly AgentKind[] } = {},
   /** Another device's account usage (the cloud instance settings page). */
   reader?: (input: {
     providerId: string;
@@ -126,6 +128,7 @@ export function useProviderAccountUsage(
   const live = options.live === true;
   const active = !live || options.active !== false;
   const refreshEpoch = live ? options.refreshEpoch : undefined;
+  const fallbackAgents = options.credentialFallbackAgents ?? NO_FALLBACK_AGENTS;
   const owner = getDataOwnerGeneration();
   const [revision, setRevision] = useState(0);
   const kimi = isKimiCodingProviderView(provider, agent);
@@ -150,8 +153,8 @@ export function useProviderAccountUsage(
     provider?.connected,
     agent,
     provider?.auth,
-    (agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS).map(
-      (runtime) => provider?.routing[runtime],
+    (agent ? [agent, ...fallbackAgents.filter(runtime => runtime !== agent)] : PROVIDER_ACCOUNT_USAGE_AGENTS).map(
+      (runtime) => [runtime, provider?.routing[runtime]],
     ),
   ]);
   // Revision is hook-local; it must not prevent a newly mounted observer from
@@ -217,7 +220,20 @@ export function useProviderAccountUsage(
           lifecycle.sharedRead = sharedRead;
           if (observed.resumed && lifecycle.recovery) lifecycle.liveRefreshes.add(lifecycle.recovery);
           next = await sharedRead.promise;
-        } else next = await read();
+        } else {
+          next = await read();
+          // Only a local missing key can select another runtime of the same plan.
+          if (!reader && !deviceId) {
+            for (const fallback of fallbackAgents) {
+              if (fallback === agent) continue;
+              if (next.status !== 'unavailable' || next.error !== 'no-credentials'
+                || id !== requestId.current || currentQuery.current.queryIdentity !== queryIdentity
+                || !isDataOwnerGenerationCurrent(owner)) break;
+              const fallbackInput = { ...input, agent: fallback };
+              next = await window.electronAPI.maker.fetchProviderAccountUsage(fallbackInput);
+            }
+          }
+        }
         if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner)) setState({ identity, result: next, busy: false });
       } catch {
         // IPC 异常也结束等待；只保留同一查询身份的已有快照。
@@ -240,7 +256,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, live, lifecycle, reader],
+    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, live, lifecycle, reader, fallbackAgents],
   );
 
   useEffect(() => {

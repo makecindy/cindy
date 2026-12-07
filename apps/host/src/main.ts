@@ -233,11 +233,11 @@ import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
-import { captureSkillhubWriteReplyScope } from './ipc-bindings/skillhub-reply-scope.js';
+import { withSkillhubWriteReplyScope } from './ipc-bindings/skillhub-reply-scope.js';
 import { captureAssembledGithubReplyScope, isGithubConnectedEvent } from './assembly/git-github.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
-import { createHostAssemblyContext } from './assembly/context.js';
+import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -317,6 +317,8 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
+import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
+import { isImBindingReadChannel, isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -3008,9 +3010,16 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
     ownerStamp: getActiveDataOwnerPushStamp() }),
 });
 
+const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
+const imBindingReads = createHostImBindingReads({
+  readOwner: readSessionOwnerStamp,
+  readDisplayName: () => projectAuthState().user?.name ?? null,
+});
+
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  imBindings: { getImBindingReads: () => imBindingReads },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
@@ -3022,9 +3031,10 @@ const canPublishSkillhub = () => account.authenticated && !!accountUser && !!cur
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
-    ?? captureSkillhubWriteReplyScope(channel, canPublishSkillhub)
-    ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel),
+  captureReplyScope: withSkillhubWriteReplyScope(canPublishSkillhub, channel => isImBindingReadChannel(channel)
+    ? imBindingReads.captureReplyScope()
+    : captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
+      ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel)),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {
@@ -3440,8 +3450,8 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
-  requiresNativeOwnerEvent: isGithubConnectedEvent,
-  readSessionOwnerStamp: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  requiresNativeOwnerEvent: (event: HostAssemblyEvent) => isGithubConnectedEvent(event) || isNativeImBindingChange(event),
+  readSessionOwnerStamp,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,

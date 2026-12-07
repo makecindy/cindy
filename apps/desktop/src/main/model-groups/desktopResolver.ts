@@ -23,7 +23,7 @@ import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider
 import * as pluginEnginesIpc from '../maker-ipc/pluginEnginesIpc.js';
 import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { pluginEngineUsageWindows, subscriptionAccountUsageWindows } from '../menubar/collect.js';
-import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
+import { isDisplayOnlyQuota, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
 import { coolingScope } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRouter } from '../provider-group/runtime.js';
@@ -356,8 +356,8 @@ async function quotaWindows(options?: {
   const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
   for (const source of sources) {
-    // The authorized Bailian display account may not own the model API key.
-    if (source.kind !== 'subscription' || source.family === 'bailian-personal' || (source.device && source.lastSeenAtMs != null)) continue;
+    // The authorized console display account may not own the model API key.
+    if (source.kind !== 'subscription' || isDisplayOnlyQuota(source.family) || (source.device && source.lastSeenAtMs != null)) continue;
     const windows = toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {

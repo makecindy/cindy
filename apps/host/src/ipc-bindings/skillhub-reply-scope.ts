@@ -5,8 +5,13 @@ const skillhubWriteChannels = new Set([
   'skillhub:set-published-visibility',
 ]);
 
-export function captureSkillhubWriteReplyScope(channel: string, canPublish: () => boolean): (() => boolean) | undefined {
-  if (!skillhubWriteChannels.has(channel)) return undefined;
-  const owner = activeOwnerScopeKey();
-  return () => owner === activeOwnerScopeKey() && canPublish();
+export function withSkillhubWriteReplyScope(
+  canPublish: () => boolean,
+  captureOtherScope: (channel: string) => (() => boolean) | undefined,
+) {
+  return (channel: string): (() => boolean) | undefined => {
+    if (!skillhubWriteChannels.has(channel)) return captureOtherScope(channel);
+    const owner = activeOwnerScopeKey();
+    return () => owner === activeOwnerScopeKey() && canPublish();
+  };
 }

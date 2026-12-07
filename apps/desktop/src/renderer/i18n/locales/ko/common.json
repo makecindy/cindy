@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "잔액",
+      "allowanceCredits": "{{remaining}} / {{total}} 크레딧",
+      "allowanceTokens": "{{remaining}} / {{total}} 토큰",
       "quotaCaption": "남은 할당량",
       "apiKey": "API Key",
       "subscription": "구독",
@@ -16926,6 +16928,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "이 창에서는 제어권을 되찾을 수 없습니다.",
+      "desktopOnly": "작업 인수 및 반환은 데스크톱 모드에서 사용할 수 있습니다.",
+      "bindingUnavailable": "인수 상태를 일시적으로 확인할 수 없습니다.",
       "remoteUser": "원격 사용자",
       "channels": {
         "feishu": "Feishu"
@@ -23321,7 +23326,10 @@
       "emptyRepo": "이 저장소에는 아직 커밋이 없어 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "{{project}}의 {{branch}}에서 직접 수정합니다",
-      "loadFailed": "프로젝트 디렉터리를 읽지 못했습니다."
+      "loadFailed": "프로젝트 디렉터리를 읽지 못했습니다.",
+      "remoteUnsupported": "원격 컴퓨터의 Worker 프로젝트 설정 지원 여부를 확인하지 못했습니다. Worker는 생성되지 않았습니다.",
+      "fallbackDefault": "Lead의 기본 디렉터리에서 Worker를 생성할 수 있습니다.",
+      "useDefault": "Lead 기본 디렉터리 사용"
     },
     "editWorker": {
       "title": "Worker 편집",

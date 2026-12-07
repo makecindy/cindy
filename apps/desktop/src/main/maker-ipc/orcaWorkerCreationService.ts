@@ -1,7 +1,7 @@
 import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type WorkerDefaultsResolution } from './orcaWorkerDefaults';
 import type { OrcaRemoteWorkerCompanionSummary } from '@cindy/device-link';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
-import type { WorkerWorktreeRequest, WorkerOwnedWorktree, WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerWorktreeRequest, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
@@ -1417,12 +1417,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       if (params.workingDir !== undefined) {
         const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
         if (!requested || requested.length > 4096 || requested.includes('\0') || !path.isAbsolute(requested)) {
-          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid };
         }
         try {
           pluginWorkingDir = await deps.resolveWorkerWorkingDir(requested, lead);
         } catch {
-          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
         }
       }
       // worktree 与内置 Worker 同一套(Lead 在本机项目里时由 finishWorkerCreation 检出)。
@@ -1544,12 +1544,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
       const paths = lead.remoteHostId ? path.posix : path;
       if (!requested || requested.length > 4096 || requested.includes('\0') || !paths.isAbsolute(requested)) {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid };
       }
       try {
         workingDir = await deps.resolveWorkerWorkingDir(requested, lead);
       } catch {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
       }
     }
 
@@ -1941,7 +1941,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           try {
             workingDir = await deps.resolveWorkerWorkingDir(workingDir, workerLead);
           } catch {
-            return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+            return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
           }
           ownedWorktree = deps.getWorkerWorktree!(workerSessionId);
           if (!ownedWorktree) throw new Error('Worker worktree ownership metadata is unavailable');

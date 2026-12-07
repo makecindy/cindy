@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "餘額",
+      "allowanceCredits": "{{remaining}} / {{total}} 點數",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期剩餘配額",
       "apiKey": "API Key",
       "subscription": "訂閱",
@@ -16926,6 +16928,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此視窗暫不支援收回接管。",
+      "desktopOnly": "任務接管與收回僅在桌面執行模式可用。",
+      "bindingUnavailable": "暫時無法取得接管狀態。",
       "remoteUser": "遠端使用者",
       "channels": {
         "feishu": "飛書"
@@ -23321,7 +23326,10 @@
       "emptyRepo": "儲存庫還沒有任何提交，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "detachedHead": "分離 HEAD · {{sha}}",
       "directDetached": "將直接在 {{project}} 的 {{branch}} 上修改",
-      "loadFailed": "無法讀取專案目錄。"
+      "loadFailed": "無法讀取專案目錄。",
+      "remoteUnsupported": "未能確認遠端電腦支援 Worker 專案設定，本次未建立 Worker。",
+      "fallbackDefault": "仍可使用 Lead 的預設目錄建立 Worker。",
+      "useDefault": "改用 Lead 預設目錄"
     },
     "editWorker": {
       "title": "編輯 Worker",

@@ -1843,6 +1843,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} créditos",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Cuota restante",
       "apiKey": "Clave API",
       "subscription": "Suscripción",
@@ -17154,6 +17156,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "No se puede recuperar el control desde esta ventana.",
+      "desktopOnly": "Puedes tomar y recuperar el control de tareas en modo de escritorio.",
+      "bindingUnavailable": "El estado de control no está disponible temporalmente.",
       "remoteUser": "Usuario remoto",
       "channels": {
         "feishu": "FeiShu"
@@ -23714,7 +23719,10 @@
       "emptyRepo": "Este repositorio aún no tiene commits, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "detachedHead": "HEAD separado · {{sha}}",
       "directDetached": "Los cambios se harán directamente en {{project}} en {{branch}}",
-      "loadFailed": "No se pudo leer el directorio del proyecto."
+      "loadFailed": "No se pudo leer el directorio del proyecto.",
+      "remoteUnsupported": "No se pudo confirmar que el ordenador remoto admita proyectos de Worker. No se creó ningún Worker.",
+      "fallbackDefault": "Puedes crear el Worker en el directorio predeterminado del Lead.",
+      "useDefault": "Usar el directorio predeterminado del Lead"
     },
     "editWorker": {
       "title": "Editar Worker",

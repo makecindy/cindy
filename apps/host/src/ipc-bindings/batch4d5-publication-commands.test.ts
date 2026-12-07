@@ -14,6 +14,7 @@ import test, { type TestContext } from 'node:test';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { SKILLHUB_IPC } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { IM_BINDING_LIST, isImBindingReadChannel } from '../../../desktop/src/shared/imClientControl.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -28,7 +29,7 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
-import { captureSkillhubWriteReplyScope } from './skillhub-reply-scope.ts';
+import { withSkillhubWriteReplyScope } from './skillhub-reply-scope.ts';
 
 const name = 'fixture';
 const authorId = 'fixture-author';
@@ -155,7 +156,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   const token = 'fixture-loopback-token';
   const route = createSkillhubHostIpcRoute({
     instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
-    captureReplyScope: channel => captureSkillhubWriteReplyScope(channel, () => canPublish),
+    captureReplyScope: withSkillhubWriteReplyScope(() => canPublish, () => undefined),
     entries: SKILLHUB_IPC, bindings, assertWritable,
   });
   const baseUrl = await listen(t, createHostServer({
@@ -413,6 +414,26 @@ test('a committed visibility reply is withheld if the publishing authorization i
   assert.equal((await command).code, 'OWNER_CHANGED');
   assert.equal(f.replies.at(-1)?.status, 409);
   assert.equal(f.requests.length, 1);
+});
+
+test('IM read and SkillHub write replies keep their own scope checks', async t => {
+  const f = await fixture(t);
+  let publishAllowed = true;
+  let imBindingCurrent = true;
+  const captureScope = withSkillhubWriteReplyScope(() => publishAllowed,
+    channel => isImBindingReadChannel(channel) ? () => imBindingCurrent : undefined);
+  const im = captureScope(IM_BINDING_LIST);
+  const skillhub = captureScope(visibilityChannel);
+  assert.ok(im && skillhub);
+  publishAllowed = false;
+  assert.equal(im(), true);
+  assert.equal(skillhub(), false);
+  publishAllowed = true;
+  imBindingCurrent = false;
+  assert.equal(im(), false);
+  assert.equal(skillhub(), true);
+  f.switchOwner();
+  assert.equal(skillhub(), false);
 });
 
 for (const channel of [deleteChannel, visibilityChannel] as const) test(channel + ' explicitly settles a matching parent Host receipt', async t => {

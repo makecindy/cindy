@@ -19,7 +19,9 @@ import {
 } from '@cindy/device-link';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { toast } from '@/lib/toast';
+import { remoteWorkerProjectFailure } from './collaborationErrors';
 import type { WorkerWorktreeRequest } from '../../../shared/orca-worker-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -247,6 +249,8 @@ export interface CreateWorkerPopoverProps {
   requireWorkerPermissionModeSupport?: boolean;
   /** 允许把 Worker 放到同账号另一台电脑运行(SSH Lead 除外)。 */
   executionDevicesEnabled?: boolean;
+  /** Lead 所在电脑已解析；草稿没有 leadSessionId，不提供项目选择。 */
+  projectSelectionEnabled?: boolean;
   /**
    * Lead 的 Agent 所在电脑(远程供应商)：string = 那台电脑或分享，null / 缺省 = 任务所在电脑。
    * Worker 默认跟它，模型目录也先按它读(主进程不指定位置时同样让 Worker 跟 Lead)。
@@ -314,6 +318,7 @@ function CreateWorkerPopoverForm({
   sshRemote,
   requireWorkerPermissionModeSupport = false,
   executionDevicesEnabled = false,
+  projectSelectionEnabled = true,
   leadAgentDeviceId,
   actualLeadAgentDeviceId,
   remoteAgentDevices,
@@ -432,9 +437,6 @@ function CreateWorkerPopoverForm({
     : executionDeviceId
       ? executionAgentDevices?.deviceId === executionDeviceId ? executionAgentDevices.devices : []
       : remoteAgentDevices;
-  const localProjectEnabled =
-    !!leadSessionId && !leadDeviceId && !sshRemote && !executionDeviceId && !isSidebarWindow();
-  const project = useWorkerProjectSelection(open, leadSessionId, localProjectEnabled);
   const companionPickerEnabled = !leadDeviceId && !sshRemote;
   useEffect(() => {
     if (!open || !companionPickerEnabled || hasLoadedBotProfiles()) return;
@@ -591,6 +593,18 @@ function CreateWorkerPopoverForm({
   // 不跟着模型目录换到 Agent 所在电脑。这两位是整台电脑的协议位，用那台一定注册的 Claude Code
   // 读(Worker 选的 Agent 可能只装在 Agent 所在电脑上，按它读会读不到)。
   const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
+  const leadComputer = useDeviceLinkDeviceList()?.find(device => device.deviceId === leadDeviceId);
+  const projectTargetEnabled = projectSelectionEnabled && !!leadSessionId
+    && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
+  const projectEnabled = projectTargetEnabled && (!leadDeviceId
+    || (!hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerProject === true));
+  const project = useWorkerProjectSelection(open, leadSessionId, projectEnabled, {
+    deviceId: leadDeviceId,
+    active: projectTargetEnabled,
+    windows: leadComputer?.platform === 'win32',
+  });
+  // If a selected project loses its host capability, don't silently create in a different directory.
+  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && !projectEnabled && project.explicitSelection;
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
@@ -1815,7 +1829,7 @@ function CreateWorkerPopoverForm({
   const canCreate =
     !resettingPermission &&
     (!selectedBotKey || !!selectedCompanion) &&
-    (!localProjectEnabled || project.ready) &&
+    (!projectEnabled || project.ready) && !projectCapabilityBlocked &&
     !isSubmitting &&
     companionGoalSatisfied &&
     activeRole.length >= 1 &&
@@ -1912,6 +1926,20 @@ function CreateWorkerPopoverForm({
       }
     }
     setIsSubmitting(true);
+    const submitWorker = async (form: CreateWorkerForm) => {
+      try {
+        await onCreate(form);
+      } catch (error) {
+        const failure = leadDeviceId && projectEnabled && remoteWorkerProjectFailure(error, form);
+        if (!failure) throw error;
+        if (failure === 'directory') {
+          toast.error(t('orca.createWorker.errors.dirRejected', { device: leadComputer?.name || t('orca.createWorker.leadComputer') }));
+          await project.refreshRejectedDirectory();
+        } else {
+          toast.error(t('newChat.checkout.errors.missing'));
+        }
+      }
+    };
     const starterTaskKey = workerStarterTaskKey(activeRole);
     const rememberedTask =
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
@@ -2049,8 +2077,8 @@ function CreateWorkerPopoverForm({
           : undefined;
       persistSubmittedMemory(rememberedPluginRoute);
       try {
-        await onCreate({
-          ...(localProjectEnabled ? project.fields : {}),
+        await submitWorker({
+          ...(projectEnabled ? project.fields : {}),
           role: activeRole,
           ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
           ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
@@ -2117,8 +2145,8 @@ function CreateWorkerPopoverForm({
         : (submitEffortMeta?.defaultEffort ?? undefined);
     try {
       const deferModelToCompanion = usingCompanionDefaults;
-      await onCreate({
-        ...(localProjectEnabled ? project.fields : {}),
+      await submitWorker({
+        ...(projectEnabled ? project.fields : {}),
         role: activeRole,
         ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
         agent,
@@ -2152,9 +2180,10 @@ function CreateWorkerPopoverForm({
     activePluginEngine,
     attachedSourceRoute,
     customModelGroup,
-    localProjectEnabled,
+    projectEnabled,
     modelGroupsAllowed,
     project.fields,
+    project.refreshRejectedDirectory,
     canCreate,
     prefs,
     modelSelectionScope,
@@ -2184,6 +2213,7 @@ function CreateWorkerPopoverForm({
     dataOwnerId,
     t,
     leadDeviceId,
+    leadComputer?.name,
     remoteRoles,
     selectedCompanion,
     usingCompanionDefaults,
@@ -2228,15 +2258,15 @@ function CreateWorkerPopoverForm({
       }
     }
   };
-  const hasMoreSettings = localProjectEnabled || executionDevices.length > 0;
+  const hasMoreSettings = projectEnabled || executionDevices.length > 0;
   // 需要用户处理的问题(项目目录读不到 / 已不存在、其他电脑上的目录无效)不能藏在收起的分区里。
   const moreSettingsNeedsAttention =
-    (localProjectEnabled
+    (projectEnabled
       && (project.failed === true || (!!project.context && !project.context.selected.exists)))
     || remoteDirInvalid || executionDeviceUnavailable;
   const moreSettingsExpanded = moreSettingsOpen || moreSettingsNeedsAttention;
   const moreSettingsSummary = [
-    localProjectEnabled && project.context
+    projectEnabled && project.context
       ? project.sameProject
         ? t('orca.workerProject.current')
         : workerProjectName(project.context)
@@ -2694,6 +2724,11 @@ function CreateWorkerPopoverForm({
           className="-mt-2 mb-4"
         />
         {permissionResetError && <ErrorNotice message={t(permissionResetError)} />}
+        {projectCapabilityBlocked && <ErrorNotice
+          role="status"
+          message={t('orca.workerProject.remoteUnsupported')}
+          actions={<Button size="sm" variant="secondary" tone="quiet" onClick={project.useDefault}>{t('orca.workerProject.useDefault')}</Button>}
+        />}
         {!restoredPluginEngineUnavailable && !restoredModelGroupUnavailable && !activePluginEngine && !customModelGroup && !pluginEngineLoading && !customModelGroupLoading && noAvailableLocalModels ? (
           <p className="-mt-2 mb-4 text-12 leading-snug text-[var(--error-fg)]" role="status">
             {t('orca.createWorker.noAvailableModels', {
@@ -2749,7 +2784,11 @@ function CreateWorkerPopoverForm({
             </button>
             {moreSettingsExpanded ? (
               <div id={moreSettingsId} className="pl-5 pt-2">
-                {localProjectEnabled && <WorkerProjectField selection={project} disabled={isSubmitting} />}
+                {projectEnabled && <WorkerProjectField
+                  selection={project}
+                  disabled={isSubmitting}
+                  remoteDevice={leadDeviceId ? { deviceId: leadDeviceId, deviceName: leadComputer?.name ?? leadDeviceId } : undefined}
+                />}
 
                 {/* 工作电脑与 Agent 所在电脑独立选择。 */}
                 {executionDevices.length > 0 ? (
