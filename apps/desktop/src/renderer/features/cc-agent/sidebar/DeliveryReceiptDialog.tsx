@@ -180,7 +180,6 @@ export function DeliveryReceiptDialog({
       .then(async (next) => {
         if (disposed) return;
         setSession(next);
-        // 另一台电脑或 SSH 工作区的记录不在本机。不拿本机空结果冒充这次结果。
         if (next.deviceLinkDeviceId || next.remoteHostId) {
           setFailed(true);
           return;

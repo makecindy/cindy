@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：buildDeliveryReceipt。收据里看得到改动文件和失败命令的退出码；只有对话时三段清单都不出现；PR/CI 读不到是 unknown 不是 passed；preview/tmp 不进产出。
- * - Bug／规则依据：交付收据最小验收（不把未知写成通过，不把预览和临时文件当成品）。
- * - 现有覆盖缺口：botDeliverable 只判断单个文件，不管命令退出码、空清单和 CI 读失败。
- * - 最小失败输入：一条失败命令加一个改动文件；零文件消息；checks 缺失；preview 与 tmp 路径。
- * - tier：unit。纯函数，无 IO。
- */
 import { describe, expect, it } from 'vitest';
 import {
   buildDeliveryReceipt,

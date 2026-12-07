@@ -26,13 +26,11 @@ export function buildSessionDeepLink(sessionId: string, opts?: SessionDeepLinkOp
   return buildTaskDeepLink(sessionId, opts?.deviceId);
 }
 
-/** Same session link, plus `receipt=1` so opening it can show this task's receipt. */
 export function buildDeliveryReceiptDeepLink(sessionId: string, opts?: SessionDeepLinkOptions): string {
   const base = buildSessionDeepLink(sessionId, opts);
   return `${base}${base.includes('?') ? '&' : '?'}receipt=1`;
 }
 
-/** 带消息锚点的会话深链:点击后跳到会话内指定消息(clientId 语义,跨设备稳定)。 */
 export function buildSessionMessageDeepLink(
   sessionId: string,
   messageClientId: string,
@@ -89,7 +87,6 @@ export interface SessionDeepLinkTarget {
   sessionId: string;
   messageClientId: string | null;
   deviceId: string | null;
-  /** Present only when the link asks to open this task's delivery receipt. */
   receipt?: true;
 }
 

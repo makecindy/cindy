@@ -2,7 +2,6 @@ type DeliveryReceiptListener = (sessionId: string) => void;
 
 const listeners = new Set<DeliveryReceiptListener>();
 
-/** Ask the single receipt host to open this task. Safe to call before the host mounts. */
 let pendingSessionId: string | null = null;
 
 export function requestOpenDeliveryReceipt(sessionId: string): void {

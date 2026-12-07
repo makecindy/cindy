@@ -314,8 +314,6 @@ export class PrStatusService {
       }
       const backoffReason = !refresh ? this.activeForbiddenBackoffReason(key, now) : null;
       if (backoffReason) {
-        // 侧栏可以先用过期缓存。要求新鲜结果的读取不能把限流前的「通过」固定下来，
-        // 也不为了绕过退避再打一次 GitHub。
         if (!waitForFresh && cached && cached.staleUntil > now) {
           this.touchCache(key, cached);
           planned.push({ kind: 'hit', result: cached.result });

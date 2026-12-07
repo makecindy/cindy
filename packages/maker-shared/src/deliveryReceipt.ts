@@ -1,7 +1,3 @@
-/**
- * 一个任务的只读交付收据。只投影既有读结果，不落库、不把「这一轮结束」写成已完成。
- * 命令成败与 apps/desktop agentHandoff 的 extractCommandOutcome 共用 judgeCommandOutcome。
- */
 import { isBotDeliverableFile, type BotDeliverableFile } from './botDeliverable.js';
 import { describeToolUse } from './toolUseDescriptor.js';
 import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from './toolResultCompaction.js';
@@ -11,7 +7,6 @@ export const DELIVERY_RECEIPT_OUTPUT_CAP = 10;
 export const DELIVERY_RECEIPT_COMMAND_CAP = 3;
 export const DELIVERY_RECEIPT_MESSAGE_LIMIT = 100;
 
-/** 读满一页消息时，更早的命令可能没进这一页。不能据此说这次只有对话。 */
 export function receiptMessagesMayBeTruncated(
   count: number,
   limit = DELIVERY_RECEIPT_MESSAGE_LIMIT,
@@ -20,7 +15,6 @@ export function receiptMessagesMayBeTruncated(
 }
 const COMMAND_LINE_CAP = 120;
 
-/** 与 agentHandoff 的命令工具名同一份，不另放宽。 */
 export const DELIVERY_COMMAND_TOOL_NAMES = new Set([
   'Bash',
   'shell',
@@ -50,7 +44,6 @@ export interface DeliveryReceiptCommandMessage {
 export interface ReceiptChangeSetInput {
   createdAt: number;
   cwd?: string | null;
-  /** undone 的变更集不再描述当前工作区。 */
   workspaceState?: string | null;
   state?: string | null;
   incompleteReasons?: readonly unknown[];
@@ -62,10 +55,6 @@ export interface ReceiptChangeSetInput {
   }>;
 }
 
-/**
- * 只从仍生效的变更集累计截断和遗漏。已撤销的轮次即使清单被截断，
- * 也不能把后面仍然有效的成品清掉，或在改动列表里多报「还有 N 项」。
- */
 export function projectReceiptChangeSets(sets: readonly ReceiptChangeSetInput[]): {
   changedFiles: DeliveryReceiptFileInput[];
   unlistedChangeCount: number;
@@ -105,14 +94,8 @@ export interface DeliveryReceiptFileInput {
   status?: string;
   name?: string;
   artifact?: unknown;
-  /** 改名前的路径。只有 status 为 renamed 时使用。 */
   oldPath?: string | null;
-  /** 这条记录所属变更集的工作目录。相对路径只按它解析一次。 */
   cwd?: string | null;
-  /**
-   * false 表示这条记录所属的变更已经撤销，不再描述当前工作区。
-   * 省略表示仍然生效。
-   */
   applied?: boolean;
 }
 
@@ -126,7 +109,6 @@ export interface DeliveryReceiptChecks {
 
 export interface DeliveryReceiptPullRequest {
   url: string | null;
-  /** ok = 状态读到了；unknown = 没读到。读不到不能当成通过。 */
   status: 'ok' | 'unknown';
   checks?: DeliveryReceiptChecks | null;
 }
@@ -142,19 +124,16 @@ export type DeliveryReceiptCi = 'unknown' | 'none' | 'passed' | 'failed' | 'pend
 export interface DeliveryReceiptSection<T> {
   items: T[];
   omitted: number;
-  /** false 时界面不渲染这一段，避免空表格。 */
   shown: boolean;
 }
 
 export interface DeliveryReceiptChangeItem {
   path: string;
-  /** false 时这个路径已经删除或被改名走，只作为改动记下来，不再提供打开。 */
   openable: boolean;
 }
 
 export interface DeliveryReceipt {
   title: string;
-  /** get_task_digest 的 phase。finished 只表示这一轮结束。 */
   phase: string;
   workingDir: string | null;
   branch: string | null;
@@ -169,28 +148,17 @@ export interface DeliveryReceipt {
 
 export interface DeliveryReceiptInput {
   title: string;
-  /** 活动快照的 phase；null 时收据写 idle，不猜成完成。 */
   phase?: string | null;
   interactionKind?: string | null;
   workflowWaitingOn?: string | null;
   workingDir?: string | null;
   branch?: string | null;
   changedFiles?: DeliveryReceiptFileInput[];
-  /** 清单被上限截掉、调用方知道还有多少项时传入。 */
   unlistedChangeCount?: number;
-  /** 按时间从旧到新。命令结果走 judgeCommandOutcome。 */
   messages?: DeliveryReceiptCommandMessage[];
   pullRequests?: DeliveryReceiptPullRequest[];
-  /** 关联列表没读到。不能当成没有 PR，也不能把 CI 写成通过或未跑。 */
   pullRequestsUnavailable?: boolean;
-  /**
-   * 变更集标明采集不完整（例如敏感文件没有内容）。
-   * 不能因此写成「这次没有改动文件」。
-   */
   captureIncomplete?: boolean;
-  /**
-   * 文件清单被截断。看不全删除记录时，不能断言成品还在。
-   */
   fileHistoryTruncated?: boolean;
 }
 
@@ -198,16 +166,11 @@ function isWindowsShaped(filePath: string): boolean {
   return filePath.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(filePath);
 }
 
-/** Windows 工作区不区分大小写。展示仍用记录里的原写法。 */
 function fileIdentity(filePath: string): string {
   if (!isWindowsShaped(filePath)) return filePath;
   return filePath.replace(/\//g, '\\').toLowerCase();
 }
 
-/**
- * 绝对路径保持原样，重复调用不改变结果。相对路径按记录自己的工作目录拼接。
- * 不使用 node:path：这份投影会进 Renderer。
- */
 export function resolveDeliveryReceiptPath(filePath: string, base: string | null | undefined): string {
   if (!filePath) return filePath;
   const root = base?.trim() ? base : null;
@@ -235,7 +198,6 @@ export function judgeCommandOutcome(input: {
   const text = input.text ?? '';
   const exitMatch = text.match(/(?:^|\n)\s*(?:process\s+)?exit(?:ed)?(?:\s+with)?(?:\s+code)?[:\s]+(-?\d+)/i);
   if (exitMatch) return `exit ${exitMatch[1]}`;
-  // 落库把 isError 编成整段文本的这层包裹，对象上的字段会丢掉。只认整段，避免命令输出里偶然出现这个词。
   if (text.startsWith('<tool_use_error>') && text.endsWith('</tool_use_error>')) return 'failed';
   const countedFailures = text.match(/\b(\d+)\s+tests?\s+failed\b/i);
   if (countedFailures) {
@@ -253,10 +215,6 @@ export function isFailedCommandOutcome(outcome: string | undefined): boolean {
   return true;
 }
 
-/**
- * 与 get_task_digest 的 fallbackDigestPhase 同一方向：completed 只变成 finished，
- * 不表示目标已经完成。
- */
 export function deliveryReceiptPhase(activity: {
   phase?: string | null;
   interactionKind?: string | null;
@@ -333,7 +291,6 @@ function persistedFailureDiagnostics(content: string): { isError?: boolean } | u
 function commandOutcomeOf(content: unknown): string | undefined {
   const compacted = parseToolResultCompactionMarker(content);
   if (compacted) return judgeCommandOutcome({ isError: compacted.diagnostics?.isError });
-  // 字符串是命令输出本身。只认整段失败包裹和截断诊断脚注，不解析普通 JSON 输出。
   if (typeof content === 'string') {
     return judgeCommandOutcome({
       isError: persistedFailureDiagnostics(content)?.isError,
@@ -342,8 +299,6 @@ function commandOutcomeOf(content: unknown): string | undefined {
   }
   const record = asRecord(content);
   if (!record) return undefined;
-  // 数据库会把原样保存的 JSON 输出解析成对象。exitCode / isError 因此不能当成进程结果。
-  // 只有宿主写下的 diagnostics 才是失败事实。
   const diagnostics = asRecord(record.diagnostics);
   if (!diagnostics) return undefined;
   return judgeCommandOutcome({ isError: diagnostics.isError });
@@ -356,7 +311,6 @@ function commandField(raw: unknown): string {
 }
 
 function commandTextOf(input: Record<string, unknown>): string {
-  // 导入的 Codex exec_command 把命令记在 cmd，不是 command。
   return commandField(input.command) || commandField(input.cmd);
 }
 
