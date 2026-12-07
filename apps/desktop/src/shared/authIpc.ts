@@ -48,7 +48,11 @@ export type DesktopQrHandoffStateResult =
 export type DesktopQrHandoffDecisionResult = { success: true } | { success: false; code: string };
 
 /** In-memory presentation metadata; never a persisted cooldown or retry budget. */
-export type DesktopLoginState = (AuthFlowState | { step: 'entry' }) & { retryAt?: number; httpStatus?: number };
+export type DesktopLoginState = (AuthFlowState | { step: 'entry' }) & {
+  retryAt?: number;
+  httpStatus?: number;
+  canRetrySavedLogin?: boolean;
+};
 
 export type DesktopLoginActionResult =
   | { success: true; state: DesktopLoginState }
