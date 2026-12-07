@@ -40,6 +40,7 @@ import {
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { getSplitSessionIds, useSplitGroup } from '@/features/cc-agent/splitGroupStore';
+import { useGuardedSessionNavigate } from '@/features/cc-agent/embeddedSessionNavigation';
 import { LayoutRoot } from '@/layout/LayoutRoot';
 import { PanelDragController } from '@/layout/PanelDragController';
 import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
@@ -554,8 +555,12 @@ export function MainLayout() {
     onOpenVersion: openVersionNotice,
   } = useUpdateNotice({ disableAutoFetch: isSecondaryWindow() });
   const legalTermsGateBlocking = useLegalTermsGateBlocking();
-  const navigate = useNavigate();
+  const navigateWithoutPreviewGuard = useNavigate();
   const location = useLocation();
+  const navigateFromDocument = useGuardedSessionNavigate({ pathname: location.pathname });
+  const navigate = matchPath('/cc-agent/files/:sessionId', location.pathname)
+    ? navigateFromDocument
+    : navigateWithoutPreviewGuard;
   const { t } = useTranslation();
 
   useEffect(() => {

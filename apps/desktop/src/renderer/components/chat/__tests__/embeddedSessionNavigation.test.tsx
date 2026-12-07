@@ -104,6 +104,7 @@ vi.mock('@/lib/orcaSessionIdentity', () => ({
 import {
   isInteractiveSessionNavigationMode,
   SessionNavigationModeProvider,
+  useGuardedSessionNavigate,
   useSidebarTargetSessionId,
 } from '@/features/cc-agent/embeddedSessionNavigation';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
@@ -782,6 +783,39 @@ describe('sidebar-embedded session navigation boundary', () => {
     } finally {
       window.location.hash = '';
       window.history.pushState({}, '', '/');
+    }
+  });
+
+  it.each([false, true])('guards file-mode departure even when the target is a split pane: %s', (passView) => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/files/document-task?file=diagram.png';
+    mocks.splitPanes = [{ sessionId: 'session-d' }];
+    mocks.focusAnnotationPreviewForHost.mockImplementation((hostId) => hostId === 'document-task');
+    function NavigationButtons() {
+      const navigate = useGuardedSessionNavigate(
+        passView ? { pathname: '/cc-agent/files/document-task', sessionId: 'document-task' } : undefined,
+      );
+      return (
+        <>
+          <button type="button" onClick={() => navigate('/cc-agent/new')}>New task</button>
+          <button type="button" onClick={() => navigate('/cc-agent/session-d')}>Pinned task</button>
+        </>
+      );
+    }
+    try {
+      render(<NavigationButtons />);
+      fireEvent.click(screen.getByRole('button', { name: 'New task' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Pinned task' }));
+      expect(mocks.focusAnnotationPreviewForHost.mock.calls).toEqual([
+        ['document-task'],
+        ['document-task'],
+      ]);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      mocks.focusAnnotationPreviewForHost.mockReturnValue(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Pinned task' }));
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d');
+    } finally {
+      window.history.replaceState({}, '', '/');
     }
   });
 

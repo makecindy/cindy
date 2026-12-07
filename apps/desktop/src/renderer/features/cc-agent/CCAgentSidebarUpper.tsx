@@ -41,7 +41,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useNavigate, useMatch, useLocation } from 'react-router-dom';
+import { useMatch, useLocation, type NavigateFunction } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -49,7 +49,6 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
 
 import { cn } from '@/lib/utils';
-import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
 import { toast } from '@/lib/toast';
@@ -201,8 +200,8 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { getSessionRouteOwnerId, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
-import { getSplitPanes, splitGroupStore } from './splitGroupStore';
+import { isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { useGuardedSessionNavigate } from './embeddedSessionNavigation';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
@@ -756,20 +755,11 @@ export function CCAgentSidebarUpper() {
     }
     return next;
   }, [scheduleSessionIndex, remoteScheduleIndex]);
-  const navigate = useNavigate();
-  const guardedNavigate = useStableCallback((...args: unknown[]) => {
-    const route = args[0];
-    const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
-    const retainedInSplitPane = targetSessionId
-      ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
-          (pane) => pane.sessionId === targetSessionId,
-        )
-      : false;
-    if (!retainedInSplitPane && focusAnnotationPreviewForHost(activeSessionId ?? null)) return;
-    (navigate as unknown as (...args: unknown[]) => void)(...args);
-  }) as ReturnType<typeof useNavigate>;
-
-  const { search } = useLocation();
+  const { pathname, search } = useLocation();
+  const guardedNavigate = useGuardedSessionNavigate({
+    pathname,
+    sessionId: viewedSessionId ?? viewedBotSessionId,
+  });
   const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
   const filesSession = useMemo(
     () => resolveDocModeFilesSession(allSessionsForAttention, filesSessionId, remoteProjectSessions, filesDeviceId),
@@ -1019,7 +1009,7 @@ interface ExpandedProps {
   allSessionsForAttention: Session[];
   allSessionsForNotification: Session[];
   remoteSessionsForNotification: Session[];
-  navigate: ReturnType<typeof useNavigate>;
+  navigate: NavigateFunction;
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
@@ -3978,7 +3968,7 @@ function ExpandedView({
 }
 
 interface CollapsedProps {
-  navigate: ReturnType<typeof useNavigate>;
+  navigate: NavigateFunction;
   allSearchProjects: ProjectNode[];
   pinnedSearchSessions: readonly Session[];
   searchableSessionIds: string[];

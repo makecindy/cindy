@@ -2914,6 +2914,86 @@ it('closes after a busy send when close supersedes a host retarget', async () =>
   }
 });
 
+it.each(['chat cache', 'draft writer'] as const)(
+  'honors Close over retargeting while a confirmation save uses the %s',
+  async (saveMethod) => {
+    const original = 'https://example.test/leave-save-original.png';
+    const next = 'https://example.test/leave-save-next.png';
+    let finishSave: (() => void) | undefined;
+    const persist = vi.fn(() => new Promise<{
+      name: string;
+      ext: string;
+      size: number;
+      mimeType: string;
+      url: string;
+    }>((resolve) => {
+      finishSave = () => resolve({
+        name: 'leave-save-original.png',
+        ext: '.png',
+        size: 1,
+        mimeType: 'image/png',
+        url: original,
+      });
+    }));
+    const annotationEdit = saveMethod === 'draft writer'
+      ? { onSave: async () => { await persist(); } }
+      : undefined;
+    const onClose = vi.fn();
+    const restoreSource = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { cacheMediaForSession: persist },
+    });
+    function Host() {
+      const [source, setSource] = useState<string | null>(original);
+      return (
+        <ConfirmDialogProvider>
+          <button type="button" onClick={() => setSource(next)}>Open next image</button>
+          <ChatSessionFileProvider value={{ sessionId: 'leave-save-task', workingDir: '/repo', origin: { kind: 'local' } }}>
+            {source && (
+              <ImageLightbox
+                src={source}
+                onClose={() => { onClose(); setSource(null); }}
+                annotationEdit={annotationEdit}
+                onSourceChangeCancelled={(displayed) => {
+                  restoreSource(displayed.src);
+                  setSource(displayed.src);
+                }}
+              />
+            )}
+          </ChatSessionFileProvider>
+        </ConfirmDialogProvider>
+      );
+    }
+    try {
+      render(<Host />);
+      loadImage(lightboxImage());
+      openAnnotate();
+      drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Open next image' }));
+      });
+      const dialog = await screen.findByRole('alertdialog');
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: label('chat.media.annotateSave') }));
+      });
+      await waitFor(() => expect(persist).toHaveBeenCalledOnce());
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(lightboxImage().getAttribute('src')).toBe(original);
+      await act(async () => finishSave?.());
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(restoreSource).toHaveBeenCalledWith(original);
+      expect(document.querySelector('[data-preview-window-mode]')).toBeNull();
+      expect(persist).toHaveBeenCalledOnce();
+    } finally {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    }
+  },
+);
+
 it('flushes live composer text before publishing a cached image', async () => {
   const SESSION = 'flush-image-send';
   const HTTP_SRC = 'https://example.test/flush-composer.png';

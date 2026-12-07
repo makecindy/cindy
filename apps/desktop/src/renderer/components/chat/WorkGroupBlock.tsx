@@ -138,7 +138,7 @@ export interface WorkGroupBlockProps {
   summary?: boolean;
   openTail?: number;
   expandRequestKey?: string;
-  onExpandSummary?: () => void;
+  onExpandSummary?: () => boolean;
   onJumpToMessage?: (clientId: string) => void;
   highlightClientId?: string | null;
 }
@@ -423,7 +423,7 @@ function ExpandedWorkGroupChild({
   timeline?: ReadonlyMap<string, WorkTimelineNode>;
   compact?: boolean;
   pluginUi: WorkGroupBlockProps['pluginUi'];
-  onExpandSummary?: () => void;
+  onExpandSummary?: () => boolean;
   expandRequestKey?: string;
   highlightClientId?: string | null;
 }) {
@@ -1137,37 +1137,15 @@ function ActivityWorkGroupBlock({
     phaseKey?: string;
     collapseKey?: string;
   }>({});
-  const pendingRevealKey =
-    expandRequestKey !== undefined && appliedReveal.requestKey !== expandRequestKey
-      ? expandRequestKey
-      : phaseReveal !== undefined && appliedReveal.phaseKey !== phaseReveal.requestKey
-        ? phaseReveal.requestKey
-        : undefined;
-  const reveal = pendingRevealKey !== undefined;
-  const collapseKey = reveal && !rememberedExpanded ? pendingRevealKey : appliedReveal.collapseKey;
-  useLayoutEffect(() => {
-    if (!reveal) return;
-    setExpanded(true);
-    setAppliedReveal((applied) => ({
-      requestKey: expandRequestKey ?? applied.requestKey,
-      phaseKey: phaseReveal?.requestKey ?? applied.phaseKey,
-      collapseKey,
-    }));
-  }, [reveal, expandRequestKey, phaseReveal, collapseKey, setExpanded]);
   const liveHeadless = onExpandSummary !== undefined && isStreaming && !compact;
-  const expanded = liveHeadless
-    ? false
-    : reveal ||
-      (deferred?.setVisible ? rememberedExpanded : (deferred?.expanded ?? rememberedExpanded));
+  const storedExpanded = deferred?.setVisible
+    ? rememberedExpanded
+    : (deferred?.expanded ?? rememberedExpanded);
   const deferredRef = useRef(deferred);
   deferredRef.current = deferred;
   const hostLines = !compact && isStreaming ? deferred?.lines : undefined;
   const workLines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines), [hostLines]);
   const lineMode = workLines !== undefined;
-  useLayoutEffect(
-    () => deferredRef.current?.setVisible?.(expanded, !compact),
-    [deferred?.owner, deferred?.key, deferred?.livePreview, expanded, compact],
-  );
   const liveActivityPreview = useMemo(
     () => (!compact && isStreaming && !lineMode ? projectLiveWorkPreview(childItems, true) : null),
     [childItems, isStreaming, compact, lineMode],
@@ -1193,13 +1171,49 @@ function ActivityWorkGroupBlock({
     !isStreaming ||
     hasBeyondPreviewChild ||
     liveActivityPreview?.hasHidden === true;
+  const tailCount = summary ? Math.max(0, Math.min(openTail, childItems.length)) : 0;
+  const tailChangesMode = tailCount > 0 && isStreaming && !compact;
+  const hasLivePreview =
+    !compact && isStreaming && (workLines ? workLines.length > 0 : liveActivities.length > 0);
+  const pendingExternalReveal = appliedReveal.requestKey === expandRequestKey
+    ? undefined
+    : expandRequestKey;
+  const pendingPhaseReveal = appliedReveal.phaseKey === phaseReveal?.requestKey
+    ? undefined
+    : phaseReveal?.requestKey;
+  const externalRevealNeedsGuard =
+    pendingExternalReveal !== undefined && !liveHeadless && !storedExpanded && canToggle &&
+    (tailChangesMode || hasLivePreview);
+  const immediateReveal = (externalRevealNeedsGuard ? undefined : pendingExternalReveal) ?? pendingPhaseReveal;
+  const expanded = !liveHeadless && (storedExpanded || immediateReveal !== undefined);
   const effectiveExpanded = expanded && canToggle;
   const holdLines = effectiveExpanded && deferred?.awaitingDetails === true && !!workLines?.length;
-  const isLivePreviewVisible =
-    !compact &&
-    isStreaming &&
-    (!effectiveExpanded || holdLines) &&
-    (workLines ? workLines.length > 0 : liveActivities.length > 0);
+  const isLivePreviewVisible = hasLivePreview && (!effectiveExpanded || holdLines);
+  const blockDisclosureChange = useCallback((nextExpanded: boolean) => {
+    if (nextExpanded === effectiveExpanded) return false;
+    if (tailChangesMode && focusPersistentAnnotationPreviewForHost(blockId)) return true;
+    return (effectiveExpanded || isLivePreviewVisible) && focusAnnotationPreviewForHost(blockId);
+  }, [blockId, effectiveExpanded, isLivePreviewVisible, tailChangesMode]);
+  const collapseKey = !storedExpanded && immediateReveal !== undefined
+    ? immediateReveal
+    : appliedReveal.collapseKey;
+  useLayoutEffect(() => {
+    if (immediateReveal === undefined && pendingExternalReveal === undefined) return;
+    if (immediateReveal === undefined && blockDisclosureChange(true)) {
+      setAppliedReveal((applied) => ({ ...applied, requestKey: pendingExternalReveal }));
+      return;
+    }
+    setExpanded(true);
+    setAppliedReveal((applied) => ({
+      requestKey: pendingExternalReveal ?? applied.requestKey,
+      phaseKey: pendingPhaseReveal ?? applied.phaseKey,
+      collapseKey: storedExpanded ? applied.collapseKey : (immediateReveal ?? pendingExternalReveal),
+    }));
+  }, [blockDisclosureChange, immediateReveal, pendingExternalReveal, pendingPhaseReveal, setExpanded, storedExpanded]);
+  useLayoutEffect(
+    () => deferredRef.current?.setVisible?.(expanded, !compact),
+    [deferred?.owner, deferred?.key, deferred?.livePreview, expanded, compact],
+  );
   const activityProjection = useMemo(
     () =>
       effectiveExpanded || (!compact && !isStreaming)
@@ -1219,43 +1233,37 @@ function ActivityWorkGroupBlock({
   );
   const phases = useRhythmPhases(childItems, summary && !compact);
   const [brush, setBrush] = useState<RhythmBrush>();
-  const tailCount = summary ? Math.max(0, Math.min(openTail, childItems.length)) : 0;
   const foldedChildren =
     tailCount > 0 ? childItems.slice(0, childItems.length - tailCount) : childItems;
   const tailChildren = tailCount > 0 ? childItems.slice(childItems.length - tailCount) : [];
 
-  const tailModeChangesOnToggle = tailChildren.length > 0 && isStreaming && !compact;
   const onToggle = useCallback(() => {
-    const willUnmountLivePreview = !effectiveExpanded && isLivePreviewVisible;
-    if (tailModeChangesOnToggle && focusPersistentAnnotationPreviewForHost(blockId)) return;
-    if (
-      (effectiveExpanded || willUnmountLivePreview) &&
-      focusAnnotationPreviewForHost(blockId)
-    ) return;
+    if (blockDisclosureChange(!effectiveExpanded)) return false;
     if (deferred && !deferred.setVisible) {
       deferred.toggle();
-      return;
+    } else {
+      setExpanded((value) => !value);
     }
-    setExpanded((v) => !v);
-  }, [blockId, deferred, effectiveExpanded, isLivePreviewVisible, setExpanded, tailModeChangesOnToggle]);
+    return true;
+  }, [blockDisclosureChange, deferred, effectiveExpanded, setExpanded]);
   const onActivatePreview = useCallback(() => {
     if (!liveHeadless) {
       onToggle();
       return;
     }
+    if (!onExpandSummary()) return;
     if (deferred && !deferred.setVisible) {
       if (!deferred.expanded) deferred.toggle();
     } else {
       setExpanded(true);
     }
-    onExpandSummary();
   }, [deferred, liveHeadless, onExpandSummary, onToggle, setExpanded]);
 
   const onOpenPhase = useCallback(
     (phase: RhythmPhase | null) => {
       const target =
         phase ?? phases.find((candidate) => candidate.summary.firstFailure) ?? phases[0];
-      if (!target) return;
+      if (!target || blockDisclosureChange(true)) return;
       if (deferred && !deferred.setVisible && !deferred.expanded) deferred.toggle();
       setPhaseReveal((current) => ({
         key: target.key,
@@ -1264,7 +1272,7 @@ function ActivityWorkGroupBlock({
       const stepId = target.summary.firstFailure?.stepId ?? target.summary.firstStepId;
       if (stepId) onJumpToMessage?.(stepId);
     },
-    [deferred, onJumpToMessage, phases],
+    [blockDisclosureChange, deferred, onJumpToMessage, phases],
   );
   const onOpenFailure = useCallback(() => onOpenPhase(null), [onOpenPhase]);
   const overview = useMemo(() => {

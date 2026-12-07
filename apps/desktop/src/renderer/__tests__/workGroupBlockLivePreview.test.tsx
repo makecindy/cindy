@@ -337,6 +337,54 @@ describe('running work fold (P4-2)', () => {
     expect(fold.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
     expect(onJump).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['header', 'rhythm', 'requested reveal'] as const)(
+    'retains an annotated detail tail when opening a running summary through %s',
+    (entry) => {
+      vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+      const onJumpToMessage = vi.fn();
+      const props = {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        blockId: 'work:summary-reveal',
+        isStreaming: true,
+        summary: true,
+        openTail: 1,
+        onJumpToMessage,
+        childItems: [
+          group('older', 1000, [tools('older-tools', [mkTool('old-step')])]),
+          group('live-tail', 1000, [tools('tail-tools', [mkTool('live-step')])], true),
+        ],
+      };
+      const view = render(createElement(WorkGroupBlock, props));
+      const summary = view.container.querySelector('[data-work-summary]')!;
+      const tail = summary.querySelector('[data-work-group-headless]');
+      expect(tail).not.toBeNull();
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.tabIndex = -1;
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.previewHost = 'work:live-tail';
+      preview.dataset.previewAncestorHosts = JSON.stringify([props.blockId, 'work:live-tail']);
+      preview.dataset.previewPersistentNarration = props.blockId;
+      const open = (requestKey: string) => {
+        if (entry === 'header') fireEvent.click(summary.querySelector('button')!);
+        else if (entry === 'rhythm') fireEvent.click(summary.querySelector('.work-rhythm-cluster')!);
+        else view.rerender(createElement(WorkGroupBlock, { ...props, expandRequestKey: requestKey }));
+      };
+      try {
+        open('blocked');
+        expect(summary.querySelector('[data-work-group-headless]')).toBe(tail);
+        expect(document.activeElement).toBe(preview);
+        expect(onJumpToMessage).not.toHaveBeenCalled();
+        preview.remove();
+        open('new-request');
+        expect(summary.querySelector('[data-work-group-headless]')).toBeNull();
+        expect(summary.querySelector('button')?.getAttribute('aria-expanded')).toBe('true');
+        if (entry === 'rhythm') expect(onJumpToMessage).toHaveBeenCalledOnce();
+      } finally {
+        preview.remove();
+      }
+    },
+  );
 });
 
 describe('WorkGroupBlock — running latest-three preview', () => {

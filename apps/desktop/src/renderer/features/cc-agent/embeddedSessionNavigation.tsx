@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, type ReactNode } from 'react';
-import { useNavigate, type NavigateFunction } from 'react-router-dom';
+import { createContext, useContext, type ReactNode } from 'react';
+import { matchPath, useNavigate, type NavigateFunction } from 'react-router-dom';
 
 import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
 import { getSplitPanes, splitGroupStore } from './splitGroupStore';
 
@@ -78,31 +79,34 @@ function isSameSessionMessageJump(
   );
 }
 
-export function useGuardedSessionNavigate(): NavigateFunction {
+export function useGuardedSessionNavigate(view?: {
+  pathname: string;
+  sessionId?: string;
+}): NavigateFunction {
   const navigate = useNavigate();
-  return useCallback(
-    ((...args: Parameters<NavigateFunction>) => {
-      const route = args[0];
-      const options = (args as unknown[])[1];
-      const currentPath = window.location.hash
+  return useStableCallback(
+    ((...args: unknown[]) => {
+      const [route, options] = args;
+      const currentPath = view?.pathname ?? (window.location.hash
         ? window.location.hash.slice(1).split(/[?#]/, 1)[0]
-        : window.location.pathname;
-      const currentSessionId = getSessionRouteOwnerId(currentPath);
+        : window.location.pathname);
+      const documentMode = Boolean(matchPath('/cc-agent/files/:sessionId', currentPath));
+      const ownerPath = currentPath.replace(/^\/cc-agent\/(?:files|orca)\//i, '/cc-agent/').replace(/\/+$/, '');
+      const currentSessionId = view?.sessionId ?? getSessionRouteOwnerId(ownerPath);
       const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
-      const retainedInSplitPane = targetSessionId
+      const retainedInSplitPane = !documentMode && targetSessionId
         ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
             (pane) => pane.sessionId === targetSessionId,
           )
         : false;
-      const sameSessionMessageJump = isSameSessionMessageJump(route, currentPath, options);
+      const sameSessionMessageJump = !documentMode && isSameSessionMessageJump(route, currentPath, options);
       if (
         !sameSessionMessageJump &&
         !retainedInSplitPane &&
         focusAnnotationPreviewForHost(currentSessionId)
       ) return;
-      return (navigate as (...args: Parameters<NavigateFunction>) => ReturnType<NavigateFunction>)(...args);
+      return (navigate as (...args: unknown[]) => ReturnType<NavigateFunction>)(...args);
     }) as NavigateFunction,
-    [navigate],
   );
 }
 

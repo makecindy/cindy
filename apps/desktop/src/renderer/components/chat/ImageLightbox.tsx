@@ -873,7 +873,6 @@ function ImageLightboxContent({
   onLeaveSettledRef.current = onLeaveSettled;
   const cancelPendingSourceRef = useRef(cancelPendingSource);
   cancelPendingSourceRef.current = cancelPendingSource;
-  const leaveRequestedDuringOperationRef = useRef(false);
   type BusyLeaveIntent = 'navigation' | 'close';
   const busyLeaveIntentRef = useRef<BusyLeaveIntent | null>(null);
   const busyLeaveSettledRef = useRef(false);
@@ -884,7 +883,6 @@ function ImageLightboxContent({
   const settleBusyLeave = useCallback(() => {
     const intent = busyLeaveIntentRef.current;
     busyLeaveIntentRef.current = null;
-    leaveRequestedDuringOperationRef.current = false;
     if (intent === 'close') {
       busyLeaveSettledRef.current = true;
       cancelPendingSourceRef.current?.();
@@ -907,7 +905,7 @@ function ImageLightboxContent({
   const setAnnotationOperationInFlight = useCallback((inFlight: boolean) => {
     annotationOperationInFlightRef.current = inFlight;
     setAnnotationOperationInFlightState(inFlight);
-    if (!inFlight && !confirmPendingRef.current && leaveRequestedDuringOperationRef.current) {
+    if (!inFlight && !confirmPendingRef.current && busyLeaveIntentRef.current !== null) {
       settleBusyLeave();
     }
   }, [settleBusyLeave]);
@@ -1146,7 +1144,6 @@ function ImageLightboxContent({
     if (confirmPendingRef.current || annotationEditorLocked()) {
       const closeIntent = leave === handleClose;
       busyLeaveIntentRef.current = closeIntent ? 'close' : 'navigation';
-      leaveRequestedDuringOperationRef.current = true;
       return 'busy';
     }
     const unsaved = hasUnsavedStrokeChanges();
@@ -1184,6 +1181,7 @@ function ImageLightboxContent({
       if (!mountedRef.current) return 'cancelled';
       if (choice === 'tertiary') {
         syncAnnotationDraftRef.current([...baselineStrokesRef.current]);
+        if (busyLeaveIntentRef.current !== null) return 'busy';
         leave();
         return 'applied';
       }
@@ -1845,6 +1843,18 @@ function ImageLightboxContent({
     setMenuPos(null);
   }
 
+  function finishAnnotationSave(
+    strokes: readonly AnnotationStroke[],
+    afterSave: () => void,
+  ): AnnotationSaveOutcome {
+    if (!mountedRef.current) return 'failed';
+    if (!sameStrokeSnapshot(strokesRef.current, strokes)) return 'resettle';
+    baselineStrokesRef.current = strokes;
+    if (busyLeaveIntentRef.current !== null) return 'resettle';
+    afterSave();
+    return 'applied';
+  }
+
   async function handleSendToChat(afterSave = handleClose): Promise<AnnotationSaveOutcome> {
     if (!chatSessionId || annotationEditorLocked()) return 'failed';
     syncAnnotationDraftRef.current(strokesRef.current);
@@ -1954,11 +1964,7 @@ function ImageLightboxContent({
         { preserveRemoteOptimisticRecovery: true },
       );
       toast.success(t('chat.media.sentToChat'));
-      if (!mountedRef.current) return 'failed';
-      if (!sameStrokeSnapshot(strokesRef.current, strokes)) return 'resettle';
-      baselineStrokesRef.current = strokes;
-      if (!leaveRequestedDuringOperationRef.current || afterSave !== handleClose) afterSave();
-      return 'applied';
+      return finishAnnotationSave(strokes, afterSave);
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
       return 'failed';
@@ -1982,11 +1988,7 @@ function ImageLightboxContent({
       await writer.onSave({
         strokes: savedStrokes.map((stroke) => ({ points: [...stroke.points] })),
       });
-      if (!mountedRef.current) return 'failed';
-      if (!sameStrokeSnapshot(strokesRef.current, savedStrokes)) return 'resettle';
-      baselineStrokesRef.current = savedStrokes;
-      if (!leaveRequestedDuringOperationRef.current || afterSave !== handleClose) afterSave();
-      return 'applied';
+      return finishAnnotationSave(savedStrokes, afterSave);
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));
       return 'failed';

@@ -478,7 +478,7 @@ describe('workdir browse remote safety', () => {
 
   it('routes background session navigation through one annotation guard', () => {
     expect(embeddedNavigationSource).toContain(
-      'export function useGuardedSessionNavigate(): NavigateFunction',
+      'export function useGuardedSessionNavigate(',
     );
     expect(embeddedNavigationSource).toContain(
       'focusAnnotationPreviewForHost(currentSessionId)',
@@ -504,10 +504,10 @@ describe('workdir browse remote safety', () => {
   it('keeps preview replacement guards tied to their single owners', () => {
     expect(retainedTabHostsSource).toContain('previous.current = hosts;');
     expect(workGroupBlockSource).toContain(
-      'const willUnmountLivePreview = !effectiveExpanded && isLivePreviewVisible;',
+      'const blockDisclosureChange = useCallback((nextExpanded: boolean)',
     );
     expect(workGroupBlockSource).toContain(
-      '(effectiveExpanded || willUnmountLivePreview) &&',
+      '(effectiveExpanded || isLivePreviewVisible) && focusAnnotationPreviewForHost(blockId)',
     );
     expect(imageLightboxSource).toContain(
       'const externalRemoved = previousPublished.filter(',
@@ -526,14 +526,16 @@ describe('workdir browse remote safety', () => {
   });
 
   it('keeps tail-mode and companion-route guards wired to their owners', () => {
-    expect(workGroupBlockSource).toContain('tailModeChangesOnToggle &&');
+    expect(workGroupBlockSource).toContain('tailChangesMode && focusPersistentAnnotationPreviewForHost(blockId)');
     expect(workGroupBlockSource).toContain(
-      'focusPersistentAnnotationPreviewForHost(blockId)',
+      'if (blockDisclosureChange(!effectiveExpanded)) return false;',
     );
+    expect(workGroupBlockSource).toContain('if (!target || blockDisclosureChange(true)) return;');
+    expect(workGroupBlockSource).toContain('immediateReveal === undefined && blockDisclosureChange(true)');
     expect(annotationGuardSource).toContain(
       'export function focusPersistentAnnotationPreviewForHost(',
     );
-    expect(embeddedNavigationSource).toContain('getSessionRouteOwnerId(currentPath)');
+    expect(embeddedNavigationSource).toContain('view?.sessionId ?? getSessionRouteOwnerId(ownerPath)');
   });
 
   it('ties preview guards to the exact host and navigation event', () => {
@@ -550,10 +552,10 @@ describe('workdir browse remote safety', () => {
 
   it('guards single-pane session navigation with one session-scoped predicate', () => {
     expect(sidebarUpperSource).toContain(
-      'const guardedNavigate = useStableCallback(',
+      'const guardedNavigate = useGuardedSessionNavigate(',
     );
     expect(sidebarUpperSource).toContain(
-      'focusAnnotationPreviewForHost(activeSessionId ?? null)',
+      'sessionId: viewedSessionId ?? viewedBotSessionId',
     );
     expect(sidebarUpperSource.match(/guardedNavigate\(/g)?.length).toBeGreaterThanOrEqual(15);
     expect(sidebarUpperSource.match(/navigate=\{guardedNavigate\}/g)?.length).toBeGreaterThanOrEqual(4);
@@ -573,8 +575,8 @@ describe('workdir browse remote safety', () => {
     expect(userMessageSource).toContain(
       '<PreviewHostScope.Provider value={orcaBodyHostId}>',
     );
-    expect(sidebarUpperSource).toContain('retainedInSplitPane');
-    expect(sidebarUpperSource).toContain(
+    expect(embeddedNavigationSource).toContain('const retainedInSplitPane = !documentMode && targetSessionId');
+    expect(embeddedNavigationSource).toContain(
       'getSplitPanes(splitGroupStore.getSnapshot().root).some(',
     );
   });
