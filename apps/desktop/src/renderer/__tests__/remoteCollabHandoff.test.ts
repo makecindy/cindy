@@ -71,6 +71,25 @@ describe('enableRemoteCollabForSession', () => {
     expect(enableOrca).toHaveBeenCalledWith('lead-1', expect.objectContaining({ agentDeviceId: 'office' }));
   });
 
+  it('passes the execution computer and directory through the existing capability-checked handoff', async () => {
+    const options = {
+      workerAgent: 'codex' as const, executionDeviceId: 'work-pc', workingDir: '/worker',
+      modelGroup: 'remote-group', agentDeviceId: 'model-pc',
+    };
+    getCapabilities.mockResolvedValue({
+      supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerAgentDevice: true,
+    });
+    await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toThrow('DEVICE_LINK_CHANNEL_NOT_ALLOWED');
+    expect(enableOrca).not.toHaveBeenCalled();
+    getCapabilities.mockClear().mockResolvedValue({
+      supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerAgentDevice: true, supportsOrcaWorkerModelGroup: true,
+    });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1' });
+    await expect(enableRemoteCollabForSession({ ...params, options })).resolves.toEqual({ focusWorkerSessionId: 'worker-1' });
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
+  });
+
   it('成功路径:回传 worker session,并 fire-and-forget 刷镜像', async () => {
     enableOrca.mockResolvedValue({
       workerSessionId: 'worker-1',

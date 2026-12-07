@@ -25,8 +25,12 @@ const store = createOverrideSettingsFile<Record<string, boolean>>({
 });
 
 export function isPluginFileOpenerEnabled(instance: string): boolean {
+  return readPluginFileOpenerPreferences()[instance] !== false;
+}
+
+export function readPluginFileOpenerPreferences(): Readonly<Record<string, boolean>> {
   store.invalidateIfChanged();
-  return store.read()[instance] !== false;
+  return store.read();
 }
 
 export function setPluginFileOpenerEnabled(instance: string, enabled: boolean): void {

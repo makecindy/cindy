@@ -1,6 +1,6 @@
 // Unit tier: real files cover restart/owner boundaries absent from transport mocks.
 // Minimal failure: save one unacknowledged send, recreate the service, then retry it.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -18,7 +18,7 @@ vi.mock('../../cindy-media/ledger.js', () => ({ hasRef: async () => false, pinBl
 import { chatLocalHistory } from '../chatLocalHistory.js';
 import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
 import { chatSendJournal } from '../chatSendJournal.js';
-import { createChatThreadIndexCache, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
+import { createChatThreadIndexCache, THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
 import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
@@ -125,11 +125,12 @@ it('persists room thread index across restarts, fences owners and removes revoke
   const current = () => state.owner === owner;
   const roomId = '10000000-0000-4000-8000-000000000099';
   const index: CachedRoomThreadIndex = {
-    version: 1,
+    version: THREAD_INDEX_CACHE_VERSION,
     roomId,
     historyRevision: 'gen-1',
     cursor: '300',
     backfillComplete: true,
+    deletedRootIds: ['20000000-0000-4000-8000-000000000099'],
     entries: {
       '20000000-0000-4000-8000-000000000010': {
         summary: {
@@ -164,6 +165,16 @@ it('persists room thread index across restarts, fences owners and removes revoke
   restarted.forget(roomId);
   await restarted.flush();
   expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+  // Legacy v1 cache files (which could be poisoned by filtered shortSnapshot in 0.1.157) must be discarded.
+  const legacyDir = path.join(state.root, owner.dataOwnerId, 'chat-thread-index');
+  const legacyCache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  legacyCache.save(roomId, index);
+  await legacyCache.flush();
+  const [subDir] = readdirSync(legacyDir);
+  const [file] = readdirSync(path.join(legacyDir, subDir!));
+  writeFileSync(path.join(legacyDir, subDir!, file!), JSON.stringify({ ...index, version: 1 }));
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+  legacyCache.dispose();
   // Switching owner fences reads and writes.
   state.owner = { dataOwnerId: 'b', generation: 2 };
   expect(await restarted.load(roomId)).toBeNull();

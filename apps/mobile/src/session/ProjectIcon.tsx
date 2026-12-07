@@ -46,6 +46,7 @@ import {
 import { projectSymbolIcon } from "./projectSymbolIcons";
 
 const PROJECT_IMAGE_SHA_RE = /^cindy-media:\/\/blobs\/([a-f0-9]{64})\.png$/;
+const MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS = { format: "webp", maxSize: 96 } as const;
 const ICON_CACHE_FAILURE_TTL_MS = 60_000;
 const ICON_CACHE_MAX_ENTRIES = 256;
 
@@ -513,7 +514,9 @@ export function useAutomaticProjectIcon(
       projectKey,
       () =>
         Promise.resolve(
-          invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
+          invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [
+            { projectKey, ...MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS },
+          ]),
         ).then(parseAutomaticProjectIcon),
     );
     const entry = autoCache.get(identity);

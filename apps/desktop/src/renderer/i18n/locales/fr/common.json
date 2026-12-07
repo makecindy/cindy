@@ -4174,6 +4174,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images uniquement",
       "tasksInUse": {
         "count": {
           "running_many": "{{count}} en cours",
@@ -5097,6 +5098,13 @@
         "deviceOAuthDesc": "Autorisez l'accès sur la page de vérification du fournisseur avec un code d'appareil à usage unique",
         "authorizeInBrowser": "Autoriser dans le navigateur",
         "authorizeWithDeviceCode": "Utiliser un code d'appareil",
+        "copilot": {
+          "hostLabel": "Type de compte GitHub",
+          "enterpriseDomain": "Domaine GitHub Enterprise de l’entreprise",
+          "enterpriseDomainHint": "L’adresse GitHub de votre entreprise, par exemple company.ghe.com.",
+          "enterpriseDomainInvalid": "Saisissez un domaine GitHub Enterprise, par exemple company.ghe.com.",
+          "notEntitled": "Ce compte GitHub n’a pas Copilot. Abonnez-vous à Copilot ou demandez à votre organisation de vous attribuer une licence."
+        },
         "preparingDeviceCode": "Préparation d'un code d'appareil…",
         "deviceCodePrompt": "Saisissez ce code d'appareil à usage unique sur la page de vérification :",
         "deviceCodeWaiting": "Gardez cette fenêtre ouverte pendant que vous terminez l'autorisation.",
@@ -6167,6 +6175,7 @@
       },
       "emptySlot": "Non sélectionné",
       "customHint": "Les modèles sont essayés dans l'ordre choisi et servent aussi de secours à la revue automatique lorsque ses modèles intégrés sont indisponibles. Les fournisseurs sélectionnés reçoivent le contexte de la revue : messages et références, texte public de l'Agent (à titre indicatif), détails des tâches et des actions (y compris les actions bloquées), identité et autorisations, chemins de fichiers et système d'exploitation.",
+      "compatibilityHint": "Seuls les modèles de texte compatibles sont affichés. Les sources réservées aux images et les protocoles non pris en charge, dont le protocole natif Google, sont omis. Pour le texte Gemini, ajoutez une connexion Google Gemini API avec OpenAI Chat.",
       "claudeSubscriptionHint": "Les abonnements Claude fonctionnent avec le moteur Claude Code intégré. Pour utiliser un modèle Claude ici, choisissez un fournisseur compatible configuré avec une clé API. L’utilisation de l’API est facturée séparément de votre abonnement.",
       "signInHint": "Connectez-vous à Cindy pour utiliser les recommandations automatiques. Sans connexion, choisissez un modèle configuré d'un autre fournisseur sous Personnalisé.",
       "chooseAgent": "Choisir un Agent",
@@ -9669,6 +9678,18 @@
         "recommendedSection": "Recommandés",
         "allPlugins": "Tous les plugins",
         "searchResults": "Résultats de recherche",
+        "categories": {
+          "label": "Filtrer les extensions par catégorie",
+          "all": "Toutes les catégories",
+          "productivity": "Productivité",
+          "communication": "Communication",
+          "creative": "Création",
+          "knowledge": "Recherche et savoir",
+          "development": "Développement",
+          "assistant": "Assistants IA",
+          "lifestyle": "Loisirs",
+          "other": "Autres"
+        },
         "marketSort": {
           "label": "Tri"
         },
@@ -14307,6 +14328,9 @@
           "indexEmptySearch": "Aucun fil correspondant",
           "viewAllThreads": "Voir tous les fils",
           "syncingHistory": "Chargement des fils précédents…",
+          "loadMore": "Charger plus de fils",
+          "loadingMore": "Chargement d’autres fils…",
+          "loadFailed": "Échec du chargement, réessayer",
           "rootKind": {
             "task": "Tâche",
             "image": "Image",
@@ -18965,6 +18989,13 @@
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
     },
+    "pluginRecommendation": {
+      "title": "Plugins recommandés",
+      "install": "Installer {{name}}",
+      "mute": "Ne plus recommander",
+      "muteNamed": "Ne plus recommander {{name}}",
+      "installed": "Installé"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
       "legend": "En surbrillance = injecté depuis le manifeste du plugin · le reste est le modèle système fixe",
@@ -23564,6 +23595,7 @@
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
+      "leadComputer": "Ordinateur du Lead",
       "deviceOnline": "En ligne",
       "deviceNeedsUpdate": "Mise à jour requise",
       "executionDeviceHint": "Seuls les ordinateurs de ce compte qui sont en ligne et dont le contrôle à distance est activé sont listés.",

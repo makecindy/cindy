@@ -28,6 +28,8 @@ import {
   pluginCatalogPublisherGroup,
   parsePluginReadPage,
   parsePluginRecommendations,
+  parsePluginSceneIndexPage,
+  type PluginSceneIndexEntry,
   parsePluginResolveRequest,
   parsePluginResolveResponse,
   parseMyPluginReview,
@@ -103,6 +105,7 @@ export class PluginMarketEndpointUnsupportedError extends Error {
 /** 记住「服务端不支持」的时长；过期后重新探测，服务端部署后无需重启客户端。 */
 const LEGACY_SERVER_MEMO_MS = 10 * 60_000;
 const LEGACY_CURSOR_PREFIX = 'legacy:';
+const SCENE_INDEX_MAX_PAGES = 128;
 
 /** HTTP 状态来自 serverApiFetch 抛出的 ServerApiError；网络错误为 0，解析错误没有状态。 */
 function httpStatus(error: unknown): number | null {
@@ -136,6 +139,7 @@ type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFi
 export class PluginMarketApi {
   /** 按市场地址记住旧服务端，值为到期时间。 */
   private readonly legacyServerUntil = new Map<string, number>();
+  private sceneEndpointUnsupported: { baseUrl: string; until: number } | undefined;
   private usageProbe?: {
     key: string;
     expiresAt: number;
@@ -271,6 +275,48 @@ export class PluginMarketApi {
         'x-cindy-plugin-migrations': 'simulator-id-v1' },
       timeoutMs: PLUGIN_MARKET_API_TIMEOUT_MS,
     };
+  }
+
+  /** A fixed catalog read. No local match signal can be passed as a request parameter. */
+  async sceneIndex(assertCurrent: () => void): Promise<PluginSceneIndexEntry[]> {
+    const baseUrl = this.getBaseUrl();
+    if (this.sceneEndpointUnsupported?.baseUrl === baseUrl && this.sceneEndpointUnsupported.until > this.now()) return [];
+    const beforeHop = (actualBaseUrl: string) => {
+      assertCurrent();
+      if (baseUrl !== actualBaseUrl) throw new PluginMarketEndpointUnsupportedError();
+    };
+    const deadline = this.now() + PLUGIN_MARKET_API_TIMEOUT_MS;
+    const rows: PluginSceneIndexEntry[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let pageNumber = 0; pageNumber < SCENE_INDEX_MAX_PAGES; pageNumber += 1) {
+      const timeoutMs = deadline - this.now();
+      if (timeoutMs <= 0) return [];
+      const search = new URLSearchParams({ limit: '50' });
+      if (cursor) search.set('cursor', cursor);
+      let response: unknown;
+      try {
+        assertCurrent();
+        response = await this.fetchWithRateLimit<unknown>(`/api/plugins/catalog/scene-index?${search}`, {
+          ...this.requestOptions(), method: 'GET', beforeHop, timeoutMs,
+          expectedErrors: [{ status: 404 }, { status: 405 }],
+        });
+      } catch (error) {
+        if (pageNumber === 0 && (httpStatus(error) === 404 || httpStatus(error) === 405)) {
+          this.sceneEndpointUnsupported = { baseUrl, until: this.now() + LEGACY_SERVER_MEMO_MS };
+          return [];
+        }
+        throw error;
+      }
+      assertCurrent();
+      const page = parsePluginSceneIndexPage(response);
+      rows.push(...page.plugins);
+      if (page.nextCursor === null) return rows;
+      if (seen.has(page.nextCursor)) return [];
+      seen.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+    return [];
   }
 
   private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext, body?: PutMyPluginReview): Promise<unknown> {

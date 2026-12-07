@@ -436,6 +436,9 @@ export function AuxiliaryModelSectionView({
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.claudeSubscriptionHint')}
               </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.compatibilityHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
             </p>
           </>

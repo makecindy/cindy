@@ -76,6 +76,10 @@ import {
   isolatedBotProfile,
 } from '../base-agent.js';
 import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import { snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
@@ -2660,6 +2664,7 @@ export class CodexAgent extends BaseAgent {
           throwOnShutdownFailure: true,
         });
       }
+      assertWritable?.();
       commitConfigurationChange();
     };
 
@@ -6300,7 +6305,10 @@ assertRouteCurrent();
         [`mcp_servers.${client.mcpName ?? 'client'}.default_tools_approval_mode`]: 'approve',
       };
       if (hosted) return readHostedMcpConfig();
-      const config = host.getSessionMcpConfig(opts.sessionInstanceId, { vendorOptions: vo });
+      const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
+        vendorOptions: vo,
+        workingDir: opts.workingDir,
+      });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
         && typeof config['mcp_servers.cindy_helper.url'] !== 'string') {
         throw new Error('Remote Codex Bot tools are not ready. Retry after the active remote task finishes.');
@@ -7955,7 +7963,7 @@ assertRouteCurrent();
         throw error;
       }
     }
-    const developerInstructions = buildCodexDeveloperInstructions({
+    const developerInstructionParts = {
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
       ghostRosterPrompt,
@@ -7973,7 +7981,38 @@ assertRouteCurrent();
       botProfileContextPrompt: reviewMode ? undefined : opts.botProfileContextPrompt,
       botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
-    });
+    };
+    const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
+        const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
+        if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
+        return [match[1]];
+      });
+      log.info('session startup context footprint', {
+        ...buildStartupContextFootprint({
+          engine: 'codex',
+          sessionMode: deriveContextSessionMode({
+            reviewMode,
+            remoteHostId: opts.remoteHostId,
+            isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+            hostedGuest,
+          }),
+          mcpServerNames,
+          systemBlocks: {
+            answerDelivery: developerInstructionParts.answerDeliveryPrompt,
+            botProfile: developerInstructionParts.botProfilePrompt,
+            botProfileContext: developerInstructionParts.botProfileContextPrompt,
+            botUserProfile: developerInstructionParts.botUserProfilePrompt,
+            ghostRoster: developerInstructionParts.ghostRosterPrompt,
+            hostSystem: developerInstructionParts.runtimeSystemPrompt,
+            makerMemoryIndex: developerInstructionParts.makerMemoryIndex,
+            makerMemoryRules: developerInstructionParts.makerMemoryRules,
+            userPrompt: developerInstructionParts.userPrompt,
+          },
+        }),
+        });
+    };
     const useProxyChannel = isCodexProxyChannelReady();
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
@@ -8174,6 +8213,7 @@ assertRouteCurrent();
         mutableCatalogModel = resp.model;
       }
       hostedThreadModelCatalog = params.config?.model_catalog_json;
+      logStartupContextFootprint(params.config);
       await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
@@ -8442,6 +8482,7 @@ assertRouteCurrent();
         }
         threadId = resp.thread.id;
         hostedThreadModelCatalog = params.config?.model_catalog_json;
+        logStartupContextFootprint(params.config);
         await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
