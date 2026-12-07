@@ -225,6 +225,11 @@ describe('Chat Server result delivery and refresh', () => {
   const execution = { id: '40000000-0000-4000-8000-000000000001', conversation_id: roomId,
     source_message_id: '50000000-0000-4000-8000-000000000001', bot_id: botId,
     context_seq: '1', epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1 };
+  // Real `GET /conversations/:roomId/executions` rows omit `conversation_id`; only `/executions/claim` returns it.
+  const roomExecution = <T extends { conversation_id?: string }>(row: T, status?: string) => {
+    const { conversation_id: _omitted, ...rest } = row;
+    return status === undefined ? rest : { ...rest, status };
+  };
   const room = (id: string) => ({ id, kind: 'group', name: 'Room', state: 'joined', response_mode: 'all', speaking_mode: 'auto',
     created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:00Z', revision: 1, archived: false });
   let service: BotGroupChatService;
@@ -3374,7 +3379,7 @@ describe('Chat Server result delivery and refresh', () => {
       let claimed = false;
       const base = fixture.handle.getMockImplementation()!;
       fixture.handle.mockImplementation((route, method, body) => {
-        if (route === `/conversations/${otherRoom}/executions`) return { body: claimed ? [] : [{ ...other, status: 'queued' }] };
+        if (route === `/conversations/${otherRoom}/executions`) return { body: claimed ? [] : [roomExecution(other, 'queued')] };
         if (route === '/executions/claim' && body?.executionId === other.id) { claimed = granted; return { body: { execution: granted ? other : null } }; }
         if (route === `/conversations/${otherRoom}/messages/${other.source_message_id}`) return { body: { ...message(7, requester, 'Quick question in group B'), id: other.source_message_id } };
         if (route === `/conversations/${otherRoom}/snapshot`) return { body: { room: { ...room(otherRoom), project: null }, members, messages: [], cursor: '1' } };
@@ -3387,6 +3392,42 @@ describe('Chat Server result delivery and refresh', () => {
         ? ['Long work in group A', 'Quick question in group B'] : ['Long work in group A']);
       expect(fixture.handle.mock.calls.filter(([route, , body]) => route === '/executions/claim' && body?.executionId === other.id)).toHaveLength(claims);
       if (!granted) expect(fixture.handle.mock.calls.filter(([route]) => route === `/conversations/${otherRoom}/executions`)).toHaveLength(reads);
+    });
+
+    it.each(['main to thread', 'thread to main'] as const)('claims own group Cindy request across %s in the same group when /executions omits conversation_id', async direction => {
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      const threadRoot = message(1, peerId, 'Topic root');
+      const firstInThread = direction === 'thread to main';
+      const firstMsg = message(5, selfId, firstInThread ? 'Long work in thread' : 'Long work in main',
+        firstInThread ? { threadRootId: threadRoot.id } : {});
+      const secondMsg = message(7, selfId, firstInThread ? 'Quick question in main' : 'Quick question in thread',
+        firstInThread ? {} : { threadRootId: threadRoot.id });
+      const firstExec = request(5, selfId);
+      const secondExec = request(7, selfId);
+      history.push(threadRoot, firstMsg, secondMsg);
+      queue.push(firstExec);
+      let secondClaimed = false;
+      const base = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === `/conversations/${roomId}/executions`) {
+          return { body: [roomExecution(firstExec, 'running'), ...(secondClaimed ? [] : [roomExecution(secondExec, 'queued')])] };
+        }
+        if (route === '/executions/claim' && body?.executionId === secondExec.id) {
+          secondClaimed = true;
+          return { body: { execution: secondExec } };
+        }
+        return base(route, method, body);
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(dispatched().map(input => input.message.split('\n')[0])).toEqual([firstMsg.content[0].text]);
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: String(Date.now()),
+        changes: [{ type: 'work.available', data: { work: [{ botId: cindyId, conversationId: roomId }] } }] }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(dispatched().map(input => input.message.split('\n')[0])).toEqual([firstMsg.content[0].text, secondMsg.content[0].text]);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/claim', 'POST', expect.objectContaining({ executionId: secondExec.id }));
     });
 
     // #13328 review, with A's request running throughout:
@@ -3422,7 +3463,7 @@ describe('Chat Server result delivery and refresh', () => {
       let empty8 = 0, grantedAt = Infinity, suspend = false, release = () => {};
       const base = fixture.handle.getMockImplementation()!;
       fixture.handle.mockImplementation((route, method, body) => {
-        if (route === `/conversations/${otherRoom}/executions`) return { body: queuedB.map(e => ({ ...e, status: 'queued' })) };
+        if (route === `/conversations/${otherRoom}/executions`) return { body: queuedB.map(e => roomExecution(e, 'queued')) };
         if (route === '/executions/claim' && body?.executionId) {
           const e = queuedB.find(row => row.id === body.executionId);
           if (e === b8 && suspend) {
@@ -7285,7 +7326,7 @@ describe('Chat Server result delivery and refresh', () => {
         if (!held && route === `/conversations/${newMap ? roomId : otherRoom}/executions`) {
           held = true; return new Promise(resolve => { finish = resolve; });
         }
-        if (route === `/conversations/${otherRoom}/executions`) return { body: [{ ...otherExecution, status: 'queued' }] };
+        if (route === `/conversations/${otherRoom}/executions`) return { body: [roomExecution(otherExecution, 'queued')] };
         if (route === '/executions/claim' && body.executionId === otherExecution.id) return { body: { execution: otherExecution } };
         if (route === `/conversations/${otherRoom}/messages/${otherExecution.source_message_id}`) return { body: {
           id: otherExecution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
@@ -7303,6 +7344,67 @@ describe('Chat Server result delivery and refresh', () => {
       finish({ body: [] }); await vi.advanceTimersByTimeAsync(10);
       expect(fixture.handle).toHaveBeenCalledWith('/executions/claim', 'POST', expect.objectContaining({ executionId: otherExecution.id }));
       expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    });
+
+    it('matches plan and non-ordinary execution lanes using the scanned room when /executions omits conversation_id', async () => {
+      const planId = '60000000-0000-4000-8000-000000000001';
+      const otherPlanId = '60000000-0000-4000-8000-000000000002';
+      const planRunning = { ...execution, id: '40000000-0000-4000-8000-000000000010', plan_id: planId, plan_step: 0,
+        source_message_id: '50000000-0000-4000-8000-000000000010' };
+      const samePlanQueued = { ...execution, id: '40000000-0000-4000-8000-000000000011', plan_id: planId, plan_step: 1,
+        source_message_id: '50000000-0000-4000-8000-000000000011' };
+      const otherPlanQueued = { ...execution, id: '40000000-0000-4000-8000-000000000012', plan_id: otherPlanId, plan_step: 0,
+        source_message_id: '50000000-0000-4000-8000-000000000012' };
+      const nonOrdinaryQueued = { ...execution, id: '40000000-0000-4000-8000-000000000013', trigger_type: 'member.joined',
+        source_message_id: '50000000-0000-4000-8000-000000000013' };
+      const planView = (id: string) => ({ id, revision: 1, source_message_id: execution.source_message_id, request_text: 'Run plan',
+        organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', goal: 'Step 0', status: 'running' }],
+        created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:00Z' });
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+      const base = fixture.handle.getMockImplementation()!;
+      const queuedRows: Array<typeof execution> = [planRunning, nonOrdinaryQueued];
+      const byId = new Map([planRunning, samePlanQueued, otherPlanQueued, nonOrdinaryQueued].map(row => [row.id, row]));
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === `/conversations/${roomId}/executions`) {
+          return { body: queuedRows.map(row => roomExecution(row, 'queued')) };
+        }
+        if (route === '/executions/claim' && body?.executionId) {
+          const target = byId.get(body.executionId);
+          if (target) {
+            const index = queuedRows.indexOf(target);
+            if (index >= 0) queuedRows.splice(index, 1);
+            return { body: { execution: target } };
+          }
+          return { body: { execution: null } };
+        }
+        if (route === `/conversations/${roomId}/plans?ids=${planId}`) return { body: [planView(planId)] };
+        if (route === `/conversations/${roomId}/plans?ids=${otherPlanId}`) return { body: [planView(otherPlanId)] };
+        if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
+          id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+          deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Main work' }],
+        } };
+        return base(route, method, body);
+      });
+      const socket = await live();
+      // Pass 1: main lane is busy (`${roomId}:main`). planRunning (`${roomId}:plan:${planId}`) is claimed;
+      // nonOrdinaryQueued resolves to `${roomId}:main` (not `undefined:main`) and stays un-claimed.
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '12',
+        changes: [{ type: 'work.available', data: { work: [{ botId, conversationId: roomId }] } }] }));
+      await vi.advanceTimersByTimeAsync(250);
+      const claimedIds = () => fixture.handle.mock.calls
+        .filter(([route, , body]) => route === '/executions/claim' && body?.executionId)
+        .map(([, , body]) => body.executionId);
+      expect(claimedIds()).toEqual([planRunning.id]);
+
+      // Pass 2: both `${roomId}:main` and `${roomId}:plan:${planId}` are now busy.
+      // samePlanQueued resolves to `${roomId}:plan:${planId}` (not `undefined:plan:${planId}`) and waits,
+      // while otherPlanQueued (`${roomId}:plan:${otherPlanId}`) is claimed immediately.
+      queuedRows.push(samePlanQueued, otherPlanQueued);
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '13',
+        changes: [{ type: 'work.available', data: { work: [{ botId, conversationId: roomId }] } }] }));
+      await vi.advanceTimersByTimeAsync(250);
+      expect(claimedIds()).toEqual([planRunning.id, otherPlanQueued.id]);
     });
 
     it.each([false, true])('opens a legacy group through foreground migration while auth renews (prior background deferral: %s)', async backgroundFirst => {
