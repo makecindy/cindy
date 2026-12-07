@@ -3809,6 +3809,36 @@ describe('usage through the production event pipeline', () => {
     } finally { await h.dispose(); }
   });
 
+  it('does not show a partial BYOK turn estimate when a different response model has no price', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const pricedModel = `${providerId}/model-a`;
+    const unpricedModel = `${providerId}/model-b`;
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === pricedModel
+        ? { providerId, modelId: pricedModel, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+        execution: { model: pricedModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [
+          { ...segment, model: 'served-a', requestModel: pricedModel },
+          { ...segment, model: 'served-b', requestModel: unpricedModel },
+        ],
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, pricedModel, 'codex');
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, unpricedModel, 'codex');
+      expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalled();
+    } finally { await h.dispose(); }
+  });
+
   it('looks up a BYOK Codex incremental receipt by request model', async () => {
     const h = harness();
     pricing(false);

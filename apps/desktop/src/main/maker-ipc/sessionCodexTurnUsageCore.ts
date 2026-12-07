@@ -790,7 +790,9 @@ export function recordSessionCodexTurnUsage(
           const values = perModelCost.map(row => row.money);
           const actualAmounts = isSubscriptionValue ? [] : sumMoneyByCurrency(values.filter(m => m.kind === 'actual-cost'));
           const ledgerActualAmounts = isSubscriptionValue ? [] : sumMoneyByCurrency(ledgerCostValues.filter(m => m.kind === 'actual-cost'));
-          const estimatedAmounts = sharedAmounts ?? sumMoneyByCurrency(values.filter(value => value.kind === 'value-estimate'));
+          const estimatedAmounts = isByokReferencePrice && perModelCost.length !== tokenRows.length
+            ? []
+            : sharedAmounts ?? sumMoneyByCurrency(values.filter(value => value.kind === 'value-estimate'));
           const money = actualAmounts[0] ?? estimatedAmounts[0];
           if (money && money.amount > 0) {
             if (turnUsageDetails && perModelCost.length) turnUsageDetails.perModelCost = perModelCost;
