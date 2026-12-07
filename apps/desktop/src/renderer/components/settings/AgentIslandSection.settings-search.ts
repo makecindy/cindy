@@ -5,12 +5,10 @@ import { defineSettings, type SettingsSearchContext, type SettingsSearchModule }
 const areIslandControlsVisible = ({ agentIsland }: SettingsSearchContext) =>
   agentIsland?.supported === true && agentIsland.enabled;
 
-/** Character and sounds also serve the Live Activity, so they stay visible with it alone. */
 const areSharedControlsVisible = ({ agentIsland }: SettingsSearchContext) =>
   agentIsland?.supported === true
   && (agentIsland.enabled || (agentIsland.liveActivitySupported === true && agentIsland.liveActivity === true));
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const agentIslandSettings = defineSettings({
   agentIsland: {
     id: 'agentIsland',
@@ -28,7 +26,6 @@ export const agentIslandSettings = defineSettings({
     titleKey: 'settings.agentIsland.enableLabel',
     sectionKey: 'settings.tabs.agentIsland',
     descriptionKey: 'settings.agentIsland.enableHint',
-    // Former names (Agent Island / 灵动岛), so people who knew them still find the switch.
     aliases: ['Agent Island', '灵动岛', '靈動島', '刘海', 'notch'],
   },
   liveActivityLabel: {

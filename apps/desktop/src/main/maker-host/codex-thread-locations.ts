@@ -8,7 +8,6 @@ interface ThreadLocation {
   sqliteHome?: string;
 }
 
-/** A native thread has one durable rollout, regardless of the account resuming it. */
 export class CodexThreadLocations {
   constructor(
     private readonly directory: string,
@@ -23,9 +22,6 @@ export class CodexThreadLocations {
     if (current?.path !== value.path || current.sqliteHome !== value.sqliteHome) {
       throw new Error('Codex thread location changed during history repair');
     }
-    // Repair retains the old name as a hard link. Return the native name without
-    // writing a stale index over another process's archive/account update.
-    // The normal native thread-started callback records its resulting location.
     return { ...value, path: repaired };
   }
 
@@ -73,8 +69,6 @@ export class CodexThreadLocations {
     return value.path;
   }
 
-  /** Missing indexed paths are resolved by native resume in their original home.
-   * Never search legacy homes or silently substitute an older rollout for them. */
   async prepareResume(
     threadId: string,
     prepareLegacy: (threadId: string) => Promise<string | undefined>,
@@ -90,20 +84,13 @@ export class CodexThreadLocations {
   ): Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined> {
     let value = await this.readLocation(threadId);
     if (!value) {
-      // Pre-multi-account threads have no location record. Resolve their native
-      // storage before an account-specific host starts, without moving history.
       const legacyRollout = await legacy?.prepare(threadId);
       if (!legacy || !legacyRollout) return;
       await this.record(threadId, legacyRollout, legacy.home);
       return { historyHome: historyHomeForRollout(legacyRollout), sqliteHome: legacy.home, rolloutPath: legacyRollout };
     }
-    // No legacy preparation argument means a read-only lookup (archive/export).
-    // Resolve repairs before account-host startup, while retaining sqliteHome.
     if (legacy) value = await this.prepareLocation(value);
     const historyHome = historyHomeForRollout(value.path);
-    // thread/start returns a future path before the first turn materializes it.
-    // Keep storage ownership even then, so native resume can distinguish an unused
-    // thread from unreadable history without looking in the newly selected account.
     return {
       historyHome,
       sqliteHome: value.sqliteHome ?? historyHome,

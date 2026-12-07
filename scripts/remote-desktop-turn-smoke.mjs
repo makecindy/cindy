@@ -1,5 +1,3 @@
-// Explicit operator probe, not a unit test. Credentials must live outside the checkout.
-// node scripts/remote-desktop-turn-smoke.mjs <ice-config.json> <Chrome executable>
 import { readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -18,7 +16,6 @@ let iceServers;
 try {
   ({ iceServers } = JSON.parse(await readFile(input, "utf8")));
 } catch {
-  // JSON SyntaxError can echo input, including credentials.
   throw new Error("INVALID_ICE_CONFIG");
 }
 if (!Array.isArray(iceServers) || !iceServers.length)
@@ -114,7 +111,6 @@ try {
               }
             };
           });
-          // Attach rejection before negotiation awaits to avoid an unhandled timeout.
           outcome.catch(() => {});
           for (const [from, to] of [
             [a, b],
@@ -142,7 +138,6 @@ try {
         }
       }, test.servers)
       .catch(() => ({ error: "RELAY_PROBE_FAILED" }));
-    // No URL, IP, username, credential, SDP or raw browser error in probe output.
     process.stdout.write(JSON.stringify({ case: test.name, ...result }) + "\n");
     if (result.error) process.exitCode = 1;
   }

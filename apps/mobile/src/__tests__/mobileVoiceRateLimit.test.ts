@@ -35,7 +35,6 @@ const volcAsr = (provider: string): StoredMobileVoiceCredential['asr'] => ({
   resourceId: 'volc.seedasr.sauc.duration',
 });
 
-// A managed-style credential: several ASR candidates behind one account.
 function managedCredential(): StoredMobileVoiceCredential {
   const chain = [volcAsr('managed-asr-a'), volcAsr('managed-asr-b'), volcAsr('managed-asr-c')];
   return {

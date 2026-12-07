@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { balancedTitleShift } from '@/platform/chrome/balancedTitle';
 
-// 402pt bar: one leading button, two trailing buttons, title slot 68…266.
 const slot = { center: 201, slotEnd: 266, slotStart: 68 };
 
 describe('balancedTitleShift', () => {

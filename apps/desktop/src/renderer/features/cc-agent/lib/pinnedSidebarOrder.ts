@@ -13,7 +13,6 @@ export type PinnedSidebarEntry =
       displaySessions: ProjectNode['sessions'];
     };
 
-/** Sort a display copy; ties keep the manual order, including empty projects. */
 export function sortPinnedSidebarEntries(
   entries: readonly PinnedSidebarEntry[],
   sortBy: PinnedSortBy,
@@ -34,11 +33,6 @@ export function sortPinnedSidebarEntries(
     .map(({ entry }) => entry);
 }
 
-/**
- * Pinned sidebar order stores conversations and projects in one persisted list.
- * Conversation ids remain unchanged for backward compatibility; project entries
- * use a reserved prefix followed by the stable project identity key.
- */
 const PINNED_PROJECT_ENTRY_PREFIX = 'project:';
 
 export function pinnedProjectEntryId(projectKey: string): string {
@@ -55,12 +49,10 @@ export function isPinnedProjectEntryId(entryId: string): boolean {
   return projectKeyFromPinnedEntryId(entryId) !== null;
 }
 
-/** Comparison identity for mixed persisted pinned entries; conversation ids remain exact. */
 export function pinnedSidebarEntryComparisonKey(entryId: string, localPlatform: string): string {
   return sidebarPinnedEntryComparisonKey(entryId, localPlatform);
 }
 
-/** Build stable persisted ranks while retaining the first durable representative. */
 export function buildPinnedSidebarRank(
   order: readonly string[],
   localPlatform: string,
@@ -73,12 +65,6 @@ export function buildPinnedSidebarRank(
   return rank;
 }
 
-/**
- * Project tokens are intentionally kept even when a project is temporarily
- * absent (machine/status filtering, remote disconnect, or no unpinned chats).
- * That prevents an unrelated conversation reorder from silently losing a
- * persisted project pin.
- */
 export function activePinnedSidebarEntryIds(
   manualOrder: readonly string[],
   pinnedSessionIds: readonly string[],

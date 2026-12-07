@@ -10,9 +10,7 @@ import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 export type MobileRealtimeAudioChunk = {
   pcm16: ArrayBuffer;
   trace: AudioTrace;
-  /** Older native modules and Expo Audio timestamp JS delivery instead. */
   timestampSource?: 'hardware' | 'delivery';
-  /** Explicit native stop receipt; never inferred from a late event. */
   drained?: boolean;
 };
 
@@ -150,8 +148,6 @@ const EXPO_AUDIO_STREAM_WATCHDOG_INTERVAL_MS = 1_000;
 
 let nativeBinding: RealtimeAudioNativeBinding | null | undefined;
 let expoAudioNativeModule: ExpoAudioNativeModule | null | undefined;
-// The custom native module owns one capture engine per platform. A replacement must wait for
-// the previous caller's complete start/stop lifecycle, including late cleanup.
 let customNativeCaptureReleased: Promise<void> = Promise.resolve();
 let nextCaptureId = 0;
 let nativePrewarm: Promise<void> | undefined;
@@ -161,10 +157,6 @@ export function isMobileRealtimeAudioAvailable(): boolean {
   return getNativeBinding() !== null || getExpoAudioNativeModule() !== null;
 }
 
-/**
- * Older Android builds use expo-audio's native PCM AudioStream when the custom
- * module is absent. Keep the entry hidden if neither backend is linked.
- */
 export function shouldShowMobileVoiceUi(
   platform: string,
 ): boolean {
@@ -225,8 +217,6 @@ async function startCustomNativeRealtimeAudio(
       timestampSource: binding.module.stopAndDrain ? 'hardware' : 'delivery',
       ...(drained ? { drained: true } : {}),
     });
-    // A stop can beat the native start receipt. Audio rejected as an ordinary
-    // late event must remain replayable through the explicit drain receipt.
     if (accepted !== false) lastChunkIndex = event.chunkIndex;
   };
   try {
@@ -244,7 +234,6 @@ async function startCustomNativeRealtimeAudio(
     });
     logMobileVoice('debug', 'capture input', {
       backend: input?.backend ?? 'ios-native',
-      // Older installed native modules return void; capture remains compatible.
       ...(input?.sessionMode ? { sessionMode: input.sessionMode, sessionCategory: input.sessionCategory } : {}),
       inputPortTypes: input?.inputPortTypes ?? ['unknown'],
       inputSampleRate: input?.inputSampleRate,
@@ -287,12 +276,6 @@ async function startCustomNativeRealtimeAudio(
   };
 }
 
-/**
- * Mobile already ships expo-audio for permission and audio-mode management.
- * SDK 56 also exposes the native SharedObject behind its public useAudioStream
- * hook. The voice controller is intentionally imperative, so construct that
- * same stream class directly rather than carrying a second AudioRecord stack.
- */
 async function startExpoAudioRealtimeAudio(
   module: ExpoAudioNativeModule,
   options: {
@@ -327,13 +310,10 @@ async function startExpoAudioRealtimeAudio(
     try {
       stream.stop();
     } catch {
-      // The native stream may already have stopped after an Android audio
-      // interruption. Releasing the SharedObject below is still required.
     }
     try {
       stream.release();
     } catch {
-      // release() is best-effort and may already have run during teardown.
     }
   };
 
@@ -406,13 +386,6 @@ async function startExpoAudioRealtimeAudio(
   };
 }
 
-/**
- * Best-effort microphone warm-up, wired to touch-down (pressIn) of the mic
- * button. Both iOS and Android native XdtMobileRealtimeAudio modules warm their
- * audio stack ahead of start; older Android binaries falling back to Expo
- * AudioStream have no prepare phase and safely no-op here while ASR connects in
- * parallel. Never throws and never blocks the caller.
- */
 export function prewarmMobileRealtimeAudio(): void {
   if (isE2eMockRealtimeAudioEnabled()) return;
   const binding = getNativeBinding();
@@ -520,13 +493,6 @@ function createExpoAudioPcm16Converter(
   );
 }
 
-/**
- * Converts interleaved little-endian PCM16 from Expo AudioStream into the mono
- * sample rate declared to the ASR provider. AudioStream may fall back to a
- * hardware-supported rate, so forwarding its bytes unchanged would make the
- * provider interpret (for example) 48 kHz audio as 16 kHz. The optional state
- * keeps the resampling clock continuous across native buffer boundaries.
- */
 function convertExpoAudioPcm16(
   input: ArrayBuffer,
   sourceSampleRate: number,
@@ -666,11 +632,6 @@ export type MobileVoiceCallAudioHandle = {
   stop(): Promise<void>;
 };
 
-/**
- * Capability probe for full-duplex companion voice calls (hardware AEC + 24 kHz
- * streaming PCM playback inside XdtMobileRealtimeAudio). Older native binaries
- * installed before the cold update return false and degrade gracefully.
- */
 export function isMobileVoiceCallAudioSupported(): boolean {
   if (isE2eMockRealtimeAudioEnabled()) return true;
   const binding = getNativeBinding();
@@ -681,10 +642,6 @@ export function isMobileVoiceCallAudioSupported(): boolean {
   );
 }
 
-/**
- * Starts full-duplex voice-call audio capture + playback on the shared native
- * engine (iOS VoiceProcessingIO / Android VOICE_COMMUNICATION + AudioTrack).
- */
 export async function startMobileVoiceCallAudio(options: {
   sampleRate?: number;
   playbackSampleRate?: number;

@@ -1,4 +1,3 @@
-/** Bounded discovery only: never evaluate project configuration or render remote HTML. */
 import path from 'node:path';
 import { getSharp } from './utils/lazySharp.js';
 export interface DiscoveredProjectIcon {
@@ -36,7 +35,6 @@ export function localIconPath(value: unknown, base = ''): string | null {
   const result = path.posix.normalize(path.posix.join(base, value.replace(/^\.\//, '')));
   return result.startsWith('/') || result === '..' || result.startsWith('../') ? null : result;
 }
-/** Only PNG entries in ICO are accepted; unsupported old bitmap entries fall back safely. */
 export async function projectIconThumbnail(input: Buffer): Promise<string | null> {
   try {
     if (!input.length || input.length > 1024 * 1024) return null;
@@ -59,7 +57,6 @@ export async function projectIconThumbnail(input: Buffer): Promise<string | null
     }
     const header = input.toString('utf8');
     if (/<svg[\s>]/i.test(header)) {
-      // A logo is rasterized server-side, never passed through as active SVG.
       if (
         /<!|<\?xml-stylesheet|<(?:script|foreignObject|image|use)\b|\b(?:href|src)\s*=|url\s*\(|@import/i.test(
           header,
@@ -108,7 +105,6 @@ function linkedPackageDirectories(readme: Buffer | null): string[] {
     const directory = /\/(?:README\.md|package\.json)$/i.test(relative)
       ? path.posix.dirname(relative)
       : relative.replace(/\/$/, '');
-    // Whether a link names a package is determined by its manifest, not a filename suffix.
     if (!directory || directory === '.') continue;
     roots.add(directory);
     if (roots.size === 8) break;
@@ -232,7 +228,6 @@ export async function discoverProjectIcon(
       const child = json(await read(`${root}/package.json`));
       if (typeof child?.name !== 'string' || child.name.split('/').pop()?.toLowerCase() !== name)
         continue;
-      // A README may link several checkouts of the same package. Avoid choosing by link order.
       if (match) return null;
       match = { root, pkg: child };
     }
@@ -244,7 +239,6 @@ export async function discoverProjectIcon(
   const meta = json((await fetch(`https://api.github.com/repos/${slug}`))?.bytes ?? null);
   const site = await website(meta?.homepage);
   if (site) return site;
-  // An account avatar is offered explicitly, never silently used for all repositories.
   const avatar = safeIconUrl(meta?.owner?.avatar_url);
   if (avatar) {
     const result = await fetch(avatar);

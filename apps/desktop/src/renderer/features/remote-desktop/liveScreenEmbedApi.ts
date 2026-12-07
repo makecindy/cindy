@@ -5,13 +5,6 @@ import type {
   RemoteViewerTarget,
 } from '../../../shared/remoteDesktopViewer';
 
-/**
- * The viewer controller's window bridge, served by an embedded device screen
- * instead: one mounted panel is one `embedId`, and Main binds its target.
- * Window-only operations (resize, fullscreen, shortcut capture, this
- * computer's clipboard) do nothing here; a panel has no window of its own.
- * `onEnded` reports that Main ended or refused the connection.
- */
 export function createLiveScreenEmbedApi(
   bridge: LiveScreenEmbedBridge,
   target: RemoteViewerTarget,

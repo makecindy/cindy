@@ -92,9 +92,12 @@
     "authDisconnected": "未连接",
     "cliDetect": {
       "groupLabel": "检测到云端 Cindy 上的 CLI",
+      "groupLabelDevice": "检测到这台电脑上的 CLI",
       "action": "使用它的账号",
       "hintLoggedIn": "检测到 {{cli}} 已登录，可使用它的账号接入",
-      "hintInstalled": "检测到已安装 {{cli}}"
+      "hintInstalled": "检测到已安装 {{cli}}",
+      "hintLoggedInDevice": "检测到 {{cli}} 已登录，可使用它的账号接入",
+      "hintInstalledDevice": "检测到已安装 {{cli}}"
     },
     "mcpCredentials": "授权设置",
     "mcpCredentialsAfterSave": "保存后可在「授权设置」中填写凭证。",

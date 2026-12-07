@@ -51,8 +51,6 @@ describe('agent island settings', () => {
     vi.restoreAllMocks();
   });
 
-  // Unit: new local preference; existing tests do not cover its persistence or
-  // bootstrap delivery. A saved true value must reach main before the island opens.
   it('persists subtle reminders only after main accepts them and restores them before enabling', async () => {
     const setSubtleReminders = vi.fn(async () => ({ ok: true as const }));
     const setEnabled = vi.fn(async () => ({ ok: true as const }));
@@ -69,7 +67,6 @@ describe('agent island settings', () => {
     expect(getAgentIslandSubtleReminders()).toBe(true);
   });
 
-  // Unit: a saved opt-in must be applied before the native panel is enabled on startup.
   it('restores the full-screen preference before enabling the island', async () => {
     const setHideInFullScreen = vi.fn(async () => ({ ok: true as const }));
     const setEnabled = vi.fn(async () => ({ ok: true as const }));
@@ -94,8 +91,6 @@ describe('agent island settings', () => {
     expect(localStorage.getItem('notifications.agentIslandEnabled')).toBe('true');
   });
 
-  // Unit, configuration contract §4 / review #8848: resetting must remove the
-  // override, not pin false. Existing switch coverage only tested saved booleans.
   it.each([true, false])('clears a subtle reminder override (%s) and updates mounted settings', async (override) => {
     const setSubtleReminders = vi.fn(async () => ({ ok: true as const }));
     installElectronApi({ setSubtleReminders });

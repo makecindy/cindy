@@ -3,9 +3,6 @@ import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
 import { createAppSettingsService } from '../service';
 import { createPluginSettingsSections } from '../plugins';
 
-// Unit: actual settings service and plugin section adapter, memory-only KV.
-// New contract: approved fields share existing KV, isolated by physical instance;
-// the static section tests do not cover plugin defaults or revocation.
 it('shares plugin overrides with KV, isolates namesakes and resets only registered fields', async () => {
   const values = new Map<string, Record<string, unknown>>([['local__example', { private: 'keep', size: 14 }]]);
   const settings = [{ id: 'size', title: 'Size', type: 'number' as const, default: 12, min: 10, max: 20 }];
@@ -31,9 +28,6 @@ it('shares plugin overrides with KV, isolates namesakes and resets only register
   expect(values.get('local__example')).toEqual({ private: 'keep' });
 });
 
-// Unit, #9987: upgrading a registered constraint must not block an unrelated
-// settings save. The existing case has only valid saved values; size=30 exceeds
-// the new max=20. Keep private keys and valid overrides at the real service entry.
 it('drops invalid registered overrides before saving another setting after an upgrade', async () => {
   let saved: Record<string, unknown> = { private: 'keep', size: 30, enabled: false, label: 'custom' };
   const settings = [
@@ -46,7 +40,6 @@ it('drops invalid registered overrides before saving another setting after an up
   ], {
     read: () => saved,
     write: (_instance, next) => {
-      // Same registered-value guard used by the existing KV write port.
       if (settings.some(field => Object.hasOwn(next, field.id) && !isGhostHostUiSettingValue(field, next[field.id]))) {
         throw new Error('Invalid registered setting');
       }

@@ -17,7 +17,6 @@ type ReadmeState =
   | { status: "failed" }
   | { status: "ready"; content: GhostReadmeContent | null };
 
-/** Full-page reader for a plugin's detailed introduction; read-only, fetched when opened. */
 export function PluginReadmePage({
   deviceId,
   pluginId,

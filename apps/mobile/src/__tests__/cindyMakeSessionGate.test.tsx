@@ -147,10 +147,6 @@ describe('mobile Cindy Make links', () => {
       permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Keep my draft' },
   });
 
-  // Cold notification regression: the gate used to read before relay startup and
-  // permanently fail on a transient peer/metadata error. Existing tests only
-  // covered a ready relay and retries after a new connection epoch. Unit tier.
-  // Cached notification entry must paint history before its computer reconnects; unit tier.
   it.each(['missing', 'ACCESS_REVOKED'])('mounts a saved companion chat during startup, then removes it on %s', async rejection => {
     state.cachedCompanion = true;
     state.status = 'stopped';
@@ -179,11 +175,9 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Even after lookup times out while offline, the cached task stays mounted.
     await act(async () => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
     expect(container.textContent).toBe('Composer');
 
-    // Coming online verifies metadata in the background without unmounting the task.
     state.presence = true;
     state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
     await renderGate();
@@ -238,7 +232,6 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Plugin pages must still match their physical deviceLinkDeviceId rather than canonicalDeviceId.
     state.sessions = [{ id: 'page-task', deviceLinkDeviceId: 'stale-shard', canonicalDeviceId: 'device-a', source: 'plugin-page' }];
     state.maker.getSession.mockReturnValue(new Promise(() => {}));
     await act(async () => root.render(
@@ -529,10 +522,6 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
   });
 
-  // Real-device offline-send regression: after a transient offline creation failure hands
-  // recovery from the live task to the durable outbox, the gate previously unmounted the
-  // chat screen, called getSession on reconnect before createMissingDialogue completed, and
-  // locked blockedScope on NOT_FOUND. Existing tests only covered an in-memory task; unit tier.
   it('keeps the task mounted while durable outbox owns pending dialogue creation across reconnect', async () => {
     state.task = { ...failedCreation(), status: 'running' };
     state.pendingDialogueCreation = true;
@@ -541,13 +530,11 @@ describe('mobile Cindy Make links', () => {
     await renderGate();
     expect(container.textContent).toBe('Composer');
 
-    // Transient offline error dismisses the live task; durable outbox still owns creation.
     state.task = null;
     await renderGate();
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Relay reconnects before createMissingDialogue finishes: must not race getSession/NOT_FOUND.
     state.status = 'online';
     state.connectionEpoch += 1;
     state.maker.getSession.mockRejectedValue(Object.assign(new Error('[NOT_FOUND]'), { code: 'NOT_FOUND' }));
@@ -555,7 +542,6 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Once createMissingDialogue patches source: null and clears needsHostCreation, stay mounted cleanly.
     state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a', source: null as unknown as string }];
     state.pendingDialogueCreation = false;
     await renderGate();
@@ -734,7 +720,6 @@ describe('mobile Cindy Make links', () => {
   });
 });
 
-// Unrelated home refreshes must not schedule this conversation's entry gate.
 it('ignores unrelated task updates while still enforcing own source changes', () => {
   state.sessions = [{ id: 'current', deviceLinkDeviceId: 'device-a', source: 'desktop' }];
   const commit = vi.fn();

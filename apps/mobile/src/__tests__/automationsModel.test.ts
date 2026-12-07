@@ -14,14 +14,6 @@ import {
   type HostedAutomationItem,
 } from '@/scheduler/automationsModel';
 
-/**
- * Behavioral tests for the multi-computer automations model:
- * - Protects cross-computer filtering, search, status counting, and active-before-paused sorting.
- * - Protects in-place timing patch projection from live schedule events.
- * - Protects cadence preset round-tripping, invalid clock rejection, and preservation of
- *   non-preset `sourceIntervalMs` when editing unrelated fields (such as prompt/name).
- */
-
 function makeSchedule(overrides: Partial<RemoteSchedule> & { id: string }): RemoteSchedule {
   return {
     name: overrides.id,
@@ -117,8 +109,6 @@ describe('automationsModel', () => {
       intervalMinutes: '15',
     });
 
-    // 90-minute interval cannot be expressed by minute-slot picker -> falls back to custom
-    // and must survive editing only the prompt when cadence wasn't touched.
     const exotic = makeSchedule({ id: 'exotic', intervalMs: 90 * 60_000, cronExpr: '0 */2 * * *' });
     const initial = createInitialAutomationFormState(exotic);
     expect(initial.cadence.preset).toBe('custom');
@@ -166,10 +156,6 @@ describe('automationsModel', () => {
     expect(manualDraft.runMode).toBe('manual');
   });
 
-  // Basis: scale target is 1,000+ automations across computers with summaryOnly hydration.
-  // Gap: prior tests only checked 4 items and did not exercise mergeHydratedSchedule.
-  // Minimal failing input: 2,000 mixed-status items + summaryOnly item merged with hydrated prompt.
-  // Tier: unit.
   it('ranks 2,000 cross-computer automations accurately and merges hydrated detail with live status/timings', () => {
     const bulk: HostedAutomationItem[] = Array.from({ length: 2_000 }, (_, i) => {
       const deviceId = i % 2 === 0 ? 'pc-1' : 'mac-2';
@@ -191,7 +177,6 @@ describe('automationsModel', () => {
 
     const sorted = selectHostedAutomations({ items: bulk, deviceId: '', statusFilter: 'all', query: '' });
     expect(sorted).toHaveLength(2_000);
-    // Highest-recency active item comes first; lowest-recency paused item comes last.
     expect(sorted[0]!.schedule.id).toBe('sched-1999');
     expect(sorted[1_499]!.schedule.status).toBe('active');
     expect(sorted[1_500]!.schedule.status).toBe('paused');
@@ -228,12 +213,6 @@ describe('automationsModel', () => {
     expect(merged.schedule.nextFireAt).toBe(120_000);
   });
 
-  // Basis: editing non-trigger fields of a one-shot automation (`recurring: false && !manual`)
-  // must keep `recurring: false, manual: false` so active one-shots stay one-shot and expired
-  // one-shots are not reactivated by the scheduler engine.
-  // Gap: prior tests only exercised recurring and manual schedules.
-  // Minimal failing input: one-shot schedule with daily-shaped cronExpr (`0 9 * * *`), edited name only.
-  // Tier: unit.
   it('preserves one-shot recurring:false semantics until cadence is explicitly edited', () => {
     const oneShot = makeSchedule({
       id: 'once-1',
@@ -248,7 +227,6 @@ describe('automationsModel', () => {
     expect(initial.cadence.preset).toBe('custom');
     expect(initial.cadence.preserveOneShot).toBe(true);
 
-    // Renaming only (cadenceTouched = false) must keep recurring: false, manual: false.
     const untouched = buildValidatedAutomationWriteInput({
       draft: { ...initial.draft, name: 'Renamed Reminder' },
       cadence: initial.cadence,
@@ -263,7 +241,6 @@ describe('automationsModel', () => {
       expect(untouched.payload.name).toBe('Renamed Reminder');
     }
 
-    // Explicitly switching trigger preset to daily converts it to recurring: true.
     const convertedRecurring = buildValidatedAutomationWriteInput({
       draft: initial.draft,
       cadence: { ...initial.cadence, preset: 'daily', clock: '10:30' },
@@ -277,7 +254,6 @@ describe('automationsModel', () => {
       expect(convertedRecurring.payload.cronExpr).toBe('30 10 * * *');
     }
 
-    // Explicitly switching to manual preserves manual: true, recurring: false.
     const convertedManual = buildValidatedAutomationWriteInput({
       draft: initial.draft,
       cadence: { ...initial.cadence, preset: 'manual' },
@@ -291,11 +267,6 @@ describe('automationsModel', () => {
     }
   });
 
-  // Basis: cached detail from `maker:schedule:get` must never overwrite a newer summary item
-  // or clear `summaryOnly` when its `updatedAt` lags behind the refreshed list.
-  // Gap: prior merge test used matching `updatedAt: 1_000` on both sides.
-  // Minimal failing input: summary item at `updatedAt: 2_000` merged with cached detail at `updatedAt: 1_000`.
-  // Tier: unit.
   it('keeps summaryOnly when cached detail updatedAt lags behind list summary and merges once fresh', () => {
     const newerSummary = makeHostedItem(
       'pc-1',

@@ -1,12 +1,3 @@
-/**
- * Pi filesystem customization scanner.
- *
- * Pi reads user skills from ~/.agents/skills in Cindy sessions. Project skills
- * live in {cwd}/.pi/skills and in every .agents/skills directory from cwd up to
- * the nearest Git repository root. Project discovery is only a preview until
- * Pi's runtime catalog confirms a skill was loaded.
- */
-
 import fs, { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -84,10 +75,6 @@ export function buildPiSources(workingDirs: string[]): SourceDef[] {
 
   for (const input of workingDirs) {
     if (!input || !path.isAbsolute(input) || !isExistingDirectory(input)) continue;
-    // Scan through the physical directory so Git-boundary discovery is stable,
-    // but preserve the caller's lexical root for project ownership. Two project
-    // entries may intentionally refer to the same checkout through different
-    // symlink paths and must remain distinguishable to SkillHub.
     const workingDir = path.resolve(input);
     const scanRoot = canonicalDirectory(input);
     const projectBoundary = findNearestGitRoot(scanRoot) ?? scanRoot;
@@ -214,7 +201,6 @@ async function buildPiSourcesAsync(
         path.join(ancestor, '.agents', 'skills'),
       ),
     ];
-    // Bound ancestor candidate canonicalization to 4 concurrent realpath lanes (§8.7).
     const canonicalDirs = await mapWithConcurrency(
       candidateDirs,
       PI_SCAN_CONCURRENCY,
@@ -243,7 +229,6 @@ async function dedupePiItemsAsync(
   items: AgentCustomization[],
   realPathCache: CustomizationRealPathCache,
 ): Promise<AgentCustomization[]> {
-  // Bound realpath lookups for symlinked user skills to 4 concurrent lanes (§8.4 / §8.7).
   const canonicals = await mapWithConcurrency(
     items,
     PI_SCAN_CONCURRENCY,
@@ -276,9 +261,6 @@ export async function scanPiCustomizations(
   result.items.sort((a, b) => {
     if (a.scope !== b.scope) return a.scope.localeCompare(b.scope);
     if (a.name !== b.name) return a.name.localeCompare(b.name);
-    // 同名时直接项优先：`<root>/<skill>` 比 `<root>/<namespace>/<skill>` 浅，下游
-    // mergeCommands 保留名单里靠前的那条。按路径字典序排会把命名空间(bar/foo)排在
-    // 前面，面板就显示嵌套项的描述与详情路径，而共享投影 / 远程扫描 / `/learn` 选直接项。
     const depth = (value: string) => value.split(/[\\/]/).length;
     const depthDiff = depth(a.absolutePath) - depth(b.absolutePath);
     if (depthDiff !== 0) return depthDiff;

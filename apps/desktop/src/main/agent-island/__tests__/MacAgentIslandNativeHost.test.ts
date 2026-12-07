@@ -70,7 +70,6 @@ afterEach(() => {
 });
 
 describe('MacAgentIslandNativeHost', () => {
-  // Unit: a helper panel leaving the active Space must remove only its own display.
   it('tracks panel visibility per display and forgets it when the helper stops', async () => {
     const child = createFakeChild();
     h.spawn.mockReturnValue(child);
@@ -239,8 +238,6 @@ describe('MacAgentIslandNativeHost', () => {
     expect(h.spawn).toHaveBeenCalledTimes(4);
   });
 
-  // The native protocol must accept only the two completion actions; no existing
-  // callback test covers malformed completion events (unit tier).
   it('forwards completion actions and rejects unknown actions', async () => {
     const child = createFakeChild();
     h.spawn.mockReturnValue(child);

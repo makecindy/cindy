@@ -1,17 +1,3 @@
-// Host turn usage recording (release table row 13, 3d): the desktop's turn recorders fed by the Host's
-// turn executor, over a real owner database.
-//
-// Test value
-// - Production entry and observable result: turn-executor.mjs listen() with usage-recording.ts, as main.ts
-//   wires them; the daily usage tables, the task row and the reply's agent_meta in a real owner database
-//   (better-sqlite3, the desktop migrations), and the device-link pushes the Host forwards.
-// - Rule: release table row 13 (3d, reviewer 2026-11-18): usage recorded exactly once per turn, late usage
-//   kept, the account that started the turn, no request on the recording path, no per-party file, phase 1
-//   usage pushes not forwarded.
-// - Gap: the desktop's own tests drive these recorders through its pipeline with mocked sinks; nothing ran
-//   them through the Host executor and its owner database.
-// - Minimal failing input: one Claude done with usage after a reply (or a paired done after a terminal error).
-// - Tier: Host unit (node:test), temporary profile and HOME; no network, no real account.
 import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,10 +23,8 @@ const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
 process.env.HOME = path.join(root, 'home');
 process.env.USERPROFILE = path.join(root, 'home');
 fs.mkdirSync(process.env.HOME, { recursive: true });
-// A fixture profile: the development guard against migrating the official shared profile is lifted to open it.
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 
-// Outbound requests on the recording path fail the test (case 10).
 const realFetch = globalThis.fetch;
 let fetchCalls = 0;
 globalThis.fetch = async () => { fetchCalls += 1; throw new Error('no request on the usage recording path'); };
@@ -57,7 +41,6 @@ const ownerA = await openOwner('usage-a');
 const ownerB = await openOwner('usage-b');
 const useOwner = owner => { clearCurrentDbClient(); setCurrentDbClient(owner.client, owner === ownerA ? 'usage-a' : 'usage-b'); };
 useOwner(ownerA);
-// The account's ledger currency, as a model catalog sync sets it (usage/modelPricingCore.ts).
 setActiveLedgerCurrency('USD');
 
 let profileHeld = false;
@@ -79,14 +62,12 @@ after(async () => {
   for (const [key, value] of [['HOME', savedEnv.HOME], ['USERPROFILE', savedEnv.USERPROFILE], ['XDT_OFFICIAL_SHARED_PROFILE', savedEnv.shared]]) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
-  // Windows cannot unlink either database while its SQLite handle is open.
   assert.equal(ownerA.sqlite.open, false);
   assert.equal(ownerB.sqlite.open, false);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
 let taskSeq = 0;
-/** A task in both owner databases, a fake runtime for it and a Host turn executor wired as main.ts does. */
 function harness({ agentKind = 'claude-code', provider = 'fixture-api', failFirstAssistantRow = false } = {}) {
   const id = `task-${++taskSeq}`;
   for (const owner of [ownerA, ownerB]) {
@@ -103,7 +84,6 @@ function harness({ agentKind = 'claude-code', provider = 'fixture-api', failFirs
   };
   const emit = event => { for (const listener of [...listeners]) listener({ sessionTurnGeneration: generation, ...event }); };
   const store = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
-  // A failing reply write pauses the task's write queue (messagePersistBroadcaster.ts failedWrites).
   let failAssistant = failFirstAssistantRow;
   const persistMessage = async (sid, input, options) => {
     if (failAssistant && input.role === 'assistant') { failAssistant = false; throw new Error('disk full'); }
@@ -124,7 +104,6 @@ function harness({ agentKind = 'claude-code', provider = 'fixture-api', failFirs
   const base = { a: globalTotals(ownerA), b: globalTotals(ownerB) };
   return {
     id, session, emit, executor, persistenceErrors,
-    /** What this test added to an owner's daily tables, and the task's row. */
     added(owner = ownerA) {
       const now = globalTotals(owner); const was = owner === ownerA ? base.a : base.b;
       const task = owner.sqlite.prepare('SELECT total_cost_amount AS amount, total_token_usage AS tokens FROM sessions WHERE id = ?').get(id);
@@ -165,7 +144,6 @@ const xdQuote = { xd: { 'test-model': { providerId: 'xd', modelId: 'test-model',
   inputPerMtok: 1000, outputPerMtok: 2000, cacheReadPerMtok: 100 } } };
 const receiptRows = (owner, id) => owner.sqlite.prepare('SELECT priced FROM pi_usage_receipts WHERE session_id = ?').all(id);
 
-// Case 1: one turn of each engine records once, where the desktop's recorders record it.
 test('usage-recording: a Claude turn records its spend and tokens once, on its reply', async () => {
   const h = harness();
   await h.begin();
@@ -205,8 +183,6 @@ test('usage-recording: a Pi turn records its request receipt once', async () => 
   assert.deepEqual(h.added().model, { input: 100, output: 20 });
 });
 
-// Case 1b: the turn cost write waits behind a reply write that failed (the task's queue paused); the queue's
-// retry replays it outside any recording context, and it still lands once on the reply.
 test('usage-recording: a turn cost queued behind a failed write lands once when the writes are retried', async () => {
   const h = harness({ failFirstAssistantRow: true });
   await h.begin();
@@ -221,7 +197,6 @@ test('usage-recording: a turn cost queued behind a failed write lands once when 
   assert.equal(h.added().task.amount, 2);
 });
 
-// Case 2: an automatic resume continues the runtime; Claude's cumulative model usage is recorded as deltas.
 test('usage-recording: a resumed turn adds only its own delta of the cumulative usage', async () => {
   const h = harness();
   await h.begin();
@@ -239,8 +214,6 @@ test('usage-recording: a resumed turn adds only its own delta of the cumulative 
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)).sort(), [2, 3]);
 });
 
-// Cases 3 and 4: a failed turn's usage comes on its paired done, after the Host's turn ended (:559); it is
-// recorded once on the failed reply. A replay on a new runtime is a turn of its own.
 test('usage-recording: a failed turn records its paired done once, on the failed reply; its replay separately', async () => {
   const h = harness();
   await h.begin();
@@ -251,7 +224,6 @@ test('usage-recording: a failed turn records its paired done once, on the failed
   const failedCost = turnCostOf(ownerA, h.id);
   assert.deepEqual(Object.values(failedCost), [2]);
   await h.executor.close(h.id);
-  // The replay's new runtime is wired with the task's provider again (the close cleared it).
   setSessionProvider(h.id, 'fixture-api');
   h.nextGeneration();
   await h.begin();
@@ -264,8 +236,6 @@ test('usage-recording: a failed turn records its paired done once, on the failed
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)).sort(), [1.5, 2]);
 });
 
-// Case 5: a Claude continuation boundary does not settle; the product turn's usage lands on the last reply
-// that carried output.
 test('usage-recording: across a continuation boundary the turn cost lands once, on the last reply with output', async () => {
   const h = harness();
   await h.begin();
@@ -274,12 +244,10 @@ test('usage-recording: across a continuation boundary the turn cost lands once, 
   h.emit({ type: 'done', source: 'claude-code', data: { total_cost_usd: 3,
     modelUsage: { 'claude-sonnet-4-6': { inputTokens: 150, outputTokens: 30, costUSD: 3 } } } });
   await h.settled();
-  // The final segment's delta (1) lands on the reply the boundary kept; the task row has both segments.
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)), [1]);
   assert.equal(h.added().task.amount, 3);
 });
 
-// Case 6: a background turn's done carries its own usage.
 test('usage-recording: a background turn records its usage once', async () => {
   const h = harness();
   await h.begin();
@@ -293,7 +261,6 @@ test('usage-recording: a background turn records its usage once', async () => {
   assert.equal(h.added().task.amount, 4);
 });
 
-// Case 7: a stopped Codex turn's done carries partial usage: tokens once, no money without a quote.
 test('usage-recording: an interrupted Codex turn records its tokens once and no money without a quote', async () => {
   const h = harness({ agentKind: 'codex' });
   await h.begin();
@@ -306,8 +273,6 @@ test('usage-recording: an interrupted Codex turn records its tokens once and no 
   assert.equal(t.task.amount ?? 0, 0);
 });
 
-// Case 8: late usage. A done after a stop ended the Host's turn is recorded; an earlier generation's late done
-// does not take the next turn's reply.
 test('usage-recording: a done after the turn was stopped is still recorded once', async () => {
   const h = harness({ agentKind: 'codex' });
   await h.begin();
@@ -335,8 +300,6 @@ test('usage-recording: a previous generation\'s late done stays off the next tur
   assert.equal(h.added().task.amount, 2);
 });
 
-// Case 9: the account that started the turn. Switch first, then the old turn's done; and a switch while the
-// recorder still waits for the turn's model (the Codex model rows are written after it), before its writes.
 test('usage-recording: an old turn\'s usage never reaches the next account\'s database', async () => {
   const before = globalTotals(ownerB);
   const first = harness();
@@ -364,13 +327,10 @@ test('usage-recording: a write port called outside a task context is dropped', a
   assert.equal(globalTotals(ownerA).spend, before);
 });
 
-// Case 10: nothing on the recording path asks a server (the four quota refreshes are bound empty).
 test('usage-recording: no request was made on the recording path', () => {
   assert.equal(fetchCalls, 0);
 });
 
-// Case 11: while a desktop uses the profile, a turn that is allowed to finish still writes its usage, and so
-// does its late paired done.
 test('usage-recording: during the profile hold a finishing turn and its late done are recorded', async () => {
   profileHeld = true;
   try {
@@ -384,7 +344,6 @@ test('usage-recording: during the profile hold a finishing turn and its late don
   } finally { profileHeld = false; }
 });
 
-// Case 13: closing the runtime clears its usage tables; a new runtime's first cumulative report is only its baseline.
 test('usage-recording: a new runtime after close starts its cumulative baseline again', async () => {
   const h = harness();
   await h.begin();
@@ -401,7 +360,6 @@ test('usage-recording: a new runtime after close starts its cumulative baseline 
   assert.equal(h.added().task.amount ?? 0, 0);
 });
 
-// Case 14: usage pushes are forwarded through the device-link tap (phase 1 filter lifted).
 test('usage-recording: the device-link tap forwards usage channels and turn spend/cost broadcasts', async () => {
   const usageChannels = [...PUSH_FORWARD_ALLOWLIST].filter(channel => channel.startsWith('usage:'));
   assert.ok(usageChannels.includes('usage:session-spend-changed'));
@@ -429,8 +387,6 @@ test('usage-recording: the device-link tap forwards usage channels and turn spen
   } finally { broadcastTap.setBroadcastTapListener(null); }
 });
 
-// Case 15: Pi receipts. A receipt without a price waits in its own account's database; it is priced once
-// prices are back, not while a desktop uses the profile, and never in another account's database.
 test('usage-recording: a pending Pi receipt is priced on retry, after the profile hold, in its own account only', async () => {
   const h = harness({ agentKind: 'pi', provider: 'xd' });
   await h.begin();
@@ -468,8 +424,6 @@ test('usage-recording: the owner teardown waits for the Pi writes and starts no 
   assert.equal(receiptRows(ownerA, h.id).length, 1);
 });
 
-// Case 16: ACP plugin engine turns write model ledger tokens and message-level turnUsageDetails
-// (including generation durationMs and trace) through the shared Host usage recorder.
 test('usage-recording: ACP turn records model tokens and message turnUsageDetails with durationMs and trace', async () => {
   const h = harness({ agentKind: 'acp' });
   const trace = {
@@ -522,7 +476,6 @@ test('usage-recording: ACP turn and background manual compact receipts persist t
       usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 300, cacheCreationTokens: 0 },
     },
   });
-  // Duplicate event for the same generation must not double-count.
   h.emit({
     type: 'done',
     data: {
@@ -532,7 +485,6 @@ test('usage-recording: ACP turn and background manual compact receipts persist t
       usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 300, cacheCreationTokens: 0 },
     },
   });
-  // Background manual compact usage persists without suppressing the next foreground generation.
   h.emit({
     type: 'account_usage',
     turnScope: 'background',
@@ -605,7 +557,6 @@ test('usage-recording: Codex incremental receipts (subagent + terminal error) co
   assert.equal(t.task.tokens, 500);
 });
 
-// Case 12: per-party usage (provider-usage-by-party.json) is not written in phase 1.
 test('usage-recording: no per-party usage file was written', () => {
   const found = [];
   const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -616,7 +567,6 @@ test('usage-recording: no per-party usage file was written', () => {
   assert.deepEqual(found, []);
 });
 
-// Case 13: bound quota refreshers fire on turn completion through the production turn-usage ports.
 test('usage-recording: bindQuotaRefreshers delegates turn-end quota refresh ports', async () => {
   const {
     triggerClaudeAccountUsageRefresh,

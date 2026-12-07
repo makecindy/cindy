@@ -8,7 +8,6 @@ vi.mock('react-i18next', async (importOriginal) => {
   const { default: locale } = await import('@/i18n/locales/en/common.json');
   return {
     ...await importOriginal<typeof import('react-i18next')>(),
-    // Keep key-based control selectors, but render the App brands from real locale data.
     useTranslation: () => ({ t: (key: string) => key === 'settings.devices.apps.cindy'
       ? locale.settings.devices.apps.cindy : key === 'settings.devices.apps.cindyFriend'
         ? locale.settings.devices.apps.cindyFriend : key }),
@@ -39,8 +38,6 @@ describe('MyDevicesPanel rename guards', () => {
   });
 });
 
-// 「重新加入」(2026-11-23): a removal on the official network offers Rejoin on this device; a removal without `rejoinable`
-// (a self-hosted relay, which rejoins through its own pairing) keeps the old text and no button. Unit, real panel.
 describe('MyDevicesPanel removed device', () => {
   afterEach(cleanup);
 
@@ -76,8 +73,6 @@ function device(deviceId: string, name: string, isSelf = false): DeviceLinkDevic
 describe('MyDevicesPanel device identity', () => {
   afterEach(cleanup);
 
-  // App routing, unit: the real panel renders brands from the locale and keeps
-  // foreign Apps out of outbound controls. The old identity fixture only had Cindy.
   it('shows versions and compact names without exposing device fingerprints', () => {
     const s = settings();
     s.devices = [
@@ -107,8 +102,6 @@ describe('MyDevicesPanel device identity', () => {
   });
 });
 
-// 统一授权 B 方案把两个 Switch 换成「我可以 / 它可以」胶囊;点击必须仍走原来的
-// setDeviceControlEnabled / revoke / restore,禁用与隐藏条件不变。
 describe('MyDevicesPanel access pills', () => {
   afterEach(cleanup);
 
@@ -122,7 +115,6 @@ describe('MyDevicesPanel access pills', () => {
       device('phone-1', 'iPhone'),
     ];
     s.revokedControllers = ['phone-1'];
-    // settings() 里各操作共用一个 noop,这里拆开才能分辨调用的是哪个。
     s.setDeviceControlEnabled = vi.fn(async () => undefined);
     s.revoke = vi.fn(async () => undefined);
     s.restore = vi.fn(async () => undefined);
@@ -144,10 +136,8 @@ describe('MyDevicesPanel access pills', () => {
     fireEvent.click(phoneInbound);
     expect(s.restore).toHaveBeenCalledExactlyOnceWith('phone-1');
 
-    // 手机不可被控:只有「它可以」行。
     expect(phoneRow.queryByText('settings.remoteControl.myDevices.iCan')).toBeNull();
 
-    // 本机总开关关:「控制本机」置灰并说明原因。
     rerender(createElement(MyDevicesPanel, { s: { ...s, enabled: false }, variant: 'others' }));
     for (const b of screen.getAllByRole('button', { name: 'settings.remoteControl.myDevices.allowInboundAria' })) {
       expect((b as HTMLButtonElement).disabled).toBe(true);
@@ -201,15 +191,12 @@ describe('MyDevicesPanel device focus deep link', () => {
 
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-device-id="${id}"]`);
   const flushFrames = async () => {
-    // 两帧:排在设置页 section 深链滚动之后。
     await act(async () => {
       vi.advanceTimersToNextFrame();
       vi.advanceTimersToNextFrame();
     });
   };
 
-  // 用户反馈 2026-11-12:设备定位保留滚动,移除借用搜索样式的黄色高亮。
-  // 生产入口 MyDevicesPanel;最小输入为一条设备深链。沿用 unit 的目标行与重复定位覆盖。
   it('scrolls the focused device into view', async () => {
     render(
       createElement(MyDevicesPanel, {

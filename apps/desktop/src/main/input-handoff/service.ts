@@ -26,13 +26,6 @@ import { TerminalPromptSession, type TerminalProgram, type TerminalPromptStep } 
 import { type PictureQr, ImageQrHandoffSession } from './imageQr.js';
 import { qrContent } from './qrCode.js';
 
-/**
- * Process-local registry of 代输入 requests. Owns card broadcast, owner
- * decisions and the agent continuation. Every input path ends here:
- * the trusted local Desktop channel, the signed remote v3 exchange, and
- * value-less plain decisions (hand back / cancel / stay / refresh).
- */
-
 export interface InputHandoffStartRequest {
   sessionId: string;
   purpose: string;
@@ -46,30 +39,22 @@ export interface InputHandoffStartRequest {
 
 export type InputHandoffStartError = 'HANDOFF_ACTIVE' | 'UNSUPPORTED' | 'RATE_LIMITED';
 
-/** A sign-in QR code in a picture the agent supplied (not a window on this computer). */
 export interface InputHandoffImageStartRequest {
   sessionId: string;
   purpose: string;
   note?: string;
   requester?: string;
-  /** The picture's bytes; read by the caller from the agent's path or managed media URL. */
   image: Buffer;
   timeoutMinutes?: number;
 }
 
 export type InputHandoffImageStartError = InputHandoffStartError | 'NOT_AN_IMAGE' | 'NO_QR_FOUND' | 'QR_UNREADABLE' | 'NO_SESSION_CONTEXT';
 
-/** Why a target cannot be handed off, known before starting. */
 export interface InputHandoffTargetProblem {
   errorCode: 'TARGET_IS_CINDY' | 'TARGET_NOT_FOUND' | 'TARGET_AMBIGUOUS' | 'TARGET_PERMISSION_DENIED' | 'SCREEN_LOCKED';
   message: string;
 }
 
-/**
- * What the agent tells the owner when the screen is locked, both when the
- * request starts and when the card was already open. The owner is often on
- * their phone, so it names the way they have from there.
- */
 const SCREEN_LOCKED_NEXT = 'This computer\'s screen is locked (a display going to sleep locks it too), so nothing was read or typed. '
   + 'Ask the user to wake and unlock it. If they are away from it, they can try to unlock it through Cindy\'s remote desktop '
   + 'from an iPhone or another Mac that has automatic unlock turned on for this Mac (not from the single-window view on the input handoff card); '
@@ -77,18 +62,15 @@ const SCREEN_LOCKED_NEXT = 'This computer\'s screen is locked (a display going t
   + 'Request a window input handoff again only after they confirm it is unlocked. '
   + 'A terminal password prompt (sudo -A, ssh, git over HTTPS) does not read the screen and can still be answered from their phone.';
 
-/** A password prompt from a verified terminal program in the task's shell. */
 export interface TerminalPromptRequest {
   sessionId: string;
   prompt: string;
   program: TerminalProgram;
   command: string;
   requester?: string;
-  /** Receives the owner's answer once; null when there is none. */
   answer(value: string | null): void;
 }
 
-/** What the registry needs from a running handoff of either kind. */
 interface HandoffRun {
   readonly requestId: string;
   start(): Promise<void>;
@@ -96,12 +78,9 @@ interface HandoffRun {
   decide: InputHandoffSession['decide'];
   cancel(reason?: HandoffEndReason): void;
   isActionable(revision: number): boolean;
-  /** Live view of the window (screen steps only; terminal prompts have no window). */
   liveWindow?(): Promise<LiveHandoffWindow | null>;
   afterLiveView?(): Promise<void>;
-  /** Show the window to the owner on this computer (screen steps only). */
   bringToFront?(): Promise<boolean>;
-  /** Screenshot of the current step, when the step is answered on a picture. */
   pictureFor?(revision: number): InputHandoffPicture | null;
 }
 
@@ -110,25 +89,15 @@ export interface InputHandoffServiceDeps {
   createDriver(): HandoffDriver | null;
   hostPid: number;
   remoteInputAvailable(): boolean;
-  /** Whether another device may open a live view of the window (remote desktop allowed here). */
   liveViewAvailable?(): boolean;
-  /** Where the turn that asks is answered (an IM chat, say), so the continuation can return there. */
   captureWakeRoute(sessionId: string): HostWakeRoute | undefined;
-  /** Hidden continuation to the requesting agent; metadata only. */
   continueAgent(sessionId: string, requestId: string, message: string, route: HostWakeRoute | undefined): Promise<void>;
-  /** Owner attention outside the app (mobile push, Agent Island). Never includes values. */
   notifyOwner?(sessionId: string, snapshot: InputHandoffSnapshot): void;
   onClosed?(sessionId: string, requestId: string): void;
-  /** Display facts (name, platform) for a server-verified owner device id. */
   describeDevice?(deviceId: string): Omit<InputHandoffHolder, 'local' | 'deviceId'>;
   logger?: { info?(message: string, context?: Record<string, unknown>): void; warn(message: string, context?: Record<string, unknown>): void };
   terminalRetentionMs?: number;
-  /**
-   * The QR code in a picture, cut out with its quiet zone; null when there is
-   * none. Absent where the platform cannot read codes.
-   */
   qrFromPicture?(image: Buffer): Promise<{ text: string; jpeg: Buffer; width: number; height: number } | null | { error: 'not_image' | 'unreadable' }>;
-  /** Test clock/sleep and countdown overrides passed through to each session. */
   sessionTiming?: { now?(): number; sleep?(ms: number): Promise<void>; finishingDelayMs?: number };
 }
 
@@ -136,16 +105,9 @@ interface Entry {
   sessionId: string;
   session: HandoffRun;
   snapshot: InputHandoffSnapshot | null;
-  /** The card has been shown. Until the first screen is read there may be nothing for the owner at all. */
   shown: boolean;
-  /**
-   * No continuation is sent: the task closed, or the agent is still inside the
-   * command that asked (terminal prompts) and simply sees it finish.
-   */
   silent: boolean;
-  /** How it ended; kept for the short retention so a remote answer that finished it can report success. */
   result?: HandoffResult;
-  /** Captured as the agent asks; the continuation answers there. */
   wakeRoute?: HostWakeRoute;
 }
 
@@ -155,7 +117,6 @@ type StartResult =
 
 export const INPUT_HANDOFF_DEFAULT_TIMEOUT_MINUTES = 15;
 export const INPUT_HANDOFF_MAX_TIMEOUT_MINUTES = 60;
-/** Per-task limit so a looping agent cannot keep paging the owner. */
 export const INPUT_HANDOFF_MAX_PER_TASK = 6;
 export const INPUT_HANDOFF_RATE_WINDOW_MS = 60 * 60_000;
 
@@ -176,6 +137,9 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     ...(result.finalWindow ? [`window=${JSON.stringify(result.finalWindow)}`] : []),
     ...(result.finalOrigin ? [`origin=${result.finalOrigin}`] : []),
     ...(result.answeredOn ? [`answered_on=${answeredOnFact(result.answeredOn)}`] : []),
+    ...(result.status !== 'succeeded' && result.shown ? [`shown=${result.shown}`] : []),
+    ...(result.fieldPlanUnmatched ? ['fields=unmatched'] : []),
+    ...(result.status !== 'succeeded' && result.liveViewOpened ? ['live_view=opened'] : []),
   ].join(' ');
   const next = result.ambiguousTitles?.length
     ? `The program has several windows (${result.ambiguousTitles.map((title) => JSON.stringify(title)).join(', ')}) and the request named none, so nothing was shown to the user. Request input handoff again with target.window_title naming the one that shows the step.`
@@ -191,9 +155,25 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
       ? 'Cindy lacks macOS Accessibility permission for input handoff, or (macOS 27.3 and later) may control only apps the user chose and this app is not one of them. Ask the user to allow it on this computer, or continue another way.'
     : result.failure === 'screen_locked'
       ? SCREEN_LOCKED_NEXT
+    : result.fieldPlanUnmatched
+      ? 'The fields you named did not match the window one to one (a label fit none or two fields, or a field of the '
+        + 'same form was left out), so the user was shown the window\'s own fields instead. The handoff did not complete. '
+        + 'Do not retry it automatically; check the screen yourself and tell the user what is still needed. If you ask '
+        + 'again, fields are optional: leave them out to show the window\'s own fields.'
+    : result.failure === 'timeout'
+      ? `The user did not finish before the request timed out${result.shown ? ` (the card offered: ${shownWords[result.shown]})` : ''}. `
+        + 'Check the screen yourself before relying on it. Do not retry automatically; tell the user what is still needed.'
       : 'The handoff did not complete. Do not retry it automatically; tell the user what is still needed or continue another way.';
   return `${INPUT_HANDOFF_ENDED_PREFIX} ${facts}. ${next}`;
 }
+
+const shownWords: Record<NonNullable<HandoffResult['shown']>, string> = {
+  form: 'a form of the fields to fill',
+  picture: 'a screenshot of the window to tap and type on',
+  qr: 'a QR code to scan',
+  code: 'a sign-in code to use on their own device',
+  nothing: 'nothing left to type',
+};
 
 function answeredOnFact(holder: InputHandoffHolder): string {
   if (holder.local) return 'this_computer';
@@ -234,15 +214,6 @@ export class InputHandoffService {
     }));
   }
 
-  /**
-   * Checks the target before a handoff starts, so the agent learns at once that
-   * it named Cindy itself or a window that is not there (it used to get a
-   * pending receipt and a target_gone minutes later). Null: go ahead; the
-   * session still resolves the window itself. Without macOS Accessibility the
-   * session asks for it as before, so nothing is checked here. A screen
-   * already locked is reported now too, before the request counts against
-   * the task's hourly limit.
-   */
   async checkTarget(target: HandoffTargetSpec): Promise<InputHandoffTargetProblem | null> {
     const driver = this.deps.createDriver();
     if (!driver) return null;
@@ -261,8 +232,6 @@ export class InputHandoffService {
       };
     }
     if (resolved) {
-      // Guessing could send the owner to the wrong window (the agent's page is often minimized behind theirs).
-      // Without a pid the program may run as several processes (profiles, an automation copy): all of them count.
       const titles = ambiguousWindowTitles(list, target, resolved, this.deps.hostPid);
       if (!titles) return null;
       return {
@@ -273,7 +242,6 @@ export class InputHandoffService {
             : 'Ask again with target.window_title naming the one that shows the step.'),
       };
     }
-    // The program is there but nothing carries that title: say what its windows are called now.
     if (target.windowTitle) {
       const sameProgram = resolveHandoffTarget(list, { ...target, windowTitle: undefined }, this.deps.hostPid);
       if (sameProgram && sameProgram !== 'permission') {
@@ -291,8 +259,6 @@ export class InputHandoffService {
     }
     const host = list.apps.find((app) => app.pid === this.deps.hostPid);
     const wanted = target.app?.trim().toLowerCase();
-    // By name too: a dev or renamed build is not listed as "Cindy", and no other
-    // visible window answered to it.
     const namesHost = target.pid === this.deps.hostPid || (!!wanted && (/^cindy\b/.test(wanted)
       || (!!host && (host.app.toLowerCase().includes(wanted) || host.bundleId.toLowerCase() === wanted))));
     const frontIsHost = !!host && target.pid === undefined && !wanted && list.frontmost === this.deps.hostPid;
@@ -316,10 +282,6 @@ export class InputHandoffService {
     };
   }
 
-  /**
-   * Scan-to-sign-in from a picture the agent supplied. The code is read here,
-   * before anything is shown, so a picture without one fails at once.
-   */
   async startImageQr(request: InputHandoffImageStartRequest): Promise<
     { ok: true; requestId: string } | { ok: false; errorCode: InputHandoffImageStartError; message: string }
   > {
@@ -327,7 +289,6 @@ export class InputHandoffService {
     if (refused) return refused;
     if (!this.deps.qrFromPicture)
       return { ok: false, errorCode: 'UNSUPPORTED', message: 'Reading QR codes from a picture is only available on macOS for now.' };
-    // Not in `entries` until the picture is read: a task closed meanwhile marks this instead.
     const decoding = { sessionId: request.sessionId, cancelled: false };
     this.decoding.add(decoding);
     const found = await this.deps.qrFromPicture(request.image)
@@ -347,7 +308,6 @@ export class InputHandoffService {
       found?.jpeg.fill(0);
       return { ok: false, errorCode: 'NO_QR_FOUND', message: 'No QR code found in that picture. Take a screenshot that shows the whole code and ask again.' };
     }
-    // Another request may have started while the picture was read.
     const late = this.admit(request.sessionId);
     if (late) {
       found.jpeg.fill(0);
@@ -366,11 +326,6 @@ export class InputHandoffService {
     }));
   }
 
-  /**
-   * A terminal program in the task asked for a password. The agent did not
-   * call anything and gets no continuation: its command just proceeds once the
-   * program has the answer (or fails without one).
-   */
   startTerminalPrompt(request: TerminalPromptRequest): StartResult & { abandon?(): void } {
     const refused = this.admit(request.sessionId);
     if (refused) return refused;
@@ -393,7 +348,6 @@ export class InputHandoffService {
     return started.ok ? { ...started, abandon: () => run?.abandon() } : started;
   }
 
-  /** The live engine owns this handoff. Only its provider check may resume the pending turn. */
   startAccountVerification(request: { sessionId: string; purpose: string; note: string; picture: PictureQr;
     checkAccount(): void; finished(result: HandoffResult): void }) {
     const refused = this.admit(request.sessionId);
@@ -410,7 +364,6 @@ export class InputHandoffService {
     return card;
   }
 
-  /** A Main-owned secret input, delivered only to its waiting host operation, never the model. */
   startHostSecretPrompt(request: {
     sessionId: string;
     step: TerminalPromptStep;
@@ -446,7 +399,6 @@ export class InputHandoffService {
     if (recent.length >= INPUT_HANDOFF_MAX_PER_TASK)
       return { ok: false, errorCode: 'RATE_LIMITED', message: 'Too many input handoffs in this task recently. Tell the owner what is blocked instead of asking again.' };
     const waiting = [...this.entries.values()].filter((entry) => entry.sessionId === sessionId && !entry.snapshot?.terminal);
-    // A terminal command is still blocked on its prompt; a card is only a question, and the new one replaces it.
     if (waiting.some((entry) => entry.silent))
       return { ok: false, errorCode: 'HANDOFF_ACTIVE', message: 'An input handoff is already waiting for the owner in this task.' };
     for (const entry of waiting) {
@@ -472,27 +424,16 @@ export class InputHandoffService {
     return (this.deps.sessionTiming?.now ?? Date.now)();
   }
 
-  /** Snapshot for the given request if it is still awaiting this exact revision. */
   actionable(requestId: string, revision: number): InputHandoffSnapshot | null {
     const entry = this.entries.get(requestId);
     if (!entry?.snapshot || !entry.session.isActionable(revision)) return null;
-    // A quiet claim may have moved the revision on; the answer stays bound to the one it was typed against.
     return entry.snapshot.revision === revision ? entry.snapshot : { ...entry.snapshot, revision };
   }
 
-  /**
-   * The current step's screenshot. Callers: the executing Desktop's trusted
-   * Renderer and the sealed v3 offer only; never a snapshot, push or log.
-   */
   picture(requestId: string, revision: number): InputHandoffPicture | null {
     return this.entries.get(requestId)?.session.pictureFor?.(revision) ?? null;
   }
 
-  /**
-   * The window a live view should show, raised. Caller: the remote desktop host
-   * only, after its own same-account authorization; never a viewer-named window.
-   */
-  /** Bring the step's window to the front on this computer. */
   async bringToFront(requestId: string): Promise<boolean> {
     return (await this.entries.get(requestId)?.session.bringToFront?.()) ?? false;
   }
@@ -503,7 +444,6 @@ export class InputHandoffService {
     return (await entry.session.liveWindow?.()) ?? null;
   }
 
-  /** The live view closed; the card catches up with the window. */
   liveViewEnded(requestId: string): void {
     void this.entries.get(requestId)?.session.afterLiveView?.().catch(() => undefined);
   }
@@ -513,12 +453,10 @@ export class InputHandoffService {
     return !!entry?.snapshot && !entry.snapshot.terminal;
   }
 
-  /** The handoff ended because it was done (not cancelled, timed out or failed). */
   succeeded(requestId: string): boolean {
     return this.entries.get(requestId)?.result?.status === 'succeeded';
   }
 
-  /** Values path. Callers: trusted Desktop IPC and the signed v3 exchange only. */
   async submit(requestId: string, raw: unknown, actor: InputHandoffHolder = { local: true }): Promise<boolean> {
     const entry = this.entries.get(requestId);
     if (!entry) return false;
@@ -531,7 +469,6 @@ export class InputHandoffService {
     return entry.session.submit(submission, this.describe(actor));
   }
 
-  /** Value-less decisions; safe for the plain remote interaction channel. */
   resolve(requestId: string, raw: unknown, actor: InputHandoffHolder = { local: true }): boolean {
     const entry = this.entries.get(requestId);
     const decision = parseInputHandoffDecision(raw);
@@ -556,11 +493,6 @@ export class InputHandoffService {
     return this.pendingSnapshots(sessionId).length > 0;
   }
 
-  /**
-   * The owner wrote in the task while a card waited: the card is over. No second
-   * turn is started for it; the agent learns from a note on the owner's message.
-   * Terminal prompts stay: their command would fail without an answer.
-   */
   dismissForOwnerMessage(sessionId: string): void {
     for (const pending of this.decoding) if (pending.sessionId === sessionId) pending.cancelled = true;
     for (const entry of this.entries.values()) {
@@ -571,10 +503,6 @@ export class InputHandoffService {
     }
   }
 
-  /**
-   * The note for the message that closed the card, until `ownerMessageNoteDelivered`:
-   * a steer that is refused falls back to a normal send, and that send still owes it.
-   */
   ownerMessageNote(sessionId: string): string | null {
     if (!this.ownerMessageNotes.has(sessionId)) return null;
     return 'Your input handoff card was closed because the owner sent the message below. Check the screen yourself before relying on it; ask again if a field still needs them.';
@@ -614,8 +542,6 @@ export class InputHandoffService {
 
   private publish(entry: Entry, snapshot: InputHandoffSnapshot): void {
     entry.snapshot = snapshot;
-    // Nothing reaches the owner before the first screen is read: a screen with nothing
-    // to type ends unseen, leaving only the record line in the task.
     if (!entry.shown && (snapshot.phase === 'reading' || snapshot.terminal)) return;
     entry.shown = true;
     try {
@@ -639,6 +565,9 @@ export class InputHandoffService {
       reason: result.reason,
       steps: result.steps,
       ...(result.failure ? { failure: result.failure } : {}),
+      ...(result.shown ? { shown: result.shown } : {}),
+      ...(result.fieldPlanUnmatched ? { fieldPlanUnmatched: true } : {}),
+      ...(result.liveViewOpened ? { liveViewOpened: true } : {}),
     });
     const retention = setTimeout(() => {
       this.entries.delete(requestId);
@@ -648,7 +577,7 @@ export class InputHandoffService {
           requestId,
           reason: result.status,
         });
-      } catch { /* window gone */ }
+      } catch { }
       this.deps.onClosed?.(entry.sessionId, requestId);
     }, this.deps.terminalRetentionMs ?? 4000);
     retention.unref?.();

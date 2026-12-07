@@ -42,7 +42,6 @@ describe('remote project mode selection', () => {
         }),
       },
     });
-    // The production code reads window.electronAPI; this stub never connects to a remote.
     const onProjectAdded = vi.fn();
     render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
     const existing = await screen.findByRole('radio', {
@@ -138,4 +137,34 @@ it('does not select or close a new presentation after a dismissed stat request f
   await act(async () => finish({ kind: 'dir', resolvedPath: 'D:\\old' }));
   expect(props.onProjectAdded).not.toHaveBeenCalled();
   expect(props.onOpenChange).not.toHaveBeenCalled();
+});
+
+it('starts on Browse for a fixed Worker device, reuses the supplied list, and still confirms creating a folder', async () => {
+  mocks.devices = [{ deviceId: 'B', name: 'Worker PC' }];
+  const invoke = vi.fn(async () => []);
+  vi.stubGlobal('electronAPI', { remoteSsh: { list: async () => ({ hosts: [] }) }, deviceLink: { invoke } });
+  const onProjectAdded = vi.fn();
+  mocks.statPath.mockResolvedValueOnce({ kind: 'missing', resolvedPath: '/new-folder' });
+  mocks.confirm.mockResolvedValueOnce(true);
+  mocks.mkdirP.mockResolvedValueOnce({ resolvedPath: '/new-folder' });
+  render(<AddRemoteProjectDialog open initialDeviceId="B" fixedDeviceId="B" initialMode="browse"
+    existingDeviceProjects={{ deviceId: 'B', rows: [{ path: '/existing', name: 'Existing project', exists: true }], loading: false }}
+    onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+  const browse = await screen.findByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' });
+  expect(browse.getAttribute('aria-checked')).toBe('true');
+  await waitFor(() => expect(mocks.listDir).toHaveBeenCalledWith('~'));
+  const existing = screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabExisting' });
+  fireEvent.click(existing);
+  expect(await screen.findByText('Existing project')).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalled();
+  fireEvent.click(browse);
+  fireEvent.change(await screen.findByPlaceholderText('~/projects/my-repo'), { target: { value: '/new-folder' } });
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  await waitFor(() => expect(onProjectAdded).toHaveBeenCalledWith({
+    kind: 'device-link', deviceId: 'B', deviceName: 'Worker PC', path: '/new-folder',
+  }));
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  expect(mocks.mkdirP).toHaveBeenCalledExactlyOnceWith('/new-folder');
+  expect(mocks.confirm.mock.invocationCallOrder[0]).toBeLessThan(mocks.mkdirP.mock.invocationCallOrder[0]!);
+  expect(invoke).not.toHaveBeenCalled();
 });

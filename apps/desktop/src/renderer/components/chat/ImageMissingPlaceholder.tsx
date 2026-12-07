@@ -1,16 +1,3 @@
-/**
- * ImageMissingPlaceholder.tsx (image-local-cache M9 / F4)
- * ---------------------------------------------------------------------------
- * Renders a friendly placeholder when an image referenced by an xdt-image://
- * URL fails to load (file deleted, cache cleared, F6 fallback expired, etc.).
- *
- * Used by:
- *   - UserMessage  → user-uploaded image attachment that 404s.
- *   - MarkdownRenderer → inline images in assistant messages that 404.
- *   - ImageLightbox is the exception — it closes on error rather than swap to
- *     this card, since the lightbox is meant to magnify a known-good image.
- */
-
 import { ImageOff, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
@@ -22,20 +9,10 @@ interface ImageMissingPlaceholderProps {
   status?: 'loading' | 'missing' | 'unavailable';
   filename: string;
   className?: string;
-  /** Pixel cap to roughly match the original image bounds. */
   maxWidth?: number;
-  /** Remount a readable image after a transient display failure; never regenerate it. */
   onRetry?: () => void;
   onOpen?: () => void;
-  /**
-   * 已本地化的原因说明(例如「图片在远程设备上」)。给定时顶替默认标题,让用户知道
-   * 为什么看不到图,而不是只看到一个「图片暂时无法显示」。
-   */
   message?: string;
-  /**
-   * Fill a fixed-size tile (the user image strip) instead of keeping the 140px card: smaller
-   * icon and padding so the retry button fits a 104px row; the filename moves to the title.
-   */
   compact?: boolean;
 }
 
@@ -56,7 +33,6 @@ export function ImageMissingPlaceholder({
         'flex flex-col items-center justify-center',
         compact ? 'h-full w-full gap-1 overflow-hidden p-2 text-center' : 'gap-2 p-4',
         'rounded-xl border border-dashed',
-        // These tokens are HSL channels: `var(--border)` alone is invalid CSS and drew a black border.
         'border-border bg-muted',
         'text-muted-foreground',
         className,
@@ -84,8 +60,6 @@ export function ImageMissingPlaceholder({
                 : 'chat.imageMissing.unavailable',
           )}
       </span>
-      {/* v5: 原生 title 替换为 Radix Tooltip(mono) — 文件名走 mono 风格。
-          紧凑磁贴放不下这一行:文件名改由外框 title 与读屏文字提供。 */}
       {compact ? (
         <span className="sr-only">{filename}</span>
       ) : (
@@ -108,8 +82,6 @@ export function ImageMissingPlaceholder({
           size="sm"
           aria-label={`${label}: ${filename}`}
           onKeyDown={(event) => {
-            // Linked images also activate their outer target on Enter/Space.
-            // Keep the button's native keyboard click without activating that link.
             if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
           }}
           onAuxClick={(event) => {

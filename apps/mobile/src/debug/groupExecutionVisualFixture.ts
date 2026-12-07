@@ -1,6 +1,3 @@
-/** Synthetic group execution states in the existing __DEV__ --mock host only.
- * /companions/groups/execution-qa?deviceId=cindy-visual-mock-mac
- * No server, model, real account or permission is contacted. */
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_CLIENT_ID, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import type { PendingInteraction } from '@/session/types';
 

@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-// CI fingerprint 守卫:在同一 runner 上分别计算 base(main)与 PR 合并结果的原生
-// fingerprint,回答"这个 PR 会不会改变 mobile runtime fingerprint"。
-//
-// ⚠️ 与发版脚本的关系(别混用):
-// - release-lib 的 computeFingerprint 走 pinned eas-cli 的 fingerprint:generate,
-//   其哈希才是发版判定(OTA_OK / COLD_BUILD_REQUIRED)的口径;eas-cli 需要登录态,
-//   CI 里没有。
-// - 本脚本直接用仓库内 @expo/fingerprint 计算,绝对哈希与 eas-cli 的**不可比**;
-//   但 base / current 在同一环境、同一调用方式下对比,"变没变"的结论可靠。
-//   发版时的最终判定仍以 `pnpm mobile:release:check` 为准。
-//
-// 计算语义 = production:剥离全部 EXPO_PUBLIC_*(app.config.js 只在
-// EXPO_PUBLIC_APP_VARIANT==='beta' 时改 config),并依赖 fingerprint.config.cjs
-// 剔除 beta-* EAS profiles —— 与红线"production fingerprint 与 main 基线一致"对齐。
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -21,17 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 export const FINGERPRINT_PLATFORMS = ['ios', 'android'];
 export const GUARD_COMMENT_MARKER = '<!-- mobile-fingerprint-guard -->';
-// 机器可读结论(第二行隐藏注释):review 侧读这一行判「本 PR 是否触发冷更」,
-// 不靠标题文案匹配。改文案可以,这一行的格式不能动(见
-// docs/dev-rules/mobile-development.md「冷更边界」)。第一行仍是 sticky comment 的定位 marker。
 export const guardChangedMarker = (changed) => `<!-- fingerprint-changed: ${changed ? 'true' : 'false'} -->`;
 
-/**
- * 解析本脚本的 CLI 参数。
- *
- * fingerprint guard 会把本文件单独复制到 RUNNER_TEMP 后再切换 base checkout，
- * 因此这里必须保持自包含，不能为了通用参数解析而导入 release-lib 及其依赖树。
- */
 export function parseFingerprintArgs(argv) {
   /** @type {{ _: string[]; [key: string]: string | boolean | string[] }} */
   const args = { _: [] };
@@ -58,11 +35,6 @@ export function parseFingerprintArgs(argv) {
   return args;
 }
 
-/**
- * 从 mobile 项目目录解析 @expo/fingerprint 的 CLI 入口与版本。
- * 用 createRequire 沿 node 解析链查找(hoisted node-linker 下实际落在仓库根 node_modules),
- * 保证 base / current 各自用自己 checkout 里解析到的版本计算。
- */
 export function resolveFingerprintCli(projectDir) {
   const projectRequire = createRequire(join(resolve(projectDir), 'package.json'));
   const pkgPath = projectRequire.resolve('@expo/fingerprint/package.json');
@@ -72,7 +44,6 @@ export function resolveFingerprintCli(projectDir) {
   return { binPath: join(dirname(pkgPath), binRelative), version: pkg.version };
 }
 
-/** 构造 fingerprint 计算用 env:剥离全部 EXPO_PUBLIC_*,确保 production 语义。 */
 export function buildFingerprintEnv(baseEnv = process.env) {
   const env = {};
   for (const [key, value] of Object.entries(baseEnv)) {
@@ -82,7 +53,6 @@ export function buildFingerprintEnv(baseEnv = process.env) {
   return env;
 }
 
-/** 解析 fingerprint:generate 的 stdout(整段 JSON,含全部 sources),只取 hash。 */
 export function parseFingerprintCliOutput(stdout) {
   let parsed;
   try {
@@ -97,7 +67,6 @@ export function parseFingerprintCliOutput(stdout) {
   return hash;
 }
 
-/** 对单个平台跑一次 fingerprint:generate。输出含全部 sources(>1MB),必须调大 maxBuffer。 */
 function runFingerprintCli({ binPath, projectDir, platform }) {
   const result = spawnSync(process.execPath, [binPath, 'fingerprint:generate', '--platform', platform], {
     cwd: resolve(projectDir),
@@ -111,7 +80,6 @@ function runFingerprintCli({ binPath, projectDir, platform }) {
   return parseFingerprintCliOutput(result.stdout);
 }
 
-/** 计算一份 fingerprint 报告:{ toolVersion, platforms: { ios: hash, android: hash } }。 */
 export function computeFingerprintReport(projectDir, { platforms = FINGERPRINT_PLATFORMS, run = runFingerprintCli } = {}) {
   const { binPath, version } = resolveFingerprintCli(projectDir);
   const report = { toolVersion: version, platforms: {} };
@@ -143,7 +111,6 @@ export function compareFingerprintReports(base, current) {
   };
 }
 
-/** 渲染 PR sticky comment 的 markdown 正文(含 marker,changed / unchanged 两种形态)。 */
 export function renderGuardComment(comparison) {
   const lines = [GUARD_COMMENT_MARKER, guardChangedMarker(comparison.changed)];
   if (comparison.changed) {
@@ -174,7 +141,6 @@ export function renderGuardComment(comparison) {
   return lines.join('\n');
 }
 
-/** 把多行内容写进 GITHUB_OUTPUT(heredoc 语法)。 */
 function appendGithubOutput(name, value) {
   const outputPath = process.env.GITHUB_OUTPUT;
   if (!outputPath) return;
@@ -224,8 +190,6 @@ function main() {
   throw new Error('usage: ci-fingerprint.mjs <compute --output <file> [--project <dir>] | compare --base <file> --current <file>>');
 }
 
-// realpath 两边再比:argv[1] 可能经过 symlink(如 macOS /tmp -> /private/tmp),
-// 而 import.meta.url 是 node 加载时解析过的真实路径,直接比会误判成"被 import"。
 const isDirectRun = process.argv[1]
   && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
 if (isDirectRun) {

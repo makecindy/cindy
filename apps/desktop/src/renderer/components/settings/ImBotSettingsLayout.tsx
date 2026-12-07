@@ -8,7 +8,6 @@ import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import type { ImBotSettingsGroup } from './ImBotSection';
 import { imBotSettings } from './ImBotSection.settings-search';
 
-/** Presentation only: each target supplies its own controllers and connection context. */
 export function ImBotSettingsFrame({
   children,
   context,
@@ -41,7 +40,6 @@ export function ImBotGroupSection({
   sectionRef,
   idPrefix = '',
 }: {
-  /** 「插件」分区不是 ?imGroup= 深链目标，但和其他分区同一套标题与 Tips。 */
   group: ImBotSettingsGroup | 'plugins';
   children: ReactNode;
   sectionRef?: Ref<HTMLElement>;
