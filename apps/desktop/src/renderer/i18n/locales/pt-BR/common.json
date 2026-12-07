@@ -4640,7 +4640,8 @@
           "updated": "Provedor atualizado",
           "saveFailed": "Falha ao salvar",
           "deleted": "Provedor excluído",
-          "deleteFailed": "Falha ao excluir"
+          "deleteFailed": "Falha ao excluir",
+          "credentialsNotWritten": "O app de desktop do Cindy está usando as configurações, então esta conexão não foi salva por completo e pode estar sem a chave. Abra-a de novo daqui a pouco, confira e informe a chave novamente."
         },
         "deleteConfirm": {
           "title": "Excluir provedor?",
@@ -19812,6 +19813,11 @@
       "markedAsRead_one": "{{count}} execução marcada como lida",
       "markedAsRead_other": "{{count}} execuções marcadas como lidas",
       "markAllReadFailed": "Falha ao marcar tudo como lido: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "O estado da conexão remota mudou; tente novamente",
+        "gaveUp": "O computador remoto está temporariamente inacessível; verifique a conexão e tente novamente",
+        "revoked": "O acesso a este computador foi revogado"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI necessário",
         "description": "Conecte o Cindy AI em Provedores de modelos antes de enviar mensagens — clique abaixo para abrir as configurações",

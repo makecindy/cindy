@@ -474,7 +474,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
@@ -1371,7 +1371,7 @@ import {
   createOrcaUiAssignmentDispatchClaims,
   createOrcaUiAssignmentHistoryGate,
 } from './orcaUiAssignmentHistoryGate.js';
-import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from './orcaServiceFailure.js';
+import { orcaModelDiscoveryFailure, revokedWorkerModelAccess, throwOrcaServiceFailure } from './orcaServiceFailure.js';
 import {
   captureOrcaDeliveryBaselines,
   createOrcaTeamService,
@@ -11028,19 +11028,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null;
     agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast';
   }) {
-    try {
-      if (target.fastMode) throw new Error('Plugin engines do not support Fast');
-      const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
-      const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
-      const admitted = admitDispatchedPluginEngineTarget(
-        target,
-        engines,
-        agentDeviceId ? undefined : readModelDisableOverrides(),
-      );
-      return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
-    } catch (error) {
-      throw Object.assign(error instanceof Error ? error : new Error('Plugin engine unavailable'), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
-    }
+    if (target.fastMode) throw new Error('Plugin engines do not support Fast');
+    const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
+    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
+    const admitted = admitDispatchedPluginEngineTarget(
+      target,
+      engines,
+      agentDeviceId ? undefined : readModelDisableOverrides(),
+    );
+    return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
   }
 
   async function readUsableAgentDeviceProviders(
@@ -12870,6 +12866,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     promise: ReturnType<typeof readWorkerAgentLocations>;
   } | undefined;
   const readControlledCatalog = createControlledModelCatalogReader({
+    isAccessRevokedByPeer,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask) throwIpcError('PRECONDITION_FAILED', 'Same-account remote control required');
@@ -13104,6 +13101,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             return { ...request, ...selected, permissionMode: request.permissionMode };
           } catch (error) {
+            if (request.agentDeviceId && revokedWorkerModelAccess(error)) throw error;
             throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
           }
         }
@@ -15483,7 +15481,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertCurrent();
     if (!reply.ok) {
       // Catalog tools distinguish an unsupported or failed read from a successful empty catalog.
-      throw new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+      const error = new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+      throw Object.assign(error, { code: reply.error?.code });
     }
     return parseOfferedPluginEngines(reply.result);
   }
@@ -19966,6 +19965,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);
   setPluginModelPickerPluginEnginesProvider(listPluginEngineViews);
   setGhostAgentModelLocationSources({
+    peerAccessRevision: getPeerAccessRevision,
     listLocations: readWorkerAgentLocations,
     readRemoteViews: (agentDeviceId) => readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId),
     readRemotePluginEngines,

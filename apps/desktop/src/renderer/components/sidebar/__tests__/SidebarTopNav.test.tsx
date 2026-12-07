@@ -14,7 +14,7 @@ import {
 
 const OWNER = 'owner-1';
 const searchMock = vi.hoisted(() => ({ query: '', lockedProjectKey: null as string | null }));
-type MainViewMock = { ghostId: string; instanceId: string; title: string; icon: 'globe'; manifest: { name: string } };
+type MainViewMock = { defaultAtTop?: boolean; ghostId: string; instanceId: string; title: string; icon: 'globe'; manifest: { name: string } };
 const mainViewsMock = vi.hoisted(() => ({
   routeCapable: [] as MainViewMock[],
   sidebarVisible: [] as MainViewMock[],
@@ -918,4 +918,80 @@ describe('left navigation New button open-in-new-window', () => {
       expect(shortcut.getAttribute('aria-hidden')).toBe('true');
     },
   );
+});
+
+// Production navigation + arrivals / unit. Existing tests assume More by default.
+// Minimal failure: one incoming organization default; verify rail and expanded users
+// see it, never stale New, and first-run storage keeps the dynamic default.
+it.each([false, true])('shows default plugins at top (rail=%s), clears stale arrivals and respects opt-out', rail => {
+  const org = { ...SITES, instanceId: '_ns__acme__helper', defaultAtTop: true };
+  mainViewsMock.sidebarVisible = [org];
+  seedKnownPlugins([]);
+  if (rail) render(<MainViewHistoryProvider><SidebarTestRouter initialEntries={['/cc-agent']}><SidebarRailNavigation renderSearch={() => <button aria-label="Rail search" />} /></SidebarTestRouter></MainViewHistoryProvider>);
+  else render(<Harness initialPath="/cc-agent" />);
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+  }, ['app:_ns__acme__helper']));
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.navigation.more' }), { button: 0, ctrlKey: false });
+  const entry = screen.getByRole('menuitem', { name: /站点/ });
+  expect(entry.textContent).not.toContain('sidebar.navigation.new');
+  cleanup();
+});
+it('does not snapshot default top placement during first-run upgrade', () => {
+  mainViewsMock.sidebarVisible = [{ ...SITES, defaultAtTop: true }];
+  render(<Harness initialPath="/cc-agent" />);
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
+});
+it('keeps a default organization plugin completely hidden when its own sidebar switch is off', () => {
+  mainViewsMock.routeCapable = [{ ...SITES, defaultAtTop: true }];
+  render(<Harness initialPath="/cc-agent" />);
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.navigation.more' }), { button: 0, ctrlKey: false });
+  expect(screen.queryByRole('menuitem', { name: /站点/ })).toBeNull();
+});
+
+it('clears an unseen arrival when catalog backfill promotes it, before the user moves it into More', () => {
+  seedKnownPlugins([]);
+  mainViewsMock.sidebarVisible = [SITES];
+  const view = render(<Harness initialPath="/cc-agent" />);
+  expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([SITES.instanceId]);
+  mainViewsMock.sidebarVisible = [{ ...SITES, defaultAtTop: true }];
+  view.rerender(<Harness initialPath="/cc-agent" />);
+  expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+  }, ['app:xd-sites']));
+  expect(screen.queryByRole('button', { name: /sidebar.navigation.more · sidebar.navigation.new/ })).toBeNull();
+});
+
+// PR #16328 Codex review regression (unit/jsdom, configuration-and-overrides §2):
+// Production SidebarTopNav Harness + sidebarNavigationPrefs; existing tests assume
+// first-run storage succeeds. Minimal failure: first-run setItem throws so arrivals
+// baseline is absent, then storage recovers and the user explicitly unpins SITES.
+it('does not re-run first-run migration or re-pin a plugin when the user unchecks it after a failed first-run write', () => {
+  mainViewsMock.sidebarVisible = [SITES];
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('storage unavailable');
+  });
+  try {
+    render(<Harness initialPath="/cc-agent" />);
+  } finally {
+    setItem.mockRestore();
+  }
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
+
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'],
+    visible: ['automations', 'plugins', 'search'],
+    appsAtTop: [],
+  }, []));
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
+  expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
+  expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
 });

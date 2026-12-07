@@ -4,6 +4,8 @@
  * 写路径:localDb/ipc/messages.ts 的 createMessage 在消息落库后 fire-and-forget
  * 调 recordPrRefsForMessage(只扫 user / assistant 角色)。提取到新 PR 引用时
  * upsert 并通过注入的 broadcast 通知所有 renderer 窗口刷新。
+ * 插件卡片用 data-ghost-pr-* / task-archive 标明它对应的 PR:卡片落库(recordPrRefsForCards)或
+ * 带卡片编号的工具结果落库时登记;卡片可见性跟随引用它的消息,回滚/清空后一并撤掉。
  *
  * 读路径:git-context IPC 的 listPrRefs(sessionId)，排除手动移除的关联，
  * 按固定、手动优先顺序、最近提及排序，renderer 按此顺序展示。
@@ -15,13 +17,17 @@ import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, like, ne, or,
 import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
 import type { DbClient } from '../localDb/client/DbClient';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility';
-import { messages, migrationMeta, sessionPrRefs, sessions } from '../localDb/schema';
+import { ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../localDb/schema';
 import { messageToCamel } from '../localDb/mapper';
 import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
 import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
+import { ghostCardRootCallId } from '../../shared/ghost';
+import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import { createLogger } from '../logger.js';
-import { extractPrRefs, messageContentToText, type PrRef } from './prRefExtractor.js';
+import {
+  CARD_PR_ATTR_LIKE, cardHtmlMayDeclarePr, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
+} from './prRefExtractor.js';
 import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -44,6 +50,26 @@ export interface SessionPrRef extends PrRef {
 
 /** 只有这两类角色的文本参与提取——tool_result 里的 PR 列表是噪音(详见 prRefExtractor)。 */
 const SCANNED_ROLES = new Set(['user', 'assistant']);
+
+/**
+ * 工具结果里让卡片上屏的编号(xdt_card_id),落库压缩时也会保留。xdt_anchor_card_id
+ * 只把媒体挂到已上屏的卡下面,不会让卡片显示出来,所以不算。
+ */
+const CARD_ID_IN_CONTENT_RE = /xdt_card_id/;
+const CARD_ID_IN_CONTENT_LIKE = '%xdt_card_id%';
+
+/** 与渲染层同口径:工具结果解析成对象后读顶层 xdt_card_id。 */
+function shownCardId(content: unknown): string | null {
+  const text = messageContentToText(content);
+  if (!CARD_ID_IN_CONTENT_RE.test(text)) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const id = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).xdt_card_id : undefined;
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Reorder writes small positive ordinals; older add paths wrote Unix milliseconds.
@@ -75,20 +101,40 @@ export async function recordPrRefsForMessage(msg: {
   content: unknown;
   createdAt: string | number;
 }): Promise<void> {
-  if (
-    !SCANNED_ROLES.has(msg.role) ||
-    !/(?:\/pull\/|\/-\/merge_requests\/)/.test(messageContentToText(msg.content))
-  )
-    return;
+  const text = messageContentToText(msg.content);
+  const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
+  // 插件出卡发生在工具调用中途,引用卡片的工具结果稍后才落库:那时卡片才算可见。
+  const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
+  if (!mentions && !showsCard) return;
   try {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(msg.sessionId,
-      { dbClient, isCurrent: () => getDbClient() === dbClient }, false, msg.id);
+      { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
+      { messageId: mentions ? msg.id : null, cards: showsCard });
   } catch (err) {
     log.warn('record pr refs failed', {
       sessionId: msg.sessionId, err: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+/** 卡片落库后登记它声明的 PR;卡片还没有可见消息引用时不登记,等工具结果落库再补。 */
+export async function recordPrRefsForCards(sessionId: string): Promise<void> {
+  try {
+    const dbClient = getDbClient();
+    await reconcilePrRefsForSession(sessionId,
+      { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
+      { messageId: null, cards: true });
+  } catch (err) {
+    log.warn('record card pr refs failed', {
+      sessionId, err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** 每条写卡路径落库后调用:卡片声明了 PR 才登记到所属任务,不阻塞出卡。 */
+export function trackCardPrRefs(card: { sessionId: string | null; html: string }): void {
+  if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCards(card.sessionId);
 }
 
 /** Import transactions may skip tombstones/rewound rows; never publish adapter candidates. */
@@ -149,10 +195,11 @@ async function upsertPrRefsWithinWrite(
   sessionId: string,
   refs: PrRef[],
   atMs?: number,
-  opts?: { authoritative?: boolean; scope?: PrRefsRecomputeScope },
+  opts?: { authoritative?: boolean; scope?: PrRefsRecomputeScope; origin?: 'message' | 'card' },
 ): Promise<void> {
   const db = dbClient.drizzle;
   const ts = atMs ?? Date.now();
+  const origin = opts?.origin ?? 'message';
   for (const ref of refs) {
     if (opts?.scope && !opts.scope.isCurrent()) return;
     await db
@@ -169,7 +216,7 @@ async function upsertPrRefsWithinWrite(
         firstSeenAt: ts,
         lastSeenAt: ts,
         associationSource: 'explicit',
-        associationOrigin: 'message',
+        associationOrigin: origin,
       })
       .onConflictDoUpdate({
         target: [
@@ -185,7 +232,7 @@ async function upsertPrRefsWithinWrite(
           firstSeenAt: sql`min(${sessionPrRefs.firstSeenAt}, ${ts})`,
           // Preserve removal tombstones and manual provenance during historical repair.
           associationSource: sql`case when ${sessionPrRefs.removedAt} is null then 'explicit' else ${sessionPrRefs.associationSource} end`,
-          associationOrigin: sql`coalesce(${sessionPrRefs.associationOrigin}, 'message')`,
+          associationOrigin: sql`coalesce(${sessionPrRefs.associationOrigin}, ${origin})`,
         },
       });
   }
@@ -293,11 +340,72 @@ export async function recomputePrRefsForSession(
   }
 }
 
+interface PrMention {
+  at: number;
+  refs: PrRef[];
+  origin: 'message' | 'card';
+}
+
+/**
+ * 本任务里仍然可见的插件卡片所声明的 PR。卡片本身不带可见性:工具结果里的卡片编号
+ * (衍生卡看母卡)或出口钩子卡对应的 assistant 消息还在,
+ * 且未被回滚、不在清空边界之前,卡片才算可见;时间取最近一条引用它的消息。
+ */
+async function readVisibleCardMentions(
+  db: DbClient['drizzle'],
+  sessionId: string,
+  clearedAt: number | null,
+): Promise<PrMention[]> {
+  const cards = await db
+    .select({ callId: ghostCards.callId, html: ghostCards.html })
+    .from(ghostCards)
+    .where(and(
+      eq(ghostCards.sessionId, sessionId),
+      or(...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern))),
+    ));
+  const declared = cards
+    // 被新卡取代的卡界面上不显示(GhostToolCard 直接返回空),它声明的 PR 也不算。
+    .filter(card => !readGhostCardSupersededBy(card.html))
+    .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
+    .filter(card => card.refs.length > 0);
+  if (declared.length === 0) return [];
+  const anchors = await db
+    .select({ clientId: messages.clientId, role: messages.role, content: messages.content, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      isNull(messages.rewindAt),
+      clearedAt !== null ? gt(messages.createdAt, clearedAt) : undefined,
+      or(
+        like(messages.content, CARD_ID_IN_CONTENT_LIKE),
+        inArray(messages.clientId, [...new Set(declared.map(card => card.root))]),
+      ),
+    ))
+    .orderBy(desc(messages.createdAt));
+  const mentions: PrMention[] = [];
+  for (const card of declared) {
+    // 渲染层只从 tool_result 里读卡片编号;出口钩子卡按 assistant 消息的 clientId 对应。
+    const anchor = anchors.find(row => row.clientId === card.root
+      || (row.role === 'tool_result' && shownCardId(row.content) === card.root));
+    if (anchor) mentions.push({ at: anchor.createdAt, refs: card.refs, origin: 'card' });
+  }
+  return mentions;
+}
+
+/**
+ * 增量登记的范围。缺省(全量)= 扫全部可见消息与卡片。
+ * messageId:只扫这一条消息(null = 不扫消息);cards:是否扫本任务的可见卡片。
+ */
+interface ReconcileTarget {
+  messageId: string | null;
+  cards: boolean;
+}
+
 async function reconcilePrRefsForSession(
   sessionId: string,
   scope: PrRefsRecomputeScope | undefined,
   prune: boolean,
-  messageId?: string,
+  target?: ReconcileTarget,
 ): Promise<void> {
   let release: (() => void) | undefined;
   try {
@@ -322,13 +430,16 @@ async function reconcilePrRefsForSession(
       or(like(messages.content, '%/pull/%'), like(messages.content, '%/-/merge_requests/%')),
     ];
     if (clearedAt !== null) conds.push(gt(messages.createdAt, clearedAt));
-    if (messageId !== undefined) conds.push(eq(messages.id, messageId));
+    if (target?.messageId) conds.push(eq(messages.id, target.messageId));
 
-    const rows = await db
+    const rows = target?.messageId === null ? [] : await db
       .select()
       .from(messages)
       .where(and(...conds))
       .orderBy(asc(messages.createdAt));
+    const cardMentions = !target || target.cards
+      ? await readVisibleCardMentions(db, sessionId, clearedAt)
+      : [];
 
     // 崩溃安全:不做"先删全量再重插"——中途进程被杀会永久丢引用,且回填标记
     // 已写不会自愈(Greptile review P1)。改为先 upsert 存活集(authoritative
@@ -339,6 +450,8 @@ async function reconcilePrRefsForSession(
       .where(eq(sessionPrRefs.sessionId, sessionId)).orderBy(asc(sessionPrRefs.id));
     const before = await readRefs();
     const keep = new Set<string>();
+    // 消息提及与卡片声明按时间合并后升序写入,authoritative 重算时 lastSeenAt 终值才是最近一次。
+    const mentions: PrMention[] = [...cardMentions];
     for (const row of rows) {
       if (scope && !scope.isCurrent()) return;
       const message = messageToCamel(row);
@@ -351,11 +464,16 @@ async function reconcilePrRefsForSession(
             (typeof text === 'string' && isSyntheticTriggerText(text))) continue;
       }
       const refs = extractPrRefs(messageContentToText(message.content));
-      if (refs.length === 0) continue;
-      for (const ref of refs) keep.add(prStatusKey(ref));
-      await upsertPrRefsWithinWrite(dbClient, sessionId, refs, row.createdAt, {
+      if (refs.length > 0) mentions.push({ at: row.createdAt, refs, origin: 'message' });
+    }
+    mentions.sort((a, b) => a.at - b.at);
+    for (const mention of mentions) {
+      if (scope && !scope.isCurrent()) return;
+      for (const ref of mention.refs) keep.add(prStatusKey(ref));
+      await upsertPrRefsWithinWrite(dbClient, sessionId, mention.refs, mention.at, {
         authoritative: prune,
         scope,
+        origin: mention.origin,
       });
     }
 
