@@ -25,20 +25,22 @@ export function localImageFileParams(src: string): { url?: string; filePath?: st
 }
 
 /** Shared by inline images, attachment thumbnails and the preview toolbar. */
-export function useImageClipboard(src: string) {
+export function useImageClipboard(src: string, resolveSrc?: () => Promise<string>) {
   const { t } = useTranslation();
   const localParams = localImageFileParams(src);
 
   async function copyImage(strokes: readonly AnnotationStroke[] = []): Promise<void> {
     let stage: 'read' | 'encode' | 'clipboard' = 'clipboard';
     try {
-      if (localParams && strokes.length === 0) {
+      const actionSrc = resolveSrc ? await resolveSrc() : src;
+      const actionParams = localImageFileParams(actionSrc);
+      if (actionParams && strokes.length === 0) {
         // Preserve Finder/Explorer file-paste semantics for unannotated local images.
-        const result = await window.electronAPI.copyMediaToClipboard(localParams);
+        const result = await window.electronAPI.copyMediaToClipboard(actionParams);
         if (!result.success) throw new Error(result.error || 'Image copy failed');
       } else {
         stage = 'read';
-        const source = await loadImageSourceBase64(src);
+        const source = await loadImageSourceBase64(actionSrc);
         stage = 'encode';
         const { blob } = await burnInAnnotations(source, strokes, 'image/png');
         stage = 'clipboard';
@@ -70,9 +72,10 @@ export function useImageClipboard(src: string) {
   }
 
   async function revealImage(): Promise<void> {
-    if (!localParams) return;
     try {
-      const result = await window.electronAPI.showItemInFolder(localParams);
+      const actionParams = resolveSrc ? localImageFileParams(await resolveSrc()) : localParams;
+      if (!actionParams) return;
+      const result = await window.electronAPI.showItemInFolder(actionParams);
       if (!result.success) throw new Error(result.error || 'Image reveal failed');
     } catch (error) {
       toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'chat.media.openFolderFailed' })));

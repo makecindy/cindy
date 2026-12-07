@@ -85,7 +85,7 @@ function rememberTileSize(src: string, size: UserImageNaturalSize): void {
 interface ChatImageViewProps {
   src: string;
   recoverImage?: () => Promise<boolean>;
-  beforeOpenImage?: () => Promise<void>;
+  resolveImage?: () => Promise<string>;
   filename: string;
   variant: ChatImageVariant;
   /**
@@ -155,7 +155,7 @@ const VARIANT_STYLES: Record<
 export function ChatImageView({
   src,
   recoverImage,
-  beforeOpenImage,
+  resolveImage,
   filename,
   variant,
   modelFile,
@@ -171,7 +171,7 @@ export function ChatImageView({
   const displaySrc = useRemoteMediaUrl(src, sessionId);
   // 'image' = 2D 预览图 lightbox; 'model' = `<model-viewer>` 3D lightbox。
   // 同一个 state 槽位避免两种 lightbox 同时出现 (且统一受 scroll-lock 影响)。
-  const [lightboxOpen, setLightboxOpen] = useState<'image' | 'model' | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState<{ kind: 'image' | 'model'; src?: string } | null>(null);
   const previewTriggerRef = useRef<HTMLImageElement>(null);
   const longImageHintId = useId();
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number } | null>(null);
@@ -213,6 +213,13 @@ export function ChatImageView({
   const { errored, onLoadError } = useRemoteMediaErrorRetry(displaySrc);
   const localFailure = useImageLoadFailure(displaySrc);
   const recoveryAttempted = useRef(false);
+  const recoveryInFlight = useRef(false);
+  function retryLocalImage() {
+    if (!recoverImage || recoveryInFlight.current) return;
+    recoveryInFlight.current = true;
+    void recoverImage().then(recovered => { if (recovered) localFailure.retry(); }, () => undefined)
+      .finally(() => { recoveryInFlight.current = false; });
+  }
   const remote = isRemoteMediaUrl(displaySrc);
   const imageStatus = remote ? (errored ? 'unavailable' : null) : localFailure.status;
   // Right-click → 复制图片 / 打开图片所在目录. Mirrors MarkdownRenderer.LightboxImage
@@ -223,14 +230,14 @@ export function ChatImageView({
   // 没响应。pending 状态显示 spinner + 抑制重复点击。
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
-  const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(displaySrc);
+  const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(displaySrc, resolveImage);
 
   if (imageStatus) {
     const placeholder = (
       <ImageMissingPlaceholder
         filename={filename}
         status={imageStatus}
-        onRetry={!remote && localFailure.canRetry ? localFailure.retry : undefined}
+        onRetry={remote ? undefined : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
         compact={tile}
       />
     );
@@ -352,9 +359,9 @@ export function ChatImageView({
             // 打 image lightbox 前,在被点的这张图上做个临时标记,让 lightbox
             // 精确定位到用户点的这张(而不是按 src 搜到的第一张)。model 路径
             // 不进 gallery,不标记。
-            if (beforeOpenImage) {
-              void beforeOpenImage().then(() => setLightboxOpen(next), () => undefined);
-            } else setLightboxOpen(next);
+            if (resolveImage) {
+              void resolveImage().then(resolved => setLightboxOpen({ kind: next, src: resolved }), () => undefined);
+            } else setLightboxOpen({ kind: next });
           }}
           onContextMenu={(e) => {
             if (!showMenu) return;
@@ -366,7 +373,7 @@ export function ChatImageView({
             localFailure.onError();
             if (!recoverImage || recoveryAttempted.current) return;
             recoveryAttempted.current = true;
-            void recoverImage().then(recovered => { if (recovered) localFailure.retry(); });
+            retryLocalImage();
           }}
         />
         {longImage && (
@@ -395,7 +402,7 @@ export function ChatImageView({
         >
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
-            <DownloadImageMenuItem src={displaySrc} />
+            <DownloadImageMenuItem src={displaySrc} resolveSrc={resolveImage} />
             {modelFile ? (
               <>
                 <DropdownMenuItem
@@ -447,7 +454,7 @@ export function ChatImageView({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      {lightboxOpen === 'image' &&
+      {lightboxOpen?.kind === 'image' &&
         (annotationSourceUrl && annotationStrokes?.length && displaySrc === src ? (
           // 历史带标注图的再编辑视图:打开未烧录原图 + 持久化笔迹(可撤销/
           // 续画,出口是"发送到对话"生成新消息)。displaySrc !== src 说明是
@@ -466,13 +473,13 @@ export function ChatImageView({
         ) : (
           <ImageLightbox
             filename={filename}
-            src={displaySrc}
+            src={lightboxOpen.src ?? displaySrc}
             galleryOccurrence={galleryOccurrence}
             enableGallery
             onClose={closePreview}
           />
         ))}
-      {lightboxOpen === 'model' && modelFile && (
+      {lightboxOpen?.kind === 'model' && modelFile && (
         <ModelLightbox
           source={{ kind: 'blob', url: modelFile.url, poster: displaySrc }}
           onClose={closePreview}

@@ -394,11 +394,15 @@ function CloudMessageAttachments({ botId, files, align }: {
     try { return Boolean((await refetch(attachment)).url); }
     catch { return false; }
   };
-  const beforeOpenAttachmentImage = async (attachment: BotGroupAttachment) => {
+  const resolveAttachmentImage = async (attachment: BotGroupAttachment, url: string) => {
     assertCurrent();
-    if (!attachment.url?.startsWith('xdt-file://local/')) return;
-    const path = new URL(attachment.url).searchParams.get('path');
-    if (path && await isMissing(path) && !(await refetch(attachment)).url) throw new Error('ATTACHMENT_UNAVAILABLE');
+    if (!url.startsWith('xdt-file://local/')) return url;
+    const path = new URL(url).searchParams.get('path');
+    if (!path || !await isMissing(path)) return url;
+    const recovered = await refetch(attachment);
+    assertCurrent();
+    if (!recovered.url) throw new Error('ATTACHMENT_UNAVAILABLE');
+    return recovered.url;
   };
   const attachments: BotGroupAttachment[] = files.map((file) => {
     const value = loaded[file.mediaId];
@@ -408,5 +412,5 @@ function CloudMessageAttachments({ botId, files, align }: {
   });
   return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align}
     resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
-    beforeOpenAttachmentImage={beforeOpenAttachmentImage} /></div>;
+    resolveAttachmentImage={resolveAttachmentImage} /></div>;
 }

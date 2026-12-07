@@ -308,6 +308,18 @@ test('a held known-room read reports a service failure without a false profile h
   assert.deepEqual(f.cloudTraffic, [`GET /conversations/${knownRoom}/messages?limit=100`]);
 });
 
+for (const status of [401, 429]) {
+  test('a held known-room read preserves the service error during ' + status + ' backoff', async t => {
+    const f = await fixture(t);
+    f.holdAndDispose();
+    f.setMessageStatus(status);
+    const serviceUnavailable = /Cloud companion data is not available$/;
+    await assert.rejects(f.request('transcript', 'known'), serviceUnavailable);
+    await assert.rejects(f.request('transcript', 'known'), serviceUnavailable);
+    assert.deepEqual(f.cloudTraffic, ['GET /conversations/' + knownRoom + '/messages?limit=100']);
+  });
+}
+
 test('writable cold read uses original ensureRoom once and later reads reuse the known room', async t => {
   const f = await fixture(t);
   await f.request('transcript', 'cold');

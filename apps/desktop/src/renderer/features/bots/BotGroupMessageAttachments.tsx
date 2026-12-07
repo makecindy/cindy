@@ -36,7 +36,7 @@ export function BotGroupMessageAttachments({
   onRetryAttachment,
   resolveAttachmentPath,
   recoverAttachmentImage,
-  beforeOpenAttachmentImage,
+  resolveAttachmentImage,
 }: {
   attachments: readonly BotGroupAttachment[];
   /** `end` under the user's own bubble; `start` beside an avatar. */
@@ -45,7 +45,7 @@ export function BotGroupMessageAttachments({
   onRetryAttachment?: (attachment: BotGroupAttachment) => void;
   resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
   recoverAttachmentImage?: (attachment: BotGroupAttachment) => Promise<boolean>;
-  beforeOpenAttachmentImage?: (attachment: BotGroupAttachment) => Promise<void>;
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState<{ path: string; name: string } | null>(null);
@@ -64,7 +64,7 @@ export function BotGroupMessageAttachments({
           filename={name}
           variant="user-attached"
           recoverImage={recoverAttachmentImage && (() => recoverAttachmentImage(slot.attachment))}
-          beforeOpenImage={beforeOpenAttachmentImage && (() => beforeOpenAttachmentImage(slot.attachment))}
+          resolveImage={resolveAttachmentImage && (() => resolveAttachmentImage(slot.attachment, slot.url))}
         />
       );
     }

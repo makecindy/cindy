@@ -40,7 +40,7 @@ const StubAttachments = ({ attachments }: { attachments: ReadonlyArray<{ name: s
     <ul>{attachments.map((file) => <li key={file.name}>{`${file.name}:${file.state ?? file.url}`}</li>)}</ul>;
 vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: h.ensureLoaded, useBotProfiles: () => h.profiles }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => h.devices }));
-vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast } }));
+vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast, success: h.toast } }));
 
 import { CLOUD_ATTACHMENT_LOADS, CloudCompanionOfflineView } from '../CloudCompanionOfflineView';
 import { BotHomeComputerSetting, companionArrivedHere, useCompanionHomeSwitch } from '../BotHomeComputerSetting';
@@ -367,6 +367,54 @@ describe('CloudCompanionOfflineView', () => {
     expect(restored).not.toBe(initial);
     await act(async () => { fireEvent.error(restored); });
     expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  const imageAttachment = { id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
+    size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null };
+  const restagedImage = { ...imageAttachment, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fcat.png' };
+  const showImageMessage = () => {
+    h.realAttachments = true;
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
+    ] });
+    maker.getCompanionAttachment.mockResolvedValueOnce(imageAttachment);
+    renderView();
+    return screen.findByAltText('cat.png');
+  };
+
+  it.each([
+    ['chat.shareImage.download', 'saveMediaAs', { url: restagedImage.url }],
+    ['chat.media.copyImage', 'copyMediaToClipboard', { filePath: '/tmp/restaged/cat.png' }],
+    ['chat.media.revealImage', 'showItemInFolder', { filePath: '/tmp/restaged/cat.png' }],
+  ])('recovers an evicted image for its %s menu action', async (label, method, params) => {
+    const action = vi.fn(async () => ({ success: true, canceled: false }));
+    const statPath = vi.fn(async () => ({ kind: 'missing' }));
+    Object.assign(window.electronAPI, { [method]: action, fsBrowse: { statPath } });
+    maker.getCompanionAttachment.mockResolvedValue(restagedImage);
+    const image = await showImageMessage();
+    fireEvent.load(image);
+    fireEvent.contextMenu(image);
+    const item = await screen.findByRole('menuitem', { name: label });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+    fireEvent.click(item);
+    await waitFor(() => expect(action).toHaveBeenCalledWith(params));
+    expect(statPath).toHaveBeenCalledExactlyOnceWith('/tmp/cat.png');
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows a new user retry after temporarily failing to recover an evicted image', async () => {
+    const image = await showImageMessage();
+    maker.getCompanionAttachment.mockRejectedValueOnce(new Error('temporarily offline')).mockResolvedValue(restagedImage);
+    await act(async () => { fireEvent.error(image); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    const remounted = await screen.findByAltText('cat.png');
+    await act(async () => { fireEvent.error(remounted); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry: cat.png' }));
+    expect((await screen.findByAltText('cat.png')).getAttribute('src')).toBe(restagedImage.url);
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(3);
   });
 
   it('loads older messages on request', async () => {
