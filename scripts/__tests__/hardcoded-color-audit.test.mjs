@@ -13,7 +13,6 @@ import { resolvePosixShell } from '../lib/posix-shell.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const exemptions = readExemptions(root);
 const renderer = 'apps/desktop/src/renderer/';
-// Fixed calendar day so narrow-exemption expiry never turns these cases into a time bomb.
 const TODAY = '2026-10-30';
 const inspect = (file, source) => inspectFile(file, source, new Set(source.split('\n').map((_, i) => i + 1)), exemptions, undefined, TODAY);
 const archivedExemptions = JSON.parse(fs.readFileSync(path.join(root, 'scripts/hardcoded-color-exemptions.archive.json'), 'utf8')).entries;
@@ -26,13 +25,9 @@ test('Tailwind palette candidates report light/dark variants without expanding b
   assert.deepEqual(palette.map(hit => hit.value), ['bg-red-50', 'bg-red-950/30', 'text-red-600']);
   assert.ok(palette.every(hit => hit.disposition === 'report'));
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, '// text-red-500\n<div className="text-[var(--error-fg)]" />'), []);
-  // Braced className expressions (cn()/ternaries) are the same style context.
   const assembly = inspect(`${renderer}components/Example.tsx`,
     '<div className={cn("rounded-[4px]", danger && "bg-red-50 dark:text-red-600")} />');
   assert.deepEqual(assembly.filter(hit => hit.rule === 'named-palette-candidate').map(hit => hit.value), ['bg-red-50', 'text-red-600']);
-  // Palette-shaped prose outside a className attribute is not a candidate:
-  // plain strings, other attributes, class assembly outside an attribute, and
-  // unparseable (fail-closed) expressions all stay out of the report.
   for (const source of [
     "const hint = '请用 text-red-500 标出错误';",
     '<div aria-label="text-red-500" className="text-[var(--error-fg)]" />',
@@ -67,10 +62,6 @@ test('numeric colour functions need a colour-bearing context; plain strings are 
   ]) assert.deepEqual(matchBareColors(source), values, source);
 });
 
-// #8369: production findBareColors/inspectFile must keep lexical findings and
-// offsets beyond old PR #8543's context windows. Existing short fixtures cannot
-// expose truncated declarations, label exclusions or generated-line cost.
-// Tier: existing root runner; timing is measured separately on the real asset.
 test('long colour contexts and Markdown boundaries preserve audit semantics (#8369)', () => {
   const long = 'transparent 0%,'.repeat(6_000);
   for (const value of ['#123abc', 'rgb(1,2,3)']) {
@@ -93,8 +84,6 @@ test('long colour contexts and Markdown boundaries preserve audit semantics (#83
 });
 
 test('generated colour lists keep every value and original offset (#8369)', () => {
-  // The existing root-runner tier already exercises CLI subprocesses. Bound the
-  // synchronous scan from outside its process so a regression actually stops.
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { findBareColors } from './scripts/shared/hardcoded-color-match.mjs';
@@ -147,11 +136,9 @@ test('every old exempt Desktop consumer rejects an unapproved new colour', () =>
 
 test('old approved hljs and asset values are narrow, not file bypasses; retired Toast and composer values block', () => {
   const cases = [
-    // The Toast exemption was withdrawn on 2026-11-11 (A-15): VARIANT_MAP consumes status tokens.
     ['components/ui/toast/Toast.tsx', "export const VARIANT_MAP = { info: { color: '#417CDD' } };", 'block'],
     ['styles/globals.css', '[data-theme="cindy-dark"] .hljs-section { color: #2573ec; }', 'allowed'],
     ['styles/globals.css', '.new-control { color: #2573ec; }', 'block'],
-    // The composer fallback exemption expired on 2026-09-17 (“集成收口删”); the fallbacks were removed 2026-11-11 (A-07).
     ['components/new-chat/ChatInput.tsx', "'var(--composer-pill-bg, #FCFCFC)'", 'block'],
     ['components/new-chat/ChatInput.tsx', "'var(--composer-pill-bg, #123abc)'", 'block'],
     ['components/new-chat/ChatInput.tsx', "'var(--other-bg, #FCFCFC)'", 'block'],
@@ -161,8 +148,6 @@ test('old approved hljs and asset values are narrow, not file bypasses; retired 
     ['components/settings/AgentIslandSection.tsx', "background: 'rgb(107 61 50)'", 'block'],
   ];
   for (const [file, source, expected] of cases) assert.equal(inspect(renderer + file, source).find(f => f.rule === 'bare-color')?.disposition, expected, source);
-  // The binding is structural: the same file's own object resolves to the
-  // approved path, so the real sources stay allowed while lookalikes block.
   const toast = "export const VARIANT_MAP = { info: { color: '#417CDD' } };";
   assert.deepEqual(objectPathAt(toast, toast.indexOf("'#417CDD'")), ['VARIANT_MAP', 'info']);
   assert.deepEqual(objectPathAt("const OTHER_MAP = { color: '#417CDD' };", 28), ['OTHER_MAP']);
@@ -170,7 +155,6 @@ test('old approved hljs and asset values are narrow, not file bypasses; retired 
   assert.deepEqual(objectPathAt(anonymous, anonymous.indexOf('"#fff"')), []);
   const css = fs.readFileSync(path.join(root,renderer,'styles/globals.css'),'utf8');
   const approvedSelectors = inspect(renderer+'styles/globals.css',css).filter(f=>f.rule==='bare-color' && f.disposition==='allowed');
-  // Composer Stop working glow palette (DESIGN §2, registered 2026-11-18; dark-mode #000000 retired 2026-12-02), then the running-indicator hue slider / cat text (2026-12-01), then the hljs pair.
   assert.deepEqual(approvedSelectors.map(f=>f.value),['#32c850','#1eb9aa','#ff7828','#6446ff','#f032b4','#b428f0','#288cff','#ff3264','#ffffff','hsl(0 80% 55%)','hsl(60 80% 55%)','hsl(120 80% 55%)','hsl(180 80% 55%)','hsl(240 80% 55%)','hsl(300 80% 55%)','hsl(359 80% 55%)','#92400e','#f5c27a','#2573ec','#c9d1d9']);
   for (const file of ['components/settings/AgentIslandSection.tsx', 'components/settings/WorkLouderCodexKeyboardLayout.tsx']) {
     const source = fs.readFileSync(path.join(root, renderer + file), 'utf8');
@@ -210,6 +194,25 @@ test('malformed diff/config and invalid refs fail closed', () => {
   assert.throws(() => addedLines('@@ broken @@'), /Malformed/);
   assert.throws(() => audit({baseRef:'not-a-real-ref'}));
   assert.throws(() => audit({baseRef:'HEAD; printf nope'}));
+});
+
+test('addedLines ignores comment-only stripping on unchanged code lines while keeping new or duplicated color lines', () => {
+  const commentOnlyDiff = [
+    '@@ -10,2 +10,2 @@',
+    '-  color: #586e75; /* Solarized base01 */',
+    '-  text: "#24292e", // base text',
+    '+  color: #586e75;',
+    '+  text: "#24292e",',
+  ].join('\n');
+  assert.deepEqual([...addedLines(commentOnlyDiff)], []);
+
+  const duplicatedDiff = [
+    '@@ -10,1 +10,2 @@',
+    '-  color: #586e75; /* old */',
+    '+  color: #586e75;',
+    '+  color: #586e75;',
+  ].join('\n');
+  assert.deepEqual([...addedLines(duplicatedDiff)], [11]);
 });
 
 test('spacing reports distinguish real generated references, unknown variables and mixed values', () => {
@@ -277,7 +280,6 @@ test('spacing reports distinguish real generated references, unknown variables a
 });
 
 test('worktree includes staged, unstaged and untracked source; commit mode excludes them', t => {
-  // Isolated Git fixture only. No task-branch commit/index/worktree is changed.
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-design-audit-'));
   t.after(() => fs.rmSync(temp, {recursive:true,force:true}));
   const run = (...args) => execFileSync('git', args, {cwd:temp,encoding:'utf8',stdio:['pipe','pipe','pipe']}).trim();
@@ -295,8 +297,6 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   fs.appendFileSync(path.join(temp,file), "const c = 'var(--x, #abc123)';\n");
   fs.writeFileSync(path.join(temp,renderer+'new.tsx'), "const style = { color: 'rgb(4,5,6)' };\n");
   fs.writeFileSync(path.join(temp,renderer+'plain.tsx'), "const label = 'RGB(1, 2, 3)';\n");
-  // The isolated repo carries its own contract inputs: audit({root}) must
-  // read and hash bindings and the DTCG source from root, not this checkout.
   const bindings = 'packages/design-tokens/src/desktop-bindings.json';
   const dtcg = 'packages/design-tokens/src/semantic/foundations.json';
   fs.mkdirSync(path.dirname(path.join(temp, bindings)), {recursive:true});
@@ -306,14 +306,9 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   const result = audit({root:temp,baseRef:commit,worktree:true});
   assert.equal(result.counts.unexpected,3);
   assert.deepEqual(result.findings.filter(f=>f.file===file).map(f=>f.line),[2,3]);
-  // Plain-string function colours in an untracked renderer file are prose,
-  // not palette values: no finding, so verify does not fail on help text.
   assert.deepEqual(result.findings.filter(f=>f.file===renderer+'plain.tsx'),[]);
   assert.equal(audit({root:temp,baseRef:commit}).counts.unexpected,0);
   assert.equal(audit({root:temp,baseRef:commit,worktree:true}).candidateHash,result.candidateHash);
-  // The isolated root's own bindings drive classification and fail-closed
-  // validation — a custom valid source registers, and corruption introduced
-  // between two audit calls must not be served from any stale copy.
   const localBindings = JSON.parse(fs.readFileSync(path.join(root, bindings), 'utf8'));
   localBindings.foundations.css['space-local'] = 'semantic.foundations.space-local';
   fs.writeFileSync(path.join(temp,bindings), JSON.stringify(localBindings));
@@ -328,8 +323,6 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   fs.copyFileSync(path.join(root, bindings), path.join(temp, bindings));
   fs.copyFileSync(path.join(root, dtcg), path.join(temp, dtcg));
   fs.rmSync(path.join(temp,renderer+'LocalSpacing.tsx'));
-  // Execute the real CLI against this isolated candidate, then the actual CI
-  // aggregation shell. A process failure must not turn into a green summary.
   for (const rel of ['hardcoded-color-audit.mjs', 'shared/hardcoded-color-match.mjs', 'shared/design-layer-report.mjs']) {
     const target = path.join(temp, 'scripts', rel);
     fs.mkdirSync(path.dirname(target), {recursive:true});
@@ -369,9 +362,6 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   };
   const renderVerify = (overrides) =>
     Object.entries({ ...verifyDefaults, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), summary.run);
-  // Windows' bash.exe is a WSL shim and does not forward Node's ad-hoc
-  // environment object. Set fixture values inside the shell script so
-  // this contract test behaves the same on Windows and Linux.
   for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
     for (const target of [
       '$CHANGES_RESULT',
@@ -429,19 +419,12 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   assert.throws(()=>audit({root:temp,baseRef:commit,worktree:true}));
   assert.equal(cli('--base-ref',commit,'--worktree','--report').status,2);
   fs.writeFileSync(path.join(temp,'scripts/hardcoded-color-exemptions.json'),'[]');
-  // Corrupt bindings must fail closed even with no spacing candidate in the
-  // diff: classifySpacing's lazy read never runs for colour-/docs-only
-  // candidates, so the audit itself has to validate the contract it hashes.
   fs.writeFileSync(path.join(temp,bindings),'{bad json');
   assert.equal(cli('--base-ref',commit,'--worktree','--report').status,2);
-  // Arrays pass typeof checks yet carry no entries, and a mapping without
-  // space-* foundations silently degrades every spacing report to unknown.
   fs.writeFileSync(path.join(temp,bindings),'{"foundations":{"css":[]}}');
   assert.equal(cli('--base-ref',commit,'--worktree','--report').status,2);
   fs.writeFileSync(path.join(temp,bindings),'{"foundations":{"css":{"text":"semantic.foundations.text-14"}}}');
   assert.equal(cli('--base-ref',commit,'--worktree','--report').status,2);
-  // A prefix-correct but non-existent target must not invent a real source:
-  // the binding has to resolve against the DTCG generation source.
   const poisoned = JSON.parse(fs.readFileSync(path.join(root, bindings), 'utf8'));
   poisoned.foundations.css['space-typo'] = 'semantic.foundations.space-typo';
   fs.writeFileSync(path.join(temp,bindings), JSON.stringify(poisoned));
@@ -450,8 +433,6 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   fs.rmSync(path.join(temp,dtcg));
   assert.equal(cli('--base-ref',commit,'--worktree','--report').status,2);
   fs.copyFileSync(path.join(root, dtcg), path.join(temp, dtcg));
-  // A target that exists as a key but is not a leaf dimension token — an
-  // empty object or a group — never reaches generation output either.
   const leafless = JSON.parse(fs.readFileSync(path.join(root, dtcg), 'utf8'));
   leafless.semantic.foundations['space-4'] = {};
   fs.writeFileSync(path.join(temp,dtcg), JSON.stringify(leafless));
@@ -548,7 +529,26 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
   assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.ok(host.steps.some(s => s.run === 'pnpm --filter @cindy/host test'));
+  assert.deepEqual(host.strategy.matrix.shard, [1, 2]);
+  assert.equal(host['timeout-minutes'], 20);
+  assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/2');
+  const hostAcceptanceShards = {
+    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 1',
+    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
+    'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 1',
+    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 2',
+    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 1',
+    'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 2",
+    'pnpm --filter @cindy/host typecheck': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
+    'pnpm check:host-channels': "matrix.os == 'ubuntu-latest' && matrix.shard == 2",
+  };
+  const runs = host.steps.flatMap(step => (step.run ?? '').split(/\r?\n/).map(run => ({
+    command: run.trim().replace(/\s+/g, ' '), condition: step.if,
+  })));
+  for (const [command, condition] of Object.entries(hostAcceptanceShards)) {
+    assert.deepEqual(runs.filter(run => run.command === command).map(run => run.condition), [condition], command);
+  }
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');
   assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);
@@ -564,7 +564,6 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   }
   assert.equal(workflow.jobs['windows-runner-checks'].steps[0].with.filter, undefined);
   assert.ok(workflow.jobs['linux-packages-unit'].steps.some(s => s.run === 'pnpm install:ripgrep'));
-  // Companion DB regressions run once per OS when Desktop companion DB is required.
   assert.ok(workflow.jobs['linux-unit-shards'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'"));
   assert.ok(workflow.jobs['windows-runner-checks'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="needs.changes.outputs.desktop_companion_db == 'true'"));
 
@@ -589,7 +588,6 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
       assert.equal(run.status === 0, result === 'success', `${target}=${result}`);
     }
   }
-  // Verify scoped, targeted, and none Desktop modes on windows-unit gate.
   const scopedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, { $DESKTOP_UNIT_MODE: 'scoped' }));
   if (!scopedPass) return t.skip('Git Bash is unavailable on this host');
   assert.equal(scopedPass.status, 0);
@@ -621,7 +619,6 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   const skippedFail = runBash(renderGate(windows.steps[0].run, windowsGateVars, { ...docsOnly, $WINDOWS_MOBILE_UNIT_RESULT: 'failure' }));
   assert.notEqual(skippedFail.status, 0);
 
-  // Verify Linux aggregate `verify` gate covers all selective modes and rejects failures.
   const verifyGateVars = {
     $CHANGES_RESULT: 'success',
     $VERIFY_CHECKS_RESULT: 'success',
@@ -673,16 +670,13 @@ test('new off-scale radii block in Desktop renderer consumers; governed and dyna
   for (const value of ['rounded', 'rounded-sm', 'rounded-lg', 'rounded-xl', 'rounded-full', 'rounded-none', 'rounded-[4px]', 'rounded-[12px]', 'rounded-[var(--r)]']) {
     assert.deepEqual(blocked(`<div className="${value}" />`), [], value);
   }
-  // Declared intrinsic content geometry (DESIGN §5) is reported for review, not blocked.
   const icon = inspect(file, '{/* design: intrinsic-geometry — plugin icon mask */}\n<img className="rounded-[3px]" />')
     .filter(f => f.rule === 'off-scale-radius');
   assert.deepEqual(icon.map(f => [f.disposition, f.classification]), [['report', 'declared-intrinsic-geometry']]);
   const far = inspect(file, '// design: intrinsic-geometry\n\n\n<div className="rounded-[10px]" />').filter(f => f.rule === 'off-scale-radius');
   assert.equal(far[0].disposition, 'block');
-  // Only added lines: an untouched off-scale radius on another line is existing debt.
   const result = inspectFile(file, '<div className="rounded-md" />\n<div className="rounded-xl" />', new Set([2]), exemptions, undefined, TODAY);
   assert.deepEqual(result.filter(f => f.disposition === 'block'), []);
-  // Tests and fixtures are outside the blocking scope.
   assert.deepEqual(inspect(`${renderer}components/__tests__/x.test.tsx`, '<div className="rounded-md" />').filter(f => f.disposition === 'block'), []);
 });
 
@@ -727,15 +721,12 @@ test('multiline shorthands, multiline prose strings and quoted markers are handl
   const file = `${renderer}components/Example.tsx`;
   const css = `${renderer}styles/x.css`;
   const radius = (source, at = file) => inspect(at, source).filter(f => f.rule === 'off-scale-radius').map(f => f.disposition);
-  // Valid CSS may split a shorthand across lines: every value counts.
   assert.deepEqual(radius('.x {\n  border-radius: 8px\n    10px;\n}', css), ['block']);
   assert.deepEqual(radius('.x {\n  border-radius: 8px\n    12px;\n}', css), []);
-  // A multiline template that merely documents a radius is prose, not a style object.
   assert.deepEqual(radius('const help = `CSS example:\nborderRadius: 6\n`;'), ['report']);
   assert.deepEqual(radius('const help = `a ${x}\nmore\nborderRadius: 6`;'), ['report']);
   assert.deepEqual(radius('const s = {\n  borderRadius: 6,\n};'), ['block']);
   assert.deepEqual(radius('const t = `${a}`;\nconst s = { borderRadius: 6 };'), ['block']);
-  // A marker that only appears inside a string literal declares nothing.
   assert.deepEqual(radius("const note = '// design: intrinsic-geometry — example';\n<i className=\"rounded-[3px]\" />"), ['block']);
   assert.deepEqual(radius('const note = "/* design: intrinsic-geometry — x */";\n<i className="rounded-[3px]" />'), ['block']);
   assert.deepEqual(radius('// design: intrinsic-geometry — plugin icon mask\n<i className="rounded-[3px]" />'), ['report']);
@@ -786,7 +777,6 @@ test('quoted and bracketed static radius keys are code, not prose', () => {
   for (const source of ["const s = { 'borderRadius': 6 };", 'const s = { "borderRadius": 6 };', "style['borderRadius'] = '6px';",
     "const s = { 'borderTopLeftRadius': 10 };"]) assert.deepEqual(dispositions(source), ['block'], source);
   for (const source of ["style['borderRadius'] = '8px';", "const s = { 'borderRadius': 12 };"]) assert.deepEqual(dispositions(source), [], source);
-  // A quoted mention inside prose is still just prose.
   for (const source of ['const h = "borderRadius: 6 is bad";', "const h = 'use borderRadius: 6';"]) assert.deepEqual(dispositions(source), ['report'], source);
 });
 
@@ -798,10 +788,8 @@ test('scientific-notation radii and multi-line class-list templates are handled'
   assert.deepEqual(run('<i className="rounded-[6E+0px]" />'), ['block']);
   assert.deepEqual(run('.x { border-radius: 1.2e1px }', css), []);
   assert.deepEqual(run('.x { border-radius: 8e0px }', css), []);
-  // A bare class list may span lines (template literal) and contain interpolations.
   assert.deepEqual(run('const classes = `flex items-center\n  rounded-md`;'), ['block']);
   assert.deepEqual(run('const classes = `flex ${x}\n  rounded-md border`;'), ['block']);
-  // Prose that spans lines is still prose.
   assert.deepEqual(run('const h = `Use the\n rounded-md class`;'), ['report']);
 });
 
@@ -817,6 +805,5 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   assert.deepEqual(run('<div className={cn("flex", "[border-top-left-radius:10px]")} />'), ['block']);
   assert.deepEqual(run('const A = "flex [border-radius:6px]";'), ['block']);
   assert.deepEqual(run('<div className="[border-radius:8px]" />'), []);
-  // The hyphenated form inside prose / embedded CSS strings stays a report.
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
 });

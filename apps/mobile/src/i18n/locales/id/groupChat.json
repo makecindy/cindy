@@ -491,6 +491,9 @@
     "hintMany_one": "Balasan baru di {{count}} thread",
     "hintMany_other": "Balasan baru di {{count}} thread",
     "syncingHistory": "Memuat thread sebelumnya…",
+    "loadMore": "Muat lebih banyak thread",
+    "loadingMore": "Memuat lebih banyak thread…",
+    "loadFailed": "Gagal memuat, coba lagi",
     "rootKind": {
       "task": "Tugas",
       "image": "Gambar",

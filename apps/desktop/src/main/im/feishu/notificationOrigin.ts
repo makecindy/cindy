@@ -1,4 +1,3 @@
-/** Links private bot notification receipts to their original Cindy session, independently of /ctr. */
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 import { getDbClient } from '../../localDb/client/current';
@@ -16,7 +15,6 @@ import {
 const log = createLogger('im:feishu:notification');
 const sending = new Map<string, Set<Promise<unknown>>>();
 
-/** Classification only: an old task association never supplies a reply destination. */
 export async function hasFeishuOutputAssociation(sessionId: string): Promise<boolean> {
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
@@ -31,7 +29,6 @@ export async function hasFeishuOutputAssociation(sessionId: string): Promise<boo
   return row?.source === 'feishu' || !!notification || links.some(link => link.routeKey?.startsWith('im:feishu:'));
 }
 
-/** Read exactly the accepted input named by the host handoff, never the latest task message. */
 export async function readFeishuReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
@@ -44,7 +41,6 @@ export async function readFeishuReplyInput(sessionId: string, clientId: string):
   return meta.imSource?.im === 'feishu' || meta.imSource?.im === 'lark' ? meta.imSource : null;
 }
 
-/** A persisted destination is evidence, not a lease: recheck its live route or notification receipt. */
 export async function resolveFeishuReplyInput(
   im: FeishuIM, sessionId: string, input: ImMessageSource, companionBotId?: string,
 ): Promise<{ userId: string; scopeKey: string } | null> {
@@ -109,7 +105,6 @@ export function sendFeishuSessionNotification(
       throw new ImAccountScopeClosedError();
     }
     const receipt = await im.sendNotification(userId, text);
-    // A receipt proves delivery: subsequent failures must never become SEND_FAIL.
     try {
       if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
       if (!receipt.chatId) throw new Error('Notification receipt has no chat id');
@@ -160,8 +155,6 @@ export async function resolveFeishuNotificationReply(im: FeishuIM, event: IMMess
     if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
     return origin;
   };
-  // Existing links must not wait for unrelated notifications. For a fast reply,
-  // recheck after each pending send settles, rather than waiting for every send.
   const pending = new Set(sending.get(sendingKey(generation, status.appId, event.senderId)));
   let origin = await readOrigin();
   if (!origin && pending.size) {
@@ -176,8 +169,6 @@ export async function resolveFeishuNotificationReply(im: FeishuIM, event: IMMess
       while (!origin && remaining.size) {
         const settled = await Promise.race([...remaining.values(), timeout]);
         origin = await readOrigin();
-        // A pending send cannot prove this root belongs to a notification.
-        // After the bounded wait, preserve the unlinked topic's normal route.
         if (settled === null) break;
         remaining.delete(settled.operation);
       }

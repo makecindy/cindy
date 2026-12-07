@@ -6,14 +6,12 @@ import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSess
 import { sanitizeInboundFileName, stageInboundFile } from '../im/shared/inboundFileStaging';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile';
 
-/** One recipient's accepted artifacts. This is not a grant to the source workdir. */
 export function taskFileHandoffRoot(sessionId: string): string {
   if (!sessionId || sessionId === '.' || sessionId === '..' || /[/\\\0]/.test(sessionId))
     throw new Error('FILE_HANDOFF_INVALID_TARGET');
   return ownerScopedImUserDataPath('im-attachments', 'handoff', 'sessions', sessionId);
 }
 
-/** Called only after ordinary task-action authorization and target admission checks. */
 export async function prepareTaskFileHandoff(input: {
   sourceSessionId: string; sourceRoot: string; targetSessionId: string; paths: string[];
   assertCurrent(): Promise<void>;
@@ -34,17 +32,14 @@ export async function prepareTaskFileHandoff(input: {
     await input.assertCurrent();
     const name = sanitizeInboundFileName(path.basename(file));
     const id = createHash('sha256').update(JSON.stringify([input.sourceSessionId, root, file, name])).update(bytes).digest('hex');
-    // Reserve the full digest prefix within the filesystem's 255-byte component limit.
     const diskName = sanitizeInboundFileName(name, 255 - id.length - 1);
     const destination = path.join(target, id + '-' + diskName);
     await fs.mkdir(target, { recursive: true });
-    // Host-owned recipient directory: do not accept a retargeted directory or overwrite a prior artifact.
     if (await fs.realpath(target) !== path.resolve(target)) throw new Error('FILE_HANDOFF_PATH_DENIED');
     await input.assertCurrent();
     const staged = await stageInboundFile({ integration: 'handoff', buffer: bytes, fileName: name });
     try {
       await input.assertCurrent();
-      // Publish only complete bytes. link is exclusive; a crash cannot expose a partial destination.
       try { await fs.link(staged.absPath, destination); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;

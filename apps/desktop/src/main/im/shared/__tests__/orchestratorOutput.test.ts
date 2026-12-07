@@ -93,9 +93,6 @@ beforeEach(() => {
 });
 
 describe('background output route recovery', () => {
-  // PR #14217 maintainer E2E: normal private-topic input already owns its reply route.
-  // Unit: dispatch admission must not rebind that route before AI starts. Prior tests
-  // covered cold callbacks only; a route-changing attach here reproduces the rejection.
   it('preserves the inbound private-topic route on an unmarked start', async () => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, feishuOpenId: 'feishu-topic:om_root:omt_topic:oc_private', imUserId: 'ou_owner' }]);
     mocks.attach.mockImplementationOnce(() => { throw new Error('reply address cannot be rebound'); });
@@ -106,8 +103,6 @@ describe('background output route recovery', () => {
     mocks.attach.mockReset();
   });
 
-  // Unit: a cold harness wake cannot attach before its first event. Missing routing must
-  // remain locally visible, while an account switch must suppress that old-owner notice.
   it.each([true, false])('records only a local cold-wake failure in the same account (%s)', async current => {
     mocks.note.mockReturnValue(false);
     mocks.hasFeishuAssociation.mockImplementation(async () => {
@@ -118,8 +113,6 @@ describe('background output route recovery', () => {
     expect(mocks.deliveryFailure).toHaveBeenCalledTimes(current ? 1 : 0);
     expect(mocks.attach).not.toHaveBeenCalled();
   });
-  // PR #14217 review: legacy text schedules must still execute, but cannot borrow
-  // a shared task's last topic. Unit: production dispatch admission with no provenance.
   it.each(['bot', 'desktop'])('runs a legacy %s schedule locally with visible undelivered status', async rowSource => {
     mocks.limit.mockResolvedValue([{ source: rowSource, status: 'active' }]);
     mocks.hasFeishuAssociation.mockResolvedValue(true);
@@ -130,8 +123,6 @@ describe('background output route recovery', () => {
     expect(mocks.attach).not.toHaveBeenCalled();
     expect(mocks.deliveryFailure).toHaveBeenCalledWith(session.id);
   });
-  // Unit regression: a registered notification task has several topics; completion
-  // for input A must not reuse B's cached destination or a missing-source DM fallback.
   it('uses the exact input reference for a shared-task reply and stops when that route is revoked', async () => {
     mocks.limit.mockResolvedValue([{ source: 'bot', status: 'active' }]);
     const request = { sessionId: session.id, clientId: 'accepted-A' };
@@ -150,8 +141,6 @@ describe('background output route recovery', () => {
     expect(mocks.attach).not.toHaveBeenCalled();
     expect(mocks.note.mock.calls.every(call => call[1] === undefined)).toBe(true);
   });
-  // Integration: production recovery registration must reauthorize a persisted task and lane without an inbound turn.
-  // Existing hot-route tests do not invoke this callback or revoke its account/route after restart.
   it('reauthorizes pending attachments against the active original lane and source root', async () => {
     let authorize!: Parameters<NonNullable<ImChannelAdapter['startFileRecovery']>>[0];
     const realpath = vi.spyOn(fs, 'realpath').mockResolvedValue('/task');
@@ -179,8 +168,6 @@ describe('background output route recovery', () => {
     } finally { output.unregister(); realpath.mockRestore(); }
   });
 
-  // Tier 1: an iMessage group schedule was reported successful after restart but no
-  // transport received it until the next human message. The canonical buddy has no single destination.
   it('restores a dedicated companion output before the first incoming chat message', async () => {
     const output = createImOrchestrator({
       channel: 'imessage', im: { getStatus: mocks.status }, sessions: { source: 'imessage' },
@@ -201,9 +188,6 @@ describe('background output route recovery', () => {
     } finally { output.unregister(); }
   });
 
-  // User-reported async private-topic regression. Production channel-start recovery
-  // must use the persisted topic without any incoming human event. Existing group
-  // recovery cannot prove owner/root/thread preservation. Tier: unit.
   it.each(['other-task', 'scheduled-followup'] as const)('restores a private topic for background source %s', async source => {
     const topic = 'feishu-topic:om_root:omt_topic:oc_private';
     const output = createImOrchestrator({
@@ -220,8 +204,6 @@ describe('background output route recovery', () => {
     } finally { output.unregister(); }
   });
 
-  // Native private-topic recovery must not revive the previous owner's route
-  // after the connection owner changes. Same cold-recovery production entry, unit tier.
   it.each(['ou_owner', 'ou_previous'])('checks native private-topic owner %s before cold output', async owner => {
     const topic = 'feishu-topic:om_root:omt_topic:oc_private';
     mocks.limit.mockResolvedValue([{ ...nativeRow, feishuOpenId: topic, imUserId: owner }]);
@@ -257,7 +239,6 @@ describe('background output route recovery', () => {
     observer.onTurnReserved();
     await observer.beforeProviderStart();
     expect(mocks.note).toHaveBeenCalledWith(session, undefined);
-    // Internal delegation coordination and guest-projected origins are not other-task mail.
     expect(channelTurnSourceFor(other, true)).toBeUndefined();
     expect(channelTurnSourceFor({ ...other, senderSessionId: '' }, false)).toBeUndefined();
     expect(channelTurnSourceFor({ kind: 'scheduler', scheduleId: 's' }, false)).toBe('scheduled-followup');
@@ -265,7 +246,6 @@ describe('background output route recovery', () => {
 
   it.each([true, false])('marks a harness wake-up synchronously without a cold lookup (relay: %s)', (relay) => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, source: 'telegram', imBotContextId: 'bot', imUserId: 'native-user' }]);
-    // Not awaited: the wake-up's first event fans out right after this call returns.
     void publishProviderInitiatedTurn(session, relay);
     expect(mocks.note).toHaveBeenCalledTimes(6);
     expect(mocks.note).toHaveBeenCalledWith(session, relay ? 'provider-wake' : 'provider-wake-local');
@@ -295,7 +275,6 @@ describe('background output route recovery', () => {
     mocks.botContextId.mockReturnValue('other-bot');
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
     expect(mocks.attach).not.toHaveBeenCalled();
-    // An unavailable identity must not fall back to a matching display label.
     mocks.status.mockReturnValue({ kind: 'connected', appId: 'bot' });
     mocks.botContextId.mockReturnValue('');
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'));
@@ -336,7 +315,6 @@ describe('background output route recovery', () => {
   });
 });
 
-// Unit: a rejected provider dispatch must revoke any reply-media lease before another tool call.
 it('clears background reply authority when provider dispatch is rejected', async () => {
   await publishChannelTurn(session, 'undispatched');
   expect(mocks.note).toHaveBeenCalledWith(session, undefined);

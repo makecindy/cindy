@@ -14,7 +14,6 @@ import { marketItemMatchesInstalledGhost, pluginPresentationOrigin, publicPublis
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
 
 export interface PluginRelatedCatalog {
-  // Only the owner's partition identity is used, independently of the list's loaded pages.
   cache: object;
   ownerKey: string;
   catalogKey: string;
@@ -41,12 +40,10 @@ type RelatedCache = {
 };
 const RELATED_PAGE_SIZE = 100;
 const RELATED_PAGE_LIMIT = 5;
-// A normal session stays below 500 detail views; opening more distinct plugins evicts the least recently visited selection, which is redrawn on return.
 const RELATED_SELECTION_LIMIT = 500;
 const relatedCaches = new WeakMap<object, RelatedCache>();
 let localOwner: { key: string; cache: object } | undefined;
 
-/** Keep the directory independent of the list, including when its locale changes. */
 export function relatedPluginCatalogCache(ownerKey: string): object {
   if (localOwner?.key !== ownerKey) localOwner = { key: ownerKey, cache: {} };
   return localOwner.cache;
@@ -59,7 +56,6 @@ function canRecommend(item: PluginMarketItem) {
 function getRelatedCache(key: object): RelatedCache {
   const existing = relatedCaches.get(key);
   if (existing) return existing;
-  // Selections belong to this account's running session and survive directory refreshes.
   const cache: RelatedCache = { selections: new Map() };
   relatedCaches.set(key, cache);
   return cache;
@@ -78,8 +74,6 @@ function getDirectory(cache: RelatedCache): RelatedDirectory {
 function readDirectory(cache: RelatedCache, directory: RelatedDirectory, loadPage: PluginRelatedCatalog['loadPage']) {
   if (directory.flight) return directory.flight;
   const owner = getDataOwnerGeneration();
-  // Draw uniformly from the complete directory when it fits in the budget.
-  // For larger catalogs, only candidates in the first five pages participate.
   directory.flight = (async () => {
     while (directory.readers && directory.pages < RELATED_PAGE_LIMIT &&
       (directory.pages === 0 || directory.nextCursor !== null)) {
@@ -98,7 +92,6 @@ function readDirectory(cache: RelatedCache, directory: RelatedDirectory, loadPag
       directory.updatedAt = Date.now();
     }
   })().catch(error => {
-    // A failed cursor chain starts over on the next visit. A paused chain keeps its cursor.
     if (cache.directory === directory) cache.directory = undefined;
     throw error;
   }).finally(() => {
@@ -107,7 +100,6 @@ function readDirectory(cache: RelatedCache, directory: RelatedDirectory, loadPag
   return directory.flight;
 }
 
-/** Reuse a definitive refusal from the existing detail read, without a second request. */
 export function removeUnavailableRelatedPlugin(cache: object, pluginId: string) {
   const related = relatedCaches.get(cache);
   if (!related) return;
@@ -134,8 +126,6 @@ function selectRelatedPlugins(directory: RelatedDirectory, selections: RelatedCa
     if (installedGhosts?.some(ghost =>
       ghost.manifest.id === counterpart || marketItemMatchesInstalledGhost(item, ghost))) return;
 
-    // The cached directory cannot report later uninstalls. Use its old
-    // installed state only when neither the live catalog nor roster can replace it.
     if (item.installState === 'not-installed') return item;
     if (!live && installedGhosts !== undefined && item.installState !== 'conflict') {
       return { ...item, installState: 'not-installed' };
@@ -150,8 +140,6 @@ function selectRelatedPlugins(directory: RelatedDirectory, selections: RelatedCa
   const slots = Array.from({ length: 3 }, (_, slot) => {
     const item = previous?.[slot];
     if (!item) return;
-    // A budget-limited refresh can move an eligible choice past page five.
-    // Keep that choice until we have evidence it is unavailable or installed.
     return eligible.get(item.pluginId) ??
       (directory.nextCursor !== null && !directory.items.has(item.pluginId) ? eligibleItem(item) : undefined);
   });
@@ -277,13 +265,11 @@ function MorePluginsHint({ text }: { text: string }) {
         aria-pressed={pinned}
         onPointerDown={(event) => {
           if (!pinned) return;
-          // Keep the press from dismissing the tip before this button toggles it on click.
           event.preventDefault();
           event.stopPropagation();
         }}
         onPointerLeave={() => {
           if (!pinned) return;
-          // Let Tip reset its hover tracking without dismissing the pinned content.
           leavingTrigger.current = true;
           queueMicrotask(() => { leavingTrigger.current = false; });
         }}

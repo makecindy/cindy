@@ -1,14 +1,3 @@
-/**
- * 远程 Agent 执行器的文件操作(控制端)。
- *
- * 两层：
- *  - 原始操作(读字节、写字节、建目录、查信息、列目录、找文件、搜内容)：给 Pi 用。Pi 的
- *    read / write / edit / ls / find / grep 工具逻辑原样跑在 Agent 所在电脑上，只把落盘动作换成这里；
- *  - Claude Code 风格的 Read / Write / Edit / NotebookEdit：Claude Code 的自带文件工具关掉后由
- *    Cindy 工具顶替，行为对齐自带工具(行号、偏移、先读后改、精确替换、唯一性、换行风格)。
- *
- * 路径均已由调用方解析为本机绝对路径并通过权限上限检查。
- */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -17,20 +6,14 @@ import readline from 'node:readline';
 
 import { getDefaultImageResizer } from '@cindy/maker-core';
 
-/** 原始读取上限：Pi 的 read 先整读再截断，过大的文件在本机这一侧就拒绝。 */
 export const EXECUTOR_RAW_READ_MAX_BYTES = 16 * 1024 * 1024;
-/** Read 不带 offset / limit 时允许整读的最大文件。 */
 export const CC_READ_MAX_FULL_BYTES = 256 * 1024;
 export const CC_READ_DEFAULT_LIMIT = 2000;
 export const CC_READ_MAX_LINE_CHARS = 2000;
-/** 单张图片给模型的上限(base64 前)。 */
 const CC_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
-/** 单个短视频给支持原生视频的远程模型(如 Antigravity/Gemini)的上限(base64 前)。 */
 export const CC_VIDEO_MAX_BYTES = 16 * 1024 * 1024;
 const CC_PDF_MAX_BYTES = 32 * 1024 * 1024;
-/** 一次 Read 最多读的 PDF 页数(与自带 Read 的页数上限一致)。 */
 export const CC_PDF_MAX_PAGES_PER_READ = 20;
-/** 一次 Read 返回的 PDF 文字上限。 */
 export const CC_PDF_MAX_CHARS = 100_000;
 
 const IMAGE_MIME: Record<string, string> = {
@@ -41,7 +24,6 @@ const IMAGE_MIME: Record<string, string> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
 };
-/** 需要先压缩/转码才能给模型的图片格式。 */
 const CONVERTIBLE_IMAGE_EXTENSIONS = new Set(['.bmp', '.avif', '.ico', '.tiff', '.tif', '.heic', '.heif']);
 
 const VIDEO_MIME: Record<string, string> = {
@@ -76,8 +58,6 @@ export function textResult(text: string, isError = false): ToolResult {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
 }
 
-// ─── 原始操作(Pi)─────────────────────────────────────────────────
-
 export async function rawReadFile(absPath: string): Promise<Buffer> {
   const stat = await fsp.stat(absPath);
   if (stat.isDirectory()) throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${absPath}'`), { code: 'EISDIR' });
@@ -92,10 +72,6 @@ function textOrNull(data: Buffer): string | null {
   return data.includes(0) || !Buffer.from(text, 'utf8').equals(data) ? null : text;
 }
 
-/**
- * 写入前的文件文本，用来沿用文件里路径的原写法(见 ExecutorWorkspace.mapContentFromAgent)。
- * 不存在、不是普通文件、二进制或超过原始读取上限时为 null，写入照常进行。
- */
 export async function readExistingText(absPath: string): Promise<string | null> {
   try {
     const stat = await fsp.stat(absPath);
@@ -106,7 +82,6 @@ export async function readExistingText(absPath: string): Promise<string | null> 
   }
 }
 
-/** readExistingText 的同步版本(exec-server 消息按序同步改写)。 */
 export function readExistingTextSync(absPath: string): string | null {
   try {
     const stat = fs.statSync(absPath);
@@ -149,7 +124,6 @@ export async function rawReaddir(absPath: string): Promise<string[]> {
   return fsp.readdir(absPath);
 }
 
-/** 按魔数识别图片类型(与 Pi 内置 detectImageMimeType 同一组格式)。 */
 export async function detectImageMime(absPath: string): Promise<string | null> {
   let handle: fsp.FileHandle | undefined;
   try {
@@ -170,7 +144,6 @@ export async function detectImageMime(absPath: string): Promise<string | null> {
 }
 
 export interface RipgrepRunner {
-  /** 返回 rg 的 stdout 行；达到 maxLines 时提前结束。退出码 1(无匹配)视为正常。 */
   (args: string[], cwd: string, opts: { maxLines: number; signal?: AbortSignal }): Promise<string[]>;
 }
 
@@ -207,7 +180,6 @@ export function createRipgrepRunner(rgPath: string): RipgrepRunner {
   });
 }
 
-/** Pi find 的后端：按 glob 列文件(遵守 .gitignore)，返回绝对路径。 */
 export async function rawGlob(
   rg: RipgrepRunner,
   pattern: string,
@@ -222,9 +194,6 @@ export async function rawGlob(
   return lines.map((line) => path.resolve(cwd, line));
 }
 
-// ─── Claude Code 风格工具 ─────────────────────────────────────────
-
-/** 每个任务一份：记录读过哪些文件，写入/编辑前校验「先读过且之后没被改过」。 */
 export class ReadStateTracker {
   private readonly state = new Map<string, number>();
 
@@ -236,7 +205,6 @@ export class ReadStateTracker {
     }
   }
 
-  /** 已存在文件写入前的检查；返回错误信息或 null。 */
   async check(absPath: string): Promise<string | null> {
     const recorded = this.state.get(path.resolve(absPath));
     if (recorded === undefined) return 'File has not been read yet. Read it first before writing to it.';
@@ -272,10 +240,6 @@ export interface CcReadInput {
   pages?: string;
 }
 
-/**
- * 取 PDF 第 1..lastPage 页的文字。sections 每段以 `--- 第 N 页 ---` 开头(只含有文字的页)。
- * 与审查读 PDF 交付物是同一个抽取进程。
- */
 export type PdfTextExtractor = (data: Uint8Array, lastPage: number, maxChars: number) => Promise<{
   sections: string[];
   numPages: number;
@@ -283,7 +247,6 @@ export type PdfTextExtractor = (data: Uint8Array, lastPage: number, maxChars: nu
   clipped: boolean;
 }>;
 
-/** `"3"` / `"1-5"` → 页码范围；格式不对返回 null。 */
 export function parsePdfPageRange(pages: string): { first: number; last: number } | null {
   const match = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(pages);
   if (!match) return null;
@@ -293,10 +256,6 @@ export function parsePdfPageRange(pages: string): { first: number; last: number 
   return { first, last };
 }
 
-/**
- * PDF 的 Read：自带 Read 把 PDF 整份交给模型，Cindy 工具的结果只能是文字和图片(其他二进制会被
- * Agent 存到它自己那台电脑的临时文件里，模型读不到)，所以这里给出逐页文字。
- */
 async function readPdfText(
   absPath: string,
   pages: string | undefined,
@@ -337,9 +296,7 @@ async function readPdfText(
 }
 
 export interface CcReadOptions {
-  /** 允许把短视频按 MCP resource blob 返回（仅对支持原生视频的远程引擎开启）。 */
   allowVideo?: boolean;
-  /** 仅用于测试覆盖视频体积上限。 */
   videoMaxBytes?: number;
 }
 
@@ -418,7 +375,6 @@ export async function ccRead(
   return textResult(formatNumberedLines(lines, start));
 }
 
-/** 逐行读取 [start, start+limit) 行(1 起)，同时数出总行数；大文件不整读进内存。 */
 async function readLineRange(absPath: string, start: number, limit: number): Promise<{ lines: string[]; total: number }> {
   const stream = fs.createReadStream(absPath, { encoding: 'utf8' });
   const reader = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -542,7 +498,6 @@ function renderNotebook(raw: string): string {
 }
 
 export interface FileWriteHooks {
-  /** 写入已知文件前调用(每轮改动对比抓取改前内容)。 */
   beforeWrite(absPath: string): Promise<void>;
 }
 
@@ -573,7 +528,6 @@ export interface CcEditInput {
   replace_all?: boolean;
 }
 
-/** 匹配 Agent 实际读到的文本；写入时再恢复本机文件的路径写法。 */
 export interface CcEditView {
   oldString: string;
   newString: string;
@@ -616,7 +570,6 @@ export async function ccEdit(
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
   const original = await fsp.readFile(absPath, 'utf8');
-  // 映射也只在先读后改检查通过后执行。匹配数以 Agent 的读视图为准，避免同一虚拟路径的多种原写法漏改。
   const crlf = original.includes('\r\n');
   const originalText = crlf ? original.replace(/\r\n/g, '\n') : original;
   const edit = mapEdit?.(oldString, newString, originalText) ?? { oldString, newString };
@@ -627,7 +580,6 @@ export async function ccEdit(
     readState.record(absPath, (await fsp.stat(absPath)).mtimeMs);
     return textResult(`The file ${displayPath} has been updated successfully.`);
   }
-  // 文件用 CRLF 时按 LF 匹配，写回时恢复原换行风格。
   const text = edit.text ?? originalText;
   const needle = crlf ? edit.oldString.replace(/\r\n/g, '\n') : edit.oldString;
   const replacement = crlf ? edit.newString.replace(/\r\n/g, '\n') : edit.newString;

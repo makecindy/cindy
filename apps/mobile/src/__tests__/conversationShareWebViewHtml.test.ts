@@ -87,7 +87,6 @@ describe("buildConversationShareHtml 富内容导出", () => {
     { width: 390, height: 844, expectedWidth: 390 },
     { width: 660, height: 390, expectedWidth: 564 },
     { width: 1024, height: 1366, expectedWidth: 760 },
-    // 双栏右侧面板的宽度；不可用整个窗口宽度代替。
     { width: 704, height: 768, expectedWidth: 608 },
   ])("两条出图路径使用聊天可读宽度（$width × $height）", ({ width, height, expectedWidth }) => {
     const contentWidth = buildConversationShareContentWidth({ width, height });

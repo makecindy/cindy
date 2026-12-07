@@ -11,11 +11,7 @@ import { prepareTaskFileHandoff, taskFileHandoffRoot } from '../taskFileHandoff'
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true }); });
 
-// Integration: real cross-project report paths cannot inherit the buddy's filesystem authority.
-// Existing message tests cover text only; source deletion, repeat completion and escaped paths expose the gap.
 describe('authorized task artifact handoff', () => {
-  // Integration, #14217: short-name coverage missed digest + name exceeding 255 UTF-8 bytes.
-  // Production handoff must retain readable bytes, extension and repeat identity for long ASCII/Unicode names.
   it.each(['a'.repeat(196) + '.txt', '界'.repeat(65) + '.txt'])('hands off long filename %s', async (name) => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-handoff-')));
     dirs.push(dir); host.root = path.join(dir, 'host');

@@ -16,7 +16,6 @@ import appI18n from 'i18next';
 
 export function UserPromptSection() {
   const { value, setValue } = useUserPrompt();
-  // 存在 localStorage：随时可写、同步保存，外部值变化即刷新草稿。
   return (
     <UserPromptEditor
       value={value}
@@ -30,19 +29,16 @@ export function UserPromptSection() {
   );
 }
 
-/** Personalization page title; the cloud surface shows it alone when the prompt is not reported. */
 export function PersonalizationPageTitle() {
   const { t } = useTranslation();
   return <SettingsPageHeader title={t('settings.personalization.title')} />;
 }
 
-/** The personalization page as the settings page frames it; another computer's page wraps its editor in it. */
 export function PersonalizationPage({
   children,
   headingStatus,
 }: {
   children: ReactNode;
-  /** Cloud settings: the prompt could not be read; this says so in the page heading. */
   headingStatus?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -57,12 +53,10 @@ export interface UserPromptEditorProps {
   revision: string | null;
   ownerKey: string;
   setValue(value: string, revision: string): Promise<void> | void;
-  /** Host 正本才有「跟随默认」;本机 localStorage 只有保存。 */
   resetValue?(revision: string): Promise<void>;
   onDirtyChange?(dirty: boolean): void;
 }
 
-/** Shared native control; the cloud surface supplies its own scoped adapter. */
 export function UserPromptEditor({
   value,
   ready,
@@ -84,7 +78,6 @@ export function UserPromptEditor({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const savingRef = useRef(false);
 
-  // 同 owner 的外部修改不吞掉正在编辑的草稿；其旧 revision 会阻止覆盖。
   useEffect(() => {
     const previous = previousValue.current;
     previousValue.current = value;
@@ -171,7 +164,6 @@ export function UserPromptEditor({
 
   return (
     <SettingsCard>
-      {/* 名称/说明在输入框上方, 与输入框同属一项 */}
       <SettingsField title={setting.title} hint={setting.description}>
         <div
           className={cn(

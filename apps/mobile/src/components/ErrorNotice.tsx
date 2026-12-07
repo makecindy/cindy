@@ -14,7 +14,6 @@ import {
   typeScale,
 } from '@/theme/tokens';
 
-/** Mobile counterpart of the shared desktop error card; recovery stays with the caller. */
 export function ErrorNotice({
   message,
   messageTestID,
@@ -100,7 +99,6 @@ export function ErrorNotice({
   );
 }
 
-/** A compact button face with a full-height touch target. */
 export function ErrorNoticeAction({
   label,
   icon,

@@ -25,7 +25,6 @@ import XCTest
     XCTAssertEqual(try MacUnlockProfile.selectWindow([valid, empty]), 0)
     let collapsed = [node(nil, "AXWindow", "login"), node(0, "AXStaticText", "FocusedUser", matches: true)]
     XCTAssertEqual(try MacUnlockProfile.selectWindow([empty, collapsed]), 1)
-    // A button need not exist yet; selection must survive its later appearance.
     XCTAssertEqual(try MacUnlockProfile.selectWindow([empty, Array(valid.dropLast())]), 1)
   }
   func testRejectsAmbiguousOrUnavailableDisplaySurfaces() {
@@ -73,7 +72,6 @@ import XCTest
     XCTAssertEqual(try MacUnlockProfile.presentationLabel(collapsed), 1)
     XCTAssertThrowsError(try MacUnlockProfile.presentationLabel(valid))
     for id in ["ResetPasswordTitle", "ResetUsingRecoveryButton"] {
-      // Passive recovery help beside the normal secure login field is not a recovery dialog.
       XCTAssertNoThrow(try MacUnlockProfile.selectField(valid + [node(0, "AXButton", id)]))
       XCTAssertEqual(try MacUnlockProfile.select(valid + [node(0, "AXButton", id)]).submit, 4)
       XCTAssertThrowsError(try MacUnlockProfile.selectField([node(nil, "AXWindow", "login"), node(0, "AXButton", id)]))
@@ -107,9 +105,6 @@ import XCTest
     XCTAssertThrowsError(try MacUnlockProfile.select(nodes))
   }
 
-  // 生产入口 MacUnlockSubmission.run；保护真实解锁的单次提交/取消/失败阶段。
-  // 原有测试只覆盖静态选择与遍历；这里用假 AX 对象和单调时钟，不访问锁屏或密码。
-  // 最小输入：写入后按钮瞬态缺失、最终复验失败/取消、cannotComplete、等待超时。tier: unit。
   func testSubmitOnceWithTrace() async throws {
     let h = SubmissionHarness(valid: valid)
     try await h.run()

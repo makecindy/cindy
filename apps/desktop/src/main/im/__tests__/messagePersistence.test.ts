@@ -25,8 +25,6 @@ import {
 beforeEach(() => vi.clearAllMocks());
 
 describe('shared IM context persistence', () => {
-  // Unit: failed external delivery remains visible locally, with unconfirmed metadata.
-  // Existing tests only persist incoming user context and cannot detect false delivery status.
   it('persists a channel delivery notice without claiming a sent receipt', async () => {
     await persistChannelDeliveryFailure('original-task', 'Delivery could not be confirmed.');
     expect(createMessage).toHaveBeenCalledExactlyOnceWith('original-task', expect.objectContaining({
@@ -141,8 +139,6 @@ describe('shared IM context persistence', () => {
     expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
   });
 
-  // Regression: verified owner IM turns must persist autoReviewUserText + delivery:'turn'
-  // so cold resume / follow-up restore does not wipe Telegram owner authorization; guest/autoResume turns never do.
   it('records autoReviewUserText and delivery only for verified owner IM turns', async () => {
     await persistUserMessage({
       sessionId: 'session',

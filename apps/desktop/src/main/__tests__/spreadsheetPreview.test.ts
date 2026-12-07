@@ -1,12 +1,3 @@
-/**
- * spreadsheetPreview.test.ts
- *
- * - 被测生产入口：apps/desktop/src/main/spreadsheetPreview.ts (`readSpreadsheetPreview`)
- * - 覆盖缺口：新增 `.xlsx` 主进程受限 worker 解析与工作表切换路径，此前无回归保护
- * - 最小失败输入：多工作表 `.xlsx`（含公式缓存、日期、合并单元格）、损坏 ZIP、受限路径、截断窗口
- * - tier：unit（内存 Buffer 注入 `ReadSpreadsheetPreviewDeps`，不触碰真实磁盘或外网）
- */
-
 import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -112,14 +103,11 @@ describe('readSpreadsheetPreview', () => {
       ['A001', '键盘', '299.5'],
     ]);
 
-    // Out-of-range sheetIndex clamps to the last available sheet.
     const clamped = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 99 }, deps);
     expect(clamped.sheetIndex).toBe(1);
     expect(clamped.sheetName).toBe('二月');
   });
 
-  // PR #15715: a shared formula's child stores a reference, not the translated
-  // expression. Check the real worker for both a missing result and a cached zero.
   it('renders a translated shared formula when there is no cached result', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Report');
@@ -149,9 +137,6 @@ describe('readSpreadsheetPreview', () => {
     expect(res.truncatedColumns).toBe(true);
   });
 
-  // PR #15715: the dimension tests do not cover the worker's text budget.
-  // A dense but ordinary report within the row and column limits must yield a
-  // shorter, rectangular preview and keep its real dimensions (unit, same worker).
   it('bounds formatted worksheet output at complete rows', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Report');

@@ -5,7 +5,6 @@ import type { CindyMakeComposerPhase } from '@/lib/cindyMakeComposer';
 import type { MakeDoctorReport } from '../../../shared/cindyMakeDoctor';
 import { CindyMakeTaskCard } from './CindyMakeTaskCard';
 
-/** Preparation lives in the composer; interaction prompts keep their existing priority. */
 export function CindyMakeComposerMask({
   phase,
   report,

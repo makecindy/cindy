@@ -26,7 +26,6 @@ async function loginReceiverAlive(socket) {
   } catch { return false; }
 }
 
-/** Startup may await owner authorization; readiness never grants that exception. */
 export async function checkHealth(value, {
   deviceId, startup = false, now = Date.now(), socket = recoverySocket,
 }) {

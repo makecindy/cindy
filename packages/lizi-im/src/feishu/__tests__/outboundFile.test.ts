@@ -72,8 +72,6 @@ async function fileFixture(name: string, content: string): Promise<string> {
   return absPath;
 }
 
-// Only the Windows path helper is controlled. Native containment tests use the
-// original spawn implementation, including the inherited directory handles.
 function stubWindowsPathHelper(candidate: string, outcome = 'success', onFd?: (fd: number) => void) {
   if (process.platform !== 'win32') return null;
   const child = Object.assign(new EventEmitter(), {
@@ -142,8 +140,6 @@ describe('Feishu parent-chat file reuse', () => {
     );
   });
 
-  // Unit integration: real authorized descriptor -> snapshot -> ledger -> SDK request.
-  // Reproduces background attachment delivery without a new inbound event; existing tests only send live files.
   it('background file is delivered to the original group once and rejects escaped paths', async () => {
     const secrets = new Map<string, string>();
     const scope = createFeishuScope({ host: { secrets: {
@@ -177,7 +173,6 @@ describe('Feishu parent-chat file reuse', () => {
         await fs.symlink(outside, link);
         expect(await outbound.sendReplyFile('g/oc_original', link, path.dirname(file), 'task', undefined, () => true))
           .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
-        // A hard link has a contained path but aliases bytes outside the authorized root.
         const hardLink = path.join(path.dirname(file), 'hard-escape.md');
         await fs.link(outside, hardLink);
         expect(await outbound.sendReplyFile('g/oc_original', hardLink, path.dirname(file), 'task', undefined, () => true))
@@ -192,8 +187,6 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
-  // Unit integration regression: a POST receipt is not proof of the destination.
-  // Existing recovery tests cover missing POST responses, not a failed/wrong-location GET.
   it('reconciles an accepted attachment after restart without uploading or sending it again', async () => {
     mocks.createFile.mockResolvedValue({ file_key: 'verification-key' });
     const secrets = new Map<string, string>();
@@ -233,8 +226,6 @@ describe('Feishu parent-chat file reuse', () => {
     expect(mocks.getMessage).toHaveBeenCalledTimes(4);
   });
 
-  // Integration: restart recovery must use the authorized snapshot without a new inbound turn.
-  // Gap: live-file tests cannot detect reopening a removed source or a blind POST retry.
   it.each(['file', 'image'])('recovers pending %s uploads after restart and does not retry uncertain POSTs', async (kind) => {
     const secrets = new Map<string, string>();
     const host = { secrets: {
@@ -283,9 +274,6 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
-  // CI run 45621511972: a helper deadline is a supported empty proof, not an
-  // upload failure. Exercise sendFile with controlled Windows helper outcomes;
-  // the real pinned-directory chain tests below retain native security coverage.
   it.each(process.platform === 'win32' ? ['success', 'timeout', 'mismatch'] : ['native'])(
     'uploads a regular file once and reuses its file_key with helper outcome %s', async (outcome) => {
       const absPath = await fileFixture('报告.txt', 'trusted report');
@@ -316,8 +304,6 @@ describe('Feishu parent-chat file reuse', () => {
       }
 
       const primary = await sending;
-      // spawn exceptions are caught by production code. Assert outside that
-      // boundary so a missing/invalid/wrong fd cannot pass as an empty proof.
       if (outcome !== 'native') {
         expect(inheritedIdentity).toMatchObject({
           dev: expectedIdentity.dev,
@@ -363,9 +349,6 @@ describe('Feishu parent-chat file reuse', () => {
       if (outcome !== 'native') expect(childProcess.spawn).toHaveBeenCalledOnce();
   });
 
-  // Windows starts a fresh PowerShell process and compiles the native helper
-  // for each containment proof. Keep this security regression independent of
-  // the default 5s Vitest timeout on slower hosted runners.
   it('proves a Unicode file only through the same pinned directory object chain', async () => {
     const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-chain-allowed-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-chain-outside-'));
@@ -535,7 +518,6 @@ describe('Feishu parent-chat file reuse', () => {
   });
 
   it('keeps Darwin containment independent of Electron RunAsNode', async () => {
-    // Windows CI may check out CRLF; the launcher marker below is LF-only.
     const source = (
       await fs.readFile(new URL('../outbound.ts', import.meta.url), 'utf8')
     ).replace(/\r\n/g, '\n');
@@ -543,7 +525,7 @@ describe('Feishu parent-chat file reuse', () => {
     const helperEnd = source.indexOf('const out_SLOT', helperStart);
     const helper = source.slice(helperStart, helperEnd);
     const launcherStart = source.indexOf('async function darwinHandleContainment');
-    const launcherEnd = source.indexOf('/**\n * Object-chain containment proof', launcherStart);
+    const launcherEnd = source.indexOf('export async function attestOpenFileWithinDirectory', launcherStart);
     const launcher = source.slice(launcherStart, launcherEnd);
 
     expect(helperStart).toBeGreaterThanOrEqual(0);
@@ -577,16 +559,12 @@ describe('Feishu parent-chat file reuse', () => {
       file: unknown,
       options?: unknown,
     ) => {
-      // Linux binds via /proc/self/fd and never realpath(absPath). Retarget
-      // the in-root name on the first lookup of any candidate so the decoy
-      // inode is distinct from the opened secret.
       try {
         if (fsSync.lstatSync(absPath).isSymbolicLink()) {
           fsSync.unlinkSync(absPath);
           fsSync.writeFileSync(absPath, 'trusted decoy');
         }
       } catch {
-        /* absPath already replaced or gone */
       }
       return realRealpath(
         file as Parameters<typeof realRealpath>[0],

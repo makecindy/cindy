@@ -1,11 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：Desktop IPC proxy → 真实 HTTP → Host registry route/binding → group-entry。
- * - 依据与缺口：嵌入列表考虑个人隐藏、归档/解散、翻页与限流回执。原 Host 群资源
- *   测试不覆盖本机 IPC、profile hold 和换号时的列表返回。
- * - 最小失败输入：部分快照失败、仅打开目录时的群消息、跨越旧分页上限、翻页时换 owner。
- * - tier：进程内联调，两个临时 loopback HTTP listener，无 Electron、无外部服务。
- */
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -27,6 +19,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const CHANNEL = 'maker:bot-group:list';
 const INSTANCE = 'bot-directory-fixture';
@@ -149,7 +142,7 @@ async function fixture(t, chat, { socket, changed, me } = {}) {
         getMaker: () => null, getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
         isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => 0, fetch: () => async () => ({}),
       },
-    }),
+    }, testAssemblyContext({ profileDir: profile, assertWritable })),
   });
   const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
   const server = createHostServer({

@@ -14,9 +14,6 @@ vi.mock('../../im/feishu/notificationOrigin', () => ({
 import { readFeishuReplyInput } from '../../im/feishu/notificationOrigin';
 import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 
-// Unit: scheduler storage admission persists the accepted input before a rule becomes
-// runnable. Existing scheduler tests have no topic provenance. Minimal failures are two
-// topics in one task, interrupted rebinding and an account switch; no disk or live profile.
 function fixture() {
   const records = new Map<string, string>();
   let current = true;
@@ -28,8 +25,6 @@ function fixture() {
   return { capture, store: new ScheduleReplyOrigins(capture), records, revoke: () => { current = false; } };
 }
 describe('scheduled reply provenance', () => {
-  // PR #14217 review, unit: old schedule admission must not invoke the live owner
-  // store or reject text generation merely because its newer source record is absent.
   it('lets missing legacy provenance reach dispatch without granting a reply request', async () => {
     const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(null);
     try {
@@ -40,8 +35,6 @@ describe('scheduled reply provenance', () => {
         .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
     } finally { read.mockRestore(); }
   });
-  // Unit, #14217: accepted Lark inputs must reach the same scheduler dispatch as Feishu.
-  // Existing missing-source tests never supplied an accepted international-service input.
   it.each(['feishu', 'lark'])('keeps accepted %s provenance at scheduler admission', async (im) => {
     const request = { sessionId: 'task', clientId: 'input' };
     const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(request);
@@ -50,8 +43,6 @@ describe('scheduled reply provenance', () => {
       expect(await scheduledReplyRequest({ id: 'schedule', targetSessionId: 'task' })).toEqual(request);
     } finally { read.mockRestore(); }
   });
-  // Unit, #14217: editor retargeting lacks tool AsyncLocalStorage provenance.
-  // Existing tests only rebind through withScheduleReplyOrigin; old A must not block B.
   it('invalidates the old input on editor retarget, preserving unrelated edits and interrupted-write protection', async () => {
     const h = fixture();
     const request = { sessionId: 'A', clientId: 'input' };
@@ -71,9 +62,6 @@ describe('scheduled reply provenance', () => {
     await (await h.store.prepare('schedule', 'A'))();
     expect(await h.store.read('schedule', 'A')).toBeNull();
   });
-  // Filesystem integration: exercise the actual persisted-source store after reconstruction.
-  // In-memory tests cannot expose symlink/hardlink escapes, oversize files or owner revocation.
-  // Unique temporary directory only; never read the running profile or application database.
   it('persists sources across reconstruction and rejects redirected or revoked storage', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-schedule-origin-'));
     try {
@@ -124,7 +112,7 @@ describe('scheduled reply provenance', () => {
       await (await h.store.prepare('schedule', 'task'))();
     });
     await withScheduleReplyOrigin({ targetSessionId: 'task', request: { sessionId: 'task', clientId: 'B' } }, async () => {
-      await h.store.prepare('schedule', 'task'); // DB mutation fails or process exits before commit.
+      await h.store.prepare('schedule', 'task');
     });
     await expect(new ScheduleReplyOrigins(h.capture).read('schedule', 'task')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   });

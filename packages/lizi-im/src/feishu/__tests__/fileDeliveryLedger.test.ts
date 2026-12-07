@@ -1,18 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FileDeliveryLedger, UnknownTopicReceipts } from '../fileDeliveryLedger.js';
 
-// Unit: durable attachment delivery after completion mail. Existing outbound tests have no
-// persistent receipts. Minimal failures: duplicate completion, missing receipt, crash and disk failure.
-// A separate file isolates the storage state machine from SDK and filesystem integration fixtures.
 function fixture() {
   let raw: string | null = null;
   const storage = { read: () => raw, write: vi.fn((value: string) => { raw = value; }) };
   return { storage, ledger: new FileDeliveryLedger(storage), state: () => JSON.parse(raw!).entries[0] };
 }
 describe('attachment delivery receipts', () => {
-  // PR #14217 review, unit: production deliver/recovery must admit a new attachment
-  // at the old 4096-receipt ceiling without losing duplicate protection. Existing
-  // cases had only one receipt and no interrupted compaction or expired snapshot.
   it('compacts confirmed receipts without resending them after reconstruction', async () => {
     const h = fixture();
     const receipts = new Map<string, string>();
@@ -22,8 +16,8 @@ describe('attachment delivery receipts', () => {
       ({ key: 'old-' + i, state: 'sent', messageId: 'receipt-' + i })) }));
     const send = vi.fn(async () => ({ ok: true, messageId: 'new-receipt' }));
     expect(await new FileDeliveryLedger(storage).deliver('new', () => {}, send)).toEqual({ ok: true, messageId: 'new-receipt' });
-    expect(receipts.size).toBe(32); // bounded synchronous work per admission
-    expect(JSON.parse(storage.read()!).version).toBe(2); // old readers fail closed after compaction
+    expect(receipts.size).toBe(32);
+    expect(JSON.parse(storage.read()!).version).toBe(2);
     expect(await new FileDeliveryLedger(storage).deliver('old-0', () => {}, send)).toEqual({ ok: true, messageId: 'receipt-0' });
     expect(send).toHaveBeenCalledTimes(1);
   });
@@ -53,8 +47,6 @@ describe('attachment delivery receipts', () => {
     expect(await new FileDeliveryLedger(h.storage).deliver('uncertain', () => {}, send)).toEqual({ ok: false, reason: 'DELIVERY_UNKNOWN' });
     expect(send).not.toHaveBeenCalled();
   });
-  // Unit regression: an accepted POST whose location lookup failed must be reconciled
-  // after restart by GET, without a second upload/POST. Existing tests only hold unknowns.
   it('retains an unverified receipt and completes only after authorized read-only reconciliation', async () => {
     const h = fixture();
     const send = vi.fn(async () => ({ ok: false, messageId: 'accepted', reason: 'DELIVERY_UNKNOWN' }));
@@ -130,8 +122,6 @@ describe('attachment delivery receipts', () => {
   });
 });
 
-// Unit: corrupt/revoked storage must block reconciliation, never silently reset unknowns.
-// Existing attachment cases do not cover topic receipt reconstruction after process exit.
 describe('unknown topic receipt storage', () => {
   it.each(['{', JSON.stringify({ version: 2, entries: [] }), 'x'.repeat(2 * 1024 * 1024 + 1)])(
     'refuses unreadable storage without clearing it', raw => {

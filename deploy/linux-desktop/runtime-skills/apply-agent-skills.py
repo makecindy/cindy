@@ -71,10 +71,8 @@ def apply(name, content, root, history):
     """Bring one Skill up to date. True when the home holds this image's copy."""
     target = root / name
     if not os.path.lexists(target):
-        # Deleted after it was written, or the history is unreadable: keep it absent.
         if history is None or name in history:
             return False
-        # Assemble beside the scanned folder so that no partial Skill is ever listed.
         temp = Path(tempfile.mkdtemp(prefix='.cindy-skill-', dir=root.parent))
         try:
             write_file(temp / 'SKILL.md', content)
@@ -88,7 +86,6 @@ def apply(name, content, root, history):
         return False
     recorded = written_digest(target)
     current = read_regular(target / 'SKILL.md')
-    # An interrupted refresh leaves this image's content with the previous digest.
     if recorded is None or current is None or digest(current) not in (recorded, digest(content)):
         return False
     if current != content:

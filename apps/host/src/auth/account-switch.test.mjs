@@ -1,15 +1,3 @@
-/*
- * Test value (docs/host/client-mode-account-switch.md §§3.5, 8.1, 8.2, 8.4, 8.5, 9)
- * - Production entry: `createHostAccountSwitcher` (`apps/host/src/auth/account-switch.ts`),
- *   `runOwnerBoundary` (`apps/host/src/agent/owner-boundary.ts`), `resolveHostStartupOwner`
- *   (`apps/host/src/auth/startup-owner.ts`), and `logoutHostSession` (`apps/host/src/auth/logout.mjs`),
- *   backed by a real temp profile dir + real `withGhostSkillProjectionOwnerCommit` / `withHostOwnerCommit`.
- * - Rules: preflight B before begin (no mutation to A on failure; rotated B token kept in vault on failure);
- *   three-tier failure rollback (2a, 2b session-first-then-owner + crash recovery, 3 error state + recovery);
- *   desktop-held gate ⑥ blocks mutations with 0 auth calls & 0 writes; running turns require `interruptConfirmed`;
- *   sync runs network outside vault lock and CAS-writes inside lock; error-state login recovery & error-state logout.
- * - Tier: unit/integration with fake auth client & in-memory vault store, real fs projection boundary.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -74,7 +62,6 @@ async function createSwitchHarness(t, opts = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  // Seed projection boundary as stable(owner-a) unless overridden.
   const initialOwner = opts.initialOwner === undefined ? 'owner-a' : opts.initialOwner;
   if (initialOwner && opts.seedBoundary !== false) {
     await reconcileHostSkillProjectionOwner({ userDataDir: dir, ownerId: initialOwner });
@@ -305,7 +292,6 @@ async function createSwitchHarness(t, opts = {}) {
 }
 
 test('preflight failure or read-only precheck failure leaves A untouched without calling begin()', async (t) => {
-  // Case 1: B refresh fails with REGION_MISMATCH (personal CN account on global Host)
   const h1 = await createSwitchHarness(t, {
     packageRegion: 'cn',
     onRefresh: async () => ({
@@ -321,12 +307,10 @@ test('preflight failure or read-only precheck failure leaves A untouched without
   assert.deepEqual(h1.trace, [], 'begin/dispose must never run on region mismatch');
   assert.equal(parseAuthSessionRecord(h1.store.read(AUTH_SESSION_KEY))?.refreshToken, 'ref-a-1');
   assert.equal(h1.getCurrentAccount()?.ownerId, 'owner-a');
-  // Rotated B token written in Step 2 must still be persisted in vault without marking B active.
   const v1 = readAuthAccountVaultFromStore(h1.store);
   assert.equal(v1.activeAccountKey, h1.keyA);
   assert.equal(v1.resources[h1.keyB]?.refreshToken, 'ref-b-2');
 
-  // Case 2: Read-only projection boundary check fails (boundary is pending)
   const h2 = await createSwitchHarness(t, {
     readProjectionBoundaryState: () => ({ phase: 'pending', ownerId: 'owner-a' }),
   });
@@ -336,7 +320,6 @@ test('preflight failure or read-only precheck failure leaves A untouched without
   );
   assert.deepEqual(h2.trace, [], 'begin/dispose must never run when projection boundary is pending');
   assert.equal(h2.getCurrentAccount()?.ownerId, 'owner-a');
-  // B's rotated token written before boundary precheck remains usable in vault!
   assert.equal(readAuthAccountVaultFromStore(h2.store).resources[h2.keyB]?.refreshToken, 'ref-b-2');
 });
 
@@ -344,8 +327,6 @@ test('successful switch runs ownerBoundary.begin() before dispose() and emits au
   const h = await createSwitchHarness(t);
   await h.switcher.switchAccount({ accountKey: h.keyB });
 
-  // Verify ordering: ownerBoundary.beginStop runs before dispose so interrupted-turn traces
-  // are preserved and never auto-resumed.
   assert.equal(h.trace[0], 'runBoundary:enter');
   assert.ok(h.trace.includes('ownerBoundary:beginStop'));
   assert.ok(h.trace.indexOf('ownerBoundary:beginStop') < h.trace.indexOf('beforeDispose'));
@@ -367,7 +348,6 @@ test('Tier 2(a): owner commit to B fails -> session rolls back to A, A reopens, 
   });
   await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB }));
 
-  // Session rolled back to A, A reopened, B's rotated token still preserved in vault
   assert.equal(parseAuthSessionRecord(h.store.read(AUTH_SESSION_KEY))?.refreshToken, 'ref-a-1');
   const vault = readAuthAccountVaultFromStore(h.store);
   assert.equal(vault.activeAccountKey, h.keyA);
@@ -386,7 +366,6 @@ test('Tier 2(b): owner committed to B, opening B DB fails -> session A restored 
       }
     },
     reconcileOwner: async (input) => {
-      // Session on disk MUST already be restored to A before owner is rolled back to A (§8.2 Tier 2b)!
       const sessionAtOwnerRollback = parseAuthSessionRecord(h.store.read(AUTH_SESSION_KEY));
       rollbackOrder.push({
         step: 'reconcileOwner',
@@ -424,17 +403,14 @@ test('Tier 2(b) mid-rollback crash (session A restored, owner still B) reconcile
       if (ownerId === 'owner-b') throw new Error('MIGRATE_FAILED');
     },
     reconcileOwner: async () => {
-      // Simulate process crash right after session A was written back, before owner returned to A!
       throw new Error('simulated crash between session restore and owner rollback');
     },
   });
 
   await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB }));
-  // On disk: session is A, projection boundary is STILL B!
   assert.equal(parseAuthSessionRecord(h.store.read(AUTH_SESSION_KEY))?.refreshToken, 'ref-a-1');
   assert.equal(readGhostSkillProjectionBoundaryState(h.dir)?.ownerId, 'owner-b');
 
-  // Now simulate Host restart: resolveHostStartupOwner trusts session A and reconciles boundary back to A.
   const resolved = await resolveHostStartupOwner({
     userDataDir: h.dir,
     readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
@@ -514,7 +490,6 @@ test('syncAccounts executes Passport network calls outside vault lock and CAS-wr
 });
 
 test('error-state login adoption activates A directly without runBoundary; error-state logout writes tombstone (§3.5, §9.7)', async (t) => {
-  // Start in error state (no active runtime, initialOwner = null)
   const h = await createSwitchHarness(t, { initialOwner: null, seedBoundary: false });
   await h.switcher.adoptCompletedLogin({
     outcome: {
@@ -533,8 +508,6 @@ test('error-state login adoption activates A directly without runBoundary; error
   assert.equal(readGhostSkillProjectionBoundaryState(h.dir)?.ownerId, 'owner-a');
   assert.deepEqual(h.authChangedEvents.at(-1), { owner: 'owner-a', errorState: null });
 
-  // Now simulate logout from startup error state where accountUser/ownerId is null (§9.7):
-  // logoutHostSession must resolve ownerId from vault/session, write logout tombstone, and remove session.
   const logoutResult = await logoutHostSession({
     store: h.store,
     refresh: async () => { throw new Error('offline'); },
@@ -550,7 +523,6 @@ test('error-state login adoption activates A directly without runBoundary; error
 });
 
 test('publishAuthChanged runs strictly after runBoundary exits on success, Tier 2 rollback, and Tier 3 error (P1 #1)', async (t) => {
-  // Success path
   const hOk = await createSwitchHarness(t);
   await hOk.switcher.switchAccount({ accountKey: hOk.keyB });
   assert.ok(
@@ -558,7 +530,6 @@ test('publishAuthChanged runs strictly after runBoundary exits on success, Tier 
     `success publishAuthChanged must follow runBoundary:exit: ${JSON.stringify(hOk.trace)}`,
   );
 
-  // Tier 2 rollback path
   const hRb = await createSwitchHarness(t, {
     onActivateRuntime: async () => { throw new Error('open B failed'); },
   });
@@ -568,7 +539,6 @@ test('publishAuthChanged runs strictly after runBoundary exits on success, Tier 
     `rollback publishAuthChanged must follow runBoundary:exit: ${JSON.stringify(hRb.trace)}`,
   );
 
-  // Tier 3 error path
   const hErr = await createSwitchHarness(t, {
     onActivateRuntime: async () => { throw new Error('open B failed'); },
     onReopenPreviousRuntime: async () => { throw new Error('reopen A failed'); },
@@ -581,7 +551,6 @@ test('publishAuthChanged runs strictly after runBoundary exits on success, Tier 
 });
 
 test('no-active-runtime adoption resumes owner requests before publishAuthChanged and clears activeAccountKey on rollback (P1 #2, P2 #10)', async (t) => {
-  // Post-invalidation / signed-out happy path
   const h = await createSwitchHarness(t, { initialOwner: null, seedBoundary: false });
   await h.switcher.adoptCompletedLogin({
     outcome: {
@@ -598,7 +567,6 @@ test('no-active-runtime adoption resumes owner requests before publishAuthChange
   const publishIdx = h.trace.lastIndexOf('hook:publishAuthChanged');
   assert.ok(resumeIdx >= 0 && publishIdx > resumeIdx, `resumeOwnerRequests must precede publishAuthChanged: ${JSON.stringify(h.trace)}`);
 
-  // Rollback when no previous session existed must clear vault.activeAccountKey too
   const hFail = await createSwitchHarness(t, {
     initialOwner: null,
     seedBoundary: false,
@@ -671,7 +639,6 @@ test('waitForIdle waits for in-flight switchAccount mutation before settling (P1
 
 test('logoutHostSession refreshes authoritative owner when session token is absent from vault instead of tombstoning unrelated activeAccountKey (P2 #9)', async (t) => {
   const h = await createSwitchHarness(t, { initialOwner: 'owner-a' });
-  // Vault says activeAccountKey = B, while stored v1 session holds a rotated token belonging to A.
   const vault = readAuthAccountVaultFromStore(h.store);
   vault.activeAccountKey = h.keyB;
   writeAuthAccountVaultToStore(h.store, vault);
@@ -698,8 +665,6 @@ test('logoutHostSession refreshes authoritative owner when session token is abse
 
 test('logoutHostSession offline without session-owner evidence preserves unrelated single saved account in same realm', async (t) => {
   const h = await createSwitchHarness(t, { initialOwner: 'owner-a' });
-  // Simulate legacy login-cli state: vault contains only saved account A in global realm,
-  // while AUTH_SESSION_KEY belongs to account B (not in vault) and refresh is offline.
   const vault = readAuthAccountVaultFromStore(h.store);
   delete vault.resources[h.keyB];
   delete vault.passports[passportVaultKey('global', 'passport-owner-b')];
@@ -783,14 +748,12 @@ test('concurrent syncAccounts and passport-fallback switchAccount share single-f
     },
   });
 
-  // Remove B's resource session so switchAccount falls back to passport B refresh + exchange.
   const vault = readAuthAccountVaultFromStore(h.store);
   delete vault.resources[h.keyB];
   writeAuthAccountVaultToStore(h.store, vault);
 
   const syncPromise = h.switcher.syncAccounts();
   await refreshPassportBStarted;
-  // Trigger switchAccount to B while syncAccounts is mid-flight refreshing passport B.
   const switchPromise = h.switcher.switchAccount({ accountKey: h.keyB });
   await Promise.resolve();
   releasePassportRefresh();
@@ -811,8 +774,6 @@ test('error-state recovery login preserves A session, vault activeAccountKey, an
       throw new OwnerDatabaseError('DB_SCHEMA_LOCKED', 'locked');
     },
   });
-  // Seed error state: activeOwner is null (no active runtime), yet disk still holds account A's
-  // valid session, vault activeAccountKey = A, and projection boundary stable(owner-a).
   await reconcileHostSkillProjectionOwner({ userDataDir: h.dir, ownerId: 'owner-a' });
   const vaultBefore = readAuthAccountVaultFromStore(h.store);
   vaultBefore.activeAccountKey = h.keyA;
@@ -843,7 +804,6 @@ test('error-state recovery login preserves A session, vault activeAccountKey, an
 
 test('async isProfileHeld blocks sync, switch, and adoptCompletedLogin before auth calls or credential writes', async (t) => {
   const h = await createSwitchHarness(t, { initialOwner: null, seedBoundary: false });
-  // Simulate a refused-start / no-runtime Host whose async live coexistence scan detects desktop.
   const switcherWithAsyncHold = createHostAccountSwitcher({
     userDataDir: h.dir,
     packageRegion: 'global',
@@ -906,7 +866,6 @@ test('switchAccount re-checks running turns after async preflight before enterin
     withVaultLock: async (task) => task(),
     createAuthClient: () => ({
       async refresh(token) {
-        // Simulate another window/schedule starting a turn while preflight refreshes B's token.
         runningTurns = true;
         return {
           accessToken: 'acc-b-fresh',
@@ -944,7 +903,6 @@ test('switchAccount re-checks running turns after async preflight before enterin
     publishAuthChanged: () => undefined,
   });
 
-  // 1. Without interruptConfirmed: starts idle, turns begin during preflight -> refuses BEFORE runBoundary.
   runningTurns = false;
   await assert.rejects(
     switcher.switchAccount({ accountKey: h.keyB }),
@@ -952,7 +910,6 @@ test('switchAccount re-checks running turns after async preflight before enterin
   );
   assert.equal(boundaryCalls, 0, 'unconfirmed switch must not enter runBoundary when turns start during preflight');
 
-  // 2. With interruptConfirmed: starts idle, turns begin during preflight -> proceeds and marks rollback as interrupted.
   runningTurns = false;
   await assert.rejects(
     switcher.switchAccount({ accountKey: h.keyB, interruptConfirmed: true }),
@@ -1018,7 +975,6 @@ test('switchAccount and adoptCompletedLogin treat outcome.kind === success as co
     getCurrentAccount: () => ({ ownerId: 'owner-a', realm: 'global' }),
     readProjectionBoundaryState: () => ({ phase: 'stable', ownerId: 'owner-a' }),
     runBoundary: async ({ afterDispose }) => {
-      // Simulate runOwnerBoundary collecting a non-fatal beforeDispose/dispose error while still running afterDispose.
       const result = await afterDispose();
       return { result, errors: [new Error('outgoing cleanup timeout')] };
     },
@@ -1040,7 +996,6 @@ test('switchAccount and adoptCompletedLogin treat outcome.kind === success as co
 });
 
 test('activateRuntime and reopenPreviousRuntime run after app-session boundary releases (modelAccess, IM, Orca, queued input resume)', async (t) => {
-  // 1. Success path: activateRuntime sees !isAppSessionBoundaryPending(), and runs before resumeOwnerRequests & publishAuthChanged.
   let activateBoundaryPending = true;
   const hOk = await createSwitchHarness(t, {
     onActivateRuntime: async () => {
@@ -1058,7 +1013,6 @@ test('activateRuntime and reopenPreviousRuntime run after app-session boundary r
     `expected runBoundary:exit < activateRuntime < resumeOwnerRequests < publishAuthChanged: ${JSON.stringify(hOk.trace)}`,
   );
 
-  // 2. Tier 2(a) commit-failed rollback: reopenPreviousRuntime sees !isAppSessionBoundaryPending().
   let reopen2aBoundaryPending = true;
   const h2a = await createSwitchHarness(t, {
     commitOwner: async () => { throw new Error('commit failed'); },
@@ -1069,7 +1023,6 @@ test('activateRuntime and reopenPreviousRuntime run after app-session boundary r
   await assert.rejects(h2a.switcher.switchAccount({ accountKey: h2a.keyB }));
   assert.equal(reopen2aBoundaryPending, false, 'Tier 2(a) reopenPreviousRuntime must run after app-session boundary releases');
 
-  // 3. Tier 2(b) open-failed rollback: reopenPreviousRuntime sees !isAppSessionBoundaryPending().
   let reopen2bBoundaryPending = true;
   const h2b = await createSwitchHarness(t, {
     onActivateRuntime: async () => { throw new OwnerDatabaseError('DB_SCHEMA_LOCKED', 'locked'); },

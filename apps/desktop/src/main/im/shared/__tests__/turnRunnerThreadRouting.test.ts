@@ -1,13 +1,3 @@
-/**
- * turnRunner thread = session 路由矩阵(slack threadScoped adapter)。
- *
- * 覆盖:
- *  1. 顶层消息(scopeKey = 自身 ts)→ 每个 scope 新建独立 session
- *  2. thread 回复(同 scopeKey)→ 命中既有 session 续聊, 不新建
- *  3. 多 thread 并行: 两个 scope 各自跑 turn, 互不排队
- *  4. 出站串 thread: 流式首发 / 排队提示带 threadTs = scopeKey
- *  5. binding(identity+scopeKey)命中 → attached 路由到 desktop session
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import path from 'node:path';
@@ -49,7 +39,6 @@ const mocks = vi.hoisted(() => ({
   takePendingInteractionsForSession: vi.fn(() => []),
   noteSilentStopUserSend: vi.fn(),
   noteSilentStopSessionReset: vi.fn(),
-  // 与生产同语义的最小替身: 统一停止按 id 取**当前** runtime 并中止(唯一的一次 abort)。
   stopSessionTurnExplicitly: vi.fn(async (sessionId: string): Promise<void> => {
     await (mocks.getMaker() as { getSession(id: string): { abort(): Promise<void> } | undefined })
       .getSession(sessionId)
@@ -196,7 +185,6 @@ function makeSessionHarness(sessionId: string): SessionHarness {
   };
 }
 
-// ── per-scope 行仓库(内存)+ per-id maker session 工厂 ─────────────────────
 const rows = new Map<string, ImSessionRow>();
 const harnesses = new Map<string, SessionHarness>();
 
@@ -320,7 +308,6 @@ beforeEach(() => {
   mocks.materializeLocalMarkdownImages.mockImplementation(async ({ text }: { text: string }) => ({
     text, absPaths: [],
   }));
-  // maker.createSession: 按 id 返回独立 harness(多 session 并行的关键)
   mocks.getMaker.mockReturnValue({
     getSession: vi.fn((id: string) => harnesses.get(id)?.session),
     on: vi.fn(() => () => undefined),
@@ -350,11 +337,9 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
 }
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
-// Integration regression: the personal Telegram runner reaches the real interaction router.
 const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>
   (['async', 'blocking'] as const).flatMap(mode =>
     (['button', 'text'] as const).map(method => ({ channel, mode, method }))));
@@ -404,7 +389,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
 
   it('thread 回复: 同 scopeKey 命中既有 session, 不新建', async () => {
     await runTurn('100.1');
-    // 第一轮收口, 让第二条不走排队
     harnesses.get('slack_T1_U1_100_1')!.emit({ type: 'done' } as AgentEvent);
     await runTurn('100.1', 'follow-up');
     expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
@@ -414,7 +398,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
   it('多 thread 并行: 两个 scope 各自 dispatch, 不互相排队', async () => {
     await runTurn('100.1');
     await runTurn('200.2');
-    // 两个 session 都直接 send(没有 queuedNotice)
     expect(harnesses.get('slack_T1_U1_100_1')!.send).toHaveBeenCalledTimes(1);
     expect(harnesses.get('slack_T1_U1_200_2')!.send).toHaveBeenCalledTimes(1);
     expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
@@ -453,12 +436,10 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
 
   it('排队提示带 threadTs(同 thread 第二条在 turn 进行中到达)', async () => {
     await runTurn('100.1');
-    // 第一轮未收口 → 第二条同 scope 消息排队
     await runTurn('100.1', 'queued message');
     expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
       'U1',
       expect.stringContaining('排队'),
-      // issue #1558: 排队提示点名挂回排队那条消息本身, 不借用在途 turn 的目标
       { threadTs: '100.1', replyToMessageId: 'C1|100.1' },
     );
     expect(harnesses.get('slack_T1_U1_100_1')!.send).toHaveBeenCalledTimes(1);
@@ -488,7 +469,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
       }),
     });
     await runTurn('300.3');
-    // 接管路由: 不经 repo 建行, 直接 wire desktop session + IPC fanout
     expect(fakeRepo.createSession).not.toHaveBeenCalled();
     expect(harnesses.get('desktop-sess-1')!.send).toHaveBeenCalledTimes(1);
     expect(harnesses.get('desktop-sess-1')!.send).toHaveBeenCalledWith(
@@ -498,7 +478,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
       expect.anything(),
     );
     expect(mocks.wireSessionToIpcExternal).toHaveBeenCalledTimes(1);
-    // binding 验证走了带 scopeKey 的 identity
     expect(mocks.bindingGet).toHaveBeenCalledWith(
       expect.objectContaining({ channel: 'slack', scopeKey: '300.3' }),
     );
@@ -550,8 +529,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     await vi.waitFor(() => {
       expect(stream.finalize).toHaveBeenCalledWith('late output');
       expect(harness.unsubscribe).toHaveBeenCalledOnce();
-      // Central InteractionRouter keeps the Session listener installed; detach
-      // only releases this turn's route and must not overwrite the listener.
       expect(mocks.installDesktopInteractionListener).not.toHaveBeenCalled();
     });
     await rewire;
@@ -569,7 +546,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
       }),
       { threadTs: '100.1' },
     );
-    // 第一轮收口后续聊 — 不重复发名片
     harnesses.get('slack_T1_U1_100_1')!.emit({ type: 'done' } as AgentEvent);
     await runTurn('100.1', 'follow-up');
     expect(mocks.slackIm.sendInteractiveCard).toHaveBeenCalledTimes(1);
@@ -600,8 +576,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
       (id: { scopeKey?: string }) => (id.scopeKey === '400.4' ? 'desktop-new-1' : null),
     );
     mocks.bindingGetAttachCardMessageId.mockReturnValue('C1|anchor');
-    // resolveRouteTarget 的 row 查询与标题草稿检查共用同一条 select 链 —
-    // title = 'FBot · New' 草稿占位触发生成
     mocks.dbSelect.mockReturnValue({
       from: () => ({
         where: () => ({
@@ -632,8 +606,6 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
         }),
       );
     });
-    // 接管路径与渠道默认会话同名族: 无渠道拼装(slack)时透传渠道前缀,
-    // 与「标题生成后: 名片卡升级」用例的 'Slack · ' 前缀一致。
     expect(mocks.generateAndPersistFbotTitle).toHaveBeenCalledWith(
       'desktop-new-1',
       '帮我做个新功能',
@@ -910,7 +882,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       h.emit({ type: 'tool_use', data: { toolName: 'Read', input: { file_path: '/x/a.ts' } }, turnOrigin: origin('quiet') });
       h.emit({ type: 'text', data: { text: '无新变化', isFinal: true }, turnOrigin: origin('quiet') });
       h.emit({ type: 'done', data: {}, turnOrigin: origin('quiet') });
-      // The run is released after its terminal event; the decision taken at done stands.
       silencedRuns.delete('quiet');
       await tick();
       expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
@@ -921,7 +892,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       h.emit({ type: 'text', data: { text: '发现新评论', isFinal: true }, turnOrigin: origin('notified') });
       await tick();
       expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
-      silencedRuns.delete('notified'); // schedule_notify_current_run
+      silencedRuns.delete('notified');
       h.emit({ type: 'done', data: {}, turnOrigin: origin('notified') });
       await vi.waitFor(() => expect(delivered()).toEqual(['🤖 自动任务「daily」\n\n发现新评论']));
       expect(stub.replace).not.toHaveBeenCalled();
@@ -931,7 +902,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       await vi.waitFor(() => expect(delivered()).toHaveLength(2));
       expect(delivered()[1]).toContain(slackUi.agent.runtimeError('failed'));
 
-      // Exhausted silent-stop auto-resume is a failure too, even though it settles without an error event.
       let settle!: (sessionId: string, reason: string) => void;
       mocks.onSilentStopSettled.mockImplementationOnce((_id, cb) => { settle = cb as typeof settle; return vi.fn(); });
       silencedRuns.add('exhausted');
@@ -946,9 +916,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
-  // Regression (owner 2026-11-22): a teammate's daily summary scheduled in a private-chat channel lane
-  // was marked silent, finished with a summary and never reached the chat. A channel lane exists to
-  // talk in that chat, so its scheduled results are posted; silence only quiets desktop notifications.
   it('伙伴渠道专线上静默的自动任务轮次照样回传终稿', async () => {
     const silencedRuns = new Set<string>(['quiet']);
     setSilencedRunProbe((runId) => silencedRuns.has(runId));
@@ -970,8 +937,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
-  // Unit regression: a second input must not retarget the first input's unfinished output.
-  // Existing cold-route cases only reattach an idle session to the same destination.
   it('rejects topic rebinding while the previous callback output is active', () => {
     const h = makeSessionHarness('two-topics');
     runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true }, 'other-task');
@@ -981,8 +946,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }, 'other-task')).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   });
 
-  // Unit: a harness wake may retain an already authorized input, but cannot use
-  // another topic's input or a replaced account. Existing callback tests use Session.send.
   it.each(['exact', 'other-input', 'changed-account'])('binds provider wake output to its original input (%s)', async mode => {
     activateImAccountBoundary();
     try {
@@ -1051,7 +1014,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(h.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
-  /** IM-owned task gone idle; the next non-IM turn starts with `source` (default: another task's mail). */
   async function channelAndIdle(source: 'other-task' | 'desktop' = 'other-task'): Promise<SessionHarness> {
     await runTurn('100.1');
     const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
@@ -1066,7 +1028,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     return h;
   }
 
-  // Unit regression: background results acquire only media delivery, and lose it on terminal/local turns.
   it('后台媒体发送仅随已接线的回报轮次存活', async () => {
     const h = await channelAndIdle('desktop');
     let botId = 'bot-1';
@@ -1095,8 +1056,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(readTelegramReplyMediaScope(ctx)).toBeNull();
   });
 
-  // Unit regression: completion mail grants a file-only lease; no new Feishu user message.
-  // Existing Telegram media tests do not cover the Feishu attachment port or owner replacement.
   it('Feishu completion mail grants only a live original-lane attachment lease', async () => {
     const h = await channelAndIdle('desktop');
     let owner = 'owner';
@@ -1125,9 +1084,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
-  // Unit, #14217 P1: a cold input-bound topic followed by a legacy schedule
-  // must recover native output ownership, not retain a borrowed-topic policy.
-  // Existing cases only restore each route in isolation, never transition between them.
   it.each([false, true])('restores native output after an input-bound callback (replace runtime: %s)', async replace => {
     activateImAccountBoundary();
     const old = makeSessionHarness('native-topic-transition');
@@ -1158,9 +1114,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
-  // PR #14217 review, unit: an unbound legacy scheduler may compute locally but
-  // even a previously attached output route and subsequent provider wake must stay
-  // silent. Existing desktop-input tests did not exercise a scheduler-origin event.
   it('suppresses stale scheduler output until a new verified route is attached', async () => {
     const h = await channelAndIdle('desktop');
     const stub = streamingHandleStub();
@@ -1194,7 +1147,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     h.emit({ type: 'done', data: {} });
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('来信结果'));
 
-    // The mark belongs to that turn only; a following desktop turn stays local again.
     h.emit({ type: 'text', data: { text: '又一条桌面回复', isFinal: true } });
     h.emit({ type: 'done', data: {} });
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -1216,8 +1168,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(stub.finalize).toHaveBeenCalledWith(turnOrigin ? '🤖 自动任务「检查进度」\n\n处理结果' : '处理结果');
   });
 
-  // Unit regression: answering a Telegram question after the original turn finished
-  // opens one reply in its original topic, and loses delivery on bot replacement.
   it('delivers a late question answer only to the originating Telegram account and topic', async () => {
     let appId = 'bot-1';
     runner = createTurnRunner({ ...fakeAdapter, channel: 'telegram',
@@ -1247,7 +1197,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     const h = await channelAndIdle('desktop');
     const stub = streamingHandleStub();
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);
-    // Background subagent output while the task is idle is filtered, before and after the mark.
     h.emit({ type: 'text', data: { text: '子代理内部' }, agentMeta: { parentUuid: 'toolu_1' } });
     runner.noteChannelTurnSource(h.session, 'provider-wake');
     h.emit({ type: 'text', data: { text: '子代理内部' }, agentMeta: { parentUuid: 'toolu_1' } });
@@ -1257,7 +1206,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('最终报告'));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { threadTs: '100.1' });
 
-    // The mark ends with that turn: a desktop-origin wake stays in the app too.
     runner.noteChannelTurnSource(h.session, 'provider-wake-local');
     h.emit({ type: 'text', data: { text: '桌面里的回复', isFinal: true } });
     h.emit({ type: 'done', data: {} });
@@ -1353,8 +1301,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
   });
 
-  // Unit: background output failure must produce a local visible status, not
-  // merely a swallowed transport error or a fallback to another conversation.
   it('records an unconfirmed background delivery once on the original task', async () => {
     const notice = vi.fn(async () => {});
     runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice }, fakeRepo, fakeCards);
@@ -1371,7 +1317,6 @@ describe('turnRunner 渠道任务后台结果回传', () => {
 });
 
 describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)', () => {
-  /** 接管 desktop-sess-1 到 thread 300.3,并清掉用户首轮,使后续 scheduler 事件走 stray。 */
   async function attachAndIdle(): Promise<SessionHarness> {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) => (id.scopeKey === '300.3' ? 'desktop-sess-1' : null),
@@ -1397,7 +1342,7 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     });
     await runTurn('300.3');
     const h = harnesses.get('desktop-sess-1')!;
-    h.emit({ type: 'done' } as AgentEvent); // 收口用户首轮 → queue 空,后续走 stray
+    h.emit({ type: 'done' } as AgentEvent);
     mocks.slackIm.startStreamingText.mockClear();
     return h;
   }
@@ -1432,8 +1377,6 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     }
   });
 
-  // #7125 review, unit: a lone image component used to miss attachment collection.
-  // Exercise background delivery through the runner; only file import is stubbed.
   it('delivers background image components as chunked-text attachments', async () => {
     const previousOutput = fakeAdapter.output;
     fakeAdapter.output = {
@@ -1466,8 +1409,6 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     }
   });
 
-  // #6884, unit: the same component fence must be projected for background
-  // streaming/final delivery. Existing relay tests only covered plain Markdown.
   it.each(['rich-card', 'chunked-text'] as const)('projects background rich answers for %s', async (kind) => {
     const stub = streamingHandleStub();
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);
@@ -1541,31 +1482,27 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     h.emit(withOrigin({ type: 'text', data: { text: '检查完毕,无新变化', isFinal: true } }));
 
     await vi.waitFor(() => {
-      // 转播卡开在接管 thread(threadTs = scopeKey 300.3)
       expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith('U1', undefined, {
         threadTs: '300.3',
       });
-      // 卡片正文含任务名 + 工具步骤 + 结果文本
       const lastReplace = stub.replace.mock.calls.at(-1)?.[0] as string;
       expect(lastReplace).toContain('🤖 自动任务「PR #118 跟进」');
       expect(lastReplace).toContain('读取 a.ts');
       expect(lastReplace).toContain('检查完毕,无新变化');
     });
 
-    // continuation 的 SDK done 只封存中间段,不能提前 finalize scheduler 卡。
     h.emit(withOrigin({ type: 'done', data: {}, turnContinuationId: 1 }));
     await new Promise((r) => setTimeout(r, 10));
     expect(stub.finalize).not.toHaveBeenCalled();
 
     h.emit(withOrigin({ type: 'text', data: { text: '\n续跑后最终结果', isFinal: false } }));
-    // done 收口:finalize 去掉步骤,只留任务名 + 结果
     h.emit(withOrigin({ type: 'done', data: {} }));
     await vi.waitFor(() => {
       const finalBody = (stub.finalize.mock.calls.at(-1) as unknown[] | undefined)?.[0] as string;
       expect(finalBody).toContain('🤖 自动任务「PR #118 跟进」');
       expect(finalBody).toContain('检查完毕,无新变化');
       expect(finalBody).toContain('续跑后最终结果');
-      expect(finalBody).not.toContain('工作中'); // 过程区已去掉
+      expect(finalBody).not.toContain('工作中');
     });
   });
 
@@ -1584,8 +1521,6 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
       });
     const lastReplace = (): string => String(stub.replace.mock.calls.at(-1)?.[0] ?? '');
 
-    // 先调工具的自动任务: 生成工具参数时就有读数, 此时转播卡还没开 —— status 不建卡,
-    // 但读数要留到开卡那一刻。
     h.emit(status(80));
     await new Promise((r) => setTimeout(r, 0));
     expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
@@ -1631,7 +1566,6 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);
     const h = await attachAndIdle();
 
-    // 无 turnOrigin 的 stray 文本(desktop 用户自己在桌面端发起)
     h.emit({ type: 'text', data: { text: 'desktop 自发', isFinal: true } } as AgentEvent);
     h.emit({ type: 'done' } as AgentEvent);
 
@@ -1645,22 +1579,18 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);
     const h = await attachAndIdle();
 
-    // 先开卡(一个工具步骤)
     h.emit(withOrigin({ type: 'tool_use', data: { toolName: 'Read', input: { file_path: '/x/a.ts' } } }));
-    // 可重试 error:turn 仍在继续,不能收口卡片
     h.emit(withOrigin({ type: 'error', data: { message: 'transient 502', willRetry: true } }));
     await vi.waitFor(() => {
-      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1); // 卡已开
+      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1);
     });
-    expect(stub.finalize).not.toHaveBeenCalled(); // ★ 可重试 error 不 finalize
+    expect(stub.finalize).not.toHaveBeenCalled();
 
-    // 重试成功 → 终止 done 才收口
     h.emit(withOrigin({ type: 'text', data: { text: '重试后成功', isFinal: true } }));
     h.emit(withOrigin({ type: 'done', data: {} }));
     await vi.waitFor(() => {
       expect(stub.finalize).toHaveBeenCalledTimes(1);
     });
-    // 全程只开了一张卡(没有因 error 过早收口后又惰性开第二张)
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1);
     const finalBody = (stub.finalize.mock.calls.at(-1) as unknown[] | undefined)?.[0] as string;
     expect(finalBody).toContain('重试后成功');

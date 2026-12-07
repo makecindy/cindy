@@ -30,11 +30,9 @@ describe('cloud companion rows', () => {
     const actors = [actor(1, 'cindy', 'mac-b'), actor(2, 'dash', 'mac-a'), actor(3, 'lizi', 'mac-c'), actor(4, 'ada', null),
       { ...actor(5, 'mia', 'mac-c'), avatar: '🦊' }];
     const rows = cloudCompanionRows(items, actors, new Map([['mac-a', 'Studio']]));
-    // cindy: only mac-b; dash and lizi: old copies replaced by their main computer's row; ada: no main computer, as listed.
     expect(rows.map(item => `${item.host.deviceId}:${item.item.ref.id}`))
       .toEqual(['mac-b:cindy', 'mac-a:ada', 'mac-a:dash', 'mac-c:lizi', 'mac-c:mia']);
     expect(rows.find(item => item.item.ref.id === 'dash')?.host.deviceName).toBe('Studio');
-    // A new phone that never saw the main computer still gets an entry for the cloud conversation.
     const mia = rows.find(item => item.item.ref.id === 'mia')!;
     expect(mia.host).toEqual({ deviceId: 'mac-c', deviceName: 'another computer' });
     expect(mia.item.display).toMatchObject({ title: 'mia', avatar: { kind: 'emoji', value: '🦊' } });
@@ -109,7 +107,6 @@ describe('switching the main computer', () => {
   it('waits after a successful compare-and-set and reports a conflict with the winning computer', () => {
     expect(cloudSwitchAfterSetHome(target, { ok: true, homeDeviceId: 'mac-b' }, 5)).toEqual({ phase: 'waiting', target, since: 5 });
     expect(cloudSwitchAfterSetHome(target, { ok: false, homeDeviceId: 'mac-c' }, 5)).toEqual({ phase: 'conflict', homeDeviceId: 'mac-c' });
-    // Someone else already moved it to the same computer: just wait for it.
     expect(cloudSwitchAfterSetHome(target, { ok: false, homeDeviceId: 'mac-b' }, 5).phase).toBe('waiting');
   });
 
@@ -120,7 +117,6 @@ describe('switching the main computer', () => {
     expect(cloudSwitchTick(waiting, others, 'cindy', 1000 + CLOUD_SWITCH_TIMEOUT_MS - 1, fresh)).toEqual({ state: waiting, arrived: null });
     expect(cloudSwitchTick(waiting, others, 'cindy', 1000 + CLOUD_SWITCH_TIMEOUT_MS, fresh)).toEqual({ state: { phase: 'timeout', target }, arrived: null });
     const arrived = row('cindy', 'mac-b');
-    // A cached row from an earlier stay on that computer does not end the wait.
     expect(cloudSwitchTick(waiting, [...others, arrived], 'cindy', 2000, () => false)).toEqual({ state: waiting, arrived: null });
     expect(cloudSwitchTick(waiting, [...others, arrived], 'cindy', 2000, fresh)).toEqual({ state: { phase: 'idle' }, arrived });
     const idle: CloudSwitchState = { phase: 'idle' };
@@ -134,7 +130,6 @@ describe('Chat Server client for companions', () => {
       ? { actor: { id: id(9), kind: 'human' }, deviceId: 'phone', capabilities: { companionHome: true } }
       : [{ id: id(1), kind: 'bot', externalId: 'cindy', name: 'Cindy', avatar: null, homeDeviceId: 'mac-a' },
         { id: 'not-an-id', kind: 'bot', externalId: 'x', name: 'X', avatar: null, homeDeviceId: null },
-        // Deleted on its main computer: retired, never offered again.
         { id: id(2), kind: 'bot', externalId: 'old', name: 'Old', avatar: null, homeDeviceId: 'mac-a', disabled: true }]);
     const client = createChatServerClient(request as never);
     await expect(client.capabilities()).resolves.toEqual({ companionHome: true });
@@ -172,7 +167,6 @@ describe('Chat Server client for companions', () => {
       throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
     });
     await expect(client.hasProfileSnapshot(id(1))).resolves.toBe(false);
-    // A failed read is not "no profile": callers keep what they knew.
     request.mockImplementation(async (path: string) => {
       if (path.startsWith('/preferences')) return [];
       throw Object.assign(new Error('UNAVAILABLE'), { status: 503 });

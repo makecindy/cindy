@@ -1,7 +1,5 @@
-/** Durable attachment receipts. A crashed/ambiguous POST is never blindly repeated. */
 export interface FileDeliveryReceipt { ok: boolean; messageId?: string; reason?: string }
 export interface UnknownTopicReceipt { key: string; digest: string; messageId?: string }
-/** Only unresolved topic writes; no message bodies or general sending authority. */
 export class UnknownTopicReceipts {
   constructor(private readonly storage: { read(): string | null; write(value: string): void }) {}
   private read(): UnknownTopicReceipt[] {
@@ -30,7 +28,6 @@ export class UnknownTopicReceipts {
   remove(key: string): void {
     this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.key !== key) }));
   }
-  /** Only after the caller verified this exact message in its bound connection. */
   removeVerifiedMessage(messageId: string): void {
     this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.messageId !== messageId) }));
   }
@@ -51,7 +48,6 @@ export class FileDeliveryLedger {
   constructor(private readonly storage: {
     read(): string | null;
     write(value: string): void;
-    /** Compact confirmed receipts outside the bounded active/snapshot ledger. */
     readReceipt?(key: string): string | null;
     writeReceipt?(key: string, messageId: string): void;
   }) {}
@@ -73,19 +69,14 @@ export class FileDeliveryLedger {
     let archived = 0;
     ledger.entries = ledger.entries.filter(entry => {
       if (archived < 32 && entry.state === 'sent' && entry.messageId && this.storage.writeReceipt && this.storage.readReceipt) {
-        // Publish and read back before removing the active copy. Interrupted compaction
-        // leaves both copies, never an absent receipt that could authorize a resend.
         this.storage.writeReceipt(entry.key, entry.messageId);
         if (this.storage.readReceipt(entry.key) !== entry.messageId) throw new Error('DELIVERY_STORAGE_FAILED');
         changed = true;
         archived++;
-        // Older clients must fail closed instead of treating compacted keys as new.
         ledger.version = 2;
         return false;
       }
       if (entry.payload?.base64 && Date.now() - entry.payload.createdAt > 24 * 60 * 60 * 1000) {
-        // Retain status, digest, destination and receipt evidence; only expired bytes
-        // are reclaimed. Unknown outcomes are still never eligible for another POST.
         entry.payload.base64 = '';
         changed = true;
       }
@@ -96,7 +87,6 @@ export class FileDeliveryLedger {
   pending(): Promise<FileDeliveryEntry[]> {
     return this.recoveryEntries().then(entries => entries.filter(e => e.state === 'pending' && e.payload));
   }
-  /** Includes unknown outcomes for read-only reconciliation, never for another POST. */
   recoveryEntries(): Promise<FileDeliveryEntry[]> {
     const run = this.tail.then(() => {
       const ledger = this.read();
@@ -110,7 +100,6 @@ export class FileDeliveryLedger {
     this.tail = run.catch(() => undefined);
     return run;
   }
-  /** A lookup may confirm an existing message. Absence/error is not proof that POST failed. */
   reconcile(key: string, assertCurrent: () => void, verify: (entry: FileDeliveryEntry) => Promise<boolean>): Promise<FileDeliveryReceipt> {
     const run = this.tail.then(async () => {
       assertCurrent();
@@ -122,7 +111,7 @@ export class FileDeliveryLedger {
       if (!entry?.messageId || !['sending', 'uncertain'].includes(entry.state))
         return { ok: false, reason: 'DELIVERY_UNKNOWN' };
       let verified = false;
-      try { verified = await verify(structuredClone(entry)); } catch { /* Keep unknown. */ }
+      try { verified = await verify(structuredClone(entry)); } catch { }
       assertCurrent();
       if (!verified) return { ok: false, reason: 'DELIVERY_UNKNOWN' };
       entry.state = 'sent'; delete entry.reason; delete entry.payload;
@@ -148,7 +137,6 @@ export class FileDeliveryLedger {
         return { ok: false, reason: 'DELIVERY_UNKNOWN' };
       }
       if (!entry) {
-        // Never evict receipts silently: doing so would turn a retry into a duplicate send.
         if (ledger.entries.length >= 4096) throw new Error('DELIVERY_STORAGE_FULL');
         if (payload && (payload.base64.length > 42 * 1024 * 1024 ||
           ledger.entries.reduce((n, e) => n + (e.payload?.base64.length ?? 0), 0) + payload.base64.length > 64 * 1024 * 1024)) {

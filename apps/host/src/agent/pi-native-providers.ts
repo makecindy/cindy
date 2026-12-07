@@ -1,13 +1,3 @@
-/**
- * The Host's ports for the Pi native providers it shares with the desktop
- * (desktop maker-host/piNativeProvidersCore.ts; the desktop binds it in pi-host.ts).
- *
- * Two ports differ from the desktop by design:
- * - The global Skill projection belongs to row 25 of the migration release table; until then the
- *   Host does nothing before a local Pi startup.
- * - The Host has no managed local model runtime (Ollama, llama.cpp). It answers as the desktop's
- *   preflight answers when that runtime is not ready: the same error codes and wording.
- */
 import path from 'node:path';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../desktop/src/shared/localModelRuntime.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../desktop/src/shared/llamaCpp.js';
@@ -25,7 +15,6 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 
 const log = createLogger('host-pi-native-providers');
 
-/** The desktop preflight's not-ready errors (local-model-runtime/preflight.ts). */
 export async function hostManagedLocalModelNotReady(input: { providerId: string; remoteHostId: string | null }): Promise<void> {
   if (input.remoteHostId) return;
   if (input.providerId === MANAGED_LLAMACPP_PROVIDER_ID) {
@@ -41,7 +30,6 @@ export function createHostPiNativeProviders(options: {
   userDataDir: string;
   piBinaryPath: string | null;
   getCatalog: PiNativeProviderPorts['getCatalog'];
-  /** Endpoint snapshot; the resolver checks readiness before using it for local proxy routes. */
   endpoint: () => string;
   claudeProxy: { isReady(): boolean; ready?(): Promise<void> } | null | undefined;
   providerConfig: {
@@ -53,7 +41,6 @@ export function createHostPiNativeProviders(options: {
       codexAccountState(providerId: string): { authenticated: boolean };
     };
   };
-  /** The desktop's first step before a local Pi (release table row 25); no-op when absent. */
   ensureSharedGlobalSkills?: () => Promise<void>;
 }) {
   const config = options.providerConfig;
@@ -72,14 +59,7 @@ export function createHostPiNativeProviders(options: {
     readPiBundledModels: (...args) => readPiBundledModels(...args),
     getUserDataDir: () => options.userDataDir,
   });
-  /**
-   * #12298: the Host's own credential state per subscription source (read-only). The
-   * desktop reads the desktop's stores; the Host reads the profile's — same rules,
-   * different facts. The state stays out of the provider list: that list is the
-   * byte-for-byte contract between the desktop and the Host.
-   */
   const subscriptionSourceConnected = createPiSubscriptionConnectionReader({
-    // 架构规则 §5:端口转调,不在装配时把函数本身存下来。
     getActiveCatalog: () => getActiveCatalog(),
     hasGrokOAuthLogin: id => config.grok.hasGrokOAuthLogin(id),
     codexAccountState: id => config.codexAccounts.codexAccountState(id),
@@ -92,7 +72,6 @@ export function createHostPiNativeProviders(options: {
   return { ...resolver, subscriptionSourceConnected };
 }
 
-/** The profile's own Codex (ChatGPT subscription) login, as the desktop's read-only check. */
 function hasHostCodexHomeLogin(codexHome: string): boolean {
   if (!isNativeProviderAuthBound('openai')) return false;
   if (shouldSuppressLocalCodexAuth(codexHome, path.join(codexHome, 'auth.json'))) return false;

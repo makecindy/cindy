@@ -21,7 +21,6 @@ export type TableMessageObservation =
   | { kind: 'selection'; revision: string; active: boolean }
   | { kind: 'link'; revision: string; id: string; action: 'open' | 'long-press' };
 
-/** Media/cards retain their existing carrier; never replace them with static text. */
 export function supportsTableMessageDocument(blocks: readonly MobileMarkdownBlock[]): boolean {
   return blocks.length > 0 && blocks.every(block => {
     if (block.type === 'mermaid' || block.type === 'math' || block.type === 'carousel') return false;
@@ -63,7 +62,6 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     const widths = block.type === 'table' ? buildMobileMarkdownTableColumnWidths({
       header: block.header, rows: block.rows, availableWidth: width, minWidth: layout.markdownTableCellMinWidth,
     }) : [];
-    // Native tables render the widest row's full grid, including omitted cells.
     const padded = block.type === 'table' ? { ...block,
       header: widths.map((_, index) => block.header[index] ?? []),
       rows: block.rows.map(row => ({ ...row, cells: widths.map((_, index) => row.cells[index] ?? []) })),
@@ -76,7 +74,6 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     const id = copy.trim() ? String(copies.length) : null;
     if (id !== null) copies.push({ id, kind: kind!, text: copy });
     if (block.type === 'table') {
-      // Resize the grid without replacing its selected text nodes.
       widths.forEach((width, column) => {
         tableStyles.push(`.doc-table[data-table-index="${blockIndex}"] tr > :nth-child(${column + 1}){width:${width}px;min-width:${width}px;max-width:${width}px}`);
       });
@@ -119,7 +116,6 @@ export function tableMessageCss(colors: ThemeColors, scale: number, layout: Mess
   `;
 }
 
-/** Bridge messages only identify parser-owned nodes; no URL/path/clipboard execution. */
 export function parseTableMessageObservation(data: string, revision: string, maxHeight: number): TableMessageObservation | null {
   if (data.length > 100_000) return null;
   try {
@@ -140,7 +136,6 @@ export function parseTableMessageObservation(data: string, revision: string, max
   } catch { return null; }
 }
 
-/** Empty trusted shell. Every author string enters later as escaped parser output. */
 export const TABLE_MESSAGE_SHELL = withHtmlPreviewCsp(`<!doctype html><html><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style id="chat-style"></style><style id="chat-selection"></style></head><body><div id="xdt-content"></div>
@@ -171,6 +166,5 @@ document.addEventListener('contextmenu',event=>{const el=link(event);if(el?.hasA
 })();</script></body></html>`);
 
 export function tableMessageUpdateScript(document: TableMessageDocument): string {
-  // JSON string encoding keeps author quotes, backticks and newlines as data.
   return `window.__cindyTableMessageUpdate?.(${JSON.stringify(document)});true;`;
 }

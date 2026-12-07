@@ -39,7 +39,6 @@ import {
   type ModelRegistryStatus,
 } from "./modelAccessBean.js";
 
-/** Local strict validator for untrusted Model Access catalog and Registry payloads. */
 type PlainObject = Record<string, unknown>;
 
 const PRICING_FIELDS = [
@@ -81,10 +80,6 @@ const PRICING_FIELDS = [
 ] as const;
 
 const LIST_MODELS_RESPONSE_FIELDS = ["schemaVersion", "models"] as const;
-// v1 is frozen at its deployed wire shape. `mode` and `modalities` predate this
-// shared parser and are listed explicitly so strict dual-reading does not reject
-// current producers while still preventing fields from a different schema from
-// being accepted under version 1.
 const MODEL_CATALOG_ENTRY_V1_FIELDS = [
   "id",
   "mode",
@@ -713,9 +708,6 @@ function modelEntryError(
     schemaVersion === MODEL_ACCESS_CATALOG_SCHEMA_VERSION
   ) {
     for (const agent of supportedAgents) {
-      // Pi accepts a missing/future string here because Cindy Server and the local Pi catalog are
-      // higher authorities; an unsupported last-priority Gateway hint only closes that model route.
-      // Claude and Codex have no such fallback and remain strict contract requirements.
       if (agent === "pi") continue;
       const override = isPlainObject(value.perAgent)
         ? value.perAgent[agent]
@@ -747,10 +739,6 @@ function isKnownAgentForVersion(
     : isV2ModelAgent(agent);
 }
 
-/**
- * Agent kinds are an extensible capability enum on the consumer side. Preserve malformed values
- * for normal validation, but remove well-formed future string values the current client cannot use.
- */
 function filterUnknownAgentStrings(
   value: unknown,
   schemaVersion: ModelCatalogSchemaVersion,
@@ -851,8 +839,6 @@ export function parseListModelsResponse(
         );
       }
       const { availability, displayPricing: rawDisplayPricing, silentSwitch, ...legacyShape } = raw;
-      // Optional presentation data evolves independently of model availability.
-      // An unsupported quote must not reject the catalog or retain an older quote.
       const displayPricing = parseModelDisplayPricing(rawDisplayPricing);
       const sanitized = sanitizeModelEntryAgents(
         legacyShape,
@@ -929,7 +915,6 @@ export function parseListModelsResponse(
       }
       realtimeVoiceDefaults = parsedDefaults;
     }
-    // Reference data negotiated by `exchange_rate`; a bad value only drops the rate.
     const exchangeRate = parseModelAccessExchangeRate(value.exchangeRate);
     return ok({
       schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
@@ -1076,7 +1061,6 @@ function referencePriceGroupsError(value: unknown): string | null {
   return null;
 }
 
-// Capacity is connection-local metadata, never a public Registry default.
 function validRegistryMetadata(value: unknown): value is ModelMetadata {
   return validModelMetadata(value) && !("contextWindowMax" in value);
 }
@@ -1497,7 +1481,6 @@ export function parseModelRegistry(
       }
       modelIds.add(model.id);
     }
-    // Empty Agent lists are valid only for an explicitly typed V4 media route.
     const inheritedMode =
       isPlainObject(model) && typeof model.modelRef === "string"
         ? (

@@ -5,7 +5,6 @@ import path from 'node:path';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: () => context.root } }));
-// electron-store binds its directory once per process; read the current profile file like it does in the app.
 vi.mock('electron-store', async () => {
   const nodeFs = await import('node:fs'); const nodePath = await import('node:path');
   return { default: class {
@@ -26,8 +25,6 @@ vi.mock('../../appSessionState.js', () => ({
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   ownerScopedUserDataPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
 }));
-// Native stores resolve the owner through the injected owner context that the real
-// appSessionState installs; it is mocked above, so keep the context on the same owner.
 vi.mock('../../ownerContext.js', () => ({
   configureOwnerContext: () => {},
   ownerScopedPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
@@ -92,7 +89,6 @@ describe('expanded settings use the real native stores', () => {
     for (const domain of ['collaboration', 'agentResource', 'gitSafety', 'memory', 'claudeCompaction', 'piCompaction', 'silentEncryptedRetry', 'lsp', 'privacy', 'diagnostics', 'telegramBehavior', 'terminal'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'ready', customizedKeys: [] });
     }
-    // Smart Contacts live in a plugin; its retired domains stay readable as unavailable.
     for (const domain of ['contacts', 'contactsSync'] as const) {
       expect(await getHostSettings(caller, domain)).toMatchObject({ status: 'unavailable' });
     }
@@ -136,7 +132,6 @@ describe('expanded settings use the real native stores', () => {
     expect(() => normalizeHostSettingsChange({ domain: 'agentResource', set: { maxConcurrentCommands: 65 } })).toThrow();
   });
   it('lets only one of two controllers saving a section from the same revision succeed', async () => {
-    // Both read the same revision before either write lands.
     const first = await request('memory', { set: { maker: false } });
     const second = await request('memory', { set: { pi: false } });
     expect(second.expectedRevision).toBe(first.expectedRevision);
@@ -146,7 +141,6 @@ describe('expanded settings use the real native stores', () => {
     expect(readMemorySettings()).toMatchObject({ maker: false, pi: true });
   });
   it('terminal writes are seen by existing native consumers and reset clears the override', async () => {
-    // Only a shell present on this host is accepted (`sh` does not exist on Windows).
     const shell = probeAvailableShells()[0]!.id;
     await updateHostSettings(caller, await request('terminal', { set: { defaultShellPref: shell } }));
     expect(getDefaultShellPref()).toBe(shell);
@@ -174,8 +168,6 @@ it('keeps the legacy cloud Git switch compatible with all native modes and stale
   expect(await getHostSettings(caller, 'gitSafety')).toMatchObject({ customizedKeys: [] });
 });
 
-// Regression: browserBackend schema and native commit rejected 'user-browser' even though
-// browser-backend-settings-store and the desktop Settings UI already support it.
 it('reads, commits, and resets browserBackend including user-browser through host settings', async () => {
   const previous = additionalNativeOperations();
   configureAdditionalNativeOperations(nativeSettingsOperations);

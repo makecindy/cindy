@@ -11,7 +11,6 @@ export const persistUserMessage = createImUserMessagePersistence({
   enqueueDurableWrite: (_sessionId, ...args) => enqueueDurableWrite(...args),
 });
 
-/** A local notice is neither an external send nor an Agent completion. */
 export async function persistChannelDeliveryFailure(sessionId: string, text: string): Promise<void> {
   await enqueueDurableWrite('im-delivery-unconfirmed', async () => {
     await createMessage(sessionId, { clientId: createId(), role: 'assistant', content: text,

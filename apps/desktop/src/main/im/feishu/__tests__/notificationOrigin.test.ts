@@ -61,8 +61,6 @@ beforeEach(() => {
 });
 
 describe('Feishu notification origins', () => {
-  // Unit regression: two topics share one original task. A callback must resolve its
-  // exact accepted input, not the last topic; prior tests only exercised live inbound lookup.
   it.each(['feishu', 'lark'])('restores the exact stored %s owner input and rechecks notification ownership', async (imService) => {
     const input = { im: imService, feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner',
       scopeKey: 'feishu-topic:om_root:omt_topic:oc_chat' } };
@@ -71,7 +69,6 @@ describe('Feishu notification origins', () => {
     expect(mocks.where).toHaveBeenCalledWith([['inputSession', 'original'], ['inputClient', 'accepted-A'],
       ['inputRole', 'user'], ['rewindAt', null]]);
     expect(await resolveFeishuReplyInput(im, 'original', input)).toEqual({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
-    // A valid old notification is insufficient after the companion/task binding is revoked.
     expect(await resolveFeishuReplyInput(im, 'original', input, 'buddy')).toBeNull();
     mocks.activeLink = { botId: 'buddy' };
     expect(await resolveFeishuReplyInput(im, 'original', input, 'buddy')).toEqual({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
@@ -86,9 +83,6 @@ describe('Feishu notification origins', () => {
     expect(await resolveFeishuReplyInput(im, 'original', { im: 'feishu' })).toBeNull();
     expect(sendNotification).not.toHaveBeenCalled();
   });
-  // Unit regression for #14217 P1: ordinary topics have no notification receipt.
-  // Existing tests only restore notification topics. Exercise the production resolver
-  // with a live native/companion route, then archive or change that exact route.
   it.each(['native', 'companion'])('restores an ordinary %s topic only with its live route', async (kind) => {
     const scopeKey = 'feishu-topic:om_root:omt_topic:oc_chat';
     const input = { im: 'feishu', feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner', scopeKey } };

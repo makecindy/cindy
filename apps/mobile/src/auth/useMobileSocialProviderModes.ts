@@ -12,7 +12,6 @@ import {
   type MobileSocialLoginMode,
 } from '@/auth/mobileSocialLoginMode';
 
-/** Keeps the rendered social-login set aligned with native device availability. */
 export function useMobileSocialProviderModes({
   providers,
   region,

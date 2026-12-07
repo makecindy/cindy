@@ -13,8 +13,6 @@ const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const other = `cindy-media://blobs/${'b'.repeat(64)}.png`;
 const rich = (...ops: Record<string, unknown>[]) => '```cindy-ui\n' + ops.map((op, i) =>
   JSON.stringify({ version: 1, seq: i + 1, op: 'create', id: `n${i}`, ...op })).join('\n') + '\n```';
-// Unit: public preparation entry; fake ledger/files isolate authorization and
-// Markdown collection from settlement. Actual task importer has its own tests.
 describe('generated reply image attachments', () => {
   beforeEach(() => {
     vi.resetAllMocks(); f.realpath.mockImplementation(async (source: string) => source); f.canRead.mockResolvedValue(true);
@@ -64,8 +62,6 @@ describe('generated reply image attachments', () => {
     expect(f.realpath).not.toHaveBeenCalled();
   });
 
-  // #6892: the production prepare entry must treat final component images as deliveries,
-  // while ignoring code examples and removed/obsolete nodes. Ledger and FS stay boundary fakes.
   it('delivers the same managed image from Markdown, components, or both without duplication', async () => {
     const component = rich({ kind: 'image', props: { src: url, alt: 'Diagram' } });
     for (const source of [`![Diagram](${url})`, component, `${component}\n![Diagram](${url})`]) {
@@ -88,7 +84,6 @@ describe('generated reply image attachments', () => {
     expect(result.text).toBe(source);
     expect(f.canRead.mock.calls.map(call => call[0])).toEqual(['a'.repeat(64), 'b'.repeat(64)]);
   });
-  // #11712, unit: the group reply preparer omitted managed MP4 nodes from attachments.
   it('delivers a task-owned video once and refuses it when the task loses ownership', async () => {
     const video = url.replace('.png', '.mp4');
     const source = rich({ kind: 'video', props: { src: video } }, { kind: 'video', props: { src: video } });
@@ -117,8 +112,6 @@ describe('generated reply image attachments', () => {
     expect(result.attachments.map(image => image.url)).toEqual([url]);
     expect(result.text).toBe(component + '\nAgain');
   });
-  // #7492 P1: file URLs were skipped with a successful empty delivery. Exercise
-  // the public prepare entry and real Markdown importer; only byte/ledger boundaries are fakes.
   it.each(['encoded', 'literal spaces', 'localhost'])('imports a component file URL with %s through the existing checks', async form => {
     const sourcePath = path.resolve('fixture', '图片 [copy] #1 %.png');
     const fileUrl = pathToFileURL(sourcePath).href;

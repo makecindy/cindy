@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 
-/** Host-only provenance. It names an input; it grants neither API nor file access. */
 interface ReplyOriginMutation { targetSessionId: string; request?: ChannelReplyRequest }
 const mutation = new AsyncLocalStorage<ReplyOriginMutation>();
 
@@ -14,7 +13,6 @@ export interface ScheduleReplyOriginPersistence {
   prepare(id: string, targetSessionId: string | undefined, targetExplicit?: boolean): Promise<() => Promise<void>>;
 }
 
-/** Storage ports are owner-pinned by the host; tests use isolated in-memory state. */
 export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
   private tail: Promise<unknown> = Promise.resolve();
   private serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -41,12 +39,10 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
         storage.assertCurrent();
         return value;
       });
-      // Non-tool edits preserve unchanged targets, but cannot carry A's input to B.
       if (raw === null || JSON.parse(raw).targetSessionId === targetSessionId) return async () => {};
     }
     const record = { version: 1, revision: randomUUID(), targetSessionId: targetSessionId ?? null, request: origin?.request ?? null };
     storage.assertCurrent();
-    // A failed/interrupted schedule mutation cannot silently retain the previous topic.
     await this.serialize(async () => {
       storage.assertCurrent();
       await storage.write(id, JSON.stringify({ ...record, state: 'pending' }));
@@ -57,8 +53,6 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
       const raw = await storage.read(id);
       const pending = raw === null ? null : JSON.parse(raw);
       if (pending?.state !== 'pending' || pending.revision !== record.revision) {
-        // The older SQL mutation may already have committed. Neither destination
-        // is now proven to match the schedule content; require an explicit rebind.
         storage.assertCurrent();
         await storage.write(id, JSON.stringify({ ...record, state: 'pending' }));
         throw new ChannelReplyUnavailableError();
@@ -79,8 +73,6 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
     if (value?.version !== 1 || value.state !== 'active' || value.targetSessionId !== targetSessionId) {
       throw new ChannelReplyUnavailableError();
     }
-    // Ordinary desktop schedules need no channel reference. The host decides
-    // whether absence is permissible using the target's channel associations.
     if (value.request === null) return null;
     if (value.request?.sessionId !== targetSessionId || typeof value.request?.clientId !== 'string' ||
         !value.request.clientId) throw new ChannelReplyUnavailableError();
