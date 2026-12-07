@@ -33,7 +33,7 @@ vi.mock('../../terminal/terminalPrefsStore.js', () => ({
   getDefaultShellPref: mocks.getDefaultShellPref, setDefaultShellPref: vi.fn(),
 }));
 
-import { TERMINAL_INVOKE } from '../channels';
+import { TERMINAL_INVOKE, TERMINAL_PUSH } from '../channels';
 import { registerTerminalHandlers } from '../terminal-handlers';
 import { remoteLaunch } from '../../terminal/remoteTerminal';
 import { getDesktopHostTerminalService } from '../../terminal/terminalService.desktop';
@@ -319,10 +319,14 @@ describe('remote ticket IPC', () => {
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
-  it('allows a surviving popup to prepare again only after the store rolls back tab deletion', async () => {
+  it.each([false, true])('restores popup preparation after the store rolls back tab deletion (attached=%s)', async attached => {
     const popup = event();
     popupOwner = popup.sender;
     const popupContext = { sessionId: context.sessionId };
+    if (attached) {
+      const { ticket } = await prepare(popup, { deviceId: null });
+      invoke(TERMINAL_INVOKE.CREATE, popup, { ...params, remote: { ...popupContext, ticket } });
+    }
     const { ticket: staleTicket } = await prepare(popup, { deviceId: null });
     const pendingDescription = deferred<RemoteTerminalDescription>();
     vi.mocked(remote.describe).mockReturnValueOnce(pendingDescription.promise);
@@ -353,6 +357,8 @@ describe('remote ticket IPC', () => {
       await store.ensureHydrated(context.sessionId);
       const closing = expect(store.closeTab(context.sessionId, params.id)).rejects.toThrow('SQLITE_BUSY');
       await deletionStarted.promise;
+      expect(manager.has(params.id)).toBe(false);
+      expect(popup.sender.send).not.toHaveBeenCalled();
       await expect(prepare(popup, { deviceId: null })).rejects.toThrow(/PERMISSION_DENIED/);
       failDeletion.resolve();
       await closing;
@@ -361,6 +367,12 @@ describe('remote ticket IPC', () => {
       await previousPreparation;
 
       expect(store.getBucket(context.sessionId).tabs.map(tab => tab.id)).toEqual([params.id]);
+      if (attached) {
+        expect(popup.sender.send).toHaveBeenCalledExactlyOnceWith(TERMINAL_PUSH.EXIT, { id: params.id, exit: { code: null, signal: null } });
+        expect(() => invoke(TERMINAL_INVOKE.RESTART, popup, params.id)).toThrow(/TERMINAL_NOT_FOUND/);
+      } else {
+        expect(popup.sender.send).not.toHaveBeenCalled();
+      }
       expect(() => invoke(TERMINAL_INVOKE.CREATE, popup, { ...params, remote: { ...popupContext, ticket: staleTicket } })).toThrow(/PERMISSION_DENIED/);
       const { ticket } = await prepare(popup, { deviceId: null });
       invoke(TERMINAL_INVOKE.CREATE, popup, { ...params, remote: { ...popupContext, ticket } });
@@ -372,19 +384,27 @@ describe('remote ticket IPC', () => {
     }
   });
 
-  it('keeps a newer close fenced when an older attempt or another window reports rollback', async () => {
+  it.each([false, true])('waits for all close attempts before notifying the popup (committed=%s)', async committed => {
     const popup = event();
     popupOwner = popup.sender;
+    create(popup, (await prepare(popup)).ticket);
     const first = invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
     const second = invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
     invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, first, false);
     invoke(TERMINAL_INVOKE.SETTLE_CLOSE, popup, second, false);
     await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(popup.sender.send).not.toHaveBeenCalled();
 
-    invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, second, true);
+    invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, second, committed);
     invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, second, false);
-    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
-    expect(mocks.spawn).not.toHaveBeenCalled();
+    if (committed) {
+      await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+      expect(popup.sender.send).not.toHaveBeenCalled();
+    } else {
+      expect(popup.sender.send).toHaveBeenCalledExactlyOnceWith(TERMINAL_PUSH.EXIT, { id: params.id, exit: { code: null, signal: null } });
+      expect((await prepare(popup)).ticket).toEqual(expect.any(String));
+    }
+    expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
   it('preserves SSH across same-owner repair while expiring tickets and rejecting boundary operations', async () => {

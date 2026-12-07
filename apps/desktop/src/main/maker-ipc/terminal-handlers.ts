@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { createLogger } from '../logger.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 import type { RemoteTerminalContext } from '../../shared/terminal-bridge.js';
 import { parseRemoteContext, parseRemoteConnection, remoteContextKey, type RemoteTerminalRuntime } from '../terminal/remoteTerminal.js';
@@ -65,6 +66,7 @@ export interface TerminalHandlersOptions {
 }
 
 const REMOTE_TICKET_TTL_MS = 30_000;
+const log = createLogger('terminal/ipc');
 
 /** A preparation, then single-use launch, bound to its window, tab and account generation. */
 interface RemoteTicket {
@@ -81,6 +83,7 @@ interface RemoteTicket {
 interface WindowCloseFence {
   pending: number;
   committed: boolean;
+  onRollback?: () => void;
 }
 
 type SettleClose = (committed: boolean) => void;
@@ -116,15 +119,19 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
       throwIpcError('PERMISSION_DENIED', 'Terminal was closed in another window');
     }
   };
-  const fenceOtherWindow = (owner: PtyOwner, key: string) => {
+  const fenceOtherWindow = (owner: PtyOwner, key: string, onRollback?: () => void) => {
     let keys = closedInOtherWindow.get(owner);
     if (!keys) closedInOtherWindow.set(owner, keys = new Map());
     let fence = keys.get(key);
     if (!fence) keys.set(key, fence = { pending: 0, committed: false });
+    if (onRollback) fence.onRollback = onRollback;
     fence.pending++;
     return (committed: boolean) => {
       fence.committed ||= committed;
-      if (--fence.pending === 0 && !fence.committed) keys.delete(key);
+      if (--fence.pending === 0 && !fence.committed) {
+        keys.delete(key);
+        fence.onRollback?.();
+      }
     };
   };
   options?.remote?.onInvalidated((disposeSessions) => {
@@ -330,7 +337,15 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
       }
     }
     if (owner && owner !== event.sender && identity) {
-      settleFences.push(fenceOtherWindow(owner, closeKey(id, identity.context)));
+      const exit = manager.list(owner).find(session => session.id === id)?.exit ?? { code: null, signal: null };
+      settleFences.push(fenceOtherWindow(owner, closeKey(id, identity.context), () => {
+        if (manager.has(id) || owner.isDestroyed() || !('send' in owner) || typeof owner.send !== 'function') return;
+        try {
+          owner.send(TERMINAL_PUSH.EXIT, { id, exit });
+        } catch {
+          log.warn('terminal close rollback notification failed', { id });
+        }
+      }));
     }
     if (popup && popup !== event.sender && contextKey) {
       settleFences.push(fenceOtherWindow(popup, closeKey(id, contextKey)));
