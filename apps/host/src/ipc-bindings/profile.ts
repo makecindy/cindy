@@ -2,6 +2,7 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { membershipSchema, type AuthMembership } from '@cindy/auth-client';
 import { AVATAR_MAX_BYTES, AVATAR_UPLOAD_MAX_EDGE_PX, updateProfile } from '../../../desktop/src/main/profileEdit.js';
 import { uploadPublicAsset } from '../../../desktop/src/main/ossPublicUpload.js';
+import { mapMembershipToAuthUser } from '../../../desktop/src/shared/authUser.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
@@ -22,7 +23,7 @@ type Account = {
 export interface HostProfilePorts extends HostTaskWriteAdmissionDeps {
   account(): Account | null;
   fetch(url: string, init: RequestInit, beforeDispatch: () => void): Promise<Response>;
-  applyMembership(membership: AuthMembership): void;
+  applyProfile(profile: Pick<Account, 'id' | 'name' | 'avatar'>): void;
   invalidateAccount(): void;
 }
 
@@ -56,18 +57,54 @@ async function decodeAvatar({ buffer }: { buffer: Uint8Array }) {
   }
 }
 
-export function createHostProfile(ports: HostProfilePorts) {
-  const tails = new Map<string, Promise<unknown>>();
-  const pendingReadback = new Set<string>();
+type ProfilePatch = Parameters<Parameters<typeof updateProfile>[0]['patchProfile']>[0];
 
-  async function serialize<T>(id: string, run: () => Promise<T>): Promise<T> {
-    const result = (tails.get(id) ?? Promise.resolve()).catch(() => undefined).then(run);
-    tails.set(id, result);
+export function createHostProfile(ports: HostProfilePorts) {
+  async function fetchProfile(
+    url: string, init: RequestInit, signal: AbortSignal, beforeDispatch: () => void,
+  ): Promise<Response> {
+    const transport = new AbortController();
+    const deadline = AbortSignal.timeout(init.method === 'PUT' ? 60_000 : 15_000);
+    const signals = init.signal ? [signal, init.signal, deadline, transport.signal] : [signal, deadline, transport.signal];
+    const requestSignal = AbortSignal.any(signals);
     try {
-      return await result;
-    } finally {
-      if (tails.get(id) === result) tails.delete(id);
+      const response = await ports.fetch(url, { ...init, signal: requestSignal }, () => {
+        requestSignal.throwIfAborted();
+        beforeDispatch();
+      });
+      return await limitHostApiResponse(response, 256 * 1024);
+    } catch (error) {
+      transport.abort();
+      throw error;
     }
+  }
+
+  const tails = new Map<string, Promise<void>>();
+  const pendingReadback = new Map<string, ProfilePatch | null>();
+
+  function serialize<T>(id: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const result = Promise.withResolvers<T>();
+    let queued: (() => Promise<T>) | undefined = run;
+    const onAbort = () => {
+      queued = undefined;
+      result.reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    const tail = (tails.get(id) ?? Promise.resolve()).then(async () => {
+      signal.removeEventListener('abort', onAbort);
+      const start = queued;
+      queued = undefined;
+      if (!start) return;
+      try {
+        result.resolve(await start());
+      } catch (error) {
+        result.reject(error);
+      }
+    });
+    tails.set(id, tail);
+    void tail.then(() => { if (tails.get(id) === tail) tails.delete(id); });
+    return result.promise;
   }
 
   function accountFor(owner: HostIpcOwnerStamp) {
@@ -92,21 +129,21 @@ export function createHostProfile(ports: HostProfilePorts) {
     const { account, current } = accountFor(owner);
     if (!pendingReadback.has(account.id)) return current();
     registerReplyCheck?.(() => { current(); return true; });
-    return serialize(account.id, async () => {
+    return serialize(account.id, signal, async () => {
       const latest = current();
       signal.throwIfAborted();
-      if (!pendingReadback.has(account.id)) return latest;
+      const unsettledPatch = pendingReadback.get(account.id);
+      if (unsettledPatch === undefined) return latest;
       const check = () => { signal.throwIfAborted(); current(); };
       let membership: AuthMembership | undefined;
       try {
-        const response = await ports.fetch(latest.authBaseUrl + '/api/me', {
+        const response = await fetchProfile(latest.authBaseUrl + '/api/me', {
           method: 'GET',
           headers: { Authorization: 'Bearer ' + latest.token },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
           cache: 'no-store',
-        }, check);
+        }, signal, check);
         if (response.ok) {
-          const body = await (await limitHostApiResponse(response, 256 * 1024)).json();
+          const body = await response.json();
           const parsed = membershipSchema.safeParse(body?.membership);
           if (parsed.success && parsed.data.id === latest.id) membership = parsed.data;
         }
@@ -115,7 +152,11 @@ export function createHostProfile(ports: HostProfilePorts) {
       }
       check();
       if (!membership) throwIpcError('RESULT_UNKNOWN', 'The current profile could not be verified');
-      ports.applyMembership(membership);
+      if (unsettledPatch && (
+        (unsettledPatch.displayName !== undefined && unsettledPatch.displayName !== membership.displayName)
+        || (unsettledPatch.avatarUrl !== undefined && unsettledPatch.avatarUrl !== (membership.avatarUrl ?? null))
+      )) throwIpcError('RESULT_UNKNOWN', 'The earlier profile save is still unconfirmed');
+      ports.applyProfile(mapMembershipToAuthUser(membership));
       pendingReadback.delete(account.id);
       return current();
     });
@@ -124,7 +165,7 @@ export function createHostProfile(ports: HostProfilePorts) {
   async function update(input: unknown, { owner, signal }: HostIpcHandlerContext) {
     const { account: ingress, current: currentAccount } = accountFor(owner);
     const assertWritable = captureHostTaskWriteAdmission(ports, { owner, signal });
-    return serialize(ingress.id, async () => {
+    return serialize(ingress.id, signal, async () => {
       const account = currentAccount();
       assertWritable();
       if (pendingReadback.has(account.id)) {
@@ -133,9 +174,9 @@ export function createHostProfile(ports: HostProfilePorts) {
       let accepted = false;
       const beforeDispatch = () => {
         currentAccount();
+        signal.throwIfAborted();
         if (!accepted) assertWritable();
       };
-      beforeDispatch();
       return updateProfile({
         getCurrentUserId: () => account.id,
         getAccountScopeKey: () => { currentAccount(); return account.id; },
@@ -144,17 +185,27 @@ export function createHostProfile(ports: HostProfilePorts) {
         async uploadAvatar({ buffer, mimeType }) {
           if (!account.ossBaseUrl) return { ok: false, stage: 'presign', status: 0 };
           let denied: unknown;
+          let putDispatched = false;
           const result = await uploadPublicAsset({
             getBaseUrl: () => account.ossBaseUrl!,
             getToken: () => currentAccount().token,
-            fetchImpl: (url, init) => ports.fetch(url, init ?? {}, () => {
+            fetchImpl: (url, init) => fetchProfile(url, init ?? {}, signal, () => {
               try { beforeDispatch(); }
               catch (error) { denied = error; throw error; }
-              if (init?.method === 'PUT') accepted = true;
+              if (init?.method === 'PUT') {
+                accepted = true;
+                putDispatched = true;
+              }
             }),
           }, { scene: 'avatar', contentType: mimeType, body: buffer });
+          if (putDispatched && !result.ok && (result.status === 0 || result.status >= 500)) {
+            pendingReadback.set(account.id, null);
+            currentAccount();
+            throwIpcError('RESULT_UNKNOWN', 'The avatar upload reply could not be verified');
+          }
           if (denied) throw denied;
           currentAccount();
+          signal.throwIfAborted();
           if (!result.ok && result.status === 401 && result.code === 'ACCOUNT_UNAVAILABLE') {
             ports.invalidateAccount();
           }
@@ -163,19 +214,19 @@ export function createHostProfile(ports: HostProfilePorts) {
         async patchProfile(patch) {
           const { token } = currentAccount();
           let dispatched = false;
+          let responseCompleted = false;
           try {
-            const response = await ports.fetch(account.authBaseUrl + '/api/me/profile', {
+            const response = await fetchProfile(account.authBaseUrl + '/api/me/profile', {
               method: 'PATCH',
               headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
               body: JSON.stringify(patch),
-              signal: AbortSignal.timeout(15_000),
-            }, () => {
+            }, signal, () => {
               beforeDispatch();
               accepted = true;
               dispatched = true;
             });
-            const limited = await limitHostApiResponse(response, 256 * 1024);
-            const body = await limited.json().catch(() => null);
+            responseCompleted = response.ok;
+            const body = await response.json().catch(() => null);
             currentAccount();
             if (response.status >= 500) throwIpcError('RESULT_UNKNOWN', 'The profile save reply could not be verified');
             if (!response.ok) {
@@ -188,10 +239,10 @@ export function createHostProfile(ports: HostProfilePorts) {
             if (!parsed.success || parsed.data.id !== account.id) {
               throwIpcError('RESULT_UNKNOWN', 'Profile changed without a verifiable receipt');
             }
-            ports.applyMembership(parsed.data);
+            ports.applyProfile(mapMembershipToAuthUser(parsed.data));
             return { ok: true };
           } catch (error) {
-            if (dispatched) pendingReadback.add(account.id);
+            if (dispatched) pendingReadback.set(account.id, responseCompleted ? null : patch);
             currentAccount();
             if (isIpcError(error)) throw error;
             if (dispatched) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');

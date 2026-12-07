@@ -2070,8 +2070,10 @@ describe('delegated profile avatar picker', () => {
     expect(h.getCurrentUserId()).toBeNull();
     const readFile = vi.fn(async () => Buffer.from([1, 2, 3]));
     const toSdrAvatar = vi.fn(async (image: { buffer: Buffer; mimeType: string }) => image);
-    const choose = (showAvatarOpenDialog: () => Promise<string | null>) =>
+    const owner = { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration };
+    const choose = (showAvatarOpenDialog: () => Promise<string | null>, requestedOwner = owner) =>
       chooseAvatarFile({ getCurrentUserId: h.getCurrentUserId, showAvatarOpenDialog, readFile, toSdrAvatar }, {
+        requestedOwner,
         readAuth: () => h.inspectPerAccountState().delegatedAuthState,
         isBoundaryPending: () => false,
         assertTrustedSender() {},
@@ -2084,6 +2086,15 @@ describe('delegated profile avatar picker', () => {
     const dialog = vi.fn(async () => 'fixture.png');
     await expect(f.choose(dialog)).resolves.toEqual({ canceled: false, previewDataUrl: 'data:image/png;base64,AQID' });
     expect(dialog).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a delayed request from the previous generation before opening the dialog', async () => {
+    const f = await signedInPicker();
+    const dialog = vi.fn(async () => 'fixture.png');
+    f.h.receiveHostAuthState({ ...f.state, ownerGeneration: 2 });
+    await expect(f.choose(dialog)).rejects.toThrow('[OWNER_CHANGED]');
+    expect(dialog).not.toHaveBeenCalled();
+    expect(f.readFile).not.toHaveBeenCalled();
   });
 
   it('does not read the selected image after the window owner changes', async () => {

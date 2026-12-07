@@ -47,7 +47,7 @@ export function testAssemblyContext(sources = {}) {
       isOwnerBoundaryPending: () => false,
       assertWritable() { throw new Error('No profile write admission configured'); },
       fetch() { throw new Error('No profile network fixture configured'); },
-      applyMembership() { throw new Error('No profile account configured'); },
+      applyProfile() { throw new Error('No profile account configured'); },
       invalidateAccount() {},
     }); },
     ...sources,

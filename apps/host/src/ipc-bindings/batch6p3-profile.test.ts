@@ -48,6 +48,10 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   let authEpoch = 1;
   let projectionWrites = 0;
   let remoteName = profile.name;
+  let remoteEmail: string | null = null;
+  let stalledResponse: { method: string; headers: ReturnType<typeof Promise.withResolvers<void>>;
+    closed: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
+  let disconnectedPatch: (ReturnType<typeof latch> & { committed: ReturnType<typeof Promise.withResolvers<void>> }) | undefined;
   let remoteAvatar = profile.avatar;
   let incompleteReceipt = false;
   let unavailableReadback = false;
@@ -55,7 +59,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   let queuedIngress: { name: string; reached: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
   const dispatched: string[] = [];
   const membership = () => ({
-    id: 'profile-a', kind: 'personal', role: 'owner', email: null, orgId: null, orgName: null,
+    id: 'profile-a', kind: 'personal', role: 'owner', email: remoteEmail, orgId: null, orgName: null,
     displayName: remoteName, avatarUrl: remoteAvatar,
   });
   let status: number | undefined;
@@ -71,6 +75,14 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks);
     res.setHeader('content-type', 'application/json');
+    if (stalledResponse && method === stalledResponse.method) {
+      const { headers, closed } = stalledResponse;
+      stalledResponse = undefined;
+      res.once('close', closed.resolve);
+      res.flushHeaders();
+      headers.resolve();
+      return;
+    }
     if (method === 'POST' && url === '/api/oss/presign-put') {
       res.end(JSON.stringify({ putUrl: upstream + '/upload', publicUrl: upstream + '/avatar',
         key: 'fixture', headers: { 'Content-Type': 'image/png' } }));
@@ -90,8 +102,16 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     }
     if (method === 'PATCH' && url === '/api/me/profile') {
       const patch = JSON.parse(body.toString());
+      const disconnected = disconnectedPatch;
+      if (disconnected) {
+        disconnectedPatch = undefined;
+        res.destroy();
+        disconnected.reached.resolve();
+        await disconnected.release.promise;
+      }
       remoteName = patch.displayName ?? remoteName;
       if ('avatarUrl' in patch) remoteAvatar = patch.avatarUrl;
+      disconnected?.committed.resolve();
       const receipt = membership();
       if (patchReply?.name === receipt.displayName) {
         patchReply.reached.resolve();
@@ -120,9 +140,9 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       if (init.method === 'PATCH') dispatched.push(JSON.parse(String(init.body)).displayName);
       return fetch(url, init);
     },
-    applyMembership(value: { displayName: string; avatarUrl?: string | null }) {
+    applyProfile(value: typeof profile) {
       projectionWrites++;
-      profile = { ...profile, name: value.displayName, avatar: value.avatarUrl ?? null };
+      profile = value;
     },
     invalidateAccount() { authEpoch++; },
   });
@@ -182,6 +202,16 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   };
   return {
     update: (input: unknown) => proxy.invoke(entry, [input]),
+    updateWithSignal(input: unknown, signal: AbortSignal) {
+      return service.bindings['profile:update']([input], { owner, signal, caller: 'local' });
+    },
+    stallResponse(method: string) {
+      return stalledResponse = { method, headers: Promise.withResolvers<void>(), closed: Promise.withResolvers<void>() };
+    },
+    disconnectPatchBeforeCommit() {
+      return disconnectedPatch = { ...pause(), committed: Promise.withResolvers<void>() };
+    },
+    setRemoteName(name: string, email: string | null = null) { remoteName = name; remoteEmail = email; },
     get: () => proxy.invoke(findHostIpcEntry('profile:get-state')!, []),
     post, url, calls, puts, status: () => status, writes: () => projectionWrites,
     hold() { held = true; holdGeneration++; },
@@ -377,3 +407,64 @@ test('an unverifiable committed PATCH requires authoritative readback before ano
   assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
   assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH']);
 });
+
+for (const stage of ['POST', 'PUT', 'PATCH'] as const) {
+  test(`cancelling a stalled ${stage} body ends the transfer and releases the save queue`, async t => {
+    const f = await fixture(t);
+    const transfer = f.stallResponse(stage);
+    const cancelled = new AbortController();
+    const avatar = setAvatar(await png());
+    const input = stage === 'PATCH' ? rename('Updated') : {
+      ...avatar, avatar: { ...avatar.avatar, data: Buffer.from(avatar.avatar.data).toString('base64') },
+    };
+    const first = f.updateWithSignal(input, cancelled.signal).catch(error => error);
+    await transfer.headers.promise;
+    const arrived = f.expectIngress('Next');
+    const next = f.update(rename('Next')).catch(error => error);
+    await arrived;
+    cancelled.abort();
+    const watchdog = AbortSignal.timeout(2_000);
+    const deadline = new Promise<never>((_, reject) => {
+      watchdog.addEventListener('abort', () => reject(watchdog.reason), { once: true });
+    });
+    const [firstResult, nextResult] = await Promise.race([Promise.all([first, next, transfer.closed.promise]), deadline]);
+    if (stage === 'POST') {
+      assert.equal(firstResult.name, 'AbortError');
+      assert.deepEqual(nextResult, { ok: true });
+      assert.deepEqual(f.calls, ['POST', 'PATCH']);
+    } else {
+      assert.match(firstResult.message, /RESULT_UNKNOWN/);
+      assert.ok(nextResult && typeof nextResult === 'object' && 'code' in nextResult);
+      assert.equal(nextResult.code, 'RESULT_UNKNOWN');
+      assert.deepEqual(f.calls, stage === 'PUT' ? ['POST', 'PUT'] : ['PATCH']);
+    }
+  });
+}
+
+test('a disconnected PATCH that commits after readback keeps a stale profile unconfirmed', async t => {
+  const f = await fixture(t);
+  const late = f.disconnectPatchBeforeCommit();
+  await assert.rejects(f.update(rename('Second')), { code: 'RESULT_UNKNOWN' });
+  await late.reached.promise;
+  await assert.rejects(f.get(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.remoteName(), 'Original');
+  late.release.resolve();
+  await late.committed.promise;
+  await assert.rejects(f.update(rename('Original')), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(f.calls, ['PATCH', 'GET']);
+  assert.deepEqual(await f.get(), { name: 'Second', avatarUrl: null });
+  assert.deepEqual(await f.update(rename('Original')), { ok: true });
+  assert.equal(f.remoteName(), 'Original');
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH']);
+});
+
+for (const email of ['account@example.invalid', null]) {
+  test(`authoritative readback falls back to ${email ? 'email' : 'Cindy'} when display name is empty`, async t => {
+    const f = await fixture(t);
+    f.incompleteReceipt(true);
+    await assert.rejects(f.update(rename('Second')), { code: 'RESULT_UNKNOWN' });
+    f.setRemoteName('', email);
+    assert.deepEqual(await f.get(), { name: email ?? 'Cindy', avatarUrl: null });
+    assert.deepEqual(f.calls, ['PATCH', 'GET']);
+  });
+}

@@ -151,6 +151,7 @@ export function getProfileEditState(deps: ProfileEditDeps): ProfileEditState {
 }
 
 type DelegatedAvatarPicker = {
+  requestedOwner: unknown;
   readAuth(): Pick<AuthState, 'isAuthenticated' | 'canEnterApp' | 'ownerBoundaryPending' | 'dataOwnerId' | 'ownerGeneration' | 'user'>;
   isBoundaryPending(): boolean;
   assertTrustedSender(): void;
@@ -173,6 +174,9 @@ export async function chooseAvatarFile(
   };
   const owner = readOwner();
   if (!owner) throwIpcError('PRECONDITION_FAILED', 'not logged in');
+  if (!matchesHostIpcOwnerStamp(delegated.requestedOwner, owner)) {
+    throwIpcError('OWNER_CHANGED', 'Avatar picker account changed');
+  }
   return chooseAvatarSource(deps, () => {
     delegated.assertTrustedSender();
     const current = readOwner();

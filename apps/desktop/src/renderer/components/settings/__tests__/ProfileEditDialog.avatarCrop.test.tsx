@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTest, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
 import type { AvatarCrop } from '../avatarCropGeometry';
 import type { AvatarSource } from '../avatarCropImage';
 
@@ -89,11 +91,22 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dataOwnerTest.reset();
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
 describe('ProfileEditDialog 头像调整', () => {
+  it('sends the owner and generation seen by the requesting window', async () => {
+    setDataOwnerGeneration('picker-owner', 17);
+    renderDialog();
+    await chooseImage();
+    expect(api.profileChooseAvatar).toHaveBeenCalledExactlyOnceWith({
+      dataOwnerId: 'picker-owner',
+      ownerGeneration: 17,
+    });
+  });
+
   it('saves a cropped group avatar without reading or writing the account profile', async () => {
     const avatarEditor = {
       title: 'Group avatar', hint: 'Only this group',

@@ -2879,10 +2879,9 @@ const hostProfile = createHostProfile({
       token: currentSessionToken, authBaseUrl: endpoints.authApiBaseUrl, ossBaseUrl: endpoints.ossApiBaseUrl };
   },
   fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
-  applyMembership(membership) {
-    if (!accountUser || accountUser.id !== membership.id) return;
-    accountUser = { ...accountUser, name: membership.displayName || accountUser.name,
-      avatar: membership.avatarUrl ?? null };
+  applyProfile({ id, name, avatar }) {
+    if (!accountUser || accountUser.id !== id) return;
+    accountUser = { ...accountUser, name, avatar };
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
   },
   invalidateAccount: () => { void invalidateHostSession('account-unavailable'); },

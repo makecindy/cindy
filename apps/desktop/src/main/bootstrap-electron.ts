@@ -7294,9 +7294,10 @@ const registerIpcHandlers = () => {
     });
   }
 
-  ipcMain.handle('profile:choose-avatar', async event => {
+  ipcMain.handle('profile:choose-avatar', async (event, requestedOwner: unknown) => {
     requireCloudProfile();
     return profileEdit.chooseAvatarFile(profileEditDeps, hostClientMode ? {
+      requestedOwner,
       assertTrustedSender: () => assertTrustedAppRendererEvent(event),
       readAuth: authManager.getAuthState,
       isBoundaryPending: isAppSessionBoundaryPending,

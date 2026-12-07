@@ -164,9 +164,14 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     if (choosingRef.current) return;
     choosingRef.current = true;
     const generation = chooseGenerationRef.current;
-    const isCurrent = () => generation === chooseGenerationRef.current && openRef.current;
+    const owner = getDataOwnerGeneration();
+    const isCurrent = () => generation === chooseGenerationRef.current && openRef.current
+      && isDataOwnerGenerationCurrent(owner);
     try {
-      const result = await window.electronAPI.profileChooseAvatar();
+      const result = await window.electronAPI.profileChooseAvatar({
+        dataOwnerId: owner.dataOwnerId,
+        ownerGeneration: owner.generation,
+      });
       if (!isCurrent() || result.canceled || !result.previewDataUrl) return;
       const source = await loadAvatarSource(result.previewDataUrl);
       if (!isCurrent()) {
