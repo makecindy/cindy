@@ -1,10 +1,3 @@
-/**
- * #10200: static native-Google route tests miss dynamically discovered Chat models.
- * E2E tier: production catalog builder -> PiAgent models.json -> official Pi binary
- * -> strict loopback Chat server -> translated text/error/done. No real account.
- * Only the destination is redirected after building the official Google spec;
- * model parameters and the production serializer are not mocked.
- */
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,11 +15,6 @@ const binary = process.env.CINDY_TEST_PI_BINARY ?? path.resolve('../../apps/pi-b
   `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
-// #15133, E2E: production config -> PiAgent -> real Pi Responses parser -> read
-// receipt. Chat/native-Google tests cannot expose malformed Responses events.
-// Minimum failure: only function_call_arguments.done.arguments is omitted;
-// valid arguments must still execute exactly once and reach the next request.
-// Other non-string types share this failure result and stay in the unit matrix.
 it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
   'diagnoses native Responses function arguments: %s', async mode => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-responses-arguments-'));
@@ -113,8 +101,6 @@ it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
   }, 30_000,
 );
 
-// #15368 / #16442: capture the actual Pi process's HTTP body, including its
-// default, live effort changes and the first turn after switching or resuming.
 it.skipIf(!existsSync(binary)).each(['minimax-cn', 'minimax-global'])(
   'sends MiniMax-M4 Messages efforts and limits through the %s preset', async presetId => {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-minimax-output-'));
@@ -216,8 +202,6 @@ it.skipIf(!existsSync(binary)).each(['minimax-cn', 'minimax-global'])(
   }
 }, 30_000);
 
-// #10434, E2E: the native map alone cannot prove that a UI switch with no
-// intensity default survives startup, off and on again in the actual Pi SDK.
 describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () => {
   it('sends enabled, disabled and enabled without reasoning_effort', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-mimo-switch-'));
@@ -250,8 +234,6 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
       const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
         { ...BUNDLED_CATALOG, providers: [projected] });
       const provider = native.providers[0];
-      // Redirect only the destination. Preserve the production model, adapter,
-      // capabilities and native level map; no real account or paid request.
       provider.baseUrl = `${endpoint}/v1`;
       const deps: AgentDeps = {
         auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' as const }),
@@ -290,8 +272,6 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
 });
 
 describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () => {
-  // #15028, E2E: only the SDK request proves which version path an inherited
-  // model endpoint produces. Exercise both models on one saved connection.
   it.each(['native-gemini', 'chat'])('streams %s on its own protocol path', async model => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-pi-protocol-'));
     const seen: string[] = [];
@@ -346,14 +326,10 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
 
   it.each([
     { status: 200, staleRoute: false },
-    // #10225: the route resolver drops this legacy path before the request.
     { status: 200, staleRoute: true },
     { status: 400, staleRoute: false },
     { status: 401, staleRoute: false },
-    // #11023: the private gateway URL is intentionally unavailable. The strict
-    // loopback reproduces its reported store rejection without a paid endpoint.
     { status: 200, staleRoute: false, customGateway: true },
-    // #12771: a second connection offering the same model retains native wire defaults.
     { status: 200, staleRoute: false, customGateway: true, neighbor: true },
   ])('settles HTTP $status (stale route: $staleRoute, custom: $customGateway, neighbor: $neighbor)', async ({ status, staleRoute, customGateway, neighbor }) => {
     const strictGateway = customGateway && !neighbor;
@@ -361,7 +337,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
     const agentHome = path.join(root, 'agent');
     const workingDir = path.join(root, 'work');
     mkdirSync(workingDir);
-    // #11108: production override -> real Pi -> paired, bounded wire IDs.
     const fixture = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixture, 'fixture');
     const longId = 'call_' + 'a'.repeat(2000);
@@ -422,8 +397,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider(config)] };
       if (customGateway) {
         const custom = catalog.providers.at(-1)!;
-        // The persisted local override is sanitized and projected through the
-        // production catalog path, not injected into Pi's generated models.json.
         const parsed = sanitizeModelCatalogOverrides({ patches: {
           [`google-fixture:${modelId}`]: { perAgent: { pi: {
             supportsLongCacheRetention: false, supportsStore: false, maxToolCallIdLength: 64,
@@ -437,7 +410,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       const provider = native.providers[0];
       expect(provider.models[0].api ?? provider.api).toBe('openai-completions');
       expect(provider.models[0].baseUrl ?? provider.baseUrl).toBe(upstream);
-      // Keep the selected API, model and compat intact; route the HTTP test only to loopback.
       provider.baseUrl = `${endpoint}/v1beta/openai`;
       const deps: AgentDeps = {
         auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' as const }),
@@ -492,7 +464,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
         expect(events.some(event => event.type === 'error' && JSON.stringify(event.data)
           .includes(status === 401 ? 'API key not valid' : 'Missing required field'))).toBe(true);
       }
-      // Event completion, not a sleep: a 4xx must not enter the six-retry backoff.
       expect(elapsedMs).toBeLessThan(10_000);
     } finally {
       try {

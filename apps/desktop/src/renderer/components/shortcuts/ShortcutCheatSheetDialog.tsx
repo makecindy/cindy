@@ -95,7 +95,6 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
           continue;
         }
       } else if (combos.length === 0) {
-        // Default-unset items stay visible when searching, keeping the overview scannable.
         continue;
       }
       byGroup.get(def.group)?.push({ id: def.id, label, combos });
@@ -106,7 +105,6 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
       title: t(`settings.shortcuts.groups.${group}`),
       items: byGroup.get(group) ?? [],
     })).filter((section) => section.items.length > 0);
-    // overridesJson ensures recalculation on live binding changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linuxX11, overridesJson, platform, query, t]);
 

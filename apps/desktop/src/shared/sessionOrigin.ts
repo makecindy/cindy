@@ -1,31 +1,13 @@
 import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 
-/**
- * 由另一个任务经 `send_to_session`（create 模式）新建时的会话级来源归属
- * （`sessions.created_by_session` 的 JSON 形态）。
- *
- * 与 `sessions.parent_session_id`（仅用于 fork / 侧边追问）严格分离。
- * 本字段仅用于侧边栏与任务头部的来源展示、筛选及回跳，不是权限或编排依据。
- * main / renderer / host 共用，必须保持 renderer-safe。
- */
 export interface SessionCreatedBy {
   kind: 'session';
-  /**
-   * 发起创建的任务业务 ID。
-   * 跨电脑新建时带服务端认证的控制端设备前缀 `deviceId::sessionId`（与 `agentMeta.origin.senderSessionId` 同口径）。
-   */
   sessionId: string;
-  /** 创建时刻的来源任务标题快照（已清洗，可选）。 */
   title?: string;
-  /** 跨电脑发起创建时的服务端认证设备 ID（可选）。 */
   deviceId?: string;
-  /** 跨电脑发起创建时的设备展示名快照（已清洗，可选）。 */
   deviceName?: string;
-  /** 发起任务绑定伙伴时的伙伴 ID 快照（可选）。 */
   botId?: string;
-  /** 发起任务绑定伙伴时的伙伴名称快照（已清洗，可选）。 */
   botName?: string;
-  /** 发起创建时来源任务里对应那一段对话的锚点消息 clientId（可选，仅用于点击定位）。 */
   messageClientId?: string;
 }
 
@@ -67,7 +49,6 @@ export function buildSessionCreatedBy(input: {
   };
 }
 
-/** 宽松解析：损坏或缺必填字段时返回 null（按普通用户新建任务处理），不抛错。 */
 export function parseSessionCreatedBy(raw: unknown): SessionCreatedBy | null {
   let value = raw;
   if (typeof raw === 'string') {

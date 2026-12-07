@@ -256,7 +256,7 @@ it('keeps the form when attachment fails and retries without creating a duplicat
   const execute = vi.fn(async (request: { action: string }) => {
     if (request.action === 'update') throw new Error('CONFLICT');
     if (request.action === 'attach' && failures-- > 0) {
-      created.revision++; // Committed on the host; only the response was lost.
+      created.revision++;
       throw new Error('OFFLINE');
     }
     return {

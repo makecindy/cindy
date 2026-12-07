@@ -3,8 +3,6 @@ import Foundation
 import ApplicationServices
 import SystemConfiguration
 
-/// Trusted helper owner. Desktop Main gets only opaque session IDs, ciphertext
-/// replies and already-authenticated desktop commands; never OS credentials.
 @MainActor public final class HostCredentialServer {
   private struct Owner: Equatable { let realm: IdentityRealm; let membership: String; let authDevice: String }
   private struct Session {
@@ -21,7 +19,7 @@ import SystemConfiguration
   private var owner: Owner?
   private var generation: UInt64 = 0
   private var key: IdentityKey?
-  private var sessions: [String: Session] = [:] // Native handle, never caller supplied.
+  private var sessions: [String: Session] = [:]
   private var active: [String: String] = [:]
   private var candidates: [String: String] = [:]
   private var admissions: [String: UUID] = [:]
@@ -68,8 +66,6 @@ import SystemConfiguration
     }
     let state = Session(handle: handle, peer: peer, offer: offer,
       pendingUntil: ProcessInfo.processInfo.systemUptime + 120, account: account, channel: channel, host: host)
-    // A cancelled/restarted unverified attempt may be replaced; the active
-    // session is still untouched until the new password is verified.
     if let previousCandidate { closeHandle(previousCandidate) }
     sessions[state.handle] = state; candidates[peer] = state.handle
     return ["handle": state.handle, "offer": try channel.offer()]
@@ -103,7 +99,6 @@ import SystemConfiguration
     return try state.host.response(id: id, body: Data(body.utf8), success: success)
   }
 
-  /// Local-only: directory latency must never queue media or input behind HTTPS.
   public func status() -> [String: String] {
     var result: [String: String] = [:]
     for (handle, state) in sessions {

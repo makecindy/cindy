@@ -1,14 +1,3 @@
-/**
- * Registry entries for the shared auxiliary-model chain (settings, connection test, health):
- * - `maker:auxiliary-model-health:dismiss` / `:get`
- * - `maker:auxiliary-model-route-health:get`
- * - `maker:auxiliary-model-settings:get` / `:set` / `:test`
- * Sorted by channel name.
- *
- * `test` and `set` send one short billable request per chosen model. They are writes, so the
- * proxy never replays them, and an answer lost after the Host took the request is RESULT_UNKNOWN.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const optionalString: HostIpcSchema = { type: 'string', optional: true };
@@ -151,7 +140,6 @@ const ROUTE_HEALTH: HostIpcSchema = {
   },
 };
 
-/** Up to three connection tests of 12 s each, then the save. */
 const TEST_TIMEOUT_MS = 60_000;
 
 export const MAKER_AUXILIARY_MODELS_IPC: readonly HostIpcEntry[] = [

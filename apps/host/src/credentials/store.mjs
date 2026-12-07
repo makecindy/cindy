@@ -1,11 +1,3 @@
-/**
- * Read/write the Desktop's existing safeStorage records without forking them.
- *
- * Files live in `<userData>/safe-storage/<key>.enc`, base64 text, mode 0600 for
- * newly written records. Replacement is atomic (write a sibling, then rename) so
- * a crash cannot truncate a live session.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -65,8 +57,6 @@ export async function createCredentialStore(options) {
     encrypt: value => codec.encrypt(value),
     decrypt: value => codec.decrypt(value),
     revision(recordKey) {
-      // Both launchers update these records by replacement. Read the live
-      // file identity without decrypting or invoking the platform helper.
       const stat = fs.statSync(recordPath(recordKey), { bigint: true, throwIfNoEntry: false });
       return stat ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : null;
     },
@@ -105,5 +95,4 @@ export async function createCredentialStore(options) {
   };
 }
 
-// Compatibility for the Linux codec tests and existing callers.
 export const createPreparedLinuxCredentialStore = options => createCredentialStore({ ...options, platform: 'linux' });

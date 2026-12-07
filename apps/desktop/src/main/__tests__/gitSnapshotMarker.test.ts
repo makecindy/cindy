@@ -1,8 +1,3 @@
-/**
- * Fast unit coverage for createShadowMarker empty-tree construction and deadline
- * propagation through real production entrypoints without spawning real Git.
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -262,7 +257,6 @@ describe('createShadowMarker', () => {
     let err: unknown;
     try {
       await Promise.all([headEntered, branchRejected]);
-      // Allow rejection microtasks to drain; early-rejecting Promise.all would settle pending here.
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(finished).toBe(false);
       expect(headSettled).toBe(false);

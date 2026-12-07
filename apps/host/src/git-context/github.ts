@@ -61,7 +61,6 @@ const githubInstance = pluginInstallStoragePart(pluginNewInstallRelId(createPlug
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const sameOwner = (a: Stamp, b: Stamp) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
 
-/** Match the bytes selected for this request to a cheap live file revision. */
 function readCredential(store: Credentials, key: string) {
   const revision = store.revision?.(key);
   const value = store.read(key);
@@ -169,7 +168,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
       try {
         return await deps.serverApi<T>('/api/v1' + route, {
           baseUrl: base, method, body,
-          // After dispatch a one-use credential needs a receipt even if the requesting window leaves.
           signal: rotation ? undefined : ctx.signal,
           beforeDispatch: rotation?.beforeDispatch ?? (method === 'GET' ? check : checkWrite),
           settleGithubRotation: rotation?.settle,
@@ -198,8 +196,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
         remove: () => { checkWrite(); credentials.remove(secretKey); return true; },
         settleRotation(expected, value) {
           if (!rotationDispatched || read() !== expected) return false;
-          // Settle this already-dispatched rotation under its original lock, even
-          // if a hold began in flight. New held reads cannot acquire this lock.
           credentials.write(secretKey, value);
           return true;
         },
@@ -257,7 +253,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
         return value.accessToken;
       };
       if (value.expiresAt > Date.now() + 120_000) return useGrant();
-      // During hold, use an unexpired grant without touching the lock directory.
       if (deps.held() || hold !== deps.profileHoldGeneration()) {
         if (value.expiresAt > Date.now()) return useGrant();
         if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
@@ -340,8 +335,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
       fetch: op.fetchGithub,
     });
     const result = await (write ? actions.star() : actions.check());
-    // The shared Star helper deliberately turns transport failures into null.
-    // Preserve the local admission error so the caller can react to hold/owner changes.
     if (write && result === null) op.checkWrite();
     else op.check();
     return result;
@@ -386,7 +379,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
           return pat ? { ok: true as const, token: pat, source: 'plugin-pat' as const } : gh;
         },
         fetchGithub: op.scopedFetch(api, maxPullResponseBytes, checkGithub, { shared: true }),
-        // The shared GitLab helper follows same-origin redirects one hop at a time.
         fetchGitlab: (origin, workSignal, isCurrent) => op.scopedFetch(origin, maxPullResponseBytes, () => {
           op.checkOwner();
           if (isCurrent && !isCurrent()) throw new HostIpcOwnerScopeChangedError();
@@ -398,7 +390,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
   return {
     managedGhReady,
     pulls,
-    // The generic route supplies the owner check when it finalizes the HTTP reply.
     captureReplyScope(channel: string) {
       const credentialScoped = [
         'git-context:github-app:access', 'git-context:github-read', 'git-context:github-item:resolve',
@@ -480,7 +471,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
       pending?.close();
       pending = undefined;
       const { store } = await op.authorization();
-      // DELETE shares the credential lock; webhook's 12s fetch timeout bounds the locked network call.
       await store.clear(() => op.webhook<void>('DELETE', '/github'));
       return op.status();
     },

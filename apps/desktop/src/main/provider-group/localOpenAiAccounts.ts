@@ -86,8 +86,6 @@ function makeScope(id: string, agent: AgentKind) {
     const headers = new Headers(routing?.[runtime]?.headerOverride);
     const project = headers.get('openai-project');
     const organization = headers.get('openai-organization');
-    // One key can be dispatched with different project/organization headers.
-    // Preserve older fingerprints when neither override is set.
     return project || organization
       ? createHash('sha256').update(JSON.stringify([hash, project, organization])).digest('hex') : hash;
   };
@@ -113,7 +111,7 @@ function matchingHolds(scope: CredentialScope, health: Health, requireVerifiedCr
     if (hold.credential && scope.fingerprint) {
       try {
         return safeStorage.decryptString(Buffer.from(hold.credential, 'base64')) === scope.fingerprint ? [[key, hold]] : [];
-      } catch { /* Same-slot hold remains in effect if the encrypted identity cannot be read. */ }
+      } catch { }
     }
     return !requireVerifiedCredential && scope.keys.includes(key) ? [[key, hold]] : [];
   });
@@ -162,8 +160,6 @@ export function openAiGroupAccountResult(row: Provider): Pick<OpenAiGroupAccount
   return { checks };
 }
 
-// The local Settings list is already refreshed when a hold changes. Look up only
-// connections with a saved hold; an unblocked credential scope stays in the summary.
 export function localOpenAiKeyChecks(): LocalProviderKeyChecks[] {
   const health = readHealth();
   const ids = new Set(Object.keys(health.blocked).map(key => key.split(':')[0]!));
@@ -174,8 +170,6 @@ export function localOpenAiKeyChecks(): LocalProviderKeyChecks[] {
     if (active.some(agent => agent !== 'codex' && agent !== 'pi')) return [];
     const checks = agents.filter(agent => active.includes(agent)).map(agent => {
       const scope = makeScope(row.id, agent);
-      // An unconfigured slot or a runtime also serving a different endpoint
-      // cannot prove the whole connection is blocked by OpenAI.
       const route = row.routing[agent];
       if (!scope.fingerprint || !scope.isCurrent() || route?.authStrategy !== 'api-key-header'
         || !isOpenAiApiEndpoint(route.upstream)
@@ -216,7 +210,7 @@ async function setHold(scope: CredentialScope, hold: Hold | undefined, testedHol
   let credential: string | undefined;
   if (hold && scope.fingerprint && safeStorage.isEncryptionAvailable()) {
     try { credential = safeStorage.encryptString(scope.fingerprint).toString('base64'); }
-    catch { /* Fall back to the current credential slots. */ }
+    catch { }
   }
   await store.updateAtomic(({ value }) => {
     if (!scope.isCurrent()) return {};
@@ -225,8 +219,6 @@ async function setHold(scope: CredentialScope, hold: Hold | undefined, testedHol
     applied = true;
     const blocked = { ...value.blocked };
     if (hold) {
-      // Keep a known billing cause visible, but invalidate an overlapping
-      // success when the same credential also returns a fresh 401.
       const priorBilling = hold.code === 'AUTH_INVALID' && matching.find(([, saved]) => saved.code === 'QUOTA_EXCEEDED')?.[1];
       const next = { ...(priorBilling || hold), version: randomUUID(), ...(credential ? { credential } : {}) };
       for (const key of scope.keys) blocked[key] = next;
@@ -263,12 +255,10 @@ export function captureOpenAiGroupApiResponse(id: string, agent: AgentKind) {
   };
 }
 
-/** The upstream proxy sees the structured body before the engine emits its terminal turn. */
 export async function settleOpenAiGroupAccountHealth(id: string, agent: AgentKind): Promise<void> {
   await Promise.allSettled(pendingHealth.get(makeScope(id, agent).scopedKey) ?? []);
 }
 
-/** Capture before dispatch. A newer authentication or billing refusal wins. */
 export function captureOpenAiGroupDirectRecovery(id: string, agent: AgentKind, modelId: string) {
   const row = provider(id);
   const model = row && findCatalogModel(row, modelId, agent, { exact: true });
@@ -286,8 +276,6 @@ function captureObservation(scope: CredentialScope, testedHolds?: string) {
   const latest = () => (latestObservation.get(scope.scopedKey) ?? 0) <= sequence;
   return async (result: OpenAiGroupProbeResult, retryAt?: number, defaultCooldownMs = PROVIDER_GROUP_DEFAULT_COOLDOWN_MS) => {
     if (!scope.isCurrent()) return false;
-    // A confirmed refusal must survive ordinary successes, including those
-    // arriving out of order. An overlapping test may only clear its snapshot.
     if (result.billingCode) {
       return setHold(scope, { code: 'QUOTA_EXCEEDED', billingCode: result.billingCode });
     }
@@ -346,8 +334,6 @@ export async function testOpenAiGroupApiAccount(id: string, fetchImpl?: typeof f
     if (!listingKey) return { ok: false, code: 'AUTH_INVALID' };
     let listing = recentOpenAiModelList(listingKey, fetchImpl);
     if (!listing) {
-      // A restricted key can be allowed to generate without being allowed to list.
-      // Only the Responses request can decide the connection's billing/auth state.
       await fetchProviderModels(listingSpec(initialSpec), fetchImpl);
       if (!scope.isCurrent()) return { ok: false, code: 'UNKNOWN' };
       listing = recentOpenAiModelList(listingKey, fetchImpl);

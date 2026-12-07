@@ -1,7 +1,3 @@
-// Explicit runtime regression: real SDK + bundled CLI, loopback model, no account.
-// Run: node scripts/smoke-claude-sdk.mjs
-// --sdk-module <sdk.mjs> and --entrypoint <name> allow a pre-upgrade baseline.
-// --daemon-bundle <cc-mgr.mjs> additionally tests the real remote RPC runtime locally.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -31,8 +27,6 @@ const cli =
     process.platform === "win32" ? "claude.exe" : "claude",
   );
 
-// Session helpers read process.env too. Isolate the entire test process, before
-// importing the SDK, rather than temporarily mutating the developer's home.
 if (!process.argv.includes("--isolated-root")) {
   const root = await fs.mkdtemp(
     path.join(os.tmpdir(), "cindy-claude-sdk-smoke-"),
@@ -389,8 +383,6 @@ async function run() {
   await fs.writeFile(
     path.join(cwd, ".claude", "settings.json"),
     JSON.stringify({
-      // Both SDK API-key and Desktop OAuth entrypoints must keep ordinary
-      // project settings while rejecting project-controlled provider/auth env.
       env: {
         CINDY_SMOKE_PROJECT: "PROJECT_ENV_OK",
         ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
@@ -514,7 +506,6 @@ async function run() {
         );
       }
     })();
-    // Observe failures while a turn waits, avoiding an unhandled rejection.
     reader.catch(() => {});
     const send = async (value) => {
       const offset = events.length;
@@ -741,9 +732,6 @@ async function run() {
     await forked.close();
     check("transcript read, persisted resume, fork and resumed fork");
     if (process.platform !== "win32") {
-      // Long-lived subscription token (credentials-and-local-storage.md): Cindy hands the CLI the
-      // account's token file as an inherited descriptor. The variable is not in the official
-      // documentation, so each bundled CLI is checked here. Status is a local read; the token is fake.
       const tokenFile = path.join(root, "long-lived-token");
       await fs.writeFile(tokenFile, `sk-ant-oat01-${"A".repeat(95)}\n`, { mode: 0o600 });
       const tokenEnv = {
@@ -869,7 +857,6 @@ async function smokeManager({ bundle, root, cwd }) {
       model: "claude-sonnet-4-6",
       tools: ["Bash"],
       allowedTools: ["Bash"],
-      // Intentionally no OS env or permissionMode: the manager supplies them.
       env: {
         ANTHROPIC_API_KEY: "invalid-loopback-test-key",
         ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,

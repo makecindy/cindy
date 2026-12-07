@@ -1,7 +1,6 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { matchesOverloadRetryError } from '@/utils/overloadError';
 
-/** Only suppress duplicate overload progress, never actionable auth/quota errors. */
 export function hasInlineOverloadRetry({
   error,
   errorReason,

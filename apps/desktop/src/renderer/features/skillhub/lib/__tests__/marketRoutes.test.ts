@@ -218,7 +218,6 @@ describe('market management copy and errors', () => {
       'The deletion result is unknown; refresh the market before retrying',
       'REMOTE_RESULT_UNKNOWN',
     )).toBe('skillhub.marketErrors.resultUnknown');
-    // A reply the desktop proxy lost after the Host accepted the command.
     expect(marketActionErrorKey(
       'The Host took the request; its answer never arrived',
       'RESULT_UNKNOWN',

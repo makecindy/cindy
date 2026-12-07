@@ -3,7 +3,6 @@ import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-pat
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import type { RemoteSession } from './types';
 
-/** Route names are only a first-paint hint, never authority after a host snapshot arrives. */
 export function resolveMobileProjectRouteTitle(input: {
   deviceId: string;
   workingDir: string | null;

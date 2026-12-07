@@ -15,7 +15,6 @@ import type { createHostSessionHandoff } from './session-handoff.js';
 type Helper = NonNullable<Parameters<typeof createLiziMcpProviders>[0]['xdtHelper']>;
 type Send = NonNullable<Helper['sendToSession']>;
 
-/** Group-created tasks use Host's ordinary handoff path and report through their card. */
 export function createHostGroupTaskTool(ports: {
   activeInput(sessionId: string): string | undefined;
   provenance(sessionId: string): Parameters<typeof captureAgentRequest>[2];

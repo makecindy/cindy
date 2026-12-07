@@ -1,7 +1,3 @@
-/**
- * 已降级的本机副本（docs/product-rules/cloud-companions.md §3.1）：伙伴在主力电脑上运行，这里的
- * 主任务只读；横幅提供「打开主力电脑上的伙伴」与「在这台电脑继续」。
- */
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -103,8 +99,6 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
   );
 }
 
-/** A session-only entry can show the task without its companion page. Resolve its
- * canonical or routine link before offering actions for the companion behind a rejected input. */
 export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: string }) {
   const profiles = useBotProfiles();
   const cloud = useCompanionCloud();

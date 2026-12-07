@@ -6,21 +6,13 @@ import type { createHostAgentGraph } from './runtime.ts';
 
 type AgentGraph = Pick<ReturnType<typeof createHostAgentGraph>, 'maker' | 'contextRecovery'>;
 
-/**
- * The input queue's context recovery (createInputQueue's isContextRecoveryOpen and
- * createContextRecoveryRollover), as main.ts wires it: a kind opens only when it is in `openKinds`,
- * after its real-engine test (release table); a closed kind takes the normal error path, unclaimed.
- * A saved Codex history error is classified before a send even when terminal claims are closed.
- */
 export function createHostContextRecoveryWiring(deps: {
   openKinds: ReadonlySet<ContextRecoveryKind>;
-  /** The current agent graph; null before the runtime is ready. */
   getGraph(): AgentGraph | null;
   persistMessage: HostRecoveryPorts['persistMessage'];
   publish: HostRecoveryPorts['publish'];
   pendingHandoff: HostRecoveryPorts['pendingHandoff'];
   log: HostRecoveryPorts['log'] & { warn(message: string): void };
-  /** The runtime selection's cold Pi window check, read at call time (it is created after the queue). */
   rehydrateColdPiRuntimeForWindowVerification?: HostRecoveryPorts['rehydrateColdPiRuntimeForWindowVerification'];
 }) {
   const { openKinds } = deps;

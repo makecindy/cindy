@@ -1,8 +1,3 @@
-/*
- * Integration. Desktop proxy → real loopback HTTP → production SkillHub binding
- * and a loopback Hub/OSS fixture. A single renamed project Skill is enough to
- * reproduce a committed remote publication whose local profile becomes held.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -55,10 +50,6 @@ async function recoverAndRetireReceipts(fixture) {
   await waitForReceiptRetirement(fixture, async () => assert.equal((await fixture.resetRoute()).success, true));
 }
 
-/**
- * main.ts's hold path: a real input queue and hold notifier behind the production hold input and
- * coexistence monitor. The scan stub reports a desktop PID once `desktops` lists one.
- */
 function hostCoexistence(t, desktops) {
   const queue = createInputQueue({ getMaker: () => ({}), hub: { publish() {} }, sent() {},
     readSession: async () => ({}), admitLocalRoute: async () => {} });
@@ -95,7 +86,6 @@ async function fixture(context, controls = {}) {
   let windowOwner = owner;
   let held = false;
   let holdGeneration = 0;
-  // The newest publication instance's recovery drain (createSkillhubPublication registers it).
   let drainRecovery = async () => {};
   const commits = [];
   const requests = [];
@@ -108,7 +98,6 @@ async function fixture(context, controls = {}) {
       throw holdError('Fixture transient upload refusal');
     }
     if (held) throw holdError('Fixture profile hold');
-    // As main.ts assertHostIpcWritable.
     const queueHold = coexistence?.queue.profileHoldReason();
     if (queueHold) throw holdError(queueHold);
   };
@@ -117,8 +106,6 @@ async function fixture(context, controls = {}) {
     held = true; holdGeneration++;
     if (notify) for (const listener of [...holdListeners]) listener();
   };
-  // Admission boundaries. Silent ones change state without the hold or session
-  // events, so only the synchronous re-check at the fetch call can refuse them.
   const boundary = (mode, notify) => {
     if (mode === 'hold') enterHold(notify);
     if (mode === 'cycle') { enterHold(notify); held = false; holdGeneration++; }
@@ -227,8 +214,6 @@ async function fixture(context, controls = {}) {
       onProfileHold: coexistence?.holds.subscribe
         ?? (listener => { holdListeners.add(listener); return () => { holdListeners.delete(listener); }; }),
       upload: controls.productionUpload
-        // The production port over the real guarded transport; the test only
-        // admits this exact loopback object URL.
         ? createSkillhubPackageUpload(async (url, init, beforeDispatch, approval, gate) => {
           assert.equal(url, hubUrl + '/oss'); assert.equal(approval, undefined);
           try {
@@ -278,9 +263,6 @@ async function fixture(context, controls = {}) {
 
   const work = path.join(profile,'owners',digest(owner.dataOwnerId).slice(0,20),'skillhub-publications');
   const stages = () => fs.existsSync(work) ? fs.readdirSync(work).sort() : [];
-  // A scan waits at most 100 ms for recovery. Join the old instance's recovery before replacing it
-  // (two instances would recover the same receipt), and the new one's before the caller looks,
-  // unless the test holds that recovery on purpose (join=false).
   async function resetRoute(runScan=true, join=true) {
     await drainRecovery();
     held=false; holdGeneration++; route=newRoute();
@@ -523,10 +505,7 @@ test('P2-2 two scans join one pair of reads while the proof is blocked', {timeou
   const first=f.resetRoute(true, false); await controls.slowGet.promise;
   const second=f.scan({ id: 'second-document', signal: new AbortController().signal });
   const samples=await Promise.all([first,second]);
-  // Both foreground scans returned while releaseGet is still unresolved: that is
-  // the latency bound, observed through the latch instead of a wall clock.
   controls.releaseGet.resolve();
-  // Let the deferred recovery flight finish without a real-time wait.
   for(let i=0;i<10000 && f.stages().length;i++) await new Promise(resolve=>setImmediate(resolve));
   const reads=f.requests.filter(([m,r])=>m==='GET' && !r.includes('/scan?'));
   console.log('foreground',{reads,receipts:f.stages().length,commits:f.commits.length});
@@ -792,7 +771,6 @@ for (const [result, remote, recorded] of [
     const stages = f.stages();
     assert.equal(stages.length, 1);
 
-    // Scan may return while publication recovery is still running.
     const receiptDir = path.join(f.work, stages[0]);
     const retired = Promise.withResolvers();
     const rm = fs.rmSync;
@@ -931,9 +909,6 @@ test('upload reports the dispatch refusal even when the next admission check pas
   assert.equal(f.requestsOf('PUT', '/oss'), 0);
   assert.equal(f.commits.length, 0);
 });
-// Ground: reviewer-2 cross-check (cross-check-read-writes-dispatch.md, 4D-4 P1). The
-// transport awaited DNS/proxy checks after the last admission check, so a boundary
-// queued there still let the object store receive the 181-byte archive.
 for (const [mode, code] of [['hold', 'PRECONDITION_FAILED'], ['cycle', 'PRECONDITION_FAILED'], ['owner', 'OWNER_CHANGED']]) {
   test('cross-check P1: '+mode+' after the upload admission check sends nothing to the object store', async t => {
     const controls = { productionUpload: true, atAdmission: mode };
@@ -958,12 +933,6 @@ for (const [mode, code] of [['hold', 'PRECONDITION_FAILED'], ['owner', 'OWNER_CH
     assert.equal(f.commits.length, 0);
   });
 }
-// Ground: reviewer-2 4D-4 convergence review, P2. The in-flight cases above keep their own listener
-// set, so dropping main.ts's hold notification left them green while a desktop that opened the
-// profile mid-upload let the PUT answer arrive. Entry: production upload port and transport, with
-// the hold reached the way main.ts reaches it (coexistence monitor scan → createHostProfileHoldInput
-// → input queue hold + profile hold notifier). Minimal input: one desktop PID reported by the scan
-// after the object store received the archive. Tier: integration, loopback only.
 test('a desktop found while the package PUT is in flight aborts it through the Host hold path', async t => {
   const controls = { productionUpload: true, coexistence: true, duringPut: 'desktop' };
   const f = await fixture(t, controls);

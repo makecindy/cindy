@@ -1,15 +1,3 @@
-/**
- * 个人机器人页的「新任务默认」(设置 → IM 机器人 → 某平台)：项目 / 模型 / 权限三格并排（2026-11-30 产品定稿，
- * 参照微信群插件的管理页；窄时竖排）。
- *
- * 规则不变（2026-11-30 产品决策：老的统一的项目设置留着，用户不设置就用项目里的模型）：
- *   - 选了项目：新任务放进这个侧栏项目，模型与权限跟随它在「项目与模型」里的那一行（官方机器人、插件、
- *     个人飞书群用的同一份）。两格显示「跟随项目」与它此刻的值，点开去「项目与模型」改。
- *   - 选「对话」：任务放在机器人自己的对话目录，模型与权限就地改（这个平台自己的设置）。
- *   - 某个群或私聊要用别的模型，在下面的「群聊和私聊」里单独改。
- * 项目那一行没设权限时按完全访问跑，换进这样的项目前先确认。旧 preload 没有接口时只显示模型与权限。
- */
-
 import { ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -54,7 +42,6 @@ export function usePersonalChannelProject(channel: Channel) {
     return () => { cancelled = true; off?.(); };
   }, [channel]);
 
-  // 项目在「项目与模型」里换了模型时重读一次, 拿到它此刻解析出的模型。
   const refresh = useCallback(() => {
     void channelApi()?.getPersonalChannel?.({ channel }).then(setState).catch(() => {});
   }, [channel]);
@@ -77,7 +64,6 @@ export function usePersonalChannelProject(channel: Channel) {
   return { supported, state, project, pending, change, refresh };
 }
 
-/** 选了项目时「模型」「权限」两格：显示跟随的项目与它此刻的值，点开去「项目与模型」改。 */
 function FollowProjectField({ label, value, onOpen, settingId }: {
   label: string;
   value: string;
@@ -100,7 +86,6 @@ function FollowProjectField({ label, value, onOpen, settingId }: {
   );
 }
 
-/** 「新任务默认」卡：项目 / 模型 / 权限并排。 */
 export function ImBotDefaultsCard({ channel, appName, settingId }: {
   channel: Channel & ImDefaultSettingsChannel;
   appName: string;
@@ -143,7 +128,6 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
     ? [
         { value: DIALOGUE, label: t('settings.imBot.rows.projectDialogue') },
         ...state.projects.map((item) => ({ value: item.dir, label: item.name })),
-        // 选过的项目已不在侧栏: 显示出来让人看见并改掉, 任务此时落回对话目录。
         ...(state.projectDir && !project
           ? [{ value: state.projectDir, label: t('settings.imBot.rows.projectMissing'), disabled: true }]
           : []),
@@ -156,12 +140,11 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
     if (next === state.projectDir) return;
     if (next) {
       const name = state.projects.find((item) => item.dir === next)?.name ?? next;
-      // 选的时候现读一次那个项目的权限档(没填 = 完全访问, 同插件与官方机器人)。
       let mode: string | null = null;
       try {
         const { prefs } = await window.electronAPI.hookControl.getSharedProjectPrefs();
         mode = prefs.prefs.find((row) => row.workspace === name)?.permissionMode ?? null;
-      } catch { /* 读不到按最宽的档位提示 */ }
+      } catch { }
       if (!mode || mode === 'bypassPermissions') {
         const ok = await confirm({
           title: t('settings.imBot.rows.projectFullAccessTitle', { name }),
@@ -179,15 +162,12 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
     const key = `newChat.permissionSelector.modes.${projectPref?.agentKind === 'codex' ? 'codex' : 'claude-code'}.${mode}.label`;
     return i18n.exists(key) ? t(key) : mode;
   };
-  // 模型显示名字(与旁边的模型选择器一致), 目录里找不到时退回模型 ID。
   const modelName = (id: string) =>
     providers.flatMap((provider) => Object.values(provider.models ?? {}).flat()).find((model) => model?.id === id)?.name ?? id;
-  // 优先用主进程按「项目与模型」(含智能路由)此刻解析出的模型; 解析不出时退回那一行存的模型。
   const followedModel = state?.projectModel ?? projectPref?.model ?? null;
   const projectModel = !followedModel
     ? t('settings.imBot.rows.projectDefaultModel')
     : followedModel === PLUGIN_ENGINE_DEFAULT_MODEL ? t('newChat.pluginEngines.defaultModel') : modelName(followedModel);
-  // 「项目与模型」那一行没填权限时按完全访问跑(同插件与官方机器人), 如实显示。
   const projectPermission = permissionLabel(projectPref?.permissionMode || 'bypassPermissions');
 
   return (

@@ -5,8 +5,6 @@ import path from 'node:path';
 import { ConnectionPool, hostKeyFingerprint, hostKeyId } from '@cindy/maker-remote-ssh';
 import { createProfileHostKeyStore } from '../../remote-ssh/profileHostKeyStore.js';
 
-// #8403: isolate only transport/auth; execute the real directory, pool,
-// verifier and persisted synthetic store. No real SSH endpoint or user data.
 const sshTransport = vi.hoisted(() => ({
   presentedKey: Buffer.from('directory-synthetic-key'),
   connectCount: 0,
@@ -158,9 +156,6 @@ describe('list_machines directory', () => {
   });
 });
 
-// Unit, cindy-machines §3 / #8403. The existing directory tests stop at a fake
-// readSsh, so cannot detect trust creation after the outer disk precheck.
-// Minimal failure: remove the synthetic old entry between precheck and connect.
 it.each(['known', 'unknown', 'deleted', 'mismatch'] as const)(
   'keeps automatic trust read-only through the production connection pool: %s', async mode => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-8403-directory-'));
@@ -295,13 +290,11 @@ it.each(['rekey-mismatch', 'rekey-match', 'pin-deleted-after-precheck'] as const
     });
 
     try {
-      // Establish a real ready connection in the pool first (verifying initialKey against initialFp).
       sshTransport.connectCount = 0;
       await pool.connect('cindy-studio');
       expect(pool.get('cindy-studio')?.getStatus()).toBe('ready');
       expect(sshTransport.connectCount).toBe(1);
 
-      // Update the pinned fingerprint while the pool connection is still ready.
       if (mode === 'rekey-mismatch') {
         await store.pin(alias, rotatedFp, initialFp);
       } else if (mode === 'rekey-match') {

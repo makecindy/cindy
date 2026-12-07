@@ -13,39 +13,22 @@ import {
   toWorkdirRel,
 } from '@/session/chatPathCandidate';
 import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session/sessionLinks';
-// App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
 
-// 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
-// 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
-// 其余 token(链接、路径、代码、公式;图片除外,见 parseMarkedInlines)带 marks 标出外层
-// 强调,由渲染层叠加样式。拍平而不是做成树,分段、图集收集、长度估算等按单层列表遍历的
-// 逻辑都不用改。
 export type MobileMarkdownInlineMark = 'strong' | 'emphasis' | 'strikethrough';
 
 export type MobileMarkdownInline = (
   | { type: 'text'; text: string }
-  // bare:这条 link 是从正文纯文本里切出来的裸路径(matchBareFilePathLink),不是作者
-  // 手写的 `[label](url)`。渲染层据此决定点亮后是否套等宽 chip —— 裸路径的未点亮态是
-  // 普通正文,套等宽会让同一句里点亮/未点亮的路径在字体、底色、下划线三处齐变;作者
-  // 手写且 label 像文件名的仍保留 chip(那是作者的排版意图)。见 DESIGN.md §14.5。
-  // 与桌面 remarkLocalPathLinks 打的 data-bare-path 标记是同一件事的两端实现。
   | { type: 'link'; text: string; url: string; bare?: true; managedMediaKind?: 'video' }
   | { type: 'strong'; text: string }
   | { type: 'emphasis'; text: string }
   | { type: 'code'; text: string }
   | { type: 'strikethrough'; text: string }
-  // inline LaTeX 公式($...$ / $$...$$,text 为去定界符后的 LaTeX 源码)。
-  // 原生 Text 流渲染时经 latexToUnicodeApproximation 近似;WebView 面(文件
-  // 阅读器)可用 KaTeX 精确渲染。
   | { type: 'math'; text: string }
   | MobileMarkdownImageInline
 ) & { marks?: MobileMarkdownInlineMark[] };
 
-// 正文图片:来自 ![alt](url) 或模型常用的 raw HTML <img src="..." width="150">(见桌面端 remarkHtmlImages)。
-// Markdown 图片还可保留桌面本地/相对路径;会话渲染时再结合被控端 workdir
-// 转成 xdt-file 取件 URL。width/height 是可选的展示提示(像素)。
 export interface MobileMarkdownImageInline {
   type: 'image';
   alt: string;
@@ -66,14 +49,10 @@ export type MobileMarkdownBlock =
   | { type: 'list_item'; key: string; srcLine?: number; ordered: boolean; marker: string; depth?: number; checked?: boolean; inlines: MobileMarkdownInline[] }
   | { type: 'table'; key: string; srcLine?: number; header: MobileMarkdownInline[][]; rows: MobileMarkdownTableRow[] }
   | { type: 'mermaid'; key: string; srcLine?: number; text: string }
-  // display LaTeX 公式块($$ 围栏,text 为 LaTeX 源码)。渲染走 WebView KaTeX
-  // (仿 mermaid 块的形态),失败/离线降级显示源码。
   | { type: 'math'; key: string; srcLine?: number; text: string }
-  // ````carousel 围栏块:每页由 <!-- slide --> 分隔,可放图片或任意 markdown。
   | { type: 'carousel'; key: string; srcLine?: number; slides: MobileMarkdownBlock[][]; raw: string }
   | { type: 'code'; key: string; srcLine?: number; language?: string; text: string };
 
-/** Preserve the rendered grid when pasting a complete table into a spreadsheet. */
 export function mobileMarkdownTableToTsv(table: Extract<MobileMarkdownBlock, { type: 'table' }>): string {
   const rows = [table.header, ...table.rows.map(row => row.cells)];
   const columns = Math.max(...rows.map(row => row.length));
@@ -83,7 +62,6 @@ export function mobileMarkdownTableToTsv(table: Extract<MobileMarkdownBlock, { t
   ).join('\t')).join('\n');
 }
 
-/** Plain summaries share the message parser, keeping labels and omitting link destinations. */
 export function mobileMarkdownPreviewText(markdown: string): string {
   const inlineText = (inlines: MobileMarkdownInline[]) => inlines.map(inline => inline.type === 'image' ? inline.alt : inline.text).join('');
   const blockText = (block: MobileMarkdownBlock): string => {
@@ -96,28 +74,14 @@ export function mobileMarkdownPreviewText(markdown: string): string {
 }
 
 export interface ParseMobileMarkdownOptions {
-  /**
-   * 给每个块附上源码起始行 srcLine(0-based)。供文件阅读器「渲染态定位到源码行」
-   * 使用(块 key 里的行号语义不一:段落 key 用的是 flush 行 = 末行+1,不能当起始行用)。
-   * 默认关闭:聊天气泡路径不需要,且既有消费方/测试按无此字段的形状断言。
-   */
   srcLines?: boolean;
-  /** Internal offsets used when parsing an append-only suffix. */
   lineOffset?: number;
   blockIndexOffset?: number;
   charOffset?: number;
   sourceIsNormalized?: boolean;
-  /** List indentation context when parsing an append-only suffix. */
   listIndents?: readonly number[];
-  /** Previous committed parse, used only for immutable paragraph inline prefixes. */
   previous?: MobileMarkdownParseResult;
-  /** Internal recursion guard: carousel slides render nested carousels as code. */
   insideCarousel?: boolean;
-  /**
-   * Allow safe relative/local paths in raw HTML `<img>` tags (e.g. README
-   * `<img src="./docs/a.png">`). Enabled for Markdown document previews; off by
-   * default for chat inline parsing where bare HTML attributes stay literal.
-   */
   allowLocalHtmlImages?: boolean;
 }
 
@@ -127,11 +91,8 @@ export interface MobileMarkdownBlockRange {
 }
 
 export interface MobileMarkdownParseCheckpoint {
-  /** UTF-16 offset in the normalized source immediately after a safe boundary. */
   charOffset: number;
-  /** Global line index at the beginning of the suffix. */
   lineIndex: number;
-  /** Number of blocks already emitted at this boundary. */
   blockCount: number;
   listIndents?: readonly number[];
 }
@@ -153,12 +114,8 @@ interface ParagraphInlineSnapshot {
   stable: MobileMarkdownInline[];
 }
 
-// Owned by the caller's block lifetime, not a process-wide text cache.
 const paragraphInlineSnapshots = new WeakMap<MobileMarkdownBlock, ParagraphInlineSnapshot>();
 
-// Deliberately narrow: these atoms have no unresolved opener or context-sensitive
-// URL/path boundary. Only commit through whitespace after complete atoms. Other
-// syntax remains in the reparsed tail; do not split arbitrary Markdown by length.
 function safeParagraphInlineEnd(input: string, from: number): number {
   const atom = /(?:[\p{L}\p{N},，。;；、=+\-]+|\s+|\*\*[\p{L}\p{N} ,，。;；、=+\-]+\*\*|`[\p{L}\p{N} ,，。;；、=+\-]+`)/uy;
   let cursor = from;
@@ -221,23 +178,11 @@ export function parseMobileMarkdown(
   return parseMobileMarkdownDocument(input, options).blocks;
 }
 
-/**
- * Parse Markdown while retaining enough source metadata to reuse completed
- * blocks when a streaming message only grows at the end.
- *
- * The incremental path is deliberately conservative: it only starts after a
- * parser-safe blank-line boundary. If the source is edited in the middle, or
- * no safe checkpoint exists, callers get the normal full parse result.
- */
 export function parseMobileMarkdownDocument(
   input: string,
   options?: ParseMobileMarkdownOptions,
 ): MobileMarkdownParseResult {
   const withSrc = options?.srcLines === true;
-  // LaTeX 定界符归一化(\(...\) / \[...\] → $...$ / $$...$$,desktop/mobile 共用
-  // 实现)。srcLines 模式走保行数变体:单行 inline 照常转换(同行替换,不破坏
-  // 「块 srcLine ↔ 源码行」映射),会插行的 display 保持源码——与桌面端
-  // emitSourceLines 门控同一原则。
   const lineOffset = options?.lineOffset ?? 0;
   const blockIndexOffset = options?.blockIndexOffset ?? 0;
   const charOffset = options?.charOffset ?? 0;
@@ -279,9 +224,6 @@ export function parseMobileMarkdownDocument(
     endLineExclusive: number,
   ): void => {
     if (block.type !== 'list_item' && listIndents.length) {
-      // Child paragraphs, quotes and fences do not end their enclosing list.
-      // Keep only ancestors whose marker starts left of the block's content.
-      // A fence's body is literal text: its indentation cannot exit the list.
       const contextEnd = block.type === 'code' || block.type === 'mermaid' || block.type === 'math' || block.type === 'carousel'
         ? startLine + 1
         : endLineExclusive;
@@ -299,11 +241,7 @@ export function parseMobileMarkdownDocument(
   };
   let paragraph: string[] = [];
   let code: CodeFenceState | null = null;
-  // display math 围栏状态($$ 与 $$ 之间;与 code fence 一样跨行收集)。
   let math: { lines: string[]; start: number; openingLine?: string } | null = null;
-  // 跨块 HTML 注释状态:<!-- 与 --> 之间隔空行时会被拆成多个块,后续块自身没有注释标记,
-  // 必须把"仍在注释内"的状态带给 inline 解析,否则注释里的图片标记会被当正常图渲染(review 实捉)。
-  // 代码围栏内是字面代码,不参与注释状态推进。
   let inHtmlComment = false;
   let paragraphStartsInComment = false;
   let paragraphStart = 0;
@@ -396,9 +334,6 @@ export function parseMobileMarkdownDocument(
             ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
           });
         } else {
-          // 空围栏($$ 与 $$ 之间无内容):没有可渲染的公式,保持原文段落。
-          // 渲染层(math WebView)因此永远不需要「空公式」占位文案,规避
-          // 硬编码 UI 文案的 i18n 问题(规则 18,review 实捉)。
           paragraphStart = math.start;
           paragraphStartsInComment = false;
           paragraph = [math.openingLine ?? '$$', ...math.lines, line];
@@ -425,9 +360,6 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
-    // display math 块:$$ 围栏(normalizeMathDelimiters 已把 \[...\] 归一成此
-    // 形态;模型也会原生输出)。单行 $$x$$ 直接成块(不含内嵌 $$);
-    // 裸 $$ 或以 $$ 开头但未在同行闭合的行开围栏跨行收集。
     const mathTrimmed = line.trim();
     const singleLineMath = mathTrimmed.match(/^\$\$((?:(?!\$\$).)+)\$\$$/);
     if (singleLineMath && singleLineMath[1].trim()) {
@@ -452,9 +384,6 @@ export function parseMobileMarkdownDocument(
 
     if (!line.trim()) {
       flushParagraph(index);
-      // The final empty split segment after a trailing newline is not itself
-      // a terminated line yet; retaining a checkpoint for it would advance
-      // lineIndex one extra step on the next streaming append.
       if (!inHtmlComment && paragraph.length === 0 && index < lines.length - 1) {
         checkpoints.push({
           charOffset: lineEndOffset(index),
@@ -505,10 +434,6 @@ export function parseMobileMarkdownDocument(
     if (table) {
       flushParagraph(index);
       const tableStart = index;
-      // 注释状态按行推进:注释可能在表格中途开启/闭合(如某行含 <!--、后续行才有 -->),
-      // 每个数据行的单元格用该行行首的注释状态解析,不再沿用表头行状态近似(review 实捉)。
-      // 同一行内注释也可能跨单元格(| start <!-- | ![hidden] | --> |):每个 cell 以
-      // "行首状态 + 前序 cell 逐个推进"后的状态解析,不再整行共用行首状态(review 实捉)。
       const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean) => {
         let cellState = rowState;
         return cells.map((cell) => {
@@ -541,8 +466,6 @@ export function parseMobileMarkdownDocument(
     const list = line.match(/^(\s*)([-*]|\d+[.)])\s+(.+)$/);
     if (list) {
       flushParagraph(index);
-      // Use observed indentation levels rather than assuming two/four spaces:
-      // both conventions (and tab stops) must yield the same parent/sibling tree.
       const indent = leadingIndentColumns(list[1]);
       while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
       if (listIndents.at(-1) !== indent) listIndents.push(indent);
@@ -577,11 +500,6 @@ export function parseMobileMarkdownDocument(
     );
   }
   if (math) {
-    // 未闭合的 $$ 围栏(streaming 中途):不升级成 math 块——math 块渲染在
-    // WebView 里,source 随流式每 tick 变化会触发整页 reload,滚动/性能上
-    // 不可接受。按原文段落展示(含开围栏的 $$ 行),闭合后下一轮重解析自然
-    // 升级成 math 块——与 mermaid「fence 未闭合先当 code、闭合才进 WebView」
-    // 的口径一致。
     paragraphStart = math.start;
     paragraphStartsInComment = false;
     paragraph = math.openingLine !== undefined
@@ -601,17 +519,12 @@ export function parseMobileMarkdownDocument(
   };
 }
 
-// Message rows remount whenever a task reopens or a row scrolls back into the draw window
-// (production lists do not recycle rows). Settled bodies keep their text, so reuse their
-// parsed blocks process-wide instead of parsing the same Markdown on every mount. Parse
-// results are never mutated after creation; bounded by entries and source length.
 const PARSED_DOCUMENT_CACHE_MAX_ENTRIES = 400;
 const PARSED_DOCUMENT_CACHE_MAX_UTF16 = 600_000;
 const PARSED_DOCUMENT_MAX_ENTRY_UTF16 = 120_000;
 const parsedDocumentCache = new Map<string, MobileMarkdownParseResult>();
 let parsedDocumentCacheUtf16 = 0;
 
-/** A settled body's earlier parse result, or undefined. Refreshes its recency. */
 export function cachedMobileMarkdownDocument(input: string): MobileMarkdownParseResult | undefined {
   const cached = parsedDocumentCache.get(input);
   if (!cached) return undefined;
@@ -620,7 +533,6 @@ export function cachedMobileMarkdownDocument(input: string): MobileMarkdownParse
   return cached;
 }
 
-/** Keep a settled body's parse result for later mounts. Streaming text should not be stored. */
 export function rememberMobileMarkdownDocument(input: string, result: MobileMarkdownParseResult): void {
   if (input.length === 0 || input.length > PARSED_DOCUMENT_MAX_ENTRY_UTF16) return;
   const existing = parsedDocumentCache.get(input);
@@ -641,17 +553,11 @@ export function rememberMobileMarkdownDocument(input: string, result: MobileMark
   }
 }
 
-/** Account switch / sign-out and tests: drop every cached body. */
 export function clearMobileMarkdownDocumentCache(): void {
   parsedDocumentCache.clear();
   parsedDocumentCacheUtf16 = 0;
 }
 
-/**
- * Reparse only the suffix of an append-only Markdown stream when a previously
- * parsed document exposes a safe block boundary. Any non-append edit falls
- * back to the regular parser so callers retain the existing semantics.
- */
 export function parseMobileMarkdownIncremental(
   input: string,
   previous?: MobileMarkdownParseResult | null,
@@ -662,11 +568,6 @@ export function parseMobileMarkdownIncremental(
     return parseMobileMarkdownDocument(input);
   }
 
-  // normalizeMathDelimiters can resolve a delimiter that was incomplete in an
-  // earlier streaming flush. In that case the normalized prefix itself changes
-  // when new text closes `\\(` / `\\[`, so reusing blocks from the old result
-  // would preserve stale inline semantics. Complete escaped math pairs are
-  // stable and do not need to disable incremental parsing.
   if (hasUnclosedEscapedMathDelimiter(previous.source)
     || hasUnclosedEscapedMathDelimiter(normalizedInput)) {
     return parseMobileMarkdownDocument(input);
@@ -678,10 +579,6 @@ export function parseMobileMarkdownIncremental(
       candidate.charOffset > 0
       && candidate.charOffset <= previous.source.length
       && candidate.blockCount <= previous.blocks.length
-      // A checkpoint at EOF without a trailing newline points into the last
-      // line. An append that does not begin with a newline mutates that line,
-      // so this checkpoint is no longer safe to reuse (an earlier checkpoint,
-      // if any, may still be selected by the reverse scan).
       && !(
         candidate.charOffset === previous.source.length
         && !previous.source.endsWith('\n')
@@ -693,10 +590,6 @@ export function parseMobileMarkdownIncremental(
 
   let suffixCharOffset = checkpoint.charOffset;
   let suffix = normalizedInput.slice(suffixCharOffset);
-  // A checkpoint after a line's final character points at the next logical
-  // line. If the old source did not already contain that line terminator, the
-  // first appended newline is only the separator and must not create an extra
-  // empty line in the suffix parser.
   if (
     checkpoint.charOffset === previous.source.length
     && !previous.source.endsWith('\n')
@@ -748,7 +641,6 @@ function hasUnclosedEscapedMathDelimiter(source: string): boolean {
   return openParen > closeParen || openBracket > closeBracket;
 }
 
-/** display math 块构造:text 存去围栏后的 LaTeX 源码(trim 掉围栏内缘空白)。 */
 function buildMathBlock(
   text: string,
   startLine: number,
@@ -764,8 +656,6 @@ function buildMathBlock(
   };
 }
 
-// 收集正文里的全部图片 inline(段落/标题/引用/列表 + 表格单元格),供会话图集(全屏查看器横滑翻页)使用。
-// 先用廉价正则短路:绝大多数消息不含图片,不为它们付整段 Markdown 解析的开销(gallery 收集跑在列表 useMemo 热路径)。
 const MARKDOWN_IMAGE_HINT_RE = /!\[|<img/i;
 
 export function collectMobileMarkdownImages(
@@ -806,14 +696,6 @@ export function collectMobileMarkdownImages(
   return images;
 }
 
-/**
- * Markdown 图片地址 → 手机可消费地址。本地相对路径必须在消费点结合被控端
- * workdir 解析,再复用既有 xdt-file/media:fetch 链路;不让手机尝试读取 file://。
- * 原始路径只在这里解包一次,避免空格、%20 与字面百分号被二次编码。cacheKey
- * 用消息身份区分同一路径的后续引用,让手机端按 URL 缓存的 resolver 不复用旧图。
- * SSH 会话额外携带 sessionId + remoteHostId + workdir；被控端必须按 sessionId
- * 反查可信 SSH 上下文后再走 file-service，绝不能只信 Markdown URL 里的路径边界。
- */
 export function mobileMarkdownImageUrlForWorkdir(
   url: string,
   workdir?: string,
@@ -827,11 +709,9 @@ export function mobileMarkdownImageUrlForWorkdir(
     try {
       const parsed = new URL(normalized);
       if (!parsed.searchParams.get('path')) return null;
-      // 旧 cache key 同样来自 Markdown，不得影响当前消息的资源身份；统一在上下文后重建。
       parsed.searchParams.delete('v');
       if (remoteHostId) {
         if (!workdir || !sessionId) return null;
-        // 必须覆盖而非 append：Markdown 来源不可信，旧参数不得选择其它 SSH 会话/host/workdir。
         parsed.searchParams.delete('sessionId');
         parsed.searchParams.delete('remoteHostId');
         parsed.searchParams.delete('workdir');
@@ -839,7 +719,6 @@ export function mobileMarkdownImageUrlForWorkdir(
         parsed.searchParams.set('remoteHostId', remoteHostId);
         parsed.searchParams.set('workdir', workdir);
       } else {
-        // 本地会话同样不能信任 Markdown 自带的 SSH context，否则会把本机取件导向任意 SSH host。
         parsed.searchParams.delete('sessionId');
         parsed.searchParams.delete('remoteHostId');
         parsed.searchParams.delete('workdir');
@@ -861,8 +740,6 @@ export function mobileMarkdownImageUrlForWorkdir(
   return `${base}${sshContext}${version}`;
 }
 
-/** Automatic previews must not upload arbitrary model-named files. Explicit
- * clicks keep the existing viewer path; the Host enforces baseDir after realpath. */
 export function mobileMarkdownManagedImagePreviewUrl(
   url: string, workdir?: string, cacheKey?: string, remoteHostId?: string, sessionId?: string,
 ): string | null {
@@ -873,21 +750,11 @@ export function mobileMarkdownManagedImagePreviewUrl(
   const parsed = new URL(resolved);
   const file = parsed.searchParams.get('path');
   if (!file || toWorkdirRel(workdir, file) === null) return null;
-  // Do not trust baseDir supplied in Markdown (including duplicate parameters).
   parsed.searchParams.delete('baseDir');
   parsed.searchParams.set('baseDir', workdir);
   return parsed.toString();
 }
 
-// 流式(native)路径下正文图片的缩略图尺寸:默认宽 150,宽高都封顶 220。有声明宽高时按比例
-// 换算,但换算结果同样封顶——width/height 只过了「1-4 位纯数字」白名单,height="9999" 这类
-// 极端比例若不封顶会在流式阶段渲染出近万像素高的图,撑爆气泡(review P2)。
-/**
- * 可跨段选择的「文本运行组」分组:把连续的纯文本块(段落 / 标题 / 列表项,且不含直连内联图)
- * 合并为一个 text_run —— 渲染层将整个 run 塞进同一个原生文本视图(iOS UITextView / Android Text),
- * 原生选择即可横跨这些块。代码块 / 表格 / mermaid / 引用 / 含直连图的块保持独立(single),
- * 它们承载非文本结构(横向滚动 / 边框 / 内嵌 View),不能进原生文本树,选择也天然止步于此。
- */
 export type MobileMarkdownTextRunBlock =
   Extract<MobileMarkdownBlock, { type: 'paragraph' | 'heading' | 'list_item' }>
   & { textRunContinuation?: boolean };
@@ -897,16 +764,9 @@ export type MobileMarkdownBlockGroup =
   | { type: 'single'; key: string; block: MobileMarkdownBlock };
 
 export interface MobileMarkdownTextRunGroupingOptions {
-  /** Only actual native image previews break text selection; text chips do not. */
   imageRendersPreview?: (image: MobileMarkdownImageInline) => boolean;
-  /**
-   * Upper bound for one selectable native text view. Undefined keeps the
-   * historical "merge until a non-text block" behavior.
-   */
   maxTextRunBlocks?: number;
-  /** Same guard by rendered inline text length, measured in JS UTF-16 units. */
   maxTextRunUtf16Length?: number;
-  /** Same guard by the number of inline fragments rendered as nested native text spans. */
   maxTextRunInlineFragments?: number;
 }
 
@@ -981,7 +841,6 @@ function isTextRunBlock(
   if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') {
     return false;
   }
-  // Only image previews embed Views; fallback text chips remain selectable.
   return !block.inlines.some(
     (inline) => inline.type === 'image' && imageRendersPreview(inline),
   );
@@ -1107,7 +966,6 @@ function mobileMarkdownTextRunBlockPrefixLength(block: MobileMarkdownTextRunBloc
   return mobileMarkdownListMarkerText(block).length;
 }
 
-/** Exact visible prefix shared by native rendering and UTF-16 run budgets. */
 export function mobileMarkdownListMarkerText(block: Extract<MobileMarkdownBlock, { type: 'list_item' }>): string {
   const depth = block.depth ?? 0;
   const marker = typeof block.checked === 'boolean' ? (block.checked ? '☑' : '☐')
@@ -1180,7 +1038,6 @@ export function mobileMarkdownInlineImageSize(inline: MobileMarkdownImageInline)
   return { width, height };
 }
 
-// 图片查看器标题:优先 alt,否则取 URL 文件名(尽量解码),兜底「图片」。
 export function mobileMarkdownImageTitle(url: string, alt?: string): string {
   const trimmedAlt = alt?.trim();
   if (trimmedAlt) return trimmedAlt;
@@ -1360,7 +1217,6 @@ function parseInlines(
   return out.length > 0 ? out : [{ type: 'text', text: input }];
 }
 
-/** 该 inline 是否呈现为某种强调:自身就是该类型,或被外层同类强调包裹(marks)。样式消费方统一用它判断。 */
 export function mobileMarkdownInlineHasMark(inline: MobileMarkdownInline, mark: MobileMarkdownInlineMark): boolean {
   return inline.type === mark || inline.marks?.includes(mark) === true;
 }
@@ -1371,10 +1227,6 @@ function isMarkedInline(
   return inline.type === 'strong' || inline.type === 'emphasis' || inline.type === 'strikethrough';
 }
 
-// 强调内容再解析一遍并拍平(见 MobileMarkdownInlineMark 的说明)。内层文本严格短于外层,
-// 递归必然收敛;强调起点在 HTML 注释里时内层也按注释内处理,注释里的裸路径不会被点亮。
-// 强调里的图片保持原文:GitHub review 常见 `**<sub>![P2 Badge](…)</sub> 标题**`,渲染成
-// 图片预览会把小徽章撑成大图并打断可选中的正文;原文仍整段占位,`[alt](url)` 不会被当成链接。
 function parseMarkedInlines(
   mark: MobileMarkdownInlineMark,
   text: string,
@@ -1390,16 +1242,11 @@ function parseMarkedInlines(
   ));
 }
 
-/** Mobile 只把 `~~` 当删除线，单个 `~` 是普通字符，不能当 URL 包裹标记。 */
 function mobileMarkdownWrapMarker(prefix: string): string | null {
   const marker = markdownWrapMarkerFromPrefix(prefix);
   return marker === '~' ? null : marker;
 }
 
-// A context lives only for this immutable paragraph/recursive emphasis body.
-// Image guards inspect the whole paragraph, not the remaining suffix: a later
-// disallowed HTML tag must still suppress an earlier image. Prepare those masks
-// lazily once rather than copying/scanning the paragraph for every inline token.
 function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false) {
   let probe: string | undefined;
   let imagesAllowed: boolean | undefined;
@@ -1430,8 +1277,6 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       return localPathLink;
     },
     nextBareUrl: (from: number) => {
-      // parseInlines advances monotonically. Reuse only this paragraph's pending
-      // candidate (including a miss), never a token whose start was consumed.
       if (bareUrl === undefined || (bareUrl !== null && bareUrl.index < from)) {
         bareUrl = matchBareUrl(input, from);
       }
@@ -1455,37 +1300,12 @@ function findNextInlineToken(
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   context.search.begin();
   const candidates = [
-    // 图片要放在 link / 裸 URL 之前:![alt](url) 的 "[alt](url)" 子串会被 link 规则命中,
-    // 靠 image 的起点(`!`)更靠前在排序里胜出,这里的顺序只是可读性上的强调。
     context.search.next('MarkdownImage', from, () => matchMarkdownImage(input, from, context)),
     context.search.next('HtmlImage', from, () => matchHtmlImage(input, from, context)),
-    // 链接语法:http(s) 之外放行 Cindy 深链(双 scheme:cindy 主 + xdt-maker
-    // 兼容存量消息)session|project/(session 渲染成会话 chip;project 在
-    // renderInline 里显示 label 纯文本,不落 Linking.openURL——桌面端粘贴
-    // chip 化后会按 [标题](深链) 发送,不 tokenize 会把整段渲染成原始
-    // markdown 源码,review P1)。cindy-media 只收字节仓严格地址中的视频
-    // 后缀;由 managedMediaKind 让渲染层走既有媒体查看器/远端取件,绝不把
-    // 私有 scheme 交给 Linking.openURL。
-    // label 采用 CommonMark 方括号平衡回扫(支持 `[\[Schedule\] 标题](url)` /
-    // `[[WIP] 标题](url)` 等转义或嵌套方括号,并在展示前反转义 `\[` / `\]`)。
     context.nextLink(from),
-    // 本地路径链接:[README.md](/abs/path/README.md:17) 这类模型高频输出形态。
-    // URL 经 classifyChatPathLinkTarget 判形状(http/session 之外的路径形态才收),
-    // 渲染层再经被控端 stat 决定点亮 chip 还是保持纯文本标签。
     context.nextLocalPathLink(from),
-    // 正文纯文本里裸写的本地路径(`见 src/App.tsx 第 20 行`、`改的是 C:\proj\a.ts`):
-    // 模型高频形态,桌面端由 remarkLocalPathLinks 切成 link 节点,这里补齐同一入口。
-    // 产出 link inline 后与 `[label](path)` 形态共用 LinkPathChipSpan → 远端 stat →
-    // 点亮 chip / 保持纯文本。
     context.search.next('BareFilePathLink', from, () => matchBareFilePathLink(input, from, context)),
     matchRegex(input, from, /`([^`]+)`/g, (match) => ({ type: 'code' as const, text: match[1] }), undefined, context.search.exec),
-    // inline math:$$x$$(双 dollar 行内形态)与 $x$。候选按起点排序,公式起点
-    // 的 $ 早于公式体内的 * / _,强调规则不会拆走公式内容。单 dollar 采用
-    // Pandoc 风格紧贴规则:内容首尾必须非空白、闭合 $ 后不能紧跟数字——
-    // 「$5 和 $10」这类货币文本不会误判成公式。`\$` 转义与 $$ 的首个 $ 由
-    // 前缀组排除(prefixGroupIndex 语义同 emphasis matcher)。内容里排除反
-    // 引号:合法 LaTeX 不含 backtick,而放行它会让「$10 …;`$HOME`」这类
-    // 货币 + code span 文本被跨 code 边界配对成公式(模拟器实测误伤)。
     matchRegex(input, from, /\$\$([^$`\n]+?)\$\$/g, (match) => ({
       type: 'math' as const,
       text: match[1].trim(),
@@ -1505,21 +1325,12 @@ function findNextInlineToken(
       type: 'emphasis' as const,
       text: match[2],
     }), 1, context.search.exec),
-    // 裸链接:http(s) 走共享 BARE_HTTP_URL_RE_SOURCE + clipBareHttpAutolink
-    // （CJK/全角标点/包裹括号/尾部句读同一套）；会话/项目深链仍是。project
-    // 白名单与桌面 PROJECT_DEEP_LINK_RE_SOURCE 同口径,含尾部负向前瞻
-    // (白名单 ∪ `'(`):旧编码产出的链接可能含裸 `'` `(`,白名单在此截断
-    // 会得到指错项目的前缀匹配——匹配终止处紧跟 `'` / `(` 时整段拒绝;
-    // 前瞻并入白名单字符本身,回溯出的短前缀必败,等效原子组(与桌面注释
-    // 同一推导,review P2)。
     context.nextBareUrl(from),
   ].filter((item): item is { index: number; end: number; inline: MobileMarkdownInline } => !!item);
   if (candidates.length === 0) return null;
   return candidates.sort((a, b) => a.index - b.index || a.end - b.end)[0];
 }
 
-// This regex has no consumed prefix group: starting anywhere before its next
-// match yields the same URL and normalization against the immutable full input.
 function matchBareUrl(input: string, from: number) {
   const raw = matchRegex(
     input,
@@ -1542,24 +1353,12 @@ function matchBareUrl(input: string, from: number) {
       return { type: 'link' as const, text: href, url: href };
     },
   );
-  // 剥掉的尾部句读要留在正文里:matchRegex 的 end 按未剥原文推进,而
-  // project 白名单含 `.`(`!` 同理),`…%2Frepo.` 的句号会被吞掉不再
-  // 渲染(review P2;session / http 形态靠正则末字符排除句读,此处
-  // 天然 no-op)。end 收缩到剥后长度,句读作为 text 回流。
   if (raw && raw.inline.type === 'link') {
     return { ...raw, end: raw.index + raw.inline.url.length };
   }
   return raw;
 }
 
-/**
- * 一次性前向 O(n) 计算段落内每个未转义 `]` 对应的配对 `[` 下标(不跨行,
- * 跳过反斜杠转义 `\[` / `\]` 与 inline code span `` `...` `` 内的括号)。
- * 供 `matchMarkdownLink` 与 `matchLocalPathLink` 共用:
- * - 查找任意 `](` 的标签起点均为 O(1),杜绝重复回扫导致平方级耗时;
- * - 行内代码内的方括号(如 ``[`arr[0`](https://example.com)``)不污染括号栈,
- *   避免外层链接被拆开。
- */
 function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
   const map = new Map<number, number>();
   const codeEnds = new Map<number, number>();
@@ -1611,21 +1410,21 @@ function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
       continue;
     }
     const ch = input.charCodeAt(i);
-    if (ch === 92 /* \\ */) {
+    if (ch === 92 ) {
       i += 2;
       continue;
     }
-    if (ch === 10 /* \n */) {
+    if (ch === 10 ) {
       stack.length = 0;
       i += 1;
       continue;
     }
-    if (ch === 91 /* [ */) {
+    if (ch === 91 ) {
       stack.push(i);
       i += 1;
       continue;
     }
-    if (ch === 93 /* ] */) {
+    if (ch === 93 ) {
       const openIdx = stack.pop();
       if (openIdx !== undefined) {
         map.set(i, openIdx);
@@ -1670,31 +1469,17 @@ function matchMarkdownLink(
   return null;
 }
 
-// 本地路径链接 matcher:通用 [text](url) 形态逐个 exec,URL 过
-// classifyChatPathLinkTarget 形状门(http(s) / 会话深链 / mailto 等 scheme 不收,
-// 那些归原有 matcher);`![alt](url)` 是图片语法,前置 `!` 时跳过——图片 matcher
-// 不收本地路径 URL(MARKDOWN_IMAGE_RE 只认 http/xdt 系),该形态维持字面文本现状。
-//
-// destination 与本地图片同一套口径(LOCAL_MARKDOWN_IMAGE_RE + parseLocalMarkdownDestination):
-// 允许裸空格路径、`<...>` 包裹、以及 CommonMark 的**可选 title**(`[源码](src/a.ts "实现")`)。
-// 原先 destination 卡在 `[^)\s]+`,带 title 的链接整段不匹配 → 退回字面文本;而裸路径
-// matcher 会从括号里命中 `src/a.ts`,把它切成「字面 `[源码](` + 可点路径 + 字面 ` "实现")`」
-// 三段(PR #1144 review 实捉)。补上 title 支持后整段正常成链,裸路径 matcher 因起点
-// index 更靠后而天然让位。
 function matchLocalPathLink(
   input: string,
   from: number,
   getLabelStarts: () => Map<number, number>,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   if (input.indexOf('](', from) === -1 || input.indexOf('[', from) === -1) return null;
-  // 正则每次调用新建:g 标志的 lastIndex 是可变状态,模块级共享在提前 return /
-  // 未过重置路径时会漏匹配(bot review 实捉);同文件其它 matcher 也是每调用新建字面量。
   const closeRe = /\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
   closeRe.lastIndex = from;
   let labelStarts: Map<number, number> | null = null;
   let match: RegExpExecArray | null;
   while ((match = closeRe.exec(input)) !== null) {
-    // 先判目标是否为本地路径,排除 http(s)/深链等不支持的目标,再 O(1) 查预计算的括号表
     const url = parseLocalMarkdownDestination(match[1]);
     if (!url || !classifyChatPathLinkTarget(url)) continue;
     const closeIdx = match.index;
@@ -1714,29 +1499,13 @@ function matchLocalPathLink(
   return null;
 }
 
-// 正文纯文本裸路径 matcher(桌面 remarkLocalPathLinks 的分词层对等物)。词法判定在
-// chatPathCandidate.findBareFilePathMatch 里(含「必须带分隔符」的严判与廉价短路),
-// 这里只负责两件事:注释内压制、包装成 link inline。
-//
-// **不需要为「别抢走包裹语法」做特判**:`[图](/a.png)` / `![图](/a.png)` /
-// `` `src/a.ts` `` / `https://x.com/a/b.png` 这些形态里,包裹语法候选的起点 index 都
-// 严格小于其内部路径的 index,findNextInlineToken 既有的 index 升序排序天然让它们胜出。
-// 反过来,未闭合的反引号(`` `src/a.ts `` 流式中途)不构成 code span,此时裸路径照常
-// 命中——与桌面 remark 同口径(remark 也不会把它当 inlineCode)。
 function matchBareFilePathLink(
   input: string,
   from: number,
   context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
-  // 廉价短路:绝大多数消息段既不含 `<!--`、也不在跨块注释里,不为它们付
-  // blankCodeSpans + blankEscapedAngles 两趟整串拷贝的开销(本函数在渲染热路径上
-  // 逐 token 调用;同 HTML_IMG_HINT_RE / MARKDOWN_IMAGE_HINT_RE 的套路)。
   const { needsCommentCheck, startsInsideHtmlComment } = context;
   let cursor = from;
-  // 注释 span 定位与 matchHtmlImage / matchMarkdownImage 同口径:在 code-span 与转义
-  // `<` 空白填充(偏移保持)的副本上判定,行内代码里的字面 `<!--` 不把后文毒化成
-  // 「注释内」。命中在注释里的跳过(桌面侧注释是 html 节点、插件根本看不到,压制
-  // 才是同口径),注释外的照常识别。
   for (;;) {
     const match = findBareFilePathMatch(input, cursor, context.search.exec);
     if (!match) return null;
@@ -1746,8 +1515,6 @@ function matchBareFilePathLink(
         continue;
       }
     }
-    // 标签标记内部(属性值等)跳过:命中会拆坏标签结构。元素内容不挡 —— 与既有
-    // strong / inlineCode / 裸 URL matcher 同口径(见 isInsideHtmlTagMarkup 的说明)。
     if (isInsideHtmlTagMarkup(input, match.index)) {
       cursor = match.end;
       continue;
@@ -1755,8 +1522,6 @@ function matchBareFilePathLink(
     return {
       index: match.index,
       end: match.end,
-      // 裸形态没有独立 label,显示文本就是路径原文(桌面切出的 link 节点同样以
-      // 路径原文作 children)。bare 标记供渲染层区分来源(见 MobileMarkdownInline)。
       inline: { type: 'link', text: match.value, url: match.value, bare: true },
     };
   }
@@ -1781,42 +1546,18 @@ function matchRegex(
   };
 }
 
-// raw HTML <img> → image inline 的安全转换(对齐桌面端 remarkHtmlImages 的口径):
-// 只识别单个自闭合/未闭合的 <img> 标签,src 必须是 http(s),width/height 只接受 1-4 位纯数字。
-// 其它任意 HTML(嵌套标签、事件属性、非 http src)不转换,保持现状按纯文本展示。
-// img 标签名必须"恰好是 img":后面紧跟空白、"/" 或 ">"。\b 会把 -/./: 当边界,
-// <img-wrapper src=...> 这类自定义元素会被误当 img 解析出 src(review 实捉)。
 const HTML_IMG_TAG_RE = /<img(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'])*\/?>/gi;
 const HTML_IMG_ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const SAFE_IMAGE_DIMENSION_RE = /^\d{1,4}$/;
-// 安全图片协议:http(s) + xdt-image/xdt-file(MCP Jira/Confluence 等合同会在 Markdown 里内嵌
-// ![](xdt-image://...);xdt 系经 remote-media resolver 取图,非直连预览)+ cindy-media
-// (媒体总仓迁移后生成图的新地址形态,同走 resolver)。⚠️ 不含桌面端的
-// cindy-remote-media://:它不在手机 resolver 门(isPayloadDesktopLocalMediaUrl)内,点开必失败,
-// 收进来只会产出死图(review 实捉),留作字面文本更诚实。
 const SAFE_IMAGE_SRC_RE = /^(?:https?|xdt-image|xdt-file|cindy-media):\/\//i;
 
-// 图片 URL 是否可直连预览(WebView/RN Image 直接加载):http(s) 可以;xdt 系 scheme 需要经
-// device-link resolver 换成可下载地址,渲染层按占位 chip 展示、点开后由查看器完成解析。
 export function isMobileMarkdownImageDirectUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
-// 「只转独立单个 img」:整个 inline 段(段落/表格单元格/列表项)里只要出现任何非 img 的
-// HTML 标签(<div>...</div> / <a>...</a> / </span> 等,含有文字夹在中间的包裹形态),该段的
-// <img> 一律不转换,整段保持纯文本——对齐桌面端「嵌套/任意 HTML 留字面」的口径。
-// 标签名字符集放宽到 \w 与 "."(<foo_bar> / <x.y> 这类 tag-like 包裹同样拒转,review 实捉绕过),
-// 并支持命名空间段(<svg:svg>);标签名后必须紧跟空白、"/>" 或 ">",而 <https://example.com>
-// 尖括号 URL 的 ":" 后是 "/",各分支都不命中,不会误判。
 const NON_IMG_HTML_TAG_RE = /<\/?(?!img[\s/>])[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s[^<>]*)?\/?>/i;
-// 廉价短路:findNextInlineToken 对每个 token 都会调本函数,绝大多数消息段不含 <img,
-// 不为它们付整串 replace 拷贝 + 两个拒转正则的开销(与 collectMobileMarkdownImages 的 hint 同套路)。
 const HTML_IMG_HINT_RE = /<img/i;
 
-// 跨块注释状态推进:按 <!-- / --> 出现顺序逐行配对(供 parseMobileMarkdown 携带跨段落状态)。
-// 与 inline matcher 同口径,标记检测在 code-span 空白填充的副本上做:文档文本里的字面 `<!--`
-// 不能把状态卡在"注释内"、吞掉后续段落的图片(review 实捉)。取舍:注释内部文本里的反引号
-// 本无 code-span 语义,填充可能漏掉恰好被反引号夹住的 -->,该形态远罕于字面 `<!--` 的文档场景。
 function advanceHtmlCommentState(line: string, inComment: boolean): boolean {
   const scan = blankCodeSpans(line);
   let pos = 0;
@@ -1837,33 +1578,22 @@ function advanceHtmlCommentState(line: string, inComment: boolean): boolean {
   return state;
 }
 
-// code span 以等长空白填充(偏移保持):`<div>` / `<!--` 这类行内代码里的字面标记是代码文本、
-// 不是任意 HTML,不参与拒转判定;等长填充让注释 span 的位置与原串上的匹配位置对齐。
 function blankCodeSpans(input: string): string {
   return input.replace(/`[^`]*`/g, (span) => ' '.repeat(span.length));
 }
 
-// 无害行内标签白名单:<br> / <b> / <sub> 等格式类 void/inline 元素常被模型夹在正文里,
-// 桌面端 skipHtml 逐节点丢弃它们、同段并列的 ![]() 仍独立渲染;移动端若因此整段拒转会把
-// 本该显示的图误杀(review 实捉)。拒转判定前把它们等长空白填充(偏移保持)。
-// 不含 <a>(可包裹语义)与 <span>/<div> 等容器标签——包裹形态仍按「任意 HTML」整段拒转。
-// 标签名后必须紧跟空白、"/" 或 ">":\b 会让 <b-card> / <br-wrapper> 这类自定义包裹蒙混过关(review 实捉)。
 const BENIGN_INLINE_TAG_RE = /<\/?(?:br|hr|b|i|em|strong|u|s|del|ins|sub|sup|small|mark|abbr|wbr)(?=[\s/>])[^<>]*\/?>/gi;
 
 function blankBenignInlineTags(input: string): string {
   return input.replace(BENIGN_INLINE_TAG_RE, (tag) => ' '.repeat(tag.length));
 }
 
-// CommonMark 反斜杠转义:标记(![ 或 <)前有奇数个连续反斜杠即为字面转义,不作图片解析;
-// 偶数个转义的是反斜杠本身,照常解析。
 function isBackslashEscaped(input: string, index: number): boolean {
   let backslashes = 0;
   for (let probe = index - 1; probe >= 0 && input[probe] === '\\'; probe -= 1) backslashes += 1;
   return backslashes % 2 === 1;
 }
 
-// 守卫副本里把反斜杠转义的 "<" 空白化(偏移保持):\<div> 是 CommonMark 字面文本,
-// 不是 raw HTML,不应触发整段拒转或开启注释 span(review 实捉)。
 function blankEscapedAngles(input: string): string {
   let out = '';
   for (let cursor = 0; cursor < input.length; cursor += 1) {
@@ -1872,13 +1602,10 @@ function blankEscapedAngles(input: string): string {
   return out;
 }
 
-// 注释 span 以等长空白填充(偏移保持):注释里的内容(含 <div> 等标签)只影响注释内的匹配,
-// 不能触发整段拒转把注释外的合法图片一起隐藏(review 实捉);未闭合注释延伸到段尾。
 function blankHtmlComments(input: string, startsInsideHtmlComment = false): string {
   let out = '';
   let cursor = 0;
   if (startsInsideHtmlComment) {
-    // 段起点仍在上一块开启的注释里:开头到首个 -->(不存在则整段)都是注释内容。
     const close = input.indexOf('-->');
     const end = close === -1 ? input.length : close + 3;
     out += ' '.repeat(end);
@@ -1898,8 +1625,6 @@ function blankHtmlComments(input: string, startsInsideHtmlComment = false): stri
   return out;
 }
 
-// doctype(<!DOCTYPE)/处理指令(<?xml)等非注释、非元素标记:出现即整段拒转(同「任意 HTML」)。
-// 注释(<!--)单独按 span 处理(拒转判定前已被 blankHtmlComments 填充,不落入本正则)。
 const NON_COMMENT_MARKUP_RE = /<!(?!--)|<\?/;
 
 function matchHtmlImage(
@@ -1908,17 +1633,12 @@ function matchHtmlImage(
   context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   if (!context.hasHtmlImage || !context.allowsImages()) return null;
-  // codeBlanked 保留注释原文供 span 定位;guarded 再把注释也填充掉,拒转判定只看注释外的标记。
-  // startsInsideHtmlComment: 段起点仍在上一块开启的注释里(<!-- 与 --> 之间隔空行被拆块),
-  // 开头到首个 --> 同样按注释处理。
   const codeBlanked = context.commentProbe();
   const { startsInsideHtmlComment } = context;
   HTML_IMG_TAG_RE.lastIndex = from;
   let match: RegExpExecArray | null;
   while ((match = context.search.exec(HTML_IMG_TAG_RE)) !== null) {
-    // 注释里的 <img> 是被注释掉的内容,跳过;注释外的照常转换。
     if (isInsideHtmlComment(codeBlanked, match.index, startsInsideHtmlComment)) continue;
-    // \<img ...> 转义的 < 使标签保持字面(与 Markdown 图片路径同口径,review 实捉)。
     if (isBackslashEscaped(input, match.index)) continue;
     const inline = parseHtmlImgTag(match[0], context.allowLocalHtmlImages);
     if (inline) {
@@ -1982,40 +1702,15 @@ function parseHtmlImgTag(tag: string, allowLocalHtmlImages = false): MobileMarkd
   return inline;
 }
 
-// 协议归一为小写(RFC 3986 scheme 大小写不敏感):下游 bridge 校验、图集匹配、
-// 共享的 previewable 判断(isPayloadDirectPreviewableUrl 大小写敏感 startsWith)都按小写协议工作。
 function normalizeImageUrlScheme(url: string): string {
   return url.replace(/^(https?|xdt-image|xdt-file|cindy-media):\/\//i, (matched) => matched.toLowerCase());
 }
 
-// Markdown 图片 ![alt](url):协议白名单与 HTML <img> 同一口径(SAFE_IMAGE_SRC_RE),大小写不敏感。
-// URL 由 ")" 定界,支持一层平衡括号(![x](https://e.com/shot(1).png),CommonMark 语义);
-// 不做尾部标点裁剪——那是裸 URL 场景的规则,这里边界已由定界符明确。
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(((?:https?|xdt-image|xdt-file|cindy-media):\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi;
-// 本地图片目标允许空格(模型常直接输出 `![图](docs/a b.png)`),但只在路径
-// classifier 通过时接纳,不会把 javascript/mailto 等任意 scheme 变成图片。
-// 尖括号是 CommonMark 对含空格 destination 的无歧义写法,产出的 url 去掉括号。
 const LOCAL_MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
 
-/**
- * 本地 Markdown destination → 路径。保留模型常输出的裸空格路径，
- * 只剥离由空白分隔、位于末尾的标准可选 title（双引号 / 单引号 / 括号）。
- *
- * 图片（`![alt](dest "title")`）与链接（`[label](dest "title")`）共用这一套口径，
- * 两处的 destination 语法在 CommonMark 里本就相同；分开实现过一次，结果链接侧漏了
- * title 支持（PR #1144 review 实捉）。
- */
 function parseLocalMarkdownDestination(raw: string): string {
   let destination = raw.trim();
-  // ⚠️ 引号内的字符类**必须排除反斜杠**(`[^\n\\]` 而不是 `[^\n]`)。写成 `[^\n]` 时它与
-  // `\\.` 两个分支在反斜杠上重叠 —— 一个 `\` 既能被 `[^\n]` 当 1 个字符吃、也能作为
-  // `\\.` 的开头吃 2 个,于是一串反斜杠有 Fib(n) 种切法;引号未闭合时末尾的 `\2$` 必然
-  // 失配,回溯会把所有切法枚举一遍,时间指数增长(实测:26 个反斜杠 8ms、34 个 75ms、
-  // 38 个 518ms、42 个 3575ms,每 +4 慢约 7 倍)。触发面就是聊天正文里一条
-  // `[x](a "\\\\…`,而本函数在渲染热路径上(图片与链接共用),手机端会冻住整个 JS 线程。
-  // 两个分支互斥后即为线性(实测同样输入恒 0ms)。回归用例见 messageMarkdown.test.ts
-  // 「title 剥离不得灾难性回溯」。(PR #1144 review 实捉;本 PR 把链接 destination 也接进
-  // 本函数,阅读器 buildSelectableMarkdownHtml 同样走这条,所以接触面比原来的图片更广。)
   const quotedTitle = destination.match(/^(.*\S)[ \t]+(["'])(?:[^\n\\]|\\.)*\2$/);
   const parenthesizedTitle = destination.match(/^(.*\S)[ \t]+\([^()\n]*\)$/);
   destination = (quotedTitle?.[1] ?? parenthesizedTitle?.[1] ?? destination).trim();
@@ -2025,24 +1720,6 @@ function parseLocalMarkdownDestination(raw: string): string {
   return destination;
 }
 
-// HTML 注释里的 Markdown 图片是被注释掉的内容,不渲染(桌面端 skipHtml 同样留字面/丢弃);
-// 只压制落在注释 span 内的匹配,注释之外的合法图片不受影响(与 matchHtmlImage 的整段拒转不同,
-// 因为 remark 语义下注释不会"包裹"住整段的独立 Markdown 图片)。未闭合注释视为延伸到段尾。
-// 标签标记(`<span title="…">`、`</div>`)的字符区间。用于把裸路径 matcher 挡在标签
-// **标记内部**之外:命中属性值会把整段拆成 `<span title="` + 链接 + `">x</span>`,那是在
-// 破坏标签结构,而不是给正文加链接(PR #1144 review 实捉)。
-//
-// 只挡标记内部,**不挡元素内容**:`<div>src/App.tsx</div>` 里的路径与既有的
-// strong / inlineCode / 裸 URL matcher 行为一致(它们同样会在字面 HTML 的内容里解析,
-// 实测过),单独把裸路径排除反而会造成本文件内部不一致。
-// 只认真正像标签的形态,`a < b` 这类散文里的 `<` 不构成区间。
-//
-// 属性段是**引号感知**的:带引号的属性值里出现 `>` 完全合法(`<span title="a > b">`),
-// 若按 `[^<>]*` 扫,区间会在属性内的 `>` 提前收尾,后面的路径重新暴露给裸路径 matcher,
-// 于是这道守卫在它声称保护的一部分属性值上失效(PR #1144 review 实捉:守卫的覆盖面
-// 小于它声称的范围)。故属性段按「双引号串 | 单引号串 | 非引号非尖括号字符」逐段吃。
-// 未闭合引号(`<span title="a > b`)整体不成立区间 —— 那已是坏 HTML,退化为不识别,
-// 与本条守卫加入前的行为一致,不额外造新语义。
 const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
 
@@ -2082,14 +1759,8 @@ function matchMarkdownImage(
   context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   if (!context.hasMarkdownImage || !context.allowsImages()) return null;
-  // 拒转判定统一在 code-span 空白填充(偏移保持)的副本上做,行内代码里的字面 <div> / <!--
-  // 不参与判定(review 实捉:字面 <!-- 会把段尾全部毒化成"注释内"、误杀合法图片)。
   const guarded = context.commentProbe();
   const { startsInsideHtmlComment } = context;
-  // 与 raw <img> 同口径:段内出现任何非 img HTML 标签(<div>...![图]...</div> 的块级包裹)
-  // 或 doctype / 处理指令,Markdown 图片同样整段拒转——桌面端 skipHtml 会把这类 raw HTML
-  // 块整体丢弃,其中的图片不该在移动端被渲染出来。注释按 span 压制(其内容先空白填充再喂给
-  // 标签守卫,注释里的 <div> 不触发整段拒转),注释外合法图不受影响。
   const matchers: Array<{ re: RegExp; local: boolean }> = [
     { re: MARKDOWN_IMAGE_RE, local: false },
     { re: LOCAL_MARKDOWN_IMAGE_RE, local: true },
@@ -2100,12 +1771,8 @@ function matchMarkdownImage(
     let candidate: RegExpExecArray | null;
     while ((candidate = context.search.exec(matcher.re)) !== null) {
       const rawUrl = matcher.local ? parseLocalMarkdownDestination(candidate[2]) : candidate[2];
-      // The destination parser also handles standard titles and angle brackets
-      // for remote images, just as it does for local image paths.
       if (matcher.local && !classifyChatPathLinkTarget(rawUrl)
         && !(SAFE_IMAGE_SRC_RE.test(rawUrl) && !/\s/.test(rawUrl))) continue;
-      // 当前 matcher 的第一个正则命中可能只是注释/转义里的示例;必须继续 exec,
-      // 否则同段后面的合法图片会被丢掉(review P2)。
       if (isInsideHtmlComment(guarded, candidate.index, startsInsideHtmlComment)) continue;
       if (isBackslashEscaped(input, candidate.index)) continue;
       matches.push({ match: candidate, url: rawUrl });

@@ -1,36 +1,3 @@
-/**
- * device-op — device-link 远程文件浏览的被控端执行层。
- *
- * 控制端经隧道 `deviceLink.invoke(deviceId, 'file-browser:remote-op', [args])`
- * 到达这里(invoke-registry 捕获本文件注册的 ipcMain.handle;本机 renderer
- * 不调用该 channel)。单聚合 channel 的取舍见 @cindy/device-link allowlist.ts
- * 的准入注释:老被控端 CHANNEL_NOT_ALLOWED = 能力全无,控制端渲染"设备版本
- * 过旧"占位。
- *
- * 安全:
- *  - workdir 先经 `checkRemoteWorkingDir` 探测被控端本地可访问性,再结合已有
- *    SSH session 的 remoteHostId 解析唯一执行端点。本地与 SSH 同时命中或
- *    多个 SSH host 命中时显式拒绝,不猜测执行位置。
- *  - 路径穿越在 scanner 层拦(assertInsideWorkdir + realpath),与本地一致。
- *
- * 嵌套(device-link 套 SSH):本地探测即使失败或超时,唯一 SSH 归属仍经
- * RemoteFileBrowserManager 二跳到 SSH daemon,
- * 控制端免费获得二级转发(写进 PR 测试路径)。
- *
- * oversize:readFile 结果超 relay 帧限(MAX_FRAME_BYTES=2MiB)前主动预判,
- * 回结构化 `{ ok:false, code:'OVERSIZE', stat }`,对齐本地 read-file 的
- * 不可预览占位卡语义,绝不裸炸 FRAME_TOO_LARGE。
- *
- * gzip(应用层压缩,协议零改动):新控制端经 `caps` op 探测能力后,writeFile
- * 大内容以 `contentGz`(gzip+base64)发送、readFile 带 `acceptGzip` 请求编码
- * 返回;老端组合全部自动降级为明文(未知 op / 未知字段被确定性拒绝或忽略)。
- * 见 renderer 的 fileBrowserTransport 与本文件 encodeReadFileResult。
- *
- * watch:不走本 channel——控制端订阅 `fs-watch:<workdir>` topic,subscriptions
- * 数据层的 subscribed/released 钩子驱动本文件的 watch 引擎启停(订阅即
- * watch;断链清理/重连重放天然覆盖)。事件经 pushToTopicSubscribers 推回。
- */
-
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
@@ -92,18 +59,8 @@ import {
 
 const log = createLogger('file-browser/device-op');
 
-/**
- * readFile 内容的 device-link 上限。量纲必须与帧限一致:relay 单帧
- * MAX_FRAME_BYTES=2MiB 按 **UTF-8 字节**判(见 @cindy/device-link client),
- * 而 content.length 是 UTF-16 码元——中文 1 字符 = 3 字节、JSON 转义(引号 /
- * 反斜杠 / 换行)还会再膨胀,按字符数预判会放行必超帧的内容(core readFile
- * 按 2MiB 字节截断,≥2MiB 的中文文件恰好全量踩中)。用 JSON.stringify 后的
- * 字节数精确覆盖两种膨胀,再给 envelope 留余量。超出回 OVERSIZE(带 stat
- * 供占位卡),不截断——半个文件比明确的"文件过大"更糟。
- */
 const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
 
-/** content 序列化进 invoke-result 帧后是否会逼近帧限(≤2MiB 字符串一次 stringify 开销可忽略)。 */
 function exceedsFrameBudget(content: string): boolean {
   return Buffer.byteLength(JSON.stringify(content), 'utf8') > DEVICE_READ_MAX_JSON_BYTES;
 }
@@ -111,23 +68,8 @@ function exceedsFrameBudget(content: string): boolean {
 const gzipAsync = promisify(gzipCb);
 const gunzipAsync = promisify(gunzipCb);
 
-/**
- * contentGz 解压输出上限:被写入内容本受 core writeFile 的 2MiB 上限约束,
- * 给足余量后拒绝更大的解压结果——gzip 可 1000:1 膨胀,不设上限的话一个几 KB
- * 的 gzip bomb 能在被控端一次性分配到 node 默认 ~2GB,是解压炸弹向量。
- * 超限由 zlib 直接报错,走与损坏 contentGz 同一条结构化错误路径。
- */
 const CONTENT_GZ_MAX_DECODED_BYTES = 4 * 1024 * 1024;
 
-/**
- * readFile 出口的按需 gzip 编码(本地与 SSH 二跳分支共用)。
- *
- * 明文不超帧 → 原样返回(小文件不压,省 CPU 且响应形状对老控制端无歧义);
- * 超帧且控制端声明 acceptGzip → gzip+base64,编码后仍在预算内则以
- * `contentEncoding:'gzip'` 返回——CJK 大文档的可编辑上限由此从明文 JSON
- * 膨胀撞线(~1.5MB)提升到 core 读取截断上限(2MiB);编码后仍超(不可压缩
- * 内容)→ 维持 OVERSIZE 占位语义。老控制端不带 acceptGzip,永远走明文/OVERSIZE。
- */
 async function encodeReadFileResult(
   data: { relPath: string; content: string; size: number; mtimeMs: number; truncated?: boolean },
   acceptGzip: boolean | undefined,
@@ -151,7 +93,6 @@ async function encodeReadFileResult(
   };
 }
 
-/** searchCollect 收集上限:500 条 match × ~200B ≈ 100KB,离帧限很远。 */
 const SEARCH_COLLECT_MAX_MATCHES = 500;
 const SEARCH_COLLECT_TIMEOUT_MS = 20_000;
 
@@ -163,48 +104,29 @@ interface RemoteOpArgs {
   fromRel?: string;
   toRel?: string;
   content?: string;
-  /** writeFile 内容的 gzip+base64 形态(与 content 互斥;控制端仅在 caps 探测确认后发)。 */
   contentGz?: string;
-  /** readFile:控制端声明可接受 gzip 编码返回(老被控端忽略此字段,无害)。 */
   acceptGzip?: boolean;
   hideMetaFiles?: boolean;
   includeIgnored?: boolean;
   maxEntries?: number;
   docMode?: boolean;
-  /**
-   * 「显示被忽略的目录」开关(控制端下发的视图偏好)。listDir 生效;
-   * device-link 的 watch 不走本 op(控制端订阅 topic 触发),那边仍是
-   * hideMetaFiles:true 的默认过滤 —— 打开开关后这些目录在被控端可见，
-   * 但内部改动不会有实时事件(手动刷新可见)。
-   */
   showIgnoredDirs?: boolean;
   cap?: number;
   query?: string;
   caseSensitive?: boolean;
   maxMatches?: number;
   transferId?: string;
-  /** Optional export budget; omitted by older controllers. */
   maxBytes?: number;
   name?: unknown;
   file?: unknown;
 }
 
-/** 该 workdir 在被控端的执行位置:本地 fs、二跳到 SSH remote host,或歧义拒绝。 */
 type WorkdirExecution =
   | { kind: 'local' }
   | { kind: 'ssh'; hostId: string }
   | { kind: 'ambiguous'; reason: string }
   | { kind: 'unavailable'; reason: 'unavailable' | 'timeout' };
 
-/**
- * 判定执行位置。按 workdir 反查天然有歧义面:同一绝对路径可能同时是本地
- * 目录 + 某 SSH 会话的远端路径,或属于多个不同 SSH host 的会话——猜错端点
- * 意味着读错文件、写错机器。策略:歧义时显式拒绝(kind:'ambiguous',调用方
- * 回结构化错误),绝不静默选边。彻底解法是控制端把会话的 remoteHostId 随
- * remote-op 透传过来按端点直连,已列为后续任务(需协议两端配合)。
- * 无歧义时:本地真实目录 → local;唯一 SSH 归属 → ssh;都不命中属边缘态
- * (会话记录的目录已被删),按 local 执行让底层报 ENOENT,错误可读。
- */
 async function resolveWorkdirExecution(
   workdir: string,
   localProbe: RemoteWorkingDirCheckResult,
@@ -240,7 +162,6 @@ async function resolveWorkdirExecution(
     ) {
       return { kind: 'unavailable', reason: localProbe.reason };
     }
-    // 查询失败:退回本地语义(与旧行为一致);明确不存在时由底层返回可读错误。
     return { kind: 'local' };
   }
   if (isLocalDir && sshHosts.length > 0) {
@@ -270,39 +191,24 @@ function bad(message: string): { ok: false; message: string } {
   return { ok: false, message };
 }
 
-/**
- * exportFile 是分钟级长任务(2GB 上 OSS),不能塞进单次 invoke(relay 请求
- * 超时 30s)。两段式:Start 立即返回 transferId、上传后台跑;控制端轮询
- * Status 到终态。
- *
- * Status 读取必须幂等:终态回包可能在 relay 上丢失(与控制端轮询的瞬断容忍
- * 是同一故障面),控制端会重发同一 transferId 的查询——若"读到即删",重查
- * 得到 unknown transfer(非瞬时错),整次取回作废、2GB 从头再传。故终态
- * job 保留一段 TTL 后才清(进程重启表清空,控制端会得到 unknown → 报错重试,
- * 不会悬挂)。
- */
 interface ExportJob {
   state: 'uploading' | 'done' | 'error';
   key?: string;
   message?: string;
   size: number;
-  /** 已上传字节(uploadLocalFile 进度回调),Status 轮询带回控制端显示。 */
   uploaded: number;
 }
 const exportJobs = new Map<string, ExportJob>();
 let dirExportDeps: DirExportDeps | undefined;
 
-/** 终态 job 保留时长:覆盖控制端轮询间隔(1.5s)+ 瞬断容忍窗口(~40s)富余。 */
 const EXPORT_JOB_LINGER_MS = 10 * 60 * 1000;
 
-/** 写入终态并安排延迟清理(替代"Status 读到即删",保证重查幂等)。 */
 function setExportJobTerminal(transferId: string, job: ExportJob): void {
   exportJobs.set(transferId, job);
   const timer = setTimeout(() => exportJobs.delete(transferId), EXPORT_JOB_LINGER_MS);
   timer.unref?.();
 }
 
-/** SSH 二跳的非流式搜索:searchStart + 收集事件到 end/超时,与本地 collect 同形。 */
 async function sshSearchCollect(
   hostId: string,
   q: { workdir: string; query: string; caseSensitive: boolean; maxMatches: number },
@@ -318,9 +224,6 @@ async function sshSearchCollect(
   return await new Promise((resolve, reject) => {
     let settled = false;
     let searchId: string | null = null;
-    // searchStart 响应与首批事件可能同一 stdout 批次到达:id 未知窗口内先缓冲,
-    // 拿到 id 后过滤回放(与 search/index.ts 远程通路同一教训)——否则秒回/
-    // 空结果的嵌套搜索会丢 end,干等 20s 超时。
     const buffered: SearchEvent[] = [];
     const finish = (payload: {
       truncated: boolean;
@@ -368,13 +271,11 @@ async function sshSearchCollect(
       resolve({ matches, truncated: true, totalMatches: matches.length, totalFiles: 0 });
     }, SEARCH_COLLECT_TIMEOUT_MS);
     timer.unref?.();
-    // 同账号调用保持原三参数形状;共享访客在真正发起搜索前复核授权。
     void (
       gate ? mgr.request(hostId, 'searchStart', q, gate) : mgr.request(hostId, 'searchStart', q)
     )
       .then((r) => {
         searchId = r.searchId;
-        // 回放启动窗口内缓冲到的本次事件(可能已含终态)。
         for (const data of buffered) {
           if (settled) break;
           if (data.searchId === searchId) consume(data);
@@ -391,7 +292,6 @@ async function sshSearchCollect(
   });
 }
 
-/** 本地非流式搜索:RipgrepSearcher 一次性收集(控制端拿全量,伪流式回放给 UI)。 */
 function localSearchCollect(q: {
   workdir: string;
   query: string;
@@ -424,16 +324,10 @@ function localSearchCollect(q: {
   });
 }
 
-/**
- * remote-op 主分发。返回形状与本地同名 IPC handler 逐字段一致(listDir 返
- * entries 数组、readFile 返 {ok,...} 等),控制端 transport 零转换。
- */
 async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   if (!args || typeof args.op !== 'string' || typeof args.workdir !== 'string' || !args.workdir) {
     return bad('invalid remote-op args');
   }
-  // 共享任务访客:只放行本任务工作目录内的读写(与房主一致);导出类长任务仍只给
-  // 同账号控制端。workdir 必须与本机记录的任务目录一致,先于任何 fs 访问校验。
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const sharedTaskOperation = sharedTask ? sharedTaskFileOperation(args.op) : null;
   if (sharedTask && !sharedTaskOperation) return bad('REMOTE_UNSUPPORTED');
@@ -441,13 +335,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
     sharedTask && sharedTaskOperation && args.op !== 'caps'
       ? await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation)
       : null;
-  // 能力探测:与 workdir 无关、零 fs 访问,放在 guard 之前。老被控端没有
-  // 这个分支,会走到 default 返回 `unknown op: caps`——控制端把它当确定性
-  // 的"能力全无"信号(见 fileBrowserTransport 的 caps 缓存)。
-  //
-  // gzip / completeDirectoryListing / fileRead:上游已落地的能力位;
-  // showIgnoredDirs:listDir 支持「显示被忽略的目录」开关(控制端据此决定
-  // 标题行的开关是可点还是禁用+升级提示;老端会静默忽略该字段)。
   if (args.op === 'caps') {
     return {
       ok: true as const,
@@ -465,8 +352,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
     throwIpcError(rejection.code, rejection.message);
   }
 
-  // 共享访客已从任务记录拿到权威端点,直接按它选择本地或 SSH 执行;只有同账号
-  // 请求才按路径反查全部会话(同一路径在本地与其它 SSH 会话并存时不误判歧义)。
   const exec: WorkdirExecution = sharedTaskEndpoint
     ? sharedTaskEndpoint.remoteHostId
       ? { kind: 'ssh', hostId: sharedTaskEndpoint.remoteHostId }
@@ -482,8 +367,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
     throwIpcError(rejection.code, rejection.message);
   }
   if (exec.kind === 'ambiguous') {
-    // 端点不确定时执行任何读写都可能落在错误机器上,显式失败最安全。
-    // 详细归属只写本机日志,避免把 SSH host ID 等内部路由信息带回控制端。
     log.warn('remote-op workdir endpoint ambiguous', { op: args.op, workdir, reason: exec.reason });
     throwIpcError('INVALID_PARAMS', 'Remote working directory endpoint is ambiguous.');
   }
@@ -493,16 +376,10 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       workdir: args.workdir,
       reason: guardResult.reason,
     });
-    // throw(而非 resolve {ok:false}):经 invoke error 信封让 renderer 侧
-    // reject,命中既有 catch/loadError 通路——listDir/stat 等成功形状不是
-    // {ok} 的 op,resolve 错误对象会被当数据用(坏渲染且无错误提示),与
-    // SSH 通道(throwRemoteFsIpcError 抛出)行为对齐。
     const rejection = remoteWorkingDirRejectionToIpcError(guardResult.reason);
     throwIpcError(rejection.code, rejection.message);
   }
 
-  // 先完成目录授权和执行端点判定,再处理可能昂贵的压缩输入。解码后的明文
-  // 同时供本地与 SSH 二跳分支使用;失败时不落任何写操作。
   let writeContent = args.content;
   if (typeof args.contentGz === 'string') {
     try {
@@ -518,20 +395,14 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   }
 
   if (sharedTask && sharedTaskEndpoint) {
-    // 上面的 guard / 端点判定 / 解压都是 await 边界:房主可能已撤权或移动任务目录。
-    // 落盘或读出前按最新任务记录重新绑定目录与端点(内含成员资格复核)。
     const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
-    // exec 取自请求开始时的任务端点;任务中途换了端点则拒绝,不落到旧端点。
     if (current.remoteHostId !== sharedTaskEndpoint.remoteHostId)
       throw new Error('[PERMISSION_DENIED] Shared task working directory endpoint mismatch');
   }
 
-  // —— SSH 二跳:直接透传给本机的 SSH file-service 路由 ——
   if (exec.kind === 'ssh') {
     const mgr = getRemoteFileBrowser();
     const hostId = exec.hostId;
-    // 共享访客:SSH 建链可能等待数秒,期间房主可能撤权或移动任务目录。每次真正
-    // 发送前按最新任务记录重新绑定目录与端点(内含成员资格复核)。
     const gate =
       sharedTask && sharedTaskEndpoint
         ? {
@@ -588,8 +459,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
           });
           return { ok: true as const, ...r };
         } catch (err) {
-          // Preserve the existing save-result contract so the editor can explain
-          // how to keep the draft. Authorization and transport errors still reject.
           if (
             err instanceof FileServiceRpcError &&
             err.code === 'OPERATION_FAILED' &&
@@ -627,15 +496,11 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       case 'exportFileStart':
       case 'exportFileStatus':
       case 'fileUrl':
-        // 嵌套(device-link 套 SSH)的大文件导出要先经 daemon 分片拉回被控端再
-        // 上传 OSS,本期不做——控制端对嵌套会话维持 OVERSIZE 占位。
         return bad('exportFile is not supported for nested SSH workdirs yet');
       case 'exportDirStart':
       case 'exportDirStatus':
         return bad('REMOTE_UNSUPPORTED: nested SSH workdir');
       case 'thumbnail':
-        // 嵌套 SSH 的缩略图要先分片拉回原图再缩放,成本与收益不成比例,本期
-        // 不做——控制端(手机网格)对嵌套会话回退类型占位图。
         return {
           ok: false as const,
           code: 'THUMB_UNSUPPORTED' as const,
@@ -660,7 +525,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
     }
   }
 
-  // —— 本地执行(被控端自身 fs)——
   switch (args.op) {
     case 'fileUrl': {
       const relPath = args.relPath ?? '';
@@ -673,8 +537,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
     }
     case 'listDir': {
-      // includeIgnored 是完全绕过展示过滤(手机 HTML 快照枚举用);
-      // showIgnoredDirs 只放行可放行层(依赖 / 构建产物 / 缓存),VCS / OS 垃圾仍隐藏。
       const matcher =
         args.includeIgnored === true
           ? null
@@ -748,8 +610,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       }
     }
     case 'exportFileStart': {
-      // 大文件导出(两段式第一段):路径安全 = statEntry(assertInsideWorkdir
-      // 同源)+ realpath 兜底(挡 symlink 逃逸);上传后台跑,立即回 transferId。
       try {
         const relPath = args.relPath ?? '';
         const st = await statEntry(workdir, relPath);
@@ -780,11 +640,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
             });
           })
           .catch((err) => {
-            // 回包用 message 而非 String(err):这条会原样显示在控制端(手机预览页)
-            // 的失败占位上,'Error: ' / 'TypeError: ' 前缀对用户没有意义。message
-            // 为空时回落到错误名,别让控制端收到空串。
             const message = err instanceof Error ? err.message || err.name : String(err);
-            // 日志单独带原始 error(stack 与 cause 链都要留着排障),不跟着回包降级成字符串。
             log.warn('exportFile upload failed', { transferId }, err);
             setExportJobTerminal(transferId, {
               state: 'error',
@@ -801,7 +657,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
     case 'exportFileStatus': {
       const job = exportJobs.get(args.transferId ?? '');
       if (!job) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
-      // 幂等:终态不因读取而删除(延迟清理见 setExportJobTerminal),回包丢失后重查仍拿到 done/key。
       return {
         ok: true as const,
         state: job.state,
@@ -812,12 +667,9 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       };
     }
     case 'exportDirStart': {
-      // 文件夹下载(两段式第一段):路径安全与 exportFileStart 同源;打包 + 推送在后台
-      // 跑(dir-export.ts),字节直接推给发起下载的控制端,不经 relay。
       const ctx = getDeviceLinkInvokeContext();
       if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
       try {
-        // relPath 为空 = 下载工作目录本身(statEntry 不接受根,根是目录由 guard 保证)。
         const relPath = args.relPath ?? '';
         if (relPath && (await statEntry(workdir, relPath)).type !== 'directory') {
           return bad('not a directory');
@@ -859,9 +711,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         ),
       });
     case 'thumbnail': {
-      // 图片缩略图(手机网格视图):路径安全与 exportFileStart 同源
-      // (statEntry 越界断言 + realpath 挡 symlink 逃逸),缩放失败一律
-      // 结构化返回,由控制端静默回退类型占位图。
       try {
         const relPath = args.relPath ?? '';
         const st = await statEntry(workdir, relPath);
@@ -885,22 +734,6 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   }
 }
 
-/* ============================ watch(订阅驱动) ============================ */
-
-/**
- * fs-watch topic 的被控端 watch 引擎。
- *  - 本地 workdir:WorkdirWatchManager(fs.watch recursive;被控端 macOS /
- *    Windows / Linux 原生支持),事件 → pushToTopicSubscribers。
- *  - SSH 嵌套 workdir:经 RemoteFileBrowserManager 对该 host watchStart,
- *    fileTree 事件从 daemon 流入 onHostEvent → 同一推送出口。
- * 幂等:重复 onSubscribed 忽略;onReleased 清理对应资源。
- */
-/**
- * Keep the source owner on the watcher instance rather than reading the active
- * owner when an fs event eventually arrives. A watcher can outlive a logout or
- * account switch, and the delayed event must remain attributable to the owner
- * that created the watcher.
- */
 interface LocalWatchHandle {
   manager: WorkdirWatchManager;
   watchDir: string;
@@ -910,9 +743,7 @@ interface LocalWatchHandle {
 const localWatchHandles = new Map<string, LocalWatchHandle>();
 const localWatchWorkdirs = new Set<string>();
 const sshWatchOffs = new Map<string, () => void>();
-/** 最新订阅意图；release / 立即重订阅时由正在启动的同一任务收敛到最新状态。 */
 const fsWatchDesired = new Set<string>();
-/** 启动窗口占位:dedup 判定与首个 await 之间的 TOCTOU 防护(见下)。 */
 const fsWatchStarting = new Map<string, symbol>();
 
 function isSameOwnerStamp(
@@ -935,11 +766,6 @@ async function onFsWatchSubscribed(workdir: string): Promise<void> {
 
 async function startFsWatchIfDesired(workdir: string): Promise<void> {
   if (!fsWatchDesired.has(workdir)) return;
-  // dedup 必须把"正在启动"也算上:guard/exec 判定要过两个 await(后者查 DB),
-  // 窗口内同 workdir 的第二次 subscribe(典型:重连 replay 撞上首次订阅)会
-  // 双双通过 has 检查——SSH 嵌套分支就会重复注册 onHostEvent/onHostConnected,
-  // 第二次 sshWatchOffs.set 覆盖第一对 off,泄漏的监听让 fileTree 事件双份转发、
-  // released 后仍随重连反复 watchStart。同步占位挡掉并发进入。
   if (
     localWatchWorkdirs.has(workdir) ||
     sshWatchOffs.has(workdir) ||
@@ -956,22 +782,6 @@ async function startFsWatchIfDesired(workdir: string): Promise<void> {
   }
 }
 
-/** relPath 是否落在「隐藏态不可见、只有开着『显示被忽略的目录』才看得见」的
- *  目录**内部**。用于 device-link 转发前按自己的可见性过滤 daemon 的并集事件流。
- *
- *  只判**祖先段**：忽略名单是**目录**规则，同名普通文件（`dist` / `build` /
- *  `.cache` 这种没有扩展名的构建脚本、配置文件）在 listDir 里是照常显示的 ——
- *  把叶子段也判进去会让这些文件的 add/change/unlink 事件被丢掉，行陈旧到手动
- *  刷新（评审 P1）。
- *
- *  代价：被忽略目录**自身**的事件（`relPath='node_modules'`）也会转发给隐藏态
- *  客户端。事件流不携带类型、同名普通文件必须放行，两者无法从路径区分；转发后
- *  在隐藏态树里是 no-op（该目录不在 entries），只是每次目录级变更多一条无效 IPC。
- *  这层本来就是粗粒度预过滤，精确判据在 renderer（queueEventRefresh）。
- *
- *  段比较折叠大小写：matcher 用的 `ignore` 包默认 `ignorecase=true`（大小写不敏感
- *  卷上 `DIST` 与 `dist` 是同一个目录），不折叠会把变体目录内部的事件继续推过
- *  relay（评审 P2）。 */
 function isInsideRevealableIgnoreDir(relPath: string): boolean {
   const segments = relPath.split('/');
   return segments.slice(0, -1).some((segment) => REVEALABLE_IGNORE_DIR_NAMES.has(segment.toLowerCase()));
@@ -979,8 +789,6 @@ function isInsideRevealableIgnoreDir(relPath: string): boolean {
 
 function scheduleFsWatchReconcile(workdir: string): void {
   const timer = setTimeout(() => {
-    // timer 排队后可能再次 release；reconcile 只消费当前意图，绝不重新
-    // 写回 desired，避免复活已释放 watcher。
     if (fsWatchDesired.has(workdir)) void startFsWatchIfDesired(workdir);
   }, 0);
   timer.unref?.();
@@ -1014,8 +822,6 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
     log.warn('fs-watch subscribe rejected by guard', { workdir, reason: guardResult.reason });
     return;
   }
-  // Freeze the owner immediately before creating the watcher. The event source,
-  // not the eventual delivery time, defines the data boundary.
   const ownerStamp = getSafeDataOwnerPushStamp();
   if (exec.kind === 'local') {
     const watchDir =
@@ -1059,7 +865,6 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
     }
     return;
   }
-  // SSH 嵌套:daemon watch + 事件转推。
   const mgr = getRemoteFileBrowser();
   const hostId = exec.hostId;
   const offEvent = mgr.onHostEvent(hostId, (evt) => {
@@ -1067,14 +872,6 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
     const data = evt.data as { workdir: string; relPath?: string };
     if (data.workdir !== workdir) return;
     if (!fsWatchDesired.has(workdir)) return;
-    // device-link 订阅的是**隐藏态**视图,而 daemon 侧的 watcher 用的是与 desktop
-    // 文件树(可能开着「显示被忽略的目录」)并集后的 matcher —— dist / build / Temp
-    // 这类目录内部的事件也会发过来。不在这里按 device-link 自己的可见性再滤一道,
-    // 一次构建就会把成千上万条控制器根本不会显示的事件推过共享 relay(聚合背压
-    // → 断连)(评审 P1)。
-    // 注:恒真忽略(BUILTIN_IGNORE_ALWAYS)与「不 watch 内部」(node_modules /
-    // Library)两层 daemon 自己就不发;`.gitignore` 自定义条目要在 daemon 侧才有
-    // matcher,这里判不了,不在本层职责。
     if (typeof data.relPath === 'string' && isInsideRevealableIgnoreDir(data.relPath)) return;
     pushToTopicSubscribers(FILE_BROWSER_EVENT_CHANNEL, evt.data, ownerStamp);
   });
@@ -1097,15 +894,10 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
     const registeredStop = sshWatchOffs.get(workdir);
     if (registeredStop === stopWatch) {
       sshWatchOffs.delete(workdir);
-      // A watchStart may already be in flight. stopWatch is intentionally safe
-      // to call again after it settles so a late successful daemon watch is removed.
       stopWatch();
     } else if (registeredStop) {
-      // A newer registration owns this workdir. Only detach the stale closure:
-      // watchStop is keyed by workdir and could stop the replacement watcher too.
       disposeListeners();
     } else {
-      // release removed this registration while its request was in flight.
       stopWatch();
     }
     if (fsWatchDesired.has(workdir)) scheduleFsWatchReconcile(workdir);
@@ -1121,9 +913,6 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
       return false;
     }
     try {
-      // consumerId:daemon 把这里的隐藏态需求与 desktop 文件树(可能开着「显示
-      // 被忽略的目录」)的需求分开登记、取可见性并集 —— 否则后到的一方会把对方
-      // 的 matcher 覆盖掉,desktop 仍列着 build / dist 却收不到它们的事件。
       await mgr.request(hostId, 'watchStart', {
         workdir,
         hideMetaFiles: true,
@@ -1153,20 +942,13 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
     if (!(await startSshWatch(true))) return;
     log.info('device fs-watch started (ssh nested)', { workdir, hostId });
   } catch (err) {
-    // 当前订阅的初次启动失败时保留 stop/reconnect 监听；host 下次连接会
-    // 通过 offReconnect 对应回调重试 watchStart。
     log.warn('device fs-watch ssh start failed', { workdir, hostId, error: String(err) });
   }
 }
 
 function onFsWatchReleased(workdir: string): void {
-  // guard / DB lookup / watchStart 任一 await 结束后都读取最新订阅意图；
-  // 保留启动 token 可串行吸收紧随 release 到来的重订阅，避免同路径双启动。
   fsWatchDesired.delete(workdir);
   const localWatch = localWatchHandles.get(workdir);
-  // If the manager has already entered the active set, stop it even while the
-  // outer start token is being finalized. Only an in-flight start is left alone
-  // so an immediate resubscribe can converge on that same startup.
   if (localWatchWorkdirs.has(workdir) || !fsWatchStarting.has(workdir)) {
     if (localWatch) {
       localWatchHandles.delete(workdir);
@@ -1184,10 +966,6 @@ function onFsWatchReleased(workdir: string): void {
   }
 }
 
-/**
- * 注册 remote-op handler + fs-watch 订阅钩子。bootstrap 期调用一次
- * (在 installInvokeCapture 之后、任何 device-link 连接之前)。
- */
 export function registerFileBrowserDeviceOp(): void {
   ipcMain.handle(FILE_BROWSER_REMOTE_OP_CHANNEL, async (_event, args: RemoteOpArgs) => {
     return handleRemoteOp(args);
@@ -1209,7 +987,6 @@ export function registerFileBrowserDeviceOp(): void {
   log.info('file-browser device-op registered');
 }
 
-/** 单测入口:绕开 ipcMain 直接驱动分发与 watch 生命周期。 */
 export const __deviceOpTesting = {
   handleRemoteOp,
   onFsWatchSubscribed,

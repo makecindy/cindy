@@ -1,13 +1,3 @@
-/**
- * ChatInput reuses one Tiptap editor across session switches. A send the user
- * already requested must still go to that source session, even after the live
- * editor has been swapped to the next task's draft.
- *
- * Restore is immediate: the next task must not keep showing the source
- * session's listening or refining text. Detached voice text is merged back
- * into the source draft after stop/refine settles.
- */
-
 import type { JSONContent } from '@tiptap/core';
 
 import {
@@ -46,7 +36,6 @@ export function applyRefinementToSerializedText(
   return text.slice(0, index) + refinedText + text.slice(index + basedOnText.length);
 }
 
-/** Patch a frozen composer payload after ASR/refine lands off the live editor. */
 export function applyVoiceResultToSerializedText(
   text: string,
   submittedText: string,
@@ -68,11 +57,6 @@ export function applyVoiceResultToSerializedText(
   return text;
 }
 
-/**
- * After a session switch the live attachment/comment refs belong to the next
- * task. A send that started on the source session must keep using the source
- * draft extras, never the newly restored composer.
- */
 export function resolveSourceOwnedComposerExtras<TAttachment, TComment>(input: {
   editorOwnsSource: boolean;
   liveAttachments: readonly TAttachment[];
@@ -101,10 +85,6 @@ function composerBlocksPlainText(blocks: JSONContent[]): string {
   return blocks.map(composerBlockPlainText).join('\n');
 }
 
-/**
- * Land detached ASR / refined text on the source session draft after the live
- * editor has already been swapped to another task.
- */
 export function mergeDetachedVoiceTextIntoDocument(
   document: JSONContent | null | undefined,
   previousVoiceText: string,
@@ -208,8 +188,6 @@ export function settleArmedDetachedVoiceDraft(nextVoiceText: string): void {
     nextVoiceText,
     token,
   );
-  // Empty recognition does not write a draft, but still ends its owning task's
-  // voice protection. Notify only after persistence and only for this draft.
   if (isDraftDiscardTokenCurrent(token)) onSettled?.();
 }
 

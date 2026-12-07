@@ -124,7 +124,6 @@ describe('initializeCodexHistoryPromptState', () => {
       CODEX_PRODUCT_PROMPT_REVISION,
     );
 
-    // Simulate a successful one-shot delivery. The same revision must not re-arm it.
     fake.sessions.set('delivered', true);
     initializeCodexHistoryPromptState(fake.db as never);
     expect(fake.sessions.get('delivered')).toBe(true);

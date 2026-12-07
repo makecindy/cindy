@@ -32,9 +32,7 @@ export function useCodexSessionExpiredPrompt(options?: {
   onAuthenticated?: (recoveredError: string) => void;
   onPromptStarted?: (error: string) => void;
   onPromptClosed?: () => void;
-  /** 交给独立入口内联呈现恢复动作，避免在辅助窗口里丢失恢复状态。 */
   onInlineRecoveryRequired?: (error: string, scope: CodexCredentialScope) => void;
-  /** 已有内联说明和显式按钮时可跳过二次确认，直接进入浏览器连接流程。 */
   confirmBeforeLogin?: boolean;
 }): (error: string) => boolean {
   const { t } = useTranslation();
@@ -110,7 +108,6 @@ export function useCodexSessionExpiredPrompt(options?: {
             credentialScope = state.credentialScope ?? 'unknown';
           }
         } catch {
-          // 无法读取来源时按 unknown 引导，避免误称沿用了系统登录。
         }
         const copy = reconnectCopyForScope(credentialScope);
         if (credentialScope === 'system-shared' && onInlineRecoveryRequiredRef.current) {
@@ -158,7 +155,6 @@ export function useCodexSessionExpiredPrompt(options?: {
             confirmText: t(copy.confirmText),
             tertiaryText: t('chatgptAuthRecovery.relogin'),
             cancelText: t('chatgptAuthRecovery.later'),
-            // 三选一恢复操作的中文文案较长;保留默认确认框宽度会把按钮文字逐字折行。
             maxWidth: 520,
             autoFocusConfirm: true,
           });

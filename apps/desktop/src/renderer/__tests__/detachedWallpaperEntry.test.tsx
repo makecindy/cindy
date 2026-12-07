@@ -33,7 +33,6 @@ vi.mock('../contexts/AuthContext', () => ({
   AuthProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('../cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered: vi.fn() }));
-// Model UI is unrelated to the real entry's palette/font/wallpaper synchronization.
 vi.mock('../cindy-brain/PluginModelPickerHost', () => ({ PluginModelPickerHost: () => null }));
 vi.mock('../components/layout/SidebarWindowLayout', () => ({
   SidebarWindowLayout: () => <div>sidebar host</div>,
@@ -86,7 +85,6 @@ it.each(['sidebar'] as const)(
       wallpaperMotion: 'dynamic' as const } as AppearanceSettings;
     const getSync = vi.fn(() => snapshot);
     const addListener = vi.spyOn(window, 'addEventListener');
-    // Electron can report visible while a prewarmed native window is hidden.
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     vi.stubGlobal('electronAPI', {
@@ -159,10 +157,6 @@ it.each(['sidebar'] as const)(
     await act(async () => changed(DEFAULT_APPEARANCE_SETTINGS));
     expect(document.documentElement.dataset.wallpaperActive).toBeUndefined();
 
-    // Unit, real sidebar entry/palette/font/presenter/wallpaper. #9817 let live
-    // appearance snapshots update while its palette stayed at the startup family.
-    // Existing entry coverage stubbed themes; one already-open window plus three
-    // storage selections is the minimal input (no module resets or real waits).
     const reads = getSync.mock.calls.length;
     for (const [family, expectedTheme, settings] of [
       ['paper-local', 'paper-light-local', { ...DEFAULT_APPEARANCE_SETTINGS,

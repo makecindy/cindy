@@ -3,7 +3,6 @@ import { concatBytes, decodeUtf8, fromBase64Url, toBase64Url, utf8 } from './por
 import type { AgentNetSigner } from './portableClient.js';
 
 export interface SharingRequestOptions { method: string; body?: unknown; isCurrent?(): boolean; signal?: AbortSignal; applicant?: AgentNetSigner;
-  /** Outgoing create receipt bookkeeping, before the final account fence. */
   observeResponse?(value: unknown): void; }
 export interface SharingClientOptions {
   base: string;
@@ -22,10 +21,6 @@ export class AgentNetSharingError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAt?: number) { super(code); }
 }
 
-/** Lifetime the account service granted, read from the card's own iat/exp.
- * Both come from the issuer's clock, so this device's wall-clock skew cannot
- * reject a fresh card; the bound mirrors the relay's `exp - iat <= 300` check.
- * Claims are only used for local bookkeeping; the relay verifies the signature. */
 function cardLifetimeMs(card: string): number | undefined {
   const parts = card.split('.');
   if (parts.length !== 3) return;
@@ -45,8 +40,6 @@ function retryDeadline(headers: Headers): number | undefined {
     : Date.parse(value) - (Number.isFinite(serverTime) ? serverTime : now);
   if (Number.isFinite(delay) && delay >= 0) return now + delay;
 }
-/** Portable, key-bound account API. Only short-lived identity cards cross the
- * private relay boundary; the host obtains those from its own account service. */
 export class AgentNetSharingClient {
   readonly base: string;
   private closed = false;
@@ -71,10 +64,6 @@ export class AgentNetSharingClient {
     const { networkId, rootPublicKey, signer } = this.options;
     const bytes = this.options.hash(utf8(sharingIdentityPayload(networkId, rootPublicKey, signer.identity.deviceId, signer.identity.signingKey)));
     const nonce = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
-    // The response's absolute expiresAt is in the issuer's clock; comparing it
-    // with this device's clock rejected every card once the device ran >5s slow.
-    // Count the granted lifetime from before the request instead: issuance comes
-    // later, so the local deadline never outlives the real one.
     const requestedAt = Date.now();
     this.cardRequest = this.options.getIdentityCard(nonce).then(value => {
       this.current();
@@ -86,8 +75,6 @@ export class AgentNetSharingClient {
   }
   async request<T = unknown>(resource: string, options: SharingRequestOptions): Promise<T> {
     this.current(options.isCurrent);
-    // Existing business adapters keep their public contract; only this scoped
-    // transport maps it to the selected V2 service. No arbitrary URL is accepted.
     const resourcePath = /^\/api\/device-link\/(shared-tasks|provider-shares)(\/|$)/.test(resource)
       ? resource.replace('/api/device-link/', '/api/agent-net/sharing/')
       : /^\/api\/agent-net\/sharing\/transport(?:\/status)?$/.test(resource) ? resource : '';
@@ -164,8 +151,6 @@ export class AgentNetSharingClient {
     } finally { clearTimeout(timer); controller.abort(); options.signal?.removeEventListener('abort', abort); this.requests.delete(controller); this.receipts.delete(controller); }
   }
   close() { this.closed = true; this.cached = null;
-    // Already-issued creates retain only their bounded response read so the
-    // outgoing Host can close a committed resource; no new request is allowed.
     for (const request of this.requests) if (!this.receipts.has(request)) request.abort();
   }
 }

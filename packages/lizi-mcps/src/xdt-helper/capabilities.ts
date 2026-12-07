@@ -1,22 +1,3 @@
-/**
- * xdt-helper/capabilities.ts
- * ---------------------------------------------------------------------------
- * Cindy 用户视角能力清单的"单一事实源"。
- *
- * 编辑规则:
- *  - one-liner 给模型用,要让模型一眼判断要不要拉 detail。控制在 ~50 字。
- *  - detail 是模型回答用户时的事实素材,不是写给用户读的。3-6 句,讲清:能做什么、
- *    用户怎么触达、当前限制(如有)。模型自己组织语言转述。
- *  - 半成品 / 未启用功能不要进这个清单(用户问的是"现在能做什么")。
- *  - 新增 bucket 时 key 用英文短 slug,与 router 路径 / IPC channel 名近似但不强绑定。
- *
- * Bucket 分类原则:
- *  - "用户产品功能" 一类一个 bucket(ai-chat / session-management / scheduler 等)
- *  - "外部数据源 / 服务接入" 各自独立 bucket(jira / google / ai-art);大多已迁为插件,经 ghost_* 调用
- *  - 飞书较特殊:"基础接入(机器人/通知/xd-feishu 插件)" 与 "IM 接管桌面任务" 拆两个 bucket,
- *    因为后者是 Cindy 最差异化的能力,值得独立索引项让模型一眼能查到。
- */
-
 import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 

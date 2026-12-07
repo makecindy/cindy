@@ -1,11 +1,3 @@
-/**
- * 「崩溃自动上传」开关持久层的**可读性判据**锁（2026-08-04 review copilot）。
- *
- * 授权闸靠 `isLogUploadSettingsReadable()` 区分「文件损坏 ⇒ unknown（保留待补传标记）」与
- * 「合法关闭 ⇒ denied（清空标记）」。判据一旦把损坏当合法，一次坏文件就永久丢掉崩溃现场。
- *
- * `classifyProbe` 是这套判据里不碰 fs / electron 的纯核心，这里直接锁它。
- */
 import { describe, expect, it } from 'vitest';
 
 import { __testing } from '../logUploadSettingsStore';
@@ -23,7 +15,6 @@ describe('classifyProbe', () => {
   });
 
   it('⚠️ 空对象 `{}` ⇒ invalid（writer 在清空 override 时删文件，从不落 `{}`）', () => {
-    // 若判成 valid，isCrashAutoUploadEnabled() 会回落默认 false，闸清空崩溃标记。
     expect(classifyProbe('{}')).toBe('invalid');
   });
 
@@ -42,7 +33,6 @@ describe('classifyProbe', () => {
   });
 
   it('含未知键但形状合法（前向兼容）⇒ valid', () => {
-    // 未来新增键时旧版本读到它不该整份判损坏；只要不违反已知键的类型约束即可。
     expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: true, futureKey: 1 }))).toBe(
       'valid',
     );

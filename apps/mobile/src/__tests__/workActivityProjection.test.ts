@@ -120,9 +120,6 @@ describe('mobile work activity projection', () => {
     ]);
   });
 
-  // Basis: P4-1 (xdanger/cindy#118) — the phone shows the same folded rows as Desktop and Host
-  // lines: a slow call still running keeps the first row while later calls settle.
-  // Minimum: call 1 running, calls 2–5 settled → calls 1, 4, 5. Tier: unit.
   it('pins an older call that is still running to the first live row', () => {
     const settled = [2, 3, 4, 5].flatMap((index) => [
       toolUse(`read-${index}`, 'Read', { file_path: `/repo/src/${index}.ts` }, index * 2),

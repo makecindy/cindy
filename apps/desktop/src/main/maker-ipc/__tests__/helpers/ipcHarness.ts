@@ -8,7 +8,6 @@ class IpcHarnessSender extends EventEmitter {
   }
 }
 
-/** 内存版 IPC registry，用于直接 invoke handler body。 */
 export class IpcHarness implements IpcHandlerRegistry {
   private readonly handlers = new Map<string, IpcHandler>();
   private readonly senders = new Map<number, IpcHarnessSender>();

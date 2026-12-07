@@ -1,16 +1,3 @@
-/**
- * bridge.test — 浏览器扩展桥接的线协议回归(从插件时期的协议测试迁入宿主)。
- *
- * 测试价值
- * - 生产入口与可观察结果:BrowserExtensionBridge 的真实 HTTP 监听 + act/setTrustedClients/relay*
- *   方法;扩展看到的 /health、/poll、/ack、/authorize、/result、/learning/* 状态码与载荷。
- * - Bug/规则依据:插件 my-browser 0.4.x 的桥接合同(一次送达、unknown 不重投、结果脱敏、
- *   官方身份须 native 绑定);桥接迁入宿主后这些合同必须逐条保持。站点名单 2026-10-30 取消。
- * - 现有覆盖缺口:宿主此前没有这条链路。
- * - 最小失败输入:见各用例(重复 ack、旧插件推送的名单、带凭证的 tabs URL 等)。
- * - tier:unit(真实回环 socket,端口 0,无外部进程);实测耗时约 1 秒。
- */
-
 import crypto, { webcrypto } from 'node:crypto';
 import http from 'node:http';
 import { WebSocket } from 'ws';
@@ -30,7 +17,6 @@ const STORE_ID = 'b'.repeat(32);
 const WIRE = '0.4.13';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Job deadlines the test fires itself, so job expiry is ordered by the test, not by the wall clock. */
 function manualJobDeadlines() {
   const live = new Set<() => void>();
   return {
@@ -125,7 +111,6 @@ async function fixture(
         headers: headers(extra),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      // 线协议回复是松散 JSON,测试按字段断言;用 any 保留与扩展侧同样的读取方式。
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return { status: r.status, ...(await r.json()) } as { status: number; [key: string]: any };
     };
@@ -177,7 +162,6 @@ async function fixture(
     };
     return { id, origin, extensionId, request, health, pair, signed, useSession, key };
   }
-  /** 配对好的默认客户端:已 health、已 poll 一次(建立长轮询等待)。 */
   async function ready() {
     const c = await client({ paired: true });
     await c.health();
@@ -187,8 +171,6 @@ async function fixture(
   return { bridge, url, client, ready, relays, nativeToken };
 }
 
-// Regression: expired clients disappear from the live list, but must retain reconnect history.
-// Protocol tier, real bridge/HTTP with injected clock; also checks diagnostic deduplication/privacy.
 it('retains connection history and logs expiry/reconnection without credentials', async () => {
   let now = Date.now();
   const log = { info: vi.fn(), warn: vi.fn() };
@@ -234,17 +216,14 @@ describe('policy · 地址校验与 URL 脱敏', () => {
     for (const url of ['file:///etc/passwd', 'https://a:b@example.test', 'chrome://settings'])
       expect(checkBrowserExtensionTarget('text', url).ok, url).toBe(false);
     expect(checkBrowserExtensionTarget('nope', 'https://example.test')).toMatchObject({ error: 'INVALID_ACTION' });
-    // The tabs host filter still takes a plain domain.
     expect(normalizeBrowserExtensionHost(' WWW.Example.test ')).toBe('www.example.test');
     for (const bad of ['https://example.test', 'example.test/path', 'example.test:443', '*'])
       expect(() => normalizeBrowserExtensionHost(bad)).toThrow();
-    // Site recipes may send any DevTools method; there is no per-recipe allowlist (2026-10-30).
     expect(() =>
       validateBrowserExtensionJob('cdp', { url: 'https://example.test', tabId: 1, op: 'command', method: 'Storage.getCookies' }),
     ).not.toThrow();
   });
 
-  // 2026-10-30: any attribute can be extracted, as in Cindy's own browser; only the name is checked.
   it('提取任意属性名;载荷校验保留空文本与空选项', () => {
     for (const attr of ['href', 'role', 'data-csrf-token', 'value', 'xlink:href']) {
       expect(() =>
@@ -323,8 +302,6 @@ describe('bridge · 连接与身份', () => {
     expect(result).toMatchObject({ error: 'EXTENSION_DISCONNECTED', execution: 'not_executed' });
   });
 
-  // Review 2026-10-29: a caller still holding a closed bridge reopened an ownerless listener the
-  // extension could connect to after the plugin was disabled or replaced.
   it('关闭后的桥接不会被 status/act 重新拉起', async () => {
     const { bridge } = await fixture();
     await bridge.close();
@@ -370,7 +347,6 @@ describe('bridge · 连接与身份', () => {
     expect((await c.request('/act', { action: 'click' })).status).toBe(404);
   });
 
-  // Review 2026-10-30 (Codex P1): a plugin could pair any extension id it pushed.
   it('插件推送的配对只接受清单里钉死的扩展 id', async () => {
     const { bridge } = await fixture();
     bridge.setTrustedClients([
@@ -379,7 +355,6 @@ describe('bridge · 连接与身份', () => {
     ]);
     const status = await bridge.status();
     expect(status.extension_ids).toEqual([EXT_ID, STORE_ID]);
-    // Only the listed extension is kept as a pin: the unknown one never becomes trusted.
     expect((bridge as unknown as { pins: Array<{ extensionId: string }> }).pins.map((p) => p.extensionId)).toEqual([EXT_ID]);
   });
 
@@ -464,8 +439,6 @@ describe('bridge · 连接与身份', () => {
 });
 
 describe('bridge · 作业生命周期', () => {
-  // Update regression: accepted click completes once; new work is not dispatched while draining.
-  // Existing lifecycle cases cover disconnection, but not the plugin replacement boundary (integration).
   it('drains an accepted action before update without replaying or accepting another click', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -509,8 +482,6 @@ describe('bridge · 作业生命周期', () => {
     expect(status.ok && status.pending).toBe(0);
   });
 
-  // Re-review 2026-10-29: jobs queued while the browser restarted were delivered to whatever tab
-  // had the same number in the new session.
   it('浏览器重启(启动 id 变化)时结束它排队中的作业,不投递到新会话', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -522,9 +493,6 @@ describe('bridge · 作业生命周期', () => {
     expect((await c.request('/poll')).job ?? null).toBeNull();
   });
 
-  // #9243: this used to run on an 80ms real deadline while /poll and /ack crossed a real socket, so a
-  // slow Windows runner could expire the job before the extension fetched it (`job` was null).
-  // The deadline is now fired by the test, after the real HTTP handshake, so no timing can reorder it.
   it('已确认的交互超时记为 unknown 且绝不重投;未确认的过期作业不能再执行', async () => {
     const deadlines = manualJobDeadlines();
     const { bridge, ready } = await fixture({ scheduleJobDeadline: deadlines.schedule });
@@ -549,7 +517,6 @@ describe('bridge · 作业生命周期', () => {
     expect((await c.request('/ack', { id: delivered.id })).status).toBe(409);
   });
 
-  // The default scheduler is a real timer. Nothing polls this job, so only the deadline can end it.
   it('无人领取的排队作业由默认定时器到期,记为 not_executed', async () => {
     const { bridge, ready } = await fixture({ jobTimeout: 30 });
     await ready();
@@ -557,8 +524,6 @@ describe('bridge · 作业生命周期', () => {
     expect(result).toMatchObject({ ok: false, error: 'BROWSER_TIMEOUT', execution: 'not_executed' });
   });
 
-  // 2026-10-30: site lists are gone. A plugin of the site-list era still pushes one; it is acknowledged
-  // and blocks nothing. Addresses come back whole, as in Cindy's own browser.
   it('旧插件推送的站点名单不再生效;标签页地址原样返回', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -591,8 +556,6 @@ describe('bridge · 作业生命周期', () => {
     expect((await clicked).ok).toBe(true);
   });
 
-  // 2026-11-17 manual test: the side panel model list was rejected and the picked model dropped
-  // here, so webpage chat silently ran on the plugin default. Relays carry them to the plugin.
   it('侧边栏的模型名单、收藏修改与所选模型原样转交给插件', async () => {
     const { ready, relays } = await fixture();
     const c = await ready();
@@ -602,15 +565,12 @@ describe('bridge · 作业生命周期', () => {
     for (const request of [{ op: 'models' }, favorite, chat])
       expect((await c.signed('/learning/start', { id: crypto.randomUUID(), request })).ok).toBe(true);
     expect(relays.map((r) => r.request.op)).toEqual(['models', 'model-favorite', 'conversation']);
-    // Review 2026-11-17 (Codex P2): "Off" (`none`) is a picker effort and must pass validation.
     expect(relays[1].request.mutation).toEqual({ kind: 'add', item: { providerId: 'openai', modelId: 'gpt-5.5', agent: 'codex', effort: 'none' } });
     expect(relays[2].request.route).toEqual(route);
-    // Another computer's route, or a route outside webpage chat, never reaches the plugin.
     for (const request of [{ ...chat, route: { ...route, agentDeviceId: 'other' } }, { op: 'translate', text: 'x', route }])
       expect((await c.signed('/learning/start', { id: crypto.randomUUID(), request })).status).toBe(400);
   });
 
-  // Review 2026-10-30 (Codex P1): a relayed answer from a plugin is bounded before it is held.
   it('插件返回的转交结果过大时改为结构化失败', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -622,7 +582,6 @@ describe('bridge · 作业生命周期', () => {
     expect(answer.result).toMatchObject({ ok: false, error: 'RESULT_TOO_LARGE' });
   });
 
-  // Review 2026-10-30 (Codex P1): debugger events are [method, params] tuples and must stay arrays.
   it('cdp 事件列表保留元组形状并按数量封顶', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -642,9 +601,7 @@ describe('bridge · 作业生命周期', () => {
     expect(result.truncated).toBe(true);
   });
 
-  // Review 2026-10-30 (Codex P2): every read result is bounded, not only extract records.
   it('requests / links / text 等读取结果也有数量与大小上限', async () => {
-    // The result body is about 31 MB; a loaded CI runner needs far longer than the default 200 ms.
     const { bridge, ready } = await fixture({ jobTimeout: 20000 });
     const c = await ready();
     const pending = bridge.act('requests', { url: 'https://example.test', tabId: 1 });
@@ -727,7 +684,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
     const c = await ready();
     const job = {
       id: crypto.randomUUID(),
-      // view: the tab the request came from; per-tab subtitle state depends on it reaching the plugin.
       request: { op: 'translate', text: 'hello', view: 'tab:12', source: { url: 'https://example.test/' } },
     };
     expect(
@@ -742,7 +698,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
       clientId: c.id,
       request: { op: 'translate', text: 'hello', view: 'tab:12' },
     });
-    // 改动请求体后旧证明失效。
     const challenge = await c.request('/learning/challenge');
     const body = { id: crypto.randomUUID(), request: { op: 'config' } };
     const digest = Buffer.from(
@@ -765,8 +720,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
     expect(progress.prompt).toBeUndefined();
     bridge.relayProgress(job.id, { stage: 'untrusted arbitrary text' });
     expect((await c.signed('/learning/result', { id: job.id })).progress.stage).toBe('model');
-    // Side panel streaming (2026-11-17): the partial answer rides along with an allowed stage;
-    // oversized text is dropped (the stage still lands) and an unknown stage carries nothing.
     bridge.relayProgress(job.id, { stage: 'generating', text: '部分回答' });
     expect((await c.signed('/learning/result', { id: job.id })).progress).toMatchObject({ stage: 'generating', text: '部分回答' });
     for (const progress of [{ stage: 'validating', text: 'x'.repeat(32_769) }, { stage: 'not-a-stage', text: 'leak' }]) {
@@ -793,9 +746,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
   });
 });
 
-// Regression: HTTP long-polling + extension setTimeout heartbeats allowed Chrome MV3 service workers
-// to be throttled past the 35s lease window and left 0-window Profile drops undetected for 35s.
-// Production entry: BrowserExtensionBridge (/health ws-v1, POST /ws/ticket, WS /ws, GET /poll?nowait=1).
 describe('WebSocket keepalive and instant job wakeup', () => {
   function openWs(url: string, headers: Record<string, string>) {
     return new Promise<{ ws?: WebSocket; rejectedStatus?: number }>((resolve, reject) => {
@@ -856,16 +806,13 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect(health.capabilities).toContain('ws-v1');
     const wsUrl = f.url.replace(/^http:/, 'ws:') + '/ws';
 
-    // Without an issued ticket, even a real extension origin is rejected on upgrade.
     expect((await openWs(wsUrl, { Origin: c.origin })).rejectedStatus).toBe(403);
-    // Web origins are rejected even after a ticket exists for the extension.
     const issued = await c.request('/ws/ticket', {});
     expect(issued.status).toBe(200);
     expect(typeof issued.ticket).toBe('string');
     expect((await openWs(wsUrl, { Origin: 'https://evil.test' })).rejectedStatus).toBe(403);
     expect((await openWs(f.url.replace(/^http:/, 'ws:') + '/other', { Origin: c.origin })).rejectedStatus).toBe(403);
 
-    // Wrong ticket is closed with 4403 after upgrade; valid ticket authenticates once and cannot replay.
     const badConn = await openWs(wsUrl, { Origin: c.origin });
     expect(badConn.ws).toBeDefined();
     const badClosed = new Promise<number>((r) => badConn.ws!.once('close', (code) => r(code)));
@@ -878,15 +825,11 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     goodConn.ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket: issued.ticket }));
     expect(await authOk).toEqual({ type: 'auth_ok' });
 
-    // Reusing the same ticket fails at upgrade (ticket already consumed).
     expect((await openWs(wsUrl, { Origin: c.origin })).rejectedStatus).toBe(403);
     goodConn.ws!.close();
   });
 
   it('keeps client alive via host-driven ping/pong, pushes job_available immediately, and detects sudden disconnect', async () => {
-    // CI Windows job 142997176701: the old 20s status check passed on the previous lease,
-    // then jumped to 40s before the host read the pong. Control only interval scheduling;
-    // HTTP/WS I/O and deadlines stay real. Use the production 15s ping / 35s pong defaults.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let now = Date.now();
     const f = await fixture({
@@ -904,14 +847,10 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket }));
     expect(await authOk).toEqual({ type: 'auth_ok' });
 
-    // /poll?nowait=1 returns immediately without waiting for pollTimeout when idle.
     const idlePollStart = Date.now();
     expect(await c.request('/poll?nowait=1')).toMatchObject({ status: 200, job: null });
     expect(Date.now() - idlePollStart).toBeLessThan(1000);
 
-    // At each ping, the preceding pong is at most 35s old. After sending the reply,
-    // read status at the old lease's expiry: it can pass only after the host consumes
-    // this pong, not merely because the previous lease is still live. No HTTP renewal.
     for (let step = 0; step < 2; step++) {
       now += 15_000;
       const nextPing = nextWsMessage(ws!);
@@ -925,7 +864,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
       });
     }
 
-    // Queuing a job pushes job_available immediately on the WS; /poll?nowait=1 delivers the job once.
     const wakePromise = new Promise<Record<string, unknown>>((resolve) => {
       const onMsg = (raw: Buffer) => {
         const msg = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
@@ -949,15 +887,12 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect((await c.request('/result', { id: polled.job.id, result: { ok: true, tabs: [] } })).ok).toBe(true);
     expect(await pendingAct).toMatchObject({ ok: true, tabs: [] });
 
-    // Closing the WS unexpectedly with no in-flight job expires heartbeat immediately (no 35s stall).
     ws!.terminate();
     await vi.waitFor(async () => {
       expect(await f.bridge.status()).toMatchObject({ extension_connected: false, clients: [] });
     });
   });
 
-  // Same real ticket/auth/WS entry as keepalive. The positive clock fixture must still
-  // expose silence past 35s and loss of pairing; no production grace or auth relaxation.
   it.each(['pong timeout', 'pairing revoked'] as const)('closes the socket after %s', async (reason) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let now = Date.now();
@@ -993,7 +928,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     const pendingAct = f.bridge.act('tabs', { browser: c.id });
     const polled = await c.request('/poll?nowait=1');
     expect((await c.request('/ack', { id: polled.job.id })).ok).toBe(true);
-    // Drop WS while job is in-flight; /result must still succeed on the live session.
     const closed = new Promise<void>((r) => ws!.once('close', () => r()));
     ws!.terminate();
     await closed;
@@ -1001,10 +935,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect(await pendingAct).toMatchObject({ ok: true, tabs: [] });
   });
 
-  // Production entry: /health capability, /poll job envelope taskId, and POST /open-task auth/scoping.
-  // Protects browser-extension-bridge-in-host.md open-task-v1 contract: taskId stays off job.payload,
-  // only recently dispatched tasks for that browser client may be opened, and browser restart/expiry
-  // revokes authorization. Unit tier (in-process loopback bridge).
   it('delivers taskId on the job envelope and scopes POST /open-task to that browser client', async () => {
     let now = Date.now();
     let windowAvailable = true;
@@ -1023,7 +953,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     await c2.health();
     expect(health.capabilities).toContain('open-task-v1');
 
-    // Opening a task that was never dispatched to this client is forbidden; malformed ids are 400.
     expect(await c1.request('/open-task', { taskId: 'never-sent' })).toMatchObject({
       status: 403,
       ok: false,
@@ -1035,7 +964,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
       error: 'INVALID_TASK',
     });
 
-    // Dispatch a page job with taskId: it travels on the job envelope, never inside job.payload.
     const pendingAct = f.bridge.act('open', { url: 'https://example.test/page', browser: c1.id }, { taskId: 'session-42' });
     const polled = await c1.request('/poll?nowait=1');
     expect(polled.job).toMatchObject({
@@ -1047,7 +975,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect((await c1.request('/result', { id: polled.job.id, result: { ok: true, tabId: 9, url: 'https://example.test/page' } })).ok).toBe(true);
     expect(await pendingAct).toMatchObject({ ok: true, tabId: 9 });
 
-    // The owning client can focus the task; another paired client cannot.
     expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({ status: 200, ok: true });
     expect(opened).toEqual(['session-42']);
     expect(await c2.request('/open-task', { taskId: 'session-42' })).toMatchObject({
@@ -1056,7 +983,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
       error: 'FORBIDDEN',
     });
 
-    // When the main window is unavailable, the bridge reports 503 WINDOW_UNAVAILABLE.
     windowAvailable = false;
     expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({
       status: 503,
@@ -1105,7 +1031,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     await c.health();
     await c.request('/health', undefined, { 'X-My-Browser-Boot': bootA });
 
-    // unmark alone must not authorize POST /open-task for a task id.
     const pendingUnmark = f.bridge.act('unmark', { browser: c.id, tabId: 5 }, { taskId: 'unmark-only' });
     const polledUnmark = await c.request('/poll?nowait=1');
     expect(polledUnmark.job).toMatchObject({ action: 'unmark', taskId: 'unmark-only' });
@@ -1117,7 +1042,6 @@ describe('WebSocket keepalive and instant job wakeup', () => {
       error: 'FORBIDDEN',
     });
 
-    // Normal page job authorizes the task, then a browser restart clears it.
     const pendingOpen = f.bridge.act('open', { url: 'https://example.test/a', browser: c.id }, { taskId: 'session-boot' });
     const polledOpen = await c.request('/poll?nowait=1');
     await c.request('/ack', { id: polledOpen.job.id });

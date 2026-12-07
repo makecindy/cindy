@@ -26,7 +26,6 @@ export interface SwipeableSectionHeaderProps {
   children: ReactNode;
 }
 
-/** Wraps a Home section header row so swiping left reveals its trailing options action. */
 export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
   rowKey,
   registry,
