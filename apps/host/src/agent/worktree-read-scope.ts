@@ -1,11 +1,3 @@
-/**
- * What the current account may read through the Host's Git and Worktree channels.
- *
- * The worktree registry lives at the profile root and is shared by every account that used this
- * Host; session rows are the only authoritative owner record. Reads therefore resolve their
- * targets against the current owner's local sessions (working directory, project root, bound
- * worktree) and refuse everything else before touching the filesystem.
- */
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -23,14 +15,11 @@ export interface SessionDirectoryRow {
   workingDir: string | null;
   projectDir: string | null;
   worktreePath: string | null;
-  /** Non-null means the agent runs on another machine; its directories are remote paths. */
   remoteHostId: string | null;
 }
 
 export interface OwnerWorktreeScope {
-  /** Local sessions that exist in the current owner's database, keyed by id. */
   sessions: Map<string, SessionDirectoryRow>;
-  /** Local directories recorded for this owner; resolve only when checking a target. */
   roots: string[];
   signal?: AbortSignal;
 }
@@ -40,7 +29,6 @@ export interface OwnerStampLike {
   ownerGeneration?: number;
 }
 
-/** Resolve a caller-supplied path off the request thread; null when it is gone or unreadable. */
 async function physicalDirectory(candidate: string, timeoutMs = 5_000): Promise<string | null> {
   if (timeoutMs <= 0) return null;
   try {
@@ -50,21 +38,13 @@ async function physicalDirectory(candidate: string, timeoutMs = 5_000): Promise<
   }
 }
 
-/** Containment by path segments: correct for volume roots and case-normalized realpaths. */
 export function isWithinPhysicalRoot(physicalPath: string, root: string): boolean {
   const relative = path.relative(root, physicalPath);
   if (relative === '') return true;
   if (path.isAbsolute(relative)) return false;
-  // Only the parent itself and paths below it leave the root; a sibling named "..notes" is a
-  // legitimate child of the root, not a traversal.
   return relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
-/**
- * Snapshot of the current owner's readable local directories.
- *
- * SSH sessions store remote paths, so they never grant local filesystem scope.
- */
 export async function readOwnerWorktreeScope(
   client?: CurrentDbClientSnapshot | null,
   signal?: AbortSignal,
@@ -93,7 +73,6 @@ export async function readOwnerWorktreeScope(
   return { sessions: byId, roots: [...candidates], signal };
 }
 
-/** Resolve a caller-supplied directory to its physical path, or null when it is out of scope. */
 export async function resolveOwnedDirectory(
   candidate: string,
   scope: OwnerWorktreeScope,
@@ -141,10 +120,6 @@ export async function resolveMissingOwnedLeaf(candidate: string, scope: OwnerWor
   }
 }
 
-/**
- * Directories an active task of this owner is using right now. Archived and deleted tasks do not
- * protect a worktree; unknown status does (fail-closed, matching the desktop cleanup port).
- */
 export function activeWorktreePaths(scope: OwnerWorktreeScope): string[] {
   const paths: string[] = [];
   for (const row of scope.sessions.values()) {
@@ -159,10 +134,8 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
-/** Wire shape of the locked v1 Host worktree read channels (`worktree:get-for-session` / `worktree:list-all`). */
 export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings'>;
 
-/** The wire shape, so a record from another writer cannot leak extra keys through this channel. */
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',
   'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'multibox', 'multiboxEnv',
@@ -178,13 +151,6 @@ function wireWorktreeMeta(meta: WorktreeMeta): HostWorktreeMeta {
   return copy as unknown as HostWorktreeMeta;
 }
 
-/**
- * Project the shared registry onto the current owner.
- *
- * Only trusted associations attribute an entry: a session of this owner, or the owner stamp every
- * current writer records at creation. A legacy entry with neither is hidden — the base repository
- * alone never proves who created it.
- */
 export function projectWorktreeRegistry(
   entries: readonly WorktreeMeta[],
   scope: OwnerWorktreeScope,

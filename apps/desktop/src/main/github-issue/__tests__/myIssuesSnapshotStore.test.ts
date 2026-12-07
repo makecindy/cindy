@@ -1,9 +1,3 @@
-/**
- * 首屏快照的清洗 —— 落盘文件是**不可信输入**(可被篡改、可能是旧版本写的)。
- * 判据与 payload 解析、账本清洗刻意保持一致:这一族在 #1103 / #1224 里反复漏过。
- * 只测纯函数,不碰 electron-store。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { MyIssueItem } from '../../../shared/myIssues';
@@ -31,8 +25,6 @@ describe('normalizeSnapshotItems', () => {
   });
 
   it('链接一律按 number 派生,不采纳落盘的值', () => {
-    // 快照文件可被篡改,而这一页每行都声称「这是你在本仓提的 issue」、整行点击直接
-    // 交给 openExternal。派生而非校验 —— 与 #1224 确立的「url 只有一个产出方式」一致。
     const [normalized] = normalizeSnapshotItems([
       item({ number: 42, url: 'https://evil.example.com/phish' }),
     ]);
@@ -46,10 +38,8 @@ describe('normalizeSnapshotItems', () => {
       { ...item(), number: 0 },
       { ...item(), number: 1.5 },
       { ...item(), title: '' },
-      // createdAt 不可解析 → 排序比较器会得到 NaN,让**整份**列表顺序未定义
       { ...item(), createdAt: 'not-a-date' },
       { ...item(), state: 'reopened' },
-      // sources 全非法 ⇒ 无法标注来源,不如不显示
       { ...item(), sources: ['made-up'] },
       { ...item(), sources: [] },
     ];
@@ -123,7 +113,6 @@ describe('normalizeSnapshot', () => {
   });
 
   it('空列表的快照是合法的 —— 但它不代表「查证过没有」', () => {
-    // 语义在 useMyIssues 的 hasFreshData 那一层收口:快照顶上来时不下任何结论。
     const result = normalizeSnapshot({
       items: [],
       githubEnhancement: null,

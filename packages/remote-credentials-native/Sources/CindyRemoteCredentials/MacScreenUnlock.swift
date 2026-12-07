@@ -9,7 +9,6 @@ import SystemConfiguration
 import os
 #endif
 
-/// Only an already logged-in, foreground session owned by this helper is eligible.
 struct MacConsoleState {
   let locked: Bool
   static func read(account: MacSystemAccount) throws -> Self {
@@ -24,8 +23,6 @@ struct MacConsoleState {
   }
 }
 
-/// The identifiers are evidenced in Apple's LoginUIKit implementation. Unknown
-/// layouts deliberately fail rather than falling back to focused/global input.
 struct MacUnlockProfile {
   struct Node {
     let parent: Int?
@@ -39,8 +36,6 @@ struct MacUnlockProfile {
   }
   struct Selection: Equatable { let field: Int; let submit: Int; let label: Int? }
   struct FieldSelection: Equatable { let field: Int; let label: Int? }
-  /// Secondary displays can expose empty login windows. Never pick the first
-  /// window: accept exactly one actionable surface and reject unknown siblings.
   static func selectWindow(_ windows: [[Node]]) throws -> Int {
     var candidates: [Int] = []
     for (index, nodes) in windows.enumerated() {
@@ -59,8 +54,6 @@ struct MacUnlockProfile {
       !nodes.contains(where: { [kAXSheetRole, kAXListRole, kAXTableRole, kAXOutlineRole, kAXComboBoxRole, kAXPopUpButtonRole].contains($0.role)
         || $0.subrole == kAXDialogSubrole || $0.subrole == kAXSystemDialogSubrole }) else { throw CredentialError.unlockUnavailable }
     let labels = nodes.indices.filter { nodes[$0].identifier == "FocusedUser" }
-    // Modern lock screens replace the account label with the password field.
-    // collect() independently binds the console UID and Apple loginwindow PID.
     guard labels.count <= 1 else { throw CredentialError.unlockUnavailable }
     guard let label = labels.first else { return nil }
     guard nodes[label].role == kAXStaticTextRole, nodes[label].matchesAccount else { throw CredentialError.unlockUnavailable }
@@ -98,16 +91,12 @@ struct MacUnlockProfile {
   }
 }
 
-/// The production traversal, with AX reads and the monotonic clock injectable
-/// so budget and object-mapping regressions can be tested without a real login.
 enum MacUnlockWindowCollector {
   static func collect<Element>(windows: [Element], cleanupWindow: Element? = nil,
     now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     equal: (Element, Element) -> Bool,
     read: (Element, Int?) throws -> MacUnlockProfile.Node,
     children: (Element) throws -> [Element]) throws -> (elements: [Element], nodes: [MacUnlockProfile.Node]) {
-    // Cleanup may inspect only the original window. It must never fall back to
-    // another candidate, and unrelated sibling changes cannot suppress clearing.
     let windows = cleanupWindow.map { original in windows.filter { equal($0, original) } } ?? windows
     guard !windows.isEmpty, windows.count <= 16,
       cleanupWindow == nil || windows.count == 1 else { throw CredentialError.unlockUnavailable }
@@ -134,8 +123,6 @@ enum MacUnlockWindowCollector {
   }
 }
 
-/// Kernel start time is available for loginwindow even when NSWorkspace has no
-/// launchDate. Bind PID reuse checks to the same OS process and owning user.
 struct MacUnlockProcessIdentity: Equatable {
   let pid: pid_t
   let uid: uid_t
@@ -150,7 +137,6 @@ struct MacUnlockProcessIdentity: Equatable {
   }
 }
 
-/// 只输出固定阶段/结果和耗时；不接收密码、AXValue、账户或原始 OS 错误。
 @MainActor
 final class MacUnlockTrace {
   enum Stage: String { case write, button, finalCheck, press, wait, cleanup }
@@ -166,7 +152,6 @@ final class MacUnlockTrace {
   }
 }
 
-/// 生产提交编排；注入 AX/时钟以便用假对象覆盖取消、瞬态按钮和单次提交。
 enum MacUnlockSubmission {
   @MainActor
   static func run<Element>(
@@ -215,7 +200,6 @@ enum MacUnlockSubmission {
       record(.finalCheck, .success)
       stage = .press
       record(.press, .start)
-      // cannotComplete 也可能已经提交；只检查锁状态，绝不重按。
       let action = press(final.elements[finalSelection.submit])
       guard action == .success || action == .cannotComplete else { throw CredentialError.unlockUnavailable }
       record(.press, action == .success ? .success : .cannotComplete)
@@ -268,7 +252,6 @@ final class MacScreenUnlocker {
     let field = target.elements[target.selection.field]
     var wrote = false
     defer {
-      // Clear only the same still-verified secure object; never chase new focus.
       if wrote {
         trace.record(.cleanup, .start)
         if (try? validate(target, account: account, names: names, forCleanup: true)) != nil {
@@ -289,7 +272,6 @@ final class MacScreenUnlocker {
       },
       same: { CFEqual($0, $1) },
       write: {
-        // loginwindow secure writes can exceed the 0.1s traversal budget.
         AXUIElementSetMessagingTimeout($0, 2)
         wrote = true
         return AXUIElementSetAttributeValue($0, kAXValueAttribute as CFString, text as CFString)
@@ -303,7 +285,6 @@ final class MacScreenUnlocker {
     )
   }
 
-  /// Fixed metadata only: never read a secure AXValue or return account text.
   func prepareInspection(account: MacSystemAccount) async -> [String: Any] {
     var activity: IOPMAssertionID = 0
     guard IOPMAssertionDeclareUserActivity("Cindy unlock preparation check" as CFString, kIOPMUserActiveRemote, &activity) == kIOReturnSuccess else {
@@ -341,8 +322,6 @@ final class MacScreenUnlocker {
       let raw: Snapshot
       do { raw = try collect(account: account, names: names) }
       catch CredentialError.unlockUnavailable {
-        // Waking can temporarily expose no window/children. Identity and
-        // accessibility failures are never treated as readiness delays.
         try await Task.sleep(nanoseconds: 100_000_000)
         continue
       }
@@ -351,9 +330,6 @@ final class MacScreenUnlocker {
           elements: raw.elements, nodes: raw.nodes, selection: selection)
       }
       if !presented, let label = try? MacUnlockProfile.presentationLabel(raw.nodes) {
-        // A non-secret Return reveals the system lock-screen input surface. Only
-        // do this after verifying the locked own-account loginwindow twice.
-        // Password delivery remains restricted to its exact secure AX field.
         let next = try collect(account: account, names: names)
         let nextLabel = try MacUnlockProfile.presentationLabel(next.nodes)
         guard next.launch == raw.launch, CFEqual(next.elements[0], raw.elements[0]),
@@ -395,7 +371,6 @@ final class MacScreenUnlocker {
       guard actionStatus == .success || actionStatus == .noValue || actionStatus == .attributeUnsupported else {
         throw CredentialError.unlockUnavailable
       }
-      // AXValue is read only for the specifically identified static account label.
       var matches = false
       if identifier == "FocusedUser", role == kAXStaticTextRole {
         matches = names.contains(try value(element, kAXValueAttribute) as? String ?? "")
@@ -432,7 +407,6 @@ final class MacScreenUnlocker {
 }
 
 public enum MacRemoteUnlockDiagnostics {
-  /// Explicit, non-secret preparation probe: wake/show the verified field only.
   @MainActor public static func prepare() async -> [String: Any] {
     do { return await MacScreenUnlocker.shared.prepareInspection(account: try MacSystemAccount.current()) }
     catch { return ["fieldReady": false, "error": CredentialError.unavailable.rawValue] }

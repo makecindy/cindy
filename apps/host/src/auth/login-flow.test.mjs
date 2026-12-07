@@ -1,23 +1,3 @@
-/*
- * Test value (docs/host/client-mode-account-switch.md §§3.4, S1, S3, S4, S5, ⑥, 9)
- * - Production entries:
- *   1. `createHostLoginFlow` (`apps/host/src/auth/login-flow.ts`)
- *   2. `createHostServer` (`apps/host/src/server.mjs`) + `createHostService` (`apps/host/src/service.mjs`)
- *   3. `runHostLogin` (`apps/host/src/auth/login.mjs`) + `commitLoginSessionAndOwner`
- * - Rules:
- *   - S5 sentinel test: unique sentinels for verification code, contact, captchaToken, accessToken,
- *     refreshToken, accountToken, accountRefreshToken, loginTicket, verificationTicket, bindTicket,
- *     PKCE verifier, and pollSecret never leak into HTTP responses, error payloads, or Host logs
- *     (contact allowed only in designed echo fields `verification-code.identifier` & `binding.contact`).
- *   - S3: web cookie sessions are rejected with 403 `PERMISSION_DENIED` on all `/api/auth/accounts/*`;
- *     missing/mismatched `x-cindy-host-instance` is rejected; Bearer + matching instance succeeds.
- *   - S4: single active transaction (`begin` supersedes previous flow -> `AUTH_FLOW_SUPERSEDED`);
- *     `cancel` ignored once commit is sealed.
- *   - ⑥: desktop-held gate refuses `add/begin` and `add/action` with `HOST_PROFILE_IN_USE_BY_DESKTOP`
- *     with 0 auth calls and 0 store writes.
- *   - §3.4: `runHostLogin` writes saved account + passport into vault atomically with owner commit,
- *     and rolls back vault if owner commit fails.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -243,7 +223,6 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
     log: (level, message, fields) => logs.push({ level, message, fields }),
   });
 
-  // 1. Begin -> request-code (with captchaToken) -> verify-code -> select-account -> complete
   const rBegin = await flow.begin();
   assertNoLeaks(rBegin, logs);
 
@@ -272,14 +251,12 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
   assert.equal(rSelect.state?.step, 'completed');
   assertNoLeaks(rSelect, logs);
   assert.equal(completed.length, 1);
-  // Multi-account Passport select-account must preserve accountRefreshToken and all sibling memberships into commit.
   assert.equal(completed[0].accountRefreshToken, SENTINELS.accountRefreshToken);
   assert.deepEqual(
     completed[0].memberships.map((m) => m.membershipId ?? m.id),
     ['user-sentinel', 'user-sentinel-org'],
   );
 
-  // 2. Error path echoing raw upstream secrets must strip all secrets
   await flow.begin();
   const rErrOrg = await flow.dispatchAction({ type: 'discover-sso-org', org: 'acme' });
   assert.equal(rErrOrg.success, false);
@@ -294,7 +271,6 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
   assert.equal(rErrCode.success, false);
   assertNoLeaks(rErrCode, logs);
 
-  // 3. Hosted-callback browser flow with pollSecret & PKCE verifier
   await flow.begin();
   const rBrowser = await flow.dispatchAction({
     type: 'start-browser',
@@ -308,7 +284,6 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
   assert.equal(openedUrl.includes(SENTINELS.pollSecret), false, 'pollSecret must never enter authorize URL');
   assertNoLeaks(rBrowser, logs);
 
-  // 4. Ticket-backed SSO verification & binding steps (accountToken absent so selectAccount returns sso-verification -> binding -> ok)
   const flow2 = createHostLoginFlow({
     buildRegion: 'global',
     isProfileHeld: () => false,
@@ -404,7 +379,6 @@ test('S4: new begin supersedes earlier transaction with AUTH_FLOW_SUPERSEDED, an
     },
   });
 
-  // Case 1: supersede in-flight action with a fresh begin()
   await flow.begin();
   const inFlight = flow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '123456' });
   await verifyStarted;
@@ -414,7 +388,6 @@ test('S4: new begin supersedes earlier transaction with AUTH_FLOW_SUPERSEDED, an
   assert.equal(superseded.success, false);
   assert.equal(superseded.code, 'AUTH_FLOW_SUPERSEDED');
 
-  // Case 2: once commit is sealed, cancel() is ignored and commit completes cleanly
   const sealedAction = flow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '123456' });
   await commitStarted;
   assert.equal(flow.isCommitSealed(), true);
@@ -488,7 +461,6 @@ test('S3 + ⑥ HTTP auth: rejects web cookie session with 403, rejects mismatche
   t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
-  // 1. Web cookie session (no Bearer) MUST be rejected with 403 PERMISSION_DENIED on every /api/auth/accounts/* route
   for (const route of [
     '/api/auth/accounts/list',
     '/api/auth/accounts/sync',
@@ -508,7 +480,6 @@ test('S3 + ⑥ HTTP auth: rejects web cookie session with 403, rejects mismatche
     assert.deepEqual(await res.json(), { error: 'PERMISSION_DENIED' });
   }
 
-  // 2. Bearer WITHOUT matching x-cindy-host-instance is rejected (missing -> 403, wrong -> 409)
   const noInst = await fetch(`${baseUrl}/api/auth/accounts/list`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -527,7 +498,6 @@ test('S3 + ⑥ HTTP auth: rejects web cookie session with 403, rejects mismatche
   });
   assert.equal(wrongInst.status, 409);
 
-  // 3. Bearer + matching instance succeeds
   const nativeHeaders = {
     'content-type': 'application/json',
     authorization: `Bearer ${token}`,
@@ -541,8 +511,6 @@ test('S3 + ⑥ HTTP auth: rejects web cookie session with 403, rejects mismatche
   assert.equal(okList.status, 200);
   assert.deepEqual(await okList.json(), { accounts: [], mutationAllowed: true });
 
-  // 4. Desktop-held gate (⑥): mutating add/begin, add/action, switch, sync return 409 HOST_PROFILE_IN_USE_BY_DESKTOP
-  //    with ZERO auth client calls!
   held = true;
   authCallCount = 0;
   for (const route of [
@@ -561,7 +529,6 @@ test('S3 + ⑥ HTTP auth: rejects web cookie session with 403, rejects mismatche
   }
   assert.equal(authCallCount, 0, 'held profile must issue zero auth-server calls');
 
-  // Verify direct createHostService also enforces S3 & ⑥ cleanly
   const invoke = createHostService(serviceDeps);
   const resNoNative = await invoke('/api/auth/accounts/list', {}, {});
   assert.equal(resNoNative.status, 403);
@@ -637,7 +604,6 @@ test('§3.4 cindy-host login writes saved account and passport into vault atomic
     else await withHostOwnerCommit(runCommit);
   };
 
-  // Happy path: persists session + vault resource + passport atomically via commitLoginSessionAndOwner
   await runHostLogin({
     region: 'global',
     packageRegion: 'global',
@@ -656,7 +622,6 @@ test('§3.4 cindy-host login writes saved account and passport into vault atomic
   assert.equal(vault.passports[pKey]?.accountRefreshToken, 'cli-pass-ref-1');
   assert.ok(store.read(AUTH_SESSION_KEY));
 
-  // Failure path: if owner commit throws, vault & session both roll back to prior state
   const snapshotBefore = new Map(records);
   await assert.rejects(
     runHostLogin({
@@ -733,20 +698,17 @@ test('P1 #5 + P2 #7: sealed commit blocks back/cancel-browser, back supersedes i
     },
   });
 
-  // 1. Non-fixed AuthApiError.code is sanitized to AUTH_REQUEST_FAILED (P2 #7)
   await flow.begin();
   const badCodeRes = await flow.dispatchAction({ type: 'request-code', kind: 'email', identifier: 'a@example.invalid' });
   assert.equal(badCodeRes.success, false);
   assert.equal(badCodeRes.code, 'AUTH_REQUEST_FAILED');
 
-  // 2. Concurrent in-epoch action returns LOGIN_BUSY (P1 #5(2))
   const inFlight1 = flow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '111111' });
   await verifyStarted;
   const concurrent = await flow.dispatchAction({ type: 'request-code', kind: 'email', identifier: 'b@example.invalid' });
   assert.equal(concurrent.success, false);
   assert.equal(concurrent.code, 'LOGIN_BUSY');
 
-  // 3. `back` increments flowEpoch so inFlight1 is superseded AND its ok accessToken is revoked (P1 #5(1), #5(3))
   const backRes = await flow.dispatchAction({ type: 'back' });
   assert.equal(backRes.success, true);
   releaseVerify();
@@ -755,7 +717,6 @@ test('P1 #5 + P2 #7: sealed commit blocks back/cancel-browser, back supersedes i
   assert.equal(superseded1.code, 'AUTH_FLOW_SUPERSEDED');
   assert.deepEqual(revokedTokens, ['acc-attempt-1']);
 
-  // 4. Sealed commit blocks `back` and `cancel-browser` with LOGIN_BUSY (P1 #5(1))
   verifyStarted = new Promise((r) => { verifyStartedResolve = r; });
   const sealedAction = flow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '222222' });
   await verifyStarted;
@@ -769,7 +730,6 @@ test('P1 #5 + P2 #7: sealed commit blocks back/cancel-browser, back supersedes i
   assert.equal(done.success, true);
   assert.equal(done.state?.step, 'completed');
 
-  // 5. Proactive idle TTL timer clears loginFlowState after browserAuthTimeoutMs without a follow-up call (P1 #5(4))
   let fakeNow = Date.now();
   const timerFlow = createHostLoginFlow({
     buildRegion: 'global',
@@ -816,7 +776,6 @@ test('P1 #5 + P2 #7: sealed commit blocks back/cancel-browser, back supersedes i
   await timerFlow.begin();
   const selectPrompt = await timerFlow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '333333' });
   assert.equal(selectPrompt.state?.step, 'account-selection');
-  // Advance time and fire the proactive timer; then rewind fakeNow so only the proactive timer (not lazy getState) could have cleared secrets.
   fakeNow += 50;
   t.mock.timers.tick(50);
   fakeNow -= 50;
@@ -824,7 +783,6 @@ test('P1 #5 + P2 #7: sealed commit blocks back/cancel-browser, back supersedes i
   assert.equal(expiredSelect.success, false);
   assert.equal(expiredSelect.code, 'INVALID_LOGIN_TICKET');
 
-  // Also verify post-commit completed state clears proactively via timer.
   t.mock.timers.tick(50);
   const afterIdle = await flow.getState();
   assert.equal(afterIdle.success, true);
@@ -846,7 +804,6 @@ test('commitOutcome re-checks flowEpoch after async isProfileHeld and revokes su
     buildRegion: 'global',
     isProfileHeld: async () => {
       holdCallCount += 1;
-      // 1st call: begin(), 2nd call: dispatchAction(), 3rd call: commitOutcome()
       if (holdCallCount === 3) {
         holdCheckStartedResolve();
         await holdCheckGate;
@@ -890,7 +847,6 @@ test('commitOutcome re-checks flowEpoch after async isProfileHeld and revokes su
     code: '123456',
   });
   await holdCheckStarted;
-  // Cancel while commitOutcome is awaiting live coexistence check (not yet sealed).
   assert.equal(flow.isCommitSealed(), false);
   const cancelRes = flow.cancel();
   assert.deepEqual(cancelRes, { cancelled: true });
@@ -959,11 +915,9 @@ test('superseded getState() loadProviders error does not overwrite a newer login
     completeLogin: async () => {},
   });
 
-  // Window A starts an initial getState() that awaits slow getProviders().
   const staleGetState = flow.getState();
   await firstProvidersStarted;
 
-  // Window B begins a newer transaction and advances to account-selection.
   const begun = await flow.begin();
   assert.equal(begun.success, true);
   const selected = await flow.dispatchAction({
@@ -974,14 +928,12 @@ test('superseded getState() loadProviders error does not overwrite a newer login
   });
   assert.equal(selected.state?.step, 'account-selection');
 
-  // Window A's stale getProviders() now resolves -> loadProviders throws AUTH_FLOW_SUPERSEDED.
   releaseFirstProviders();
   const staleRes = await staleGetState;
   assert.equal(staleRes.success, false);
   assert.equal(staleRes.code, 'AUTH_FLOW_SUPERSEDED');
   assert.equal(staleRes.state?.step, 'account-selection', 'stale getState must preserve newer flow state');
 
-  // Verify the live global loginFlowState was NOT overwritten with an error state.
   const current = await flow.getState();
   assert.equal(current.success, true);
   assert.equal(current.state?.step, 'account-selection');
@@ -1041,7 +993,6 @@ test('concurrent getState() calls in the same epoch coalesce getProviders() and 
     completeLogin: async () => {},
   });
 
-  // Two windows call getState() simultaneously when loginFlowState is null (same flowEpoch).
   const req1 = flow.getState();
   await providersStarted;
   const req2 = flow.getState();

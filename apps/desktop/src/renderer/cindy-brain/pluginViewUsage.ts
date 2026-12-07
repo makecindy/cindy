@@ -7,7 +7,6 @@ type ViewIntent = Omit<PluginViewUsageActivation, 'revision'>;
 const accepted = new WeakSet<ViewIntent>();
 let navigation: { id: string; intent: ViewIntent } | undefined;
 
-/** Capture only at a Host action, never at a mount, restore or navigation replay. */
 export function capturePluginViewIntent(
   instanceId: string, kind: ViewIntent['kind'], source: ViewIntent['source'] = 'user',
 ): ViewIntent {
@@ -25,7 +24,6 @@ export function acceptPluginViewIntent(intent: ViewIntent | undefined, ghost: In
     .catch(() => undefined);
 }
 
-/** The history state only carries a lookup key. Reload / back-forward cannot recreate an intent. */
 export function pluginViewNavigationState(instanceId: string, kind: ViewIntent['kind']) {
   const intent = capturePluginViewIntent(instanceId, kind);
   navigation = { id: intent.eventId, intent };

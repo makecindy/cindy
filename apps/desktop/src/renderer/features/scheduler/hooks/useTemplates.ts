@@ -14,7 +14,6 @@ interface UseTemplatesResult {
 }
 
 export function useTemplates(deviceId: string | null = null): UseTemplatesResult {
-  // useTranslation 订阅语言切换，语言变化时本地化结果跟着重算。
   const { i18n } = useTranslation();
   const [rawTemplates, setRawTemplates] = useState<ScheduleTemplate[]>([]);
   const [loading, setLoading] = useState(true);

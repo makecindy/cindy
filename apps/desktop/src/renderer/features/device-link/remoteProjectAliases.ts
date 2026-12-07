@@ -34,7 +34,6 @@ function acceptOwnerStamp(deviceId: string, raw: unknown): boolean {
   return true;
 }
 
-/** Renderer-only display mirror. Its lifecycle is owned by the existing remote-project synchronizer. */
 export const remoteProjectAliases = {
   subscribe: mirror.subscribe,
   hydrate(deviceId: string, cached: CachedProjectAliases): void {
@@ -43,8 +42,6 @@ export const remoteProjectAliases = {
     selectOwner(current);
     mirror.hydrate(deviceId, cached);
   },
-  // A same-account repair changes the ingress generation, not display ownership.
-  // Keep accepted names/watermarks; refresh still fences each in-flight read below.
   getSnapshot: (): ProjectAliasesByDevice =>
     owner && isDataOwnerIdCurrent(owner) ? mirror.getSnapshot() : EMPTY,
   clear(): void {

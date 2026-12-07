@@ -2,10 +2,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// Guard tier, engineering-conventions §3.2: these cross-hook race contracts
-// protect source-draft ownership and stop/refine completion across task switches.
-// The wiring lives in component-local closures, not an exported helper. Keep
-// runtime dispatch coverage in chatInputModelLoading.test.tsx as well.
 const chatInputSource = readFileSync(
   resolve(__dirname, '..', 'components', 'new-chat', 'ChatInput.tsx'),
   'utf8',
@@ -80,9 +76,15 @@ describe('ChatInput voice input Enter-to-send contract', () => {
       'handleKeyDown(view, event) {',
       'return false;\n      },\n    },',
     );
+    const listEnterAt = tiptapKeydownBlock.indexOf('handleComposerListEnter(');
+    const resolveEnterAt = tiptapKeydownBlock.indexOf(
+      'const enterIntent = resolveComposerEnterIntent(',
+    );
+    expect(listEnterAt).toBeGreaterThanOrEqual(0);
+    expect(resolveEnterAt).toBeGreaterThan(listEnterAt);
     const enterBlock = extractBetween(
       tiptapKeydownBlock,
-      '// Resolve the configurable send shortcut after structured list handling.',
+      'const enterIntent = resolveComposerEnterIntent(',
       'void voiceInputStopAndSendRef.current(enterIntent);',
     );
 
@@ -114,7 +116,6 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(chatInputSource).toContain(
       "`${t('newChat.chatInput.voiceInput.finishAndSend')} · ${composerSendShortcutLabel}`",
     );
-    // Idle send tooltip behavior is covered through ChatInput in chatInputModelLoading.test.tsx.
     expect(chatInputSource).toContain(
       "`${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`",
     );
@@ -143,15 +144,21 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(handleClickSendBlock).toContain(
       'await handleVoiceInputStop({ waitForRefinement: true });',
     );
-    expect(handleClickSendBlock).toContain('Do not send the pre-existing draft/attachments');
-    expect(handleClickSendBlock).toContain('catch {\n            // Voice stop failures');
+    const stopAndSendTryBlock = extractBetween(
+      handleClickSendBlock,
+      'const stopAndSend = (async () => {',
+      'await dispatchSend(deliveryMode);',
+    );
+    expect(stopAndSendTryBlock).toMatch(
+      /try\s*\{\s*await handleVoiceInputStop\(\{\s*waitForRefinement:\s*true\s*\}\);\s*\}\s*catch\s*\{\s*return;\s*\}/,
+    );
     expect(handleClickSendBlock).toContain('await dispatchSend(deliveryMode);');
     expect(handleClickSendBlock).toContain('!voiceInput.isListening && !currentCanSend');
 
     const restoreEffectBlock = extractBetween(
       chatInputSource,
       'const pendingStopAndSend = voiceInputStopAndSendPromiseRef.current;',
-      '// ── External draft writes for the CURRENT session',
+      '  useEffect(() => {\n    if (!editor || !storageKey) return;\n    const dataOwnerAtSubscription = editorDataOwnerRef.current;',
     );
     expect(restoreEffectBlock).toContain('wasBusyWithoutSend');
     expect(restoreEffectBlock).toContain('mergeDetachedVoiceTextIntoDocument(');
@@ -224,7 +231,11 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(effortSettleBlock).not.toContain(
       'if (!isSessionScopeCurrent(sessionId, currentSessionIdRef.current))',
     );
-    expect(effortSettleBlock).toContain('must not cancel that pinned send');
+    expect(effortSettleBlock).not.toContain('currentSessionIdRef.current');
+    expect(effortSettleBlock).not.toContain('latestStorageKeyRef.current');
+    expect(effortSettleBlock).toContain(
+      'effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;',
+    );
 
     const clearBlock = extractBetween(
       chatInputSource,
@@ -259,14 +270,12 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     const restoreEffectBlock = extractBetween(
       chatInputSource,
       'const transitionSeq = storageKeyTransitionSeqRef.current + 1;',
-      '// ── External draft writes for the CURRENT session',
+      '  useEffect(() => {\n    if (!editor || !storageKey) return;\n    const dataOwnerAtSubscription = editorDataOwnerRef.current;',
     );
     expect(chatInputSource).toContain(
       'const latestStorageKeyRef = useRef<string | undefined>(storageKey);',
     );
     expect(restoreEffectBlock).toContain('if (!hasHydratedRef.current) return;');
-    // Initial state and transition ownership matter; let versus const does not.
-    // CI on ca67ca85f9 failed here after an equivalent prefer-const lint fix.
     expect(restoreEffectBlock).toMatch(/\b(?:const|let)\s+cancelled\s*=\s*false\s*;/);
     expect(restoreEffectBlock).toContain('!cancelled');
     expect(restoreEffectBlock).toContain('!editor.isDestroyed');

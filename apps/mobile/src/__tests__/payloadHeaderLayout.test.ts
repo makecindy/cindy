@@ -64,8 +64,6 @@ describe('payloadHeaderLayout', () => {
   });
 
   it('collapses to a compact single-line header in landscape', () => {
-    // 横屏:标题单行、副标题隐藏、actions 收成一行、header 最小高度压缩——
-    // 纵向空间全部让给 body(图表)。
     const layout = buildPayloadHeaderLayout({
       canCopy: true,
       canOpen: false,

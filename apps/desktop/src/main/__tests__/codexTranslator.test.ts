@@ -1,17 +1,3 @@
-/**
- * codexTranslator.test.ts (路线 A 重写)
- * ---------------------------------------------------------------------------
- * 契约测试 — 覆盖 packages/maker-core/src/agents/codex/translator.ts
- * 把 app-server v2 Notification 翻成 maker-core 语义 AgentEvent 的映射 + 防御分支。
- *
- * 与上一版差异:
- *  - 输入从 SDK ThreadEvent 换成 app-server 的 ItemStartedNotification['params'] 等
- *  - item 类型用 camelCase tag (agentMessage / commandExecution / ...)
- *  - reasoning 用 summary[] 数组
- *  - 没有 todo_list 测试 (v2 协议级删除)
- *  - 没有 thread.started / turn.* 测试 (translator 不处理, 由 index.ts 直接处)
- */
-
 import { describe, it, expect, beforeEach } from 'vitest';
 
 import {
@@ -23,7 +9,6 @@ import {
 import type { AgentEvent } from '../../../../../packages/maker-core/src/types/events';
 import type { AsyncQueue } from '../../../../../packages/maker-core/src/agents/shared/async-queue';
 
-// ── 收集器 ──────────────────────────────────────────────────────────────────
 function makeCollector(): { events: AgentEvent[]; queue: AsyncQueue<AgentEvent> } {
   const events: AgentEvent[] = [];
   const queue: AsyncQueue<AgentEvent> = {
@@ -49,7 +34,6 @@ beforeEach(() => {
   coll = makeCollector();
 });
 
-// helper: 构造 item notification params
 function itemParams(item: Record<string, unknown>): { threadId: string; turnId: string; item: { id: string; type: string; [k: string]: unknown } } {
   return { threadId: 't1', turnId: 'turn-1', item: item as { id: string; type: string; [k: string]: unknown } };
 }
@@ -58,8 +42,6 @@ function feedItem(phase: 'started' | 'updated' | 'completed', item: Record<strin
   translateItemNotification(phase, itemParams(item), coll.queue, { rt, log });
 }
 
-// #6412: native image data must survive translation when savedPath belongs to another
-// computer. The prior suite did not exercise imageGeneration. unit; no IO or timers.
 describe('imageGeneration delivery', () => {
   it.each([
     { result: 'iVBORw0KGgo=', expected: { data: 'iVBORw0KGgo=' } },
@@ -82,8 +64,6 @@ describe('imageGeneration delivery', () => {
   });
 });
 
-// ── agentMessage ────────────────────────────────────────────────────────────
-
 describe('agentMessage', () => {
   it('started + updated + completed 出 text delta + final', () => {
     feedItem('started', { type: 'agentMessage', id: 'a1', text: 'Hello' });
@@ -104,8 +84,6 @@ describe('agentMessage', () => {
   });
 });
 
-// ── reasoning ───────────────────────────────────────────────────────────────
-
 describe('reasoning', () => {
   it('summary[] join 成 text 流, started→delta→completed', () => {
     feedItem('started', { type: 'reasoning', id: 'r1', summary: [] });
@@ -118,7 +96,6 @@ describe('reasoning', () => {
     const stages = coll.events.map((e) => (e.data as { stage?: string }).stage);
     expect(stages[0]).toBe('start');
     expect(stages.at(-1)).toBe('final');
-    // 中间至少有 delta
     expect(stages.includes('delta')).toBe(true);
   });
 
@@ -126,7 +103,6 @@ describe('reasoning', () => {
     feedItem('started', { type: 'reasoning', id: 'r2', summary: [], content: ['hidden'] });
     const startEv = coll.events[0];
     expect((startEv.data as { stage: string }).stage).toBe('start');
-    // content 不为空时 started 应该跟一个 delta 立刻发出
     expect(coll.events.length).toBe(2);
     expect((coll.events[1].data as { stage: string; text: string }).text).toBe('hidden');
   });
@@ -138,8 +114,6 @@ describe('reasoning', () => {
     expect(stages[1]).toBe('delta');
   });
 });
-
-// ── commandExecution ────────────────────────────────────────────────────────
 
 describe('commandExecution', () => {
   it('started 出 tool_use, completed 出 tool_result_full + tool_result', () => {
@@ -176,7 +150,6 @@ describe('commandExecution', () => {
       aggregatedOutput: '',
       exitCode: 1,
     });
-    // 防御补发 tool_use
     expect(coll.events[0].type).toBe('tool_use');
     expect((coll.events[1].data as { isError: boolean }).isError).toBe(true);
   });
@@ -188,8 +161,6 @@ describe('commandExecution', () => {
     expect(coll.events).toHaveLength(0);
   });
 });
-
-// ── mcpToolCall ─────────────────────────────────────────────────────────────
 
 describe('mcpToolCall', () => {
   it('started 出 tool_use (toolName=mcp:server:tool), completed 出 result', () => {
@@ -251,15 +222,12 @@ describe('mcpToolCall', () => {
       arguments: {},
       error: { message: 'permission denied' },
     });
-    // mcpToolCall 没 started 防御补发 — completed 只 emit tool_result_full + tool_result
     expect(coll.events.map((e) => e.type)).toEqual(['tool_result_full', 'tool_result']);
     expect((coll.events[0].data as { isError: boolean; fullText: string }).isError).toBe(true);
     expect((coll.events[0].data as { fullText: string }).fullText).toBe('permission denied');
     expect((coll.events[1].data as { summary: string }).summary).toBe('failed');
   });
 });
-
-// ── webSearch ───────────────────────────────────────────────────────────────
 
 describe('webSearch', () => {
   it('started + completed 出 tool_use + tool_result', () => {
@@ -450,8 +418,6 @@ describe('webSearch', () => {
   });
 });
 
-// ── fileChange ──────────────────────────────────────────────────────────────
-
 describe('fileChange', () => {
   it('completed 出 tool_use + tool_result_full + tool_result', () => {
     feedItem('completed', {
@@ -473,8 +439,6 @@ describe('fileChange', () => {
     expect(coll.events).toHaveLength(0);
   });
 });
-
-// ── error notification ──────────────────────────────────────────────────────
 
 describe('error notification', () => {
   it('willRetry=false → emit error event', () => {
@@ -499,8 +463,6 @@ describe('error notification', () => {
     ]);
   });
 });
-
-// ── 防御 ────────────────────────────────────────────────────────────────────
 
 describe('defensive', () => {
   it('未知 item.type 不 throw, 静默 warn', () => {

@@ -1,18 +1,3 @@
-/**
- * RunHistoryCard — 单条 run 卡片
- * ---------------------------------------------------------------------------
- * 设计稿：12px 圆角，padding [14, 16]，gap 8。
- *   Row 1: 品牌 mark + 时间戳 + status chip（右对齐）
- *   Row 2: 'Took Xm Ys · Open session ↗'（running 走 'Started Xs ago'）
- *          interrupted/aborted 且 sessionId 为空时，把 'Open session' 位置换成
- *          'Restart' —— 此时没有可恢复的现场，点击等价于 schedule.runNow，
- *          重新 fire 一次；带 sessionId 的 interrupted run 仍走 Open session。
- *   Row 3: failed/aborted 且有 errorMsg → mono 错误摘要
- *
- * Card bg 走 --cmd-palette-bg 主题 token，与 dialog Card 层保持一致。
- * 状态 chip：success/running 实色 grayscale；failed/aborted 描边。
- */
-
 import { ChevronDown, ExternalLink, MoreHorizontal, RotateCw, Sparkles, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -69,8 +54,6 @@ const AUTOMATION_HOST_REFUSAL_KEYS = new Map([
   ['HOST_CONTEXT_CHANGED', 'scheduler.runs.automationHost.contextChanged'],
 ]);
 
-// The Runner appends these reasons to the persisted refusal. Older or unknown
-// reasons do not establish which setting blocked this run.
 const PLUGIN_ENGINE_RECOVERY_KEYS = new Map([
   ['SSH automation targets must keep their current Harness.', 'scheduler.runs.boundPluginEngineSshRecovery'],
   ['This plugin engine location cannot be used for scheduled tasks.', 'scheduler.runs.boundPluginEngineSelectionLocationRecovery'],
@@ -85,7 +68,6 @@ function StatusChip({ status }: { status: RunStatus }) {
   return (
     <span
       className={cn(
-        // 高度去掉固定值，由 py + 文字行高决定，避免 13px 字号被 18px 框压扁
         'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1',
         'text-12 font-medium leading-none whitespace-nowrap',
         filled
@@ -105,7 +87,6 @@ function StatusChip({ status }: { status: RunStatus }) {
   );
 }
 
-/** 单轮前置检查摘要与完整诊断。异常（失败/超时/中断）默认展开，通过与正常跳过默认折叠。 */
 function PreRunHookResultDetails({ result }: { result: NonNullable<ScheduleRun['preRunHookResult']> }) {
   const { t } = useTranslation();
   const defaultOpen = result.status !== 'passed' && result.status !== 'skipped';
@@ -163,23 +144,14 @@ function PreRunHookResultDetails({ result }: { result: NonNullable<ScheduleRun['
 
 interface Props {
   run: ScheduleRun;
-  /** Optional schedule name for richer one-click AI resolution context. */
   scheduleName?: string;
   agentKind: ScheduleAgentKind;
-  /** null/undefined = 本机；非空 = 远程被控设备 ID。 */
   deviceId?: string | null;
   deviceName?: string | null;
   deviceOnline?: boolean;
-  /** 删除单条历史 run 的回调；省略则不渲染删除按钮（向后兼容）。 */
   onDelete?: (run: ScheduleRun) => void | Promise<void>;
-  /**
-   * 重启回调：仅对"无 sessionId 的 interrupted/aborted run"渲染 Restart 链接。
-   * 实现侧应直接调 schedule.runNow（再 fire 一次，不恢复旧 run 的现场）。
-   */
   onRestart?: (run: ScheduleRun) => void | Promise<void>;
-  /** main 层解析的 session 生命周期；undefined 表示仍在查询。 */
   sessionReference?: SessionReference;
-  /** 从健康迷你条点击定位时的短暂高亮。 */
   highlighted?: boolean;
 }
 
@@ -243,9 +215,6 @@ export function RunHistoryCard({
       : resolvedClassifiedKey !== 'text'
         ? t(`chat.unreadFailedScheduleBanner.${resolvedClassifiedKey}`, scheduleFailureMessageParams(failureSnapshot, locale))
         : t('chat.unreadFailedScheduleBanner.text'));
-  // The specific reasons come from the bound-task check. The run identifies
-  // the task, and its reference can supply a title,
-  // but its current device cannot establish where this historical run failed.
   const boundTask = pluginEngineRecoveryKey && run.sessionId
     ? (sessionReference?.sessionId === run.sessionId ? sessionReference.title?.trim() : undefined) || run.sessionId
     : undefined;
@@ -277,7 +246,6 @@ export function RunHistoryCard({
     }
 
     const costMoney = run.costMoney ?? legacyUsdMoney(run.costUsd ?? 0);
-    // 前置检查跳过的空跑没有实际模型开销，隐藏 ¥0.00 减少噪音。
     if (
       run.status === 'skipped' &&
       costMoney.amount === 0 &&
@@ -300,27 +268,18 @@ export function RunHistoryCard({
     return null;
   })();
 
-  // 终态且未读 → 在 agent 图标右上角点一个状态点(全端统一色表:失败结局红 / 成功绿)。
-  // running 不算未读（结果还没出来，没什么"漏看"）。
   const isUnread = isUnreadScheduleRun(run);
   const unreadTone =
     run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted'
       ? 'error'
       : 'done';
 
-  // 未读 run:点击卡片本体即标记已读。这是"无 sessionId 的失败 run"唯一的
-  // 单条清红点通道 —— 那类 run(session 创建前就失败)没有 Open session 可点,
-  // 此前红点只能靠 pause/delete 整个任务清掉。有 session 的卡片同样生效,
-  // Open session 链接自带的 markRead 与此幂等(main 端重复标记是 no-op)。
   const canMarkRead = isUnread && !isLegacySessionRun;
   const handleCardClick = (e: React.MouseEvent<HTMLElement>) => {
     if (!canMarkRead) return;
-    // 点击来自卡片内交互元素(Open session / Restart / 菜单按钮)时不处理 ——
-    // Open session 自带 markRead(避免重复 IPC),打开菜单等动作不应隐式标已读。
     if ((e.target as HTMLElement).closest('button, a, [role="menu"], [role="menuitem"]')) {
       return;
     }
-    // …AndSync:settle 后无条件触发 renderer 本地刷新,main no-op 不广播时红点也能自愈。
     void markScheduleRunReadAndSync(run.id, deviceId);
   };
 
@@ -351,7 +310,6 @@ export function RunHistoryCard({
       return;
     }
     try {
-      // 展示状态与远程删除可能竞态；跳转前再查一次，避免进入已删除会话路由。
       const [reference] = await sessionService.resolveReferences([run.sessionId]);
       if (reference?.state !== 'available') {
         toast.error(t('scheduler.runs.sessionDeleted'));
@@ -361,22 +319,12 @@ export function RunHistoryCard({
       toast.error(t('scheduler.runs.sessionUnavailable'));
       return;
     }
-    // 先打 markRead 异步火(main 自己判断重复;no-op 不广播时由 …AndSync 的本地
-    // 通道兜底刷新)→ navigate 切页
     if (!isLegacySessionRun) {
       void markScheduleRunReadAndSync(run.id);
     }
-    // state.from 让目标页（TitleBar）判断要不要显示返回按钮；只在本次跳转生效，
-    // 用户后续点别的 session 不会带上 state，按钮自然消失。
     navigate(`/cc-agent/${run.sessionId}`, { state: { from: 'automations' } });
   };
 
-  // Restart 仅在没现场可恢复（sessionId 为空）且终态是 interrupted/aborted 时给：
-  // - interrupted: app 重启时丢的 run，最常见
-  // - aborted: 极少数在 session 创出来前就被取消的情况
-  // 其他终态（success / failed-with-error）不给 Restart —— 前者没必要，后者
-  // 通常是配置/代码问题，重跑会立刻再失败，让用户去 schedule header 的 Run now
-  // 显式触发更安全。
   const canRestart =
     !!onRestart && !run.sessionId && (run.status === 'interrupted' || run.status === 'aborted');
 
@@ -430,7 +378,6 @@ export function RunHistoryCard({
               agentKind={agentKind}
               size={16}
               className={cn(
-                // running 时呼吸闪烁 + 强调橙（与 SessionItem 同套 .session-status-breathing 动画）
                 run.status === 'running'
                   ? 'text-[var(--status-bar-accent)] session-status-breathing'
                   : 'text-[var(--cmd-palette-item-meta)]',
@@ -449,8 +396,6 @@ export function RunHistoryCard({
         <StatusChip status={run.status} />
       </header>
 
-      {/* Meta 行：左侧 took/started + Open session，右侧已确定状态的 run hover 出 ⋯ 菜单。
-          running 不显示删除（fireOne 还要 updateRun，此时删行会出 NOT_FOUND）。 */}
       <div className="flex items-center justify-between gap-2 text-12 text-[var(--cmd-palette-item-meta)]">
         <div className="flex min-w-0 items-center gap-1.5">
           <span>{metaText}</span>
@@ -499,9 +444,6 @@ export function RunHistoryCard({
               <span className="text-12 text-[var(--settings-section-desc)]">{costText}</span>
             )}
             {onDelete && !isLegacySessionRun && run.status !== 'running' && (
-              // hover 才显示 ⋯ 按钮（对齐 SessionItem 模式），点击展开菜单 → Delete →
-              // RunHistoryPane.handleDeleteRun 走 useConfirmDialog 二次确认。
-              // data-[state=open] 让菜单展开期间按钮保持可见。
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -553,7 +495,6 @@ export function RunHistoryCard({
             </Button>
           )}
           onDiagnose={() => {
-            // 当前自动化可能已切换或重新绑定；只信任这次运行记录保存的任务归属。
             prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
               run.sessionId
                 ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
@@ -577,8 +518,6 @@ export function RunHistoryCard({
         </p>
       ))}
 
-      {/* skipped:展示前置检查摘要(exit code / 耗时 / stdout 首行),灰阶弱化 —— 让
-          "为什么这轮没跑"在历史里可追溯,与调度器故障区分。 */}
       {run.preRunHookResult && !run.preRunHookResult.automationHost?.hostOnly && <PreRunHookResultDetails result={run.preRunHookResult} />}
 
       {run.status === 'skipped' && (run.preRunHookResult?.status !== 'skipped' || run.preRunHookResult.automationHost?.hostOnly) && skippedResultText && (

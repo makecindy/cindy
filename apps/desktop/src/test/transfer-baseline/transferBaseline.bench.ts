@@ -1,9 +1,3 @@
-/**
- * Device Link transfer baseline: one fixed session per controller profile over a
- * loopback self-hosted relay, counted frame by frame on the controller socket.
- * Run with `pnpm transfer:baseline` (see ./README.md). Output directory comes from
- * TRANSFER_BASELINE_OUT (default: <os tmp>/cindy-transfer-baseline).
- */
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -36,9 +30,6 @@ import { applyCapabilitySwitches, readCapabilitySwitches, readHarnessSwitches } 
 import type { DeclaredCapabilities } from './wireMeter';
 import { webSocketFrameBytes, WireMeter } from './wireMeter';
 
-// PR #9937: the meter's public socket tap must attribute duplicate segments'
-// frames, bytes and retransmit counts to the same channel. The fixed-session
-// self-checks did not inject duplicates. Manual baseline tier, in-memory socket.
 it('wire meter attributes in-flight and completed retransmits to their actual channel', () => {
   const meter = new WireMeter();
   const socket = Object.assign(new EventEmitter(), { send: () => {} });
@@ -67,7 +58,6 @@ interface EnvironmentOptions {
   networkTimeScale?: number | null;
 }
 
-/** One loopback relay + controlled host for one profile; torn down even when a stage fails. */
 async function withEnvironment(
   options: EnvironmentOptions,
   run: (env: ScenarioEnv) => Promise<void>,
@@ -144,15 +134,11 @@ it('measures the fixed remote session for every controller profile', async () =>
   const profiles = PROFILES.filter((p) => !only || p.id === only);
   if (profiles.length === 0) throw new Error(`TRANSFER_BASELINE_PROFILE must be one of: ${PROFILES.map((p) => p.id).join(', ')}`);
   const results: ProfileResult[] = [];
-  // Debug aids: TRANSFER_BASELINE_TRACE=stage,stage (or *) keeps a per-message timeline in the
-  // JSON; TRANSFER_BASELINE_SCOPE=v1 stops after the v1 stages, =lists runs only the v3 list
-  // stages (both sizes), =weaknet runs only the v5 inflight weak-network high-traffic stages.
   const traceStages = new Set((process.env.TRANSFER_BASELINE_TRACE ?? '').split(',').map((name) => name.trim()).filter(Boolean));
   const v1Only = scope === 'v1';
   for (const base of profiles) {
     const switches = readCapabilitySwitches(base.id);
     const profile = applyCapabilitySwitches(base, switches);
-    // v1 + v2 on one host; v3 (two list sizes), v4, and v5 weak-net each on fresh hosts.
     interface RunSpec {
       fixture: ReturnType<typeof buildFixture>;
       weakNetFixture?: WeakNetFixtureBundle;
@@ -237,12 +223,10 @@ it('measures the fixed remote session for every controller profile', async () =>
   await writeFile(path.join(outDir, 'transfer-baseline.json'), `${JSON.stringify(report, null, 2)}\n`);
   await writeFile(path.join(outDir, 'transfer-baseline.md'), `${markdown}\n`);
   process.stdout.write(`\n${markdown}\n\nWrote ${path.join(outDir, 'transfer-baseline.json')}\n`);
-  // Written first, so a failed check still leaves the data; `unknown` (undecodable pushes) does not fail.
   const failed = (report.selfChecks ?? []).filter((check) => check.result === 'fail');
   expect(failed.map((check) => `${check.profile} ${check.name}: ${check.detail}`)).toEqual([]);
 });
 
-/** The stages that ran must have measured what they are named after (stages a scope skipped are not checked). */
 function selfChecks(report: BaselineReport): SelfCheck[] {
   const checks: SelfCheck[] = [];
   for (const [id, profile] of Object.entries(report.profiles)) {
@@ -281,7 +265,6 @@ function selfChecks(report: BaselineReport): SelfCheck[] {
     atLeast('noskip read-ahead', 'reconnect_after_prefetch_noskip', 'result', 'local-db:messages:view', 5);
     atLeast('running group expanded', 'live_turn_expanded_running', 'result', 'local-db:messages:work-details', 1);
 
-    // Scenario v5 weak-net self-checks (2026-12-07 flight channels + inflight-weak shaper + retransmits).
     if (ran('weak_net_cold_boot')) {
       decodedAtLeast('weak-net cold schedule index', 'weak_net_cold_boot', 'maker:schedule:list-sidebar-index-runs', 150 * 1024);
       atLeast('weak-net cold auto-icons count', 'weak_net_cold_boot', 'result', 'sidebar-settings:get-project-auto-icon', 4);

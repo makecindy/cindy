@@ -44,9 +44,6 @@ export function ToolActivityButton({ status, timelineState, chevronExpanded, chi
   );
 }
 
-/** The beam crossing the live step's text (`.work-step-text`): a moving window onto a brighter
- *  copy of the same text, so only transforms animate. The copy must carry no refs or ids;
- *  `inert` keeps it out of find-in-page, selection, focus and the accessibility tree. */
 export function WorkStepSheen({ children }: { children: ReactNode }) {
   return (
     <span className="work-step-sheen" aria-hidden="true" inert>
@@ -55,7 +52,6 @@ export function WorkStepSheen({ children }: { children: ReactNode }) {
   );
 }
 
-/** Stored tool arguments may be truncated or refer to another computer. This view only displays text. */
 export function ToolActivityDetails({ input, output, empty }: {
   input?: string | null;
   output?: string | null;

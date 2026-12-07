@@ -1,4 +1,3 @@
-/** Node ports for the same profile, workspace and canonical-task writers Desktop uses. */
 import { eq } from 'drizzle-orm';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -135,11 +134,10 @@ export function createHostCompanionProfileWriter(ports: HostCompanionProfilePort
     withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, () =>
       sessionId ? withSessionPermissionChange(sessionId, commit) : commit()),
     async onPermissionChanged(_id, canonical, assertCurrent) {
-      // A parked runtime must not keep the old permission, including on its first resumed input.
       assertCurrent();
       if (canonical) await ports.closeSession(canonical.sessionId);
     },
-    requestRuntimeRefresh: () => {}, // Data restoration rebuilds the canonical task before it is admitted.
+    requestRuntimeRefresh: () => {},
     onChanged: ports.onChanged,
     warn: ports.log.warn,
   });
@@ -247,7 +245,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     commitImages: (sessionId, urls, fence) => hostChatAttachments.commitChatImageUrls({ sessionId, urls,
       assertStillValid: async () => { fence.assertCurrent(); } }),
     insertHistory: ports.insertHistory,
-    flushAssistantSamplingMetadata: async () => true, // Node writes visible messages with the queue's normal durability.
+    flushAssistantSamplingMetadata: async () => true,
     getAssistantSamplingRuntimeId: () => null,
     onProfileChanged: ports.onChanged,
     onLocalChange: ports.localChanges,

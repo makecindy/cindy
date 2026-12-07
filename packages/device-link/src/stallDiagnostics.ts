@@ -5,22 +5,13 @@ import { parseSharedTaskPeer } from './sharedTaskPeer.js';
 import { parseProviderSharePeer } from './providerSharePeer.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 
-// Scoped sharing has a separate authorization list; this label is for logs only.
 export const PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL = 'provider-share:insights:v1';
 
-/** Fixed vocabulary only. Never retain request arguments, responses or error text. */
 export function diagnosticChannel(channel: string): string {
   return channel === PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL || REMOTE_INVOKE_ALLOWLIST.has(channel)
     ? channel : 'unknown';
 }
 
-/**
- * Log-only short form of a device identifier. It keeps the historical budget of eight
- * identifying characters, but skips a readable prefix such as `dev-dev-` or `cloud-device-`:
- * development and cloud ids share those prefixes, so the first eight characters alone made
- * different computers look identical in logs. Plain production ids are unchanged.
- * Never use the result as a key or as a name shown to people.
- */
 export function shortDeviceRef(id: string | null | undefined): string {
   if (!id) return 'unknown';
   const split = id.lastIndexOf('-');
@@ -41,8 +32,6 @@ export function diagnosticOperation(payload: InvokePayload): string {
     const input = payload.args?.[0];
     if (!input || typeof input !== 'object') return 'other-remote-agent';
     const { op, method } = input as { op?: unknown; method?: unknown };
-    // Diagnostic vocabulary only, never permission or retry classification.
-    // Do not decode compressed payloads or retain caller-defined names/content.
     switch (op) {
       case 'caps': case 'open': case 'poll': case 'upload': case 'reply': case 'push': case 'close':
       case 'allocate': case 'direct-locate': case 'direct-switch': case 'direct-release':
@@ -66,8 +55,6 @@ export function diagnosticOperation(payload: InvokePayload): string {
 
 type RelayTrafficCounts = { firstFrames: number; replayFrames: number; beforeWriteTimeouts: number };
 
-/** Bounded INFO evidence. First samples are immediate; omitted counts are flushed,
- * so a burst cannot silently look like one incident. No scheduling decisions here. */
 export class StallDiagnostics {
   private readonly samples = new Map<string, number>();
   private sequence = 0;
@@ -84,7 +71,6 @@ export class StallDiagnostics {
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }
 
-  /** Channel must be a fixed label from backlogLabel. Aggregate without per-frame logging. */
   countRelayTraffic(channel: string, event: keyof RelayTrafficCounts, count = 1): void {
     let counts = this.relayTraffic.get(channel);
     if (!counts) {
@@ -103,8 +89,6 @@ export class StallDiagnostics {
       const count = this.samples.get(key) ?? 0;
       this.samples.set(key, count + 1);
       if (count >= 4) { this.omitted.set(key, (this.omitted.get(key) ?? 0) + 1); return; }
-      // Upload truncates each message at 2000 chars. Keep independently parseable
-      // pieces below that bound and correlate them, rather than losing the tail.
       const event = ++this.sequence;
       const entries = Object.entries(fields).flatMap(([key, value]) =>
         JSON.stringify(value ?? null).length > 1200 && value && typeof value === 'object' && !Array.isArray(value)
@@ -120,7 +104,7 @@ export class StallDiagnostics {
       pieces.forEach((piece, index) => this.emit(`device-link diagnostic ${JSON.stringify({
         stage, instance: this.instance, event, part: index + 1, parts: pieces.length, ...piece,
       })}`));
-    } catch { /* Logging must never affect delivery. */ }
+    } catch { }
   }
 
   flush(): void {
@@ -139,11 +123,11 @@ export class StallDiagnostics {
       try { this.emit(`device-link diagnostic ${JSON.stringify({
         stage: 'relay-traffic', instance: this.instance, channels: Object.fromEntries(traffic.slice(0, 10)), omitted,
       })}`); }
-      catch { /* Logging must never affect delivery. */ }
+      catch { }
     }
     if (this.omitted.size) {
       try { this.emit(`device-link diagnostic ${JSON.stringify({ stage: 'suppressed', instance: this.instance, counts: Object.fromEntries(this.omitted) })}`); }
-      catch { /* Logging must never affect delivery. */ }
+      catch { }
     }
     this.samples.clear();
     this.omitted.clear();
@@ -152,11 +136,9 @@ export class StallDiagnostics {
 
 const MAX_PENDING_PING_TIMESTAMPS = 8;
 
-/** One socket's ordered relay ping/pong samples. */
 export class RelayHeartbeatMeasurements {
   lastRelayRttMs: number | null = null;
   private readonly sentAt: number[] = [];
-  // The server replies in order. Each evicted timestamp still has a pong on the wire.
   private untrackedPongs = 0;
   private latestEvictedPingAt = 0;
   private readonly recentRttMs: number[] = [];
@@ -176,8 +158,6 @@ export class RelayHeartbeatMeasurements {
   }
 
   get oldestPendingPingAt(): number | undefined {
-    // If the bounded FIFO overflowed, the most recently evicted ping is a
-    // conservative lower bound on the age of the oldest unanswered ping.
     return this.untrackedPongs > 0 ? this.latestEvictedPingAt : this.sentAt[0];
   }
 
@@ -202,8 +182,6 @@ export class RelayHeartbeatMeasurements {
     this.sentAt.push(now);
   }
 
-  /** Withdraw a registration whose ping was never written. An evicted older
-   * ping was already on the wire, so its untracked pong stays expected. */
   cancelPing(sentAt: number): void {
     if (this.sentAt[this.sentAt.length - 1] === sentAt) this.sentAt.pop();
   }

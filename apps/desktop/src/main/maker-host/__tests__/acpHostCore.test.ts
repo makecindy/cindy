@@ -28,18 +28,6 @@ import {
 import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 
-// 测试价值
-// - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
-//   在消息准备发送或回合运行期间让 hasRunningPluginEngineTurn(插件实例) 为 true，会话 close 后
-//   不再登记。插件市场的后台自动更新以此判断是否延后。
-// - Bug 依据：2026-11-28 后台自动更新停掉 Antigravity 插件，正在跑回合的 4 个任务被直接打断；
-//   #13717 的 P1 审查指出最终检查前还可能有新消息正在准备发送。
-// - 现有覆盖缺口：acpHostCore 此前没有测试；service.test 只验证市场按登记结果延后，不验证真实
-//   引擎会话会被登记、关闭后会注销。
-// - 最小失败输入：一个 acp-plugin 供应商会话的 send 尚未完成、isTurnRunning 仍为 false。
-// - tier：unit（AcpAgent 用内存 fake 代替，不起真实进程）。独立成文件：acpHostCore 没有现成测试文件，
-//   需要在模块级替换 AcpAgent。
-
 const capturedDeps = vi.hoisted((): AcpAgentDeps[] => []);
 const fakeSessions = vi.hoisted((): Array<{
   isTurnRunning: () => boolean;
@@ -113,8 +101,6 @@ describe('plugin engine turn tracking', () => {
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
     expect(hasRunningPluginEngineTurn('other-plugin')).toBe(false);
 
-    // Background work that outlives a turn (open tool calls or recent output) keeps the plugin busy
-    // until it settles, while an idle session with neither turns nor background work does not.
     fakeSessions[0].running = false;
     fakeSessions[0].backgroundActive = true;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
@@ -167,7 +153,6 @@ describe('plugin engine turn tracking', () => {
     await handle.close();
   });
 
-  // 回归：buildAcpAgentCore 与 installPluginEnginesCore 必须把自动审批与 MCP 审批策略/证据透传给 AcpAgent
   it('forwards reviewAutoPermissionAction and MCP approval policy/evidence to AcpAgent', () => {
     const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
     const customPolicy = vi.fn(() => 'auto-approve' as const);
@@ -188,7 +173,6 @@ describe('plugin engine turn tracking', () => {
     expect(capturedDeps[0].getMcpToolApprovalPolicy).toBe(customPolicy);
     expect(capturedDeps[0].getMcpToolApprovalEvidence).toBe(customEvidence);
 
-    // installPluginEnginesCore defaults MCP policy/evidence to Desktop's helpers and respects explicit undefined.
     const registry = getPluginHarnessRegistry();
     const listSpy = vi.spyOn(registry, 'list').mockReturnValue([{ key: '_root__engine-plugin:agy' } as never]);
     const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
@@ -229,7 +213,6 @@ describe('plugin engine turn tracking', () => {
     }
   });
 
-  // 回归：ACP 压缩水位与待重注标记需跨冷恢复持久化，短会话低水位不刷盘、高水位/压缩翻转时原子落盘，损坏文件容错
   it('persists ACP compaction watermarks across reload while gating disk flushes on milestones', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermarks-'));
     const file = path.join(dir, 'plugin-engine-briefing-watermarks.json');
@@ -237,24 +220,20 @@ describe('plugin engine turn tracking', () => {
       resetPluginEngineContextWatermarkStoreForTests();
       const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
 
-      // Below threshold (< 25k): kept in memory, not flushed until >= 25k or pending flip.
       store.write('sess-short', { peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       expect(store.read('sess-short')).toEqual({ peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-short')).toBeUndefined();
 
-      // Milestone >= 25k and compaction pending flag persist across process reload.
       store.write('sess-long', { peakContextTokens: 510_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
 
-      // Clearing pending flag persists immediately too.
       store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
 
-      // Corrupt JSON on disk recovers cleanly without throwing.
       writeFileSync(file, '{corrupt json', 'utf8');
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-long')).toBeUndefined();
@@ -292,8 +271,6 @@ describe('plugin engine turn tracking', () => {
     }
   });
 
-  // 回归：宿主模型路由会话在 endpoints.connect 时拉起单会话代理并注入 spawnHarness，
-  // 传输关闭或 spawn 失败时必须立即关闭代理，不得泄漏环回端口。
   it('opens and tears down a per-session host model proxy around harness spawn and transport close', async () => {
     const closeProxy = vi.fn(async () => {});
     const openHostModelProxy = vi.fn(async (): Promise<PluginHarnessModelProxyHandle> => ({
@@ -360,7 +337,6 @@ describe('plugin engine turn tracking', () => {
     expect(closeProxy).not.toHaveBeenCalled();
     await transport.close();
 
-    // Remote and guest tasks must fail closed before opening a host model proxy or spawning.
     openHostModelProxy.mockClear();
     spawnHarness.mockClear();
     await expect(endpoints!.connect('grok-acp:grok', {
@@ -374,7 +350,6 @@ describe('plugin engine turn tracking', () => {
     expect(openHostModelProxy).not.toHaveBeenCalled();
     expect(spawnHarness).not.toHaveBeenCalled();
 
-    // Remote-use admission also refuses host-routed providerIds even when the underlying harness is offered remotely.
     const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([
       {
         key: 'grok-acp:grok',
@@ -397,8 +372,6 @@ describe('plugin engine turn tracking', () => {
     }
     expect(closeProxy).toHaveBeenCalledTimes(1);
 
-    // Proxy self-revocation (e.g. provider config/credential change) must close the bound ACP transport
-    // so the stale harness session is evicted and the next turn opens a fresh proxy + harness process.
     let triggerRevoked: (() => void) | null = null;
     const closeRevokedProxy = vi.fn(async () => {});
     const revokedExitListeners: Array<(code: number | null, signal: string | null) => void> = [];
@@ -444,7 +417,6 @@ describe('plugin engine turn tracking', () => {
     expect(revokedChild.sendControl).toHaveBeenCalledWith({ type: 'stdin-end' });
     expect(onTransportClose).toHaveBeenCalledTimes(1);
 
-    // Spawn failure must close the newly opened proxy immediately.
     const closeFailedProxy = vi.fn(async () => {});
     openHostModelProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43211',
@@ -460,13 +432,6 @@ describe('plugin engine turn tracking', () => {
     expect(closeFailedProxy).toHaveBeenCalledTimes(1);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：installPluginEnginesCore 连接 ACP 端点时把活体 harness PID、引擎展示名
-  //   与本地 sessionId 登记到 process-monitor 注册表,并在进程 exit 时自动注销。
-  // - Bug／规则依据：补齐活动监视器对 ACP 插件引擎进程树的识别、任务标题关联与安全终止边界。
-  // - 现有覆盖缺口：此前 acpHostCore.test 只测回合跟踪与水印持久化,未覆盖进程登记生命周期。
-  // - 最小失败输入：connect 产出一个带 pid 的活体 NodeWorkerProcess,随后触发 exit。
-  // - tier：unit(内存假进程)。
   it('keeps a harness that only pairs with Cindy providers local, even with remote use saved on', async () => {
     const harness = {
       key: 'grok-acp:grok',
@@ -490,7 +455,6 @@ describe('plugin engine turn tracking', () => {
       await remoteUse.setPluginEngineRemoteUse('grok-acp:grok', false);
       expect(saved).toHaveBeenCalledExactlyOnceWith('acp-plugin:grok-acp:grok', false);
 
-      // An engine with its own models stays open to remote use.
       listSpy.mockReturnValue([{ ...harness, models: [{ id: 'grok-4.6', name: 'Grok 4.6' }] } as never]);
       expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
       expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);

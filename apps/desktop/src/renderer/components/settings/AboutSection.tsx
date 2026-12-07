@@ -1,15 +1,4 @@
 import { aboutSettings } from './AboutSection.settings-search';
-/**
- * AboutSection — Settings → About tab content.
- *
- * 版本号:
- *   - 应用版本号:仅国内版显示,值由 window.electronAPI.appDisplayVersion 同步注入
- *   - Claude Code / Codex 版本号: spawn 当前应用使用的 binary `--version`,再比较当前通道的
- *     线上版本;菜单样式与 Pi 共用 HarnessVersionMenuRow,更新仍是重启后由启动流程安装
- *   - Pi 版本号与内核更新由 PiKernelVersionRow 管理
- *
- * 分区、卡片与行用 settings-rows;版本菜单行与日志行来自别的文件,包在 SettingsBlock(p-0) 里只取分割线。
- */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -57,7 +46,6 @@ interface AgentVersionState {
   updateAvailable: boolean;
   checking: boolean;
   checkFailed: boolean;
-  /** Last successful online comparison (renderer clock); a failed check keeps the previous one. */
   checkedAt: number | null;
   error?: string;
 }
@@ -116,11 +104,6 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
             loading: false,
             version: latest.version,
             error: latest.error,
-            // Keep the last known channel version and check time so the menu
-            // still shows what we last saw. Do not keep Update enabled: a
-            // harness relaunch re-checks the manifest, so a stale
-            // updateAvailable can confirm a version that is not installable
-            // while offline.
             latestVersion: failed ? prev.latestVersion : latest.latestVersion,
             updateAvailable: failed ? false : latest.updateAvailable,
             checkFailed: failed,
@@ -234,7 +217,6 @@ function AgentVersionRow({
   hostClient,
 }: {
   kind: AgentKind;
-  /** Product name for actions and dialogs; `label` is the row label ("<name> version"). */
   name: string;
   label: string;
   state: AgentVersionState;
@@ -254,10 +236,7 @@ function AgentVersionRow({
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
-  // Main decides with the installer's semver ordering: a newer local build never offers a no-op relaunch.
   const updateAvailable = Boolean(state.updateAvailable && currentVersion && latestVersion);
-  // A later check keeps the last channel version in the menu, but Update must not
-  // confirm a stale result while that check is still in flight.
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
@@ -310,10 +289,6 @@ function AgentVersionRow({
     if (!confirmed) return;
     if (!canUpdate()) return;
 
-    // Same gate as the app-update banner and the beta-channel restart: a logical
-    // turn, Claude background activity, or Ghost card action must not be killed
-    // by a generic confirmation. A failed probe means we cannot tell, so fail
-    // closed into the interruption warning instead of relaunching.
     let hasInFlight = true;
     try {
       hasInFlight = await window.electronAPI.anyActivityBlockingRelaunch();
@@ -402,7 +377,6 @@ export function AboutSection() {
   );
 }
 
-/** 关于页框架:页标题 + 信息卡片(card)+ 卡片下方内容(children)。云实例设置复用同一框架。 */
 export function AboutSectionView({
   card,
   children,
@@ -410,14 +384,12 @@ export function AboutSectionView({
 }: {
   card: ReactNode;
   children?: ReactNode;
-  /** Cloud settings: rows of the card that could not be read say so here, in the page heading. */
   headingStatus?: ReactNode;
 }) {
   const { t } = useTranslation();
 
   return (
     <SettingsSection variant="page" title={t('settings.about.title')} description={t('settings.about.description')} action={headingStatus}>
-      {/* Info Card */}
       <SettingsCard id={aboutSettings.appVersionLabel.targetId}>{card}</SettingsCard>
 
       {children}
@@ -577,9 +549,6 @@ export function AutoUpdateToggleRow() {
   const { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
 
-  // Linux system .deb installs need a password, so only Cindy's user-directory
-  // installation gets the switch. Until main answers, show the title alone
-  // rather than flashing the wrong variant.
   if (isLinux && state.unattendedInstallSupported !== true) {
     return (
       <SettingsRow
@@ -684,17 +653,6 @@ export function AutoUpdateToggleRow() {
   );
 }
 
-/**
- * 使用统计(TapDB)开关。
- *
- * 语义是 opt-out:用户在登录页同意《隐私政策》后默认开启,这里可以随时关掉。
- * 关掉即时生效(main 广播 → tapdbClient 走 SDK optOutTracking,连 autoTrack 的
- * 自动事件也会停),不需要重启。
- *
- * 「恢复默认」只删掉开关这条 override,让它重新跟随版本默认值;同意状态是事实记录、
- * 不是配置项,不会被它清掉(configuration-and-overrides §4)。没有这个入口的话,
- * 用户把开关拨回当前默认值写入的是一个显式 true,此后再也跟不上默认值的变化。
- */
 function AnalyticsToggleRow() {
   const { t } = useTranslation();
   const { state, setAnalyticsEnabled, resetAnalyticsEnabled } = useAnalyticsSettings();
@@ -710,9 +668,6 @@ function AnalyticsToggleRow() {
           : t('settings.about.analyticsDisabledToast'),
       );
     } catch {
-      // 不透传 err.message:main 侧的 IPC 错误串是英文技术串(`[INTERNAL] ...`),
-      // 直接 toast 出去会让非中文用户看到不可读的内部信息。错误码只用于分支,
-      // 展示一律走本地化文案。
       toast.error(t('settings.about.analyticsSaveFailed'));
     } finally {
       setSaving(false);
@@ -779,17 +734,6 @@ export function AnalyticsToggleView({
   );
 }
 
-/**
- * Debug 日志开关。
- *
- * 之前挂在 admin-only 的 ExperimentalSection 下，普通用户看不见也用不上;
- * 排查问题时只能让对方手改 localStorage。搬到 About (所有人可见) 后:
- *   - localStorage key 仍是 'experimental.debug-network',已开启的用户无感迁移
- *   - dev 模式下 main 侧硬开 (bootstrap-electron.ts), UI 同步锁死 on+disabled,
- *     避免开发者点了 toggle 看似关掉但日志还在写的诡异体验
- *   - main-side 副作用 (process.env.XDT_CC_DEBUG_NET) 通过 ccSetDebugNet IPC
- *     在 mount 时同步一次,toggle 变化时立即同步
- */
 function DebugLogToggleRow() {
   const { enabled, setEnabled } = useExperimentalFlag('debug-network');
   const lockedOn = import.meta.env.DEV;
@@ -811,7 +755,6 @@ export function DebugLogToggleView({
   enabled: boolean;
   disabled: boolean;
   onChange: (next: boolean) => void;
-  /** Optional: a saved override and how to clear it (the cloud page). */
   reset?: DefaultOverrideReset;
 }) {
   const { t } = useTranslation();
@@ -832,15 +775,6 @@ export function DebugLogToggleView({
   );
 }
 
-/**
- * 「崩溃时自动上传日志」开关。**默认关闭**。
- *
- * 语义是 opt-in:必须已同意《隐私政策》**且**用户显式打开,崩溃现场才会被自动送达。
- * 关掉开关会立刻清掉已有的待补传标记(main 侧做),不会在下次启动偷偷补传。
- *
- * 「恢复默认」删掉这条 override 重新跟随版本默认值;因为默认值就是关闭,用户「打开又关掉」
- * 会留痕(main 侧 preserveDefaults),这也是合规问询时能自证的依据。
- */
 function CrashAutoUploadToggleRow() {
   const { t } = useTranslation();
   const { state, setCrashAutoUpload, resetCrashAutoUpload } = useLogUploadSettings();
@@ -856,8 +790,6 @@ function CrashAutoUploadToggleRow() {
           : t('settings.about.logUpload.crashAutoDisabledToast'),
       );
     } catch {
-      // 不透传 err.message:main 侧的 IPC 错误串是英文技术串,直接 toast 会让非中文用户
-      // 看到不可读的内部信息。
       toast.error(t('settings.about.logUpload.saveFailed'));
     } finally {
       setSaving(false);
@@ -876,8 +808,6 @@ function CrashAutoUploadToggleRow() {
     }
   };
 
-  // 未配置上报目标 / 未同意隐私政策时开关不可用 —— 打开它也不会有任何效果,
-  // 让它可拨只会造成「我开了却没传」的误解。
   const blocked = !state.targetConfigured || !state.privacyConsentAccepted;
   const disabled = state.loading || saving || blocked;
 
@@ -945,7 +875,6 @@ export function InfoRow({
   title?: string;
   dim?: boolean;
 }) {
-  // SettingsRow 的 title 是行名称,悬停说明挂在名称和值上
   return (
     <SettingsRow
       id={id}

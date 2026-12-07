@@ -74,7 +74,6 @@ beforeEach(async () => {
     identity: { version: 1, port: 12345, token: 'test-owner' },
     close: vi.fn(async () => { mocks.probeOwner.mockResolvedValue('ended'); }),
   }));
-  // Service tests use fake children; taskkill outcomes are covered by procUtilRetry.
   mocks.killTree.mockImplementation((_pid, child, finish) => {
     child.kill('SIGKILL');
     finish?.(true);
@@ -114,8 +113,6 @@ describe('managed llama.cpp model lifecycle', () => {
       expect(configure).not.toHaveBeenCalled();
       expect(await readdir(path.join(root, 'llamacpp-runtime'))).toEqual([]);
 
-      // A re-add is allowed without a tombstone. While validating, another
-      // instance cannot delete; cancellation must still stop the pending write.
       present = true;
       validate.mockImplementationOnce(async () => {
         await expect(remover.remove(async () => { present = false; })).rejects.toThrow('BUSY');
@@ -126,7 +123,6 @@ describe('managed llama.cpp model lifecycle', () => {
       expect(mocks.release).not.toHaveBeenCalled();
       expect(mocks.resolve).not.toHaveBeenCalled();
       expect(configure).not.toHaveBeenCalled();
-      // Stop at release lookup rather than unpacking a real runtime.
       if (action === 'install') {
         mocks.release.mockRejectedValueOnce(new Error('RELEASE_LOOKUP_REACHED'));
         await expect(run()).rejects.toThrow('RELEASE_LOOKUP_REACHED');
@@ -149,9 +145,6 @@ describe('managed llama.cpp model lifecycle', () => {
       await writeFile(path.join(source, binary), 'stub');
       mocks.release.mockResolvedValue({ name: 'runtime.tar', version: 'test', size: 10 });
       mocks.download.mockImplementation(async (_asset, dest) => {
-        // Include only the payload: Windows tar can mistake an existing './'
-        // directory for the archive (libarchive/libarchive#3781), preventing
-        // these cases from reaching manifest publication and cleanup.
         execFileSync(process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar', [
           '-cf',
           dest,
@@ -591,7 +584,6 @@ describe('managed llama.cpp model lifecycle', () => {
       expect(validate).toHaveBeenCalledOnce();
       expect(mocks.spawn).not.toHaveBeenCalled();
       expect(mocks.ownerProof).not.toHaveBeenCalled();
-      // A later explicit re-add permits normal startup without a tombstone.
       present = true;
       const child = Object.assign(new EventEmitter(), {
         kill: vi.fn(() => {
@@ -840,7 +832,6 @@ describe('managed llama.cpp model lifecycle', () => {
     mocks.readFile.mockImplementation(fs.readFile);
     await writeFile(ownerPath, JSON.stringify({ identity: { version: 1, port: 12345, token: 'external' } }));
     mocks.probeOwner.mockResolvedValue('ended');
-    // Conclusive owner exit permits startup to proceed to installation validation.
     await expect(service.start(reload)).rejects.toThrow('NOT_INSTALLED');
     await service.dispose();
   });
@@ -988,7 +979,6 @@ describe('managed llama.cpp model lifecycle', () => {
         if (cancel && who === 'owner') expect(result.name).toBe('AbortError');
         else expect(result).toBeUndefined();
       }
-      // Publishing a model does not prevent continued use of the current service.
       await service.start();
       expect(mocks.spawn).toHaveBeenCalledOnce();
       expect(child.kill).not.toHaveBeenCalled();

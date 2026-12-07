@@ -40,7 +40,6 @@ export interface MessageFoldHeaderPresentation {
 export interface ToolGroupPresentation {
   header: MessageFoldHeaderPresentation;
   title: string;
-  /** 组内是否有仍在执行的工具行（块头图标同槽位换成进行中形态，对齐桌面 #454）。 */
   hasRunning: boolean;
 }
 
@@ -54,15 +53,11 @@ export type ToolRowStatus = 'running' | 'done';
 
 export interface ToolRowPresentation {
   hasError: boolean;
-  /** 人话主文案（issue #450 手机版）：description 成句 / 意图动词 + 参数 / MCP `调用 server · tool`。 */
   label: string;
-  /** 次要细节（命令原文 / 完整路径 / MCP detail），桌面 hover title 的等价物；无则不渲染。 */
   detail?: string;
-  /** running = tool_result 未到且会话流式中；其余（含无 settled 信号的历史消息）恒 done，防永久转圈。 */
   status: ToolRowStatus;
 }
 
-/** Compact human-readable tool text shared by mobile and remote IM surfaces. */
 export interface ToolUseTextPresentation {
   label: string;
   detail?: string;
@@ -70,13 +65,9 @@ export interface ToolUseTextPresentation {
 
 export interface ToolRowPresentationOptions {
   isSessionStreaming?: boolean;
-  /** Structured sub-action when one Codex command execution expands into several rows. */
   intentOverride?: CommandIntent;
-  /** Shared work projection owns status when rendering a split command row. */
   statusOverride?: ToolRowStatus;
-  /** Localized row verbs; defaults to Chinese DEFAULT_TOOL_ROW_WORDING. */
   wording?: ToolRowWording;
-  /** Optional localizer for tool-group aggregate titles. */
   localizer?: PresentationLocalizer;
 }
 
@@ -100,7 +91,6 @@ export type MessageActionBarItemId = 'copy' | 'cost' | 'edit' | 'fork' | 'more' 
 export interface MessageActionBarPresentationInput {
   align: 'agent' | 'user';
   canCopy: boolean;
-  /** 只有最后一条用户消息可编辑(编辑 = 回退本轮 + 用改后的内容重发)。 */
   canEdit?: boolean;
   canFork: boolean;
   hasMoreActions?: boolean;
@@ -138,7 +128,6 @@ export interface MessageBubblePresentation {
 type MessagePresentationToolLike = MessageRenderNormalizedMessage & {
   diff?: unknown;
   media?: readonly unknown[];
-  /** tool_result 是否已到达（normalize 层经 hasResultFor 写入）；undefined = 无信号（老数据），按已完成处理。 */
   toolSettled?: boolean;
 };
 
@@ -184,7 +173,6 @@ const TOOL_SUMMARY_VERB_ORDER: ToolSummaryVerb[] = [
   'used',
 ];
 
-// 聚合摘要短语（中文硬编码，文案对齐桌面 zh-CN `chat.agentActions.part.*`）。
 const TOOL_SUMMARY_PART_ZH: Record<ToolSummaryVerb, (count: number) => string> = {
   edited: (count) => `编辑 ${count} 个文件`,
   created: (count) => `创建 ${count} 个文件`,
@@ -196,7 +184,6 @@ const TOOL_SUMMARY_PART_ZH: Record<ToolSummaryVerb, (count: number) => string> =
   used: (count) => `调用 ${count} 个工具`,
 };
 
-// 行级动词（中文硬编码，对齐桌面 zh-CN `chat.agentActionRow.verb.*`）。
 const TOOL_ROW_VERB_ZH = {
   read: '读取',
   edit: '编辑',
@@ -213,7 +200,6 @@ const TOOL_ROW_VERB_ZH = {
   updateTodos: '更新待办',
 } as const;
 
-// 命令意图动词（issue #450 codex 支持，对齐桌面 `verbLabelKeyForIntent` 的 zh-CN 文案）。
 const INTENT_VERB_ZH: Record<CommandIntentAction, string> = {
   read: '读取',
   list: '列出',
@@ -310,26 +296,15 @@ const INTENT_VERB_ZH: Record<CommandIntentAction, string> = {
   ghApiCall: '调用 GitHub API',
 };
 
-/** 行级动词槽位(TOOL_ROW_VERB_ZH 的 key 空间,供措辞注入方实现)。 */
 export type ToolRowVerbKey = keyof typeof TOOL_ROW_VERB_ZH;
 
 export type CollabToolUseDescriptor = Extract<ToolUseDescriptor, { kind: 'collab' }>;
 
-/**
- * 工具行措辞注入点——默认是本文件的中文硬编码表(mobile / IM 卡片继续走默认,
- * 字节级不变);desktop main(灵动岛)注入经 i18n 解析的本地化实现。做成函数式
- * 接口而非数据表:locale 可运行时切换,惰性求值免缓存失效。
- */
 export interface ToolRowWording {
-  /** 行级工具动词("读取"/"编辑"…)。 */
   verb(key: ToolRowVerbKey): string;
-  /** 命令意图动词(CommandIntentAction 全覆盖)。 */
   intentVerb(action: CommandIntentAction): string;
-  /** fileChange 多文件复合短语("更新 3 个文件");量词与语序语言相关,整短语粒度,count 恒 >= 2。 */
   updateFilesLabel(count: number): string;
-  /** Compact activity fallback when no reliable action description is available. */
   toolCallLabel?(): string;
-  /** Localized label for Codex multi-agent collaboration control calls (`collab:*`). */
   collabLabel?(descriptor: CollabToolUseDescriptor): string;
 }
 
@@ -371,7 +346,6 @@ export const DEFAULT_TOOL_ROW_WORDING = {
 
 const TOOL_ROW_TEXT_MAX_CHARS = 60;
 
-/** 次行命令原文的截断上限(与桌面 hover 展示完整命令的意图对齐,手机放宽到 200 字)。 */
 const COMMAND_DETAIL_MAX_CHARS = 200;
 
 export function summarizeMessageBubblePresentation(
@@ -401,7 +375,6 @@ export function buildMessageActionBarPresentation(
   input: MessageActionBarPresentationInput,
 ): MessageActionBarPresentation {
   if (input.isStreaming) {
-    // Match desktop: streaming replies have no action row or status placeholder.
     return {
       align: 'left',
       buttonSize: 24,
@@ -421,7 +394,6 @@ export function buildMessageActionBarPresentation(
     input.hasTime ? 'time' : null,
     input.canCopy ? 'copy' : null,
     input.canFork ? 'fork' : null,
-    // 对齐桌面用户消息操作行 [time][copy][fork][edit][...][more]。
     input.canEdit ? 'edit' : null,
     input.hasMoreActions ? 'more' : null,
   ];
@@ -447,8 +419,6 @@ export function summarizeToolGroupPresentation<
     || (primary?.label ? joinVerb(wording.verb('use'), primary.label) : wording.verb('use'));
   const hasRunning = item.tools.some((tool) => toolRowStatus(tool, options) === 'running');
 
-  // 折叠工具组只显示聚合标题(desktopPlainFoldHeader.subtitle 恒 null,对齐桌面):
-  // 单个工具的人话文案在展开后的 tool row 里已呈现,折叠头不再挂一行冗余副标题。
   return {
     header: desktopPlainFoldHeader({ title }),
     title,
@@ -463,8 +433,6 @@ export function summarizeToolRowPresentation<
   const descriptor = sourceDescriptor.kind === 'command' && options.intentOverride
     ? { ...sourceDescriptor, intent: options.intentOverride }
     : sourceDescriptor;
-  // 持久化链路没有 is_error 列,失败只能从结果文本认:两类工具都只认明确信号
-  // (见 isToolErrorLike),内容类工具再排除正文里的 `Exit code N` 行。
   const hasError = isContentOutputDescriptor(descriptor)
     ? isContentToolFailureLike(tool)
     : isToolErrorLike(tool);
@@ -478,11 +446,6 @@ export function summarizeToolRowPresentation<
   };
 }
 
-/**
- * Present a raw tool_use event with the same Chinese wording as expanded
- * desktop/mobile tool rows. Remote channels use only `label` in their live
- * latest-N preview; `detail` remains available for surfaces that can expand.
- */
 export function summarizeToolUseText(
   toolName: string,
   input: unknown,
@@ -495,10 +458,6 @@ export function summarizeToolUseText(
   return formatToolRowText(descriptor, options.wording);
 }
 
-/**
- * 从 normalize 消息解出工具描述符：source 上 toolName / input 走 content 透传
- * （mobile 的 RemoteMessage 形态），残缺时退化 generic（describeToolUse 自身防御）。
- */
 function toolRowDescriptor(tool: MessagePresentationToolLike): ToolUseDescriptor {
   const source = tool.source;
   const content = readRecordValue(source.content);
@@ -511,16 +470,6 @@ function toolRowDescriptor(tool: MessagePresentationToolLike): ToolUseDescriptor
   return describeToolUse(toolName, input, { acp: readAcpToolPresentation(content) });
 }
 
-/**
- * 描述符 → 行级人话文案（对齐桌面 AgentActionRow 的展示决策，issue #450）：
- * - Bash 有模型 description → 独立成句，命令原文降为次要细节；
- * - command intent（codex commandActions / 本地规则）命中 → 意图动词 + 目标；
- * - MCP / dynamic / collab → `调用 server · tool`；
- * - 无法分类的命令显示「运行命令」，真实命令保留在 detail；其它工具按类型回退。
- *
- * 措辞经 wording 注入(默认中文表);export 供灵动岛在拿到 descriptor 后按
- * kind 决定单行拼接策略。
- */
 export function formatToolRowText(
   descriptor: ToolUseDescriptor,
   wording: ToolRowWording = DEFAULT_TOOL_ROW_WORDING,
@@ -540,7 +489,6 @@ export function formatToolRowText(
           : wording.intentVerb(intent.action);
         return {
           label,
-          // 友好标题负责扫读，真实命令固定留在次行负责准确性与审计。
           ...commandDetail(descriptor.command),
         };
       }
@@ -715,17 +663,6 @@ export function countMessageRenderItemDiffs<
   return items.reduce((sum, item) => sum + countItemDiffs(item), 0);
 }
 
-/**
- * 执行类工具(命令 / 改文件 / 子任务等)的失败判定。
- *
- * 引擎上报失败时,落盘的结果会被包上 `<tool_use_error>`(见 desktop
- * `messagePersistBroadcaster`),这是主信号;此外认结构化错误记录、首行失败句式,
- * 以及没有标记的旧历史 / 导入历史里行首的 `Exit code N` 和整段只有 `failed` 的摘要。
- *
- * 不在输出全文里找 error / failed / 失败 之类的词:成功的构建、测试和日志输出里到处是
- * 这些词。2026-12 对约 4 万条真实工具结果的统计里,关键词规则把约两成成功的命令标成
- * 失败,同时漏掉约三分之一引擎确认失败的命令。
- */
 export function isToolErrorLike(
   tool: Pick<MessageRenderNormalizedMessage, 'body' | 'secondaryBody'>,
 ): boolean {
@@ -736,24 +673,17 @@ export function isToolErrorLike(
     || /^failed$/i.test(secondary);
 }
 
-/** Same failure decision as a tool row, for a Host that only holds the descriptor and result text. */
 export function isToolResultFailureLike(descriptor: ToolUseDescriptor, result: string): boolean {
   const tool = { body: '', secondaryBody: result };
   return isContentOutputDescriptor(descriptor) ? isContentToolFailureLike(tool) : isToolErrorLike(tool);
 }
 
-/** 结果正文是「内容」的工具(读文件 / 搜索 / 网页):正文里出现 `Exit code 1` 这类行也只是内容。 */
 function isContentOutputDescriptor(descriptor: ToolUseDescriptor): boolean {
   if (descriptor.kind === 'file') return descriptor.action === 'read';
   return descriptor.kind === 'search' || descriptor.kind === 'web'
     || descriptor.kind === 'mcp' || descriptor.kind === 'dynamic';
 }
 
-/**
- * 内容类工具的失败判定:只认三类明确信号——结构化错误记录、`<tool_use_error>`
- * 标记、首行以失败句式开头。真实工具错误输出是短消息且失败措辞在开头
- * (`Error: ENOENT ...` / `request failed ...`),正文中段出现关键词的是内容命中,不算。
- */
 export function isContentToolFailureLike(
   tool: Pick<MessageRenderNormalizedMessage, 'body' | 'secondaryBody'>,
 ): boolean {
@@ -765,8 +695,6 @@ function hasExplicitFailureSignal(result: string): boolean {
   if (isErrorRecord(result)) return true;
   if (result.includes('<tool_use_error>')) return true;
   const firstLine = result.split('\n', 1)[0].trim();
-  // 字符类是全角冒号 U+FF1A + 半角冒号 U+003A 并列;别把全角的归一化成半角,
-  // 会变成重复字符类(CodeQL 已拦过一次)。
   return /^(error\b|mcp error(?:\s+-?\d+)?[：:]|request failed\b|failed to \S|enoent\b|eacces\b|permission denied\b|错误[：:]|(读取|搜索|请求|抓取)失败|无法(读取|访问|打开|获取))/i
     .test(firstLine);
 }
@@ -775,7 +703,6 @@ function isMessageActionBarItemId(value: MessageActionBarItemId | null): value i
   return value !== null;
 }
 
-// 聚合摘要头（中文，对齐桌面 zh-CN：「编辑 3 个文件、运行 2 条命令 和 调用 1 个工具」口径的分隔符）。
 function formatToolGroupSummary<TMessage extends MessagePresentationToolLike>(
   tools: readonly TMessage[],
   localizer?: PresentationLocalizer,

@@ -7,7 +7,6 @@ function text(result: { content: Array<{ type: string; text?: string }> }): stri
   return result.content.map((item) => item.text ?? '').join('');
 }
 
-/** 按地址回应的假出站通道，记录每一跳。 */
 function fakeFetch(routes: Record<string, () => Response>): { fetch: GuardedFetch; hops: string[]; released: number } {
   const state = { hops: [] as string[], released: 0 };
   const fetch: GuardedFetch = async (url) => {

@@ -4,7 +4,6 @@ import { createRequire } from 'node:module';
 import { AutoUnpackNativesPlugin } from '@electron-forge/plugin-auto-unpack-natives';
 import type { StartOptions, StartResult } from '@electron-forge/shared-types';
 
-/** Normal builds keep Forge's launch; native personal builds need LaunchServices. */
 export class PersonalNativeLaunchPlugin extends AutoUnpackNativesPlugin {
   override async startLogic(options: StartOptions): Promise<StartResult> {
     const receipt = path.join(options.dir, 'resources/personal-native.json');

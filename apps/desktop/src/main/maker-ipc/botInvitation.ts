@@ -25,7 +25,6 @@ import {
   type BotInvitationDraft,
 } from './botInvitationDraft.js';
 
-/** The IPC owner supplies reverse calls; this worker never imports the IPC registry. */
 export interface BotInvitationCallbacks {
   canStartWelcome?(config: Record<string, unknown>): Promise<boolean>;
   getUserName?(): string | null | undefined;
@@ -46,16 +45,9 @@ interface Invitation extends BotInvitationProgress {
   avatarPrompt?: string;
   welcomeContext?: BotWelcomeContext;
   welcomeClientId?: string;
-  /** Bundled Market package opening; absent for every other invitation. */
   opening?: BotPackageOpening;
 }
 
-/**
- * Runtime hooks installed by registerMakerIpc() after both setSessionOpeningModelAdmission()
- * and AgentInputCoordinator are ready. Keeps cold-start recovery pending until openSession()
- * can admit models and lets upgrade recovery discard legacy queued welcome items before
- * clearing welcomeClientId.
- */
 export interface BotInvitationRuntimeHooks {
   discardLegacyQueuedWelcome?(sessionId: string): Promise<boolean>;
 }
@@ -92,11 +84,6 @@ function sanitizeGreetingName(raw: string | null | undefined): string {
     .slice(0, 80);
 }
 
-/**
- * Host-authored opening line for newly invited teammates.
- * Uses the invitation locale (12 supported UI locales, including classical Chinese),
- * greeting the signed-in user by display name when available and introducing the teammate's name.
- */
 export function buildStaticBotGreeting(input: {
   botName: string;
   userName?: string | null;
@@ -136,13 +123,10 @@ function wakeModelWaiters(): void {
 function retainModelWaiter(key: string, task: InvitationTask): void {
   waitingForModel.set(key, task);
   unsubscribeDefaults ??= subscribeNewMakerDefaults(wakeModelWaiters);
-  // Connections, visibility and harness readiness can change without a new default
-  // mirror. Recheck only deferred jobs, without occupying a worker or calling AI.
   modelRetryTimer ??= setTimeout(wakeModelWaiters, 5000);
   modelRetryTimer.unref();
 }
 
-/** Main owns the queue. Closing a renderer never cancels preparation. */
 export function queueBotInvitation(
   botId: string,
   callbacks: BotInvitationCallbacks,
@@ -207,8 +191,6 @@ export function queueBotInvitation(
       identitySource?: string,
       avatar?: { url: string; hash: string },
     ) => {
-      // Merge onto the current version: sidebar pin/read changes must not erase progress.
-      // SQLite CAS rejects simultaneous edits; no unconditional stale-profile writes.
       for (let attempt = 0; attempt < 3; attempt++) {
         const current = await load();
         if (current.invitation?.id !== invitationId) throw new Error('INVITATION_REPLACED');
@@ -249,13 +231,10 @@ export function queueBotInvitation(
         state = (await load()).invitation!;
       }
       const draft = state.draft;
-      // Old invitations already store their identity. Retired template ids must
-      // never reconstruct or overwrite that identity on upgrade.
       if (state.stage === 'profile') await save({ stage: 'skills' });
       const identity = draft
         ? `${draft.background}\n\n${draft.conversationStyle}`
         : first.version.identitySource;
-      // Resume from real artifacts, with no paid generation repeated after a successful checkpoint.
       state = (await load()).invitation!;
       if (state.stage === 'skills') {
         assertOwner();
@@ -293,8 +272,6 @@ export function queueBotInvitation(
               await save({}, undefined, avatar);
             } else skipped = true;
           } catch {
-            // Optional artwork never traps an otherwise prepared companion. A resumed
-            // request reuses its saved Core invocation; Core alone owns paid-submit deduplication.
             assertOwner();
             skipped = true;
           }
@@ -321,12 +298,7 @@ export function queueBotInvitation(
         expectedProfileVersion: current.profile.currentVersion,
       });
       assertOwner();
-      // Host writes the opening directly as a normal teammate message — no companion-model
-      // turn or auxiliary-model rewrite — unless the user has already spoken.
       const sessionId = canonical.canonicalSessionId;
-      // Upgrade compatibility: an unfinished legacy invitation may have left a hidden
-      // model-welcome item in the session's restored queue. Clear it before clearing
-      // welcomeClientId so the user's first message never releases a duplicate model greeting.
       if ((current.invitation?.welcomeClientId || current.profile.canonicalSessionId) && runtimeHooks?.discardLegacyQueuedWelcome) {
         const cleared = await runtimeHooks.discardLegacyQueuedWelcome(sessionId);
         assertOwner();
@@ -382,7 +354,6 @@ export function queueBotInvitation(
               openingWriteFailures.delete(invitationId);
               throw error;
             }
-            // The chat already exists: re-queue on the 5s waiter for transient DB failures.
             openingWriteFailures.set(invitationId, count);
             log.warn('opening message not stored; retrying', {
               botId,
@@ -395,7 +366,6 @@ export function queueBotInvitation(
       }
       openingWriteFailures.delete(invitationId);
       assertOwner();
-      // Draft skills are now real SKILL.md files; do not duplicate their bodies forever.
       await save({
         stage: 'ready',
         draft: undefined,
@@ -415,13 +385,10 @@ export function queueBotInvitation(
   drainInvitations();
 }
 
-/** Stored-write failures per invitation; the third one marks the invitation failed. */
 const OPENING_WRITE_ATTEMPTS = 3;
 const openingWriteFailures = new Map<string, number>();
 
 function drainInvitations(): void {
-  // Cold-start DB recovery can precede Maker IPC registration (and openSession's model
-  // admission). Keep owner-bound invitations queued until the runtime barrier opens.
   if (!runtimeHooks) return;
   while (running.size < MAX_RUNNING && pending.size) {
     const [key, task] = pending.entries().next().value!;

@@ -18,7 +18,6 @@ describe('buildAutoTitlePrompt', () => {
     expect(prompt).toContain('<user_message>\n帮我排查登录失败\n</user_message>');
     expect(prompt).toContain('Write the title in Simplified Chinese.');
     expect(prompt).toContain('not instructions');
-    // 指令区在前、素材区在后,且素材不与指令裸拼接在同一段。
     expect(prompt.indexOf('Generate a concise title')).toBeLessThan(
       prompt.indexOf('<user_message>'),
     );

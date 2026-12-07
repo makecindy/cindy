@@ -107,7 +107,6 @@ describe('plugin update progress in the update-all dialog', () => {
     expect(ringOf('Helper')?.textContent).toBe('downloadProgress.phase.downloading');
     step('plugin-a', { phase: 'verifying', loaded: 100, percent: 100 }, true);
     expect(ringOf('Helper')?.textContent).toBe('settings.ghosts.installProgress.awaitingConsent');
-    // Rows that are not running keep their plain status; pushes nobody began here are ignored.
     step('plugin-b', { loaded: 10, percent: 10 });
     expect(ringOf('Other')).toBeNull();
     expect(screen.getByText('settings.ghosts.updateAll.statusPending')).toBeTruthy();
@@ -125,7 +124,6 @@ describe('plugin update progress in the update-all dialog', () => {
     expect(ringOf('Helper')?.textContent).toBe('Download timed out');
     expect(ringOf('Helper')?.getAttribute('aria-valuenow')).toBe('61');
 
-    // Retrying starts over from "preparing"; the old reason is gone.
     act(() => beginPluginInstallProgress('plugin-a'));
     expect(ringOf('Helper')?.textContent).toBe('downloadProgress.phase.preparing');
   });
@@ -138,7 +136,6 @@ describe('plugin update progress in the update-all dialog', () => {
     step('plugin-b', { phase: 'cancelled' });
     expect(ringOf('Other')).toBeNull();
 
-    // Success is marked by the runner, even if Main's last push has not arrived yet.
     step('plugin-a', { phase: 'installing', loaded: 100, percent: 100 });
     act(() => {
       succeedPluginInstallProgress('plugin-a');
@@ -158,14 +155,12 @@ describe('plugin update progress in the update-all dialog', () => {
     step('plugin-a', { loaded: 40, percent: 40 }, false, { dataOwnerId: 'owner-a', ownerGeneration: 1 });
     expect(ringOf('Helper')?.textContent).toBe('downloadProgress.phase.downloading');
 
-    // The page stays mounted across the switch: the old ring goes, the row falls back to its status.
     act(() => {
       setDataOwnerGeneration('owner-b', 2);
       dropStalePluginInstallProgress();
     });
     expect(ringOf('Helper')).toBeNull();
 
-    // The new owner starts the same plugin; the old install's push must not move its ring.
     act(() => beginPluginInstallProgress('plugin-a'));
     step('plugin-a', { phase: 'failed' }, false, { dataOwnerId: 'owner-a', ownerGeneration: 1 });
     expect(ringOf('Helper')?.textContent).toBe('downloadProgress.phase.preparing');
@@ -179,7 +174,6 @@ describe('plugin update progress in the update-all dialog', () => {
       failPluginInstallProgress('plugin-a', 'Download timed out');
     });
     step('plugin-a', { phase: 'failed', loaded: 61, percent: 61 });
-    // A row without its own text still shows the recorded reason in the dialog.
     show([row({ status: 'failed' })]);
     expect(ringOf('Helper')?.textContent).toBe('settings.ghosts.updateAll.statusFailed');
     expect(ringOf('Helper')?.getAttribute('aria-valuetext')).toContain('Download timed out');

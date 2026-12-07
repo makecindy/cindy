@@ -9,7 +9,6 @@ import { i18n } from '@/i18n';
 
 const layout = vi.hoisted(() => ({ persistent: false, sidebarWidth: 320, sidebarGap: 0 }));
 
-// Keep the route, rows, footers and translations real. Replace native services and sibling pages.
 vi.mock('react-native', async () => {
   const box = ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
     <div data-testid={testID}>{children}</div>;

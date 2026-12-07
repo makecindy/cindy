@@ -61,9 +61,7 @@ async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Prom
 }
 
 export interface GroupMessageWriteGuard {
-  /** Revalidate asynchronous authorization before every transport attempt. */
   prepare?: () => Promise<void> | void;
-  /** Synchronous owner/actor checks after prepare and immediately before dispatch. */
   check?: () => void;
 }
 
@@ -100,7 +98,6 @@ export interface ChatServerAgentToolsPorts {
   };
   localBot?(actorId: string): { id: string; status: string } | undefined;
   assistantActorId?(): string | null;
-  /** Returns true when this installation is the active home host able to post as `actorId`. */
   canPostAsBot?(actorId: string): boolean;
   ensureAssistantSessionsReady(): Promise<void>;
   assistantSessions?(): Record<string, { sessionId: string }>;
@@ -110,7 +107,6 @@ export interface ChatServerAgentToolsPorts {
 type StripCaller<T> = Omit<T, 'callerSessionId'> & { defaultGroupId?: string };
 type WriteInput<T> = StripCaller<T> & {
   beforeWrite?: () => Promise<void> | void;
-  /** Host-resolved companion bot ID when the caller requested `as_teammate=true`. */
   asBotId?: string;
 };
 
@@ -364,7 +360,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         return { groupId: roomId, ...(threadRootId ? { threadRootId } : {}), sender: 'assistant' };
       }
     } catch {
-      // Ignore uninitialized owner store reads.
     }
     return undefined;
   }
@@ -382,7 +377,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       }
       if (rooms.size === 1) return [...rooms][0];
     } catch {
-      // Ignore uninitialized owner store reads.
     }
     return undefined;
   }
@@ -598,9 +592,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     const caps = ports.caps();
     const explicitIds = mentionActorIds?.filter(Boolean) ?? [];
     const broadcastAll = mentionAll === true;
-    // CRITICAL anti-loop invariant: when the caller did not explicitly @ anyone, address the post
-    // to `[self]` so chat-server treats it as a directed human post and never auto-queues @Cindy
-    // or companion bots in `response_mode === 'all'` rooms or Bot-authored threads/quotes.
     if (!broadcastAll && explicitIds.length === 0) {
       return { recipients: [self] };
     }
@@ -861,8 +852,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             : `/messages/search?${params}`;
           const response = await ports.api<ServerSearchResponse>(route);
           const serverHits = Array.isArray(response.hits) ? response.hits : [];
-          // Cloud search responses already include conversationName and author display metadata;
-          // never fan out room snapshots or open realtime subscriptions for search hits.
           const emptyMembers: Member[] = [];
           const hits = serverHits.flatMap(item => {
             const visibleHit = ports.projection.shownMessages([item.message], emptyMembers, undefined);
@@ -896,7 +885,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Legacy fallback when talking to an older chat-server deployment without `messageSearch: 1`.
         const q = input.query?.trim();
         if (!q) {
           throw new AgentGroupToolError(
@@ -1042,7 +1030,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             return diff < 0n ? -1 : diff > 0n ? 1 : 0;
           });
 
-        // Mode 1: Batch read by explicit message IDs.
         if (input.messageIds?.length) {
           const uniqueIds = [...new Set(input.messageIds.map(id => chatId.parse(id)))].slice(0, MAX_BATCH_READ_IDS);
           let raw: Message[];
@@ -1066,7 +1053,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Normalize threadRootId if the caller passed a child reply ID instead of the thread root.
         let normalizedRootId: string | undefined;
         let rootMessage: Message | null = null;
         if (input.threadRootId) {
@@ -1083,7 +1069,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
         }
 
-        // Mode 2: Context window around a target message or sequence.
         if (input.aroundMessageId || input.aroundSeq) {
           let anchorSeq = input.aroundSeq ? seqParam.parse(input.aroundSeq) : undefined;
           let anchorRootId = normalizedRootId;
@@ -1137,7 +1122,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Mode 3 & 4: Thread messages or main timeline pagination.
         const beforeSeq = input.beforeSeq ? seqParam.parse(input.beforeSeq) : undefined;
         const afterSeq = input.afterSeq ? seqParam.parse(input.afterSeq) : undefined;
         const params = new URLSearchParams({
@@ -1208,7 +1192,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Legacy fallback: inspect roots with replyCount > 0 from main timeline.
         const params = new URLSearchParams({
           limit: '100',
           ...(beforeSeq ? { before: beforeSeq } : {}),

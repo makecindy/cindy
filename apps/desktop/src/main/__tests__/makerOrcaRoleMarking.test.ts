@@ -27,11 +27,6 @@ describe('maker Orca role marking IPC boundary', () => {
     expect(registerSource).toContain('await markOrcaRoleIfNeeded(sessionId, role);');
   });
 
-  // Worker notification suppression is covered through AgentIslandService's real
-  // display/activity projections in agent-island/__tests__/service.test.ts. Do not
-  // require discarding its lifecycle events or deleting its live activity here.
-  // #12558, unit: execute the production forwarding gate with in-memory identity
-  // boundaries; the former literal assertions required the buggy Worker exclusion.
   it('forwards Worker lifecycle activity while retaining the hidden-task boundary', () => {
     const source = registerSource.match(/function shouldNotifyAgentIslandForSession\(sessionId: string\): boolean \{[\s\S]*?\n\}/)?.[0];
     if (!source) throw new Error('Activity forwarding gate missing');
@@ -47,10 +42,6 @@ describe('maker Orca role marking IPC boundary', () => {
     expect(gate('hidden')).toBe(false);
   });
 
-  // #12570 review: register's shared forget boundary must discard live projections
-  // while the Worker identity still suppresses notifications. Ordinary close keeps
-  // unread activity, so forgetting first can publish it as a normal task. Unit;
-  // service.test.ts covers the real close/discard/display/relay projections.
   it.each([false, true])('discards Worker activity before forgetting its notification identity (publish failure: %s)', publishFails => {
     const source = registerSource.match(/function forgetKnownOrcaWorkerSession\(sessionId: string\): void \{[\s\S]*?\n\}/)?.[0];
     const closeSource = registerSource.match(/function handleAgentIslandSessionClosedAfterCleanup\([\s\S]*?\n\}/)?.[0];
@@ -76,9 +67,6 @@ describe('maker Orca role marking IPC boundary', () => {
     }
   });
 
-  // #12570 review, unit: a display publisher exception must not skip the durable
-  // Worker role write. Prior coverage asserted source ordering, not this failure.
-  // Execute the production role boundary with an in-memory owner and DB port.
   it('persists the Worker role despite a notification refresh failure', async () => {
     const source = registerSource.match(/  async function markOrcaRoleIfNeeded\([\s\S]*?\n  \}/)?.[0];
     if (!source) throw new Error('Orca role marking boundary missing');
@@ -144,8 +132,6 @@ describe('maker Orca role marking IPC boundary', () => {
     expect(successHookSource).toContain('markKnownOrcaWorkerSession(sessionId);');
   });
 
-  // The SET_THINKING_ENABLED body after its sender check runs from sessionRuntimeAxisSettings.ts; a
-  // Review task is refused before the runtime's thinking is touched.
   it('rejects Review sessions before thinking can be flipped', async () => {
     const setThinkingEnabled = vi.fn(async () => {});
     const handle = createSetSessionThinkingEnabled({

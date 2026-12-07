@@ -133,8 +133,6 @@ describe('ollamaRelease', () => {
     ).toBeNull();
   });
 
-  // Regression (Linux parity): Ollama publishes official .tar.zst archives for
-  // linux-amd64 and linux-arm64 with GitHub sha256 digests. Tier: unit (node).
   it.each([
     ['x64', 'ollama-linux-amd64.tar.zst', GOOD_LINUX_AMD64_URL, 1_650_000_000],
     ['arm64', 'ollama-linux-arm64.tar.zst', GOOD_LINUX_ARM64_URL, 1_710_000_000],
