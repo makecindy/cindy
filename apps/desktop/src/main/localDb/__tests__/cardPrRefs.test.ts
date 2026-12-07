@@ -89,6 +89,13 @@ describe('extractCardPrRefs', () => {
     expect(extractCardPrRefs(merged)).toMatchObject([{ provider: 'gitlab', prNumber: 7 }]);
     expect(extractCardPrRefs('<div data-ghost-pr-settings="PR 设置"></div>')).toEqual([]);
   });
+
+  // Sanitized text keeps quotes, so marker-like text in the body must not count as a declaration.
+  it('reads markers only from element attributes, not from text that spells them out', () => {
+    expect(extractCardPrRefs('<div><code> data-ghost-pr-status="example/repo#14"</code></div>')).toEqual([]);
+    expect(extractCardPrRefs('<p>see data-ghost-pr-open-only="example/repo#14"</p><div data-ghost-pr-status="example/repo#15"></div>'))
+      .toMatchObject([{ prNumber: 15 }]);
+  });
 });
 
 describe('plugin card PR associations', () => {
@@ -170,6 +177,22 @@ describe('plugin card PR associations', () => {
     putCard('turn', cardHtml('example/repo#12'));
     trackCardPrRefs({ sessionId: 's', html: cardHtml('example/repo#12') });
     await vi.waitFor(async () => expect(await prNumbers()).toEqual([12]));
+  });
+
+  it('ignores superseded cards and card ids outside tool results', async () => {
+    // A replaced card is hidden by the renderer even though its old PR marker stays in the html.
+    putCard(CALL, `<div data-cindy-superseded-by="newer-card" hidden></div>${cardHtml('example/repo#16')}`);
+    await putToolResult('result', CALL, 20);
+    expect(await prNumbers()).toEqual([]);
+
+    // The renderer reads card ids only from tool results; pasted tool output in a chat message shows no card.
+    const other = '2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f';
+    putCard(other, cardHtml('example/repo#17'));
+    const pasted = { id: 'pasted', sessionId: 's', role: 'user' as const, content: JSON.stringify({ ok: true, xdt_card_id: other }), createdAt: 30 };
+    db.insert(messages).values({ ...pasted, clientId: 'pasted' }).run();
+    await recordPrRefsForMessage(pasted);
+    await recomputePrRefsForSession('s');
+    expect(await prNumbers()).toEqual([]);
   });
 
   it('ignores cards of other tasks and cards without a task', async () => {

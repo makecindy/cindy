@@ -23,6 +23,7 @@ import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
 import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
 import { ghostCardRootCallId } from '../../shared/ghost';
+import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import { createLogger } from '../logger.js';
 import {
   CARD_PR_ATTR_LIKE, cardHtmlMayDeclarePr, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
@@ -103,7 +104,7 @@ export async function recordPrRefsForMessage(msg: {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
   // 插件出卡发生在工具调用中途,引用卡片的工具结果稍后才落库:那时卡片才算可见。
-  const showsCard = CARD_ID_IN_CONTENT_RE.test(text);
+  const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
   if (!mentions && !showsCard) return;
   try {
     const dbClient = getDbClient();
@@ -363,11 +364,13 @@ async function readVisibleCardMentions(
       or(...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern))),
     ));
   const declared = cards
+    // 被新卡取代的卡界面上不显示(GhostToolCard 直接返回空),它声明的 PR 也不算。
+    .filter(card => !readGhostCardSupersededBy(card.html))
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
     .filter(card => card.refs.length > 0);
   if (declared.length === 0) return [];
   const anchors = await db
-    .select({ clientId: messages.clientId, content: messages.content, createdAt: messages.createdAt })
+    .select({ clientId: messages.clientId, role: messages.role, content: messages.content, createdAt: messages.createdAt })
     .from(messages)
     .where(and(
       eq(messages.sessionId, sessionId),
@@ -381,7 +384,9 @@ async function readVisibleCardMentions(
     .orderBy(desc(messages.createdAt));
   const mentions: PrMention[] = [];
   for (const card of declared) {
-    const anchor = anchors.find(row => row.clientId === card.root || shownCardId(row.content) === card.root);
+    // 渲染层只从 tool_result 里读卡片编号;出口钩子卡按 assistant 消息的 clientId 对应。
+    const anchor = anchors.find(row => row.clientId === card.root
+      || (row.role === 'tool_result' && shownCardId(row.content) === card.root));
     if (anchor) mentions.push({ at: anchor.createdAt, refs: card.refs, origin: 'card' });
   }
   return mentions;
