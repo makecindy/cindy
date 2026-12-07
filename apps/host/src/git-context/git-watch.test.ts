@@ -359,6 +359,57 @@ test('concurrent watch callers share a failure and a new call can attach', deadl
   assert.equal(host.listeners.size, 1);
 });
 
+test('watch waiters follow a replacement SSE stream and both failed attaches leave no lease', deadline, async t => {
+  const host = await fixture(t);
+  const original = randomUUID();
+  const replacement = randomUUID();
+  const native = await host.stream(original);
+  const connection = new AbortController();
+  const document = { id: 'cross-stream', signal: new AbortController().signal };
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const failedReplacement = Promise.withResolvers<void>();
+  let attaches = 0;
+  const client = createHostGitWatchClient({
+    async invoke(entry, args, caller) {
+      if (entry.channel === watch) {
+        attaches++;
+        if (attaches === 1) {
+          entered.resolve();
+          await release.promise;
+          throw new Error('old stream gone');
+        }
+        if (attaches === 2) {
+          failedReplacement.resolve();
+          throw new Error('replacement attach unavailable');
+        }
+      }
+      assert.equal((await host.invoke(entry.channel, [...args], caller?.id)).status, 200);
+    },
+  }, () => owner, () => assert.fail('unexpected reconnect'));
+  client.update({ id: original, owner, signal: connection.signal });
+  const first = client.change(document, host.repo, true);
+  const firstResult = Promise.allSettled([first]);
+  await Promise.race([entered.promise, first.then(() => assert.fail('watch did not dispatch'))]);
+  connection.abort();
+  native.close();
+  await host.disconnected;
+  await host.stream(replacement);
+  client.update({ id: replacement, owner, signal: new AbortController().signal });
+  release.resolve();
+
+  await failedReplacement.promise;
+  const [initial] = await firstResult;
+  assert.equal(host.listeners.size, 0);
+  await client.change(document, host.repo, true);
+  assert.equal(host.listeners.size, 1);
+  await client.change(document, host.repo, false);
+  assert.equal(attaches, 3);
+  assert.equal(host.listeners.size, 0);
+  assert.equal(initial.status, 'rejected');
+  assert.match(String(initial.reason), /replacement attach unavailable/);
+});
+
 test('Git watch rejects missing document or unowned workdir and stops on owner change', deadline, async t => {
   const host = await fixture(t);
   const stream = randomUUID();

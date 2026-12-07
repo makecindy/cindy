@@ -91,6 +91,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     const watchedRef: { current: string | null } = { current: null };
     const pendingPush: { current: GitContextSnapshot | null } = { current: null };
     let resolveGen = 0;
+    let watchAttempt = 0;
     let lastSource: GitContextDirSource = lastBranchBySession.get(sessionId)?.branchSource ?? null;
 
     const unsubscribe = isLocalSession
@@ -127,6 +128,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         const next = res.workdir;
         if (!isLocalSession) return;
         if (next === watchedRef.current) return;
+        const attempt = ++watchAttempt;
         const prev = watchedRef.current;
         watchedRef.current = next;
         if (next && pendingPush.current && pendingPush.current.workdir === next) {
@@ -135,7 +137,12 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         pendingPush.current = null;
         if (prev) void window.electronAPI.gitContext.unwatch(prev).catch(() => undefined);
         if (next && !cancelled && gen === resolveGen) {
-          await window.electronAPI.gitContext.watch(next);
+          try {
+            await window.electronAPI.gitContext.watch(next);
+          } catch (error) {
+            if (!cancelled && watchAttempt === attempt) watchedRef.current = null;
+            throw error;
+          }
         }
       } catch (err) {
         if (extractRemoteOptionalReadMiss(err, GET_FOR_SESSION_CHANNEL, { allowMissingHandler: false })) {

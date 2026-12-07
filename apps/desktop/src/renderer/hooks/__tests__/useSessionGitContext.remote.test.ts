@@ -67,6 +67,29 @@ afterEach(() => {
 });
 
 describe('useSessionGitContext remote routing', () => {
+  it('retries a rejected watch on the next focus for the same directory', async () => {
+    const gitContext = makeGitContext();
+    gitContext.getForSession.mockResolvedValue({
+      workdir: '/local/project',
+      head: { kind: 'branch', branch: 'main', shortSha: null },
+      source: 'local',
+    });
+    gitContext.watch.mockRejectedValueOnce(new Error('Git watch stream is unavailable'));
+    window.electronAPI = { gitContext, deviceLink: { invoke: vi.fn() } } as never;
+    const { result, unmount } = renderHook(() => useSessionGitContext(sessionBase), { wrapper });
+    await waitFor(() => {
+      expect(gitContext.watch).toHaveBeenCalledTimes(1);
+      expect(result.current.head).toBeNull();
+    });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(gitContext.watch).toHaveBeenCalledTimes(2);
+      expect(result.current.head?.branch).toBe('main');
+    });
+    unmount();
+    expect(gitContext.unwatch).toHaveBeenCalledExactlyOnceWith('/local/project');
+  });
+
   it('SSH 会话在本机 main 侧解析远端 HEAD,不注册本地 watcher', async () => {
     const gitContext = makeGitContext();
     gitContext.getForSession.mockResolvedValue({
