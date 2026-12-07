@@ -91,6 +91,9 @@ function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'sourcePinnedForRouting') {
     callbacks.sourcePinnedForRouting = node.initializer;
   }
+  if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'controlledPluginMirrorPending') {
+    callbacks.controlledPluginMirrorPending = node.initializer;
+  }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
     && ['effectiveWtEnabledForDraft', 'wtEffectiveSourceBranch', 'wtSourceReady'].includes(node.name.text)) {
     worktreeDeclarations.push(`const ${node.getText(source)};`);
@@ -112,7 +115,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -1085,6 +1088,48 @@ describe('homepage submission to Main admission and first-message handoff', () =
       mirror();
       expect(setter.mock.lastCall![0](explicitClear)).toBe(explicitClear);
     }
+  });
+
+  it('keeps the remote permission override without changing or blocking the plugin mirror', () => {
+    const deviceId = 'host';
+    const { engine, modelId } = syntheticPluginEngine;
+    const initial = { providerId: engine.providerId, modelId, effort: 'high' } as const;
+    let permission: { deviceId: string; permissionMode: string } | null = null;
+    type MirroredSelection = { deviceId: string; selection: PluginEngineSelection; manual?: boolean };
+    let remoteDraftPluginEngine: MirroredSelection | null = null;
+    const setRemoteDraftPluginEngine = (update: (previous: MirroredSelection | null) => MirroredSelection | null) => {
+      remoteDraftPluginEngine = update(remoteDraftPluginEngine);
+    };
+    const bindings = { effectiveDeviceLinkDeviceId: deviceId, dlRuntimeTouchedRef: { current: false }, setRemoteDraftPluginEngine };
+    const applyMirror = (mirroredControlledPluginEngine: PluginEngineSelection) =>
+      runInNewContext(executable('mirroredControlledPluginEngine'), { ...bindings, mirroredControlledPluginEngine })();
+    const isPending = (mirroredControlledPluginEngine: PluginEngineSelection) =>
+      runInNewContext(executable('controlledPluginMirrorPending'), {
+        ...bindings, mirroredControlledPluginEngine, remoteDraftPluginEngine,
+        dlPluginEngine: remoteDraftPluginEngine?.selection,
+      });
+    const activeEngine = (targetDevice: string): ActivePluginEngine | null =>
+      runInNewContext(executable('activePluginEngine'), {
+        controlledPluginEnginesAllowed: true, resolveActivePluginEngine, pluginEngineChoices: [engine],
+        dlPluginEngine: remoteDraftPluginEngine?.selection,
+        remoteDraftPermissionForDevice: permission?.deviceId === targetDevice ? permission.permissionMode : null,
+      })();
+    applyMirror(initial);
+    expect(activeEngine(deviceId)?.permissionMode).toBe('default');
+    runInNewContext(executable('handlePermissionModeDidChange'), {
+      ...bindings, isDeviceLinkDraft: true, activePluginEngine: activeEngine(deviceId), dlPluginEngine: initial,
+      setRemoteDraftPermission: (next: typeof permission) => { permission = next; }, setDlSel: vi.fn(),
+      pluginEnginePermissionMode,
+    })('bypassPermissions');
+    expect(isPending(initial)).toBe(false);
+    expect(activeEngine(deviceId)?.permissionMode).toBe('bypassPermissions');
+
+    const refreshed = { ...initial, effort: 'low' } as const;
+    expect(isPending(refreshed)).toBe(true);
+    applyMirror(refreshed);
+    expect(isPending(refreshed)).toBe(false);
+    expect(activeEngine(deviceId)).toMatchObject({ permissionMode: 'bypassPermissions', effort: 'low' });
+    expect(activeEngine('other')).toMatchObject({ permissionMode: 'default', effort: 'low' });
   });
 
   it('keeps the current page when the user leaves during the remote readiness check', async () => {

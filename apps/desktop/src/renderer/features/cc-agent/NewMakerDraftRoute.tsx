@@ -5208,19 +5208,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (effectiveDeviceLinkDeviceId) {
           setRemoteDraftPermission({ deviceId: effectiveDeviceLinkDeviceId, permissionMode: newMode });
         }
-        if (activePluginEngine && dlPluginEngine && effectiveDeviceLinkDeviceId) {
-          setRemoteDraftPluginEngine((prev) => ({
-            deviceId: effectiveDeviceLinkDeviceId,
-            manual: prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.manual : true,
-            selection: {
-              ...dlPluginEngine,
-              permissionMode: pluginEnginePermissionMode(newMode, activePluginEngine.engine),
-            },
-          }));
-          setDlSel((prev) => (prev ? { ...prev, permissionMode: newMode } : prev));
-          return;
-        }
-        dlRuntimeTouchedRef.current = true;
+        if (!activePluginEngine) dlRuntimeTouchedRef.current = true;
         setDlSel((prev) => (prev ? { ...prev, permissionMode: newMode } : prev));
         return;
       }
@@ -5229,7 +5217,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setDraftPermissionOverride(NEW_MAKER_DRAFT_KEY, newMode);
       setDraftPermissionMode(newMode);
     },
-    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
+    [isDeviceLinkDraft, activePluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
   );
   // 计划模式草稿开关:写当前 vendor prefs(发送建会话时经 planModeEnabled 落库)。
   // 远程草稿随创建参数提交，不修改被控端的新建默认值。
