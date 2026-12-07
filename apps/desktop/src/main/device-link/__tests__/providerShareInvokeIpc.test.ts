@@ -2,7 +2,7 @@
  * 受邀者电脑上 Renderer 对分享来的供应商(`share:<id>`)的只读请求：只放行模型列表与发送前检查
  * 要读的几项，就绪只回是否装好 Agent，分享者电脑拒绝时给分享专属原因。
  */
-import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
@@ -30,6 +30,7 @@ const crossRegion = vi.hoisted(() => ({ enabled: false, invoke: vi.fn() }));
 vi.mock('../providerShareGuest.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../providerShareGuest.js')>()),
   resolveRemoteAgentTargetWhenReady: resolveShare,
+  getReceivedShares: () => [{ shareId: 's1', hostDeviceId: 'fixture-host', status: 'active', hostOnline: true }],
   providerShareAccessEpoch: () => account.epoch,
   noteProviderShareAccessFailure: noteFailure,
 }));
@@ -47,7 +48,7 @@ const deps = { invoke } as unknown as Parameters<typeof handleProviderShareInvok
 beforeEach(() => {
   account.owner = 'fixture-member';
   account.epoch = 1;
-  resolveShare.mockClear();
+  resolveShare.mockReset().mockResolvedValue('host-peer');
   invoke.mockReset();
   noteFailure.mockReset();
   crossRegion.enabled = false;
@@ -108,6 +109,28 @@ describe('provider share renderer reads', () => {
       .mockResolvedValueOnce({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'Membership unavailable' } });
     await expect(handleProviderShareInvoke(deps, 'share:s1', 'maker:provider:list', [])).rejects.toThrow('REMOTE_AGENT_SHARE_UNAVAILABLE');
     expect(noteFailure).toHaveBeenCalledWith('s1');
+  });
+
+  it('preserves the sanitized host refusal after membership retirement', async () => {
+    const { PROVIDER_SHARE_UNAVAILABLE_MESSAGE } = await import('../providerShareGuest.js');
+    const { providerShareHostInvoke } = await import('../index');
+    resolveShare.mockResolvedValue(providerShareHostPeer('s1', 'fixture-host'));
+    crossRegion.enabled = true;
+    crossRegion.invoke.mockRejectedValueOnce(new Error('Metadata scope changed'))
+      .mockResolvedValueOnce({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'Membership unavailable' } });
+    noteFailure.mockImplementation((shareId?: string) => { if (shareId) account.epoch++; });
+    await expect(handleProviderShareInvoke({ invoke, invokeProviderShareHost: providerShareHostInvoke }, 'share:s1',
+      'maker:provider:list', [])).rejects.toThrow(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
+    expect(account.epoch).toBe(2);
+    expect(crossRegion.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops before the replacement read when the captured link has closed', async () => {
+    const closed = new Error('Remote task link changed');
+    const captureRemoteControlTargetAccess = () => () => { throw closed; };
+    invoke.mockRejectedValueOnce(new Error('Metadata scope changed'));
+    await expect(handleProviderShareInvoke({ invoke, captureRemoteControlTargetAccess }, 'share:s1', 'maker:provider:list', [])).rejects.toBe(closed);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it('stops after one replacement read', async () => {

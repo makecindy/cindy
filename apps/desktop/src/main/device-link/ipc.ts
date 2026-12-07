@@ -150,6 +150,7 @@ import { withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import {
   isProviderShareRefusal,
   noteProviderShareAccessFailure,
+  PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   resolveRemoteAgentTargetWhenReady,
@@ -1566,6 +1567,11 @@ export async function handleProviderShareInvoke(
       if (await resolveRemoteAgentTargetWhenReady(agentDeviceId) !== target || !current()) throw error;
       assertTarget?.();
       const replacement = await read();
+      // The host adapter sanitizes an explicit refusal and advances the access
+      // epoch before returning it. Preserve that verdict for the original owner.
+      if (!replacement.ok && replacement.error.code === 'IPC_ERROR'
+        && replacement.error.message === PROVIDER_SHARE_UNAVAILABLE_MESSAGE
+        && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) return replacement;
       if (!current()) throw error;
       assertTarget?.();
       return replacement;
