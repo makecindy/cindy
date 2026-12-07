@@ -1,0 +1,452 @@
+/**
+ * useMultiDeviceSchedules — 自动化页多设备调度聚合与实时同步 hook。
+ * ---------------------------------------------------------------------------
+ * - 本机数据完全复用既有 useSchedules()（零回归、共享 schedulesStore）。
+ * - 远程数据按需拉取：
+ *   - scope === 'local'：不向任何远程设备发请求。
+ *   - scope === 'all'：并行向所有在线可控设备发 { summaryOnly: true } 列表请求 + runtime-state，
+ *     快设备先渲染，慢/失败设备独立呈态，不阻塞本机或其它在线设备。
+ *   - scope === <deviceId>：只拉取该目标设备；若目标离线则保留会话内已缓存的只读快照。
+ * - 监听 deviceLink.onRemotePush 的 'maker:schedule:event'，按设备防抖静默刷新，不暴露手动刷新按钮。
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { Schedule, SchedulerEvent, SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
+import { isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
+
+import {
+  useDeviceLinkDeviceList,
+  useDeviceLinkDeviceListRequestState,
+} from '@/features/device-link/useDeviceLinkDeviceList';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import type { DeviceLinkDeviceView } from '../../../../shared/deviceLinkIpc';
+import { useSchedules } from './useSchedules';
+import {
+  ALL_SCHEDULE_DEVICES,
+  LOCAL_SCHEDULE_DEVICE,
+  getScheduleOnDevice,
+  getScheduleRuntimeStateOnDevice,
+  listSchedulesOnDevice,
+  scheduleItemKey,
+  type ScopedSchedule,
+  type SchedulerDeviceScope,
+} from '../lib/schedulerTransport';
+
+const REMOTE_EVENT_REFRESH_DEBOUNCE_MS = 800;
+
+export interface SchedulerRemoteDeviceInfo {
+  deviceId: string;
+  name: string;
+  platform: string | null;
+  online: boolean;
+  revoked: boolean;
+  schedules: Schedule[];
+  runtimeSnapshot: SchedulerRuntimeSnapshot | null;
+  loading: boolean;
+  loadedOnce: boolean;
+  error: string | null;
+}
+
+interface RemoteDeviceBucket {
+  schedules: Schedule[];
+  summaryOnly: boolean;
+  runtimeSnapshot: SchedulerRuntimeSnapshot | null;
+  loading: boolean;
+  loadedOnce: boolean;
+  error: string | null;
+}
+
+const EMPTY_BUCKET: RemoteDeviceBucket = {
+  schedules: [],
+  summaryOnly: false,
+  runtimeSnapshot: null,
+  loading: false,
+  loadedOnce: false,
+  error: null,
+};
+
+function isEligibleSchedulerPeer(d: DeviceLinkDeviceView): boolean {
+  if (d.isSelf || !d.controlEnabled || !isCindyApp(d.app) || isMobilePlatform(d.platform)) {
+    return false;
+  }
+  return d.online ? d.remoteControlEnabled : true;
+}
+
+function isSummarySchedule(schedule: Schedule): boolean {
+  return (schedule as Schedule & { summaryOnly?: boolean }).summaryOnly === true;
+}
+
+export interface UseMultiDeviceSchedulesResult {
+  /** 当前展示范围内合并后的任务列表（已过滤 bot 专属调度）。 */
+  items: ScopedSchedule[];
+  /** 本机任务快照（用于空态、计数、菜单展示）。 */
+  localSchedules: Schedule[];
+  localLoading: boolean;
+  localError: string | null;
+  localRuntimeSnapshot: SchedulerRuntimeSnapshot | null;
+  localDevice: { deviceId: string | null; name: string | null; platform: string | null };
+  /** 全部可展示远程设备（在线优先，其次离线，末尾被拒）。 */
+  remoteDevices: SchedulerRemoteDeviceInfo[];
+  /** 远程设备列表是否已完成首次加载（用于安全归一化持久化 scope）。 */
+  devicesLoaded: boolean;
+  /** 设备 ID → 运行时快照（key 为 deviceId 或 'local'）。 */
+  runtimeSnapshotsByDevice: ReadonlyMap<string, SchedulerRuntimeSnapshot>;
+  /** 刷新指定设备（null = 本机）。 */
+  refreshDevice: (deviceId: string | null) => Promise<void>;
+  /** 刷新当前范围内所有在线设备。 */
+  refreshScope: () => Promise<void>;
+  /** 编辑前按需水合完整 Schedule（含 prompt / preRunHook 等字段）。 */
+  hydrateSchedule: (deviceId: string | null, schedule: Schedule) => Promise<Schedule>;
+}
+
+export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDeviceSchedulesResult {
+  const local = useSchedules();
+  const deviceList = useDeviceLinkDeviceList();
+  const { status: deviceListStatus } = useDeviceLinkDeviceListRequestState();
+  const revokedSet = useSyncExternalStore(
+    revokedDevicesStore.subscribe,
+    revokedDevicesStore.getSnapshot,
+  );
+  const [relayOnline, setRelayOnline] = useState(true);
+
+  useEffect(() => {
+    const dl = window.electronAPI?.deviceLink;
+    if (!dl) {
+      setRelayOnline(false);
+      return;
+    }
+    let disposed = false;
+    let revision = 0;
+    const off = dl.onStatusChanged?.((state) => {
+      revision += 1;
+      setRelayOnline(state.status === 'online');
+    });
+    const start = revision;
+    void dl
+      .getState?.()
+      .then((state) => {
+        if (!disposed && revision === start) {
+          setRelayOnline(state.linkStatus === 'online');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, []);
+
+  const selfDevice = useMemo(() => {
+    const self = deviceList?.find((d) => d.isSelf) ?? null;
+    return {
+      deviceId: self?.deviceId ?? null,
+      name: self?.name ?? null,
+      platform: self?.platform ?? window.electronAPI?.platform ?? null,
+    };
+  }, [deviceList]);
+
+  const peerDescriptors = useMemo(() => {
+    if (!deviceList) return [];
+    return deviceList
+      .filter(isEligibleSchedulerPeer)
+      .map((d) => {
+        const revoked = revokedSet.has(d.deviceId);
+        const online = Boolean(d.online) && relayOnline && !revoked;
+        return {
+          deviceId: d.deviceId,
+          name: d.name,
+          platform: d.platform,
+          online,
+          revoked,
+        };
+      })
+      .sort((a, b) => {
+        if (a.revoked !== b.revoked) return a.revoked ? 1 : -1;
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [deviceList, relayOnline, revokedSet]);
+
+  const [buckets, setBuckets] = useState<Record<string, RemoteDeviceBucket>>({});
+  const seqByDeviceRef = useRef<Map<string, number>>(new Map());
+  const fullCacheRef = useRef<Map<string, Schedule>>(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchRemoteDevice = useCallback(async (deviceId: string, opts?: { silent?: boolean }) => {
+    const nextSeq = (seqByDeviceRef.current.get(deviceId) ?? 0) + 1;
+    seqByDeviceRef.current.set(deviceId, nextSeq);
+
+    if (!opts?.silent) {
+      setBuckets((prev) => {
+        const current = prev[deviceId] ?? EMPTY_BUCKET;
+        return {
+          ...prev,
+          [deviceId]: {
+            ...current,
+            loading: true,
+            error: current.loadedOnce ? current.error : null,
+          },
+        };
+      });
+    }
+
+    try {
+      const [rawList, runtimeSnapshot] = await Promise.all([
+        listSchedulesOnDevice(deviceId, { summaryOnly: true }),
+        getScheduleRuntimeStateOnDevice(deviceId).catch(() => null),
+      ]);
+      if (!mountedRef.current || seqByDeviceRef.current.get(deviceId) !== nextSeq) return;
+      const filtered = rawList.filter((item) => item && item.source !== 'bot');
+      const summaryOnly = filtered.some(isSummarySchedule);
+      // 非摘要结果直接写入完整缓存，避免编辑时多打一次 get。
+      for (const item of filtered) {
+        const key = scheduleItemKey(deviceId, item.id);
+        if (!isSummarySchedule(item)) {
+          fullCacheRef.current.set(key, item);
+        } else {
+          const cached = fullCacheRef.current.get(key);
+          if (cached && cached.updatedAt !== item.updatedAt) {
+            fullCacheRef.current.delete(key);
+          }
+        }
+      }
+      setBuckets((prev) => ({
+        ...prev,
+        [deviceId]: {
+          schedules: filtered,
+          summaryOnly,
+          runtimeSnapshot: runtimeSnapshot ?? prev[deviceId]?.runtimeSnapshot ?? null,
+          loading: false,
+          loadedOnce: true,
+          error: null,
+        },
+      }));
+    } catch (err) {
+      if (!mountedRef.current || seqByDeviceRef.current.get(deviceId) !== nextSeq) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setBuckets((prev) => {
+        const current = prev[deviceId] ?? EMPTY_BUCKET;
+        return {
+          ...prev,
+          [deviceId]: {
+            ...current,
+            loading: false,
+            error: message,
+          },
+        };
+      });
+    }
+  }, []);
+
+  // 需要活跃同步的在线远程设备 ID 列表
+  const activeRemoteDeviceIds = useMemo(() => {
+    if (scope === LOCAL_SCHEDULE_DEVICE) return [];
+    if (scope === ALL_SCHEDULE_DEVICES) {
+      return peerDescriptors.filter((d) => d.online).map((d) => d.deviceId);
+    }
+    const target = peerDescriptors.find((d) => d.deviceId === scope);
+    return target?.online ? [target.deviceId] : [];
+  }, [peerDescriptors, scope]);
+
+  const activeRemoteSignature = activeRemoteDeviceIds.join('|');
+
+  useEffect(() => {
+    if (!activeRemoteSignature) return;
+    const ids = activeRemoteSignature.split('|').filter(Boolean);
+    for (const id of ids) {
+      void fetchRemoteDevice(id);
+    }
+  }, [activeRemoteSignature, fetchRemoteDevice]);
+
+  // 订阅远程 maker:schedule:event，防抖刷新对应设备列表、实时更新 runtimeSnapshot
+  useEffect(() => {
+    const onRemotePush = window.electronAPI?.deviceLink?.onRemotePush;
+    if (!onRemotePush || !activeRemoteSignature) return;
+    const activeSet = new Set(activeRemoteSignature.split('|').filter(Boolean));
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    const scheduleSilentRefresh = (deviceId: string) => {
+      if (timers.has(deviceId)) return;
+      const timer = setTimeout(() => {
+        timers.delete(deviceId);
+        if (mountedRef.current) {
+          void fetchRemoteDevice(deviceId, { silent: true });
+        }
+      }, REMOTE_EVENT_REFRESH_DEBOUNCE_MS);
+      timers.set(deviceId, timer);
+    };
+
+    const off = onRemotePush((push, stamp) => {
+      if (push.channel !== 'maker:schedule:event') return;
+      if (!activeSet.has(push.deviceId)) return;
+      if (!isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      const ev = push.payload as SchedulerEvent | undefined;
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.type === 'runtime-state') {
+        setBuckets((prev) => {
+          const current = prev[push.deviceId] ?? EMPTY_BUCKET;
+          return {
+            ...prev,
+            [push.deviceId]: { ...current, runtimeSnapshot: ev.snapshot },
+          };
+        });
+        return;
+      }
+      if (
+        ev.type === 'changed' ||
+        ev.type === 'ready' ||
+        ev.type === 'fired' ||
+        ev.type === 'completed' ||
+        ev.type === 'failed' ||
+        ev.type === 'skipped' ||
+        ev.type === 'deferred'
+      ) {
+        scheduleSilentRefresh(push.deviceId);
+      }
+    });
+
+    return () => {
+      off();
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, [activeRemoteSignature, fetchRemoteDevice]);
+
+  const remoteDevices = useMemo<SchedulerRemoteDeviceInfo[]>(
+    () =>
+      peerDescriptors.map((peer) => {
+        const bucket = buckets[peer.deviceId] ?? EMPTY_BUCKET;
+        return {
+          deviceId: peer.deviceId,
+          name: peer.name,
+          platform: peer.platform,
+          online: peer.online,
+          revoked: peer.revoked,
+          schedules: bucket.schedules,
+          runtimeSnapshot: bucket.runtimeSnapshot,
+          loading: bucket.loading,
+          loadedOnce: bucket.loadedOnce,
+          error: bucket.error,
+        };
+      }),
+    [peerDescriptors, buckets],
+  );
+
+  const items = useMemo<ScopedSchedule[]>(() => {
+    const out: ScopedSchedule[] = [];
+    if (scope === LOCAL_SCHEDULE_DEVICE || scope === ALL_SCHEDULE_DEVICES) {
+      for (const s of local.schedules) {
+        if (s.source === 'bot') continue;
+        out.push({
+          key: scheduleItemKey(null, s.id),
+          deviceId: null,
+          deviceName: null,
+          deviceOnline: true,
+          devicePlatform: selfDevice.platform,
+          schedule: s,
+        });
+      }
+    }
+    if (scope !== LOCAL_SCHEDULE_DEVICE) {
+      const targetDevices =
+        scope === ALL_SCHEDULE_DEVICES
+          ? remoteDevices
+          : remoteDevices.filter((d) => d.deviceId === scope);
+      for (const device of targetDevices) {
+        const bucket = buckets[device.deviceId];
+        if (!bucket) continue;
+        for (const s of bucket.schedules) {
+          out.push({
+            key: scheduleItemKey(device.deviceId, s.id),
+            deviceId: device.deviceId,
+            deviceName: device.name,
+            deviceOnline: device.online,
+            devicePlatform: device.platform,
+            schedule: s,
+            summaryOnly: isSummarySchedule(s),
+          });
+        }
+      }
+    }
+    return out;
+  }, [buckets, local.schedules, remoteDevices, scope, selfDevice.platform]);
+
+  const runtimeSnapshotsByDevice = useMemo(() => {
+    const map = new Map<string, SchedulerRuntimeSnapshot>();
+    if (local.runtimeSnapshot) {
+      map.set(LOCAL_SCHEDULE_DEVICE, local.runtimeSnapshot);
+    }
+    for (const [deviceId, bucket] of Object.entries(buckets)) {
+      if (bucket.runtimeSnapshot) {
+        map.set(deviceId, bucket.runtimeSnapshot);
+      }
+    }
+    return map;
+  }, [buckets, local.runtimeSnapshot]);
+
+  const refreshDevice = useCallback(
+    async (deviceId: string | null) => {
+      if (!deviceId) {
+        await local.refresh();
+        return;
+      }
+      await fetchRemoteDevice(deviceId);
+    },
+    [fetchRemoteDevice, local],
+  );
+
+  const refreshScope = useCallback(async () => {
+    const tasks: Promise<void>[] = [];
+    if (scope === LOCAL_SCHEDULE_DEVICE || scope === ALL_SCHEDULE_DEVICES) {
+      tasks.push(local.refresh());
+    }
+    for (const id of activeRemoteDeviceIds) {
+      tasks.push(fetchRemoteDevice(id));
+    }
+    await Promise.allSettled(tasks);
+  }, [activeRemoteDeviceIds, fetchRemoteDevice, local, scope]);
+
+  const hydrateSchedule = useCallback(
+    async (deviceId: string | null, schedule: Schedule): Promise<Schedule> => {
+      if (!deviceId || !isSummarySchedule(schedule)) return schedule;
+      const key = scheduleItemKey(deviceId, schedule.id);
+      const cached = fullCacheRef.current.get(key);
+      if (cached && cached.updatedAt === schedule.updatedAt) {
+        return cached;
+      }
+      const full = await getScheduleOnDevice(deviceId, schedule.id);
+      if (full) {
+        fullCacheRef.current.set(key, full);
+        return full;
+      }
+      return schedule;
+    },
+    [],
+  );
+
+  const devicesLoaded =
+    deviceListStatus === 'ready' || deviceListStatus === 'error' || deviceList !== null;
+
+  return {
+    items,
+    localSchedules: local.schedules,
+    localLoading: local.loading,
+    localError: local.error,
+    localRuntimeSnapshot: local.runtimeSnapshot,
+    localDevice: selfDevice,
+    remoteDevices,
+    devicesLoaded,
+    runtimeSnapshotsByDevice,
+    refreshDevice,
+    refreshScope,
+    hydrateSchedule,
+  };
+}

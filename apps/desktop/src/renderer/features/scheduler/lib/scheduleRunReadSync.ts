@@ -81,14 +81,19 @@ export async function markScheduleRunsReadAndSync(
       if (refresh !== 'ok') firstError ??= `Remote schedule refresh: ${refresh}`;
     } catch (error) {
       firstError ??= error instanceof Error ? error.message : String(error);
+    } finally {
+      emit();
     }
   } else emit();
   return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
 }
 
 /** 单条版本(run 历史卡片用)。 */
-export async function markScheduleRunReadAndSync(runId: string): Promise<void> {
-  await markScheduleRunsReadAndSync([runId]);
+export async function markScheduleRunReadAndSync(
+  runId: string,
+  deviceId?: string | null,
+): Promise<void> {
+  await markScheduleRunsReadAndSync([runId], deviceId ?? undefined);
 }
 
 /**

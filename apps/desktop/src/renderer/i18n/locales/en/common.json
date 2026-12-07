@@ -11452,7 +11452,8 @@
       "lastRun": "Last run {{time}}",
       "expired": "Expired",
       "resumed": "Resumed “{{name}}”",
-      "paused": "Paused “{{name}}”"
+      "paused": "Paused “{{name}}”",
+      "manageInAutomations": "Open in Automations"
     },
     "menu": {
       "devicesStatus": "Devices & Status"
@@ -21060,7 +21061,8 @@
     },
     "empty": {
       "promptHeading": "No Automations yet",
-      "promptDescription": "Create a cron Automation to run your prompt on a schedule."
+      "promptDescription": "Create a cron Automation to run your prompt on a schedule.",
+      "remoteHeading": "No automations on {{device}} yet"
     },
     "template": {
       "useTemplate": "Getting Started",
@@ -21077,7 +21079,8 @@
         "pr": "PR automation",
         "web": "Web search",
         "params": "Customizable"
-      }
+      },
+      "dialogTitle": "Create from template"
     },
     "projectAutomation": {
       "import": {
@@ -21106,7 +21109,10 @@
       "edit": "Edit",
       "enable": "Enable",
       "disable": "Disable",
-      "delete": "Delete"
+      "delete": "Delete",
+      "moreCreateOptionsAria": "More create options",
+      "newBlankAutomation": "New blank automation",
+      "createFromTemplate": "Create from template…"
     },
     "list": {
       "filterAria": "Filter (Status: {{status}})",
@@ -21125,7 +21131,9 @@
         "openConfigFailed": "Failed to open file",
         "reload": "Reload",
         "reloadAria": "Reload project automation",
-        "teammate": "{{name}} · Buddy"
+        "teammate": "{{name}} · Buddy",
+        "copyConfigPath": "Copy config path",
+        "copyConfigPathAria": "Copy automation config path"
       },
       "promote": {
         "menu": "Promote to project automation",
@@ -21149,7 +21157,15 @@
         "demote": "Remove and keep personal copy",
         "demoteSuccess": "Removed from project, kept as personal"
       },
-      "resizeAria": "Resize task list pane"
+      "resizeAria": "Resize task list pane",
+      "deviceOfflineCached": "{{device}} is offline · showing cached automations (read-only)",
+      "searchPlaceholder": "Search automations…",
+      "searchAria": "Search automations",
+      "clearSearchAria": "Clear search",
+      "clearSearch": "Clear search",
+      "noSearchResults": "No matching automations",
+      "markAllRead": "Mark read",
+      "markAllReadTitle": "Mark all unread runs in this list as read"
     },
     "cell": {
       "subtitlePaused": "Paused",
@@ -21167,7 +21183,8 @@
         "rename": "Rename",
         "resume": "Resume",
         "pause": "Pause",
-        "deleteAutomation": "Delete Automation"
+        "deleteAutomation": "Delete Automation",
+        "duplicate": "Duplicate / Copy to device…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "Plugin event"
@@ -21184,7 +21201,22 @@
         "pause": "Pause",
         "deleteAutomation": "Delete Automation"
       },
-      "openWorkdirFailed": "Failed to open folder"
+      "openWorkdirFailed": "Failed to open folder",
+      "deviceOfflineBanner": "{{device}} is offline. Editing, pausing, deleting, and running are unavailable until it reconnects.",
+      "copyRemotePathTitle": "Copy remote path: {{path}}",
+      "remotePathCopied": "Path copied",
+      "remotePathCopyFailed": "Unable to copy path",
+      "selectPrompt": "Select an automation to inspect details and run history",
+      "moreActionsAria": "More actions",
+      "brief": {
+        "promptLabel": "Prompt",
+        "scriptLabel": "Script",
+        "precheckOnly": "Pre-run check configured",
+        "hasPrecheck": "Pre-run check",
+        "modelLabel": "Model:",
+        "precheckCommandLabel": "Pre-run script:",
+        "workdirLabel": "Directory:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "The automation could not run with the plugin engine. Open the error details to check the reason.",
@@ -21254,7 +21286,21 @@
         "stderr": "stderr",
         "truncated": "output truncated",
         "noOutput": "No output"
-      }
+      },
+      "sparkbarAria": "Recent run outcomes",
+      "filterAria": "Filter run history",
+      "filter": {
+        "all": "All",
+        "actionable": "Actionable",
+        "actionableCount": "Actionable ({{count}})",
+        "failed": "Failed",
+        "failedCount": "Failed ({{count}})",
+        "showAll": "Show all runs"
+      },
+      "filterEmpty": "No runs match this filter",
+      "skippedGroupSummary": "Skipped {{count}} consecutive times ({{start}} – {{end}})",
+      "expandSkippedGroup": "Expand",
+      "collapseSkippedGroup": "Collapse"
     },
     "editor": {
       "reviewModelReadFailed": "Could not read the automation’s model preference. Close and reopen the editor to retry.",
@@ -21332,7 +21378,8 @@
         "configFeishu": "Configure Feishu bot",
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "Computer"
       },
       "runSession": {
         "label": "Run session",
@@ -21399,7 +21446,8 @@
             "requestFailed": "request failed"
           }
         },
-        "browse": "Choose a script file (or drag one onto the input)"
+        "browse": "Choose a script file (or drag one onto the input)",
+        "remoteTestDisabled": "Running pre-run hook tests and AI generation is only available on the target computer."
       },
       "preRunPlugin": {
         "sourceLabel": "Check with",
@@ -21648,7 +21696,9 @@
         "timed": "Scheduled",
         "event": "Event"
       },
-      "runSettings": "Run settings"
+      "runSettings": "Run settings",
+      "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
     },
     "chips": {
       "selectProject": "Select project",
@@ -21740,7 +21790,10 @@
       "renameFailed": "Rename failed: {{error}}",
       "deleteFailed": "Failed to delete: {{error}}",
       "restartFailed": "Failed to restart: {{error}}",
-      "pluginDraftIgnoredFormOpen": "“{{name}}” asked to create an automation, but a form is already open. Your edits were kept — save or close it, then trigger the request again."
+      "pluginDraftIgnoredFormOpen": "“{{name}}” asked to create an automation, but a form is already open. Your edits were kept — save or close it, then trigger the request again.",
+      "markedAllRead": "Marked unread runs as read",
+      "markAllReadFailed": "Failed to mark runs as read",
+      "hydrateFailed": "Failed to load automation details: {{error}}"
     },
     "deleteDialog": {
       "title": "Delete automation “{{name}}”?",
@@ -21939,7 +21992,8 @@
         "reconnectConfirmHint": "This uses one slot and creates a new receiving address. Update the sender with the new address and secret.",
         "reconnectFailed": "Could not reconnect. Check the available slots before trying again."
       },
-      "pluginTitle": "Plugin event trigger"
+      "pluginTitle": "Plugin event trigger",
+      "remoteManageHint": "Manage webhook secrets and URL rotation directly on the target computer."
     },
     "pause": {
       "prBarTitle": "{{count}} paused PR follow-ups",
@@ -21989,6 +22043,31 @@
       "RATE_LIMITED": "Sending too frequently.",
       "UNKNOWN": "Delivery status could not be confirmed.",
       "FAILED": "The group service rejected this message."
+    },
+    "devicePicker": {
+      "heading": "Computer",
+      "ariaLabel": "Computer scope: {{device}}",
+      "allDevices": "All computers",
+      "thisComputer": "This computer",
+      "thisComputerNamed": "This computer ({{name}})",
+      "offline": "Offline",
+      "revoked": "Access revoked",
+      "revokedHint": "Remote control for {{name}} is turned off.",
+      "loadFailedShort": "Load failed",
+      "deviceLoadFailed": "Unable to load automations from this computer.",
+      "deviceEmptyInFilter": "No matching automations",
+      "retry": "Retry",
+      "offlineActionHint": "This computer is offline. Reconnect it to make changes.",
+      "offlineStateTitle": "{{device}} is offline",
+      "offlineStateDesc": "Automations on this computer will sync automatically when it comes back online.",
+      "errorStateTitle": "Unable to load automations on {{device}}",
+      "loadingDevice": "Loading automations from {{device}}…",
+      "backToThisComputer": "Switch to this computer",
+      "onlineSection": "Online",
+      "offlineSection": "Offline"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (Copy)"
     }
   },
   "issueTracker": {

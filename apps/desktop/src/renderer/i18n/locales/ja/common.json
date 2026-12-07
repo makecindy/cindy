@@ -11390,7 +11390,8 @@
       "lastRun": "前回実行 {{time}}",
       "expired": "期限切れ",
       "resumed": "「{{name}}」を再開しました",
-      "paused": "「{{name}}」を一時停止しました"
+      "paused": "「{{name}}」を一時停止しました",
+      "manageInAutomations": "自動化で管理"
     },
     "menu": {
       "devicesStatus": "ステータスとデバイス"
@@ -20934,7 +20935,8 @@
     },
     "empty": {
       "promptHeading": "自動化がまだありません",
-      "promptDescription": "cron 自動化を作成して、プロンプトをスケジュール実行させましょう。"
+      "promptDescription": "cron 自動化を作成して、プロンプトをスケジュール実行させましょう。",
+      "remoteHeading": "{{device}} にはまだ自動化タスクがありません"
     },
     "template": {
       "useTemplate": "初心者ヘルプ",
@@ -20951,7 +20953,8 @@
         "pr": "PR 自動化",
         "web": "Web 検索",
         "params": "カスタマイズ可"
-      }
+      },
+      "dialogTitle": "テンプレートから自動化を作成"
     },
     "projectAutomation": {
       "import": {
@@ -20980,7 +20983,10 @@
       "edit": "編集",
       "enable": "有効化",
       "disable": "無効化",
-      "delete": "削除"
+      "delete": "削除",
+      "moreCreateOptionsAria": "その他の作成オプション",
+      "newBlankAutomation": "空の自動化を作成",
+      "createFromTemplate": "テンプレートから作成…"
     },
     "list": {
       "filterAria": "フィルター（ステータス: {{status}}）",
@@ -20999,7 +21005,9 @@
         "openConfigFailed": "ファイルを開けませんでした",
         "reload": "再読み込み",
         "reloadAria": "プロジェクト自動化を再読み込み",
-        "teammate": "{{name}} · 仲間"
+        "teammate": "{{name}} · 仲間",
+        "copyConfigPath": "設定ファイルパスをコピー",
+        "copyConfigPathAria": "自動化設定ファイルパスをコピー"
       },
       "promote": {
         "menu": "プロジェクト自動化に昇格",
@@ -21023,7 +21031,15 @@
         "demote": "削除して個人用コピーを保持",
         "demoteSuccess": "プロジェクトから削除し、個人用として保持しました"
       },
-      "resizeAria": "タスクリストの幅を調整"
+      "resizeAria": "タスクリストの幅を調整",
+      "deviceOfflineCached": "{{device}} はオフライン · キャッシュを表示中（閲覧のみ）",
+      "searchPlaceholder": "自動化を検索…",
+      "searchAria": "自動化を検索",
+      "clearSearchAria": "検索をクリア",
+      "clearSearch": "検索をクリア",
+      "noSearchResults": "一致する自動化がありません",
+      "markAllRead": "既読",
+      "markAllReadTitle": "この一覧の未読実行結果をすべて既読にする"
     },
     "cell": {
       "subtitlePaused": "一時停止中",
@@ -21041,7 +21057,8 @@
         "rename": "名前を変更",
         "resume": "再開",
         "pause": "一時停止",
-        "deleteAutomation": "自動化を削除"
+        "deleteAutomation": "自動化を削除",
+        "duplicate": "複製 / 他のデバイスへコピー…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "プラグインイベント"
@@ -21058,7 +21075,22 @@
         "pause": "一時停止",
         "deleteAutomation": "自動化を削除"
       },
-      "openWorkdirFailed": "フォルダを開けませんでした"
+      "openWorkdirFailed": "フォルダを開けませんでした",
+      "deviceOfflineBanner": "{{device}} はオフラインです。再接続するまで実行・編集・一時停止・削除はできません。",
+      "copyRemotePathTitle": "リモートパスをコピー：{{path}}",
+      "remotePathCopied": "パスをコピーしました",
+      "remotePathCopyFailed": "パスのコピーに失敗しました",
+      "selectPrompt": "左の自動化を選択して詳細と実行履歴を表示",
+      "moreActionsAria": "その他の操作",
+      "brief": {
+        "promptLabel": "指示",
+        "scriptLabel": "スクリプト",
+        "precheckOnly": "事前チェック設定済み",
+        "hasPrecheck": "事前チェック",
+        "modelLabel": "モデル:",
+        "precheckCommandLabel": "事前スクリプト:",
+        "workdirLabel": "ディレクトリ:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "プラグインエンジンで自動化を実行できませんでした。エラーの詳細を開いて原因を確認してください。",
@@ -21128,7 +21160,21 @@
         "stderr": "stderr",
         "truncated": "出力は切り詰められました",
         "noOutput": "出力なし"
-      }
+      },
+      "sparkbarAria": "直近の実行ステータス",
+      "filterAria": "実行履歴を絞り込み",
+      "filter": {
+        "all": "すべて",
+        "actionable": "実行済み",
+        "actionableCount": "実行済み ({{count}})",
+        "failed": "失敗",
+        "failedCount": "失敗 ({{count}})",
+        "showAll": "すべて表示"
+      },
+      "filterEmpty": "該当する実行履歴がありません",
+      "skippedGroupSummary": "{{count}} 回連続でスキップ（{{start}} – {{end}}）",
+      "expandSkippedGroup": "展開",
+      "collapseSkippedGroup": "折りたたむ"
     },
     "editor": {
       "reviewModelReadFailed": "自動化のモデル設定を読み込めませんでした。エディターを閉じて開き直してください。",
@@ -21206,7 +21252,8 @@
         "configFeishu": "Feishu Bot を設定",
         "finishSendToGroup": "グループに送信",
         "groupPickerPlaceholder": "グループを選択",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "実行デバイス"
       },
       "runSession": {
         "label": "実行セッション",
@@ -21273,7 +21320,8 @@
             "requestFailed": "リクエストに失敗しました"
           }
         },
-        "browse": "スクリプトファイルを選択（入力欄へのドラッグ＆ドロップも可）"
+        "browse": "スクリプトファイルを選択（入力欄へのドラッグ＆ドロップも可）",
+        "remoteTestDisabled": "事前チェックのテスト実行と AI 生成は対象コンピューター上でのみ利用できます。"
       },
       "preRunPlugin": {
         "sourceLabel": "チェック方法",
@@ -21522,7 +21570,9 @@
         "timed": "定期実行",
         "event": "イベント"
       },
-      "runSettings": "実行設定"
+      "runSettings": "実行設定",
+      "deviceOfflineWarning": "{{device}} はオフラインです。下書きは保持されており、再接続後に保存できます。",
+      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力"
     },
     "chips": {
       "selectProject": "プロジェクトを選択",
@@ -21614,7 +21664,10 @@
       "renameFailed": "名前の変更に失敗しました: {{error}}",
       "deleteFailed": "削除に失敗しました: {{error}}",
       "restartFailed": "再実行に失敗しました: {{error}}",
-      "pluginDraftIgnoredFormOpen": "「{{name}}」が自動化の作成を求めましたが、編集中のフォームが開いています。入力内容はそのまま保持しました。保存または閉じたあと、もう一度実行してください。"
+      "pluginDraftIgnoredFormOpen": "「{{name}}」が自動化の作成を求めましたが、編集中のフォームが開いています。入力内容はそのまま保持しました。保存または閉じたあと、もう一度実行してください。",
+      "markedAllRead": "未読の実行結果を既読にしました",
+      "markAllReadFailed": "既読にできませんでした",
+      "hydrateFailed": "自動化の詳細の読み込みに失敗しました: {{error}}"
     },
     "deleteDialog": {
       "title": "自動化「{{name}}」を削除しますか？",
@@ -21813,7 +21866,8 @@
         "reconnectConfirmHint": "枠を1つ使用して新しい受信アドレスを作成します。新しいアドレスとシークレットを送信元に設定してください。",
         "reconnectFailed": "再接続できません。空き枠を確認して再試行してください。"
       },
-      "pluginTitle": "プラグインイベントで実行"
+      "pluginTitle": "プラグインイベントで実行",
+      "remoteManageHint": "Webhook シークレットの管理と URL の再発行は対象コンピューター上で行ってください。"
     },
     "pause": {
       "prBarTitle": "一時停止中の PR フォローアップ {{count}} 件",
@@ -21862,6 +21916,31 @@
       "RATE_LIMITED": "送信頻度が高すぎます。",
       "UNKNOWN": "送信完了を確認できませんでした。",
       "FAILED": "グループサービスが送信を拒否しました。"
+    },
+    "devicePicker": {
+      "heading": "コンピューター",
+      "ariaLabel": "対象コンピューター：{{device}}",
+      "allDevices": "すべてのコンピューター",
+      "thisComputer": "このコンピューター",
+      "thisComputerNamed": "このコンピューター（{{name}}）",
+      "offline": "オフライン",
+      "revoked": "操作権限なし",
+      "revokedHint": "{{name}} のリモート操作は無効になっています。",
+      "loadFailedShort": "読み込み失敗",
+      "deviceLoadFailed": "このコンピューターの自動化タスクを読み込めません。",
+      "deviceEmptyInFilter": "一致する自動化タスクはありません",
+      "retry": "再試行",
+      "offlineActionHint": "対象コンピューターはオフラインです。再接続後に操作できます。",
+      "offlineStateTitle": "{{device}} はオフラインです",
+      "offlineStateDesc": "再接続すると、このコンピューターの自動化タスクが自動的に同期されます。",
+      "errorStateTitle": "{{device}} の自動化タスクを読み込めません",
+      "loadingDevice": "{{device}} の自動化タスクを読み込み中…",
+      "backToThisComputer": "このコンピューターに切り替え",
+      "onlineSection": "オンライン",
+      "offlineSection": "オフライン"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (コピー)"
     }
   },
   "issueTracker": {

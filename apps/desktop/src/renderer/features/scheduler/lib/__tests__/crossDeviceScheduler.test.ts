@@ -1,0 +1,338 @@
+// @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Schedule } from '@cindy/maker-scheduler';
+
+import {
+  loadDeviceScope,
+  persistDeviceScope,
+  resolveEffectiveDeviceScope,
+} from '../deviceScopeStorage';
+import {
+  sanitizeDuplicateFormValues,
+  type ScheduleFormState,
+} from '../scheduleFormLogic';
+import { flattenVisualScheduleKeys } from '../../components/TaskListPane';
+import {
+  ALL_SCHEDULE_DEVICES,
+  LOCAL_SCHEDULE_DEVICE,
+  createScheduleOnDevice,
+  deleteScheduleOnDevice,
+  listScheduleRunsOnDevice,
+  listSchedulesOnDevice,
+  pauseScheduleOnDevice,
+  resumeScheduleOnDevice,
+  runNowScheduleOnDevice,
+  scheduleItemKey,
+  updateScheduleOnDevice,
+  type ScopedSchedule,
+} from '../schedulerTransport';
+
+describe('deviceScopeStorage', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('defaults to local when nothing is persisted', () => {
+    expect(loadDeviceScope()).toBe(LOCAL_SCHEDULE_DEVICE);
+  });
+
+  it('persists and restores user-selected device scope', () => {
+    persistDeviceScope(ALL_SCHEDULE_DEVICES);
+    expect(loadDeviceScope()).toBe(ALL_SCHEDULE_DEVICES);
+
+    persistDeviceScope('dev-mac-1');
+    expect(loadDeviceScope()).toBe('dev-mac-1');
+  });
+
+  it('keeps persisted remote scope while device directory is still loading', () => {
+    expect(resolveEffectiveDeviceScope('dev-mac-1', new Set(), false)).toBe('dev-mac-1');
+    expect(resolveEffectiveDeviceScope(ALL_SCHEDULE_DEVICES, new Set(), false)).toBe(
+      ALL_SCHEDULE_DEVICES,
+    );
+  });
+
+  it('falls back to local once directory settles without the saved device', () => {
+    expect(resolveEffectiveDeviceScope('dev-mac-1', new Set(), true)).toBe(LOCAL_SCHEDULE_DEVICE);
+    expect(resolveEffectiveDeviceScope(ALL_SCHEDULE_DEVICES, new Set(), true)).toBe(
+      LOCAL_SCHEDULE_DEVICE,
+    );
+    expect(resolveEffectiveDeviceScope('dev-mac-1', new Set(['dev-mac-2']), true)).toBe(
+      LOCAL_SCHEDULE_DEVICE,
+    );
+  });
+
+  it('preserves valid remote scope and all-devices scope when peers exist', () => {
+    const peers = new Set(['dev-mac-1', 'dev-linux-2']);
+    expect(resolveEffectiveDeviceScope('dev-mac-1', peers, true)).toBe('dev-mac-1');
+    expect(resolveEffectiveDeviceScope(ALL_SCHEDULE_DEVICES, peers, true)).toBe(
+      ALL_SCHEDULE_DEVICES,
+    );
+  });
+});
+
+describe('schedulerTransport', () => {
+  const invoke = vi.fn();
+  const localScheduleApi = {
+    list: vi.fn(),
+    get: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    runNow: vi.fn(),
+    listRuns: vi.fn(),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.electronAPI = {
+      maker: { schedule: localScheduleApi },
+      deviceLink: { invoke },
+    } as unknown as typeof window.electronAPI;
+  });
+
+  it('produces isolated composite keys per device', () => {
+    expect(scheduleItemKey(null, 's1')).toBe('local:s1');
+    expect(scheduleItemKey(undefined, 's1')).toBe('local:s1');
+    expect(scheduleItemKey('dev-a', 's1')).toBe('dev-a:s1');
+    expect(scheduleItemKey('dev-b', 's1')).not.toBe(scheduleItemKey('dev-a', 's1'));
+  });
+
+  it('routes local calls to window.electronAPI.maker.schedule', async () => {
+    localScheduleApi.list.mockResolvedValue([{ id: 's1' }]);
+    localScheduleApi.create.mockResolvedValue({ id: 's2' });
+    localScheduleApi.update.mockResolvedValue({ id: 's2', name: 'Renamed' });
+    localScheduleApi.listRuns.mockResolvedValue([{ id: 'r1' }]);
+
+    expect(await listSchedulesOnDevice(null)).toEqual([{ id: 's1' }]);
+    expect(await createScheduleOnDevice(null, { name: 'New' } as never)).toEqual({ id: 's2' });
+    expect(await updateScheduleOnDevice(null, 's2', { name: 'Renamed' })).toEqual({
+      id: 's2',
+      name: 'Renamed',
+    });
+    await pauseScheduleOnDevice(null, 's2');
+    await resumeScheduleOnDevice(null, 's2');
+    await runNowScheduleOnDevice(null, 's2');
+    await deleteScheduleOnDevice(null, 's2');
+    expect(await listScheduleRunsOnDevice(null, 's2', 20)).toEqual([{ id: 'r1' }]);
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(localScheduleApi.pause).toHaveBeenCalledWith('s2');
+    expect(localScheduleApi.resume).toHaveBeenCalledWith('s2');
+    expect(localScheduleApi.runNow).toHaveBeenCalledWith('s2');
+    expect(localScheduleApi.delete).toHaveBeenCalledWith('s2');
+    expect(localScheduleApi.listRuns).toHaveBeenCalledWith('s2', 20);
+  });
+
+  it('routes remote calls over deviceLink.invoke with summaryOnly and full CRUD channels', async () => {
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{ id: 'rs1' }];
+      if (channel === 'maker:schedule:create') return { id: 'rs2' };
+      if (channel === 'maker:schedule:update') return { id: 'rs2', name: 'Updated' };
+      if (channel === 'maker:schedule:list-runs') return [{ id: 'rr1' }];
+      return {};
+    });
+
+    expect(await listSchedulesOnDevice('dev-a', { summaryOnly: true })).toEqual([{ id: 'rs1' }]);
+    expect(await createScheduleOnDevice('dev-a', { name: 'Remote' } as never)).toEqual({
+      id: 'rs2',
+    });
+    expect(await updateScheduleOnDevice('dev-a', 'rs2', { name: 'Updated' })).toEqual({
+      id: 'rs2',
+      name: 'Updated',
+    });
+    await pauseScheduleOnDevice('dev-a', 'rs2');
+    await resumeScheduleOnDevice('dev-a', 'rs2');
+    await runNowScheduleOnDevice('dev-a', 'rs2');
+    await deleteScheduleOnDevice('dev-a', 'rs2');
+    expect(await listScheduleRunsOnDevice('dev-a', 'rs2', 30)).toEqual([{ id: 'rr1' }]);
+
+    expect(localScheduleApi.list).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list', [{ summaryOnly: true }]);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:create', [{ name: 'Remote' }]);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:update', [
+      'rs2',
+      { name: 'Updated' },
+    ]);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:pause', ['rs2']);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:resume', ['rs2']);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:run-now', ['rs2']);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:delete', ['rs2']);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list-runs', ['rs2', 30]);
+  });
+});
+
+describe('sanitizeDuplicateFormValues', () => {
+  const baseForm: ScheduleFormState = {
+    name: 'PR Watch',
+    prompt: 'Check open PRs',
+    executionMode: 'agent',
+    scriptCommand: '',
+    scriptTimeoutSec: '',
+    scriptCapabilities: [],
+    cronExpr: '*/20 * * * *',
+    timezone: 'Asia/Shanghai',
+    recurring: true,
+    manual: false,
+    webhookEnabled: true,
+    webhookEvents: 'pull_request',
+    webhookPreset: 'plugin',
+    webhookSigned: true,
+    webhookFormat: '',
+    agentKind: 'codex',
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    agentDeviceId: 'dev-a',
+    modelAgentDeviceId: 'dev-a',
+    modelGroup: 'fast',
+    effort: 'high',
+    fastMode: false,
+    workspaceKind: 'project',
+    workingDir: 'D:\\workspace\\pr-watch',
+    useWorktree: true,
+    targetSessionId: 'sess-bound-1',
+    persistentSession: true,
+    silentWhenIdle: false,
+    preRunHookEnabled: true,
+    preRunHookCommand: 'bash precheck.sh',
+    preRunHookTimeoutSec: '30',
+    preRunSource: 'script',
+    preRunPluginId: 'plugin-guard',
+    preRunPluginOnFailure: 'skip',
+    notifyDesktop: true,
+    notifyFeishu: false,
+  };
+
+  it('unbinds targetSessionId while keeping machine fields on same-device copy', () => {
+    const res = sanitizeDuplicateFormValues(baseForm, 'PR Watch (Copy)', false);
+    expect(res.name).toBe('PR Watch (Copy)');
+    expect(res.targetSessionId).toBe('');
+    expect(res.workingDir).toBe('D:\\workspace\\pr-watch');
+    expect(res.model).toBe('gpt-5.4');
+    expect(res.preRunHookCommand).toBe('bash precheck.sh');
+  });
+
+  it('strips all machine-bound fields on cross-device copy while keeping core automation config', () => {
+    const res = sanitizeDuplicateFormValues(baseForm, 'PR Watch (Copy)', true);
+    expect(res.name).toBe('PR Watch (Copy)');
+    expect(res.prompt).toBe('Check open PRs');
+    expect(res.cronExpr).toBe('*/20 * * * *');
+    expect(res.preRunHookCommand).toBe('bash precheck.sh');
+    expect(res.targetSessionId).toBe('');
+    expect(res.workingDir).toBe('');
+    expect(res.useWorktree).toBe(false);
+    expect(res.model).toBe('');
+    expect(res.providerId).toBe('');
+    expect(res.effort).toBe('');
+    expect(res.agentDeviceId).toBe('');
+    expect(res.modelAgentDeviceId).toBeUndefined();
+    expect(res.modelGroup).toBeUndefined();
+    expect(res.preRunPluginId).toBe('');
+    expect(res.webhookEnabled).toBe(false);
+  });
+});
+
+describe('flattenVisualScheduleKeys', () => {
+  const makeItem = (
+    id: string,
+    workingDir: string,
+    opts: Partial<Schedule> = {},
+  ): ScopedSchedule => ({
+    key: scheduleItemKey(null, id),
+    deviceId: null,
+    deviceName: null,
+    deviceOnline: true,
+    devicePlatform: 'darwin',
+    schedule: {
+      id,
+      name: id,
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir,
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+      ...opts,
+    },
+  });
+
+  it('matches TaskListPane grouped visual order instead of flat recency order', () => {
+    window.electronAPI = { platform: 'darwin' } as unknown as typeof window.electronAPI;
+    // Flat input has repo-a user task newest, then repo-b, then repo-a project config task oldest;
+    // visually repo-a stays grouped together with project config task first.
+    const items = [
+      makeItem('a-user', '/repos/a', { lastFiredAt: 300, source: 'user' }),
+      makeItem('b-user', '/repos/b', { lastFiredAt: 200, source: 'user' }),
+      makeItem('a-proj', '/repos/a', { lastFiredAt: 100, source: 'project' }),
+    ];
+    expect(flattenVisualScheduleKeys(items, false)).toEqual([
+      'local:a-proj',
+      'local:a-user',
+      'local:b-user',
+    ]);
+  });
+});
+
+describe('scheduler i18n key completeness invariant', () => {
+  function walkTsFiles(dir: string, out: string[] = []): string[] {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '__tests__') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkTsFiles(full, out);
+      else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  }
+
+  function lookupKey(obj: Record<string, unknown>, dotted: string): unknown {
+    return dotted.split('.').reduce<unknown>((cur, seg) => {
+      if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
+        return (cur as Record<string, unknown>)[seg];
+      }
+      return undefined;
+    }, obj);
+  }
+
+  function hasTranslation(obj: Record<string, unknown>, dotted: string): boolean {
+    return (
+      typeof lookupKey(obj, dotted) === 'string' ||
+      typeof lookupKey(obj, `${dotted}_other`) === 'string' ||
+      typeof lookupKey(obj, `${dotted}_one`) === 'string'
+    );
+  }
+
+  it('every static t("scheduler.*") key in scheduler source exists in both en and zh-CN', () => {
+    const schedulerRoot = path.resolve(__dirname, '../..');
+    const localesRoot = path.resolve(schedulerRoot, '../../i18n/locales');
+    const en = JSON.parse(fs.readFileSync(path.join(localesRoot, 'en/common.json'), 'utf8')) as Record<string, unknown>;
+    const zh = JSON.parse(fs.readFileSync(path.join(localesRoot, 'zh-CN/common.json'), 'utf8')) as Record<string, unknown>;
+
+    const missing: string[] = [];
+    const keyRe = /\bt\(\s*['"](scheduler\.[a-zA-Z0-9_.-]+)['"]/g;
+    for (const file of walkTsFiles(schedulerRoot)) {
+      const src = fs.readFileSync(file, 'utf8');
+      for (const match of src.matchAll(keyRe)) {
+        const key = match[1]!;
+        if (!hasTranslation(en, key) || !hasTranslation(zh, key)) {
+          missing.push(`${path.relative(schedulerRoot, file)}: ${key}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+});
