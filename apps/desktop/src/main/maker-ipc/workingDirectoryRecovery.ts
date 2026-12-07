@@ -27,6 +27,21 @@ function recoveryDirectoryKey(sessionId: string, workingDir: string): string {
   return createHash('sha256').update(JSON.stringify([sessionId, path.resolve(workingDir)])).digest('hex');
 }
 
+/** Told to the Agent once after send-time recovery moved a rebuilt, fully merged task branch to the latest base. */
+export function worktreeFreshStartNote(notice: {
+  worktreePath: string;
+  branch: string;
+  baseLabel: string;
+  head: string;
+  previousHead: string;
+}): string {
+  return [
+    '[Task worktree started fresh]',
+    `This task's worktree at ${JSON.stringify(notice.worktreePath)} had been cleaned up. Everything on its branch ${JSON.stringify(notice.branch)} was already included in ${notice.baseLabel} and there were no uncommitted changes, so Cindy recreated the worktree and moved the branch to ${notice.baseLabel} (${notice.head.slice(0, 12)}).`,
+    `Earlier work on the task branch is already in ${notice.baseLabel}; treat new work on that branch as starting from this base and check the state of any earlier pull request before pushing to it. The previous branch tip was ${notice.previousHead.slice(0, 12)} and remains in the branch reflog.`,
+  ].join('\n');
+}
+
 /** Only the active owner's namespace may be recreated by generic cwd recovery.
  * Existing directories (including user-provided junctions) are not redirected.
  */
@@ -308,6 +323,20 @@ export function createWorkingDirectoryRecovery(io: {
         }
         return false;
       }
+    },
+    /**
+     * A one-time note for the next message whose directory is unchanged (e.g. a rebuilt
+     * worktree moved to the latest default branch).
+     */
+    attachNote(sessionId: string, workingDir: string, note: string): void {
+      const entry = entryFor(sessionId, workingDir);
+      const context = entry?.fallback
+        ? `${note}\nThe branch update did not switch this conversation out of ${JSON.stringify(entry.fallback)}. Keep using that workspace and do not move its files without discussing it with the user.`
+        : note;
+      pending.set(sessionId, {
+        ...(entry ?? { workingDir: path.resolve(workingDir) }),
+        note: entry?.note ? `${entry.note}\n${context}` : context,
+      });
     },
     peek(sessionId: string, workingDir?: string): string | null {
       const entry = workingDir === undefined ? pending.get(sessionId) : entryFor(sessionId, workingDir);

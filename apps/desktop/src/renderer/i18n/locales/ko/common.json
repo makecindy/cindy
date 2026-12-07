@@ -18262,6 +18262,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "이 세션의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
+      "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
       "textPendingSnapshot": "이 세션의 worktree({{name}})에 적용되지 않은 변경 스냅샷이 있습니다.",
       "restoreAction": "worktree 복원",
       "applySnapshotAction": "변경 사항 적용",

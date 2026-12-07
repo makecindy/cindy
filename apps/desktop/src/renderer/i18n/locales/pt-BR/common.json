@@ -18502,6 +18502,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta sessão foi removido (diretório ausente).",
+      "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree “{{name}}” desta sessão tem um snapshot de alterações não aplicado.",
       "restoreAction": "Restaurar worktree",
       "applySnapshotAction": "Aplicar alterações",

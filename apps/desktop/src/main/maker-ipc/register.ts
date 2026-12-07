@@ -664,7 +664,7 @@ import {
   isDbClientNotReadyError,
   tryGetDbClient,
 } from '../localDb/client/current.js';
-import { isUnavailableFilesystemError } from './workingDirectoryRecovery.js';
+import { isUnavailableFilesystemError, worktreeFreshStartNote } from './workingDirectoryRecovery.js';
 import { workingDirectoryRecovery } from './workingDirectoryRecovery.desktop.js';
 import { createWorkingDirectoryPreflight } from './workingDirectoryPreflight.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
@@ -1306,6 +1306,7 @@ import {
   resolveExplicitSourceRef,
   resolveFreshSourceBranch,
   getManagedWorktreeReadinessForSession,
+  setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
   worktreeStore,
 } from '../worktree/index.js';
@@ -29837,6 +29838,9 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   workdirLog,
   log,
 });
+// 发送期自愈把已合并的任务分支移到最新默认分支后，下一条消息带上说明（与目录恢复说明同一通道）。
+setWorktreeFreshStartListener((sessionId, workingDir, notice) =>
+  workingDirectoryRecovery.attachNote(sessionId, workingDir, worktreeFreshStartNote(notice)));
 /**
  * ENOENT 兜底:扫一下 parent 目录,找一个 trim/大小写 后等于目标 basename 的真实条目。
  * 命中的最典型场景是 macOS Finder 里目录名末尾带了不可见空格,而 sessions.ts 写库时
