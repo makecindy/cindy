@@ -20,23 +20,35 @@ import { isIgnoredSkillPackagePath } from './packageIgnore';
 
 // ── sha256 辅助 ──────────────────────────────────────────────────────────────
 
-function streamSha256(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
+async function streamSha256(filePath: string, strict: boolean): Promise<string> {
+  const handle = strict ? await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)) : undefined;
+  try {
+    const stream = handle ? handle.createReadStream({ autoClose: false }) : fs.createReadStream(filePath);
     const hash = crypto.createHash('sha256');
-    fs.createReadStream(filePath)
-      .on('data', (chunk) => hash.update(chunk))
-      .on('end', () => resolve(hash.digest('hex')))
-      .on('error', reject);
-  });
+    for await (const chunk of stream) hash.update(chunk);
+    return hash.digest('hex');
+  } finally {
+    await handle?.close();
+  }
 }
 
 // ── walk 递归 ────────────────────────────────────────────────────────────────
 
-async function walk(dir: string, rootDir: string, lines: string[]): Promise<void> {
+async function entryStamp(file: string, directory: boolean): Promise<string> {
+  const stat = await fs.promises.lstat(file, { bigint: true });
+  if ((directory ? !stat.isDirectory() : !stat.isFile()) || await fs.promises.realpath(file) !== file) {
+    throw new Error('Skill entry changed during hashing');
+  }
+  return [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join(':');
+}
+
+async function walk(dir: string, rootDir: string, lines: string[], strict: boolean): Promise<void> {
+  const directoryStamp = strict ? await entryStamp(dir, true) : null;
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // 无法读取目录（权限不足等）时跳过
     return;
   }
@@ -47,15 +59,18 @@ async function walk(dir: string, rootDir: string, lines: string[]): Promise<void
     if (isIgnoredSkillPackagePath(rel)) continue;
 
     if (e.isDirectory()) {
-      await walk(fullPath, rootDir, lines);
+      await walk(fullPath, rootDir, lines, strict);
       continue;
     }
 
     if (!e.isFile()) continue; // 跳过 symlink / socket
 
-    const contentHash = await streamSha256(fullPath);
+    const fileStamp = strict ? await entryStamp(fullPath, false) : null;
+    const contentHash = await streamSha256(fullPath, strict);
+    if (fileStamp !== null && await entryStamp(fullPath, false) !== fileStamp) throw new Error('Skill file changed during hashing');
     lines.push(`${rel}:${contentHash}`);
   }
+  if (directoryStamp !== null && await entryStamp(dir, true) !== directoryStamp) throw new Error('Skill directory changed during hashing');
 }
 
 // ── 公开 API ─────────────────────────────────────────────────────────────────
@@ -72,6 +87,14 @@ export interface FolderHashDetailed {
   manifest: FolderHashEntry[];
 }
 
+function hashLines(lines: string[]): string {
+  return crypto.createHash('sha256').update(lines.sort().join('\n')).digest('hex');
+}
+
+export function hashFolderManifest(files: readonly FolderHashEntry[]): string {
+  return hashLines(files.map(file => `${file.path}:${file.sha256}`));
+}
+
 /**
  * 详细版:同时返回 hash + 参与计算的文件清单。
  * 用于 dirty 排查——把清单透传到 renderer 直接列出来,避免 main/renderer 控制台
@@ -79,12 +102,12 @@ export interface FolderHashDetailed {
  */
 export async function computeFolderHashDetailed(
   absolutePath: string,
+  { strict = false }: { strict?: boolean } = {},
 ): Promise<FolderHashDetailed> {
   const lines: string[] = [];
-  await walk(absolutePath, absolutePath, lines);
-  lines.sort(); // 字典序,确保顺序一致
-  const combined = lines.join('\n');
-  const finalHash = crypto.createHash('sha256').update(combined).digest('hex');
+  const root = strict ? await fs.promises.realpath(absolutePath) : absolutePath;
+  await walk(root, root, lines, strict);
+  const finalHash = hashLines(lines);
 
   const manifest: FolderHashEntry[] = lines.map((l) => {
     // 行格式:"relPath:fileHash" — 文件名理论上不含 ':',但 sha256 固定 64 位,
@@ -96,7 +119,7 @@ export async function computeFolderHashDetailed(
   return { hash: finalHash, manifest };
 }
 
-export async function computeFolderHash(absolutePath: string): Promise<string> {
-  const { hash } = await computeFolderHashDetailed(absolutePath);
+export async function computeFolderHash(absolutePath: string, options?: { strict?: boolean }): Promise<string> {
+  const { hash } = await computeFolderHashDetailed(absolutePath, options);
   return hash;
 }

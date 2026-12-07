@@ -548,7 +548,9 @@ describe('task image delivery', () => {
   // Read/import the same native file through chat and IM, not a mock importer
   // (unit tier; existing in-memory DB and per-test temporary directory).
   it.each(['xdt-image', 'xdt-file'])('delivers a raw-percent hostless %s image through chat and IM', async (scheme) => {
-    const source = path.join(work, 'shot (100%).png');
+    const folder = path.join(work, '预览');
+    await fs.mkdir(folder);
+    const source = path.join(folder, 'shot (100%).png');
     await fs.writeFile(source, PNG);
     const url = pathToFileURL(source).href.replace(/^file:/, `${scheme}:`).replace(/%20/g, ' ').replace(/%25/g, '%');
     const text = `![hostless](<${url}>)`;
@@ -723,6 +725,7 @@ describe('task image delivery', () => {
     'xdt-image:////attacker/share/a.png',
     'xdt-file:///%2Fattacker/share/a.png',
     'xdt-image:///%5C%5Cattacker%5Cshare%5Ca.png',
+    'xdt-file:///%2Fattacker/share/100%.png',
   ])('does not resolve network targets after Markdown URL decoding: %s', async (url) => {
     const realpath = vi.spyOn(fs, 'realpath').mockRejectedValue(new Error('unexpected filesystem access'));
     const text = `![network](<${url}>)`;

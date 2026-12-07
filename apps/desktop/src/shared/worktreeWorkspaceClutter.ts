@@ -41,7 +41,7 @@ export interface WorktreeCleanupCandidate {
   hasKeepSentinel: boolean;
   failedRecycle: boolean;
   idleDays: number;
-  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked';
+  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked' | 'check-unavailable';
 }
 
 export interface WorktreeCleanupCandidatesRequest {
@@ -135,6 +135,7 @@ export interface WorktreeStorageOverviewResponse {
   repos: WorktreeRepoStorageOverview[];
   totalIdleBytes: number;
   safeReclaimableBytes: number;
+  unavailableCount?: number;
   isMacOs: boolean;
 }
 

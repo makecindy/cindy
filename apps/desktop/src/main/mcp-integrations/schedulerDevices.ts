@@ -120,6 +120,7 @@ export function createSchedulerRemoteDeps(deps: {
         let invokeArgs = args;
         const patch = op === 'update' ? args[1] as Record<string, unknown> | undefined : undefined;
         const input = op === 'create' ? args[0] as Record<string, unknown> | undefined : patch;
+        const needsGroupDelivery = (op === 'create' || op === 'update') && input?.groupDelivery !== undefined;
         const needsWebhook = input?.webhookTrigger !== undefined;
         // Plugin events are handed over on the target computer itself: no account or receiver needed there.
         const pluginEvents = (input?.webhookTrigger as { source?: { preset?: unknown } } | null | undefined)?.source?.preset === 'plugin';
@@ -135,7 +136,7 @@ export function createSchedulerRemoteDeps(deps: {
         const requestsDesktopNotification = (input?.notify as { desktop?: unknown } | undefined)?.desktop === true;
         const selectsLocalModel = !patch?.modelAgentDeviceId && !patch?.agentDeviceId;
         if (op === 'create' || needsModelSelection || needsLocationSelection || needsRemoteAgent
-          || needsWebhook || needsModelGroup || input?.prTrigger !== undefined || requestsDesktopNotification) {
+          || needsWebhook || needsGroupDelivery || needsModelGroup || input?.prTrigger !== undefined || requestsDesktopNotification) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
           assertCurrent();
           const supported = capabilities.ok ? capabilities.result as Pick<MobileAgentCapabilities, 'supportsScheduleDesktopNotification'> & {
@@ -148,9 +149,13 @@ export function createSchedulerRemoteDeps(deps: {
             supportsSchedulePluginEventTrigger?: boolean;
             supportsScheduleWebhookMaxRuns?: boolean;
             supportsScheduleModelGroup?: boolean;
+            supportsScheduleGroupDelivery?: boolean;
           } | null : null;
-          if (requestsDesktopNotification && !capabilities.ok) {
+          if ((requestsDesktopNotification || needsGroupDelivery) && !capabilities.ok) {
             return failure(capabilities.error.code, capabilities.error.message, deps.translate);
+          }
+          if (needsGroupDelivery && supported?.supportsScheduleGroupDelivery !== true) {
+            return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化群聊投递，请先更新目标电脑' };
           }
           if (op === 'create' && supported?.supportsRemoteScheduleDirectoryCheck !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持远程创建定时任务，请先更新目标电脑' };

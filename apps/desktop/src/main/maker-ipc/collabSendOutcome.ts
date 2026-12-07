@@ -11,6 +11,8 @@ import {
 
 export type CollabHostSendOutcome = Omit<HostSendOutcome, 'code'> & {
   code: HostSendOutcome['code'] | 'DELIVERY_UNKNOWN';
+  /** The dispatcher observed that no delivery boundary was crossed. */
+  rejectedBeforeDispatch?: true;
   source: string;
   context: string;
 };

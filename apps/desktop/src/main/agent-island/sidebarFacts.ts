@@ -6,7 +6,7 @@ import type { AgentIslandSidebarVisibilityFallbackRules } from '../../shared/age
 import { isTeammateTaskSession } from '../../shared/sessionSource.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
-import { IM_SESSION_CHANNEL_SQL, LAST_USER_TURN_FROM_AUTOMATION_SQL } from '../localDb/sessionQueries.js';
+import { IM_SESSION_CHANNEL_SQL } from '../localDb/sessionQueries.js';
 
 const LEGACY_SCHEDULE_TITLE_PREFIX = '[Schedule] ';
 
@@ -14,7 +14,6 @@ const LEGACY_SCHEDULE_TITLE_PREFIX = '[Schedule] ';
 export interface AgentIslandSessionSidebarFacts {
   source: string | null;
   imChannel?: string | null;
-  lastUserTurnFromAutomation?: boolean;
   title: string | null;
   pinnedAt: number | null;
   hasCreatedBySession: boolean;
@@ -31,7 +30,6 @@ export async function readAgentIslandSessionSidebarFacts(
       .drizzle.select({
         source: sessions.source,
         imChannel: IM_SESSION_CHANNEL_SQL,
-        lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL,
         title: sessions.title,
         pinnedAt: sessions.pinnedAt,
         createdBySession: sessions.createdBySession,
@@ -46,7 +44,6 @@ export async function readAgentIslandSessionSidebarFacts(
     return {
       source: row.source ?? null,
       imChannel: row.imChannel ?? null,
-      lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation),
       title: row.title ?? null,
       pinnedAt: row.pinnedAt ?? null,
       hasCreatedBySession: Boolean(row.createdBySession),
@@ -78,7 +75,6 @@ export function isLocalSessionHiddenByFallbackRules(
       facts.source === 'scheduler'
       || facts.title?.startsWith(LEGACY_SCHEDULE_TITLE_PREFIX) === true
       || facts.companionRole === 'routine'
-      || facts.lastUserTurnFromAutomation === true
     ) {
       return true;
     }

@@ -94,8 +94,10 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 // Renderer paths referenced directly by apps/host or transitively through
 // apps/desktop/src/main/** (enforced by dev-docs-contract.test.mjs).
 export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
+	"apps/desktop/src/renderer/contexts/dataOwnerGeneration.ts",
 	"apps/desktop/src/renderer/vite-env.d.ts",
 	"apps/desktop/src/renderer/lib/ccAgent.types.ts",
+	"apps/desktop/src/renderer/lib/memorySettingsStore.ts",
 	"apps/desktop/src/renderer/lib/userPreferences.types.ts",
 	"apps/desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",

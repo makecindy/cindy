@@ -80,6 +80,41 @@ const branchSyncStatus = object({
   inProgressOp: optional(boolean),
 });
 
+const detectCwd = object({ cwd: absolutePath });
+const candidate = object({
+  path: text,
+  name: text,
+  branch: optional(text),
+  managed: boolean,
+  category: choice('safe', 'caution', 'protected'),
+  sizeBytes: optional(number),
+  sizeApproximate: optional(boolean),
+  dirtyFiles: number,
+  unpushedCommits: number,
+  merged: boolean,
+  hasKeepSentinel: boolean,
+  failedRecycle: boolean,
+  idleDays: number,
+  protectedReason: optional(choice('running-session', 'active-session', 'keep-sentinel', 'locked', 'check-unavailable')),
+});
+const removalPreview = object({
+  hasWorktree: boolean,
+  dirty: boolean,
+  state: optional(choice('clean', 'dirty', 'git-operation', 'timed-out', 'check-failed')),
+  orphanRebaseHead: optional(boolean),
+  unmerged: optional(boolean),
+});
+const clutterSummary = object({
+  localBranchCount: number,
+  cindyBranchCount: number,
+  worktreeCount: number,
+  idleWorktreeCount: number,
+  activeWorktreeCount: number,
+  failedCleanupCount: number,
+  protectedWorktreePaths: array(text),
+  estimatedIdleBytes: optional(number),
+  tier: choice('healthy', 'suggest', 'urgent'),
+});
 const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer' } as const;
 
 export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
@@ -104,6 +139,64 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     branch: bounded(1024),
     strategy: optional(choice('ff-only', 'rebase')),
   })], result: branchSyncStatus },
+  { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: object({
+    baseRepo: text,
+    items: array(candidate),
+    totalIdleBytes: number,
+    safeReclaimableBytes: number,
+    isMacOs: boolean,
+  }) },
+  { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
+    isGitRepo: boolean,
+    isInsideWorktree: boolean,
+    gitInstalled: boolean,
+    currentBranch: optional(text),
+    repoRoot: optional(text),
+    supportsRecoveryKeyDiscard: optional(boolean),
+    supportsCheckout: optional(boolean),
+  }) },
   { ...read, channel: 'worktree:get-for-session', params: [sessionId], result: nullable(worktreeMeta) },
   { ...read, channel: 'worktree:list-all', params: [], result: array(worktreeMeta) },
+  { ...read, channel: 'worktree:list-branches', params: [object({ baseRepo: absolutePath })], result: object({
+    branches: array(text),
+    current: text,
+    remoteDefaultBranch: optional(text),
+  }) },
+  { ...read, channel: 'worktree:provisioning:list', params: [], result: array(object({
+    sessionId: text,
+    status: choice('provisioning', 'failed'),
+    stage: optional(choice('queued', 'creating')),
+    name: optional(text),
+    startedAt: number,
+    progress: optional(object({
+      phase: choice('cloning', 'checkout', 'refreshing'),
+      percent: optional(number),
+      filesDone: optional(number),
+      filesTotal: optional(number),
+      bytesText: optional(text),
+    })),
+    error: optional(text),
+    interruptedOnRestart: optional(boolean),
+  })) },
+  { ...read, channel: 'worktree:removal-preview', params: [sessionId], result: removalPreview },
+  { ...read, channel: 'worktree:restore-status', params: [sessionId], result: {
+    type: 'oneOf', variants: [
+      object({ state: choice('no-worktree') }),
+      object({ state: choice('present'), worktreePath: absolutePath, hasSnapshot: optional(boolean) }),
+      object({ state: choice('restorable'), worktreePath: absolutePath, hasSnapshot: boolean }),
+      object({ state: choice('gone'), worktreePath: absolutePath }),
+    ],
+  } },
+  { ...read, channel: 'worktree:storage-overview', params: [], result: object({
+    repos: array(object({
+      baseRepo: text, name: text, idleCount: number, safeCount: number, activeCount: number,
+      totalIdleBytes: number, safeReclaimableBytes: number, safePaths: array(text),
+    })),
+    totalIdleBytes: number,
+    safeReclaimableBytes: number,
+    unavailableCount: optional(number),
+    isMacOs: boolean,
+  }) },
+  { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
+  { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
 ];

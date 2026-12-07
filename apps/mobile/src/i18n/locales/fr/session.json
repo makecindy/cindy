@@ -1,4 +1,20 @@
 {
+  "questions": {
+    "title": "Navigation des questions",
+    "current": "Actuelle",
+    "loadEarlier": "Charger les questions précédentes",
+    "loading": "Chargement…",
+    "count_one": "{{count}} question",
+    "count_other": "{{count}} questions",
+    "attachments_one": "{{count}} pièce jointe",
+    "attachments_other": "{{count}} pièces jointes",
+    "count_many": "{{count}} questions",
+    "attachments_many": "{{count}} pièces jointes",
+    "all": "Toutes",
+    "mine": "Les miennes",
+    "showAll": "Afficher toutes les questions",
+    "onlyMine": "Afficher uniquement mes questions"
+  },
   "githubPrs": {
     "status": {
       "open": "Ouverte",
@@ -437,7 +453,9 @@
       "preparing": "Préparation…",
       "failed": "Échec du changement",
       "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
-    }
+    },
+    "taskMoved": "Cette tâche se poursuit désormais sur {{name}}. Cette copie est en lecture seule.",
+    "taskMoving": "Déplacement vers {{name}}… Elle n’accepte aucun nouveau message avant la fin du déplacement."
   },
   "shareImage": {
     "title": "Partager la conversation",

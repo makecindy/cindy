@@ -128,6 +128,23 @@ describe('remote pending worktrees', () => {
  * - Minimal failing inputs: toggling auto-cleanup switch calls worktreeSetAutoCleanupPolicy; clicking Clean all safe invokes worktreeCleanupIdle and refreshes.
  */
 describe('worktree storage governance (P2)', () => {
+  it.each([undefined, 0, 1])('distinguishes an empty scan from an incomplete scan (unavailableCount: %s)', async (unavailableCount) => {
+    const overview = vi.fn().mockResolvedValue({
+      repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false, unavailableCount,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      value: { worktreeRecycle: { list: vi.fn().mockResolvedValue([]) }, worktreeStorageOverview: overview },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    const empty = 'settings.worktreeStorage.overviewEmpty';
+    const incomplete = 'settings.worktreeStorage.overviewIncomplete';
+    await screen.findByText(unavailableCount ? incomplete : empty);
+    expect(screen.queryByText(unavailableCount ? empty : incomplete)).toBeNull();
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+  });
+
   it('loads and saves auto-cleanup policy and cleans safe idle worktrees across projects', async () => {
     const getPolicy = vi.fn().mockResolvedValue({
       enabled: false,
@@ -160,6 +177,7 @@ describe('worktree storage governance (P2)', () => {
         ],
         totalIdleBytes: 200 * 1024 * 1024,
         safeReclaimableBytes: 120 * 1024 * 1024,
+        unavailableCount: 1,
         isMacOs: false,
       })
       .mockResolvedValueOnce({
@@ -187,6 +205,8 @@ describe('worktree storage governance (P2)', () => {
 
     render(<WorktreeRecycleCard />);
     await screen.findByText('cindy');
+    expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
+    expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
 
     // Toggle auto-cleanup policy ON
     fireEvent.click(screen.getByTestId('settings-worktree-auto-clean-switch'));
@@ -201,6 +221,8 @@ describe('worktree storage governance (P2)', () => {
       ]),
     );
     await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+    await screen.findByText('settings.worktreeStorage.overviewEmpty');
+    expect(screen.queryByText('settings.worktreeStorage.overviewIncomplete')).toBeNull();
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeStorage.cleanedToast');
   });
 });

@@ -107,7 +107,7 @@ export function isTlsCertificateError(message: string, reason?: unknown): boolea
   return reason === TLS_CERTIFICATE_ERROR_REASON || CERTIFICATE_ERROR_MESSAGE.test(message);
 }
 
-function unwrapUpstreamErrorBody(sample: string): string {
+export function unwrapUpstreamErrorBody(sample: string): string {
   const withoutSuffix = sample.trim().replace(UPSTREAM_STATUS_SUFFIX_RE, '').trim();
   return withoutSuffix.replace(UPSTREAM_ERROR_WRAPPER_PREFIX_RE, '').trim();
 }

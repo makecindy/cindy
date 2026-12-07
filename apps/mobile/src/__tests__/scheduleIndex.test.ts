@@ -896,6 +896,19 @@ it('publishes a follow-up binding change even when the latest run metadata is un
   expect(updated.get('task')?.hasActiveFollowUp).toBe(false);
 });
 
+it('detects latestFailedRun.scheduleStatus changes when updating session schedule entries', () => {
+  const info: RemoteSessionScheduleInfo = {
+    scheduleId: 'other', scheduleName: 'Other', scheduleStatus: 'active',
+    running: false, latestRunAt: 20, unreadCount: 0, unreadRunIds: [],
+    latestFailedRun: { runId: 'r1', firedAt: 10, finishedAt: 11, scheduleId: 'one-shot', scheduleStatus: 'active' },
+  };
+  const current = new Map([['task', info]]);
+  const next = new Map([['task', { ...info, latestFailedRun: { ...info.latestFailedRun!, scheduleStatus: 'expired' as const } }]]);
+  const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
+  expect(updated).not.toBe(current);
+  expect(updated.get('task')?.latestFailedRun?.scheduleStatus).toBe('expired');
+});
+
 // Unit regression: loadSessionScheduleIndex previously called maker.schedule.list() without
 // summaryOnly, pulling multi-KB prompts/scripts on every index refresh.
 it('requests summaryOnly schedule payloads when building the sidebar schedule index', async () => {

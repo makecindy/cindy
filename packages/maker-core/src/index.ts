@@ -58,7 +58,10 @@ export type {
   CloseHandler as CodexAppServerCloseHandler,
   TransportCloseInfo as CodexAppServerCloseInfo,
 } from './agents/codex/app-server/transport.js';
+export { AppServerClient as CodexAppServerClient, AppServerResponseError } from './agents/codex/app-server/client.js';
+export { listCodexModels } from './agents/codex/app-server/list-models.js';
 export type {
+  CodexModelListResponse,
   CodexModelListItem,
   DynamicToolCallResponse,
 } from './agents/codex/app-server/protocol.js';

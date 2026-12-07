@@ -147,7 +147,7 @@ describe('invokeDeviceValue', () => {
     await expect(invokeDeviceValue(async () => ok(3), 'd', 'c', [])).resolves.toBe(3);
     await expect(
       invokeDeviceValue(async () => fail('IPC_ERROR', '[NOT_FOUND] gone'), 'd', 'c', []),
-    ).rejects.toThrow(/^\[NOT_FOUND\]/);
+    ).rejects.toMatchObject({ message: '[NOT_FOUND] gone' });
     await expect(
       invokeDeviceValue(async () => fail('DEVICE_OFFLINE', 'offline'), 'd', 'c', []),
     ).rejects.toThrow(/^\[DEVICE_OFFLINE\]/);
@@ -784,6 +784,57 @@ describe('wrapTeamDeps', () => {
     },
   );
 
+  // #16159: both public archive adapters reach this service. A persisted terminal
+  // status alone cannot retire the proxy or release its team slot.
+  it.each(['done', 'error'] as const)('archives a %s Worker only after the execution host confirms its stop', async status => {
+    let confirmed = false;
+    const h = await trackedTeam({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:archive'
+        ? confirmed ? ok({ runtimeClosed: true }) : fail('IPC_ERROR', '[UNSUPPORTED_CAPABILITY] No stop receipt')
+        : undefined });
+    try {
+      await h.deps.updateWorkerStatus('w-1', status);
+      store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+      const archive = () => h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+      await expect(archive()).resolves.toEqual({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'No stop receipt' });
+      expect(h.getWorker().status).toBe(status);
+      expect(h.deps.clearManualInterrupt).not.toHaveBeenCalled();
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+      confirmed = true;
+      await expect(archive()).resolves.toMatchObject({ ok: true });
+      expect(store.archiveSingleWorkerSession).toHaveBeenCalledOnce();
+      expect(h.workers.runtime.isRemote('proxy-1')).toBe(false);
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      h.workers.stop();
+    }
+  });
+
+  it('confirms only the provider generation observed by this public archive call', async () => {
+    const targets = ['first', 'second'];
+    const requests: unknown[] = [];
+    const h = await trackedTeam({ handle: (_device, channel, args) => {
+      if (channel !== 'maker:orca:remote-worker:archive') return undefined;
+      const payload = args[0] as { sessionId: string; prepare?: true; target?: { runId: string } };
+      requests.push(payload);
+      if (payload.prepare) return ok({ sessionId: payload.sessionId, target: { deviceId: 'lead-pc', runId: targets.shift() } });
+      return payload.target?.runId === 'second' ? ok({ runtimeClosed: true }) : fail('INVOKE_TIMEOUT', 'lost reply');
+    } });
+    try {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+      const archive = () => h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+      await expect(archive()).rejects.toThrow('lost reply');
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+      await expect(archive()).resolves.toMatchObject({ ok: true });
+      expect(requests).toEqual(['first', 'second'].flatMap(runId => [
+        { sessionId: 'remote-1', prepare: true }, { sessionId: 'remote-1', target: { deviceId: 'lead-pc', runId } },
+      ]));
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      h.workers.stop();
+    }
+  });
+
   // #11042 / PR #11060: unit, real TeamService + remote adapter. Existing report
   // tests never acknowledged done. A foreground-idle remote has no background
   // signal, so automatic acknowledgement must preserve done. Explicit idle and
@@ -1373,7 +1424,8 @@ describe('wrapTeamDeps', () => {
     await workers.wrapTeamDeps(base).archiveWorkerSession('proxy-1');
     expect(base.archiveWorkerSession).not.toHaveBeenCalled();
     expect(store.archiveSingleWorkerSession).toHaveBeenCalledWith('proxy-1', expect.any(Function));
-    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:archive', [{ sessionId: 'remote-1' }]);
+    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:archive',
+      [{ sessionId: 'remote-1', prepare: true }]);
     expect(store.markWorkerRemoteReleased).toHaveBeenCalledWith('w-1');
     expect(workers.runtime.isRemote('proxy-1')).toBe(false);
   });
@@ -1747,6 +1799,18 @@ describe('remote open recovery', () => {
     workers.stop();
   });
 
+  // #16159: "local" is relative to the selected execution computer.
+  it.each([['local', null], ['mac-mini', null], ['lead-pc', 'lead-pc']] as const)(
+    'opens a remote Worker with provider %s on the requested route', async (provider, expected) => {
+      const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+        channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, agentDevice: true }) : undefined });
+      try {
+        await workers.openRemoteWorker({ ...openInput, agentDeviceId: provider });
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:open',
+          [expect.objectContaining({ agentDeviceId: expected })]);
+      } finally { workers.stop(); }
+    });
+
   it('reuses the same remote session id after losing an open reply', async () => {
     let opens = 0;
     const { workers, remoteInvoke } = setup({ handle: (_device, channel) => {
@@ -1800,4 +1864,77 @@ describe('remote open recovery', () => {
       workers.stop();
     },
   );
+
+  it('fails closed when inviting a remote companion from a peer without companionWorker cap', async () => {
+    const { workers, remoteInvoke } = setup();
+    const res = await workers.openRemoteWorker({ ...openInput, botId: 'bot_win_1', useCompanionModelDefaults: true });
+    expect(res).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(0);
+    workers.stop();
+  });
+
+  it('opens, persists, projects, and cleans up remote companion Workers when peer supports companionWorker', async () => {
+    const { workers, remoteInvoke } = setup({
+      handle: (_device, channel, args) => {
+        if (channel === 'maker:orca:remote-worker:caps') {
+          return { ok: true, result: { version: 1, workerBridge: true, companionWorker: true } };
+        }
+        if (channel === 'maker:orca:remote-worker:open') {
+          const req = (args[0] ?? {}) as Record<string, unknown>;
+          return {
+            ok: true,
+            result: {
+              sessionId: String(req.sessionId ?? 'remote-session'),
+              workingDir: 'C:\\repo\\cindy',
+              model: 'gpt-6.2-sol',
+              agentKind: 'codex',
+              companion: { id: 'bot_win_1', name: 'Win 搭子', avatar: '🖥️', avatarColor: '#2563eb' },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    const list = await workers.listExecutionDevices();
+    expect(list[0]).toMatchObject({ deviceId: 'mac-mini', supportsCompanionWorker: true });
+
+    const opened = await workers.openRemoteWorker({
+      ...openInput,
+      botId: 'bot_win_1',
+      useCompanionModelDefaults: true,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) throw new Error('expected ok');
+    expect(opened.companion).toEqual({ id: 'bot_win_1', name: 'Win 搭子', avatar: '🖥️', avatarColor: '#2563eb' });
+    const openPayload = remoteInvoke.mock.calls.find(([, ch]) => ch === 'maker:orca:remote-worker:open')?.[2]?.[0];
+    expect(openPayload).toMatchObject({ botId: 'bot_win_1', useCompanionModelDefaults: true });
+
+    await workers.recordRemoteWorker({
+      workerId: 'w-remote-bot',
+      teamId: 'team-1',
+      leadSessionId: 'lead-1',
+      proxySessionId: opened.proxySessionId,
+      proxySession: opened.proxySession,
+      deviceId: 'mac-mini',
+      remoteSessionId: opened.remoteSessionId,
+      label: 'win-bot',
+      role: 'Win 搭子',
+      workingDir: opened.workingDir,
+      companion: opened.companion,
+    });
+    expect(workers.workerStatusProjection(opened.proxySessionId, 'mac-mini').bot).toEqual({
+      id: 'bot_win_1',
+      name: 'Win 搭子',
+      avatar: '🖥️',
+      avatarColor: '#2563eb',
+    });
+
+    await workers.discardRemoteWorker({
+      proxySessionId: opened.proxySessionId,
+      deviceId: 'mac-mini',
+      remoteSessionId: opened.remoteSessionId,
+    });
+    expect(workers.workerStatusProjection(opened.proxySessionId, 'mac-mini').bot).toBeUndefined();
+    workers.stop();
+  });
 });

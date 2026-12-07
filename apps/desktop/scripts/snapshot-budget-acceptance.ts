@@ -72,7 +72,6 @@ const coordinator = new GitSnapshotCoordinator({
   detectRepoRoot: async (dir) => (await detectCwd(dir)).repoRoot ?? null,
   createShadowSavepoint,
   createShadowMarker,
-  oneShot: async () => 'acceptance',
   logger,
 });
 

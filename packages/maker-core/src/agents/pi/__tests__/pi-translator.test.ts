@@ -1428,6 +1428,22 @@ describe('pi translator', () => {
     });
   });
 
+  it('updates the current Pi context from a llama.cpp rejection without adding billed usage', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 40960;
+    ctx.contextTokens = 33375;
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error',
+      errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)',
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.filter(e => e.type === 'status').at(-1)?.data)
+      .toMatchObject({ contextTokens: 47011, contextWindow: 40960 });
+    expect(ctx.turnInput).toBe(0);
+  });
+
   it('does not tag a generic invalid-argument as context-overflow', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

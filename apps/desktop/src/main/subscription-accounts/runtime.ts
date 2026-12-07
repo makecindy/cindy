@@ -3953,6 +3953,7 @@ export async function acquireSubscriptionAccount(
     },
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
+      ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
       configDir: directoryFor(provider, selected),
       defaultProfile: selected === 'default',
       assertCurrent,
