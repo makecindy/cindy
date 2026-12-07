@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 const MEI = { id: 'bot-mei', name: '小美', status: 'active', avatar: '', avatarColor: '', enabled: true, skills: [], capabilities: {}, createdAt: 0, sessions: [], description: '' };
 const DASH = { ...MEI, id: 'bot-dash', name: 'Dash' };
-// 伙伴多的用户(主人反馈「有的用户伙伴十几个」): 14 位, 各带一句自我介绍。
+// 伙伴多的用户(用户反馈「有的用户伙伴十几个」): 14 位, 各带一句自我介绍。
 const MANY = [
   ['Cindy', '什么都可以先问我'], ['ivy', '帮你盯日程和邮件'], ['小满', '写周报、整理会议纪要'], ['阿哲', '盯 PR 和 CI，坏了先告诉你'],
   ['Momo', '陪你练英语口语'], ['老周', '记账和报销'], ['Nova', '找资料、读论文，读完给你一页摘要和出处链接'], ['七七', '管家里的智能设备'],
@@ -109,6 +109,18 @@ export default {
     if (ui.data.listOnly) return;
     await page.locator('[data-im-bot-row="personal"]').click();
     await page.getByText(await ui.t('settings.imBot.sections.connection'), { exact: true }).waitFor();
+    if (ui.data.open === 'wecom' && ui.data.wecomState) {
+      const groups = page.locator('[data-im-chat-card="wecom"]');
+      for (const tail of ['120456', '987654']) {
+        const name = await ui.t('chat.userMessage.sourceIds.group', { id: `…${tail}` });
+        const row = groups.getByRole('button', { name: await ui.t('settings.imBot.chats.expandAria', { name }) });
+        await row.click();
+        const members = groups.getByRole('checkbox');
+        await members.check();
+        await members.uncheck();
+        await groups.locator(`[data-im-chat="wrk-fixture-${tail}"] button[aria-expanded="true"]`).click();
+      }
+    }
     if (ui.data.deeper === 'chats') {
       const card = page.locator('[data-im-chat-card="telegram"]');
       await card.getByText('产品讨论组').waitFor();

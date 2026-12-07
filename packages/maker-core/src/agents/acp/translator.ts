@@ -22,6 +22,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
 import {
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -75,7 +76,7 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason }
+  | { stopReason: AcpStopReason; denialSummary?: string }
   /** `signals`: structured failure fields (usage limit, sign-in, overload) the agent classified. */
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
@@ -397,7 +398,8 @@ export class AcpUpdateTranslator {
   ): AgentEvent[] {
     const events = this.flushPending();
     this.planTurnSeq += 1;
-    const interrupted = 'error' in outcome || outcome.stopReason === 'cancelled';
+    const isRefusalStop = !('error' in outcome) && outcome.stopReason === 'refusal';
+    const interrupted = 'error' in outcome || outcome.stopReason === 'cancelled' || isRefusalStop;
     const carryOpen = !interrupted && outcome.stopReason === 'end_turn';
     for (const [toolCallId, tool] of this.tools) {
       if (!tool.settled && carryOpen) continue;
@@ -407,9 +409,12 @@ export class AcpUpdateTranslator {
     const result = this.lastText;
     this.lastText = '';
     if ('error' in outcome) {
+      const safetyRefusal =
+        outcome.reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(outcome.error);
       const reason =
         outcome.reason ??
-        (isProviderSafetyRefusalError(outcome.error) ? PROVIDER_SAFETY_REFUSAL_REASON : undefined);
+        (safetyRefusal ? PROVIDER_SAFETY_REFUSAL_REASON : undefined);
+      const refusalCategory = safetyRefusal ? extractProviderSafetyRefusalCategory(outcome.error) : undefined;
       events.push({
         type: 'error',
         data: {
@@ -418,16 +423,34 @@ export class AcpUpdateTranslator {
           message: outcome.error,
           isTerminal: true,
           ...(reason ? { reason } : {}),
+          ...(refusalCategory ? { refusalCategory } : {}),
         },
       });
       return events;
+    }
+    if (isRefusalStop) {
+      events.push({
+        type: 'error',
+        data: {
+          ...(receipt && { type: 'acp/prompt_end', ...receipt, ...timing }),
+          message: 'The model provider blocked this response under its safety policy.',
+          isTerminal: true,
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          stopReason: outcome.stopReason,
+        },
+      });
+      return events;
+    }
+    const denialSummary = result ? undefined : outcome.denialSummary;
+    if (denialSummary) {
+      events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
     events.push({
       type: 'done',
       data: {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
-        result: outcome.stopReason === 'cancelled' ? '' : result,
+        result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
         stopReason: outcome.stopReason,
         ...receipt,
         ...timing,
@@ -468,6 +491,8 @@ export class AcpUpdateTranslator {
         || (fields.title !== undefined && fields.title !== tool.title)
       );
       const wasMountedMcp = namingChanged && this.mountedMcpTool(tool) !== null;
+      const metadataChanged = (fields.kind !== undefined && fields.kind !== tool.kind)
+        || (fields.locations !== undefined && !isDeepStrictEqual(fields.locations, tool.locations));
       if (fields.title !== undefined) tool.title = fields.title;
       if (fields.name !== undefined) tool.name = fields.name;
       if (fields.kind !== undefined) tool.kind = fields.kind;
@@ -476,7 +501,7 @@ export class AcpUpdateTranslator {
       if (fields.locations !== undefined) tool.locations = fields.locations;
       if (fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
       const inputChanged = fields.rawInput !== undefined && !isDeepStrictEqual(fields.rawInput, tool.rawInput);
-      if (!tool.settled && (inputChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
+      if (!tool.settled && (inputChanged || metadataChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
         if (inputChanged) tool.rawInput = fields.rawInput;
         this.emitToolUse(tool, events, true);
       }
@@ -515,7 +540,7 @@ export class AcpUpdateTranslator {
         toolUseId: tool.toolCallId,
         ...(mcp ? { mcpToolName: `mcp:${mcp.serverName}:${mcp.toolName}` } : {}),
         ...(tool.kind ? { acpKind: tool.kind } : {}),
-        ...(tool.locations?.length ? { acpLocations: tool.locations } : {}),
+        ...(tool.locations !== undefined ? { acpLocations: tool.locations } : {}),
         ...(inputPatch ? { acpInputPatch: true } : {}),
       },
     });

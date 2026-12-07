@@ -134,7 +134,7 @@ export class VoiceConversationService {
           progress: import('@cindy/maker-core').VoiceCallTaskProgress,
         ) => boolean | void,
         locale?: string,
-        nativeChatSync?: (update: VoiceChatSyncUpdate) => void,
+        nativeChatSync?: (update: VoiceChatSyncUpdate) => unknown,
       ): CompanionCallDialogue;
       realtimeConnection?(selection: RealtimeVoiceSelection): RealtimeConnection;
       realtimeGuide?(modelId: string, force: boolean): Promise<RealtimeVoiceGuide | undefined>;
@@ -382,8 +382,9 @@ export class VoiceConversationService {
             !call.realtimeStandby &&
             !call.suspendedForDictation
           ) {
-            call.realtime.syncChatContext(update);
+            return call.realtime.syncChatContext(update);
           }
+          return false;
         },
       );
       if (!call.dialogue) throw new Error('call_context_unavailable');
@@ -493,6 +494,7 @@ export class VoiceConversationService {
       call.realtime = connectedSession!;
       call.realtimeInitialDialing = false;
       if (call.realtimeMuted || call.suspendedForDictation) call.realtime.setMuted(true);
+      call.dialogue?.requestChatSync?.();
       const realtimeStartMs = Date.now() - realtimeStartedAt;
       assertCurrent();
       this.deps.log?.info('realtime call ready', {
@@ -701,6 +703,7 @@ export class VoiceConversationService {
         for (const item of pendingResults) {
           next.deliverResult(item.taskId, item.text);
         }
+        call.dialogue?.requestChatSync?.();
       } catch {
         next?.stop();
         if (call.pendingRealtime === next) call.pendingRealtime = undefined;
@@ -878,6 +881,7 @@ export class VoiceConversationService {
         for (const item of pendingResults) {
           next.deliverResult(item.taskId, item.text);
         }
+        call.dialogue?.requestChatSync?.();
         return;
       } catch {
         next?.stop();
@@ -1505,6 +1509,14 @@ export class VoiceConversationService {
         inputGeneration: call.inputGeneration,
         event: { type: 'dictation-suspended', suspended: false },
       });
+      if (
+        call.selection.mode === 'realtime' &&
+        call.realtime &&
+        !call.realtimeReconnecting &&
+        !call.realtimeStandby
+      ) {
+        call.dialogue?.requestChatSync?.();
+      }
     }
   }
 

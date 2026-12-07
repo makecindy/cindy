@@ -141,8 +141,29 @@ it.each([
   mocks.startupSummary.mockResolvedValue({ mode, count: 3 });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast, { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+  // Main already filtered out what auto-resume continues; nothing is left to ask about.
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  expect(mocks.candidates).not.toHaveBeenCalled();
+});
+
+// Regression from #15316: with auto-resume on, interrupted tasks it does not continue (an Orca
+// Worker here; main filters the auto-continued ones out of the candidates) vanished with the
+// dialog and stayed in error. They must still be offered, never auto-sent, and diagnosis waits.
+it('still offers tasks auto-resume left behind in the batch dialog, only on explicit continue', async () => {
+  mocks.startupSummary.mockResolvedValue({ mode: 'resumed', count: 2 });
+  mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);
+  Object.assign(window.electronAPI, { consumeStartupResumeInterruptedTasks: async () => true });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+  await screen.findByText('未完成任务');
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '诊断问题' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', {
+    name: i18next.t('chat.interruptedResumeDialog.continueSelected', { count: 1 }),
+  }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  expect(mocks.send.mock.calls[0][0]).toBe('unfinished');
+  await screen.findByRole('button', { name: '诊断问题' });
 });
 
 it('waits until localDbGateStatus is ready before querying startupAutoResumeSummary', async () => {

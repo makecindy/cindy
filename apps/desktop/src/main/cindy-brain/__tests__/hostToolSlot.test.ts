@@ -501,7 +501,7 @@ describe('plugin Host tool entry', () => {
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
-      profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
     }).runtime;
     const ghost = fixture().ghost;
     try {

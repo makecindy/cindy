@@ -18,6 +18,8 @@ import { taskActionRevocationCode, type TaskActionDeliveryGuard } from './taskAc
 import { RemoteTaskActionSourceControlDisabled, validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { uiText } from '../uiText.js';
+import type { SessionContextWindowResult, SessionContextWindowSetResult } from './sessionControlService.js';
+import type { SessionContextWindowRequest } from './sessionContextWindowControl.js';
 import type {
   SessionControlRemotePluginCaller,
   SessionControlRemoteSteerSender,
@@ -78,6 +80,17 @@ export type SessionHandoffSendResult =
     } & Partial<Omit<RemoteSessionCreated, 'agentKind'>>)
   | { ok: false; errorCode: string; message: string };
 
+/**
+ * The task moved to (or is moving to) another computer. A sender that understands it sends again to
+ * `movedTo`; an older one shows the message, which names the new address too.
+ */
+export type SessionHandoffMovedRejection = {
+  ok: false;
+  errorCode: 'TASK_MOVED' | 'TASK_MOVING';
+  message: string;
+  movedTo?: { deviceId: string; sessionId: string; deviceName?: string };
+};
+
 type SessionHandoffHostFailure = {
   ok: false;
   errorCode: 'HOST_NOT_READY' | 'INTERNAL';
@@ -98,13 +111,13 @@ export interface SessionHandoffControlDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
-      modelGroup?: string;
+      modelGroup?: string | null;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
       permissionMode?: PermissionMode;
     };
-  }): Promise<SessionRuntimeSetResult | SessionHandoffHostFailure>;
+  }): Promise<SessionRuntimeSetResult<EngineKind> | SessionHandoffHostFailure>;
   stopSessionTurn(params: {
     targetSessionId: string;
     beforeMutation?: () => Promise<void>;
@@ -168,9 +181,20 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
   }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
   isSelfDeviceId?(deviceId: string): boolean;
+  /** set-runtime 接受 modelGroup=null（退出智能路由托管）。 */
+  supportsModelGroupDetach?: boolean;
+  /** 任务窗口档位（与上下文圆环浮层同一条链路）。缺省 = 不支持，不申报 sessionControlContextWindow。 */
+  getSessionContextWindow?(params: { targetSessionId: string }): Promise<SessionContextWindowResult | SessionHandoffHostFailure>;
+  setSessionContextWindow?(params: {
+    targetSessionId: string;
+    window: SessionContextWindowRequest;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionContextWindowSetResult | SessionHandoffHostFailure>;
 }
 
 const SESSION_CONTROL_ACTIONS = new Set([
+  'get-context-window',
+  'set-context-window',
   'get-runtime',
   'set-runtime',
   'stop-turn',
@@ -191,7 +215,8 @@ const sessionControlRuntimePatchSchema = z.object({
   harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
   agentDeviceId: z.string().min(1).max(256).nullable().optional(),
   model: z.string().min(1).max(256).optional(),
-  modelGroup: z.string().trim().min(1).max(64).optional(),
+  // null = 退出智能路由托管（2026-12-06，发送方先看 sessionControlModelGroupDetach）。
+  modelGroup: z.string().trim().min(1).max(64).nullable().optional(),
   providerId: z.string().min(1).max(256).nullable().optional(),
   effort: z.enum(EFFORT_VALUES).nullable().optional(),
   fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
@@ -264,6 +289,8 @@ export function createSessionHandoffHandler(deps: {
   hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
   captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
   validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void, explainSourceControlDisabled?: boolean): Promise<boolean>;
+  /** A task here that moved to another computer: where it continues now. Null for any other task. */
+  movedTask?(sessionId: string): SessionHandoffMovedRejection | null;
 }, sharedClaimed?: Map<string, number>) {
   // Claim before the first await. The sender receipt expires after one hour; retain
   // claims longer so transport replay cannot enqueue a second copy in that lifetime.
@@ -297,6 +324,14 @@ export function createSessionHandoffHandler(deps: {
       parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
+    }
+    if (!creation) {
+      const moved = deps.movedTask?.(targetSessionId);
+      if (moved) {
+        // Same control check as a delivery: only an authorized computer learns the new address.
+        deps.captureAccess?.(controllerDeviceId);
+        return moved;
+      }
     }
     const receiptId = boundedString(request.taskActionReceipt, 'taskActionReceipt', 128);
     for (const [key, expires] of claimed) if (expires <= Date.now()) claimed.delete(key);
@@ -424,7 +459,7 @@ export function createSessionHandoffHandler(deps: {
  * 目标任务 ID 必须位于顶层 `request.sessionId`，由 dispatch 层的隐藏伙伴边界统一拦截。
  */
 async function handleRemoteSessionControlAction(
-  deps: Pick<Parameters<typeof createSessionHandoffHandler>[0], 'sessionControl' | 'captureAccess' | 'validate'>,
+  deps: Pick<Parameters<typeof createSessionHandoffHandler>[0], 'sessionControl' | 'captureAccess' | 'validate' | 'movedTask'>,
   claimed: Map<string, number>,
   controllerDeviceId: string,
   request: Record<string, unknown>,
@@ -436,11 +471,18 @@ async function handleRemoteSessionControlAction(
   if (targetSessionId.includes('::')) {
     throwIpcError('INVALID_PARAMS', 'Session control cannot forward to another device');
   }
+  const isReadOnly = action === 'get-runtime' || action === 'list-queue' || action === 'get-context-window';
   let assertAccess: (() => void) | undefined;
   try {
-    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue');
+    assertAccess = deps.captureAccess?.(controllerDeviceId, !isReadOnly);
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+  }
+  // Reads still describe the copy left here; anything that would act on the task goes to where it
+  // continues now (the sender follows `movedTo` for a steer).
+  if (!isReadOnly) {
+    const moved = deps.movedTask?.(targetSessionId);
+    if (moved) return moved;
   }
   const beforeMutation = async () => {
     assertAccess?.();
@@ -472,6 +514,33 @@ async function handleRemoteSessionControlAction(
     }
     try { assertAccess?.(); } catch {
       return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+    }
+    return result;
+  }
+
+  if (action === 'get-context-window' || action === 'set-context-window') {
+    if (!control.getSessionContextWindow || !control.setSessionContextWindow) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Task context window control is unavailable');
+    }
+    const window = action === 'set-context-window' ? request.window : undefined;
+    if (action === 'set-context-window' && window !== 'default' && window !== 'max'
+      && (typeof window !== 'number' || !Number.isInteger(window) || window <= 0)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid context window');
+    }
+    let result;
+    try {
+      result = action === 'get-context-window'
+        ? await control.getSessionContextWindow({ targetSessionId })
+        : await control.setSessionContextWindow({ targetSessionId, window: window as SessionContextWindowRequest, beforeMutation });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (!mapped) throw error;
+      result = mapped;
+    }
+    if (action === 'get-context-window') {
+      try { assertAccess?.(); } catch {
+        return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+      }
     }
     return result;
   }
@@ -528,6 +597,9 @@ async function handleRemoteSessionControlAction(
     const parsedPatch = sessionControlRuntimePatchSchema.safeParse(request.patch);
     if (!parsedPatch.success || Object.keys(parsedPatch.data).length === 0) {
       throwIpcError('INVALID_PARAMS', 'Invalid runtime patch');
+    }
+    if (parsedPatch.data.modelGroup === null && Object.keys(parsedPatch.data).length !== 1) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup=null must be sent on its own');
     }
     if (
       parsedPatch.data.modelGroup !== undefined
@@ -756,6 +828,10 @@ export function registerSessionHandoffHandlers(
       ...(deps.create && deps.refineTitle ? { ordinaryCreateAutoTitle: 1 } : {}),
       ...(deps.listProjects ? { projectCatalogVersion: 1 } : {}),
       ...(deps.sessionControl ? { sessionControlVersion: 1, sessionControlModelGroup: 1 } : {}),
+      // 2026-12-06：任务窗口档位 get/set-context-window。旧端不认识这两个动作，发送方先看这一位。
+      ...(deps.sessionControl?.getSessionContextWindow && deps.sessionControl.setSessionContextWindow
+        ? { sessionControlContextWindow: 1 } : {}),
+      ...(deps.sessionControl?.supportsModelGroupDetach ? { sessionControlModelGroupDetach: 1 } : {}),
       ...(deps.hostDiagnostics ? { hostDiagnosticsVersion: 1 } : {}),
     };
     if (request.action === 'host-diagnostics-plugins') {

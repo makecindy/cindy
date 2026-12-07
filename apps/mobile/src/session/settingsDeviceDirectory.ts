@@ -56,7 +56,7 @@ export function useSettingsDeviceDirectory(): {
   selfDeviceName: string | null;
 } {
   const auth = useAuth();
-  const { lastPresenceSnapshot } = useDeviceLink();
+  const { lastPresenceBatch, lastPresenceSnapshot } = useDeviceLink();
   const [desktopDevices, setDesktopDevices] = useState<readonly MobileVoiceDictionaryHost[]>([]);
   const selfKey = auth.isAuthenticated && auth.deviceId ? selfDeviceNameKey(auth.accountGeneration, auth.deviceId) : null;
   const publishedName = usePublishedSelfDeviceName(selfKey);
@@ -99,9 +99,16 @@ export function useSettingsDeviceDirectory(): {
   }, [auth]);
 
   useEffect(() => {
-    if (!lastPresenceSnapshot) return;
-    setDesktopDevices((current) => patchMobileVoiceDictionaryHosts(current, lastPresenceSnapshot));
-  }, [lastPresenceSnapshot]);
+    const snapshots = lastPresenceBatch?.length
+      ? lastPresenceBatch
+      : lastPresenceSnapshot
+        ? [lastPresenceSnapshot]
+        : null;
+    if (!snapshots) return;
+    setDesktopDevices((current) =>
+      snapshots.reduce((next, snap) => patchMobileVoiceDictionaryHosts(next, snap), current),
+    );
+  }, [lastPresenceBatch, lastPresenceSnapshot]);
 
   return { desktopDevices, selfDeviceName: publishedName };
 }

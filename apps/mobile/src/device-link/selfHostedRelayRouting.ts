@@ -49,7 +49,7 @@ export interface SelfHostedRelaySigning {
   agentNet?: import('./agentNetMembership').MobileAgentNetMembership;
   /** 证书里的设备 ID(= 加入时上报的官方设备 ID)。 */
   deviceId: string;
-  /** 加入链接里的主人公钥。 */
+  /** 加入链接里的所有者公钥。 */
   ownerPublicKey: string;
   /** 本机签名私钥种子(base64url)。 */
   seed: string;

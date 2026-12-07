@@ -416,25 +416,77 @@ describe('buildMenubarView', () => {
     expect(view.headlineSecondary).toBeNull();
   });
 
-  it('shows every account by its weekly window, even when the 5-hour one is tighter or not started', () => {
+  it('shows cycle remaining while 5h is healthy and omits dashed cycleFill until 5h hits 0%', () => {
     const idle = codex('alpha', 0, {
       windows: [
         { kind: 'session', usedPercent: 0, resetsAtMs: null, windowMinutes: 300 },
         { kind: 'week', usedPercent: 0, resetsAtMs: NOW + 4 * DAY + 22 * HOUR, windowMinutes: 10_080 },
       ],
     });
-    const burst = codex('beta', 0, {
+    const healthyTightShort = codex('beta', 0, {
       windows: [
         { kind: 'session', usedPercent: 95, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
         { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
       ],
     });
-    const view = buildMenubarView(input([idle, burst], { locale: 'zh-CN' }));
+    const healthyGeminiStyle = codex('gamma', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 7, resetsAtMs: NOW + 3 * HOUR + 8 * 60_000, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 2, resetsAtMs: NOW + 6 * DAY + 22 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    const fractionalNearZeroShort = codex('delta', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 99.6, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 18 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([idle, healthyTightShort, healthyGeminiStyle, fractionalNearZeroShort], { locale: 'zh-CN' }));
     expect(view.sources.find((cell) => cell.id === 'alpha')).toMatchObject({ value: '100', when: '4天22时' });
-    expect(view.sources.find((cell) => cell.id === 'beta')).toMatchObject({ value: '60', when: '3天', whenLevel: 'normal' });
+    expect(view.sources.find((cell) => cell.id === 'alpha')?.cycleFill).toBeUndefined();
+    expect(view.sources.find((cell) => cell.id === 'beta')).toMatchObject({
+      value: '60',
+      fill: 0.6,
+      when: '3天',
+      whenLevel: 'normal',
+    });
+    expect(view.sources.find((cell) => cell.id === 'beta')?.cycleFill).toBeUndefined();
+    expect(view.sources.find((cell) => cell.id === 'gamma')).toMatchObject({
+      value: '98',
+      fill: 0.98,
+      when: '6天22时',
+      whenLevel: 'normal',
+    });
+    expect(view.sources.find((cell) => cell.id === 'gamma')?.cycleFill).toBeUndefined();
+    // Fractional near-zero 5h (0.4% left) is not exhausted yet: stays on weekly 80% without cycleFill.
+    expect(view.sources.find((cell) => cell.id === 'delta')).toMatchObject({
+      value: '80',
+      fill: 0.8,
+      when: '18时',
+      whenLevel: 'warn',
+    });
+    expect(view.sources.find((cell) => cell.id === 'delta')?.cycleFill).toBeUndefined();
+    expect(view.details.delta).toMatchObject({ bigValue: '80' });
   });
 
-  it('keeps the detail page on the window that limits the account when the tube shows the weekly one', () => {
+  it.each([false, true])('prefers weekly exhaustion over another group 5h throttle regardless of group order (reversed: %s)', (reversed) => {
+    const windows = [
+      { label: 'Gemini Models · weekly', remainingPercent: 90, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 300 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · 5h', remainingPercent: 80, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 },
+    ];
+    const source = pluginEngineSource(
+      { key: 'agy:tie', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      { updatedAt: NOW, windows: reversed ? [...windows].reverse() : windows },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '0', fill: 0, when: '5d', resetsAtMs: NOW + 5 * DAY });
+    expect(view.sources[0]?.cycleFill).toBeUndefined();
+  });
+
+  it('shows 0% usable with weekly cycleFill upper layer when 5h is exhausted and keeps reset action on detail', () => {
     const blocked = codex('alpha', 0, {
       resetCredits: { count: 1, earliestExpiryMs: NOW + 5 * DAY },
       windows: [
@@ -443,8 +495,46 @@ describe('buildMenubarView', () => {
       ],
     });
     const view = buildMenubarView(input([blocked]));
-    expect(view.sources[0]).toMatchObject({ value: '60' });
+    expect(view.sources[0]).toMatchObject({ value: '0', fill: 0, cycleFill: 0.6 });
     expect(view.details.alpha).toMatchObject({ bigValue: '0', action: { kind: 'open-settings' } });
+  });
+
+  it('draws cycleFill only when a short (<=6h) window is exhausted at 0%, capped by remaining cycle limits', () => {
+    const cell = (source: MenubarSubscriptionInput) => buildMenubarView(input([source])).sources[0];
+    // A monthly limit below the weekly one is the cycle itself: no recovery waterline.
+    const cappedByMonth = cell(codex('alpha', 0, {
+      windows: [
+        { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+        { kind: 'period', usedPercent: 80, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }));
+    expect(cappedByMonth).toMatchObject({ value: '20', fill: 0.2, when: '12d', whenLevel: 'normal' });
+    expect(cappedByMonth.cycleFill).toBeUndefined();
+    // 5h=0% on a monthly plan without a weekly window: the 5h reset opens up to what the month holds.
+    expect(cell(codex('beta', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'period', usedPercent: 30, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }))).toMatchObject({ value: '0', fill: 0, cycleFill: 0.7, when: '2h', whenLevel: 'normal' });
+    // Healthy 5h (10% left) on a monthly plan stays on monthly 70% with no hatched waterline.
+    const healthyShortMonthly = cell(codex('beta-healthy', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 90, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'period', usedPercent: 30, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }));
+    expect(healthyShortMonthly).toMatchObject({ value: '70', fill: 0.7, when: '12d', whenLevel: 'normal' });
+    expect(healthyShortMonthly.cycleFill).toBeUndefined();
+    // A weekly reset within the hour is not a 5h throttle: no hatched waterline on the tube.
+    const imminentWeekly = cell(codex('gamma', 0, {
+      windows: [
+        { kind: 'week', usedPercent: 95, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'period', usedPercent: 60, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }));
+    expect(imminentWeekly).toMatchObject({ value: '5', when: '1h' });
+    expect(imminentWeekly.cycleFill).toBeUndefined();
   });
 
   it('names when a nearly empty source resets', () => {
@@ -508,23 +598,16 @@ describe('buildMenubarView', () => {
     expect(view.headlinePrimary).toBe('beta 余量最足。');
   });
 
-  // Rule: docs/design-rules/macos-menu-bar-quota.md, "Quota alert" (the 2026-12-02 verdict line
-  // folded into a pill beside the expiring one; owner decision 2026-12-04: no all-clear). Real
-  // entry: buildMenubarView, whose `quotaAlert` the Swift pill only draws. Gap: the headline tests
-  // above cover the recommendation sentence, which the macOS panel does not show. Minimal failing
-  // inputs carried over from the verdict: one empty account (says when it is back, or "used up"
-  // with no reset time, not "running low"), an unreachable computer's reading (says nothing about
-  // now), an empty window whose account still has a balance (PR #97 review) or that credits keep
-  // working (not low), used-up subscriptions beside a Cindy balance (PR #14974 review), and nothing
-  // left while an unreachable computer's account resets first (the reset named can be used from
-  // here; PR #14974 review). Running low is not called out (owner decision 2026-12-05, the tube's
-  // color says it): two tubes in yellow and red raise nothing, and beside a used-up account they
-  // are neither counted nor named (both used to read "2 running low"). Tier: unit.
+  // Rule: docs/design-rules/macos-menu-bar-quota.md, "Quota alert" (owner decisions 2026-12-04 &
+  // 2026-12-05: no all-clear, no "running low", and no partial "{n} used up" pill because each
+  // tube's own 0% and red glow already show it; only total exhaustion — "Everything is used up" or
+  // "Subscriptions are used up" — raises the alert pill). Real entry: buildMenubarView → `quotaAlert`.
+  // Tier: unit.
   it.each([
     { name: 'running low, none used up', sources: () => [codex('alpha', 80), codex('beta', 95), codex('gamma', 20)], alert: undefined },
-    { name: 'one used up beside one running low', sources: () => [codex('alpha', 100), codex('beta', 95), codex('gamma', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha resets in 3 days.' } },
-    { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha resets in 3 days.' } },
-    { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha is used up.' } },
+    { name: 'one used up beside one running low', sources: () => [codex('alpha', 100), codex('beta', 95), codex('gamma', 20)], alert: undefined },
+    { name: 'one used up beside healthy', sources: () => [codex('alpha', 100), codex('beta', 20)], alert: undefined },
+    { name: 'one used up, reset unknown beside healthy', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], alert: undefined },
     { name: 'all fine', sources: () => [codex('alpha', 69), codex('beta', 20)], alert: undefined },
     { name: 'credits in reserve', sources: () => [codex('alpha', 100, { credits: 500 }), codex('beta', 20)], alert: undefined },
     { name: 'offline reading', sources: () => [codex('alpha', 20), codex('beta', 100, { lastSeenAtMs: NOW - HOUR })], alert: undefined },
@@ -533,13 +616,13 @@ describe('buildMenubarView', () => {
     { name: 'nothing left', sources: () => [codex('alpha', 100)], alert: { level: 'error', badge: 'Everything is used up', detail: 'Codex · alpha resets in 3 days.' } },
     { name: 'nothing left, soonest reset on an unreachable computer', sources: () => [codex('alpha', 100), codex('beta', 100, { lastSeenAtMs: NOW - HOUR, windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 }] })], alert: { level: 'error', badge: 'Everything is used up', detail: 'Codex · alpha resets in 3 days.' } },
     { name: 'not read yet', sources: () => [codex('alpha', 0, { windows: [] })], alert: undefined },
-  ])('raises the quota alert for the flat row only when something needs the user: $name', ({ sources, alert }) => {
+  ])('raises the quota alert for the flat row only when all quota or subscriptions are exhausted: $name', ({ sources, alert }) => {
     expect(buildMenubarView(input(sources())).quotaAlert).toEqual(alert);
   });
 
   it('localizes the quota alert', () => {
-    expect(buildMenubarView(input([codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], { locale: 'zh-CN' })).quotaAlert)
-      .toEqual({ level: 'error', badge: '2 个已用完', detail: 'Codex · alpha 3 天后重置，Codex · beta 3 天后重置。' });
+    expect(buildMenubarView(input([codex('alpha', 100), codex('beta', 100)], { locale: 'zh-CN' })).quotaAlert)
+      .toEqual({ level: 'error', badge: '余量都用完了', detail: 'Codex · alpha 3 天后重置。' });
   });
 });
 
@@ -552,6 +635,15 @@ describe('isLowOnEverything', () => {
   it('ignores sources it cannot read and stays quiet with nothing known', () => {
     const unread = codex('alpha', 0, { windows: [] });
     expect(isLowOnEverything(input([unread]))).toBe(false);
+  });
+
+  it('reads the cycle: a 5h window that reopens within hours is not running low', () => {
+    const windows = (weekUsed: number): MenubarSubscriptionInput['windows'] => [
+      { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      { kind: 'week', usedPercent: weekUsed, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ];
+    expect(isLowOnEverything(input([codex('alpha', 0, { windows: windows(40) })]))).toBe(false);
+    expect(isLowOnEverything(input([codex('alpha', 0, { windows: windows(95) })]))).toBe(true);
   });
 });
 
@@ -607,7 +699,8 @@ it('projects OpenCode Go rolling and monthly windows under its own provider', ()
       { kind: 'period', label: 'monthly', usedPercent: 10, resetsAtMs: NOW + 20 * DAY, windowMinutes: 0 },
     ],
   })]));
-  expect(view.sources[0]).toMatchObject({ id: 'opencode', name: 'OpenCode Go', value: '70', valueUnit: '%' });
+  expect(view.sources[0]).toMatchObject({ id: 'opencode', name: 'OpenCode Go', value: '90', valueUnit: '%' });
+  expect(view.sources[0]?.cycleFill).toBeUndefined();
   expect(JSON.stringify(view.details.opencode)).toContain('Monthly Total');
 });
 
@@ -731,11 +824,12 @@ describe('plugin engine menubar and widget projection', () => {
     expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
   });
 
-  // #14509:agy 类插件同时报 5h 与 weekly 窗口时,主数字必须读周窗口(设计规则:
-  // Every subscription tube shows its weekly window),不能回落到更紧的 5h。
-  // 端到端:真实 pluginEngineSource 采集 → buildMenubarView 投影。
-  it('#14509: plugin headline reads the weekly window instead of the tighter 5h window', () => {
-    const source = pluginEngineSource(
+  // 2026-12-06 unified dual-layer quota rule: agy-like plugins with both 5h and weekly windows
+  // stay on weekly (80%) without cycleFill while 5h is healthy (>0%), and switch to 0% + weekly
+  // cycleFill (0.8) only when 5h is exhausted at 0%.
+  // End-to-end: pluginEngineSource -> buildMenubarView -> buildUsageWidgetSnapshot.
+  it('#14509: plugin headline reads weekly while 5h is healthy and switches to 0% + cycleFill only when 5h is exhausted', () => {
+    const healthy = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
       { updatedAt: NOW, windows: [
         { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
@@ -743,12 +837,27 @@ describe('plugin engine menubar and widget projection', () => {
       ] },
       NOW,
     );
-    const view = buildMenubarView(input([source]));
-    expect(view.sources[0]).toMatchObject({ id: source.id, value: '80', valueUnit: '%', fill: 0.8 });
-    // 详情页按既有设计报告「实际最紧窗口」(snapshot.ts tightest 注释),主数字/小组件读周窗口。
-    expect(view.details[source.id]).toMatchObject({ bigValue: '40', bigUnit: '%' });
-    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
-    expect(widget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+    const healthyView = buildMenubarView(input([healthy]));
+    expect(healthyView.sources[0]).toMatchObject({ id: healthy.id, value: '80', valueUnit: '%', fill: 0.8 });
+    expect(healthyView.sources[0]?.cycleFill).toBeUndefined();
+    expect(healthyView.details[healthy.id]).toMatchObject({ bigValue: '80', bigUnit: '%' });
+    const healthyWidget = buildUsageWidgetSnapshot(healthyView, NOW, () => null);
+    expect(healthyWidget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+    expect(healthyWidget?.sources[0]?.cycleFill).toBeUndefined();
+
+    const blocked = pluginEngineSource(
+      { key: 'agy:blocked', providerId: 'acp-plugin:agy:blocked', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+      ] },
+      NOW,
+    );
+    const blockedView = buildMenubarView(input([blocked]));
+    expect(blockedView.sources[0]).toMatchObject({ id: blocked.id, value: '0', valueUnit: '%', fill: 0, cycleFill: 0.8 });
+    expect(blockedView.details[blocked.id]).toMatchObject({ bigValue: '0', bigUnit: '%' });
+    const blockedWidget = buildUsageWidgetSnapshot(blockedView, NOW, () => null);
+    expect(blockedWidget?.sources[0]).toMatchObject({ value: '0', unit: '%', fill: 0, cycleFill: 0.8 });
   });
 
   it('#14509: plugin windows without period info still fall back to the tightest window', () => {
@@ -806,10 +915,10 @@ describe('plugin engine menubar and widget projection', () => {
     );
     const multiView = buildMenubarView(input([multiPool]));
     expect(multiView.details[multiPool.id].groups?.map((g) => [g.label, g.value])).toEqual([
-      ['Gemini', '40%'],
+      ['Gemini', '80%'],
       ['Claude & GPT', '60%'],
     ]);
-    expect(multiView.details[multiPool.id].legend.map((item) => item.label)).toEqual([
+    expect(multiView.details[multiPool.id].groups?.find((g) => g.label === 'Gemini')?.legend.map((item) => item.label)).toEqual([
       'Weekly 80%', '5-hour 40%',
     ]);
   });
@@ -960,12 +1069,64 @@ describe('plugin engine menubar and widget projection', () => {
     expect(claudeDetail.footnote).toBeUndefined();
     expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
+
+  it('uses the tightest long limit for each plugin group invitation', () => {
+    const source = pluginEngineSource(
+      { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 75, resetsAt: NOW + 5 * HOUR, windowMinutes: 10_080 },
+        { label: 'Gemini Models · monthly', remainingPercent: 90, resetsAt: NOW + 10 * DAY, windowMinutes: 43_200 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.details[source.id].groups?.find((group) => group.label === 'Gemini')?.expiringPercent).toBe(75);
+  });
+
+  // Regression / unit: when a 5h window throttles below an expiring weekly window (resets within
+  // 24h), the widget source must carry `cycleFill` (weekly) and `fill` (5h) while NEVER attaching
+  // `unusedAtReset: true` to the 5h `resetsAtMs` (otherwise widgets paint the 5h countdown red).
+  it('forwards cycleFill to widgets and does not mark 5h reset as unusedAtReset when weekly is expiring', () => {
+    const throttledWithExpiringWeek: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'claude-throttled-expiring',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: familyLogo('claude'),
+      brand: 'Claude',
+      account: 'alice@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 25, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = buildMenubarView(input([throttledWithExpiringWeek]));
+    const source = view.sources[0]!;
+    expect(source.fill).toBeCloseTo(0, 5);
+    expect(source.cycleFill).toBeCloseTo(0.75, 5);
+    expect(source.resetsAtMs).toBe(NOW + 2 * HOUR);
+    expect(source.unusedAtReset).toBeFalsy();
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({
+      fill: 0,
+      cycleFill: 0.75,
+      resetsAtMs: NOW + 2 * HOUR,
+    });
+    expect(widget?.sources[0].unusedAtReset).toBeFalsy();
+  });
 });
 
 // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
 // 测试价值
 // - 生产入口与可观察结果：buildMenubarView 的 `routing`，即面板逐层画出的管子、数字、标题与可点开的详情。
-// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「快过期」是外层提醒、
+// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「尽情用」是外层提示、
 //   只读到一个账号时不画合并管、只借同名模型的引擎保留自己的管子。
 // - 现有覆盖缺口：此前视图没有 `routing`，相邻用例只覆盖平铺的 `sources`。
 // - 最小失败输入：见各用例的两三个来源加一条路由。
@@ -1016,33 +1177,33 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
   });
 
-  // Rule: same document, "Quota alert" (in the tree the alert reads the layer on screen, so a
-  // merged provider or a route warns as a whole: smart routing already steps around one empty
-  // account). Real entry: buildMenubarView → routing scopes and nodes. Gap: the flat table judges
-  // accounts only. Minimal failing inputs: one empty account behind a merged provider that still
-  // averages 46% (no alert at the top, "1 used up" inside it), and a merged provider averaging
-  // under 30% with no account used up (running low is not called out on either layer; owner
-  // decision 2026-12-05). Tier: unit.
-  it('judges the quota alert on the tubes of each layer', () => {
+  // Rule: same document, "Quota alert" (owner decisions 2026-12-05: partial depleted/low tubes are
+  // never called out in a pill because the tube's own 0% and color already show it; only total
+  // exhaustion of a top-level scope raises "Everything is used up", while drilled-in layers omit
+  // the pill because their breadcrumb already carries `< Providers > Name 0%`). Tier: unit.
+  it('judges the quota alert on top-level scopes and omits redundant pills on drilled-in layers', () => {
     const routing = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]).routing!;
     expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
-    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: '1 used up', detail: 'anthropic resets in 3 days.' });
+    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
     expect(routing.nodes['a:solo'].quotaAlert).toBeUndefined();
 
     const low = routed([pooled('anthropic', 'anthropic', 80), pooled('anthropic:account:sub2', 'anthropic', 75), codex('solo', 40)], [anthropicRoute]).routing!;
     expect(low.nodes['m:auto:anthropic'].cell).toMatchObject({ level: 'warn', low: true });
     expect(low.scopes[0]!.quotaAlert).toBeUndefined();
     expect(low.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
+
+    const emptyPool = routed([pooled('anthropic', 'anthropic', 100), pooled('anthropic:account:sub2', 'anthropic', 100), codex('solo', 40)], [anthropicRoute]).routing!;
+    expect(emptyPool.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(emptyPool.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
+
+    const allEmpty = routed([pooled('anthropic', 'anthropic', 100), pooled('anthropic:account:sub2', 'anthropic', 100), codex('solo', 100)], [anthropicRoute]).routing!;
+    expect(allEmpty.scopes[0]!.quotaAlert).toEqual({ level: 'error', badge: 'Everything is used up', detail: 'Anthropic resets in 3 days.' });
+    expect(allEmpty.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
   });
 
   // PR #15360 review (Codex, the group cell in routing.ts). Rule: same document, "Quota alert" (low
   // means not kept working by credits or the account's own balance), which a merged tube has to keep
-  // one layer up. Real entry: buildMenubarView → the scope's and the node's `quotaAlert`. Gap: the
-  // case above only has accounts with nothing behind them, so judging a merged tube by its average
-  // alone passed. Minimal failing inputs: a merged provider with both accounts used up, one of them
-  // on Codex credits (the top said "Everything is used up") or with its own balance beside the Cindy
-  // balance ("Subscriptions are used up"), while its own layer names only the other account.
-  // Tier: unit.
+  // one layer up. Real entry: buildMenubarView → the scope's and the node's `quotaAlert`. Tier: unit.
   it.each([
     { name: 'Codex credits', backing: { credits: 500 }, beside: () => [] },
     { name: 'its own balance', backing: { balances: [{ currency: 'USD', amount: 5 }] }, beside: () => [cindyBalance()] },
@@ -1051,7 +1212,7 @@ describe('buildMenubarView routing tree', () => {
     expect(routing.nodes['m:auto:anthropic'].cell).toMatchObject({ value: '0', level: 'error', reserve: false });
     expect(routing.nodes['m:auto:anthropic'].cell.low).toBeUndefined();
     expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
-    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: '1 used up', detail: 'sub2 resets in 3 days.' });
+    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
   });
 
   // PR #15360 review (Codex, pool node ids). Contract: the native panel keeps the open layer by node
@@ -1103,12 +1264,13 @@ describe('buildMenubarView routing tree', () => {
       // A row the panel reads nothing for stays listed, out of the average: the route is the user's own list.
       ['Gone · Signed out', 'Gone', null, 'No reading'],
     ]);
-    // Group nodes show the earliest upcoming reset across their children (2d from Fable vs 3d from solo),
+    // Group nodes weight accounts by capacity (Codex Pro 10x vs Claude Pro 1x → (1*69 + 10*99)/11 = 96%),
+    // show the earliest upcoming reset across their children (2d from Fable vs 3d from solo),
     // and count only measured subscription accounts (2, leaving out the unread row).
     expect(routing.nodes['r:daily']).toMatchObject({
-      cell: { value: '84', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
+      cell: { value: '96', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
       subtitle: '3 models',
-      headlinePrimary: 'Daily driver has 84% left.',
+      headlinePrimary: 'Daily driver has 96% left.',
     });
     // The scope the user last picked in the panel wins over the default.
     expect(routed([claude, codex('solo', 1)], routes, { routingScope: 'routes' }).routing!.defaultScope).toBe('routes');
@@ -1135,6 +1297,49 @@ describe('buildMenubarView routing tree', () => {
     expect(nodes['r:daily'].cell.value).toBe('45');
     // The account's own tube keeps reading its own bucket, as in the flat view.
     expect(view.sources.map((cell) => [cell.value, cell.when])).toEqual([['90', '5d']]);
+  });
+
+  it('keeps the whole share of an account read by two rows of a route when its quota is about to refill', () => {
+    const account = codex('solo', 20, { windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 }] });
+    const models = [{ id: 'gpt-6-astra', name: 'GPT-6 Astra' }, { id: 'gpt-6-nova', name: 'GPT-6 Nova' }];
+    const other = codex('other', 80);
+    const routing = routed([account, other], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: models.map((model, index) => (
+      { model, name: 'OpenAI', logoSvg: '', members: [member('codex-solo', undefined, { models: [model] }), ...(index === 0 ? [member('codex-other')] : [])] })) }]).routing!;
+    expect(routing.nodes['r:daily']).toMatchObject({ cell: { value: '50', expiringPercent: 40 }, headlineExpiringPercent: 40 });
+    expect(routing.nodes['r:daily'].expiringItems).toHaveLength(1);
+  });
+
+  it('counts down to the first reset that makes a throttled merged pool runnable', () => {
+    const account = (id: string, usedPercent: number, hours: number) => pooled(id, 'openai', usedPercent, { windows: [
+      { kind: 'week', usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', usedPercent: 100, resetsAtMs: NOW + hours * HOUR, windowMinutes: 300 },
+    ] });
+    const view = routed([account('openai', 100, 1), account('openai:account:b', 20, 4)], [
+      { kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai')] },
+    ]);
+    expect(view.routing!.nodes['m:auto:openai'].cell).toMatchObject({ value: '0', resetsAtMs: NOW + 4 * HOUR, cycleFill: 0.4 });
+  });
+
+  it.each([2, 0])('invites use-freely only when runnable, without adding a dashed waterline (%s%% 5h left)', (shortUsedHeadroom) => {
+    const session = { kind: 'session' as const, usedPercent: 100 - shortUsedHeadroom, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 };
+    const week = { kind: 'week' as const, usedPercent: 25, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 };
+    const source = codex('solo', 25, { windows: [session, week] });
+    const view = routed([source], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: [
+      { model: fable, name: 'Codex', logoSvg: '', members: [member('codex-solo')] },
+    ] }]);
+    const flatItem = view.expiringItems?.[0];
+    const routeItem = view.routing!.nodes['r:daily'].expiringItems?.[0];
+    if (shortUsedHeadroom === 0) {
+      expect(view.sources[0]?.cycleFill).toBe(0.75);
+      expect(flatItem).toBeUndefined();
+      expect(routeItem).toBeUndefined();
+    } else {
+      expect(view.sources[0]?.cycleFill).toBeUndefined();
+      expect(flatItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, value: '75' });
+      expect(flatItem?.cell.cycleFill).toBeUndefined();
+      expect(routeItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, value: '75' });
+      expect(routeItem?.cell.cycleFill).toBeUndefined();
+    }
   });
 
   it('draws no merged tube of one: a provider read as a single account keeps that account\'s tube', () => {
@@ -1222,7 +1427,7 @@ describe('buildMenubarView routing tree', () => {
           { label: 'Gemini Models · 5h', models: [gemini], remainingPercent: 91, resetsAt: NOW + HOUR, windowMinutes: 300 },
           { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 23, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
         ],
-      }, NOW);
+      }, NOW, agentDeviceId);
       return { ...account, focusModels: [{ id: fable.id }], ...(agentDeviceId
         ? { id: 'remote:mini:' + providerId, device: { id: agentDeviceId, name: 'Mac mini' } } : {}) };
     });
@@ -1240,6 +1445,16 @@ describe('buildMenubarView routing tree', () => {
         cell: { value: '80', resetsAtMs: NOW + 3 * DAY },
         detailGroupId: 'gemini models',
       });
+    }
+    // Even if auto:antigravity has no child model routes yet, Gemini members still default to Gemini.
+    const emptyCandidateRoutes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [],
+    }, { providers: [], pluginEngines: [], modelName: () => null });
+    const fallbackNodes = routed(accounts, emptyCandidateRoutes).routing!.nodes;
+    expect(fallbackNodes['m:auto:antigravity'].cell.value).toBe('42');
+    for (const id of fallbackNodes['m:auto:antigravity'].childIds) {
+      expect(fallbackNodes[id]).toMatchObject({ cell: { resetsAtMs: NOW + 3 * DAY }, detailGroupId: 'gemini models' });
     }
   });
 
@@ -1283,32 +1498,81 @@ describe('buildMenubarView routing tree', () => {
     }]).routing!;
     expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:' + providerId]);
     const provider = routing.nodes['m:auto:anthropic'];
-    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 44, resetsAtMs: NOW + 14 * HOUR });
+    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 22, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
-    expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '44', when: '14h' } });
-    expect(routing.nodes['a:' + providerId].detailGroupId).toBeUndefined();
+    // Standalone Google Gemini tube still reads its Gemini pool beside Anthropic.
+    expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '80', when: '4d' } });
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
-      headlineSecondary: '1 quota expiring unused.',
+      headlineSecondary: '1 quota refills soon, so use it freely.',
       headlineAlert: true,
-      headlineExpiringPercent: 44,
-      headlineExpiringBadge: '1 expiring',
+      headlineExpiringPercent: 22,
+      headlineExpiringBadge: '1 to use freely',
     });
-    expect(provider.headlineExpiringBadge).toBe('1 expiring');
+    expect(provider.headlineExpiringBadge).toBe('1 to use freely');
+
+    // When Antigravity has grouped pools (3+ windows), its standalone Google Gemini tube also sets
+    // detailGroupId so clicking into the account opens Gemini rather than Claude & GPT.
+    const groupedEngine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [
+      { kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 2, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', models: ['gemini-4-neon'], usedPercent: 7, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 300 },
+      { kind: 'week', label: 'Claude and GPT models · weekly', displayLabel: 'Claude and GPT models · weekly', models: [fable.id], usedPercent: 86, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', label: 'Claude and GPT models · 5h', displayLabel: 'Claude and GPT models · 5h', models: [fable.id], usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+    ] };
+    const groupedRouting = routed([codex('anthropic', 50, { providerId: 'anthropic' }), groupedEngine], [{
+      kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member(providerId, undefined, { models: [fable], partial: true })],
+    }]).routing!;
+    expect(groupedRouting.nodes['a:' + providerId]).toMatchObject({
+      cell: { value: '98', when: '6d' },
+      detailGroupId: 'gemini models',
+    });
+    expect(groupedRouting.nodes['a:' + providerId].cell.cycleFill).toBeUndefined();
+
+    // Standalone multi-account pooled Antigravity (p:...) also reads Gemini quota and sets detailGroupId on every child.
+    const pooledAgy: MenubarSubscriptionInput[] = [
+      { ...groupedEngine, id: providerId, pooled: true, account: 'one@example.test' },
+      { ...groupedEngine, id: `${providerId}:account:sub2`, pooled: true, account: 'two@example.test' },
+    ];
+    const pooledRouting = routed(pooledAgy, []).routing!;
+    const poolNode = pooledRouting.nodes['p:' + providerId];
+    expect(poolNode.cell).toMatchObject({ value: '98', when: '6d' });
+    expect(poolNode.childIds).toHaveLength(2);
+    for (const childId of poolNode.childIds) {
+      expect(pooledRouting.nodes[childId]).toMatchObject({
+        cell: { value: '98', when: '6d' },
+        detailGroupId: 'gemini models',
+      });
+    }
+
+    // A non-Antigravity lending engine keeps its default overall reading beside the merged provider.
+    const customId = 'acp-plugin:router:custom';
+    const customEngine: MenubarSubscriptionInput = { ...codex(customId, 0), providerId: customId, family: 'plugin', brand: 'Custom Router', windows: [
+      { kind: 'week', label: 'Pool A', models: ['alpha-1'], usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      { kind: 'week', label: 'Pool B', models: [fable.id], usedPercent: 56, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 },
+    ] };
+    const customRouting = routed([codex('anthropic', 50, { providerId: 'anthropic' }), customEngine], [{
+      kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member(customId, undefined, { models: [fable], partial: true })],
+    }]).routing!;
+    expect(customRouting.nodes['a:' + customId]).toMatchObject({ cell: { value: '44', when: '14h' } });
+    expect(customRouting.nodes['a:' + customId].detailGroupId).toBeUndefined();
+    expect(customRouting.scopes[0].headlineExpiringBadge).toBe('1 to use freely');
   });
 
-  it('shows the earliest expiring time in yellow with the model-picker pie, and the next reset time otherwise', () => {
+  it('shows the earliest use-freely time with the model-picker pie, and the next reset time otherwise', () => {
     const openai = [
       pooled('openai', 'openai', 1, { windows: [{ kind: 'week', usedPercent: 1, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 }] }),
       pooled('openai:account:b', 'openai', 14, { windows: [{ kind: 'week', usedPercent: 14, resetsAtMs: NOW + 20 * HOUR, windowMinutes: 10_080 }] }),
     ];
     const routing = routed(openai, [{ kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai', 'default'), member('openai', 'b')] }]).routing!;
+    // Equal-weight 2-account pool: 99% + 86% → 93% total; account b's 86% expiring = 43% of full pool capacity.
     expect(routing.nodes['m:auto:openai']).toMatchObject({
-      cell: { value: '93', level: 'normal', when: '20h', whenLevel: 'warn', resetsAtMs: NOW + 20 * HOUR, unusedAtReset: true, expiringPercent: 86 },
-      headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 86,
+      cell: { value: '93', level: 'normal', when: '20h', whenLevel: 'warn', resetsAtMs: NOW + 20 * HOUR, unusedAtReset: true, expiringPercent: 43 },
+      headlineSecondary: '1 quota refills soon, so use it freely.', headlineAlert: true, headlineExpiringPercent: 43,
     });
     expect(routing.nodes['m:auto:openai'].childIds.map((id) => routing.nodes[id].cell.expiringPercent)).toEqual([undefined, 86]);
-    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 86 });
+    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota refills soon, so use it freely.', headlineAlert: true, headlineExpiringPercent: 43 });
 
     // Without expiring-unused quota, a depleted account's earliest replenish time surfaces on the group in neutral ink.
     const refilling = [
@@ -1356,10 +1620,11 @@ describe('buildMenubarView routing tree', () => {
     const view = buildMenubarView(input([own, shared, calm, drained]));
     expect(view.routing).toBeUndefined();
     expect(view.providersLabel).toBe('Providers');
-    expect(view.expiringLabel).toBe('Expiring');
-    expect(view.headlineExpiringPercent).toBe(80);
-    expect(view.headlineExpiringBadge).toBe('1 expiring');
-    expect(view.headlineExpiringDetail).toBe('1 quota expiring unused.');
+    expect(view.expiringLabel).toBe('Use freely');
+    // 3 equal-tier own accounts (shared excluded): own's 80% expiring = 27% of total own capacity.
+    expect(view.headlineExpiringPercent).toBe(27);
+    expect(view.headlineExpiringBadge).toBe('1 to use freely');
+    expect(view.headlineExpiringDetail).toBe('1 quota refills soon, so use it freely.');
     expect(view.expiringItems).toHaveLength(1);
     expect(view.expiringItems?.[0]).toMatchObject({
       id: 'own',
@@ -1379,6 +1644,26 @@ describe('buildMenubarView routing tree', () => {
     expect(calmView.headlineExpiringPercent).toBeUndefined();
     expect(calmView.headlineExpiringBadge).toBeUndefined();
     expect(calmView.expiringItems).toBeUndefined();
+  });
+
+  it('carries the use-freely invitation onto the account detail page', () => {
+    const week = { kind: 'week' as const, usedPercent: 20, resetsAtMs: NOW + 18 * HOUR, windowMinutes: 10_080 };
+    // A short window running low on the way is no loss: the invitation still leads.
+    const own = codex('own', 20, { windows: [{ kind: 'session', usedPercent: 85, resetsAtMs: NOW + HOUR, windowMinutes: 300 }, week] });
+    // Nothing can be used right now: the page says so instead of inviting.
+    const spent = codex('spent', 20, { windows: [{ kind: 'session', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 300 }, week] });
+    const calm = codex('calm', 40, { windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 }] });
+    const view = buildMenubarView(input([own, spent, calm]));
+    expect(view.details.own).toMatchObject({
+      sayPrimary: 'Weekly quota has 80% left and refills in 18 hours. Use it freely.',
+      expiringPercent: 80,
+      action: { kind: 'new-task', providerId: 'codex-own' },
+    });
+    expect(view.details.own.saySecondary).toBeNull();
+    expect(view.details.spent.sayPrimary).toBe('5-hour usage is used up.');
+    expect(view.details.spent.expiringPercent).toBeUndefined();
+    expect(view.details.calm.expiringPercent).toBeUndefined();
+    expect(view.details.calm.sayPrimary).not.toContain('freely');
   });
 
   it('deduplicates, urgency-sorts, and attaches detail pool ids to routing expiringItems', () => {
@@ -1408,5 +1693,328 @@ describe('buildMenubarView routing tree', () => {
     ]);
     expect(routing.nodes['m:auto:anthropic'].expiringItems?.map((item) => item.id)).toEqual(['plugin:antigravity']);
     expect(routing.nodes['m:auto:openai'].expiringItems?.map((item) => item.id)).toEqual(['openai:account:b']);
+  });
+
+  it('weights merged providers by plan capacity and expresses expiring quota as pool-total percent', () => {
+    const accounts = [
+      pooled('anthropic', 'anthropic', 0, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [{ kind: 'week', usedPercent: 0, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 5×',
+        windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 12 * HOUR, windowMinutes: 10_080 }],
+      }),
+    ];
+    const routing = routed(accounts, [anthropicRoute]).routing!;
+    const merged = routing.nodes['m:auto:anthropic'];
+    // Max 20× (80% weight, 100% left) + Max 5× (20% weight, 80% left expiring) → 96% total, 16% of pool expiring.
+    expect(merged.cell).toMatchObject({
+      value: '96',
+      fill: 0.96,
+      expiringPercent: 16,
+      when: '12h',
+      whenLevel: 'warn',
+      unusedAtReset: true,
+    });
+    expect(merged.headlineExpiringPercent).toBe(16);
+    // Child Max 5× retains its own 80% expiring reading.
+    expect(routing.nodes[merged.childIds[1]!].cell.expiringPercent).toBe(80);
+  });
+
+  it('reads the live cycle both in the account tube and its route after a short window expires', () => {
+    const account = pooled('anthropic', 'anthropic', 20, {
+      family: 'claude', brand: 'Claude',
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const view = routed([account, pooled('anthropic:account:sub2', 'anthropic', 20)], [anthropicRoute]);
+    const routing = view.routing!;
+    const merged = routing.nodes['m:auto:anthropic'];
+    expect(merged.cell).toMatchObject({ value: '80', fill: 0.8, when: '3d' });
+    expect(routing.nodes[merged.childIds[0]!].cell).toMatchObject({ value: '80', fill: 0.8, when: '4d' });
+  });
+
+  it('keeps multi-account merged tubes on weighted cycle capacity while any account is runnable, and enters dual-layer 5h mode only when all are 5h-blocked', () => {
+    const partialBlocked = [
+      pooled('anthropic', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 20, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+    ];
+    const partialRouting = routed(partialBlocked, [anthropicRoute]).routing!;
+    const partialMerged = partialRouting.nodes['m:auto:anthropic'];
+    // While any account is runnable, merged tube stays on cycle capacity (80%) and counts down
+    // to the earliest weekly refill (4d, NOT the child's 2h 5h reset); because 4d > 5h, no recovery
+    // waterline is shown so normal distant weekly resets stay clean empty glass.
+    expect(partialMerged.cell).toMatchObject({
+      value: '80',
+      fill: 0.8,
+      when: '4d',
+      whenLevel: 'normal',
+      level: 'normal',
+    });
+    expect(partialMerged.cell.cycleFill).toBeUndefined();
+    // Individual 5h-blocked child still displays dual-layer 0% + 0.80 cycleFill with neutral 5h countdown.
+    expect(partialRouting.nodes[partialMerged.childIds[0]!].cell).toMatchObject({
+      value: '0', fill: 0, cycleFill: 0.8, when: '2h', whenLevel: 'normal',
+    });
+    expect(partialRouting.nodes[partialMerged.childIds[0]!].cell.unusedAtReset).toBeUndefined();
+
+    const allBlocked = [
+      pooled('anthropic', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 1 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 40, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+    ];
+    const allView = routed(allBlocked, [anthropicRoute]);
+    const allRouting = allView.routing!;
+    const allMerged = allRouting.nodes['m:auto:anthropic'];
+    expect(allMerged.cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 0.7,
+      level: 'error',
+      when: '1h',
+      whenLevel: 'normal',
+    });
+    expect(allMerged.cell.unusedAtReset).toBeUndefined();
+    expect(allRouting.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(allView.quotaVerdict).toEqual({ text: 'anthropic resets in 1 hour', level: 'normal', detail: null, count: '2 accounts' });
+    expect(allView.sources.map(({ fill, cycleFill, low }) => [fill, cycleFill, low])).toEqual([[0, 0.8, undefined], [0, 0.6, undefined]]);
+    const withWallet = routed([...allBlocked, cindyBalance()], [anthropicRoute]);
+    expect(withWallet.routing!.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(withWallet.quotaAlert).toBeUndefined();
+    expect(withWallet.headlineSecondary).not.toContain('Subscriptions are used up');
+    expect(withWallet.quotaVerdict).toEqual({ text: 'Your Cindy balance still works.', level: 'normal', detail: 'anthropic resets in 1 hour', count: '3 accounts' });
+    const flat = buildMenubarView(input(allBlocked));
+    expect(flat.quotaAlert).toBeUndefined();
+    expect(flat.headlinePrimary).not.toContain('Everything is used up');
+    expect(flat.headlineAlert).toBe(false);
+  });
+
+  it('omits cycleFill for non-throttled weekly resets regardless of reset distance', () => {
+    const distantWeekly = [
+      pooled('anthropic', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 5×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 1 * DAY, windowMinutes: 10_080 }],
+      }),
+    ];
+    const distantRouting = routed(distantWeekly, [anthropicRoute]).routing!;
+    expect(distantRouting.nodes['m:auto:anthropic'].cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      when: '1d',
+      whenLevel: 'normal',
+    });
+    expect(distantRouting.nodes['m:auto:anthropic'].cell.cycleFill).toBeUndefined();
+    expect(distantRouting.nodes[distantRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
+
+    const imminentWeekly = [
+      pooled('anthropic', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 5×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 10_080 }],
+      }),
+    ];
+    const imminentRouting = routed(imminentWeekly, [anthropicRoute]).routing!;
+    expect(imminentRouting.scopes[0]!.quotaAlert?.badge).toBe('Everything is used up');
+    // Weekly resets (even within 5h) are not 5h rate-limits: keep bars clean without cycleFill.
+    expect(imminentRouting.nodes['m:auto:anthropic'].cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      when: '3h',
+      whenLevel: 'normal',
+    });
+    expect(imminentRouting.nodes['m:auto:anthropic'].cell.cycleFill).toBeUndefined();
+    expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      when: '3h',
+    });
+    expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell.cycleFill).toBeUndefined();
+    expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
+  });
+});
+
+// All models tab (owner request 2026-12-06; docs/design-rules/macos-menu-bar-quota.md「两个页签」).
+// 测试价值
+// - 生产入口与可观察结果：buildMenubarView 的 `routing.allModels`（原生面板据此多画「所有模型」页签）、
+//   `routing.defaultScope`、`quotaVerdict` 与 `sourceGroups`／`groupId`（页签里的结论行与合并来源行）。
+// - 规则依据：上述设计规则——只有「供应商」页把账号合起来、漏掉或按更少模型读数时才出页签；两边一样时
+//   面板与现在一致，不下发结论与合并行；结论与合并行沿用 2026-12-02 账号行设计（PR #14974）。
+// - 现有覆盖缺口：PR #15360 删除了结论与合并行及其用例，此前没有用例判断两种视图是否相同。
+// - 最小失败输入：一个合并供应商（不同）、两个各自独立的账号加一条路由（相同）、七个账号（合并行）。
+// - tier：unit（纯函数，无 I/O）。
+describe('buildMenubarView All models tab', () => {
+  const member = (providerId: string): MenubarRouteMemberInput => ({ providerId, name: providerId, logoSvg: '' });
+  /** A merged provider over every subscription: the Providers scope folds them, so the tab is offered. */
+  const tabbed = (sources: MenubarSourceInput[], settings: Partial<MenubarSettings> = {}) => buildMenubarView({
+    ...input(sources, { settings }),
+    routes: [{ kind: 'merged', id: 'team', name: 'Team', members: sources.flatMap((source) => source.kind === 'subscription' ? [member(source.providerId)] : []) }],
+  });
+  const daily: MenubarRouteInput = { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+    { model: { id: 'gpt-6-astra', name: 'GPT-6 Astra' }, name: 'OpenAI', logoSvg: '', members: [member('codex-alpha')] },
+  ] };
+
+  it('offers the tab after the scopes when Providers folds accounts, and opens on it when it was picked last', () => {
+    const view = tabbed([codex('alpha', 80), codex('beta', 20)]);
+    expect(view.routing).toMatchObject({ defaultScope: 'merged', allModels: { label: 'All models' } });
+    expect(view.routing!.scopes.map((scope) => scope.id)).toEqual(['merged']);
+    expect(view.quotaVerdict).toEqual({ text: 'alpha is running low', level: 'warn', detail: null, count: '2 accounts' });
+    expect(view.sources.map((cell) => cell.id)).toEqual(['alpha', 'beta']);
+    expect(tabbed([codex('alpha', 80), codex('beta', 20)], { routingScope: 'all' }).routing!.defaultScope).toBe('all');
+    const team: MenubarRouteInput = { kind: 'merged', id: 'team', name: 'Team', members: [member('codex-alpha'), member('codex-beta')] };
+    expect(buildMenubarView({ ...input([codex('alpha', 80), codex('beta', 20)], { locale: 'zh-CN' }), routes: [team] }).routing!.allModels)
+      .toEqual({ label: '所有模型' });
+  });
+
+  it('keeps one view when every Providers tube is one account read the same way', () => {
+    const same = buildMenubarView({ ...input([codex('alpha', 80), codex('beta', 20)], { settings: { routingScope: 'all' } }), routes: [daily] });
+    expect(same.routing!.scopes.map((scope) => scope.id)).toEqual(['accounts', 'routes']);
+    expect(same.routing!.allModels).toBeUndefined();
+    // A saved All models choice falls back to the first scope while the tab is not offered, and is
+    // kept (owner request, 2026-12-06): once the views differ again the panel opens on All models.
+    expect(same.routing!.defaultScope).toBe('accounts');
+    expect(same.settings.routingScope).toBe('all');
+    expect(tabbed([codex('alpha', 80), codex('beta', 20)], same.settings).routing!.defaultScope).toBe('all');
+    expect(same.quotaVerdict).toBeUndefined();
+    expect(same.sourceGroups).toBeUndefined();
+    // Without routing the flat view is the only view, as before.
+    expect(buildMenubarView(input([codex('alpha', 80), codex('beta', 20)])).quotaVerdict).toBeUndefined();
+    // A pool of one provider's accounts reads as one tube on Providers: the tab is back.
+    const pooled = (id: string, usedPercent: number) => codex(id, usedPercent, { providerId: 'openai', pooled: true });
+    const pool = buildMenubarView({ ...input([pooled('openai', 80), pooled('openai:account:b', 20), codex('alpha', 10)]), routes: [daily] });
+    expect(pool.routing!.scopes[0]!.nodeIds).toEqual(['p:openai', 'a:alpha']);
+    expect(pool.routing!.allModels).toEqual({ label: 'All models' });
+  });
+
+  it.each([0, 30])('compares actual Antigravity resets when percentage and countdown labels match (%s minutes apart)', (resetMinutes) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const geminiReset = NOW + 3 * DAY;
+    const claudeReset = geminiReset + resetMinutes * 60_000;
+    const engine = codex(providerId, 0, {
+      providerId, family: 'plugin', brand: 'Antigravity', focusModels: [{ id: 'claude-opus-4-6' }],
+      windows: [
+        { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 77, resetsAtMs: geminiReset, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Claude and GPT models', models: ['claude-opus-4-6'], usedPercent: 77, resetsAtMs: claudeReset, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([engine]));
+    expect(view.sources[0]).toMatchObject({ value: '23', when: '3d', resetsAtMs: claudeReset });
+    expect(view.routing!.nodes['a:' + providerId].cell).toMatchObject({ value: '23', when: '3d', resetsAtMs: geminiReset });
+    expect(view.routing!.allModels).toEqual(resetMinutes ? { label: 'All models' } : undefined);
+  });
+
+  // Rule: same document, verdict line (2026-12-02 design): low and used-up accounts are named or
+  // counted; credits, an account's own balance and an unreachable computer's reading never read as
+  // used up; with only the Cindy balance left the subscriptions are; the reset named when nothing is
+  // left is one usable from here. Minimal failing inputs below (PR #14974 cases with two or more
+  // accounts, since one account is never folded and never offers the tab).
+  it.each([
+    { name: 'several low', sources: () => [codex('alpha', 95), codex('beta', 80), codex('gamma', 20)], verdict: { text: '2 accounts are low on quota', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], verdict: { text: 'alpha resets in 3 days', level: 'error', detail: null, count: '2 accounts' } },
+    { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], verdict: { text: 'alpha is used up', level: 'error', detail: null, count: '2 accounts' } },
+    { name: 'several used up', sources: () => [codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], verdict: { text: '2 accounts are used up', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'all fine', sources: () => [codex('alpha', 69), codex('beta', 20)], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'credits in reserve', sources: () => [codex('alpha', 100, { credits: 500 }), codex('beta', 20)], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'offline reading', sources: () => [codex('alpha', 20), codex('beta', 100, { lastSeenAtMs: NOW - HOUR })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'balance only', sources: () => [codex('alpha', 100), codex('beta', 100), cindyBalance()], verdict: { text: 'Subscriptions are used up', level: 'error', detail: 'Your Cindy balance still works.', count: '3 accounts' } },
+    { name: 'nothing left, soonest reset on an unreachable computer', sources: () => [codex('alpha', 100), codex('beta', 100, { lastSeenAtMs: NOW - HOUR, windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 }] })], verdict: { text: 'Everything is used up', level: 'error', detail: 'alpha resets in 3 days.', count: '2 accounts' } },
+    // Independent review: only display-only Bailian accounts read "Nothing with a quota yet" above rows showing 70%.
+    { name: 'display-only accounts', sources: () => ['a', 'b'].map((id) => codex(id, 30, { family: 'bailian-personal', brand: 'Bailian Token Plan' })), verdict: { text: 'Bailian Token Plan', level: 'normal', detail: null, count: null } },
+    { name: 'display-only Coding Plans', sources: () => ['coding-a', 'coding-b'].map((id) => codex(id, 100, { family: 'bailian-coding', brand: 'Bailian Coding Plan' })), verdict: { text: 'Bailian Coding Plan', level: 'normal', detail: null, count: null } },
+    { name: 'healthy account with display-only exhausted Coding Plan', sources: () => [codex('alpha', 20), codex('coding', 100, { family: 'bailian-coding', brand: 'Bailian Coding Plan' })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+  ])('opens the All models list with a verdict: $name', ({ sources, verdict }) => {
+    expect(tabbed(sources()).quotaVerdict).toEqual(verdict);
+  });
+
+  // Rule: same document, pooled rows (above six measured accounts a provider with three or more
+  // shares one row; past two low accounts one line sums them up with the first reset; an
+  // unreachable computer's reading keeps its own row).
+  it('pools a provider into one row only once the list is long', () => {
+    const claude = (id: string, usedPercent: number) =>
+      codex(id, usedPercent, { family: 'claude', brand: 'Claude', providerId: `claude-${id}`, logoSvg: familyLogo('claude') });
+    const soon = { windows: [{ kind: 'week' as const, usedPercent: 95, resetsAtMs: NOW + 45 * 60_000, windowMinutes: 10_080 }] };
+    const six = tabbed([codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10), claude('e', 10), claude('f', 10)]);
+    expect(six.sourceGroups).toBeUndefined();
+    expect(six.sources.some((cell) => cell.groupId)).toBe(false);
+
+    const seven = tabbed([cindyBalance(), codex('a', 10), codex('b', 75), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 85)]);
+    expect(seven.sourceGroups).toEqual([expect.objectContaining({
+      id: 'pool:codex:Codex', name: 'Codex', summary: { text: '3 low on quota · first reset', when: '45m', level: 'error' },
+      fill: expect.closeTo(0.35, 5), level: 'normal',
+    })]);
+    expect(seven.sources.map((cell) => [cell.id, cell.groupId ?? null, cell.low ?? false])).toEqual([
+      ['cindy', null, false], ['a', 'pool:codex:Codex', false], ['b', 'pool:codex:Codex', true], ['c', 'pool:codex:Codex', true],
+      ['d', 'pool:codex:Codex', true], ['e', null, false], ['f', null, true],
+    ]);
+    expect(seven.quotaVerdict).toMatchObject({ text: '4 accounts are low on quota', count: '7 accounts' });
+    // Fifteen accounts at exactly 10% left average a hair above 10 in floating point; the pool still reads red.
+    expect(tabbed(Array.from({ length: 15 }, (_, i) => codex(`p${i}`, 90))).sourceGroups?.[0]).toMatchObject({ level: 'error' });
+
+    const offline = tabbed([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10, { lastSeenAtMs: NOW - HOUR }), claude('e', 10), claude('f', 10)]);
+    expect(offline.sources.map((cell) => [cell.id, cell.groupId ?? null])).toEqual([
+      ['cindy', null], ['a', 'pool:codex:Codex'], ['b', 'pool:codex:Codex'], ['c', 'pool:codex:Codex'], ['d', null], ['e', null], ['f', null],
+    ]);
+  });
+
+  it('previews the first 5h unlock on a collapsed bar only when every member is blocked at 0%', () => {
+    const throttled = (id: string, usedPercent: number, resetHours: number, credits: number | null = null) => codex(id, usedPercent, {
+      credits,
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + resetHours * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    // When any member is still healthy, the collapsed bar stays clean (no cycleFill).
+    const healthy = Array.from({ length: 7 }, (_, index) => codex(`healthy-${index}`, 50));
+    const partialGroup = tabbed([
+      throttled('reserve', 10, 0.5, 500), throttled('next-a', 20, 1),
+      throttled('next-b', 40, 1), throttled('later', 10, 2), ...healthy,
+    ]).sourceGroups?.[0];
+    expect(partialGroup).toMatchObject({ fill: expect.closeTo(3.5 / 11, 6) });
+    expect(partialGroup?.cycleFill).toBeUndefined();
+
+    // When all eleven members are 5h-blocked at 0%, preview the earliest unlock wave.
+    const allBlockedLater = Array.from({ length: 8 }, (_, index) => throttled(`later-${index}`, 10, 2));
+    const allBlockedGroup = tabbed([
+      throttled('reserve', 10, 0.5, 500), throttled('next-a', 20, 1),
+      throttled('next-b', 40, 1), ...allBlockedLater,
+    ]).sourceGroups?.[0];
+    expect(allBlockedGroup).toMatchObject({ fill: 0, cycleFill: expect.closeTo(1.4 / 11, 6) });
+
+    const distant = tabbed(Array.from({ length: 11 }, (_, index) => codex(`distant-${index}`, 50))).sourceGroups?.[0];
+    expect(distant).toMatchObject({ fill: 0.5 });
+    expect(distant?.cycleFill).toBeUndefined();
   });
 });

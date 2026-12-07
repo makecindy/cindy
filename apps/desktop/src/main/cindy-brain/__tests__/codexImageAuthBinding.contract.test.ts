@@ -21,10 +21,10 @@ describe("codexImageAuthBinding", () => {
     expect(bootstrap).toContain("from './maker-host/anthropic-responses-bridge-host.js';");
     expect(bootstrap).toContain('getChatgptBridgeAuth,');
     expect(bootstrap).toContain('invalidateChatgptBridgeAuth,');
-    expect(bootstrap.indexOf('setCodexImageAuthBinding({')).toBeGreaterThan(-1);
-    expect(bootstrap.indexOf('setCodexImageAuthBinding({')).toBeLessThan(
-      bootstrap.indexOf('registerGhostIpc();'),
-    );
+    const authBinding = bootstrap.indexOf('setCodexImageAuthBinding({');
+    const ghostIpcRegistration = bootstrap.search(/^[ \t]*registerGhostIpc\(/m);
+    expect(authBinding).toBeGreaterThan(-1);
+    expect(ghostIpcRegistration).toBeGreaterThan(authBinding);
     expect(brain).not.toMatch(
       /import\(\s*['"]\.\.\/maker-host\/anthropic-responses-bridge-host\.js['"]\s*\)/,
     );

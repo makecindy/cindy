@@ -7269,6 +7269,159 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  // Unit, 12-06 incident: continuous valid relay traffic masked the missing
+  // pong. Use the real client with a fake socket and a fixed heartbeat clock.
+  it.each([30_000, undefined])('checks overdue pongs independently of other traffic (timeout=%s)', async pongTimeoutMs => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    const h = makeHarness({
+      timing: { pingIntervalMs: 15_000, pongTimeoutMs },
+      logger: { debug() {}, info() {}, warn, error() {} },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const first = h.current();
+      first.ack();
+      const activity = setInterval(() => {
+        first.push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' } });
+      }, 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(first.terminated).toBe(false);
+        expect(first.sent.filter(frame => frame.kind === 'ping')).toHaveLength(2);
+        const pending = pongTimeoutMs === undefined ? null
+          : expect(h.client.invoke('dev-b', { channel: 'maker:send', args: ['fixture'] }))
+            .rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: true });
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        if (pongTimeoutMs === undefined) {
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(first.terminated).toBe(false);
+          expect(h.sockets).toHaveLength(1);
+        } else {
+          expect(first.terminated).toBe(true);
+          expect(h.sockets).toHaveLength(1);
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('heartbeat slow'));
+          await vi.advanceTimersByTimeAsync(5);
+          expect(h.sockets).toHaveLength(2);
+          h.current().ack();
+          expect(h.current().sent.filter(frame => frame.kind === 'invoke')).toHaveLength(0);
+          first.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+          first.emit('close', 1006);
+          expect(h.client.getStatus()).toBe('online');
+          expect(h.client.getRelayRttMs()).toBeNull();
+        }
+      } finally { clearInterval(activity); }
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: two pings can overlap on a healthy weak link. In-order replies
+  // just under the deadline must advance it to the next ping.
+  it('keeps the socket when each overlapping pong arrives within its deadline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(44_999);
+      for (let i = 0; i < 4; i++) {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+        expect(h.client.getRelayRttMs()).toBe(29_999);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(ws.terminated).toBe(false);
+      }
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: prolonged loss on replacement sockets must not produce a reconnect
+  // storm. Drive the online-time floor, cap, and subsequent healthy reset.
+  it('lengthens the slow-pong online floor and resets after ten healthy minutes', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    const expectSlowReconnect = async (onlineMs: number) => {
+      const ws = h.current();
+      ws.ack();
+      const activity = setInterval(() => ws.push({
+        v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' },
+      }), 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(onlineMs - 1);
+        expect(ws.terminated).toBe(false);
+        expect(h.client.getStatus()).toBe('online');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ws.terminated).toBe(true);
+        await vi.advanceTimersByTimeAsync(5);
+        expect(h.current()).not.toBe(ws);
+      } finally { clearInterval(activity); }
+    };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      for (const onlineMs of [45_000, 45_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]) {
+        await expectSlowReconnect(onlineMs);
+      }
+      const healthy = h.current();
+      const write = healthy.send.bind(healthy);
+      healthy.send = data => {
+        write(data);
+        if (healthy.sent.at(-1)?.kind === 'ping') healthy.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      };
+      healthy.ack();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(healthy.terminated).toBe(false);
+      healthy.send = write;
+      const activity = setInterval(() => healthy.push({
+        v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' },
+      }), 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(healthy.terminated).toBe(true);
+        await vi.advanceTimersByTimeAsync(5);
+      } finally { clearInterval(activity); }
+      await expectSlowReconnect(45_000);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: sleep interrupts an unanswered ping. Neither its deadline nor an
+  // old socket callback may age or acknowledge the resumed socket's ping.
+  it('starts fresh pong deadlines after system sleep', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const asleep = h.current();
+      asleep.ack();
+      await vi.advanceTimersByTimeAsync(40_000);
+      h.client.suspendConnectionsForSystemSleep();
+      expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
+      vi.setSystemTime(Date.now() + 3600_000);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(h.sockets).toHaveLength(1);
+
+      h.client.restartConnections('system-resume');
+      await vi.advanceTimersByTimeAsync(0);
+      const awake = h.current();
+      awake.ack();
+      await vi.advanceTimersByTimeAsync(15_000);
+      asleep.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(h.client.getRelayRttMs()).toBeNull();
+      expect(awake.terminated).toBe(false);
+      awake.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(29_999);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(awake.terminated).toBe(false);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it.each([1, 9, 11, 19])('last valid frame at %sms receives the full heartbeat idle budget', async (offset) => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 10, pongMissLimit: 1 } });
@@ -10323,6 +10476,95 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     const before = handled.length;
     await expect(call()).resolves.toEqual({ ok: true, result: rows });
     expect(handled.slice(before).map((env) => (env.payload as InvokePayload).transfer?.ifNoneMatch === undefined)).toEqual([false, true]);
+
+    offHost();
+    host.stop();
+    controller.stop();
+  }, 10_000);
+
+  it('retains historyViewDelta bases and messageReuse bodies across stop({ retainResultCache: true }) and clears them on full stop()', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const versionA = 'a'.repeat(64);
+    const seenHistoryBases: Array<string | undefined> = [];
+    const seenKnownBodies: Array<Array<[string, string]>> = [];
+    const offHost = host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        const payload = env.payload as InvokePayload;
+        const opts = (payload.args?.[1] ?? {}) as {
+          historyDelta?: { version: number; base?: string };
+          messageBodies?: { version: number; known?: Array<[string, string]> };
+        };
+        if (payload.channel === 'local-db:messages:view') {
+          seenHistoryBases.push(opts.historyDelta?.base);
+          host.sendInvokeResult(env.src, env.id, {
+            ok: true,
+            result: {
+              version: 1,
+              items: opts.historyDelta?.base === 'tok-1'
+                ? [{ type: 'same', from: 0, count: 1 }]
+                : [{ type: 'messages', key: 'm1', messages: [{ id: 'm1', role: 'assistant', content: 'hi', remoteBodyVersion: versionA }] }],
+              hasMore: false,
+              nextCursor: null,
+              historyDelta: { version: 1, token: 'tok-1', ...(opts.historyDelta?.base === 'tok-1' ? { base: 'tok-1' } : {}) },
+            },
+          });
+        } else if (payload.channel === 'local-db:messages:list') {
+          seenKnownBodies.push(opts.messageBodies?.known ?? []);
+          host.sendInvokeResult(env.src, env.id, {
+            ok: true,
+            result: [{ id: 'm1', role: 'assistant', content: 'hi', remoteBodyVersion: versionA }],
+          });
+        }
+      }
+    });
+    host.start();
+    controller.start();
+    await relay.settleUntil(() => host.getStatus() === 'online' && controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+
+    const invokeView = async () => {
+      const pending = controller.invoke('desktop', { channel: 'local-db:messages:view', args: ['s1', { lazyDetails: true }] }, 1_000);
+      await relay.settle();
+      return pending;
+    };
+    const invokeList = async () => {
+      const pending = controller.invoke('desktop', { channel: 'local-db:messages:list', args: ['s1', {}] }, 1_000);
+      await relay.settle();
+      return pending;
+    };
+
+    await expect(invokeView()).resolves.toMatchObject({ ok: true });
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+
+    // Temporary background stop retains both historyViewDelta base and messageReuse known bodies.
+    controller.stop({ retainResultCache: true });
+    controller.start();
+    await relay.settleUntil(() => controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+
+    await expect(invokeView()).resolves.toMatchObject({
+      ok: true,
+      result: { items: [{ type: 'messages', key: 'm1', messages: [{ id: 'm1', content: 'hi' }] }] },
+    });
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+    expect(seenHistoryBases).toEqual([undefined, 'tok-1']);
+    expect(seenKnownBodies[1]).toEqual([['m1', versionA]]);
+
+    // Full stop (logout / account switch) clears both caches.
+    controller.stop();
+    controller.start();
+    await relay.settleUntil(() => controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+    // Call list before view so view's full response doesn't repopulate messageReuse beforehand.
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+    await expect(invokeView()).resolves.toMatchObject({ ok: true });
+    expect(seenKnownBodies[2]).toEqual([]);
+    expect(seenHistoryBases[2]).toBeUndefined();
 
     offHost();
     host.stop();

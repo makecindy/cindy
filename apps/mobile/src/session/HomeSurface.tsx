@@ -73,7 +73,7 @@ import {
 import { Text } from '@/components/AppText';
 import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type DeviceView, type PresenceSnapshot, type SharedTaskHostState } from '@cindy/device-link';
 import { useSharedTasks } from '@/device-link/useSharedTasks';
-import { splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
+import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
 import {
   Archive,
   ArchiveRestore,
@@ -111,6 +111,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -127,7 +128,11 @@ import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
-import { resolveHomeAvatarConnection } from './homeAvatarConnection';
+import {
+  resolveHomeAvatarConnection,
+  resolveHomeAvatarNoticeState,
+  type AvatarConnection,
+} from './homeAvatarConnection';
 import { TEAMMATE_COLLECTION_ID } from '@/session/useTeammateRoster';
 import { AccountSwitcherSheet } from '@/session/AccountSwitcherSheet';
 import { HomeChromeFrost } from '@/session/HomeChromeFrost';
@@ -138,7 +143,7 @@ import { sessionPaneLayout } from './sessionPaneLayout';
 import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
-import { HomeProjectMachineLabel } from '@/session/HomeProjectMachineLabel';
+import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
 import { buildHomeProjectMachineIdentities, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import {
@@ -176,6 +181,7 @@ import {
   type HomeTeammateFilter,
 } from '@/session/homeDisplaySettings';
 import { applyHomeContentFilters, filterSharedHomeRows } from '@/session/homeContentFilters';
+import { publishHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import {
   HomeRowDisplayContext,
   HomeSessionInfoMeta,
@@ -231,7 +237,7 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { ConnectionRecoveryProgress, ConnectionRejoinButton } from '@/components/ConnectionBanner';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { ConnectionNoticeOverlay, useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
-import { resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
+import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -383,6 +389,7 @@ import { createScheduleIndexDeferRegistry } from '@/session/scheduleIndexDefer';
 import {
   latestMobileSessionRow,
   resolveMobileCollapsedGroupStatus,
+  resolveMobileSessionRowRightSlots,
   resolveMobileSessionRowStatus,
 } from '@/session/sessionRightStatus';
 import { SessionRightSpinner } from '@/session/SessionRightSpinner';
@@ -625,6 +632,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // The task mirror also feeds navigation while the teammate pane is visible.
   // Only read/sync work stays active; native headers and list presentation remain pane-scoped.
   const screenFocused = routeFocused;
+  const network = useLocalNetworkStatus();
   const screenFocusedRef = useRef(screenFocused);
   screenFocusedRef.current = screenFocused;
   const styles = useHomeStyles();
@@ -679,12 +687,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 首页列表持久缓存按账号键控(401 掉线换号不串数据);首页仅登录后可达,user 理应非空。
   const homeCacheUserId = user?.id ?? '';
   const {
+    availabilityVersion,
     connectionEpoch,
     connectionIssue,
     getConnectionState,
     getDeviceConnections,
     getPresenceAvailability,
     invoke,
+    lastPresenceBatch,
     lastPresenceSnapshot,
     presenceVersion,
     recoveringDeviceIds,
@@ -694,6 +704,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     subscribe,
     unsubscribe,
   } = useDeviceLink();
+  const availabilityPresenceVersion = availabilityVersion ?? presenceVersion;
   const revokedDevices = useRevokedDevices();
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
@@ -776,6 +787,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const presenceFreshnessRef = useRef(createPresenceFreshnessTracker());
   // 最近一次已登记 freshness 的快照对象:presence effect 因其它依赖变化重跑时,旧快照不能再算「新」。
   const lastPresenceSnapshotProcessedRef = useRef<PresenceSnapshot | null>(null);
+  const lastPresenceBatchProcessedRef = useRef<readonly PresenceSnapshot[] | null>(null);
   // loadHome 完成时刻的 ref 镜像:首页列表缓存的种入回调用它判断「fresh 是否已先到」,
   // 避免极端竞态下(AsyncStorage 比整轮 loadHome 还慢)用缓存复活已被 removeDevice 清掉的 shard。
   const lastSyncedAtRef = useRef<number | null>(null);
@@ -792,11 +804,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [homeViewPreferencesHydrated, setHomeViewPreferencesHydrated] = useState(restoredView);
   const [refreshing, setRefreshing] = useState(false);
   const [homeAppActive, setHomeAppActive] = useState(AppState.currentState === 'active');
+  const [homeAppBackgrounded, setHomeAppBackgrounded] = useState(AppState.currentState === 'background');
   const displayOrderScopeRef = useRef('');
   const [displayOrderSeed, setDisplayOrderSeed] = useState<HomeDisplayOrder | null>(null);
   const [displayOrderRevision, setDisplayOrderRevision] = useRetainedHomeState(viewSession, 'displayOrderRevision', 0);
   const resetDisplayOrder = useCallback(() => setDisplayOrderRevision(value => value + 1), [setDisplayOrderRevision]);
   const [error, setError] = useState<HomeConnectionError>(null);
+  const [homeDirectoryRetryAttempt, setHomeDirectoryRetryAttempt] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const clearDirectoryBudget = useCallback(() => {
     const budget = directoryBudgetRef.current;
@@ -1058,6 +1072,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [rawDeviceConnectionStates, unresponsiveDevices]);
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
+  const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
+  const ownedSharedSessions = useMemo(() => indexOwnedSharedHomeSessions(ownedSharedTasks), [ownedSharedTasks]);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
+    publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
+      ownedSharedSessions,
+    });
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions]);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   // Clear the entire account-owned Home projection before paint. The generation ref is already
@@ -1080,6 +1102,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     scheduleEventVersionsRef.current.clear();
     presenceFreshnessRef.current = createPresenceFreshnessTracker();
     lastPresenceSnapshotProcessedRef.current = null;
+    lastPresenceBatchProcessedRef.current = null;
     lastSyncedAtRef.current = null;
     restoredSelectionUnvalidatedRef.current = false;
     retryingDeviceIdsRef.current.clear();
@@ -1100,6 +1123,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setDisplayOrderSeed(null);
     setRefreshing(false);
     setError(null);
+    setHomeDirectoryRetryAttempt(0);
     setLastSyncedAt(null);
     setDeviceConnectionStates({});
     setScheduleIndex(new Map());
@@ -1755,9 +1779,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           return readDeviceList({ fresh: true });
         },
         { maxAttempts: 3 },
-      );
+      ).catch((failure) => {
+        if (homeAccountGenerationRef.current === accountGenerationAtStart && rosterVersionRef.current === rosterVersionAtStart) {
+          const retryable = isOptimisticConnectionError(formatRemoteError(failure));
+          setHomeDirectoryRetryAttempt((attempt) => retryable ? attempt + 1 : 0);
+        }
+        throw failure;
+      });
       if (homeAccountGenerationRef.current !== accountGenerationAtStart) return;
       if (rosterVersionRef.current !== rosterVersionAtStart) return;
+      setHomeDirectoryRetryAttempt(0);
       if (!screenFocusedRef.current) return;
       const now = Date.now();
       const staleDirectory = res.stale === true;
@@ -2240,6 +2271,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     void loadHome({ visible: false });
   }, [deviceIdentityCacheReady, homeListCacheHydrated, homeViewPreferencesHydrated, loadHome, requestHomeFullReload]);
 
+  const shouldRetryHomeDirectory = screenFocused && active && homeAppActive && status === 'online'
+    && network !== 'unavailable' && !isBlockingConnectionIssue(connectionIssue)
+    && homeDirectoryRetryAttempt > 0;
+  useEffect(() => {
+    if (!shouldRetryHomeDirectory) return;
+    const retry = setTimeout(() => {
+      if (!screenFocusedRef.current || AppState.currentState !== 'active' || syncInFlightRef.current) return;
+      startSilentHomeSync();
+    }, 15_000 * 2 ** Math.min(homeDirectoryRetryAttempt - 1, 2));
+    return () => clearTimeout(retry);
+  }, [homeDirectoryRetryAttempt, shouldRetryHomeDirectory, startSilentHomeSync]);
+
   useEffect(() => {
     if (!screenFocused) homeBlurredAtRef.current = Date.now();
   }, [screenFocused]);
@@ -2320,6 +2363,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // foreground and manual refresh remain the legitimate triggers.
   useEffect(() => {
     if (rosterVersion === 0) return;
+    setHomeDirectoryRetryAttempt(0);
     devicesRef.current = [];
     setDevices([]);
     setDirectoryAuthoritative(false);
@@ -2344,6 +2388,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     startSilentHomeSync();
     const subscription = AppState.addEventListener('change', (nextState) => {
       setHomeAppActive(nextState === 'active');
+      setHomeAppBackgrounded(nextState === 'background');
       // 退后台后连接会在宽限期后停掉，期间的推送无从补齐：回前台一律按需重拉。
       if (nextState === 'background') homeListFreshnessRef.current.invalidateAll();
       if (nextState === 'active') startSilentHomeSync();
@@ -2383,28 +2428,49 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // a device roster must not synthesize a single-device list or write identity cache from
     // ambient presence snapshots; they fetch the authoritative roster on first focus.
     if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
-    if (lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot) {
+    const snapshots = lastPresenceBatch?.length ? lastPresenceBatch : [lastPresenceSnapshot];
+    const isFreshBatch = lastPresenceBatch?.length
+      ? lastPresenceBatchProcessedRef.current !== lastPresenceBatch
+      : lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot;
+    if (isFreshBatch) {
+      lastPresenceBatchProcessedRef.current = lastPresenceBatch?.length ? lastPresenceBatch : null;
       lastPresenceSnapshotProcessedRef.current = lastPresenceSnapshot;
       markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);
+      for (const snap of snapshots) {
+        if (snap.deviceId !== lastPresenceSnapshot.deviceId) {
+          markPresenceFresh(presenceFreshnessRef.current, snap.deviceId);
+        }
+      }
     }
-    const result = patchDeviceViewsWithPresence(
-      devicesRef.current,
-      lastPresenceSnapshot,
-      selfDeviceId,
-    );
-    const reconciled = reconcileDeviceViews(result.devices);
+    let nextDevices: readonly DeviceView[] = devicesRef.current;
+    let anyChanged = false;
+    const becameControllableDevices: DeviceView[] = [];
+    for (const snap of snapshots) {
+      const result = patchDeviceViewsWithPresence(
+        nextDevices,
+        snap,
+        selfDeviceId,
+      );
+      nextDevices = result.devices;
+      if (result.changed) anyChanged = true;
+      if (result.device && result.becameControllable) {
+        becameControllableDevices.push(result.device);
+      }
+    }
+    const reconciled = reconcileDeviceViews(nextDevices);
     devicesRef.current = reconciled.devices;
-    if (result.changed || reconciled.viewsChanged) setDevices(reconciled.devices);
-    const hydratedDevice = result.device
-      ? reconciled.devices.find((device) => device.deviceId === result.device?.deviceId) ?? result.device
-      : null;
-    if (!hydratedDevice || !result.becameControllable || !isCurrentHomeSyncTarget(hydratedDevice.deviceId)) return;
-    void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
-      if (hydrateResult.superseded) return;
-      if (hydrateResult.failure) setError(hydrateResult.failure);
-      else setError(null);
-    });
-  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
+    if (anyChanged || reconciled.viewsChanged) setDevices(reconciled.devices);
+    for (const candidate of becameControllableDevices) {
+      const hydratedDevice =
+        reconciled.devices.find((device) => device.deviceId === candidate.deviceId) ?? candidate;
+      if (!isCurrentHomeSyncTarget(hydratedDevice.deviceId)) continue;
+      void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
+        if (hydrateResult.superseded) return;
+        if (hydrateResult.failure) setError(hydrateResult.failure);
+        else setError(null);
+      });
+    }
+  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceBatch, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
 
   // Auto-heal revoked access: a host only signals a re-grant by accepting a fresh request, so on
   // every (re)connect silently re-probe each revoked device. The one-row invoke clears the
@@ -2985,26 +3051,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => buildHomeProjectMachineIdentities(home, {
       getPresenceAvailability, unresponsiveDevices, revokedDevices,
     }, groupByDevice),
-    // Presence is read through a stable getter; its version/connection epoch must
-    // refresh icons even when the page-local device list has not changed.
-    [home, groupByDevice, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
+    // Presence is read through a stable getter; availability version / connection epoch must
+    // refresh icons without rebuilding on relay/direct route-only presenceVersion ticks.
+    [home, groupByDevice, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
   );
   const disconnectedDeviceIds = useMemo(() => {
     const ids = new Set<string>();
     for (const device of visibleDevices) {
       const id = device.deviceId;
-      const available = getPresenceAvailability(id);
-      if (
-        available === false
-        || (!device.online && available !== true)
-        || unresponsiveDevices.has(id)
-        || revokedDevices.has(id)
-      ) {
+      if (revokedDevices.has(id)) {
+        ids.add(id);
+        continue;
+      }
+      if (network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false) {
         ids.add(id);
       }
     }
     return ids;
-  }, [visibleDevices, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
+  }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -3287,27 +3351,35 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setRestoredDeviceName(null);
     void saveHomeViewPreferences({ selectedDevice: null });
   }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, selectedDeviceId]);
-  // 连接层失败原因比请求级 error 更根因:unstable 在 online 时也需保持可见。
-  const activeConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable' ? connectionIssue : null;
-  const network = useLocalNetworkStatus();
+  // 只有阻塞类连接 issue(登录失效/设备移出/版本不匹配/连接上限)展示浮窗；
+  // 手机自身断网、connecting/stopped 普通断线与 unstable/replaced 保持乐观静默。
+  const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
+    ? connectionIssue
+    : null;
   const networkUnavailable = network === 'unavailable';
-  const avatarConnection = useMemo(() => resolveHomeAvatarConnection(
+  const rawAvatarConnection = useMemo(() => resolveHomeAvatarConnection(
     networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState,
   ), [networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState, presenceVersion, connectionEpoch]);
+  const avatarNotice = resolveHomeAvatarNoticeState(
+    rawAvatarConnection, networkUnavailable, connectionIssue?.kind, homeAppBackgrounded,
+  );
+  const showAvatarDisconnected = useDelayedConnectionNotice(avatarNotice.active, avatarNotice.immediate);
+  const avatarConnection: AvatarConnection = showAvatarDisconnected ? rawAvatarConnection : 'connected';
+  const avatarRetryOnline = rawAvatarConnection === 'connected';
   const avatarValue = t(`deviceLink.avatarConnection.${avatarConnection}`);
   const avatarName = user?.name.trim() || user?.email;
   const avatarImage = user?.avatar;
   const homeMenuAvatarSize = Platform.OS === 'ios' ? 'regular' : 'compact';
   const menuAvatar = useMemo(() => homeCacheUserId ? {
     artwork: <HomeConnectionAvatar size={homeMenuAvatarSize} surface={Platform.OS === 'ios' ? 'glass' : 'plain'}
-      imageUrl={avatarImage} name={avatarName} connection={avatarConnection} visible={!chromeMenuOpen} />,
+      imageUrl={avatarImage} name={avatarName} connection={avatarConnection} retryOnline={avatarRetryOnline} visible={!chromeMenuOpen} />,
     value: avatarValue,
-  } : undefined, [homeCacheUserId, homeMenuAvatarSize, avatarImage, avatarName, avatarConnection, chromeMenuOpen, avatarValue]);
+  } : undefined, [homeCacheUserId, homeMenuAvatarSize, avatarImage, avatarName, avatarConnection, avatarRetryOnline, chromeMenuOpen, avatarValue]);
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
-  // Use this relay generation's authoritative presence; unknown stays neutral.
-  const selectedDeviceDisconnected = status === 'online'
+  // Use this relay generation's authoritative presence; unknown or phone-side outage stays neutral.
+  const selectedDeviceDisconnected = !networkUnavailable && status === 'online'
     && resolveHomeDeviceDisconnected(home.deviceFilters.map((device) => ({
       deviceId: device.deviceId,
       sessionCount: device.sessionCount,
@@ -3318,31 +3390,30 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     deviceDisconnected: selectedDeviceDisconnected,
     deviceUnresponsive: homeDeviceRecovery && homeDeviceUnresponsive,
   });
-  const showConnectionRow = networkUnavailable || selectedDeviceDisconnected || resolveConnectionBannerVisibility({
+  const showConnectionRow = !networkUnavailable && (selectedDeviceDisconnected || resolveConnectionBannerVisibility({
     offline: status !== 'online',
     connecting: status === 'connecting',
     offlineLongEnough: true,
     hasError: !!connectionError,
     hasIssue: activeConnectionIssue !== null,
-    hasUnstableIssue: activeConnectionIssue?.kind === 'unstable',
+    hasUnstableIssue: false,
     deviceUnresponsive: homeDeviceUnresponsive,
-  });
+  }));
   const showConnectionNotice = useDelayedConnectionNotice(showConnectionRow);
-  const quietSyncing = !showConnectionRow && (refreshing || homeRecoveringDeviceIds.size > 0 || status === 'connecting');
-  const showHomeSyncAction = !networkUnavailable && resolveConnectionBannerSyncActionVisibility({
+  const quietSyncing = !networkUnavailable && !showConnectionRow
+    && (refreshing || homeRecoveringDeviceIds.size > 0 || status === 'connecting');
+  const showHomeSyncAction = !networkUnavailable && !selectedDeviceDisconnected && resolveConnectionBannerSyncActionVisibility({
     online: status === 'online',
     hasActiveIssue: activeConnectionIssue !== null,
     deviceUnresponsive: homeDeviceRecovery,
     hasRequestError: connectionError !== null,
-    // loadHome has no outer retry after its bounded REST retries are exhausted.
     requestErrorAutoRecovering: false,
   });
-  const showHomeRecoveryProgress = !networkUnavailable && (!activeConnectionIssue
-    || activeConnectionIssue.kind === 'unstable' || activeConnectionIssue.kind === 'replaced')
+  const showHomeRecoveryProgress = !networkUnavailable && !selectedDeviceDisconnected && !activeConnectionIssue
     && (status === 'connecting' || homeDeviceRecovery);
   const connectionTone = networkUnavailable || activeConnectionIssue
     ? 'off'
-    : homeDeviceRecovery ? 'busy' : selectedDeviceDisconnected ? 'off' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
+    : selectedDeviceDisconnected ? 'off' : homeDeviceRecovery ? 'busy' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
@@ -3539,17 +3610,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     openNewSession(undefined, suggestion, taskSuggestionsDeviceId);
   }, [openNewSession, taskSuggestionsDeviceId]);
 
+  const logoutMountedRef = useRef(true);
+  useEffect(() => () => { logoutMountedRef.current = false; }, []);
+
   const logout = useCallback(async () => {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
       await auth.logout();
+      if (!logoutMountedRef.current) return;
       // Same landing as settings and the partner entries, without relying on the outer auth redirect.
+      dismissStackToRoot(router);
       router.replace('/login');
     } catch (error) {
-      Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      if (logoutMountedRef.current) {
+        Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      }
     } finally {
-      setLoggingOut(false);
+      if (logoutMountedRef.current) setLoggingOut(false);
     }
   }, [auth, loggingOut, router, t]);
 
@@ -4427,12 +4505,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     lastInboxPendingCountRef.current = inboxPendingCount;
   }, [inboxPendingCount]);
-  const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
+  const pluginCatalogTargetsRaw = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
       (!selectedDeviceId || selectedDeviceId === deviceId)
       ? [[deviceId, { deviceId, deviceName: deviceDisplayName(deviceId, session.deviceLinkDeviceName) }] as const] : [];
   })).values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId)), [homeSessions, selectedDeviceId]);
+  const pluginCatalogTargets = useStableValue(
+    pluginCatalogTargetsRaw,
+    (before, after) => before.length === after.length
+      && before.every((item, index) => item.deviceId === after[index]?.deviceId
+        && item.deviceName === after[index]?.deviceName),
+  );
   const homeListContent = (
     <HomeRowDisplayContext.Provider value={rowDisplay}>
     <HomeListViewportContext.Provider value={childViewport}>
@@ -4525,7 +4609,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             </View>
             <View style={[styles.sessionListContent, index === sharedRows.length - 1 && styles.sessionListContentNoDivider]}>
               <View style={styles.sessionTitleRow}>
-                <Text style={styles.sessionTitle} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
+                <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
               </View>
             </View>
           </Pressable>; })}</DisclosureItem>}
@@ -5062,7 +5146,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         accountAvatar={user && <View accessible accessibilityRole="image"
           accessibilityLabel={t('deviceLink.avatarConnection.label')} accessibilityValue={{ text: avatarValue }}>
           <HomeConnectionAvatar size="regular" imageUrl={avatarImage} name={avatarName}
-            connection={avatarConnection} visible={chromeMenuOpen} />
+            connection={avatarConnection} retryOnline={avatarRetryOnline} visible={chromeMenuOpen} />
         </View>}
         footer={chromeMenuOpen ? <DrawerUsage
           onOpen={() => {
@@ -5432,7 +5516,7 @@ function DeviceMenuModal({
               />
             ))}
             {deviceFilters.map((item) => {
-              const offline = Boolean(item.deviceId && (!item.available || disconnectedDeviceIds.has(item.deviceId)));
+              const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));
               return (
                 <DeviceMenuItem
                   dimmed={!canBrowseMobileHomeDevice(item)}
@@ -5966,6 +6050,7 @@ function ProjectRow({
       });
     return configureReorderDragPan(pan);
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
+  const hasProjectTrailingDecor = projectMuted || isHomeProjectMachineLabelVisible(machineIdentity);
   const header = (
     <Pressable
       accessibilityHint={reorderable ? t('devices.list.menu.projectOrderManualTip') : undefined}
@@ -6031,7 +6116,12 @@ function ProjectRow({
         )}
       </SessionStatusPulse>
       <View style={styles.projectLabel}>
-        <Text style={[styles.projectTitle, styles.projectFolderTitle]} numberOfLines={1}>{project.title}</Text>
+        <Text
+          style={[styles.projectTitle, hasProjectTrailingDecor && styles.projectFolderTitle]}
+          numberOfLines={1}
+        >
+          {project.title}
+        </Text>
         {projectMuted ? (
           <BellOff
             color={colors.textTertiary}
@@ -6568,8 +6658,10 @@ function HomeSessionRowInner({
   const attention = item.pendingInteractionCount > 0
     || (item.scheduleInfo?.unreadCount ?? 0) > 0
     || item.liveActivity?.attention === true;
-  // 右侧状态槽(替代时间位):与桌面侧栏同一套五档优先级与色表
+  // 右侧状态槽:与桌面侧栏同一套五档优先级与色表
   // (error 红 > awaiting TapTap 蓝 > running spinner > 完成未读绿 > 时间)。
+  // 双行列表 / 置顶卡片下沉到第二行预览右下角、不遮挡标题行任务信息(对齐桌面 SessionCard);
+  // 单行模式无第二行,留在标题行尾替代任务信息(对齐桌面 SessionItem)。
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
   const groupChevronVisible = !!group && !selectionMode;
@@ -6606,6 +6698,39 @@ function HomeSessionRowInner({
   // 零消息会话没有摘要。此时不要保留双行列表的空白第二行；仅开启自动化图标的定时任务
   // 仍占用右下状态槽，因此继续使用双行布局。置顶区已分组表达置顶，行内不再重复画图钉。
   const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);
+  const { showTitleMeta, statusRow } = resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine);
+  // 统一 18×18 定位槽(对齐桌面 size-4 槽的做法):点(10)与 spinner(15)
+  // 尺寸不同,裸放会导致两者横/纵中心不一致,先居中到同一槽再谈对齐。
+  // 槽在各自归属行常驻挂载:状态切换(开始运行、转圈 → 完成点等)时新指示轻微缩放淡入。
+  const rightStatusIndicator = (
+    <StatusSwap
+      statusKey={rightStatus === 'time' ? null : rightStatus}
+      style={[
+        styles.sessionRightStatusCell,
+        statusRow === 'preview' && pinnedView === 'card' && styles.pinnedCardTrailing,
+      ]}
+    >
+      {rightStatus === 'time' ? null : rightStatus === 'running' ? (
+        // 与桌面右槽完全同款:lucide Loader2/LoaderCircle 圆弧 + 1s 匀速旋转
+        // (对齐 Tailwind animate-spin),中性色 —— running 的橙色语义由行首
+        // vendor icon 呼吸表达。
+        <SessionRightSpinner testID={`home.sessionRightStatus.running.${item.session.id}`} />
+      ) : (
+        <View
+          accessibilityLabel={rightStatus === 'error' ? t('devices.list.a11y.taskError') : rightStatus === 'awaiting' ? t('devices.list.a11y.awaitingYou') : t('devices.list.a11y.doneUnread')}
+          accessibilityRole="image"
+          style={[styles.sessionRightDot, {
+            backgroundColor: rightStatus === 'error'
+              ? colors.statusError
+              : rightStatus === 'awaiting'
+                ? colors.statusAwaiting
+                : colors.statusDone,
+          }]}
+          testID={`home.sessionRightStatus.${rightStatus}.${item.session.id}`}
+        />
+      )}
+    </StatusSwap>
+  );
   const canOpenOptions = !selectionMode && !group && !!swipe && conversationSearchAllowsLocalWrites(item);
   const accessibilityActions = [
     ...(canMoveUp && onMoveDirection ? [{ name: 'moveUp', label: t('message.queue.moveUp') }] : []),
@@ -6739,7 +6864,7 @@ function HomeSessionRowInner({
           <View style={[styles.sessionTitleRow, groupChevronVisible && styles.sessionTitleRowGroupHit]}>
             <View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>
               <Text
-                style={styles.sessionTitle}
+                style={[styles.sessionTitle, !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
                 ellipsizeMode="tail"
                 numberOfLines={1}
                 testID={titleTestIDPrefix === 'deviceDetail.sessionRowTitle'
@@ -6844,35 +6969,13 @@ function HomeSessionRowInner({
             ) : rowIdentity.showTeammate && !group && followers[0] ? (
               <TaskFollowMark follower={followers[0]} testID={`home.sessionFollowMark.${item.session.id}`} />
             ) : null}
-            {rightStatus === 'time' ? (
-              // 任务信息(显示菜单勾选):时间 / PR / worktree / Token / 费用,按勾选顺序。
-              // 状态点 / spinner 优先占这一格,与桌面信息槽让位规则一致。
+            {showTitleMeta ? (
+              // 任务信息(显示菜单勾选):时间 / PR / Token / 费用,按勾选顺序。
+              // 双行列表 / 置顶卡片把状态指示器下沉到第二行右下角,第一行常显任务信息(对齐桌面 SessionCard);
+              // 单行模式无第二行,由状态点 / spinner 优先占这一格(对齐桌面 SessionItem)。
               <HomeSessionInfoMeta item={item} textStyle={styles.sessionTime} />
             ) : null}
-            {/* 统一 18×18 定位槽(对齐桌面 size-4 槽的做法):点(10)与 spinner(15)
-                尺寸不同,裸放会导致两者横/纵中心不一致,先居中到同一槽再谈对齐。
-                槽常驻挂载:状态切换(开始运行、转圈 → 完成点等)时新指示轻微缩放淡入。 */}
-            <StatusSwap statusKey={rightStatus === 'time' ? null : rightStatus} style={styles.sessionRightStatusCell}>
-              {rightStatus === 'time' ? null : rightStatus === 'running' ? (
-                // 与桌面右槽完全同款:lucide Loader2/LoaderCircle 圆弧 + 1s 匀速旋转
-                // (对齐 Tailwind animate-spin),中性色 —— running 的橙色语义由行首
-                // vendor icon 呼吸表达。
-                <SessionRightSpinner testID={`home.sessionRightStatus.running.${item.session.id}`} />
-              ) : (
-                <View
-                  accessibilityLabel={rightStatus === 'error' ? t('devices.list.a11y.taskError') : rightStatus === 'awaiting' ? t('devices.list.a11y.awaitingYou') : t('devices.list.a11y.doneUnread')}
-                  accessibilityRole="image"
-                  style={[styles.sessionRightDot, {
-                    backgroundColor: rightStatus === 'error'
-                      ? colors.statusError
-                      : rightStatus === 'awaiting'
-                        ? colors.statusAwaiting
-                        : colors.statusDone,
-                  }]}
-                  testID={`home.sessionRightStatus.${rightStatus}.${item.session.id}`}
-                />
-              )}
-            </StatusSwap>
+            {statusRow === 'title' ? rightStatusIndicator : null}
           </View>
           {showPreviewLine ? (
             // 组行的标题行向下撑进预览行 7pt 给箭头热区;预览行只有文字和图标,不接触摸,
@@ -6898,7 +7001,7 @@ function HomeSessionRowInner({
               {showScheduleIcon || showOrcaRemoteOrigin || showDerivedTaskIcon ? (
                 // 组行与单次自动化会话行同款标记:Timer 放右下(时间下方的尾部图标位),
                 // 行首保留正常的会话状态图标(项目微标 / 运行态)。
-                <View style={styles.sessionTrailingIcons}>
+                <View style={[styles.sessionTrailingIcons, pinnedView === 'card' && styles.pinnedCardTrailing]}>
                   {showScheduleIcon ? (
                     <AutomationTimerIcon
                       paused={scheduleStopped}
@@ -6929,6 +7032,7 @@ function HomeSessionRowInner({
                   ) : null}
                 </View>
               ) : null}
+              {statusRow === 'preview' ? rightStatusIndicator : null}
             </View>
           ) : null}
         </View>
@@ -7116,8 +7220,8 @@ function AutomationGroupPreviewText({ item, sessionCount, style, testID }: {
   );
 }
 
-// 状态提醒点已移到行右侧(替代时间位,与桌面一致),行首图标只保留 vendor 标识 +
-// running 呼吸 + 草稿铅笔,不再叠角标点。
+// 状态提醒点位于行右侧(双行在预览行右下角、单行在标题行尾替代任务信息,与桌面一致),
+// 行首图标只保留项目/引擎标识 + running 呼吸 + 草稿铅笔,不再叠角标点。
 
 function pullDownActionsEqual(a: readonly NativePullDownAction[], b: readonly NativePullDownAction[]): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -7482,6 +7586,7 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   },
   // 置顶区收尾线:回 XD-Maker 原版 hairline(换肤卡片化曾置 0,通栏回退一并恢复)。
   pinnedCardPreview: { height: 2 * lineHeight.subtitle },
+  pinnedCardTrailing: { alignSelf: 'flex-end', minHeight: lineHeight.bodySmall },
   pinnedCard: {
     height: 'auto',
     marginHorizontal: spacing.md,
@@ -7615,7 +7720,8 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
     flex: 1,
   },
 
-  // 右侧状态槽(替代时间位):18×18 定位槽把点与 spinner 居中到同一锚点;
+  // 右侧状态槽:18×18 定位槽把点与 spinner 居中到同一锚点;
+  // 双行列表 / 置顶卡片落在预览行右下角,单行模式留在标题行尾替代任务信息。
   // 点 10px(桌面 size-2=8px,手机屏幕密度高、观看距离远,放大一档保证可辨识,
   // 2026-07 产品模拟器实测拍板)。
   sessionRightStatusCell: {

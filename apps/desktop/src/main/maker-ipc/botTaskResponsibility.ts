@@ -3,6 +3,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { botProfileDir } from './botProfileFolder.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { listBotDelegationChildIds } from './botDelegationHistory.js';
 
 /** Per-task record of the tasks a teammate opened (`created`). `responsible` stays in the format so
  * older readers parse it; a release (false) is kept as written. Nothing is inferred from conversation text.
@@ -89,6 +91,18 @@ export interface TaskResponsibilityScope {
   sessionIds: string[];
   /** Only the background tasks this Bot started itself (delegation children). */
   delegatedSessionIds: string[];
+}
+
+/** Preserve the creator mark on released tasks, while dropping their follow mark. */
+export async function readBotResponsibilityScope(
+  userDataDir: string, botId: string, client = getDbClient(),
+): Promise<{ sessionIds: string[]; delegatedSessionIds: string[] }> {
+  const records = await readTaskResponsibilities(userDataDir, botId);
+  const created = [...new Set([...createdSessionIds(records), ...await listBotDelegationChildIds(botId, client)])].sort();
+  return {
+    sessionIds: created.filter(id => records[id]?.responsible !== false),
+    delegatedSessionIds: created,
+  };
 }
 
 /** Fail closed for a damaged companion, without removing other companions' marks. */

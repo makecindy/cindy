@@ -13,6 +13,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import type {
   SubscriptionAccountUsage,
+  SubscriptionAccountView,
   SubscriptionProvider,
   SubscriptionPoolView,
 } from '../../../shared/subscriptionAccounts';
@@ -24,11 +25,13 @@ import {
 
 export interface ModelPickerAccountInfo {
   identity?: string;
+  accountKey?: string;
   plan?: string | null;
   planTier?: string;
   planDisplayName?: string;
   planType?: string;
   usage: SubscriptionAccountUsage | null;
+  capacity?: SubscriptionAccountView['capacity'];
 }
 interface ModelPickerAccount extends ModelPickerAccountInfo {
   /** Account pool kind (OpenAI or Anthropic), also for providers Cindy created for accounts. */
@@ -39,6 +42,20 @@ interface ModelPickerAccount extends ModelPickerAccountInfo {
 
 // Unknown/ambiguous selection must not fall back to the CLI default account.
 const UNASSIGNED: ModelPickerAccount = { usage: null };
+
+function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccountInfo {
+  return {
+    identity: account.identity?.trim() || undefined,
+    accountKey: account.accountKey,
+    plan: account.plan,
+    planTier: account.planTier,
+    planDisplayName: account.planDisplayName,
+    planType: account.planType,
+    usage: account.usage ?? null,
+    ...(account.capacity?.length ? { capacity: account.capacity } : {}),
+  };
+}
+
 // Keyed by provider id: built-in subscriptions and, since 2026-11-13, providers Cindy created for
 // subscription accounts (each shows its own accounts).
 type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
@@ -153,26 +170,11 @@ function ScopedModelPickerAccount({
                   account === undefined
                     ? null
                     : account && (pool.boundAccountId || members.length <= 1)
-                      ? {
-                          kind,
-                          identity: account.identity?.trim() || undefined,
-                          plan: account.plan,
-                          planTier: account.planTier,
-                          planDisplayName: account.planDisplayName,
-                          planType: account.planType,
-                          usage: account.usage ?? null,
-                        }
+                      ? { kind, ...pickerAccountInfo(account) }
                       : {
                           ...UNASSIGNED,
                           kind,
-                          members: members.map((member) => ({
-                            identity: member.identity?.trim() || undefined,
-                            plan: member.plan,
-                            planTier: member.planTier,
-                            planDisplayName: member.planDisplayName,
-                            planType: member.planType,
-                            usage: member.usage ?? null,
-                          })),
+                          members: members.map(pickerAccountInfo),
                         },
                 ] as const;
               } catch (error) {
@@ -261,6 +263,9 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
       planDisplayName: display.planDisplayName,
       planType: display.planType,
       usage: session?.state === 'bound' ? session.account.usage ?? null : display.usage,
+      ...(preview.accounts[providerId]?.capacity?.length
+        ? { capacity: preview.accounts[providerId]?.capacity }
+        : {}),
     };
   }
   return providerId in preview.accounts &&

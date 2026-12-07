@@ -160,7 +160,7 @@ const TYPING_LOOP_MAX_MS = TELEGRAM_PERSONAL_CAPABILITIES.typingKeepaliveMaxMs;
  * **覆盖面是答案这条路,不是全部出站**(原注释写的"全档出站/编辑共用"不准确):
  * 正文/过程消息的 `sendMessage`、400 回落的纯文本 `sendMessage`、分段
  * `sendPlainChunked`、`editMessageText` 及其 HTML 解析失败后的纯文本回落 —— 只有
- * 这五处带它。**卡片消息、rich 主路径(`rich_message` payload)、陌生人提示、主人
+ * 这五处带它。**卡片消息、rich 主路径(`rich_message` payload)、陌生人提示、用户
  * 通知都不带**。新增出站路径时自己决定挂不挂, 不会被这个常量自动覆盖。
  */
 const LINK_PREVIEW_OPTIONS = {
@@ -174,7 +174,7 @@ const defaultExpiredCardNotice = (): string =>
 /** 非 owner 显式召唤(私聊/群 @/reply)的礼貌回应 — per-user 冷却防刷屏。 */
 const STRANGER_NOTICE_COOLDOWN_MS = 60_000;
 const DEFAULT_STRANGER_NOTICE =
-  '👋 我是一位主人的个人 Cindy 助理，只响应主人本人的指令~\nI am a personal Cindy assistant and only respond to my owner.';
+  '👋 我是个人 Cindy 助理，目前只响应已绑定用户的消息。\nI am a personal Cindy assistant and only respond to my bound user.';
 
 // 只保留一次性动作确认(填 token 关联成功 / 手动断开)。生命周期播报(上线/
 // 下线/离线致歉)已整体移除 —— bot 随桌面端频繁重启, 每次都播报会刷屏;
@@ -207,8 +207,8 @@ interface StreamRoundIdentity {
   /** 建 handle 时的 api 客户端身份 —— 重连换了客户端就不是同一回合。 */
   api: TelegramApiClient | null;
   /**
-   * 建 handle 时的主人。只换 owner 不换 token 的那条分支不会 stopPolling,
-   * **api 对象完全不变**, 只有这个字段(与 generation)能识别出授权已经易主。
+   * 建 handle 时的用户。只换 owner 不换 token 的那条分支不会 stopPolling,
+   * **api 对象完全不变**, 只有这个字段(与 generation)能识别出授权已变更归属。
    */
   ownerUserId: string;
   /** 本轮回挂目标(此刻还没被任何出站消耗)。 */
@@ -732,7 +732,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: 'idle' });
   }
 
-  /** 设置卡 / 伙伴连接页读到的配置态(状态 + 主人 + bot 用户名)。 */
+  /** 设置卡 / 伙伴连接页读到的配置态(状态 + 用户 + bot 用户名)。 */
   getConfigState(saveErrorStatus?: IMStatus, saveTimedOut = false): TelegramConfigState {
     return {
       status: this.status,
@@ -743,16 +743,16 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /** 当前主人的 Telegram 用户 id(未配置为空串)。 */
+  /** 当前用户的 Telegram 用户 id(未配置为空串)。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
   /**
-   * 保存 token / 主人并建连。设置卡经 `telegramBot:set-config` 调用; 伙伴自有连接
-   * 由宿主直接调用(不注册 IPC)。token 为空时只换主人。
+   * 保存 token / 用户并建连。设置卡经 `telegramBot:set-config` 调用; 伙伴自有连接
+   * 由宿主直接调用(不注册 IPC)。token 为空时只更换绑定用户。
    */
-  async setConfig(payload: unknown): Promise<TelegramConfigState> {
+  async setConfig(payload: unknown, assertCommit?: () => void): Promise<TelegramConfigState> {
     const configResult = (saveErrorStatus?: IMStatus, saveTimedOut = false) =>
       this.getConfigState(saveErrorStatus, saveTimedOut);
     const config = isRecord(payload) ? payload : {};
@@ -777,6 +777,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       previousOwnerResult.kind === 'value' ? previousOwnerResult.value : null;
     const previousRuntimeOwnerUserId = this.ownerUserId;
 
+    if (assertCommit) {
+      return this.replaceGuardedBinding(token, ownerUserId, previousToken, assertCommit);
+    }
     const tokenSaved = token ? this.host.secrets.write(this.secretKey(TOKEN_SECRET_KEY), token) : true;
     const ownerSaved = ownerUserId
       ? this.host.secrets.write(this.secretKey(OWNER_USER_ID_SECRET_KEY), ownerUserId)
@@ -845,8 +848,76 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return configResult();
   }
 
+  private async replaceGuardedBinding(
+    token: string, owner: string, previousToken: string | null, assertCommit: () => void,
+  ): Promise<TelegramConfigState> {
+    const storageFailure = () => {
+      const status = { kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' } as const;
+      if (!previousToken && this.status.kind !== 'offline') this.setStatus(status);
+      return this.getConfigState(status);
+    };
+
+    assertCommit();
+    const previousStatus = this.status;
+    if (!previousToken) this.setStatus({ kind: 'connecting' });
+    try {
+      return await this.commitGuardedBinding(token, owner, previousToken, assertCommit, storageFailure);
+    } catch (error) {
+      if (!previousToken && this.status.kind === 'connecting') this.setStatus(previousStatus);
+      throw error;
+    }
+  }
+
+  private async commitGuardedBinding(
+    token: string, owner: string, previousToken: string | null, assertCommit: () => void,
+    storageFailure: () => TelegramConfigState,
+  ): Promise<TelegramConfigState> {
+    const candidate = await this.probeCredentials(token, assertCommit);
+    assertCommit();
+    if (!candidate.ok) {
+      if (!previousToken) this.setStatus(candidate.status);
+      return this.getConfigState(candidate.status, candidate.timedOut && !previousToken?.trim());
+    }
+
+    const commit = this.host.secrets.prepareTelegramBinding?.(token, owner);
+    assertCommit();
+    if (!commit) return storageFailure();
+    const previousApi = this.api;
+    // A binding waiting for its first successful handshake has no API to drain.
+    // Keep its timer and generation intact until the candidate actually commits.
+    if (previousApi) {
+      this.configVersion += 1;
+      this.questionRespondents.clear();
+      await this.stopPolling();
+    }
+
+    // The owner/hold check, durable binding and publication share one turn.
+    // A refused handoff can resume the old pair because preparation wrote nothing.
+    let committed = false;
+    try {
+      assertCommit();
+      committed = commit();
+    } finally {
+      if (!committed && previousApi && this.host.secrets.isAvailable()) {
+        this.api = previousApi;
+        this.startPolling(previousApi);
+      }
+    }
+    if (!committed) return storageFailure();
+    if (!previousApi) {
+      this.configVersion += 1;
+      this.questionRespondents.clear();
+    }
+    this.ownerUserId = owner;
+    this.activateConnection(candidate.api, candidate.me);
+    const generation = this.configVersion;
+    void this.sendOwnerNoticeWithTimeout(owner, 'linked', OWNER_NOTICE_TIMEOUT_MS,
+      () => this.configVersion === generation && this.ownerUserId === owner);
+    return this.getConfigState();
+  }
+
   /**
-   * 解绑: 清命令菜单、通知主人、删掉本连接的全部凭证与游标, 回到 idle。
+   * 解绑: 清命令菜单、通知用户、删掉本连接的全部凭证与游标, 回到 idle。
    * 设置卡经 `telegramBot:disconnect` 调用; 伙伴自有连接移除时由宿主直接调用。
    */
   async disconnect(): Promise<{ status: IMStatus }> {
@@ -997,6 +1068,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return { messageId: firstMessageId };
   }
 
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeLaneUserId(userId));
+  }
+
   async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,
@@ -1018,9 +1093,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       opts?.deliverToOwnerDm === true && this.ownerUserId ? decodeLaneUserId(userId) : null;
     if (groupLane) {
       // 来源深链只认调用方给的那条触发消息 id —— 只有它知道这张卡属于哪一轮业务 turn。
-      // 传输层能看到的两个信号都不等于业务轮次: 回挂目标在 'first' 档发出首条回复即被
-      // consumeReplyParams 消耗, 而调用方在发卡前会主动收口流式 handle(turnRunner 的
-      // finalizeActiveStream), 所以"有活动流式回合"同样为假。宁可不渲染深链, 不猜。
+      // 传输层能看到的回挂状态不等于业务轮次: 'first' 档在发出首条回复后即消耗回挂目标,
+      // 而在无流式句柄或已收口流式句柄的场景下也拿不到稳定锚点。宁可不渲染深链, 不猜。
       const link = groupMessageLink(
         groupLane.chatId,
         sourceMessageIdIn(groupLane.chatId, opts?.ownerDmSourceMessageId),
@@ -1210,7 +1284,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         uploadImages: async (messageId, imageUrls, imageOpts) => {
           // 图片是多次真实出站(分组 sendMediaGroup、整组失败回落逐张 sendPhoto),
           // 每次之间都有 await —— 所以核验要下沉到每次调用前, 只在批次开头查一次
-          // 挡不住"第一组传完才换主人"这个窗口。
+          // 挡不住"第一组传完才更换绑定用户"这个窗口。
           this.assertRoundStillLive(round);
           await this.uploadImages(
             messageId,
@@ -1390,7 +1464,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   /**
    * bot 自己在某个群里的成员状态变化: 被拉进群 / 被移出。进群窗口一条系统行(让群
-   * 清单与上下文都知道这件事), 并私聊告知主人 —— 主人不在群里时也能知道 bot 去了哪。
+   * 清单与上下文都知道这件事), 并私聊告知用户 —— 用户不在群里时也能知道 bot 去了哪。
    * 私聊里的拉黑 / 解除拉黑不处理(没有可见动作)。
    */
   private handleMyChatMember(change: TgChatMemberUpdated, updateId: number): void {
@@ -1504,7 +1578,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return this.botDisplayName || this.botUsername || 'bot';
   }
 
-  /** 群的准入状态(批准 = 群成员也能召唤); 没有记录或没绑主人返回 null。 */
+  /** 群的准入状态(批准 = 群成员也能召唤); 没有记录或没绑用户返回 null。 */
   groupApprovalOf(chatId: string): 'pending' | 'approved' | 'denied' | null {
     if (!this.ownerUserId || !this.botId) return null;
     return this.groupAdmission().statusOf(chatId);
@@ -1532,59 +1606,24 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     token: string,
     autoRetry: boolean,
   ): Promise<'connected' | 'failed' | 'timed-out'> {
-    const api = (this.opts.apiFactory ?? createTelegramApiClient)(token);
-    // getMe 是网络请求, 这段窗口里另一台设备可能远程下线、用户可能本地下线或
-    // 登出。这些路径都只递增 configVersion + 停当前 poll —— 尚未创建 poll 的
-    // 本次 connect 不受影响, 返回后会无条件写 connected 并拉起新一轮轮询,
-    // 于是控制端已经收到「已下线」, 目标机却又回来抢同一个 bot。
-    // 捕获出发时的世代, 回来后核对: 失效就安静退出, 不写状态、不起轮询。
     const generation = this.configVersion;
     this.setStatus({ kind: 'connecting' });
-    let me: TgUser;
-    const handshake = new AbortController();
-    const handshakeTimer = setTimeout(() => handshake.abort(), CONNECT_HANDSHAKE_TIMEOUT_MS);
-    try {
-      const webhook = await api.call<{ url?: string }>('getWebhookInfo', undefined, handshake.signal);
-      if (webhook?.url) {
-        throw new TelegramApiError(
-          'getWebhookInfo',
-          409,
-          'Webhook is configured; remove it before enabling long polling',
-        );
-      }
-      me = await api.call<TgUser>('getMe', undefined, handshake.signal);
-    } catch (caught) {
-      if (this.configVersion !== generation || this.disposing) return 'failed';
-      // 超时一律按网络失败: 响应头已到、正文卡住时, 中止会被 parseResponse 包成
-      // error_code=200 的 TelegramApiError, 不能因此被当成不可重试的接口错误。
-      const err = handshake.signal.aborted ? new Error('telegram getMe timed out') : caught;
-      if (handshake.signal.aborted) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
-      const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
-      this.setStatus(webhookConfigured
-        ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
-        : handshake.signal.aborted
-        ? { kind: 'error', reason: 'handshake timed out', code: 'network' }
-        : mapConnectErrorToStatus(err));
-      const retryable = !webhookConfigured && (
-        !(err instanceof TelegramApiError) || err.errorCode === 429 || err.errorCode >= 500
-      );
-      if (autoRetry && retryable) {
+    const probe = await this.probeCredentials(token);
+    if (this.configVersion !== generation || this.disposing) return 'failed';
+    if (!probe.ok) {
+      this.setStatus(probe.status);
+      if (autoRetry && probe.retryable) {
         this.connectionRetry.schedule(() => {
           if (this.configVersion !== generation || this.disposing) return;
           if (this.offlineFlagState() !== 'absent') return;
           void this.connect(token);
-        }, { minimumDelayMs: err instanceof TelegramApiError ? (err.retryAfterSec ?? 0) * 1_000 : 0 });
+        }, { minimumDelayMs: probe.retryDelayMs });
       }
-      return handshake.signal.aborted ? 'timed-out' : 'failed';
-    } finally {
-      clearTimeout(handshakeTimer);
+      return probe.timedOut ? 'timed-out' : 'failed';
     }
+    const { api, me } = probe;
     // 世代变了(被下线/登出/换 token)或已 dispose → 本次连接结果作废。offline
     // 标志再查一次是防守: 远程下线写标志与递增世代之间也有窗口。
-    if (this.configVersion !== generation || this.disposing) {
-      this.log.info('connect result discarded: superseded by offline/dispose during getMe');
-      return 'failed';
-    }
     const offlineFlagState = this.offlineFlagState();
     if (offlineFlagState !== 'absent') {
       if (offlineFlagState === 'unknown') {
@@ -1596,6 +1635,39 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       this.log.info('connect result discarded: offline flag is set or unreadable after getMe');
       return 'failed';
     }
+    return this.activateConnection(api, me);
+  }
+
+  private async probeCredentials(token: string, assertCommit?: () => void) {
+    const api = (this.opts.apiFactory ?? createTelegramApiClient)(token);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), CONNECT_HANDSHAKE_TIMEOUT_MS);
+    try {
+      const webhook = await api.call<{ url?: string }>('getWebhookInfo', undefined, deadline.signal);
+      if (webhook?.url) throw new TelegramApiError('getWebhookInfo', 409, 'Webhook is configured');
+      assertCommit?.();
+      const me = await api.call<TgUser>('getMe', undefined, deadline.signal);
+      return { ok: true as const, api, me };
+    } catch (err) {
+      assertCommit?.();
+      const timedOut = deadline.signal.aborted;
+      if (timedOut) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
+      const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
+      const status: IMStatus = webhookConfigured
+        ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
+        : timedOut
+          ? { kind: 'error', reason: 'handshake timed out', code: 'network' }
+          : mapConnectErrorToStatus(err);
+      return { ok: false as const, status, timedOut,
+        retryable: timedOut || (!webhookConfigured && (!(err instanceof TelegramApiError)
+          || err.errorCode === 429 || err.errorCode >= 500)),
+        retryDelayMs: err instanceof TelegramApiError ? (err.retryAfterSec ?? 0) * 1_000 : 0 };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private activateConnection(api: TelegramApiClient, me: TgUser): 'connected' {
     this.connectionRetry.reset();
     this.api = api;
     this.botId = me.id;
@@ -2336,7 +2408,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         return;
       }
       if (String(m.from.id) !== this.ownerUserId) {
-        // 个人与伙伴 bot 的私聊都只认已绑定主人。必须在附件下载、typing、
+        // 个人与伙伴 bot 的私聊都只认已绑定用户。必须在附件下载、typing、
         // emitMessage 之前返回；独立访客任务和模型身份提示不是隐私边界。
         this.maybeSendStrangerNotice(String(m.from.id), String(m.chat.id), m.message_id);
         return;
@@ -2385,7 +2457,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       let ambient = false;
       const isOwner = String(m.from.id) === this.ownerUserId;
       if (!trigger && isOwner) {
-        // owner 的裸斜杠命令视为显式召唤: 群里主人手打 /project 不该因为没带
+        // owner 的裸斜杠命令视为显式召唤: 群里用户手打 /project 不该因为没带
         // @username 而石沉大海(2026-07-31 实测反馈)。只认**不带 @ 后缀**的
         // 命令 token — `/cmd@其它bot` 是显式发给别的 bot 的, 不抢答(带
         // @本bot 后缀的由 detectGroupTrigger 的 bot_command 分支处理)。
@@ -2806,10 +2878,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   /**
    * 旧回合还有权发新消息吗。生命周期取消(dispose)、配置换代、重连换客户端、
-   * 换主人 —— 任一命中即判这个回合已死, 不得再以它的名义出站。
+   * 更换绑定用户 —— 任一命中即判这个回合已死, 不得再以它的名义出站。
    *
    * `ownerUserId` 与 `generation` 都查: 换 owner 的分支两者一起变, 但显式写出
-   * 主人这条能让"授权易主 → 旧内容不许再发"的意图留在代码里, 也兜住将来某条
+   * 用户这条能让"授权变更归属 → 旧内容不许再发"的意图留在代码里, 也兜住将来某条
    * 路径改了 owner 却忘了升世代。
    */
   private assertRoundStillLive(round: StreamRoundIdentity): void {
@@ -3011,7 +3083,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    *
    * `assertLive` 是**每次真实出站前**的回合核验(流式回合传入; 独立出站不传)。
    * 这里的循环会跨多个 await 打出多次 callForm —— >10 张的分组、以及整组失败后
-   * 的逐张回落都是。只在进入本方法时查一次挡不住"第一组传完才换主人"的窗口,
+   * 的逐张回落都是。只在进入本方法时查一次挡不住"第一组传完才更换绑定用户"的窗口,
    * 剩下的图片会照发到已失权的旧聊天。
    */
   /**

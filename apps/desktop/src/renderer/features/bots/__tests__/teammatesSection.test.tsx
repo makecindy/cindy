@@ -8,7 +8,13 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => mocks.running } }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => mocks.running,
+    ensureInitialMessages: (...args: [string]) => mocks.ensureInitialMessages(...args),
+  },
+}));
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -32,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'fixture-owner' as string | null,
   realStore: false,
   navigate: vi.fn(),
+  ensureInitialMessages: vi.fn(),
   observeSession: vi.fn(),
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
@@ -160,6 +167,7 @@ beforeEach(() => {
   mocks.dataOwnerId = 'fixture-owner';
   setDataOwnerGeneration('fixture-owner', 1);
   mocks.navigate.mockReset();
+  mocks.ensureInitialMessages.mockReset();
   mocks.observeSession.mockReset();
   mocks.refreshBotProfiles.mockReset();
   mocks.setBotHidden.mockReset();
@@ -1707,4 +1715,85 @@ it('respects hidden remote bots in icon mode, isolates accounts, and converges m
   secondMount.rerender(<TeammatesSection />);
   await waitFor(() => expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual([]));
   expect(screen.getByRole('button', { name: 'Studio Hide' })).toBeTruthy();
+});
+
+// 侧栏头像条、合体 Cindy 行与普通伙伴行须直达 /bots/:id/session/:sid（跳过 BotsHomeView 跳板），
+// 并在非激活条目主按键按下时预取 canonical 会话消息（修饰键／右键／当前激活条目不预取）。
+it('opens canonical chat directly from avatar strip and prefetches on primary pointerDown only', async () => {
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  mocks.profiles = [
+    {
+      ...bot({ id: 'active-bot', name: 'Active Mate' }),
+      sessions: [{ id: 'active-bot-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+    {
+      ...bot({ id: 'other-bot', name: 'Other Mate' }),
+      sessions: [{ id: 'other-bot-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+  ];
+  mocks.params = { botId: 'active-bot' };
+
+  await renderSidebar();
+
+  const activeButton = screen.getByRole('button', { name: 'Active Mate' });
+  const otherButton = screen.getByRole('button', { name: 'Other Mate' });
+
+  // 当前已选中条目、右键、修饰键按下不触发预取。
+  fireEvent.pointerDown(activeButton, { button: 0 });
+  fireEvent.pointerDown(otherButton, { button: 2 });
+  fireEvent.pointerDown(otherButton, { button: 0, metaKey: true });
+  fireEvent.pointerDown(otherButton, { button: 0, shiftKey: true });
+  expect(mocks.ensureInitialMessages).not.toHaveBeenCalled();
+
+  // 非选中条目主按键按下即预取 canonical 会话消息；点击直达 canonical 会话路由。
+  fireEvent.pointerDown(otherButton, { button: 0 });
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledTimes(1);
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledWith('other-bot-chat');
+
+  fireEvent.click(otherButton);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/other-bot/session/other-bot-chat', {
+    state: { botDirectEntry: true },
+  });
+});
+
+it('opens local Cindy directly to canonical chat from the merged device row', async () => {
+  mocks.devices = [
+    { deviceId: 'self-mac', name: 'This Mac', isSelf: true },
+    { deviceId: 'studio-a', name: 'Mac Studio', isSelf: false },
+  ];
+  mocks.profiles = [
+    {
+      ...bot({ id: 'cindy-default', name: 'Cindy' }),
+      templateId: 'cindy',
+      sessions: [{ id: 'cindy-default-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+  ];
+  mocks.remoteBots = [
+    {
+      id: 'cindy-default',
+      deviceId: 'studio-a',
+      deviceName: 'Mac Studio',
+      name: 'Cindy',
+      avatar: '🧭',
+      avatarColor: 'violet',
+      description: '',
+      preview: '',
+      sessionId: 'remote-cindy-chat',
+      online: true,
+      connectionKnown: true,
+      activityAt: 10,
+    },
+  ];
+  mocks.params = {};
+
+  await renderSidebar();
+
+  const cindyButton = screen.getByRole('button', { name: 'Cindy · bots.devicePicker.local' });
+  fireEvent.pointerDown(cindyButton, { button: 0 });
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledWith('cindy-default-chat');
+
+  fireEvent.click(cindyButton);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/cindy-default/session/cindy-default-chat', {
+    state: { botDirectEntry: true },
+  });
 });

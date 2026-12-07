@@ -2432,11 +2432,33 @@ it('routes plugin management with an exact device and namespace through the MCP 
     expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
       ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
     }, expect.any(AbortSignal));
-    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
-    await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
-    expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
-      ghostId: 'weather', namespace: null, device: 'test-device-b',
-    }, settings, expect.any(AbortSignal));
+    // #15034: the production tools/list response accompanies even an ordinary chat turn.
+    const tool = (await client.listTools()).tools.find(entry => entry.name === 'ghost_plugin_settings');
+    // Check the advertised update value itself: a string-only declaration also has no refs.
+    expect(tool?.inputSchema.properties?.operation).toEqual(expect.objectContaining({
+      oneOf: expect.arrayContaining([expect.objectContaining({
+        properties: expect.objectContaining({
+          action: expect.objectContaining({ const: 'update' }),
+          value: { description: expect.any(String) },
+        }),
+        required: expect.arrayContaining(['value']),
+      })]),
+    }));
+    const update = { action: 'update', key: 'digest', revision: 'r1' };
+    for (const value of [false, 0, '', null, [{ a: 1 }], { nested: [null, { enabled: false }] }]) {
+      const settings = { ...update, value };
+      const result = await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
+      expect(result.isError).toBeFalsy();
+      expect(pluginSettings).toHaveBeenLastCalledWith({
+        ghostId: 'weather', namespace: null, device: 'test-device-b',
+      }, settings, expect.any(AbortSignal));
+    }
+    pluginSettings.mockClear();
+    for (const operation of [update, { ...update, value: true, revision: '' }]) {
+      const result = await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation } });
+      expect(result.isError).toBe(true);
+    }
+    expect(pluginSettings).not.toHaveBeenCalled();
     const choice = { action: 'select', revision: 3 };
     await client.callTool({ name: 'ghost_automation_host', arguments: { ...target, operation: choice } });
     expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
@@ -2477,6 +2499,10 @@ describe('Cindy market MCP transport', () => {
       expect(connectAccount).toHaveBeenCalledWith({ kind: 'plugin', id: 'art', reauthorize: undefined }, expect.any(AbortSignal));
       await client.callTool({ name: 'connect_account', arguments: { kind: 'plugin', id: 'art', namespace: null } });
       expect(connectAccount).toHaveBeenCalledWith({ kind: 'plugin', id: 'art', namespace: null, reauthorize: undefined }, expect.any(AbortSignal));
+      await client.callTool({ name: 'connect_account', arguments: { kind: 'plugin', id: 'cindy-github', reauthorize: true, organization: 'acme' } });
+      expect(connectAccount).toHaveBeenLastCalledWith({ kind: 'plugin', id: 'cindy-github', reauthorize: true, organization: 'acme' }, expect.any(AbortSignal));
+      const badHostOrg = await client.callTool({ name: 'connect_account', arguments: { kind: 'host', id: 'grok', organization: 'acme' } });
+      expect(badHostOrg.isError).toBe(true);
       expect(callGhostTool).not.toHaveBeenCalled();
       // Host authorization continuation retries the original work through the same gateway.
       await client.callTool({ name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', args: {} } });

@@ -11,11 +11,12 @@
  *   1. 地址被中继认定后，先发一个 1350 字节的 `UDP_RELAY_PROBE` 并收到中继回的 1342 字节 `UDP_RELAY_PROBE_ACK`，才启用中转 UDP；
  *   2. 运行中出现静默、请求超时或重传异常时，不直接熔断，先用满尺寸探测复核第 1 跳——中继秒回说明故障在对端（不熔断），
  *      探测超时才实锤第 1 跳故障、退回 WebSocket；
- *   3. 停用期间低频保持地址认定，冷却（15s → 30s → 60s → 120s）到期后先在 WebSocket 保护下做满尺寸探测，通了再切回 UDP。
+ *   3. 停用期间低频保持地址认定，冷却（15s → 30s → 60s → 120s → 300s）到期后先在 WebSocket 保护下做满尺寸探测，通了再切回 UDP；
+ *      单次探针通过只恢复试跑、不清零退避档位，须在 UDP 上跨过 60 秒且至少 3 个互不重叠的健康窗口后才清零，防止弱网反复 15s/30s 震荡。
  * - 当连接的是不支持探测的旧中继时，沿用端到端兜底检测，并修正两处误杀：
  *   1. 按对端连接分别统计中转重传：同期只要存在任意一台经中转对端在正常确认字节且无高重传，绝不因另一台掉线/抖动触发全局熔断；
- *      全员有确认推进但偶发重传时须连续两个窗口持续恶化才熔断（零确认的黑洞仍 5 秒内立即熔断）；
- *   2. 空闲采样窗口不打断健康恢复计时，累计跨过 60 秒的双向确认即清零退避档位（孤立单次确认或无确认发送仍不能清零）。
+ *      全员有确认推进但偶发重传（或高延迟弱网 RTT >= 500ms 下零确认）时须连续两个窗口持续恶化才熔断（低延迟下零确认的黑洞仍 5 秒内立即熔断）；
+ *   2. 空闲采样窗口不打断健康恢复计时，累计跨过 60 秒且至少 3 个互不重叠的 5 秒双向确认窗口即清零退避档位（高重传窗口立即打断恢复计时，孤立单次突发或无确认发送仍不能清零）。
  * - 换网（`networkChanged`，例如关掉 VPN 或切 Wi-Fi/蜂窝）时立即清掉旧网络的冷却并重新登记、探测。
  * 和 STUN、直连共用核心的 UDP 端口；核心照常负责丢包重发和拥塞控制，这里不限速。
  */
@@ -45,9 +46,11 @@ const RESOLVE_RETRY_MAX_MS = 60_000;
 const RESOLVE_WHEN_DOWN_MS = 30_000;
 /** 最多记着这么多个还没确认的登记或探测。 */
 const MAX_PENDING_REGISTRATIONS = 16;
-/** 满尺寸探测：发出后 1 秒重发一次，2.5 秒无回包判第 1 跳大包不通；3 秒内刚通过的不重复探。 */
+/** 满尺寸探测：低延迟默认 1 秒补发、2.5 秒超时；高延迟弱网按 RTT 放宽至最高 2.5 秒补发 / 6 秒超时；3 秒内刚通过的不重复探。 */
 const PROBE_RETRY_MS = 1_000;
+const PROBE_RETRY_MAX_MS = 2_500;
 const PROBE_TIMEOUT_MS = 2_500;
+const PROBE_TIMEOUT_MAX_MS = 6_000;
 const PROBE_FRESH_MS = 3_000;
 /** 经 UDP 发出数据后这么久一个经中继转来的数据报都没收到，且期间还在重发，就怀疑 UDP 只通登记、不通数据。 */
 const DATA_SILENCE_MS = 4_000;
@@ -60,10 +63,14 @@ const STALL_COUNT = 2;
 const RETRANSMIT_WINDOW_MS = 5_000;
 const RETRANSMIT_MIN_SEGMENTS = 6;
 const RETRANSMIT_MIN_SHARE = 0.25;
+/** 测得 RTT 达到该值视为高延迟弱网（如卫星/机载 Wi-Fi ~1000ms），放宽单窗抖动与探针等待门槛。 */
+const HIGH_RTT_MS = 500;
+/** 清零退避档位至少需要这么多互不重叠的 5 秒健康双向推进窗口，且首尾跨度 >= STALL_WINDOW_MS。 */
+const MIN_HEALTHY_PROGRESS_WINDOWS = 3;
 /** 无探针的旧中继：连续故障的冷却时长。恢复观测期间数据已经走 UDP，档位只决定下次故障要等多久。 */
 export const RELAY_UDP_DATA_COOLDOWNS_MS = [30_000, 5 * 60_000, 30 * 60_000] as const;
-/** 支持满尺寸探测的新中继：WS 期间按这些间隔发单包探测，通了立刻切回 UDP，无需干等 30 分钟。 */
-export const RELAY_UDP_PROBE_COOLDOWNS_MS = [15_000, 30_000, 60_000, 120_000] as const;
+/** 支持满尺寸探测的新中继：WS 期间按这些间隔发单包探测，通了试跑 UDP，持续稳定后才清零退避档位，避免弱网 15s/30s 震荡。 */
+export const RELAY_UDP_PROBE_COOLDOWNS_MS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
 
 export interface SendCounters {
   retransmitted: number;
@@ -72,6 +79,9 @@ export interface SendCounters {
   /** 可选：各条走中转的连接累计计数（键为稳定连接序号），用于区分单对端故障与本机第 1 跳故障。 */
   peers?: ReadonlyMap<number, { retransmitted: number; sent: number; acknowledgedBytes: number }>;
 }
+
+type RelayRttSample = { ms: number; ackedAt: number };
+type RelayRttMeasurement = { at: number; sampleAtSend: RelayRttSample | null };
 
 export interface RelayUdpOptions {
   sendUdp(to: Address, datagram: Uint8Array): void;
@@ -148,9 +158,9 @@ export class RelayUdpPath {
   /** 中继最近一次确认里给的地址凭证。 */
   private cookie: Uint8Array | null = null;
   /** 发出了、还没确认的登记：计数器 → 发出时刻与带的凭证。确认一个就删掉它和更早的，所以重放的确认找不到登记，不算数。 */
-  private readonly pending = new Map<bigint, { at: number; cookie: Uint8Array | null }>();
+  private readonly pending = new Map<bigint, RelayRttMeasurement & { cookie: Uint8Array | null }>();
   /** 发出了、还没确认的满尺寸探测：计数器 → 发出时刻。 */
-  private readonly pendingProbes = new Map<bigint, number>();
+  private readonly pendingProbes = new Map<bigint, RelayRttMeasurement>();
   private ackedAt = Number.NEGATIVE_INFINITY;
   /** 最近一次收到中继合法 UDP 回包（登记确认、探测确认或验签通过的下行包）的单调时刻，供传输层识别套接字黑洞。 */
   private lastVerifiedAt = Number.NEGATIVE_INFINITY;
@@ -159,10 +169,9 @@ export class RelayUdpPath {
   /** 支持满尺寸探测的中继下，是否已通过至少一次满尺寸双向探测。 */
   private probeVerified = false;
   private probeAckedAt = Number.NEGATIVE_INFINITY;
-  private probeStartedAt: number | null = null;
+  private probeTiming: { startedAt: number; retryMs: number; timeoutMs: number } | null = null;
   private probeLastSentAt = Number.NEGATIVE_INFINITY;
-  /** 最近一次被认下的登记或探测从发出到确认的毫秒数；换会话、换中继地址后清空。 */
-  private rtt: number | null = null;
+  private rttSample: RelayRttSample | null = null;
   /** 上次确认之后发出的第一次登记的时刻；全部确认了就是 null。 */
   private unackedSince: number | null = null;
   private registeredAt = Number.NEGATIVE_INFINITY;
@@ -250,11 +259,11 @@ export class RelayUdpPath {
     this.provenAddress = false;
     this.probeVerified = false;
     this.probeAckedAt = Number.NEGATIVE_INFINITY;
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.pendingProbes.clear();
     this.pending.clear();
     this.ackedAt = Number.NEGATIVE_INFINITY;
-    this.rtt = null;
+    this.rttSample = null;
     this.unackedSince = null;
     this.registeredAt = Number.NEGATIVE_INFINITY;
     this.cookie = null;
@@ -286,10 +295,21 @@ export class RelayUdpPath {
   }
 
   /**
-   * 经 UDP 到中继的往返毫秒数：最近一次登记或探测到它的确认。UDP 不通时为 null。
+   * 经 UDP 到中继的有效往返毫秒数，UDP 不通时为 null。
    * 远程连接页在中转走 UDP 时显示它，而不是 WebSocket 心跳的往返（2026-11-18 用户要求：走 UDP 就显示 UDP 的延迟）。
    */
-  get rttMs(): number | null { return this.up ? this.rtt : null; }
+  get rttMs(): number | null { return this.up ? this.recentRttMs : null; }
+
+  get recentRttMs(): number | null {
+    const sample = this.rttSample;
+    return sample && this.credentials === this.options.credentials() && performance.now() - sample.ackedAt < ACK_FRESH_MS ? sample.ms : null;
+  }
+
+  private recordRtt(sent: RelayRttMeasurement, now: number): void {
+    const ms = Math.round(now - sent.at);
+    if (this.rttSample && sent.sampleAtSend !== this.rttSample && ms > this.rttSample.ms) return;
+    this.rttSample = { ms, ackedAt: now };
+  }
 
   /** 走 UDP 发出去了返回 true；否则调用方改走 WebSocket。 */
   send(relayId: string, datagram: Uint8Array): boolean {
@@ -349,7 +369,7 @@ export class RelayUdpPath {
     }
     this.ackedAt = now;
     this.lastVerifiedAt = now;
-    this.rtt = Math.round(now - sent.at);
+    this.recordRtt(sent, now);
     this.unackedSince = oldest;
     this.cookie = cookie;
     this.provenAddress = proven;
@@ -357,7 +377,7 @@ export class RelayUdpPath {
     if (!wasUp && this.up) this.resetSendWindow();
     const sameCookie = !!sent.cookie && Buffer.from(sent.cookie).equals(cookie);
     // 支持满尺寸探测时：地址一经认定、且尚未通过大包探测（含冷却到期后），立刻发 1350B 探针验证第 1 跳。
-    if (this.probeSupported && proven && !this.probeVerified && now >= this.suspendedUntil && this.probeStartedAt === null) {
+    if (this.probeSupported && proven && !this.probeVerified && now >= this.suspendedUntil && this.probeTiming === null) {
       this.startProbe(now);
       return;
     }
@@ -371,17 +391,19 @@ export class RelayUdpPath {
   /** 中继确认了第 `counter` 次满尺寸探测：实锤第 1 跳上下行大包均通。 */
   private acknowledgeProbe(counter: bigint): void {
     const now = performance.now();
-    const sentAt = this.pendingProbes.get(counter);
-    if (sentAt === undefined || now - sentAt >= PROBE_TIMEOUT_MS) return;
+    const timing = this.probeTiming;
+    const sent = this.pendingProbes.get(counter);
+    if (!timing || !sent || now - timing.startedAt >= timing.timeoutMs) return;
     const wasUp = this.up;
     this.pendingProbes.clear();
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.probeAckedAt = now;
     this.lastVerifiedAt = now;
-    this.rtt = Math.round(now - sentAt);
+    this.recordRtt(sent, now);
     this.probeVerified = true;
     this.suspendedUntil = Number.NEGATIVE_INFINITY;
-    this.suspensions = 0;
+    // 单次探针通过只放行试跑，不立刻清零退避档位（参考 #16078 稳定窗口模式）：
+    // 若弱网短时间内再次触发异常，冷却必须沿阶梯拉长，只有持续健康多窗口（或显式换网）才清零。
     this.silentSince = null;
     this.silentResends = 0;
     this.stalls = [];
@@ -393,7 +415,10 @@ export class RelayUdpPath {
 
   private startProbe(now: number): void {
     if (!this.server || !this.credentials || !this.probeSupported) return;
-    this.probeStartedAt = now;
+    const rtt = this.recentRttMs ?? 0;
+    const retryMs = Math.min(PROBE_RETRY_MAX_MS, Math.max(PROBE_RETRY_MS, Math.round(rtt * 1.5)));
+    const timeoutMs = Math.min(PROBE_TIMEOUT_MAX_MS, Math.max(PROBE_TIMEOUT_MS, rtt * 3 + retryMs));
+    this.probeTiming = { startedAt: now, retryMs, timeoutMs };
     this.sendProbe(now);
   }
 
@@ -401,7 +426,7 @@ export class RelayUdpPath {
     if (!this.server || !this.credentials) return;
     this.probeLastSentAt = now;
     this.probeCounter += 1n;
-    this.pendingProbes.set(this.probeCounter, now);
+    this.pendingProbes.set(this.probeCounter, { at: now, sampleAtSend: this.rttSample });
     if (this.pendingProbes.size > MAX_PENDING_REGISTRATIONS) this.pendingProbes.delete(this.pendingProbes.keys().next().value!);
     this.options.sendUdp(this.server, encodeUdpProbe(this.credentials, this.probeCounter));
   }
@@ -427,7 +452,8 @@ export class RelayUdpPath {
       this.resetSendWindow();
       return;
     }
-    if (this.probeStartedAt === null) this.startProbe(now);
+    this.clearHealthyProgress();
+    if (this.probeTiming === null) this.startProbe(now);
   }
 
   private async resolve(): Promise<void> {
@@ -463,11 +489,11 @@ export class RelayUdpPath {
     this.provenAddress = false;
     this.probeVerified = false;
     this.probeAckedAt = Number.NEGATIVE_INFINITY;
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.pendingProbes.clear();
     this.pending.clear();
     this.ackedAt = Number.NEGATIVE_INFINITY;
-    this.rtt = null;
+    this.rttSample = null;
     this.unackedSince = null;
     this.registeredAt = Number.NEGATIVE_INFINITY;
   }
@@ -492,15 +518,14 @@ export class RelayUdpPath {
       this.resetRegistration();
     }
     if (!current) return;
-    // 在途的满尺寸探测：超时则实锤第 1 跳大包不通；未超时按 1s 补发一次。
-    if (this.probeStartedAt !== null) {
-      if (now - this.probeStartedAt >= PROBE_TIMEOUT_MS) {
-        this.probeStartedAt = null;
-        this.pendingProbes.clear();
+    // 在途的满尺寸探测：超时则实锤第 1 跳大包不通；未超时按 RTT 适配间隔补发一次。
+    const probe = this.probeTiming;
+    if (probe) {
+      if (now - probe.startedAt >= probe.timeoutMs) {
         this.suspend('probe-failed', now);
         return;
       }
-      if (now - this.probeLastSentAt >= PROBE_RETRY_MS) this.sendProbe(now);
+      if (now - this.probeLastSentAt >= probe.retryMs) this.sendProbe(now);
     }
     if (this.silentSince !== null && this.up && now - this.silentSince >= DATA_SILENCE_MS
       && this.silentResends >= DATA_SILENCE_MIN_RESENDS && this.silentLastSend - this.silentSince >= DATA_SILENCE_MIN_SPAN_MS) {
@@ -521,7 +546,7 @@ export class RelayUdpPath {
       if (now - this.registeredAt >= regInterval) this.register();
       // 冷却时长（15s/30s/60s/120s）恰好是 KEEPALIVE_MS（15s）的整数倍，轻微计时器抖动会让 ackedAt 略超 15s；
       // 只要地址已认定且最近一次确认仍在中继保活有效期内（ACK_FRESH_MS），冷却一到就立即发起无感满尺寸探测。
-      if (this.provenAddress && now - this.ackedAt < ACK_FRESH_MS && this.probeStartedAt === null) this.startProbe(now);
+      if (this.provenAddress && now - this.ackedAt < ACK_FRESH_MS && this.probeTiming === null) this.startProbe(now);
       return;
     }
     if (this.suspendedUntil > Number.NEGATIVE_INFINITY && this.registeredAt < this.suspendedUntil) {
@@ -560,7 +585,10 @@ export class RelayUdpPath {
     if (anotherPeerHealthy) this.lastHealthyPeerAt = now;
     const highRetransmit = retransmitted >= RETRANSMIT_MIN_SEGMENTS && retransmitted >= RETRANSMIT_MIN_SHARE * Math.max(sent, 1);
     if (highRetransmit && !anotherPeerHealthy) {
-      if (acked === 0) {
+      // 任何高重传劣化窗口都必须立刻清零健康恢复累计，且不得落入下方健康推进分支误将退避重置回最小档。
+      this.clearHealthyProgress();
+      const highRtt = (this.recentRttMs ?? 0) >= HIGH_RTT_MS;
+      if (acked === 0 && !highRtt) {
         this.reportAnomaly('unacked-sends', now);
         return;
       }
@@ -569,11 +597,10 @@ export class RelayUdpPath {
       } else if (now - this.unackedStreakAt >= RETRANSMIT_WINDOW_MS) {
         this.unackedStreakAt = Number.NEGATIVE_INFINITY;
         this.reportAnomaly('unacked-sends', now);
-        return;
       }
-    } else {
-      this.unackedStreakAt = Number.NEGATIVE_INFINITY;
+      return;
     }
+    this.unackedStreakAt = Number.NEGATIVE_INFINITY;
     if (this.suspensions === 0) return;
     // 无确认推进的发送窗口（单向可达、对端一直重传）必须打断恢复计时；纯空闲窗口（本机没发包）不打断。
     if (sent > 0 && acked === 0) {
@@ -582,11 +609,17 @@ export class RelayUdpPath {
     }
     const bidirectionalProgress = this.sentAt > first.at && this.receivedUdpDatagrams > first.received && acked > 0;
     if (!bidirectionalProgress) return;
+    // 仅按互不重叠的 5 秒窗口累计健康进度，且必须有距上一个健康窗口至少 5 秒之后的新发送确认，
+    // 防止单次短突发在每秒 tick 或滑窗尾巴中被重复计成多个窗口。
+    if (this.lastHealthyProgressAt !== Number.NEGATIVE_INFINITY
+      && (now - this.lastHealthyProgressAt < RETRANSMIT_WINDOW_MS || this.sentAt < this.lastHealthyProgressAt + RETRANSMIT_WINDOW_MS)) {
+      return;
+    }
     this.healthySince ??= now;
     this.lastHealthyProgressAt = now;
     this.healthyProgressWindows += 1;
-    // 需至少跨过完整观察期且不止一笔孤立确认，间歇轮询与持续传通都能重置，单次迟到确认不会误重置。
-    if (this.healthyProgressWindows >= 2 && this.lastHealthyProgressAt - this.healthySince >= STALL_WINDOW_MS) {
+    // 需至少跨过完整观察期且包含多个独立健康窗口，间歇轮询与持续传通都能重置，单次突发或孤立迟到确认不会误重置。
+    if (this.healthyProgressWindows >= MIN_HEALTHY_PROGRESS_WINDOWS && this.lastHealthyProgressAt - this.healthySince >= STALL_WINDOW_MS) {
       this.suspensions = 0;
       this.clearHealthyProgress();
     }
@@ -630,7 +663,7 @@ export class RelayUdpPath {
     this.suspensions += 1;
     this.suspendedUntil = now + this.suspendedFor;
     this.probeVerified = false;
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.pendingProbes.clear();
     this.silentSince = null;
     this.silentResends = 0;
@@ -646,7 +679,7 @@ export class RelayUdpPath {
     this.registeredAt = now;
     this.unackedSince ??= now;
     this.counter += 1n;
-    this.pending.set(this.counter, { at: now, cookie: this.cookie });
+    this.pending.set(this.counter, { at: now, cookie: this.cookie, sampleAtSend: this.rttSample });
     if (this.pending.size > MAX_PENDING_REGISTRATIONS) this.pending.delete(this.pending.keys().next().value!);
     this.options.sendUdp(this.server, encodeUdpRegister(this.credentials, this.counter, receiving, this.cookie));
   }

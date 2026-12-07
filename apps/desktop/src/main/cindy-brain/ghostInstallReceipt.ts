@@ -19,6 +19,7 @@ import {
   pluginStoragePart,
 } from '../../shared/pluginIdentity.js';
 import {
+  GHOST_ICON_MAX_DATA_URL_BYTES,
   GHOST_LOCALE_MAX_BYTES,
   GHOST_SKILL_MD_MAX_BYTES,
   declaredAutoApproveTools,
@@ -56,8 +57,15 @@ import {
 const RECEIPT_SCHEMA_VERSION = 2;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const MAX_PENDING_MUTATION_BYTES = 64 * 1024;
-const MAX_ICON_DATA_URL_BYTES = 768 * 1024;
+const MAX_ICON_DATA_URL_BYTES = GHOST_ICON_MAX_DATA_URL_BYTES;
 const MAX_MIGRATION_LEDGER_BYTES = 64 * 1024;
+
+export interface ApprovedPluginSkillSnapshot {
+  relId: string;
+  revision: string;
+  root: string;
+  skillContentSha256: Readonly<Record<string, string>>;
+}
 
 export function assertManagedPluginParentSync(
   root: string,
@@ -394,6 +402,7 @@ export class GhostInstallReceiptStore {
     private readonly getRootDir: () => string,
     private readonly mutateSnapshot: (
       request: GhostSnapshotMutationRequest,
+      assertCurrent?: () => void,
     ) => Promise<void> = mutateGhostSnapshotWithStableParent,
   ) {}
 
@@ -583,11 +592,12 @@ export class GhostInstallReceiptStore {
       throw new Error('ghost receipt relId does not match receipt id');
     }
     const receiptFile = this.receiptPath(relId);
+    options.assertCurrent?.();
     fs.mkdirSync(root, { recursive: true });
     this.assertPathParentSync(receiptFile, true);
     if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
       try {
-        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
+        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir, options.assertCurrent);
       } catch (error) {
         if (options.requireSkillSnapshot !== false) throw error;
       }
@@ -607,6 +617,7 @@ export class GhostInstallReceiptStore {
     // Once published, retain the marker on receipt-write failure. Another
     // writer may have observed it and committed the receipt; pathname-based
     // rollback could remove that install's only durable migration guard.
+    options.assertCurrent?.();
     if (!this.hasMigrationLedger()) {
       await this.ensureMigrationMarker(relId);
     }
@@ -620,6 +631,7 @@ export class GhostInstallReceiptStore {
       manifest: ghostManifestToAuthorFormat(validated.receipt.manifest),
     };
     try {
+      options.assertCurrent?.();
       await fs.promises.writeFile(temp, `${JSON.stringify(persistedReceipt, null, 2)}\n`, {
         encoding: 'utf8',
         flag: 'wx',
@@ -723,7 +735,7 @@ export class GhostInstallReceiptStore {
    */
   private async assertManagedSnapshotParent(
     id: string,
-    opts: { createMissing: boolean },
+    opts: { createMissing: boolean; assertCurrent?: () => void },
   ): Promise<string | null> {
     if (!isValidPluginInstallRelId(id)) throw new Error('invalid ghost id for snapshot path');
     const root = this.rootDir();
@@ -740,6 +752,7 @@ export class GhostInstallReceiptStore {
       if (kind === null) {
         if (!opts.createMissing) return null;
         // 非 recursive:上一段刚验证过是真目录,逐段建才不会静默沿着链接铺路。
+        opts.assertCurrent?.();
         await fs.promises.mkdir(current);
         continue;
       }
@@ -1250,30 +1263,30 @@ export class GhostInstallReceiptStore {
     receipt: GhostInstallReceipt,
     relId: string,
     skillSourceDir: string | undefined,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const items = receipt.manifest.skill?.items ?? [];
     if (items.length === 0) return;
     const snapshotsRoot = path.join(this.rootDir(), 'skill-snapshots');
+    assertCurrent?.();
     try { await fs.promises.mkdir(snapshotsRoot, { recursive: false }); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    const snapshotParent = await this.assertManagedSnapshotParent(relId, { createMissing: true });
+    const snapshotParent = await this.assertManagedSnapshotParent(relId, { createMissing: true, assertCurrent });
     if (!snapshotParent) throw new Error('skill snapshot parent unavailable');
     const parentDir = path.dirname(snapshotParent);
     const rootStats = await fs.promises.lstat(parentDir, { bigint: true });
     if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) throw new Error('skill snapshot root unavailable');
+    const realPath = await fs.promises.realpath(parentDir);
+    assertCurrent?.();
     await this.mutateSnapshot({
       parentDir,
-      expectedParent: {
-        realPath: await fs.promises.realpath(parentDir),
-        dev: rootStats.dev,
-        ino: rootStats.ino,
-      },
+      expectedParent: { realPath, dev: rootStats.dev, ino: rootStats.ino },
       operation: 'ensure',
       targetName: `${relId.split('/').at(-1)}/${receipt.revision}`,
       receipt,
       ...(skillSourceDir ? { sourceDir: skillSourceDir } : {}),
-    });
+    }, assertCurrent);
   }
 
   /**

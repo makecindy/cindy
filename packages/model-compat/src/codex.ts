@@ -2,7 +2,7 @@ import { resolveProviderCompatibilityProfile, type CompatibilityRoute } from './
 import { routeUsesContentChannelReasoning } from './upstream/server/responses-reasoning-summary-rewrite';
 import type { ResponsesItemIdRepairConfig } from './upstream/types/provider';
 import { isPlainObject } from './object';
-import { createResponsesCustomToolFunctionAdapter } from './cindy/custom-tool-function-adapter';
+import { createResponsesCustomToolFunctionAdapter, type ResponsesCustomToolFunctionAdapterOptions } from './cindy/custom-tool-function-adapter';
 import { chainResponseTransforms } from './cindy/responses-null-array-repair';
 import { createResponsesCompatibilityAdapter } from './responses';
 
@@ -11,8 +11,8 @@ import { createResponsesCompatibilityAdapter } from './responses';
  * and restore in reverse order. This adapter is selected only for Responses routes whose
  * actual routing descriptor declares that Codex custom tools are unsupported.
  */
-export function createCodexResponsesCompatibilityAdapter() {
-  const codeMode = createResponsesCustomToolFunctionAdapter(['exec']);
+export function createCodexResponsesCompatibilityAdapter(options: ResponsesCustomToolFunctionAdapterOptions = {}) {
+  const codeMode = createResponsesCustomToolFunctionAdapter(['exec'], options);
   const makeUpstream = (lowerNamespaces: boolean) => createResponsesCompatibilityAdapter({
     customTools: 'preserve-apply-patch',
     namespaceTools: lowerNamespaces ? 'functions' : 'native',
@@ -50,7 +50,10 @@ export function createCodexResponsesCompatibilityAdapter() {
             preserveReasoningContentModels: Array.isArray(profile.preserveReasoningContentModels) ? profile.preserveReasoningContentModels.filter((value): value is string => typeof value === 'string') : undefined,
           }, route!.model),
         } : {};
-        const tools = upstream.adaptRequest(code, requestId, overrides) ?? code;
+        const tools = upstream.adaptRequest(code, requestId, {
+          ...overrides,
+          rawFunctionArgumentNames: codeMode.adaptedFunctionNames(requestId),
+        }) ?? code;
         return tools === body ? null : tools;
       } catch (error) {
         codeMode.releaseResponse(requestId);

@@ -343,11 +343,30 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       || (!threadRootId && !speaker.sourceMessageId && !speaker.threadRootId));
     return { ...value, round: { ...value.round, speakers } };
   }, [chat.state, threadRootId]);
-  const reading = useMemo(() => new BotGroupUnreadWindow(), [accountGeneration, deviceId, groupId, threadRootId, latestGroup?.historyRevision]);
+  const readingVisitScope = `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}`;
+  const stayAtLatestScopeRef = useRef('');
+  const offlineFallbackScopeRef = useRef('');
+  if (chat.verified !== false) {
+    if (offlineFallbackScopeRef.current === readingVisitScope) offlineFallbackScopeRef.current = '';
+  } else if (!chat.online) {
+    offlineFallbackScopeRef.current = readingVisitScope;
+  }
+  const reading = useMemo(() => {
+    const win = new BotGroupUnreadWindow();
+    // Preserve latest-tail viewing across historyRevision rebuilds (e.g. reconnect bootstrap)
+    // so a lagging read cursor cannot snap the screen back to ancient unread messages.
+    if (stayAtLatestScopeRef.current === readingVisitScope) win.showLatest();
+    return win;
+  }, [readingVisitScope, latestGroup?.historyRevision]);
   const page = useSyncExternalStore(reading.subscribe, reading.getSnapshot);
   const tailFloor = latestGroup?.hasMoreBefore ? latestGroup.pageOldestSequence : (latestGroup ? null : undefined);
-  const start = chat.loadReadingPage && !threadRootId && !messageId && latestGroup?.conversationKind !== 'direct'
+  const candidateStart = chat.loadReadingPage && !threadRootId && !messageId && latestGroup?.conversationKind !== 'direct'
     ? reading.start(latestGroup, chat.threadMeta?.readSeq ?? latestGroup?.readSequence, chat.verified !== false, tailFloor) : null;
+  // Fall back to cached latest messages once offline and unverified, and keep the fallback
+  // latched until verification finishes so intermediate `online: true, verified: false` retries
+  // do not unmount the cached list and lose scroll position.
+  const offlineFallbackLatched = chat.verified === false && offlineFallbackScopeRef.current === readingVisitScope;
+  const start = offlineFallbackLatched ? null : candidateStart;
   readingModeRef.current = start !== null;
   const separate = start !== null && !reading.reachesTail(latestGroup?.messages ?? [], tailFloor);
   const loadForward = useCallback(() => {
@@ -642,8 +661,9 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         scrollRef.current?.scrollToEnd({ animated: false });
       }
     }
+    stayAtLatestScopeRef.current = readingVisitScope;
     reading.showLatest();
-  }, [start, visit, latestGroup, viewportOwner, reading, warmLatestOwner, warmLatestKey]);
+  }, [start, visit, latestGroup, viewportOwner, reading, warmLatestOwner, warmLatestKey, readingVisitScope]);
   useEffect(() => {
     if (dismissedReadingOwner === null) return;
     if (dismissedReadingOwner !== viewportOwner) { setDismissedReadingOwner(null); return; }
@@ -717,10 +737,11 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     if (hasGroupRef.current) { leaveAfterSettings.current = true; setSettings(false); } else leave();
   }, [leave]);
 
+  const confirmedHostOffline = !chat.server && chat.hostOffline === true;
   const offlineKey = chat.server ? 'groupChat.server.offline' : 'devices.resources.hostOffline';
   const report = useCallback((error: unknown, fallbackKey: string) => {
-    Alert.alert(chat.online ? botGroupActionErrorText(t, error, fallbackKey) : t(offlineKey));
-  }, [chat.online, offlineKey, t]);
+    Alert.alert(confirmedHostOffline ? t(offlineKey) : botGroupActionErrorText(t, error, fallbackKey));
+  }, [confirmedHostOffline, offlineKey, t]);
   const locateMessage = useCallback((id: string) => {
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
@@ -984,6 +1005,10 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       });
       if (separate) showLatestWindow();
+      else if (candidateStart !== null) {
+        stayAtLatestScopeRef.current = readingVisitScope;
+        reading.showLatest();
+      }
       if (quote) setReplyTo(current => current?.messageId === quote.messageId ? null : current);
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
@@ -1101,7 +1126,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     onOpenSettings={direct || threadRootId ? undefined : () => setSettings(true)}
     settingsLabel={t('groupChat.settings.open')} />{nativeHeader ? threadFollow : null}</>;
 
-  const showOffline = useDelayedConnectionNotice(!!group && !chat.online);
+  const showOffline = useDelayedConnectionNotice(!!group && confirmedHostOffline);
   const offlineNote = showOffline
     ? <Text accessibilityRole="alert" style={styles.offline} testID="botGroup.offlineNote">{t(offlineKey)}</Text> : null;
   const waitingForEntryPosition = mainGroupTimeline && !messageId && !visit.entrySettled && (restoringLocalRead
@@ -1258,8 +1283,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     },
   }), [latestEntryMessageId, latestOpenAtEnd, floatingHeader, headerHeight, renderGroupScroll, latestMessageUnmount, threadRootId, processLeadingSpace, processViewport.footerHeight, styles.flex, styles.timeline, styles.threadTimeline, chat.server]);
   let body;
-  if (chat.state.kind === 'loading' && !chat.online) {
-    // Nothing to show until the computer is reachable again; the screen re-reads on reconnect.
+  if (chat.state.kind === 'loading' && (confirmedHostOffline || (chat.server && !chat.online))) {
     body = <View style={styles.center}>
       <MainWindowEmptyState centered testID="botGroup.offline" title={t('groupChat.loadFailedTitle')} copy={t(offlineKey)}>
         <View style={styles.emptyActions}>
@@ -1491,7 +1515,13 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
             stickToBottom.current = true;
             updateAwayFromBottom(false);
             if (separate) showLatestWindow();
-            else activeScroll()?.scrollToEnd({ animated: true });
+            else {
+              if (candidateStart !== null) {
+                stayAtLatestScopeRef.current = readingVisitScope;
+                reading.showLatest();
+              }
+              activeScroll()?.scrollToEnd({ animated: true });
+            }
           }} /> : null}
         {mask.mentions.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
           label: `@ · ${mask.mentions.length}`, accessibilityLabel: t('groupChat.mask.catchup.title'), testID: 'botGroup.mentions', onPress: () => setCatchup('unread'),
@@ -1516,7 +1546,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         {shareDeliveries.filter(row => row.chat?.shareToMain?.state === 'failed').length > 1 ? <Text style={styles.threadEmpty}>{t('groupChat.thread.shareFailed_many', { count: shareDeliveries.filter(row => row.chat?.shareToMain?.state === 'failed').length })}</Text> : null}
         {shareDeliveries.map(row => <View key={row.item.clientId} style={styles.sharePending} testID={`botGroup.thread.delivery.${row.item.clientId}`}>
         <Text numberOfLines={2} style={styles.threadEmpty}>{row.item.text}</Text>
-        <Text style={styles.threadEmpty}>{t(row.suspended ? 'groupChat.thread.shareStopped' : row.chat!.shareToMain!.state === 'pending' ? chat.online ? 'groupChat.thread.posting' : 'message.queue.waitingForNetwork' : row.chat!.shareToMain!.state === 'unavailable' ? 'groupChat.thread.sourceUnavailable' : 'groupChat.thread.shareFailed')}</Text>
+        <Text style={styles.threadEmpty}>{t(row.suspended ? 'groupChat.thread.shareStopped' : row.chat!.shareToMain!.state === 'pending' ? 'groupChat.thread.posting' : row.chat!.shareToMain!.state === 'unavailable' ? 'groupChat.thread.sourceUnavailable' : 'groupChat.thread.shareFailed')}</Text>
         {row.chat!.shareToMain!.state === 'failed' && !row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.retryShare'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'retry').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
         {row.chat!.shareToMain!.state === 'unavailable' || row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.dismiss'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'dismiss-share').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
       </View>)}
@@ -2096,7 +2126,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         </ShareMessageCheckbox> : selectableContent}
         {isRoot ? threadBoundary : null}
         {queued ? <View style={styles.pendingRow} testID={`botGroup.pending.${queued.item.clientId}`}>
-          <Text style={styles.pendingText}>{t(queued.state === 'failed' ? 'message.queue.notSent' : !online ? 'message.queue.waitingForNetwork' : 'message.queue.queued')}</Text>
+          <Text style={styles.pendingText}>{t(queued.state === 'failed' ? 'message.queue.notSent' : 'message.queue.queued')}</Text>
           {queued.state === 'failed' && !queued.suspended ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
           {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
         </View> : null}

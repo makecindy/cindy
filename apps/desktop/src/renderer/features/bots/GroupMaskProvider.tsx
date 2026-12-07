@@ -3,9 +3,15 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCu
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ChatMaskAction, ChatMaskMention, ChatMaskState } from '../../../shared/botGroupChat';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
+import {
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
 import { GroupMentionContext, GroupMaskContext, maskIdentity, type GroupMaskPresentation, type GroupMaskSettings } from './groupMaskPresentation';
 
 const groupMaskReaders = new Map<string, ReturnType<typeof createGroupMaskReader>>();
+const MASK_TERMINAL_READ_ERRORS = new Set(['CONVERSATION_NOT_FOUND', 'OWNER_CHANGED', 'HUMAN_REQUIRED', 'UNSUPPORTED_OPERATION']);
 
 function groupMaskReaderKey(groupId: string, owner: ReturnType<typeof getDataOwnerGeneration>): string {
   return JSON.stringify([owner.dataOwnerId, owner.generation, groupId]);
@@ -15,16 +21,59 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
   const listeners = new Set<() => void>();
   type Snapshot = { state?: ChatMaskState } & ({ mentions: ChatMaskMention[] } | { mentionError: unknown });
   let inFlight: Promise<Snapshot | null> | undefined;
+  let retryAfterInFlight = false;
   let stop: (() => void) | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let haltedAuthCode: string | null = null;
+  let authRecoveryEpoch = 0;
   const current = () => listeners.size > 0 && isDataOwnerGenerationCurrent(owner);
-  async function fetchSnapshot(): Promise<Snapshot | null> {
+  const refresh = () => { for (const listener of listeners) listener(); };
+  const pausePolling = () => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+  const resumePolling = () => {
+    if (timer !== undefined || !stop || !current()) return;
+    timer = setInterval(refresh, 15000);
+  };
+  const handleReadError = (error: unknown, requestAuthRecovery: number) => {
+    const authCode = nonRetryableChatAuthErrorCode(error);
+    const terminal = Boolean(authCode) || (error instanceof Error && MASK_TERMINAL_READ_ERRORS.has(error.message));
+    if (!terminal) {
+      // Transient read failure (e.g. 503/timeout after auth recovery): re-enable 15s polling
+      // so the provider self-heals without waiting for another push or remount.
+      haltedAuthCode = null;
+      resumePolling();
+      return;
+    }
+    pausePolling();
+    if (authCode && isRecoverableOnAuthStateChange(authCode) && authRecoveryEpoch !== requestAuthRecovery) {
+      haltedAuthCode = null;
+      retryAfterInFlight = true;
+    } else {
+      haltedAuthCode = authCode ?? null;
+    }
+  };
+  async function fetchSnapshot(requestAuthRecovery: number): Promise<Snapshot | null> {
     const api = window.electronAPI.maker.chatServer;
     if (!api.mask || !api.mentions || !current()) return null;
     let state: ChatMaskState | undefined;
     if (BOT_GROUP_PERSONAL_REPLIES_ENABLED) {
-      const response = await api.mask({ groupId });
+      let response;
+      try {
+        response = await api.mask({ groupId });
+      } catch (maskError) {
+        handleReadError(maskError, requestAuthRecovery);
+        throw maskError;
+      }
       if (!current()) return null;
-      if (!response.ok) throw new Error(response.errorCode);
+      if (!response.ok) {
+        const maskError = new Error(response.errorCode);
+        handleReadError(maskError, requestAuthRecovery);
+        throw maskError;
+      }
       state = response.state;
     }
     const mentions: ChatMaskMention[] = [];
@@ -35,29 +84,61 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
         if (!current()) return null;
         if (!page.ok) throw new Error(page.errorCode);
         mentions.push(...page.mentions);
-        if (!page.hasMore || !page.mentions.length) return { state, mentions };
+        if (!page.hasMore || !page.mentions.length) {
+          haltedAuthCode = null;
+          resumePolling();
+          return { state, mentions };
+        }
         before = page.mentions.at(-1)!.sequence;
       }
     } catch (mentionError) {
+      handleReadError(mentionError, requestAuthRecovery);
       return current() ? { state, mentionError } : null;
     }
     return null;
   }
-  const refresh = () => { for (const listener of listeners) listener(); };
   return {
-    read: () => inFlight ??= fetchSnapshot().finally(() => {
-      inFlight = undefined;
-      if (!listeners.size) remove();
-    }),
+    read: () => {
+      if (inFlight) return inFlight;
+      const requestAuthRecovery = authRecoveryEpoch;
+      retryAfterInFlight = false;
+      const next = fetchSnapshot(requestAuthRecovery).finally(() => {
+        if (inFlight === next) inFlight = undefined;
+        const shouldRetry = retryAfterInFlight;
+        retryAfterInFlight = false;
+        if (!listeners.size) {
+          remove();
+        } else if (shouldRetry && current()) {
+          queueMicrotask(() => { if (current()) refresh(); });
+        }
+      });
+      inFlight = next;
+      return next;
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (!stop) {
+        haltedAuthCode = null;
         const unsubscribe = window.electronAPI.maker.onBotGroupChanged((event, stamp) => {
           if (!isDataOwnerPushCurrent(stamp) || event.change === 'attachments') return;
           if (!event.groupId || event.groupId === groupId) refresh();
         });
-        const timer = setInterval(refresh, 15000);
-        stop = () => { unsubscribe(); clearInterval(timer); };
+        const unsubscribeAuth = window.electronAPI?.onAuthStateChange?.((state) => {
+          if (!current() || !isSameOwnerAuthenticatedState(state, owner)) return;
+          if (isRecoverableOnAuthStateChange(haltedAuthCode)) {
+            haltedAuthCode = null;
+            authRecoveryEpoch += 1;
+            refresh();
+          } else if (inFlight) {
+            authRecoveryEpoch += 1;
+          }
+        });
+        stop = () => {
+          unsubscribe();
+          unsubscribeAuth?.();
+          pausePolling();
+        };
+        resumePolling();
       }
       return () => {
         listeners.delete(listener);

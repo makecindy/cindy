@@ -5,6 +5,7 @@ import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectF
 import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   applyWorkerRolesMutation,
@@ -126,6 +127,26 @@ const mocks = vi.hoisted(() => ({
     permissionModes: Array<{ id: string }>;
     defaultPermissionMode: string;
   }> | null,
+  pluginEnginesSettled: true,
+  modelGroupsConfig: {
+    routes: [] as Array<{
+      id: string;
+      name: string;
+      strategy: 'priority';
+      candidates: Array<{ agentKind: 'claude-code' | 'codex' | 'pi' | 'acp'; providerId: string; model: string }>;
+      parent?: { id: string; name: string };
+    }>,
+    sourceRoutes: [] as Array<{ id: string; name: string; sources: Array<{ providerId: string }> }>,
+  },
+  modelGroupsLoaded: true,
+}));
+
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  useModelGroups: () => ({
+    config: mocks.modelGroupsConfig,
+    loaded: mocks.modelGroupsLoaded,
+    loadFailed: false,
+  }),
 }));
 
 // 本机与远端插件引擎(docs/plans/acp-plugin-bridge.md)：只在弹窗要读引擎列表时给出一个可用引擎。
@@ -147,6 +168,7 @@ vi.mock('@/hooks/usePickerPluginEngines', () => ({
       readCatalogue: () => {},
       findEngine: (providerId: string | null | undefined, deviceId?: string | null) =>
         engines.find((e) => e.providerId === providerId && (e.deviceId ?? null) === (deviceId ?? null)) ?? null,
+      isDeviceSettled: () => mocks.pluginEnginesSettled,
     };
   },
 }));
@@ -244,12 +266,21 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     modelMemory?: unknown;
     remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; devices: Array<{ deviceId: string }> };
     agentDevice?: { deviceId: string } | null;
-    pluginEngines?: { engines: readonly unknown[]; active: { providerId: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
+    pluginEngines?: { engines: readonly unknown[]; active: { providerId: string; modelId?: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
+    modelGroups?: {
+      active: { type: 'route'; id: string } | null;
+      onSelect(selection: { type: 'route'; id: string }): void;
+      onAttach?: (selection: { type: 'route'; id: string }) => void;
+    };
+    vendorKey?: string;
   }) => (
     <div
       data-testid="model-selector"
+      data-vendor={props.vendorKey ?? ''}
       data-plugin-engines={String(props.pluginEngines?.engines.length ?? 0)}
       data-plugin-engine-active={props.pluginEngines?.active?.providerId ?? ''}
+      data-plugin-engine-model={props.pluginEngines?.active?.modelId ?? ''}
+      data-model-group={props.modelGroups?.active?.id ?? ''}
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
       data-agent-device={props.agentDevice?.deviceId ?? ''}
@@ -265,6 +296,11 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     >
       {props.modelId}
       <button data-testid="pick-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' })} />
+      <button data-testid="pick-plugin-engine-merged" onClick={() => {
+        props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' });
+        props.modelGroups?.onAttach?.({ type: 'route', id: 'src:merged-dsh:dsh-pro' });
+      }} />
+      <button data-testid="pick-model-group" onClick={() => props.modelGroups?.onSelect({ type: 'route', id: 'route-aesthetic' })} />
       <button data-testid="pick-remote-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', deviceId: 'agent-pc' })} />
       <button data-testid="pick-claude-model" onClick={() => props.onUnifiedSelect?.({ engine: 'cc', modelId: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fast: false, favoriteUid: null })} />
       <button data-testid="pick-codex-config" onClick={() => props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.5', providerId: 'xd', effort: 'low', fast: false, favoriteUid: null })} />
@@ -380,6 +416,9 @@ describe('CreateWorkerPopover', () => {
     mocks.sidebarWindow = false;
     mocks.pluginEngineCalls.length = 0;
     mocks.pluginEngines = null;
+    mocks.pluginEnginesSettled = true;
+    mocks.modelGroupsConfig = { routes: [], sourceRoutes: [] };
+    mocks.modelGroupsLoaded = true;
     mocks.confirm.mockReset();
     mocks.confirm.mockResolvedValue(true);
   });
@@ -3640,4 +3679,374 @@ it('exports only the current owner local route for tool defaults', () => {
   expect(readLocalWorkerCreationSelection('owner')).toBeNull();
   localStorage.setItem('workerCreationPrefs', JSON.stringify({ modelSelectionByHost: { [JSON.stringify(['owner', 'local'])]: route } }));
   expect(readLocalWorkerCreationSelection('owner')).toEqual(route);
+});
+
+// Regression(unit/jsdom): default Worker model must follow the last submitted Worker model across
+// built-in, plugin engine, and custom smart routes; when no Worker model has been saved yet, it
+// must follow the active Lead task's model (even when legacy per-agent prefs hold a stale fallback).
+describe('CreateWorkerPopover Lead default & full-route memory', () => {
+  beforeEach(() => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = { workerPrefsOwnerScopeKey };
+    window.localStorage.clear();
+    resetProviderModelMemoryForTest();
+    mocks.modelsByAgent.codex = [
+      model('xai/grok-4.7'),
+      { ...model('gpt-5.4'), newSessionDefault: ['codex'] } as ReturnType<typeof model>,
+    ];
+    mocks.modelsByAgent['claude-code'] = [model('claude-opus-5-5'), model('claude-sonnet-4-6')];
+    mocks.capabilitiesByAgent.codex = { availableModels: mocks.modelsByAgent.codex };
+    mocks.capabilitiesByAgent['claude-code'] = { availableModels: mocks.modelsByAgent['claude-code'] };
+    mocks.capabilitiesLoading = false;
+    mocks.providersLoading = false;
+    mocks.localProviders = [
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        connected: true,
+        agents: ['claude-code'],
+        models: { 'claude-code': [model('claude-opus-5-5'), model('claude-sonnet-4-6')] },
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        models: { codex: [model('gpt-5.4')] },
+      },
+      {
+        id: 'xai',
+        name: 'xAI',
+        connected: true,
+        agents: ['codex'],
+        models: { codex: [model('xai/grok-4.7')] },
+      },
+    ];
+    mocks.remoteProviders = [];
+    mocks.remoteUnsupported = false;
+    mocks.hiddenModels = [];
+    mocks.pluginEngines = null;
+    mocks.pluginEnginesSettled = true;
+    mocks.modelGroupsConfig = {
+      routes: [
+        {
+          id: 'route-aesthetic',
+          name: '顶级审美',
+          strategy: 'priority',
+          candidates: [{ agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5' }],
+        },
+        {
+          id: 'src:merged-dsh:dsh-pro',
+          name: 'DSH Pro',
+          strategy: 'priority',
+          parent: { id: 'merged-dsh', name: 'DSH' },
+          candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'dsh-pro' }],
+        },
+      ],
+      sourceRoutes: [{ id: 'merged-dsh', name: 'DSH', sources: [{ providerId: 'acp-plugin:dsh-acp:dsh' }] }],
+    };
+    mocks.modelGroupsLoaded = true;
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    resetProviderModelMemoryForTest();
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('follows the Lead model (built-in, plugin engine, or custom route) when no Worker model was saved, ignoring stale legacy codex fallback', () => {
+    // Reproduces polluted legacy storage: empty modelSelectionByHost + stale codex.model = xai/grok-4.7.
+    writeWorkerCreationPrefs({
+      ...DEFAULT_WORKER_CREATION_PREFS,
+      lastAgent: 'codex',
+      codex: { model: 'xai/grok-4.7', effort: 'high', fast: false, providerId: null },
+      modelSelectionByHost: {},
+    });
+
+    const builtInView = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', effort: 'high', fast: false, providerId: 'anthropic' }}
+      />,
+    );
+    expect(screen.getByTestId('model-selector').textContent).toBe('claude-opus-5-5');
+    expect(screen.getByTestId('model-selector').dataset.vendor).toBe('cc');
+    expect(screen.getByTestId('model-selector').dataset.currentProvider).toBe('anthropic');
+    builtInView.unmount();
+
+    const pluginView = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        leadModel={{ agent: 'acp', model: 'dsh-pro', providerId: 'acp-plugin:dsh-acp:dsh' }}
+      />,
+    );
+    expect(screen.getByTestId('model-selector').dataset.pluginEngineActive).toBe('acp-plugin:dsh-acp:dsh');
+    expect(screen.getByTestId('model-selector').dataset.pluginEngineModel).toBe('dsh-pro');
+    pluginView.unmount();
+
+    const routeView = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', modelGroup: 'route-aesthetic' }}
+      />,
+    );
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('route-aesthetic');
+    routeView.unmount();
+
+    // Without leadModel or saved model, convergence prefers newSessionDefault over arbitrary models[0].
+    window.localStorage.clear();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);
+    expect(screen.getByTestId('model-selector').textContent).toBe('gpt-5.4');
+  });
+
+  it.each(['engine removed', 'model removed'])('remembers a submitted plugin engine with merged source and blocks fallback: %s', async (removed) => {
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    const first = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic' }}
+      />,
+    );
+    await user.click(screen.getByTestId('pick-plugin-engine-merged'));
+    expect(screen.getByTestId('model-selector').dataset.pluginEngineActive).toBe('acp-plugin:dsh-acp:dsh');
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('src:merged-dsh:dsh-pro');
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
+      agent: 'acp',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      model: 'dsh-pro',
+      modelGroup: 'src:merged-dsh:dsh-pro',
+    }));
+    first.unmount();
+
+    // Reopen on a different Lead: restores the remembered plugin engine + merged source route.
+    const second = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'claude-code', model: 'claude-sonnet-4-6', providerId: 'anthropic' }}
+      />,
+    );
+    expect(screen.getByTestId('model-selector').dataset.pluginEngineActive).toBe('acp-plugin:dsh-acp:dsh');
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('src:merged-dsh:dsh-pro');
+    second.unmount();
+
+    mocks.pluginEngines = removed === 'engine removed' ? [] : [{
+      key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
+      availability: { state: 'available' }, models: [{ id: 'dsh-basic', displayName: 'DSH Basic' }],
+      permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask',
+    }];
+    const unavailable = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'claude-code', model: 'claude-sonnet-4-6', providerId: 'anthropic' }}
+      />,
+    );
+    expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable');
+    expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
+    unavailable.unmount();
+
+    // By contrast, an unavailable Lead ACP engine (even with attached src: route) falls back cleanly to a usable built-in model.
+    window.localStorage.clear();
+    writeWorkerCreationPrefs({
+      ...DEFAULT_WORKER_CREATION_PREFS,
+      lastAgent: 'codex',
+      codex: { model: 'xai/grok-4.7', effort: 'high', fast: false, providerId: 'xai' },
+      modelSelectionByHost: {},
+    });
+    render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{
+          agent: 'acp',
+          model: 'dsh-pro',
+          providerId: 'acp-plugin:dsh-acp:dsh',
+          modelGroup: 'src:merged-dsh:dsh-pro',
+        }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('model-selector').dataset.pluginEngineActive).toBe('');
+      expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('');
+    });
+    expect(screen.getByTestId('model-selector').textContent).toBe('gpt-5.4');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('remembers a submitted custom smart route without polluting built-in slots, and handles deleted routes safely', async () => {
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    const first = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic' }}
+      />,
+    );
+    await user.click(screen.getByTestId('pick-model-group'));
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('route-aesthetic');
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
+      modelGroup: 'route-aesthetic',
+    }));
+    // Built-in legacy slots must NOT have been polluted with stale xai/grok-4.7.
+    expect(readWorkerCreationPrefs().codex.model).toBe(DEFAULT_WORKER_CREATION_PREFS.codex.model);
+    first.unmount();
+
+    // Reopen on another Lead: stays on the remembered custom smart route.
+    const second = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'claude-code', model: 'claude-sonnet-4-6', providerId: 'anthropic' }}
+      />,
+    );
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('route-aesthetic');
+    second.unmount();
+
+    // Deleted remembered custom smart route blocks submission with savedModelUnavailable.
+    mocks.modelGroupsConfig = { routes: [], sourceRoutes: [] };
+    const unavailable = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+    expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable');
+    expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
+    unavailable.unmount();
+
+    // By contrast, a deleted Lead-inherited custom smart route falls back cleanly to Lead's concrete model.
+    window.localStorage.clear();
+    render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', modelGroup: 'route-deleted' }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('');
+    });
+    expect(screen.getByTestId('model-selector').textContent).toBe('claude-opus-5-5');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('lists online remote companions, blocks outdated peers, and submits supported remote companion defaults', async () => {
+    onTestFinished(() => setRemoteBotsSnapshot([]));
+    setRemoteBotsSnapshot([
+      {
+        id: 'bot_win_qa',
+        deviceId: 'dev-win',
+        deviceName: 'Win Studio',
+        name: 'Win 测试搭子',
+        avatar: '🧪',
+        avatarColor: '#2563eb',
+        description: '负责 Windows 测试',
+        preview: '',
+        activityAt: 1,
+        sessionId: 's_win',
+        online: true,
+        followingSessionIds: [],
+      },
+      {
+        id: 'bot_old_pc',
+        deviceId: 'dev-old',
+        deviceName: 'Old PC',
+        name: '旧机搭子',
+        avatar: '🖥️',
+        avatarColor: '#64748b',
+        description: '',
+        preview: '',
+        activityAt: 1,
+        sessionId: 's_old',
+        online: true,
+        followingSessionIds: [],
+      },
+    ]);
+    const prevElectronApi = window.electronAPI;
+    onTestFinished(() => {
+      window.electronAPI = prevElectronApi;
+    });
+    window.electronAPI = {
+      ...(prevElectronApi ?? {}),
+      localDb: {
+        ...(prevElectronApi?.localDb ?? {}),
+        orcaWorkflows: {
+          ...(prevElectronApi?.localDb?.orcaWorkflows ?? {}),
+          listExecutionDevices: vi.fn().mockResolvedValue({
+            devices: [
+              { deviceId: 'dev-win', name: 'Win Studio', platform: 'win32', supported: true, supportsCompanionWorker: true },
+              { deviceId: 'dev-old', name: 'Old PC', platform: 'win32', supported: true },
+            ],
+          }),
+        },
+      },
+    } as typeof window.electronAPI;
+    const onCreate = vi.fn();
+    render(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open
+          leadSessionId="local-lead"
+          executionDevicesEnabled
+          onClose={vi.fn()}
+          onCreate={onCreate}
+        />
+      </Tooltip.Provider>,
+    );
+
+    const winChip = await screen.findByRole('radio', { name: /Win 测试搭子/ });
+    const oldChip = screen.getByRole('radio', { name: /旧机搭子/ }) as HTMLButtonElement;
+    expect(oldChip.disabled).toBe(true);
+    expect(oldChip.textContent).toContain('orca.createWorker.companionNeedsUpdate');
+
+    fireEvent.click(winChip);
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: 'bot_win_qa',
+          executionDeviceId: 'dev-win',
+          executionDeviceName: 'Win Studio',
+          model: '',
+        }),
+      );
+    });
+  });
 });

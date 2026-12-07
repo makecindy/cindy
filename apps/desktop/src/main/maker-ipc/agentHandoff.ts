@@ -12,8 +12,17 @@
  */
 
 import { replaceInlineBase64DataUrls } from '@cindy/maker-shared';
-import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { projectPersistedAgentFacingUserText, readAgentInputReferences, visibleAgentReferenceLabel } from '@cindy/maker-shared/agent-input-projection';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
+import { answeredAsyncQuestionRequestId, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay, isAsyncQuestionReplyClientId, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
+import { resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
+import { isProviderSafetyRefusalError, isSafetyRefusalStopReason } from '@cindy/maker-shared/error-redaction';
+import { hasSubagentParent } from '@cindy/maker-shared/message-render';
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
+import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import {
   describeMessageSourceSender,
   formatSourceRef,
@@ -35,6 +44,7 @@ export interface HandoffSourceMessage {
   role: string;
   content: unknown;
   createdAt: number; // unix ms
+  rowid?: number;
   /** 生产 tool_result 的关联列；content 经常是纯字符串，不能靠信封里的 toolUseId。 */
   toolUseId?: string | null;
   /**
@@ -77,6 +87,10 @@ export interface BuildHandoffOptions {
   maxUtf8Bytes?: number;
   /** 默认保留带调用关联的文本结果；显式 false 可省略。调用记录不代表成功。 */
   includeToolResults?: boolean;
+  /** Ordinary tasks switching engines transfer only their visible conversation. */
+  visibleProgressOnly?: boolean;
+  /** Parked engine's departure time, for review cards resolved in place after departure. */
+  deltaWatermarkCreatedAt?: number;
   /**
    * 交接触发原因。message-deletion 表示同一引擎因本地消息被删除而重建原生
    * 上下文；message-rewind 表示回退/编辑的目标之前没有可续接的 Claude 回复，
@@ -635,6 +649,153 @@ interface ReplayRecord {
   outcome?: string;
 }
 
+/** Present answered cards at their delivery slot, including a delta whose card predates the watermark.
+ * Never use the hidden reply body, or match a card across a terminal refusal. */
+function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[]): HandoffSourceMessage[] {
+  const cards = new Map<string, HandoffSourceMessage>();
+  const deliveries = new Map<string, string>();
+  for (const row of history) {
+    if (isHandoffSafetyRefusal(row)) {
+      cards.clear();
+      deliveries.clear();
+    } else if (row.role === 'ask_user') {
+      const card = asRecord(row.content);
+      if (card?.status === 'answered' && typeof card.requestId === 'string') cards.set(card.requestId, row);
+    } else if (row.role === 'user' && row.clientId) {
+      const id = answeredAsyncQuestionRequestId(row.clientId);
+      if (id && cards.has(id) && !deliveries.has(id)) deliveries.set(id, row.clientId);
+    }
+  }
+  return messages.flatMap(row => {
+    const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
+    if (id) return deliveries.get(id) === row.clientId ? [cards.get(id)!] : [];
+    const cardId = row.role === 'ask_user' && asRecord(row.content)?.requestId;
+    return typeof cardId === 'string' && deliveries.has(cardId) ? [] : [row];
+  });
+}
+
+function visibleDecisionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[], watermark?: number) {
+  // The original card and its eventual feedback belong to the same turn.
+  // Never move a pre-refusal card across a terminal boundary.
+  const reviews = new Map<string, HandoffSourceMessage>();
+  for (const row of history) {
+    if (isHandoffSafetyRefusal(row)) reviews.clear();
+    if ((row.role === 'plan_review' || row.role === 'ask_user') && row.clientId) reviews.set(row.clientId, row);
+  }
+  const updated = new Map<string, HandoffSourceMessage>();
+  for (const [id, row] of reviews) {
+    const receipt = asRecord(asRecord(parseJsonObjectString(row.agentMeta))?.autoReviewUserText);
+    const acceptedAt = receipt?.acceptedAt;
+    if (typeof acceptedAt !== 'number' || !Number.isFinite(acceptedAt) || acceptedAt <= row.createdAt) continue;
+    // Resolution updates the row without a new rowid. Include the time tie
+    // so a decision recorded in the departure millisecond cannot disappear.
+    if (watermark !== undefined && acceptedAt < watermark) continue;
+    updated.set(id, { ...row, createdAt: acceptedAt });
+  }
+  if (!updated.size) return messages;
+  return [...messages.filter(row => !row.clientId || !updated.has(row.clientId)), ...updated.values()]
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+function visibleProgressRecord(msg: HandoffSourceMessage): ReplayRecord | undefined {
+  const meta = asRecord(parseJsonObjectString(msg.agentMeta));
+  if (hasSubagentParent({ agentMeta: meta })) return;
+  if (msg.role === 'plan_review') {
+    const card = asRecord(msg.content);
+    const status = card?.status;
+    if (status !== 'approved' && status !== 'revised' && status !== 'cancelled') return;
+    return { label: `[Plan review: ${status}; historical decision only, no permission to execute]`,
+      text: status === 'revised' && typeof card?.feedback === 'string' ? card.feedback : '' };
+  }
+  if (msg.role === 'ask_user') {
+    const card = asRecord(msg.content);
+    if (card?.status !== 'answered') return;
+    const questions = normalizeAskQuestions(card.questions);
+    const answers = Object.fromEntries(Object.entries(asRecord(card.answers) ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const marker = userAttachmentMarker({ images: card.images });
+    const displayQuestions = questions.length ? questions
+      : typeof card.question === 'string' ? [{ question: card.question }] : [];
+    const displayAnswers = !questions.length && typeof card.question === 'string' && typeof card.reply === 'string'
+      ? { [card.question]: card.reply } : answers;
+    const text = formatAsyncQuestionReplyDisplay(displayQuestions, displayAnswers, { hasAttachments: Boolean(marker) });
+    return text || marker ? { label: '[Answered question]', text, marker } : undefined;
+  }
+  if (msg.role === 'error') {
+    return { label: '[Error]', text: 'The earlier turn stopped. This record does not request a retry.' };
+  }
+  if (msg.role !== 'assistant' && (!isEditableVisibleUserRow(msg) || isRemoteExecBackgroundWakeupClientId(msg.clientId))) return;
+  let body = msg.content;
+  let text = '';
+  if (msg.role === 'assistant') {
+    // These rows render a host card or an unconfirmed sampling attempt. Their
+    // stored body can contain a private dispatch or a structured app payload.
+    if (meta && (meta.botCollaboration || meta.botDirectMessage || meta.botAuthorization
+      || meta.mcpApp || meta.modelChange || meta.contextRebuild || meta.taskMove || meta.sessionImport
+      || meta.systemCardType || meta.goalNotice || meta.goalCompletion || meta.cindyMakeCompletion
+      || meta.voiceCall || meta.pluginModelRoute || meta.failedSamplingAttempt
+      || (meta.samplingAttemptPending !== undefined && meta.samplingAttemptPending !== false))) return;
+    const raw = typeof body === 'string' ? body : extractPlainText(body);
+    text = richAnswerText(stripGoalVerdictBlock(stripInternalWebCitations(raw)));
+  } else {
+    // A verbatim user receipt may still be a serialized attachment envelope
+    // or SDK block list. Decode only known formats, preserving literal JSON.
+    if (typeof body === 'string' && (body.startsWith('{') || body.startsWith('['))) {
+      try {
+        const parsed: unknown = JSON.parse(body);
+        const verbatim = meta?.autoReviewUserText === body;
+        const envelope = asRecord(parsed);
+        if (isStringifyUserContentEnvelope(parsed) && (!verbatim
+          || (Array.isArray(envelope?.images) && envelope.images.length)
+          || (Array.isArray(envelope?.files) && envelope.files.length))) body = parsed;
+        if (Array.isArray(parsed) && parsed.length && parsed.every(block => typeof asRecord(block)?.type === 'string')) {
+          // Even a legacy verbatim receipt may wrap attachment bytes. Require
+          // transport fields on an actual attachment before decoding such a receipt.
+          const containsMedia = parsed.some(block => {
+            const item = asRecord(block);
+            return (item?.type === 'image' || item?.type === 'file') && (item.source != null
+              || item.data != null || item.url != null || item.path != null);
+          });
+          if (!verbatim || containsMedia) body = parsed;
+        }
+      } catch { /* Literal user text. */ }
+    }
+    const content = asRecord(body);
+    let raw = typeof body === 'string' ? body : typeof content?.text === 'string' ? content.text
+      : content && isOrcaCommunicationRecord(content) ? content.content
+      : Array.isArray(body) ? extractPlainText(body) : '';
+    if (isSyntheticTriggerText(raw)) return;
+    const references = readAgentInputReferences(content?.agentReferences, raw);
+    for (const ref of references.reverse()) {
+      raw = raw.slice(0, ref.start) + visibleAgentReferenceLabel(ref, 'Referenced message', 'Referenced conversation') + raw.slice(ref.end);
+    }
+    const hook = asRecord(meta?.imSource) ?? asRecord(meta?.hookSource);
+    const origin = asRecord(meta?.origin);
+    text = resolveUserDisplayText({
+      content: isAsyncQuestionReplyClientId(msg.clientId) ? asyncQuestionReplyDisplayText(raw) : raw,
+      hookSource: hook ? { im: typeof hook.im === 'string' ? hook.im : undefined,
+        userText: typeof hook.userText === 'string' ? hook.userText : undefined } : undefined,
+      automationOrigin: typeof origin?.kind === 'string' ? { kind: origin.kind } : undefined,
+    });
+    if (content?.quotesEncoded === true) text = stripChatQuoteMarkerLines(text);
+  }
+  const marker = msg.role === 'user' ? userAttachmentMarker(body) : '';
+  if ((!text && !marker) || isSyntheticTriggerText(text)) return;
+  const source = describeHandoffUserSource(msg);
+  const role = msg.role === 'user' ? 'User' : 'Assistant';
+  return { label: source ? `[${role} · ${source}]` : `[${role}]`, text, marker };
+}
+
+/** Do not transfer a refused turn to another engine, even as abbreviated history. */
+export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
+  if (msg.role !== 'error') return false;
+  const error = asRecord(parseJsonObjectString(msg.content));
+  const text = typeof error?.message === 'string' ? error.message : typeof msg.content === 'string' ? msg.content : '';
+  return isSafetyRefusalStopReason(error?.stopReason) || error?.sdkError === 'content_filter'
+    || error?.codexErrorInfo === 'cyberPolicy' || error?.codexErrorInfo === 'misalignmentPolicyViolation'
+    || isProviderSafetyRefusalError(text, error?.reason);
+}
+
 function replayRecord(msg: HandoffSourceMessage, includeToolResults: boolean): ReplayRecord | undefined {
   switch (msg.role) {
     case 'user': {
@@ -905,8 +1066,11 @@ export type HandoffCoverage = 'complete' | 'condensed';
 
 export function buildHandoff(
   messages: HandoffSourceMessage[],
-  opts: BuildHandoffOptions,
+  options: BuildHandoffOptions,
 ): { handoff: string; handoffCoverage: HandoffCoverage } {
+  // Omit both indirect paths to technical records: the full-history ledger
+  // on a parked resume and retrieval pointers in the budgeted fallback.
+  const opts = options.visibleProgressOnly ? { ...options, workStateMessages: [], sessionId: undefined } : options;
   const tokens = handoffTokenBudget(opts);
   const maxBytes = handoffByteBudget(opts);
   const framing = assembleHandoffSections(messages, opts);
@@ -914,8 +1078,20 @@ export function buildHandoff(
     ? '== Conversation while you were away =='
     : '== Conversation replay ==';
   const entries: ReplayEntry[] = [];
-  for (const message of messages) {
-    const record = replayRecord(message, opts.includeToolResults !== false);
+  const history = opts.mode === 'delta' ? options.workStateMessages ?? messages : messages;
+  const timeline = opts.visibleProgressOnly ? visibleQuestionTimeline(
+    visibleDecisionTimeline(messages, opts.mode === 'delta' && opts.deltaWatermarkCreatedAt !== undefined ? history : messages,
+      opts.mode === 'delta' ? opts.deltaWatermarkCreatedAt : undefined), history,
+  ) : messages;
+  for (const message of timeline) {
+    if (opts.visibleProgressOnly && isHandoffSafetyRefusal(message)) {
+      entries.length = 0;
+      entries.push({ role: 'error', record: { label: '[Error]', text: 'The provider refused the earlier turn. It is closed.' } });
+      continue;
+    }
+    const record = opts.visibleProgressOnly
+      ? visibleProgressRecord(message)
+      : replayRecord(message, opts.includeToolResults !== false);
     // Claude parses image @mentions even inside historical tool calls. Encode the
     // affected record reversibly: an @ can be a meaningful shell argument.
     if (record && opts.reason === 'model-window-switch' && opts.toLabel === 'Claude Code' &&
@@ -923,7 +1099,9 @@ export function buildHandoff(
       record.text = 'Original text (JSON string): ' + JSON.stringify(record.text).replace(/@/g, '\\u0040');
     }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
-      entries.push({ role: message.role, record });
+      // Human answers and review decisions receive the same budget priority as typed input.
+      const role = opts.visibleProgressOnly && (message.role === 'ask_user' || message.role === 'plan_review') ? 'user' : message.role;
+      entries.push({ role, record });
     }
   }
 
@@ -1490,7 +1668,7 @@ export interface AgentHandoffPendingRegistry {
   /** 取当前 clear 纪元(只由 `/clear` 推进),配合 `set` 的 `expectedGeneration` 使用。 */
   readGeneration(sessionId: string): number;
   peek(sessionId: string, retryClientId?: string): Promise<string | null>;
-  consume(sessionId: string): void;
+  consume(sessionId: string, assertCommit?: () => void): void;
   /**
    * 丢弃内存里的待注入交接并推进 clear 纪元,**允许后续 peek 回落 DB 重建**。
    *
@@ -1539,7 +1717,7 @@ export interface AgentHandoffPendingRegistry {
 
 export function createAgentHandoffPendingRegistry(
   queryPending: (sessionId: string) => Promise<string | null>,
-  onConsume?: (sessionId: string) => void,
+  onConsume?: (sessionId: string, assertCommit?: () => void) => void,
   /**
    * 内存命中时的补充组合钩子。存在的理由:交接不只由 queryPending 产出——
    * agent-switch / 消息删除会直接 `set` 进内存(register.ts 的 setPendingHandoff),
@@ -1622,10 +1800,12 @@ export function createAgentHandoffPendingRegistry(
       pending.set(sessionId, { text: fromDb, decorated: true });
       return fromDb;
     },
-    consume(sessionId) {
+    consume(sessionId, assertCommit) {
+      assertCommit?.();
       pending.set(sessionId, { text: null });
       // 不推进 clear 纪元:消费的是"这一份"交接,不代表别处正在构造的新交接作废。
-      onConsume?.(sessionId);
+      if (assertCommit) onConsume?.(sessionId, assertCommit);
+      else onConsume?.(sessionId);
     },
     clear(sessionId) {
       pending.delete(sessionId);

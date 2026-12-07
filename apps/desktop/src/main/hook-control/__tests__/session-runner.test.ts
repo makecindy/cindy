@@ -197,6 +197,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
+    TERMINAL_RATE_LIMIT_RETRY_REASON: actual.TERMINAL_RATE_LIMIT_RETRY_REASON,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
     UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -291,6 +292,8 @@ vi.mock('../../maker-ipc/agentHandoffPendingSingleton.js', () => ({
     consume: h.consumePendingHandoff,
   },
 }));
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../../im/shared/taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../goal-host/inactiveNote.js', () => ({
   peekGoalInactiveNote: h.peekGoalInactiveNote,
 }));
@@ -796,6 +799,15 @@ describe('hook task model selection on next send', () => {
       return readMeta();
     });
     await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+  });
+
+  it('tells the chat where a task that moved to another computer went, without running it', async () => {
+    taskMove.notice.mockReturnValueOnce('moved to Office Mac');
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result).toMatchObject({ status: 'error', errorMessage: 'moved to Office Mac' });
+    expect(taskMove.notice).toHaveBeenCalledWith('sess-new');
+    expect(h.acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(fakeMaker.getSessionMeta).not.toHaveBeenCalled();
   });
 
   it('uses current local workspace defaults instead of stale dispatch model hints', async () => {
@@ -4637,6 +4649,27 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     }
   });
 
+  // Unit: a bound automation has no incoming dispatch. Accept only the receipt for its own card.
+  it.each([true, false])('matches the bound create receipt to the original operation (matching=%s)', async matching => {
+    const sender = createCardReplySender();
+    const args = { op: 'create' as const, revision: 1, expiresAt: 1000, operationId: 'op', cardId: 'card',
+      requestId: 'bound:52da1e2f-fbf1-490e-a2f6-9d104d826faa', card: { title: 'scheduled' } };
+    const route = { channel: 'official' as const, conversation: 'feishu:topic:app:chat:root:user:g0',
+      group: true, scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null };
+    const sent = sender.createBound(route, args, frame => {
+      if (frame.type !== 'tool.request') throw new Error('Expected a gateway tool request');
+      expect(frame.payload.tool).toBe('feishu.create_bound_card');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', externalKey: route.conversation, requestId: args.requestId });
+      sender.result({ replyTo: frame.payload.requestId, ok: true, result: {
+        requestId: args.requestId, operationId: args.operationId, revision: 1,
+        cardId: matching ? args.cardId : 'other', ok: true,
+      } });
+      return true;
+    });
+    if (matching) await expect(sent).resolves.toBeUndefined();
+    else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
+
   // Unit regression: native async questions must reach Telegram outside its turn-scoped card carrier.
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
     vi.useFakeTimers();
@@ -6586,6 +6619,40 @@ describe('official hook plugin engine (acp) sessions', () => {
     } finally {
       mockHookAutoReviewHistory = null;
     }
+  });
+
+  // Rule: a Slack channel thread shares the 'dm' lane kind, but members can read it, so the owner
+  // scope must not call it a private chat (owner-only sign-in codes stay out of it).
+  // Minimal failing input: production-shaped Slack channel-thread and DM keys (unit).
+  it.each([
+    ['slack:T1:C1:1700000000.000100', 'group'],
+    ['slack:dm:T1:U1:g0', 'direct'],
+    ['dm:T1:U1:g2', 'direct'],
+  ])('reports Slack hook key %s as a %s chat', async (externalKey, chatKind) => {
+    let observedScope: ReturnType<typeof readChannelToolScope> = null;
+    const session = makeFakeSession('sess-slack-scope');
+    session.send.mockImplementation(async (_msg: unknown, opts?: {
+      beforeProviderStart?: () => Promise<void> | void;
+      onAccepted?: () => Promise<void> | void;
+    }) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      observedScope = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+      queueMicrotask(() => {
+        h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+      });
+      return { accepted: true, sessionId: session.id };
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+    const outcome = await createMakerHookSessionRunner({ log }).run(baseReq({
+      sessionId: 'sess-slack-scope',
+      source: { im: 'slack', userText: 'hello' } as never,
+      origin: { connectionId: 'slack:account:slack', connectionName: 'Cindy Slack', externalKey },
+    }));
+
+    expect(outcome.status).toBe('ok');
+    expect(observedScope).toMatchObject({ channel: 'hook', hookSource: 'slack', requesterIsOwner: true, chatKind });
   });
 
   // PR #14735 review / unit: official hook numeric/boolean/JSON plain-text replies ("1", "true",

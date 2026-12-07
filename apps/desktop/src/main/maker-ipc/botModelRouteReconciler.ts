@@ -18,6 +18,7 @@ interface BotRouteState {
   chain: BotModelRoute[];
   current: RuntimeRoute;
   hasRuntimeOverride: boolean;
+  isReadOnlyCopy?: () => boolean;
   /** An explicit task selection still has to pass the ordinary send-time validator. */
   hasTaskChoice?: boolean;
   scheduledModelBaseline?: string | null;
@@ -231,6 +232,7 @@ export function createBotModelRouteReconciler(deps: {
         const route = await resolveConfiguredRoute(sessionId, state, previous, undefined, (commit) => { commitPick = commit; });
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        if (state.isReadOnlyCopy?.()) return;
         if (!route) {
           configured.set(sessionId, key);
           await deps.applied?.set(sessionId, key).catch(() => {});
@@ -315,7 +317,7 @@ export function createBotModelRouteReconciler(deps: {
       let commitPick: (() => void) | undefined;
       const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, (commit) => { commitPick = commit; });
       assertCurrent();
-      if (!route || !deps.onSelectionAccepted) return false;
+      if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       const key = configuredKey(state);
       // Even an equal route must pass validation and the runtime switch boundary.
       // Unconditional onApplied cleanup would race a newer durable recovery record.

@@ -73,6 +73,10 @@ export interface SweepDraftImagesResult {
  */
 
 /** The existing image-cache format; each launcher supplies its own profile root. */
+export function legacyImageCacheRoot(profileDir: string): string {
+  return path.join(profileDir, 'cc-agent', 'images');
+}
+
 export function createImageCacheStore(getUserDataDir: () => string) {
 const SCHEME = 'xdt-image';
 const META_SUFFIX = '.xdt-meta.json';
@@ -115,7 +119,7 @@ const SAFE_ATTACHMENT_EXT_RE = /^\.[a-z0-9][a-z0-9+_-]{0,23}$/;
 // ---------------------------------------------------------------------------
 
 function getCacheRoot(): string {
-  return path.join(getUserDataDir(), 'cc-agent', 'images');
+  return legacyImageCacheRoot(getUserDataDir());
 }
 
 function getSessionDir(sessionId: string): string {

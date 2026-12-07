@@ -112,6 +112,7 @@ import * as connectionStore from '../botImConnectionStore';
 import { companionConnectionRouteKeyPrefix } from '../imBotBindingRoute';
 import { blueBubblesStateStorage } from '../../imessage/storage';
 import { __testing as laneTesting } from '../botImLaneRuntime';
+import { setHostClientMode } from '../../../host-client-mode.js';
 import { withBotProfileLocks } from '../../../maker-ipc/botProfileLock';
 import { readWechatChannelSettings, writeWechatCompanionBinding, writeWechatWorkingDir } from '../../wechat/channelSettings';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../personalChannelStore';
@@ -323,6 +324,24 @@ let telegramConflictAfterConnect = false;
 let telegramSaveTimesOutOnce = false;
 
 describe('bot im connection runtime', () => {
+  // Unit. The companion add IPC starts a transport independently of cold startup.
+  // Client mode must reject a normal Telegram add before recording or starting it.
+  it('rejects a client-mode companion connection before writing or starting it', async () => {
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:add')!;
+    setHostClientMode(true);
+    try {
+      await expect(handler({}, { botId: 'bot-mia', channel: 'telegram', token: '123456:synthetic_companion_fixture', ownerUserId: '456' }))
+        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(fs.existsSync(path.join(h.root, 'owners', 'owner-a', 'bot-im-connections.json'))).toBe(false);
+      expect(listBotImConnections()).toEqual([]);
+      expect(h.secrets.size).toBe(0);
+      expect(created).toHaveLength(0);
+    } finally {
+      setHostClientMode(false);
+    }
+  });
+
   // Electron IPC 安全规则 §5：新增归档入口不能绕过 sender/payload 校验；旧测试只覆盖连接生命周期。
   // unit：注册真实 handler，以非法 sessionId 作为最小输入，拒绝后无归档写入。
   it('validates archive IPC payload before entering the lane runtime', async () => {
@@ -1138,7 +1157,7 @@ describe('bot im connection runtime', () => {
       expect(listBotImConnections()).toEqual([]);
     });
 
-    // 回归(PR #6289 review): 安全存储按当前数据主人现取, 建连期间切了账号的话, 成功分支会删掉
+    // 回归(PR #6289 review): 安全存储按当前数据所有者现取, 建连期间切了账号的话, 成功分支会删掉
     // 新账号的个人 bot 凭证, 失败分支会把旧账号的快照写进新账号。
     it('leaves the personal bot alone when the account changes while the teammate connection is being added', async () => {
       for (const connect of [true, false]) {

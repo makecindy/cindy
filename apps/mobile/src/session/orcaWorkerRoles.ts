@@ -13,6 +13,7 @@ import {
   type OrcaWorkerChoice,
   type OrcaWorkerDefaults,
   type OrcaWorkerRoleEntry,
+  type OrcaWorkerRolePluginEngine,
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
 import {
@@ -20,10 +21,15 @@ import {
   ORCA_PREDEFINED_WORKER_ROLES,
   ORCA_STARTER_TASK_WORKER_ROLES,
   resolveOrcaWorkerRoleName,
+  type OrcaWorkerAgentKind,
 } from '@cindy/maker-shared/orca-team';
 import { i18n } from '@/i18n';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
-import { defaultOrcaWorkerCreationPrefs, type OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
+import {
+  defaultOrcaWorkerCreationPrefs,
+  type OrcaWorkerCreationPrefs,
+  type OrcaWorkerModelSelection,
+} from '@/session/orcaWorkerPrefs';
 
 export type { OrcaWorkerRoleEntry };
 
@@ -62,6 +68,43 @@ export function resolveOrcaRoleInput(name: string): string {
   return resolveOrcaWorkerRoleName(name, orcaRoleDisplayName);
 }
 
+function selectionFromHostRoute(fields: {
+  model?: OrcaWorkerRoleEntry['model'];
+  pluginEngine?: OrcaWorkerRolePluginEngine;
+  modelGroup?: string;
+}): OrcaWorkerModelSelection | undefined {
+  if (fields.pluginEngine) {
+    return {
+      agent: 'acp',
+      agentDeviceId: fields.pluginEngine.agentDeviceId,
+      model: {
+        id: fields.pluginEngine.model,
+        providerId: fields.pluginEngine.providerId,
+        effort: fields.pluginEngine.effort ?? null,
+        fast: false,
+      },
+      ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
+    };
+  }
+  if (fields.model) {
+    return {
+      agent: fields.model.agent,
+      agentDeviceId: fields.model.agentDeviceId,
+      model: {
+        id: fields.model.model,
+        providerId: fields.model.providerId,
+        effort: fields.model.effort || null,
+        fast: fields.model.fast,
+      },
+      ...(fields.model.modelGroup ? { modelGroup: fields.model.modelGroup } : {}),
+    };
+  }
+  if (fields.modelGroup) {
+    return { kind: 'model-group', modelGroup: fields.modelGroup };
+  }
+  return undefined;
+}
+
 /**
  * 电脑上的「上次选择」换成表单沿用的偏好形状；完整路线挂在这台电脑名下。电脑没给(读不懂)时
  * 按首次默认值起步。
@@ -78,18 +121,14 @@ export function orcaPrefsFromHostDefaults(
     // 那台电脑记的来源要带着走：同一个模型在多个来源下，不能悄悄换成别的来源运行。
     providerId: defaults.agents[kind].providerId,
   });
-  const route = defaults.model;
+  const selection = selectionFromHostRoute(defaults);
   return {
     lastAgent: defaults.agent,
     agents: { codex: agent('codex'), 'claude-code': agent('claude-code'), pi: agent('pi') },
     workerPermissionMode: defaults.permission,
-    ...(route && taskHostDeviceId ? {
+    ...(selection && taskHostDeviceId ? {
       modelSelectionByHost: {
-        [taskHostDeviceId]: {
-          agent: route.agent,
-          agentDeviceId: route.agentDeviceId,
-          model: { id: route.model, providerId: route.providerId, effort: route.effort || null, fast: route.fast },
-        },
+        [taskHostDeviceId]: selection,
       },
     } : {}),
   };
@@ -130,13 +169,24 @@ export function withRememberedOrcaRole(
   if (mutation.kind !== 'remember') return entries.filter((entry) => entry.role !== mutation.role);
   const previous = entries.find((entry) => entry.role === mutation.role);
   const permission = mutation.permission ?? previous?.permission;
-  const model = mutation.model ?? previous?.model;
+  const hasNewRoute = !!(mutation.pluginEngine || mutation.model || mutation.modelGroup);
+  const routeFields = hasNewRoute
+    ? {
+        ...(mutation.pluginEngine ? { pluginEngine: mutation.pluginEngine } : {}),
+        ...(mutation.model ? { model: mutation.model } : {}),
+        ...(mutation.modelGroup ? { modelGroup: mutation.modelGroup } : {}),
+      }
+    : {
+        ...(previous?.pluginEngine ? { pluginEngine: previous.pluginEngine } : {}),
+        ...(previous?.model ? { model: previous.model } : {}),
+        ...(previous?.modelGroup ? { modelGroup: previous.modelGroup } : {}),
+      };
   return [
     {
       role: mutation.role,
       ...(mutation.task !== undefined ? { task: mutation.task } : {}),
       ...(permission ? { permission } : {}),
-      ...(model ? { model } : {}),
+      ...routeFields,
     },
     ...entries.filter((entry) => entry.role !== mutation.role),
   ];
@@ -152,6 +202,8 @@ export interface OrcaSubmittedRoute {
   hostCatalog: boolean;
   /** 模型没带推理强度时，「上次选择」里这个 Agent 沿用的强度。 */
   fallbackEffort: string;
+  /** 非内置路线（插件引擎 / 自定义智能路由）回传 choice 兼容字段时使用的内置 Agent 占位。 */
+  fallbackAgent?: OrcaWorkerAgentKind;
 }
 
 /**
@@ -163,7 +215,7 @@ export interface OrcaSubmittedRoute {
  *    恢复上一条路线)，运行设备与 SSH 任务不动。
  */
 export function orcaRoleRememberMutation(
-  form: Pick<OrcaWorkerFormValue, 'role' | 'initialTask' | 'permissionMode' | 'followPermissionDefault' | 'agent' | 'model' | 'executionDeviceId'>,
+  form: Pick<OrcaWorkerFormValue, 'role' | 'initialTask' | 'permissionMode' | 'followPermissionDefault' | 'agent' | 'model' | 'modelGroup' | 'executionDeviceId'>,
   route: OrcaSubmittedRoute,
 ): OrcaWorkerRolesMutation {
   const task = form.initialTask;
@@ -171,14 +223,60 @@ export function orcaRoleRememberMutation(
     && task.length <= ORCA_WORKER_ROLE_TASK_MAX_LENGTH
     && task !== orcaRoleStarterTask(form.role);
   if (form.agent === 'acp') {
+    const pluginEngine: OrcaWorkerRolePluginEngine | undefined =
+      form.model?.providerId && route.explicit && route.hostCatalog
+        ? {
+            providerId: form.model.providerId,
+            model: form.model.id,
+            agentDeviceId: route.agentDeviceId,
+            ...(form.model.effort ? { effort: form.model.effort } : {}),
+            ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
+          }
+        : undefined;
     return {
       kind: 'remember',
       role: form.role,
       ...(rememberTask ? { task } : {}),
       ...(!form.followPermissionDefault ? { permission: form.permissionMode } : {}),
+      ...(pluginEngine ? { pluginEngine } : {}),
+      ...(pluginEngine
+        ? {
+            choice: {
+              agent: route.fallbackAgent ?? 'codex',
+              route: null,
+              pluginEngine,
+              modelGroup: null,
+            },
+          }
+        : !form.followPermissionDefault
+          ? { choice: { agent: route.fallbackAgent ?? 'codex' } }
+          : {}),
     };
   }
   const model = form.model;
+  // 自定义智能路由（没有具体内置模型）：记忆路由本身，不把未生效的底层内置模型写入旧槽。
+  if (form.modelGroup && !model) {
+    const customGroupId = route.explicit && route.hostCatalog ? form.modelGroup.id : undefined;
+    return {
+      kind: 'remember',
+      role: form.role,
+      ...(rememberTask ? { task } : {}),
+      ...(!form.followPermissionDefault ? { permission: form.permissionMode } : {}),
+      ...(customGroupId ? { modelGroup: customGroupId } : {}),
+      ...(customGroupId
+        ? {
+            choice: {
+              agent: form.agent,
+              route: null,
+              pluginEngine: null,
+              modelGroup: customGroupId,
+            },
+          }
+        : !form.followPermissionDefault
+          ? { choice: { agent: route.fallbackAgent ?? form.agent } }
+          : {}),
+    };
+  }
   const fullRoute = model && route.explicit && route.hostCatalog ? {
     agent: form.agent,
     agentDeviceId: route.agentDeviceId,
@@ -186,6 +284,7 @@ export function orcaRoleRememberMutation(
     effort: model.effort ?? '',
     fast: model.fast,
     providerId: model.providerId,
+    ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
   } : null;
   const choice: OrcaWorkerChoice = {
     agent: form.agent,

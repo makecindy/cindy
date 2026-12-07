@@ -82,7 +82,7 @@ export interface MessageSessionOrigin {
   senderBotName?: string;
   /** 群成员在伙伴任务卡的话题里说的话，由伙伴转进这件任务：标签写出是谁、在哪个群聊。 */
   groupThread?: MessageSourceGroupThread;
-  /** 本机主人在群里交给「群里的 Cindy」的请求：标签写出来自哪个群、是谁。 */
+  /** 本机用户在群里交给「群里的 Cindy」的请求：标签写出来自哪个群、是谁。 */
   groupRequest?: MessageSourceGroupRequest;
   /**
    * Orca Lead / Worker 互发的消息：发送方角色名（Worker 为其 role）。卡片标题据此写
@@ -140,6 +140,14 @@ export interface PluginModelRouteNote {
  * uuid 来自 SDK transcript（非 renderer 自造）—— `forkSession.upToMessageId`
  * 只接受 SDK 自己分配的 uuid，所以这是 fork 的唯一主键。
  */
+export interface TaskMoveDividerMeta {
+  direction: 'out' | 'in';
+  from: string;
+  to: string;
+  /** The task's model is unavailable on the new computer, which continues on this one. */
+  model?: { from: string; to: string };
+}
+
 export interface CcMeta {
   /** This input yielded to already queued messages after a context overflow. */
   inputNotice?: 'oversized-input-skipped';
@@ -147,6 +155,8 @@ export interface CcMeta {
   pluginModelRoute?: PluginModelRouteNote;
   /** Model boundary recorded by the host when the next input is dispatched. */
   modelChange?: { fromModel: string; toModel: string; modelOnly: true };
+  /** Host-written divider: the task moved between computers here. Display only. */
+  taskMove?: TaskMoveDividerMeta;
   /** Host-authored official MCP App snapshot; not an assistant prose reply. */
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
@@ -401,6 +411,14 @@ export interface CcMeta {
  */
 export type AgentMeta = CcMeta;
 
+export interface SessionTaskMove {
+  state: 'moving' | 'moved';
+  deviceId: string;
+  deviceName?: string;
+  /** The task on the other computer (its lead's, for an Orca Worker). */
+  sessionId: string;
+}
+
 export interface Session {
   pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   pluginPageHoverText?: string | null;
@@ -496,8 +514,6 @@ export interface Session {
   source?: SessionSource;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
-  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。 */
-  lastUserTurnFromAutomation?: boolean;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */
@@ -527,6 +543,11 @@ export interface Session {
    * Only meaningful while the turn is still unended; absent on older hosts.
    */
   autoContinuePending?: boolean;
+  /**
+   * The task is moving to another computer, or continues there now: it takes no input here.
+   * Absent (or null in a patch) when the task is not fenced by a move.
+   */
+  taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
   /**
    * worktree-parallel-sessions: 本 session 绑定的 git worktree 绝对路径（null = 无 worktree）。

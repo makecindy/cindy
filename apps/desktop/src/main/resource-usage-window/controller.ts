@@ -39,6 +39,8 @@ export interface ResourceUsageWindowControllerDeps {
   activityPayload?: (active: boolean) => unknown;
   localeChannel?: string;
   prewarmWork?: boolean;
+  requirePresentationReady?: boolean;
+  keepPendingOpenOnNativeHide?: boolean;
   /**
    * 原生 hide / minimize 是否暂停窗口工作；默认 true。只有用户关闭（hideWindow）才应结束
    * 工作的窗口传 false——macOS 会把切换 Space、原生全屏切换和完全遮挡都报告成 hide / show。
@@ -346,7 +348,7 @@ export class ResourceUsageWindowController {
     this.openTimeout = setTimeout(() => {
       this.openTimeout = null;
       if (win !== this.winRef || win.isDestroyed() || !this.pendingOpen) return;
-      if (!this.rendererReady) {
+      if (!this.rendererReady || (this.deps.requirePresentationReady && !this.presentationReady)) {
         this.invalidateWindow(win, 'renderer readiness timed out');
         return;
       }
@@ -517,6 +519,7 @@ export class ResourceUsageWindowController {
 
   private onNativeVisibilityChanged(win: BrowserWindow, visible: boolean): void {
     if (win !== this.winRef || win.isDestroyed()) return;
+    if (!visible && this.pendingOpen && this.deps.keepPendingOpenOnNativeHide) return;
     this.prewarmAwaitingRenderer = false;
     this.clearPrewarmTimeout();
     this.visible = visible;

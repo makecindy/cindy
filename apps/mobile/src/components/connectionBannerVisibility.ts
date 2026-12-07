@@ -1,15 +1,44 @@
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, type DeviceLinkConnectionIssue } from '@cindy/device-link';
+import {
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+} from '@cindy/maker-shared/device-link-contract';
+import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
+
+/**
+ * 只有无法自动恢复、必须用户介入的连接级问题(登录失效、设备被移出、连接数上限、版本不匹配)
+ * 才具备打断用户的资格；unstable / replaced 属于链路波动或自动重连，保持乐观静默。
+ */
+export function isBlockingConnectionIssue(
+  issue: Pick<DeviceLinkConnectionIssue, 'kind'> | null | undefined,
+): boolean {
+  return issue != null && issue.kind !== 'unstable' && issue.kind !== 'replaced';
+}
+
+/**
+ * 手机侧弱网、断网、瞬时传输失败、同步超时或熔断探测期(与弱网黑洞不可区分)都按乐观处理：
+ * 底层继续静默重连 / 自动恢复 / 持有 outbox，不弹浮窗或错误文案打扰用户。
+ */
+export function isOptimisticConnectionError(error: string | null | undefined): boolean {
+  if (!error) return false;
+  return error.includes('SESSION_REFERENCE_OFFLINE')
+    || error.includes('REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE')
+    || error.includes('SYNC_TIMEOUT')
+    || error.includes('MODEL_VISIBILITY_NOT_READY')
+    || isExpoAndroidDnsFailure(error)
+    || isTransientRemoteError(error)
+    || isDeviceUnresponsiveRemoteError(error);
+}
 
 /**
  * connectionBannerVisibility.ts — ConnectionBanner 可见性判定的决策核。
  * 纯函数(不依赖 React / react-native),node 可单测;useShowConnectionBanner
  * 只负责传入状态,浮窗统一经过三秒防闪延迟:
- *  - 没有故障证据的 connecting / 内容同步 / 同步完成 → 标题轻量反馈,不弹浮窗;
- *  - 请求级 error / 可分类连接问题(鉴权失效、被顶号等)→ 具备浮窗展示资格;
- *  - 关联设备熔断 open(电脑端未响应)→ 具备浮窗展示资格——relay 可能仍 online,
- *    只看 status 的旧判定对「进程活着但内部卡死」的半死态完全失明
- *    (2026-07 事故:presence 恒 online,banner 一直不出现,用户零信号);
- *  - 普通弱网断线 → 持续超过防闪窗口才显示(规则 7:杜绝跳变)。
+ *  - 手机自身断网、connecting / stopped 普通断线、链路抖动(unstable / replaced)、
+ *    瞬时网络错误与熔断未响应(与手机弱网不可区分)→ 乐观静默，不打扰用户；
+ *  - 不可自动恢复的连接级 issue(鉴权失效、设备被移出、连接数上限、版本不匹配)→ 允许弹浮窗；
+ *  - 链路在线时的确定性非网络错误(撤权、关闭远控、认证缺失、服务端业务失败等)→ 允许弹浮窗；
+ *  - 确认对方电脑离线由调用方通过 cachedOnly / selectedDeviceDisconnected 显式传入。
  */
 export function resolveConnectionBannerVisibility(input: {
   offline: boolean;
@@ -20,10 +49,8 @@ export function resolveConnectionBannerVisibility(input: {
   hasUnstableIssue: boolean;
   deviceUnresponsive: boolean;
 }): boolean {
-  return input.hasError
-    || input.deviceUnresponsive
-    || input.hasUnstableIssue
-    || (input.offline && (input.hasIssue || (!input.connecting && input.offlineLongEnough)));
+  return (input.offline && input.hasIssue)
+    || (!input.offline && input.hasError);
 }
 
 /**
@@ -51,8 +78,7 @@ export function resolveConnectionBannerSyncActionVisibility(input: {
  * deviceUnresponsive,不会替屏幕清 error(review P1)。熔断已关时这类
  * 错误必然是陈旧的——它描述的状态(未响应 + 自动重试中)已不成立,
  * 按 null 处理,让 banner 随恢复自动消失;熔断仍 open 时保留原样
- * (banner 的 unresponsive 分支优先,error 本就不会被展示)。
- * hook 与组件都要用同一份结果,否则会出现「可见但无内容可渲染」的空壳。
+ * (供内部 outbox hold / 自动重试保护逻辑读取)。
  */
 export type HomeDeviceFailure = { deviceId: string; deviceName: string; error: string };
 export type HomeConnectionError = string | HomeDeviceFailure | HomeDeviceFailure[] | null;
@@ -80,12 +106,11 @@ export function resolveHomeConnectionFeedback(
   const failures = error === null ? [] : typeof error === 'string'
     ? [{ deviceId: '', deviceName: '', error }] : Array.isArray(error) ? error : [error];
   // Classify only the raw error's leading code, before adding user-controlled names.
+  // Transient/network/unresponsive failures and recovering devices stay optimistic on Home.
   const manualFailures = failures.filter((failure) => !recoveringDeviceIds.has(failure.deviceId)
-    && !/^\[DEVICE_UNRESPONSIVE\](?:\s|$)/.test(failure.error));
-  const effectiveFailures = manualFailures.length > 0 ? manualFailures
-    : failures.filter((failure) => recoveringDeviceIds.has(failure.deviceId));
+    && !isOptimisticConnectionError(failure.error));
   return {
-    error: effectiveFailures.slice(0, 2).map((failure) => {
+    error: manualFailures.slice(0, 2).map((failure) => {
       const message = describe(failure.error);
       return failure.deviceName ? `${failure.deviceName}: ${message}` : message;
     }).join('；') || null,
@@ -99,4 +124,18 @@ export function resolveEffectiveConnectionError(
 ): string | null {
   if (error && !deviceUnresponsive && error.includes('DEVICE_UNRESPONSIVE')) return null;
   return error;
+}
+
+/**
+ * 面向 UI 展示的请求级错误：在保留 resolveEffectiveConnectionError 供内部
+ * outbox hold / 自动重试状态机使用的前提下，过滤掉手机弱网、瞬时断线与熔断无响应错误，
+ * 只向用户展示真正需要知晓或介入的远端错误。
+ */
+export function resolveVisibleConnectionError(
+  error: string | null,
+  deviceUnresponsive: boolean,
+): string | null {
+  const effective = resolveEffectiveConnectionError(error, deviceUnresponsive);
+  if (!effective || isOptimisticConnectionError(effective)) return null;
+  return effective;
 }

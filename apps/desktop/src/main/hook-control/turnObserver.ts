@@ -34,7 +34,7 @@ import {
   type ClientRenderCapabilities,
 } from '../im/shared/outboundRichAnswer.js';
 import { buildActivityRecord, type TurnActivityRecord } from '../im/shared/turnActivity.js';
-import { overloadRetryNotice, terminalErrorText } from '../im/shared/turnRetryNotice.js';
+import { countsAsInTurnOverloadRetry, terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { isImSubagentEvent } from '../im/shared/agentEventScope.js';
 
 /*
@@ -284,7 +284,7 @@ export function observeHookTurn(
         // 结束, 不收口; 但必须在过程区留一行, 否则零产出的退避窗口里渠道那
         // 条消息整段静止(见 turnRetryNoticeCore.ts 的模块注释)。ticker 让
         // "第 N 步 · 42s"与这行状态一起走时间, 重试期间没有任何新事件也能看出还在动。
-        if (overloadRetryNotice(ev.data) !== null) hadOverloadRetryNotice = true;
+        if (countsAsInTurnOverloadRetry(ev.data)) hadOverloadRetryNotice = true;
         if (presenter.applyRetryNotice(ev)) {
           presenter.ensureProgressTicker();
           presenter.scheduleProgress();
