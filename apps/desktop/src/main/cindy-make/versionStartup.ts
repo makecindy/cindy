@@ -747,8 +747,9 @@ export async function dispatchCindyVersionStartup(
       if (active.scope === 'none') throw versionError('busy');
       setCindyVersionLockScope(active.scope === 'dev' ? 'dev' : 'profile');
       const activeId = active.id;
+      // Make's feature gate changes version selection, not activation of a live version.
       if (
-        forwardPersonalActivation && app.isPackaged && !request && !restoreOriginal &&
+        forwardPersonalActivation && app.isPackaged && !request &&
         process.argv.length === 1 && currentId === 'original' && active.scope === 'profile' &&
         active.windowsTaskbarActivation === 1 && typeof activeId === 'string' && VERSION_ID.test(activeId)
       ) {

@@ -363,30 +363,35 @@ describe('one original version type for Dev and installed Cindy', () => {
   // Unit regression for PR #15463: an original launch cannot deliver over the same-image
   // pipe while a different, elevated personal executable owns the profile. The normal
   // startup test above only covers Electron's fallback; an ACK here must exit before it.
-  it('exits after the active personal executable acknowledges an unadorned launch', async () => {
-    h.packaged = true;
-    delete original.development;
-    saveOriginal();
-    const personal = await savePersonalVersion();
-    const active = 45003;
-    h.live.add(active);
-    store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'active.json'), {
-      pid: active,
-      id: personal.id,
-      scope: 'profile',
-      windowsTaskbarActivation: 1,
-    });
-    process.argv = [process.execPath];
-    const launch = vi.fn((resolveExecutable: () => string, pid: number) => {
-      expect(resolveExecutable()).toBe(fs.realpathSync(personal.executable));
-      expect(pid).toBe(active);
-      return true;
-    });
-    expect(await startup.dispatchCindyVersionStartup(launch)).toBe(true);
-    expect(launch).toHaveBeenCalledOnce();
-    expect(h.exit).toHaveBeenCalledExactlyOnceWith(0);
-  });
-  it.each(['older version', 'argument', 'no acknowledgement', 'bad digest'])(
+  it.each([false, true])(
+    'exits after the active personal executable acknowledges an unadorned launch (Make enabled=%s)',
+    async (makeEnabled) => {
+      h.makeEnabled = makeEnabled;
+      h.packaged = true;
+      delete original.development;
+      saveOriginal();
+      const personal = await savePersonalVersion();
+      const active = 45003;
+      h.live.add(active);
+      store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'active.json'), {
+        pid: active,
+        id: personal.id,
+        scope: 'profile',
+        windowsTaskbarActivation: 1,
+      });
+      process.argv = [process.execPath];
+      const launch = vi.fn((resolveExecutable: () => string, pid: number) => {
+        expect(resolveExecutable()).toBe(fs.realpathSync(personal.executable));
+        expect(pid).toBe(active);
+        return true;
+      });
+      expect(await startup.dispatchCindyVersionStartup(launch)).toBe(true);
+      expect(launch).toHaveBeenCalledOnce();
+      expect(h.exit).toHaveBeenCalledExactlyOnceWith(0);
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['older version', 'argument', 'explicit restore', 'no acknowledgement', 'bad digest'])(
     'retains normal arbitration for %s without exiting early',
     async (reason) => {
       h.packaged = true;
@@ -401,7 +406,9 @@ describe('one original version type for Dev and installed Cindy', () => {
         scope: 'profile',
         ...(reason === 'older version' ? {} : { windowsTaskbarActivation: 1 }),
       });
-      process.argv = [process.execPath, ...(reason === 'argument' ? ['cindy://focus/test'] : [])];
+      process.argv = [process.execPath];
+      if (reason === 'argument') process.argv.push('cindy://focus/test');
+      if (reason === 'explicit restore') process.argv.push('--cindy-version-original');
       const run = vi.fn((_exe: string) => false);
       const launch = (resolveExecutable: () => string) => run(resolveExecutable());
       expect(await startup.dispatchCindyVersionStartup(launch)).toBe(false);
