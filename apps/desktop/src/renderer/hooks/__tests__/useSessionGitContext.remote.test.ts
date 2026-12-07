@@ -67,7 +67,7 @@ afterEach(() => {
 });
 
 describe('useSessionGitContext remote routing', () => {
-  it('retries a rejected watch on the next focus for the same directory', async () => {
+  it('keeps the resolved branch and renews the same watch on focus', async () => {
     const gitContext = makeGitContext();
     gitContext.getForSession.mockResolvedValue({
       workdir: '/local/project',
@@ -79,15 +79,20 @@ describe('useSessionGitContext remote routing', () => {
     const { result, unmount } = renderHook(() => useSessionGitContext(sessionBase), { wrapper });
     await waitFor(() => {
       expect(gitContext.watch).toHaveBeenCalledTimes(1);
-      expect(result.current.head).toBeNull();
+      expect(result.current.head?.branch).toBe('main');
+      expect(result.current.branchSource).toBe('local');
     });
     window.dispatchEvent(new Event('focus'));
     await waitFor(() => {
       expect(gitContext.watch).toHaveBeenCalledTimes(2);
       expect(result.current.head?.branch).toBe('main');
     });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(gitContext.watch).toHaveBeenCalledTimes(3));
+    const [directory, consumer] = gitContext.watch.mock.calls[0];
+    expect(gitContext.watch.mock.calls).toEqual(Array.from({ length: 3 }, () => [directory, consumer]));
     unmount();
-    expect(gitContext.unwatch).toHaveBeenCalledExactlyOnceWith('/local/project');
+    expect(gitContext.unwatch).toHaveBeenCalledExactlyOnceWith('/local/project', consumer);
   });
 
   it('SSH 会话在本机 main 侧解析远端 HEAD,不注册本地 watcher', async () => {
@@ -309,7 +314,7 @@ describe('useSessionGitContext remote routing', () => {
     });
     await waitFor(() => expect(result.current.head).toEqual(dir.head));
     if (dir.workdir) {
-      expect(gitContext.watch).toHaveBeenCalledWith(dir.workdir);
+      expect(gitContext.watch).toHaveBeenCalledWith(dir.workdir, expect.any(String));
     } else {
       expect(gitContext.watch).not.toHaveBeenCalled();
     }

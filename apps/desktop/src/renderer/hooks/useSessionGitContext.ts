@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import type { Session } from '@/lib/ccAgent.types';
 import type {
@@ -59,6 +59,7 @@ export interface SessionGitContext {
 
 export function useSessionGitContext(session: Session): SessionGitContext {
   const sessionId = session.id;
+  const watchConsumer = useId();
   const worktreeMeta = useWorktreeForSession(sessionId);
   const deviceLinkDeviceId =
     session.deviceLinkDeviceId ?? getStickySessionDeviceId(sessionId) ?? null;
@@ -91,7 +92,6 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     const watchedRef: { current: string | null } = { current: null };
     const pendingPush: { current: GitContextSnapshot | null } = { current: null };
     let resolveGen = 0;
-    let watchAttempt = 0;
     let lastSource: GitContextDirSource = lastBranchBySession.get(sessionId)?.branchSource ?? null;
 
     const unsubscribe = isLocalSession
@@ -127,22 +127,19 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         publish({ head: res.head, branchSource: res.source });
         const next = res.workdir;
         if (!isLocalSession) return;
-        if (next === watchedRef.current) return;
-        const attempt = ++watchAttempt;
         const prev = watchedRef.current;
-        watchedRef.current = next;
-        if (next && pendingPush.current && pendingPush.current.workdir === next) {
-          publish({ head: pendingPush.current.head, branchSource: lastSource });
-        }
-        pendingPush.current = null;
-        if (prev) void window.electronAPI.gitContext.unwatch(prev).catch(() => undefined);
-        if (next && !cancelled && gen === resolveGen) {
-          try {
-            await window.electronAPI.gitContext.watch(next);
-          } catch (error) {
-            if (!cancelled && watchAttempt === attempt) watchedRef.current = null;
-            throw error;
+        if (prev !== next) {
+          watchedRef.current = next;
+          if (next && pendingPush.current?.workdir === next) {
+            publish({ head: pendingPush.current.head, branchSource: lastSource });
           }
+          pendingPush.current = null;
+          if (prev) void window.electronAPI.gitContext.unwatch(prev, watchConsumer).catch(() => undefined);
+        }
+        if (next && !cancelled && gen === resolveGen) {
+          void window.electronAPI.gitContext.watch(next, watchConsumer).catch((error: unknown) => {
+            if (!cancelled && gen === resolveGen) log.debug('git context watch failed', String(error));
+          });
         }
       } catch (err) {
         if (extractRemoteOptionalReadMiss(err, GET_FOR_SESSION_CHANNEL, { allowMissingHandler: false })) {
@@ -168,11 +165,12 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       window.removeEventListener('focus', onFocus);
       clearInterval(interval);
       if (watchedRef.current) {
-        void window.electronAPI.gitContext.unwatch(watchedRef.current).catch(() => undefined);
+        void window.electronAPI.gitContext.unwatch(watchedRef.current, watchConsumer).catch(() => undefined);
       }
     };
   }, [
     sessionId,
+    watchConsumer,
     isLocalSession,
     isSshSession,
     isDeviceLinkSession,

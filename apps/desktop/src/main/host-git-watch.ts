@@ -17,8 +17,8 @@ export function createHostGitWatchClient(
     owner: HostIpcOwnerStamp;
     document: Document;
     directory: string;
-    refs: number;
-    confirmedRefs: number;
+    consumers: Set<string>;
+    confirmedConsumers: Set<string>;
     attached: boolean;
     pending: Promise<unknown>;
     attach?: Promise<unknown>;
@@ -63,7 +63,7 @@ export function createHostGitWatchClient(
   function cleanup(intent: Intent) {
     intent.attach = undefined;
     intent.attached = false;
-    intent.confirmedRefs = 0;
+    intent.confirmedConsumers.clear();
     if (intent.cleanup) return intent.cleanup;
     const flight = send(intent, false).finally(() => {
       if (intent.cleanup === flight) intent.cleanup = undefined;
@@ -82,12 +82,12 @@ export function createHostGitWatchClient(
     const flight: Promise<unknown> = send(intent, true).then(() => {
       if (intent.attach !== flight) return followReplacement();
       intent.attached = true;
-      intent.confirmedRefs = intent.refs;
+      intent.confirmedConsumers = new Set(intent.consumers);
     }, error => {
       if (intent.attach !== flight) return followReplacement();
       intent.attach = undefined;
-      intent.refs = intent.confirmedRefs;
-      if (intent.refs === 0) void cleanup(intent).catch(() => {});
+      intent.consumers = new Set(intent.confirmedConsumers);
+      if (!intent.consumers.size) void cleanup(intent).catch(() => {});
       throw error;
     });
     return intent.attach = flight;
@@ -100,12 +100,14 @@ export function createHostGitWatchClient(
       if (!next) return;
       for (const intents of documents.values()) for (const [key, intent] of intents) {
         if (!matchesHostIpcOwnerStamp(intent.owner, next.owner)) intents.delete(key);
-        else if (intent.refs > 0 && !intent.document.signal.aborted) void attach(intent).catch(() => {});
+        else if (intent.consumers.size && !intent.document.signal.aborted) void attach(intent).catch(() => {});
       }
     },
-    async change(document: Document, directory: unknown, enabled: boolean) {
+    async change(document: Document, directory: unknown, consumer: unknown, enabled: boolean) {
       if (typeof directory !== 'string' || directory.length > 32768 || directory.includes('\0') || !path.isAbsolute(directory))
         throw createIpcError('INVALID_PARAMS', 'Invalid workdir');
+      if (typeof consumer !== 'string' || consumer.length === 0 || consumer.length > 128 || consumer.includes('\0'))
+        throw createIpcError('INVALID_PARAMS', 'Invalid Git watch consumer');
       document.signal.throwIfAborted();
       const owner = readOwner();
       if (!owner.dataOwnerId) throw createIpcError('PRECONDITION_FAILED', 'No active project owner');
@@ -120,7 +122,7 @@ export function createHostGitWatchClient(
         document.signal.addEventListener('abort', () => {
           documents.delete(document.id);
           for (const intent of observed.values()) {
-            intent.refs = 0;
+            intent.consumers.clear();
             void cleanup(intent).catch(() => {});
           }
         }, { once: true });
@@ -134,23 +136,24 @@ export function createHostGitWatchClient(
         if (!enabled) return;
         if (intents.size >= 64) throw createIpcError('PRECONDITION_FAILED', 'Too many Git watches');
         const entries = intents;
-        const newIntent: Intent = { owner, document, directory: key, refs: 0, confirmedRefs: 0, attached: false,
+        const newIntent: Intent = { owner, document, directory: key, consumers: new Set(), confirmedConsumers: new Set(), attached: false,
           pending: Promise.resolve(),
           forget() {
-            if (newIntent.refs === 0 && !newIntent.cleanup && entries.get(key) === newIntent) entries.delete(key);
+            if (!newIntent.consumers.size && !newIntent.cleanup && entries.get(key) === newIntent) entries.delete(key);
           },
         };
         entries.set(key, newIntent);
         intent = newIntent;
       }
       if (enabled) {
-        intent.refs++;
-        if (intent.attached) intent.confirmedRefs++;
-        await (intent.attach ?? attach(intent));
-      } else if (intent.refs > 0) {
-        intent.refs--;
-        intent.confirmedRefs = Math.min(intent.confirmedRefs, intent.refs);
-        if (intent.refs === 0) await cleanup(intent);
+        const renewing = intent.consumers.has(consumer);
+        if (!renewing && intent.consumers.size >= 256) throw createIpcError('PRECONDITION_FAILED', 'Too many Git watch consumers');
+        intent.consumers.add(consumer);
+        if (intent.attached && !renewing) intent.confirmedConsumers.add(consumer);
+        await (renewing && intent.attached ? attach(intent) : intent.attach ?? attach(intent));
+      } else if (intent.consumers.delete(consumer)) {
+        intent.confirmedConsumers.delete(consumer);
+        if (!intent.consumers.size) await cleanup(intent);
       }
     },
   };

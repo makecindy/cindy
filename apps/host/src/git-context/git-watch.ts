@@ -73,7 +73,7 @@ export function createHostGitWatcher(deps: {
       if (!directory) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
       const location = await runBoundedWorkdirOperation(directory, 'git-head-location:' + directory, 5_000,
         () => resolveHeadLocation(directory)).catch(() => null);
-      if (!location) return stop(entry);
+      if (!location) throwIpcError('PRECONDITION_FAILED', 'Git HEAD location is unavailable');
       const gitDir = await runBoundedWorkdirOperation(location.gitDir, 'git-head-realpath:' + location.gitDir, 5_000,
         () => realpath(location.gitDir)).catch(() => null);
       async function authorize(target: string, roots: Awaited<ReturnType<typeof scope>>) {

@@ -1727,8 +1727,8 @@ function installHostClientMode(): boolean {
         return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
       }
       if (entry.channel === 'git-context:watch' || entry.channel === 'git-context:unwatch') {
-        if (args.length !== 1) throwIpcError('INVALID_PARAMS', 'Expected one workdir');
-        return gitWatchClient.change(document, args[0], entry.channel === 'git-context:watch');
+        if (args.length !== 2) throwIpcError('INVALID_PARAMS', 'Expected a workdir and watch consumer');
+        return gitWatchClient.change(document, args[0], args[1], entry.channel === 'git-context:watch');
       }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);

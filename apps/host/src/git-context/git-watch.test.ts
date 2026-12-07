@@ -71,6 +71,7 @@ async function fixture(t: TestContext, ports: Partial<GithubHostDeps> = {}, befo
   let onAdmission: (() => void) | undefined;
   const assertWritable = () => { checkAdmission(); onAdmission?.(); };
   const listeners = new Set<() => void>();
+  const failures = new Set<() => void>();
   let started = 0;
   const github = createHostGithubService({
     profileDir: profile, owner: () => activeOwner, held: () => held, isBoundaryPending: () => false,
@@ -78,10 +79,11 @@ async function fixture(t: TestContext, ports: Partial<GithubHostDeps> = {}, befo
     openExternal: async () => assert.fail('unexpected open'), changed: () => {},
     readGhToken: async () => ({ ok: true, token: 'fixture-gh' }),
     serverApi: createHostServerApi({ token: () => null, locale: () => 'en', refresh: async () => false, invalidate: async () => {} }),
-    watchDirectory(_dir, changed) {
+    watchDirectory(_dir, changed, failed) {
       started++;
       listeners.add(changed);
-      return () => { listeners.delete(changed); };
+      failures.add(failed);
+      return () => { listeners.delete(changed); failures.delete(failed); };
     },
     headChanged: (gitWatchStream, ownerStamp, payload) =>
       events.publish({ type: 'plugin_push', channel: 'git-context:changed', gitWatchStream, ownerStamp, payload }),
@@ -121,6 +123,7 @@ async function fixture(t: TestContext, ports: Partial<GithubHostDeps> = {}, befo
   });
   return {
     repo, db, listeners, started: () => started, disconnected: disconnected.promise,
+    failWatches() { for (const failed of failures) failed(); },
     isHeld: () => held,
     onAdmission(callback: () => void) { onAdmission = callback; },
     hold() { held = true; holdGeneration++; github.watches?.pause(); },
@@ -273,7 +276,7 @@ test('lost watch reply releases the accepted watch when the document closes', de
     },
   }, () => owner, () => assert.fail('the unwatch succeeded'));
   client.update({ id: stream, owner, signal: new AbortController().signal });
-  const attaching = client.change({ id: 'lost-reply', signal: document.signal }, host.repo, true);
+  const attaching = client.change({ id: 'lost-reply', signal: document.signal }, host.repo, 'consumer', true);
   await Promise.race([accepted.promise, attaching.then(() => assert.fail('watch did not dispatch'))]);
   assert.equal(host.listeners.size, 1);
   loseReply.resolve();
@@ -307,10 +310,10 @@ for (const persistent of [false, true]) {
     });
     client.update({ id: stream, owner, signal: connection.signal });
     const doc = { id: 'failed-unwatch', signal: document.signal };
-    await client.change(doc, host.repo, true);
-    if (persistent) await client.change(survivor, host.repo, true);
+    await client.change(doc, host.repo, 'consumer', true);
+    if (persistent) await client.change(survivor, host.repo, 'consumer', true);
     assert.equal(host.listeners.size, 1);
-    const removing = client.change(doc, host.repo, false);
+    const removing = client.change(doc, host.repo, 'consumer', false);
     if (persistent) {
       await assert.rejects(removing, /unwatch could not reach Host/);
       await host.disconnected;
@@ -349,12 +352,12 @@ test('concurrent watch callers share a failure and a new call can attach', deadl
   }, () => owner, () => assert.fail('the unwatch succeeded'));
   client.update({ id: stream, owner, signal: new AbortController().signal });
   const doc = { id: 'concurrent-watch', signal: new AbortController().signal };
-  const first = client.change(doc, host.repo, true);
+  const first = client.change(doc, host.repo, 'first', true);
   await Promise.race([entered.promise, first.then(() => assert.fail('watch did not dispatch'))]);
-  const both = Promise.allSettled([first, client.change(doc, host.repo, true)]);
+  const both = Promise.allSettled([first, client.change(doc, host.repo, 'second', true)]);
   fail.resolve();
   assert.deepEqual((await both).map(result => result.status), ['rejected', 'rejected']);
-  await client.change(doc, host.repo, true);
+  await client.change(doc, host.repo, 'first', true);
   assert.equal(attaches, 2);
   assert.equal(host.listeners.size, 1);
 });
@@ -388,7 +391,7 @@ test('watch waiters follow a replacement SSE stream and both failed attaches lea
     },
   }, () => owner, () => assert.fail('unexpected reconnect'));
   client.update({ id: original, owner, signal: connection.signal });
-  const first = client.change(document, host.repo, true);
+  const first = client.change(document, host.repo, 'consumer', true);
   const firstResult = Promise.allSettled([first]);
   await Promise.race([entered.promise, first.then(() => assert.fail('watch did not dispatch'))]);
   connection.abort();
@@ -401,13 +404,98 @@ test('watch waiters follow a replacement SSE stream and both failed attaches lea
   await failedReplacement.promise;
   const [initial] = await firstResult;
   assert.equal(host.listeners.size, 0);
-  await client.change(document, host.repo, true);
+  await client.change(document, host.repo, 'consumer', true);
   assert.equal(host.listeners.size, 1);
-  await client.change(document, host.repo, false);
+  await client.change(document, host.repo, 'consumer', false);
   assert.equal(attaches, 3);
   assert.equal(host.listeners.size, 0);
   assert.equal(initial.status, 'rejected');
   assert.match(String(initial.reason), /replacement attach unavailable/);
+});
+
+test('Git watch retries a missing HEAD location rather than confirming it', deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const gitDir = path.join(host.repo, '.git');
+  const movedDir = path.join(host.repo, '.git-away');
+  await fs.rename(gitDir, movedDir);
+  assert.equal((await host.invoke(watch, [host.repo, stream])).status, 409);
+  assert.equal(host.listeners.size, 0);
+  await fs.rename(movedDir, gitDir);
+  assert.equal((await host.invoke(watch, [host.repo, stream])).status, 200);
+  assert.equal(host.listeners.size, 1);
+});
+
+test('same-directory renewal restarts a stopped Host watch without adding a consumer', deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const doc = { id: 'renewing-watch', signal: new AbortController().signal };
+  const client = createHostGitWatchClient({
+    async invoke(entry, args, caller) {
+      assert.equal((await host.invoke(entry.channel, [...args], caller?.id)).status, 200);
+    },
+  }, () => owner, () => assert.fail('the watch and unwatch succeeded'));
+  client.update({ id: stream, owner, signal: new AbortController().signal });
+  await client.change(doc, host.repo, 'first', true);
+  await client.change(doc, host.repo, 'second', true);
+  assert.equal(host.listeners.size, 1);
+  host.failWatches();
+  assert.equal(host.listeners.size, 0);
+
+  await client.change(doc, host.repo, 'first', true);
+  assert.equal(host.started(), 2);
+  assert.equal(host.listeners.size, 1);
+  await client.change(doc, host.repo, 'first', false);
+  assert.equal(host.listeners.size, 1);
+  await client.change(doc, host.repo, 'second', false);
+  assert.equal(host.listeners.size, 0);
+});
+
+test('confirmed watch renews after a failed reattach and does not migrate across owners', async () => {
+  const active = new Set<string>();
+  const calls: { stream: string; enabled: boolean }[] = [];
+  const entered = Promise.withResolvers<void>();
+  const fail = Promise.withResolvers<void>();
+  let currentOwner = owner;
+  const client = createHostGitWatchClient({
+    async invoke(entry, args) {
+      const stream = String(args[1]);
+      const enabled = entry.channel === watch;
+      calls.push({ stream, enabled });
+      if (stream === 'reconnected' && calls.filter(call => call.stream === stream).length === 1) {
+        entered.resolve();
+        await fail.promise;
+        throw new Error('reattach failed');
+      }
+      if (enabled) active.add(stream);
+      else active.delete(stream);
+    },
+  }, () => currentOwner, () => assert.fail('unexpected reconnect'));
+  const doc = { id: 'switching-watch', signal: new AbortController().signal };
+  const directory = os.tmpdir();
+  const update = (id: string) => client.update({ id, owner: currentOwner, signal: new AbortController().signal });
+  update('first');
+  await client.change(doc, directory, 'consumer', true);
+  active.clear();
+  update('reconnected');
+  await entered.promise;
+  const renewing = client.change(doc, directory, 'consumer', true);
+  fail.resolve();
+  await assert.rejects(renewing, /reattach failed/);
+  await client.change(doc, directory, 'consumer', true);
+  assert.deepEqual([...active], ['reconnected']);
+
+  active.clear();
+  currentOwner = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
+  update('next-owner');
+  await client.change(doc, directory, 'consumer', false);
+  assert.equal(calls.some(call => call.stream === 'next-owner'), false);
+  await client.change(doc, directory, 'consumer', true);
+  assert.deepEqual([...active], ['next-owner']);
+  await client.change(doc, directory, 'consumer', false);
+  assert.equal(active.size, 0);
 });
 
 test('Git watch rejects missing document or unowned workdir and stops on owner change', deadline, async t => {
