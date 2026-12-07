@@ -42,8 +42,6 @@ export interface ModelContextLimitView {
   compaction?: {
     pct: number;
     isCustomized: boolean;
-    /** 生效来源；UI（设置页/上下文圆环）以同一口径展示。 */
-    source: ModelCompactionSource;
   };
   codexContext?: CodexContextWindowInfo | null;
   limit: number | null;

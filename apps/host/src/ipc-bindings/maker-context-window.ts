@@ -109,9 +109,7 @@ const MODEL_CONTEXT_VIEW_FIELDS = {
 const MODEL_COMPACTION_FIELDS = {
   isCustomized: 'required',
   pct: 'required',
-  // Older Hosts omit source; current Host always supplies it.
-  source: 'optional',
-} as const satisfies ResultFields<Omit<NonNullable<ModelContextLimitView['compaction']>, 'source'> & { source?: NonNullable<ModelContextLimitView['compaction']>['source'] }>;
+} as const satisfies ResultFields<NonNullable<ModelContextLimitView['compaction']>>;
 
 /** #12517: the global compaction view answers { pct, source } with source ∈ global | default. */
 const GLOBAL_COMPACTION_FIELDS = {

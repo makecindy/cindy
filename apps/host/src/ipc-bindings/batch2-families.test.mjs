@@ -338,7 +338,7 @@ test('maker-context-window family handles bounds, session budgets, model context
   assert.equal(h.refreshedTargets.length, 1);
 
   const setCompaction = await h.invoke('maker:model-compaction:set', target, 75, owner);
-  assert.deepEqual(setCompaction.compaction, { pct: 75, isCustomized: true, source: 'custom' });
+  assert.deepEqual(setCompaction.compaction, { pct: 75, isCustomized: true });
   assert.equal(h.getProviderChangedCount(), 2);
 
   await assert.rejects(
@@ -365,16 +365,16 @@ test('maker-context-window family handles bounds, session budgets, model context
   assert.equal(h.refreshedTargets.at(-1), 'all');
   assert.deepEqual(await h.invoke('maker:model-compaction:global:get'), { pct: 70, source: 'global' });
   assert.deepEqual((await h.invoke('maker:model-context-limit:get', target)).compaction,
-    { pct: 70, isCustomized: false, source: 'global' });
+    { pct: 70, isCustomized: false });
   assert.deepEqual((await h.invoke('maker:model-compaction:set', target, 75, owner)).compaction,
-    { pct: 75, isCustomized: true, source: 'custom' });
+    { pct: 75, isCustomized: true });
   assert.deepEqual((await h.invoke('maker:model-compaction:set', target, null, owner)).compaction,
-    { pct: 70, isCustomized: false, source: 'global' });
+    { pct: 70, isCustomized: false });
   await assert.rejects(h.invoke('maker:model-compaction:global:set', 91, owner), { code: 'INVALID_PARAMS' });
   await assert.rejects(h.invoke('maker:model-compaction:global:set', 65, { ...owner, ownerGeneration: -1 }), { code: 'INVALID_PARAMS' });
   await h.invoke('maker:model-compaction:global:set', null, owner);
   assert.deepEqual((await h.invoke('maker:model-context-limit:get', target)).compaction,
-    { pct: 90, isCustomized: false, source: 'default' });
+    { pct: 90, isCustomized: false });
 
   h.setHeld(true);
   await assert.rejects(h.invoke('maker:set-context-window-budget', 'sess-ctx', 128_000), { code: 'PRECONDITION_FAILED' });

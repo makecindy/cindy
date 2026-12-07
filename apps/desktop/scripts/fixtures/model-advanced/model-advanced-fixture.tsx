@@ -26,12 +26,12 @@ const contextView = (isClaude = false) => isClaude
   ? ({
       limit: contextLimit,
       isCustomized: contextLimit !== null,
-      compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null, source: compactionPct !== null ? 'custom' : 'default' },
+      compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null },
     })
   : ({
       limit: contextLimit ?? 272000,
       isCustomized: contextLimit !== null,
-      compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null, source: compactionPct !== null ? 'custom' : 'default' },
+      compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null },
       codexContext: {
         contextWindow: contextLimit ?? 272000,
         usableContextWindow: Math.floor((contextLimit ?? 272000) * 0.95),

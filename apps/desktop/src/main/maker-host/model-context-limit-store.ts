@@ -7,7 +7,6 @@ import {
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   modelCompactionTarget,
-  type ModelContextLimitView,
 } from '../../shared/modelContextLimit.js';
 
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -161,14 +160,10 @@ export function readGlobalModelCompactionPolicy() {
   return globalCompactionPolicy(readPrefs().globalCompactionPct);
 }
 
-export function readModelCompactionPolicy(
-  target: { providerId: string; modelId: string } | null,
-): NonNullable<ModelContextLimitView['compaction']> {
+export function readModelCompactionPolicy(target: { providerId: string; modelId: string } | null) {
   const prefs = readPrefs();
   const custom = target ? prefs.compactionPcts?.[JSON.stringify([target.providerId, target.modelId])] : undefined;
-  return custom === undefined
-    ? { ...globalCompactionPolicy(prefs.globalCompactionPct), isCustomized: false }
-    : { pct: custom, source: 'custom', isCustomized: true };
+  return { pct: custom ?? prefs.globalCompactionPct ?? DEFAULT_MODEL_COMPACTION_PCT, isCustomized: custom !== undefined };
 }
 
 function dropCachedStore(): void {

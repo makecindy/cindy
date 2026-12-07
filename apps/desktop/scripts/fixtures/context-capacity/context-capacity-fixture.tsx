@@ -128,12 +128,13 @@ mountPage({
         sessionBudget = budget;
       },
       getModelContextLimit: async () => {
-        const source = ctx.data.compactionSource === 'global' ? 'global' : 'default';
+        // payload 只带有效 pct 与是否模型自定义；「继承全局」由 renderer 拿下面的
+        // global:get 推导（#12517），model view 不再有 source 字段。
         const pct = ctx.data.compactionSource === 'global' ? 70 : 90;
         return {
           limit: null,
           isCustomized: false,
-          compaction: { pct, isCustomized: false, source },
+          compaction: { pct, isCustomized: false },
           ...(ctx.data.claude ? {} : {
             codexContext: {
               contextWindow: 272_000,
@@ -144,6 +145,10 @@ mountPage({
           }),
         };
       },
+      getGlobalModelCompaction: async () =>
+        (ctx.data.compactionSource === 'global'
+          ? { pct: 70, source: 'global' as const }
+          : { pct: 90, source: 'default' as const }),
       onProvidersChanged: subscription('providersChanged'),
       usage: {
         getModelPricing: async () => ({

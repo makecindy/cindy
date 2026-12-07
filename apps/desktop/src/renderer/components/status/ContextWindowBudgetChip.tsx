@@ -18,7 +18,7 @@ import {
 
 import { cn } from '@/lib/utils';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
-import { compactionSourceOf } from '@/lib/modelCompactionSource';
+import { useModelCompactionSource } from '@/hooks/useModelCompactionSource';
 import { extractIpcError } from '@/utils/ipcError';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
@@ -197,6 +197,10 @@ export function ContextWindowBudgetChip({
     : (typeof modelLimitView.limit === 'number' && modelLimitView.limit > 0
       ? modelLimitView.limit
       : null);
+  // 自动压缩的最终比例与来源（#12517）：设置页、模型覆盖、圆环面板同一口径。payload
+  // 只带有效 pct，来源由 hook 拿本机 global:get 推导（订阅 providersChanged 与账号切换；
+  // 远程设置来源不读本机值）。路由解不出来（远程任务/compaction 缺省）时整行不显示。
+  const compactionSource = useModelCompactionSource(modelLimitView.compaction, !deviceId);
 
   const budgetScopeKey = `${deviceId ?? 'local'}|${sessionId}`;
   const [optimisticBudget, setOptimisticBudget] = useState<
@@ -413,14 +417,12 @@ export function ContextWindowBudgetChip({
         )}
         {(() => {
           // 自动压缩的最终比例与来源（#12517）：设置页、模型覆盖、圆环面板同一口径。
-          // 本会话的路由解不出来（远程任务/路由未知）时不显示 —— 不拿本机的全局值冒充。
           const compaction = modelLimitView.compaction;
-          const source = compactionSourceOf(compaction);
-          if (!compaction || source === null) return null;
+          if (!compaction || compactionSource === null) return null;
           return (
             <div className="mt-4 border-t border-[var(--border-default)] pt-3" data-context-compaction-source>
               <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
-                {t(`ccAgent.contextRingPanel.compactionSource.${source}`, { pct: compaction.pct })}
+                {t(`ccAgent.contextRingPanel.compactionSource.${compactionSource}`, { pct: compaction.pct })}
               </p>
             </div>
           );

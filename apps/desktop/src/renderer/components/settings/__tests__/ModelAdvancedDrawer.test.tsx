@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   imageMixed: false,
   imageError: false,
   limit: null as number | null,
-  compaction: { pct: 90, isCustomized: false, source: 'default' } as { pct: number; isCustomized: boolean; source: 'custom' | 'global' | 'default' },
+  compaction: { pct: 90, isCustomized: false } as { pct: number; isCustomized: boolean },
   compactionEnabled: false,
   setCompaction: vi.fn(async () => {}),
   ownerGeneration: 1,
@@ -177,7 +177,7 @@ beforeEach(() => {
   mocks.realPricing = false;
   mocks.limit = null;
   mocks.compactionEnabled = false;
-  mocks.compaction = { pct: 90, isCustomized: false, source: 'default' };
+  mocks.compaction = { pct: 90, isCustomized: false };
   mocks.ownerGeneration = 1;
   mocks.sliderValue = null;
   mocks.pressValue = null;
@@ -219,7 +219,7 @@ describe('model advanced editor', () => {
       expect(ratio().value).toBe('89');
       expect(mocks.setCompaction).not.toHaveBeenCalled();
 
-      mocks.compaction = { pct: 70, isCustomized: true, source: 'custom' };
+      mocks.compaction = { pct: 70, isCustomized: true };
       view.rerender(drawer());
       expect(ratio().value).toBe('70');
 
@@ -271,14 +271,14 @@ describe('model advanced editor', () => {
         releaseFirst();
         await vi.advanceTimersByTimeAsync(0);
       });
-      mocks.compaction = { pct: 89, isCustomized: true, source: 'custom' };
+      mocks.compaction = { pct: 89, isCustomized: true };
       view.rerender(drawer());
       expect(ratio().value).toBe('87');
 
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });
       expect(mocks.setCompaction).toHaveBeenCalledTimes(2);
       expect(mocks.setCompaction).toHaveBeenLastCalledWith(87);
-      mocks.compaction = { pct: 87, isCustomized: true, source: 'custom' };
+      mocks.compaction = { pct: 87, isCustomized: true };
       view.rerender(drawer());
       expect(ratio().value).toBe('87');
     } finally {
@@ -320,7 +320,7 @@ describe('model advanced editor', () => {
     expect(mocks.sliderValue).toBe(80);
     expect(mocks.setCompaction).not.toHaveBeenCalled();
 
-    mocks.compaction = { pct: 70, isCustomized: true, source: 'custom' };
+    mocks.compaction = { pct: 70, isCustomized: true };
     view.rerender(drawer());
 
     fireEvent.pointerCancel(ratio(), { pointerId: 1 });

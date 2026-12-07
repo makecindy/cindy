@@ -35,15 +35,15 @@ describe('provider refresh during model settings saves', () => {
   const saved: {
     limit: number | null;
     isCustomized: boolean;
-    compaction: { pct: number; isCustomized: boolean; source: 'custom' | 'global' | 'default' };
-  } = { ...view(128_000), compaction: { pct: 90, isCustomized: false, source: 'default' } };
+    compaction: { pct: number; isCustomized: boolean };
+  } = { ...view(128_000), compaction: { pct: 90, isCustomized: false } };
   const mutations = [
     { name: 'window', start: (hook: ReturnType<typeof useModelContextLimit>) => hook.setLimit(256_000),
       result: { ...saved, ...view(256_000) }, api: set },
     { name: 'reset', start: (hook: ReturnType<typeof useModelContextLimit>) => hook.reset(),
       result: { ...saved, ...view(null) }, api: set },
     { name: 'compaction', start: (hook: ReturnType<typeof useModelContextLimit>) => hook.setCompaction(80),
-      result: { ...saved, compaction: { pct: 80, isCustomized: true, source: 'custom' as const } }, api: setCompaction },
+      result: { ...saved, compaction: { pct: 80, isCustomized: true } }, api: setCompaction },
   ];
 
   it.each(mutations)('keeps the committed $name after a refresh during save', async ({ start, result, api }) => {
@@ -89,7 +89,7 @@ describe('provider refresh during model settings saves', () => {
     let saving!: Promise<void>;
     await act(async () => { saving = hook.result.current.setLimit(256_000); });
     await act(async () => { providersChanged(); });
-    const latest = { ...saved, ...view(240_000), compaction: { pct: 80, isCustomized: true, source: 'custom' as const } };
+    const latest = { ...saved, ...view(240_000), compaction: { pct: 80, isCustomized: true } };
     await act(async () => {
       get.mockResolvedValue(latest);
       native.resolve({ ...saved, ...view(240_000) });

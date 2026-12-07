@@ -52,7 +52,6 @@ import {
   MAX_GLOBAL_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
-  type ModelCompactionSource,
 } from '../../shared/modelContextLimit.js';
 import {
   MAX_PROVIDER_ORDER_ID_LENGTH,
@@ -277,7 +276,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
   validateModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number): Promise<void>;
   writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
-  readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean; source: ModelCompactionSource };
+  readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
   writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
   /**
    * 全局自动压缩比例（#12517）。read 返回 `{ pct, source }`：source='global' 表示用户设过

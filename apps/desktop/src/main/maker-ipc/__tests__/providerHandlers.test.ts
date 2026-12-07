@@ -5639,11 +5639,11 @@ describe('model context limit IPC', () => {
       listProviders: async () => [catalogView('openai', { codex: ['gpt-6'], 'claude-code': ['chatgpt/gpt-6'] })],
       readModelContextLimit: () => ({ limit: null, isCustomized: false }),
       writeModelContextLimit: vi.fn(), writeModelCompaction,
-      readModelCompaction: () => ({ pct: 90, isCustomized: false, source: 'default' as const }),
+      readModelCompaction: () => ({ pct: 90, isCustomized: false }),
     }));
     const target = { ...primary, relatedTargets: [related] };
     await expect(harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_GET, target)).resolves.toMatchObject({
-      compaction: { pct: 90, isCustomized: false, source: 'default' },
+      compaction: { pct: 90, isCustomized: false },
     });
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_SET, target, 80, stamp);
     expect(writeModelCompaction).toHaveBeenCalledExactlyOnceWith([primary, related], 80);

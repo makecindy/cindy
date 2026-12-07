@@ -53,7 +53,6 @@ const MODEL_CONTEXT_LIMIT_VIEW_RESULT: HostIpcSchema = {
       properties: {
         isCustomized: { type: 'boolean' },
         pct: { type: 'number', integer: true },
-        source: { type: 'string', enum: ['custom', 'global', 'default'], optional: true },
       },
     },
     isCustomized: { type: 'boolean' },
