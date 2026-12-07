@@ -3452,12 +3452,12 @@ function ExpandedView({
       // Snapshot the displayed queue before the inbox hides the clicked row. At commit,
       // skip siblings the user has since completed and respect any intervening navigation.
       const inbox = action === 'complete' && viewedSessionIdRef.current === sessionId
-        ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]')
+        ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]:not([hidden])')
         : null;
       const anchor = `session:${sessionId}`;
       const order = inbox ? [...getVisibleInboxTargets(inbox).keys()] : [];
       const advanceInbox = () => {
-        if (!inbox?.isConnected || !isSessionRemovalRouteCurrent(sessionId)) return;
+        if (!inbox?.isConnected || inbox.hasAttribute('hidden') || !isSessionRemovalRouteCurrent(sessionId)) return;
         const available = getVisibleInboxTargets(inbox);
         available.delete(anchor);
         const remaining = [...available.keys()];
@@ -4115,7 +4115,7 @@ function ExpandedView({
               // 顶部溢出渐隐:滚动后首行不再紧贴「新建」被硬切(见 topFade 注释)。
               // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言;
               // 改动时同步 SIDEBAR_TOP_FADE_PX(定位项目时为标题留出的顶部空白)。
-              ...(topFade && !search.trimmed
+              ...(topFade && !search.trimmed && taskListMode !== 'inbox'
                 ? {
                     WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
                     maskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',

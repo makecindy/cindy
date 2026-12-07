@@ -28,7 +28,6 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
   useActiveFollowUpSessions: () => following,
   scheduleFocusPath: (scheduleId: string) => `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`,
 }));
-vi.mock('../SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxActions, onAction }: {
   entries: { session: Session }[]; hideInboxActions?: boolean; onAction: (id: string, action: 'complete') => unknown;
 }) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId} data-hide-inbox-actions={String(Boolean(hideInboxActions))}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
@@ -52,6 +51,10 @@ import { useInboxWorkingTask } from '../useInboxWorkingTask';
 import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarGrouping';
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
+
+const inboxTab = (section: string) => screen.getByRole('tab', { name: (label) => label.startsWith('ccAgent.sidebar.inbox.' + section + ' ') });
+const selectInboxTab = (section: string) => fireEvent.click(inboxTab(section));
+
 beforeEach(() => following.clear());
 // #14665 (unit): the strip-only test cannot observe the asynchronous gap on Inbox re-entry.
 it('retains the dismissed worktree group until a successful snapshot changes it or the owner changes', async () => {
@@ -138,15 +141,19 @@ it('moves only the waiting or finished device’s task to Pending without a list
     onSessionClick={() => {}} onAction={onAction} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
   const [pending, working] = view.container.querySelectorAll('section');
   const rows = (section: Element) => Array.from(section.querySelectorAll('[data-testid="row"]'), row => row.getAttribute('data-device'));
+  selectInboxTab('working');
   expect(rows(working)).toEqual(['studio', 'other']);
   push('studio', 'needs-interaction', true);
-  expect(rows(pending)).toEqual(['studio', null]);
   expect(rows(working)).toEqual(['other']);
+  selectInboxTab('inbox');
+  expect(rows(pending)).toEqual(['studio', null]);
   fireEvent.click(pending.querySelector<HTMLButtonElement>('[data-device="studio"] button')!);
   await waitFor(() => expect(onAction).toHaveBeenCalledWith(sharedId, 'complete', tasks[0]));
   push('studio', 'completed', true);
   expect(rows(pending)).toEqual(['studio', null]);
+  selectInboxTab('working');
   expect(rows(working)).toEqual(['other']);
+  selectInboxTab('inbox');
   push('studio', 'completed'); // Reading the result clears the remote activity entry.
   expect(rows(pending)).toEqual(['studio', null]);
   push('studio', 'running');
@@ -178,10 +185,13 @@ it('keeps a running local task with an unanswered question in Pending without it
       activeSessionId={task.id} runningSessionIds={running} attachedSessionIds={new Set()} notifications={new Set()}
       onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
     const [pending, working] = view.container.querySelectorAll('section');
+    selectInboxTab('working');
     expect(working.contains(screen.getByTestId('row'))).toBe(true);
     setAsking(true);
+    selectInboxTab('inbox');
     expect(pending.contains(screen.getByTestId('row'))).toBe(true);
     setAsking(false);
+    selectInboxTab('working');
     expect(working.contains(screen.getByTestId('row'))).toBe(true);
   } finally {
     snapshot.mockRestore();
@@ -202,9 +212,12 @@ it('moves a remote task to Working immediately after sending, before its first h
   act(() => markSessionStarting(task.id, 'new-input'));
   const starting = new Set([task.id]);
   view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext, runningSessionIds: starting }} />);
+  expect(pending.querySelector('[data-testid="row"]')).toBeNull();
+  selectInboxTab('working');
   expect(working.contains(screen.getByTestId('row'))).toBe(true);
   // A fast turn may finish before the controller absorbs the optimistic starting flag.
   act(() => applyRemoteSessionActivity('studio', { sessionId: task.id, phase: 'completed', attention: true }));
+  selectInboxTab('inbox');
   expect(pending.contains(screen.getByTestId('row'))).toBe(true);
   act(() => clearSessionStarting(task.id));
 });
@@ -248,8 +261,10 @@ it('keeps an unread remote automation in Pending when there is no activity repla
   const view = render(<Inbox />);
   const [pending, working] = view.container.querySelectorAll('section');
   expect(pending.querySelector('[data-device]')?.getAttribute('data-device')).toBe('studio');
+  selectInboxTab('working');
   expect(working.querySelector('[data-device]')?.getAttribute('data-device')).toBe('other');
   act(() => publish('studio', []));
+  selectInboxTab('inbox');
   expect(pending.querySelector('[data-device]')).toBeNull();
 });
 
@@ -289,10 +304,17 @@ it.each(['worker question', 'failed automation'] as const)('keeps a remote %s Pe
   const inSection = (section: Element, device: string) => section.querySelector('[data-device="' + device + '"]');
   expect(inSection(pending, 'studio')).not.toBeNull();
   expect(inSection(pending, 'other')).toBeNull();
-  if (fromWorker) expect(inSection(working, 'other')).not.toBeNull();
+  if (fromWorker) {
+    selectInboxTab('working');
+    expect(inSection(working, 'other')).not.toBeNull();
+    selectInboxTab('inbox');
+  }
   act(() => publish(false));
   expect(inSection(pending, 'studio')).toBeNull();
-  if (fromWorker) expect(inSection(working, 'studio')).not.toBeNull();
+  if (fromWorker) {
+    selectInboxTab('working');
+    expect(inSection(working, 'studio')).not.toBeNull();
+  }
 });
 
 it('commits explicit moves before another restore while hovering another task’s Done button', () => {
@@ -306,7 +328,7 @@ it('commits explicit moves before another restore while hovering another task’
   const view = render(<TaskInbox {...props} />);
   fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
   view.rerender(<TaskInbox {...props} sessions={[task('a', 'archived'), task('b')]} />);
-  expect(screen.getAllByTestId('row').map(row => row.textContent)).toEqual(['b', 'a']);
+  expect(screen.getAllByTestId('row').map(row => row.textContent)).toEqual(['b']);
   view.rerender(<TaskInbox {...props} />);
   expect(screen.getAllByTestId('row').map(row => row.textContent)).toEqual(['b', 'a']);
 });
@@ -322,15 +344,20 @@ it('updates over a row, holds over Done, and catches up on returning to the row'
   const view = render(<TaskInbox {...props} priorityContext={running} />);
   const pending = view.container.querySelector('section')!;
   const renderIdle = () => view.rerender(<TaskInbox {...props} />);
+  selectInboxTab('working');
   fireEvent.mouseOver(screen.getByTestId('row'));
   renderIdle();
+  expect(screen.queryByTestId('row')).toBeNull();
+  selectInboxTab('inbox');
   expect(pending.contains(screen.getByTestId('row'))).toBe(true);
   const done = screen.getByRole('button', { name: 'complete:a' });
   fireEvent.mouseOver(done);
   view.rerender(<TaskInbox {...props} priorityContext={running} />);
   expect(pending.contains(done)).toBe(true);
   fireEvent.mouseOut(done, { relatedTarget: done.parentElement });
-  expect(pending.contains(screen.getByTestId('row'))).toBe(false);
+  expect(pending.querySelector('[data-testid="row"]')).toBeNull();
+  selectInboxTab('working');
+  expect(screen.getByTestId('row').textContent).toBe('a');
 });
 
 it('releases the layout when the hovered Done button disappears without a mouseout', async () => {
@@ -361,31 +388,30 @@ it.each([false, true])('settles an already-read open task without another data u
     onSessionClick: () => {}, onRename: () => {}, onTogglePin: () => {}, onScheduleAction: () => {},
   };
   const view = render(<TaskInbox {...props} />);
-  const rows = (index: number) => Array.from(view.container.querySelectorAll('section')[index].querySelectorAll('[data-testid="row"]'))
-    .map(row => row.textContent);
+  const pendingRows = () => Array.from(view.container.querySelectorAll('[data-task-inbox-section="inbox"] [data-testid="row"]'), row => row.textContent);
   if (hovered) fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
-  expect(rows(0)).toEqual(['a', 'b']);
+  expect(pendingRows()).toEqual(['a', 'b']);
   fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
-  await waitFor(() => expect(rows(0)).toEqual(['b']));
-  expect(rows(1)).toEqual(['a']);
+  await waitFor(() => expect(pendingRows()).toEqual(['b']));
+  expect(inboxTab('working').lastElementChild?.textContent).toBe('1');
   expect(onAction).toHaveBeenCalledWith('a', 'complete', expect.objectContaining({ id: 'a' }));
   if (hovered) {
     // A new question is a background change, not another explicit completion.
     view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext,
       attentionSessionIds: new Set(['a']), waitingSessionIds: new Set(['a']) }} />);
-    expect(rows(1)).toEqual(['a']);
+    expect(pendingRows()).toEqual(['b']);
     fireEvent.mouseOut(screen.getByRole('button', { name: 'complete:b' }));
-    expect(rows(0)).toContain('a');
+    expect(pendingRows()).toContain('a');
     fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
     view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext, runningSessionIds: new Set(['a']) }} />);
     // The previous completion marker was consumed and cannot release this new hover.
-    expect(rows(0)).toContain('a');
+    expect(pendingRows()).toContain('a');
   }
   fireEvent.mouseOut(screen.getByRole('button', { name: 'complete:b' }));
   view.rerender(<TaskInbox {...props} activeSessionId="b" />);
   view.rerender(<TaskInbox {...props} />);
   // Returning later is a new viewing lifecycle, not the previous completion.
-  expect(rows(0)).toContain('a');
+  expect(pendingRows()).toContain('a');
 });
 
 it('immediately removes a held task and restores it if the remote completion is blocked', async () => {
@@ -403,7 +429,7 @@ it('immediately removes a held task and restores it if the remote completion is 
   fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:a' }));
   fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
   expect(screen.queryByTestId('row')).toBeNull();
-  expect(view.container.querySelector('section > button')?.lastElementChild?.textContent).toBe('0');
+  expect(inboxTab('inbox').lastElementChild?.textContent).toBe('0');
   await act(async () => cancel());
   expect(view.container.querySelector('section')?.querySelector('[data-testid="row"]')?.textContent).toBe('a');
 });
@@ -446,13 +472,13 @@ it('orders each section by latest activity, whether or not a task is unread', ()
     { id: 'old-unread-done', title: 'old-unread-done', status: 'archived', lastActivityAt: at(7) },
     { id: 'new-read-done', title: 'new-read-done', status: 'archived', lastActivityAt: at(0) },
   ] as Session[];
-  const view = render(<TaskInbox sessions={sessions}
+  render(<TaskInbox sessions={sessions}
     priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set(['old-unread', 'old-unread-done']) }}
     runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={new Set()}
     onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
-  expect(Array.from(view.container.querySelectorAll('section'), section =>
-    Array.from(section.querySelectorAll('[data-testid="row"]'), row => row.textContent)))
-    .toEqual([['new-read', 'old-unread'], [], [], ['new-read-done', 'old-unread-done']]);
+  expect(screen.getAllByTestId('row').map(row => row.textContent)).toEqual(['new-read', 'old-unread']);
+  selectInboxTab('archived');
+  expect(screen.getAllByTestId('row').map(row => row.textContent)).toEqual(['new-read-done', 'old-unread-done']);
 });
 
 // 2026-11-27 user decision (task-inbox.md「分区与动作」): Done rows sort by archivedAt
@@ -465,11 +491,12 @@ it('orders the archived section by archivedAt descending with activity fallback 
     { id: 'old-just-archived', title: 'old-just-archived', status: 'archived', lastActivityAt: at(48), archivedAt: at(0) },
     { id: 'legacy-no-archived-at', title: 'legacy-no-archived-at', status: 'archived', lastActivityAt: at(2), archivedAt: null },
   ] as Session[];
-  const view = render(<TaskInbox sessions={sessions}
+  render(<TaskInbox sessions={sessions}
     priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
     runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={new Set()}
     onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
-  expect(Array.from(view.container.querySelectorAll('section')[3].querySelectorAll('[data-testid="row"]'), row => row.textContent))
+  selectInboxTab('archived');
+  expect(screen.getAllByTestId('row').map(row => row.textContent))
     .toEqual(['old-just-archived', 'legacy-no-archived-at', 'active-earlier-archived']);
 });
 
@@ -850,9 +877,10 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
     />,
   );
   const [pending, working, , archived] = view.container.querySelectorAll('section');
-  expect(idsIn(working)).toEqual(['local:s-quiet']);
   // Remote task sharing the same id is unaffected by local silencedSessionDoneStore.
   expect(idsIn(pending)).toEqual(['studio:s-quiet']);
+  selectInboxTab('working');
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
 
   // 2. Running, then done settles before status: 'archived' arrives: local task stays in Working (never flashes Pending).
   view.rerender(
@@ -887,8 +915,9 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
     />,
   );
   act(() => scheduleClearSilencedRun('run-quiet', 2000));
-  expect(idsIn(pending)).toEqual([]);
+  expect(inboxTab('inbox').lastElementChild?.textContent).toBe('0');
   expect(idsIn(working)).toEqual([]);
+  selectInboxTab('archived');
   expect(idsIn(archived)).toEqual(['local:s-quiet']);
 
   // 4. Waiting / attention still moves into Pending immediately even while a silenced run is in flight;
@@ -903,6 +932,7 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
       runningSessionIds={new Set()}
     />,
   );
+  selectInboxTab('inbox');
   expect(idsIn(pending)).toEqual(['local:s-kept']);
 
   view.rerender(
@@ -913,8 +943,11 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
       runningSessionIds={new Set()}
     />,
   );
+  selectInboxTab('working');
   expect(idsIn(working)).toEqual(['local:s-kept']);
   act(() => scheduleClearSilencedRun('run-kept', 2000));
+  expect(idsIn(working)).toEqual([]);
+  selectInboxTab('inbox');
   expect(idsIn(pending)).toEqual(['local:s-kept']);
 });
 
@@ -963,9 +996,12 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
   };
 
   expect(hiddenFlag('inbox', 'p')).toBe('false');
+  selectInboxTab('working');
   expect(hiddenFlag('working', 'r')).toBe('true');
   expect(hiddenFlag('working', 'f')).toBe('true');
+  selectInboxTab('snoozed');
   expect(hiddenFlag('snoozed', 's')).toBe('false');
+  selectInboxTab('archived');
   expect(hiddenFlag('archived', 'a')).toBe('false');
 
   expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBe(true);
@@ -1051,5 +1087,6 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
     ).map((node) => node.textContent);
 
   expect(rowIds('inbox')).toEqual(['quiet-waiting', 'active-task']);
+  selectInboxTab('working');
   expect(rowIds('working')).toEqual(['quiet-running']);
 });

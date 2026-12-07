@@ -1,7 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { cn } from '@/lib/utils';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   INDEFINITE_SNOOZE_UNTIL,
   taskInboxSection,
@@ -32,7 +31,6 @@ import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
-import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
 import { clearInboxWorkingRows, publishInboxWorkingRows } from './inboxWorkingRegistry';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
@@ -179,10 +177,9 @@ export function TaskInbox({
       }
     }
   }, []);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
-    () => new Set(['working', 'snoozed', 'archived']),
-  );
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const tabId = useId();
+  const [activeSection, setActiveSection] = useState<TaskInboxSection>('inbox');
+  const [expanded, setExpanded] = useState<ReadonlySet<TaskInboxSection>>(() => new Set());
   const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
   const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(SECTIONS.map((key) => [key, []]));
@@ -247,6 +244,7 @@ export function TaskInbox({
     lastPendingCount.current = pendingCount;
   }, [pendingCount]);
   const rootRef = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
   const shown = useMemo(
@@ -283,10 +281,14 @@ export function TaskInbox({
     observer.observe(root, { subtree: true, childList: true });
     return () => observer.disconnect();
   }, [frozen]);
+  const isVisible = (session: Session) => !completing.has(sessionRowKey(session));
+  const items = completing.size ? shown.get(activeSection)!.filter(isVisible) : shown.get(activeSection)!;
+  const visible = expanded.has(activeSection) ? items : items.slice(0, 20);
+
   const content = (
     <div
       ref={rootRef}
-      className="flex flex-col gap-1.5 pt-1 pl-3"
+      className="flex min-w-0 flex-col gap-1.5 pl-3"
       onMouseOver={(event) => {
         const button = event.target instanceof Element && event.target.closest('button[data-inbox-complete]');
         if (button && button !== hoveredDone.current) {
@@ -301,6 +303,38 @@ export function TaskInbox({
         }
       }}
     >
+      <div ref={tabsRef} className="sticky top-0 z-raised bg-sidebar py-1">
+        <SegmentedControl
+          role="tablist"
+          aria-label={t('ccAgent.sidebar.taskListMode.inbox')}
+          value={activeSection}
+          density="sm"
+          fullWidth
+          optionClassName="!min-w-0 !flex-auto !gap-0.5 !px-1 !text-11"
+          options={SECTIONS.map((section) => {
+            const live = groups.get(section)!;
+            const count = completing.size ? live.filter(isVisible).length : live.length;
+            const label = t(`ccAgent.sidebar.inbox.${section}`);
+            return {
+              value: section,
+              'aria-label': label + ' ' + count,
+              id: `${tabId}-${section}-tab`,
+              'aria-controls': `${tabId}-${section}-panel`,
+              title: label,
+              label: <><span className="min-w-0 truncate">{label}</span><span className="shrink-0 tabular-nums">{count}</span></>,
+            };
+          })}
+          onValueChange={(section) => {
+            if (section === activeSection) return;
+            const root = rootRef.current;
+            const tabs = tabsRef.current;
+            if (root && tabs && tabs.getBoundingClientRect().top > root.getBoundingClientRect().top) {
+              root.scrollIntoView({ block: 'start', behavior: 'instant' });
+            }
+            setActiveSection(section);
+          }}
+        />
+      </div>
       {healthAlerts && healthAlerts.length > 0 && onHealthAlertAction && onDismissHealthAlert && (
         <EnvironmentHealthStrip
           alerts={healthAlerts}
@@ -309,91 +343,60 @@ export function TaskInbox({
           defaultExpanded={healthAlertsDefaultExpanded}
         />
       )}
-      {SECTIONS.map((section) => {
-        // Counts stay live; only the rows hold still while hovering Done.
-        const live = groups.get(section)!;
-        const placed = shown.get(section)!;
-        const isVisible = (session: Session) => !completing.has(sessionRowKey(session));
-        const count = completing.size ? live.filter(isVisible).length : live.length;
-        const items = completing.size ? placed.filter(isVisible) : placed;
-        const closed = collapsed.has(section);
-        const visible = expanded.has(section) ? items : items.slice(0, 20);
-        return (
-          <section key={section} data-task-inbox-section={section}>
-            <button
-              type="button"
-              aria-expanded={!closed}
-              className={cn(
-                'flex h-6 w-full items-center gap-1 rounded-full pl-3 text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
-                rows.sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
-              )}
-              onClick={() =>
-                setCollapsed((previous) => {
-                  const next = new Set(previous);
-                  if (next.has(section)) next.delete(section);
-                  else next.add(section);
-                  return next;
-                })
-              }
-            >
-              <span>{t(`ccAgent.sidebar.inbox.${section}`)}</span>
-              {closed ? (
-                <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
-              ) : (
-                <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
-              )}
-              <span className="ml-auto font-medium tabular-nums">{count}</span>
-            </button>
-            <SectionCollapse collapsed={closed}>
-              {section === 'inbox' && items.length === 0 && (
-                contentFiltered ? (
-                  <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
-                ) : (
-                  <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
-                )
-              )}
-              {visible.length > 0 && (
-                <div className="flex flex-col gap-0.5 pt-0.5">
-                  {visible.map((session) => (
-                    <div key={sessionRowKey(session)} className="w-full">
-                      <div className="min-w-0 flex-1">
-                        <InboxSessionRow {...rows} session={session}
-                          hideInboxActions={rows.hideInboxActions || section === 'working'}
-                          remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
-                          onSessionAction={handleAction} />
-                        {section === 'snoozed' && (
-                          <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
-                            {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
-                              ? t('ccAgent.sidebar.inbox.indefinite')
-                              : new Date(taskSnoozeUntil(session)).toLocaleString(i18n.language)}
-                            {sessionOfflineIntent(session)?.kind === 'snooze' && (
-                              <span>{` · ${t('ccAgent.sidebar.inbox.pendingSync')}`}</span>
-                            )}
-                          </div>
-                        )}
-                        {section === 'archived' && sessionOfflineIntent(session)?.kind === 'complete' && (
-                          <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
-                            {t('ccAgent.sidebar.inbox.pendingArchiveSync')}
-                          </div>
-                        )}
-                      </div>
+      {SECTIONS.map((section) => (
+        <section
+          key={section}
+          role="tabpanel"
+          id={`${tabId}-${section}-panel`}
+          aria-labelledby={`${tabId}-${section}-tab`}
+          hidden={section !== activeSection}
+          tabIndex={section === activeSection ? 0 : undefined}
+          data-task-inbox-section={section}
+        >
+          {section === activeSection && (items.length === 0 ? (
+            section === 'inbox' && !contentFiltered ? (
+              <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
+            ) : (
+              <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
+            )
+          ) : (
+            <div className="flex flex-col gap-0.5 pt-0.5">
+              {visible.map((session) => (
+                <div key={sessionRowKey(session)} className="w-full min-w-0">
+                  <InboxSessionRow {...rows} session={session}
+                    hideInboxActions={rows.hideInboxActions || section === 'working'}
+                    remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
+                    onSessionAction={handleAction} />
+                  {section === 'snoozed' && (
+                    <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
+                      {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
+                        ? t('ccAgent.sidebar.inbox.indefinite')
+                        : new Date(taskSnoozeUntil(session)).toLocaleString(i18n.language)}
+                      {sessionOfflineIntent(session)?.kind === 'snooze' && (
+                        <span>{` · ${t('ccAgent.sidebar.inbox.pendingSync')}`}</span>
+                      )}
                     </div>
-                  ))}
-                  {visible.length < items.length && (
-                    <button
-                      type="button"
-                      className="h-7 w-full rounded-full text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
-                      onClick={() => setExpanded((previous) => new Set(previous).add(section))}
-                    >
-                      {t('ccAgent.sidebar.showAllSessions', { count: items.length })}
-                    </button>
+                  )}
+                  {section === 'archived' && sessionOfflineIntent(session)?.kind === 'complete' && (
+                    <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
+                      {t('ccAgent.sidebar.inbox.pendingArchiveSync')}
+                    </div>
                   )}
                 </div>
+              ))}
+              {visible.length < items.length && (
+                <button
+                  type="button"
+                  className="h-7 w-full rounded-full text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
+                  onClick={() => setExpanded((previous) => new Set(previous).add(section))}
+                >
+                  {t('ccAgent.sidebar.showAllSessions', { count: items.length })}
+                </button>
               )}
-            </SectionCollapse>
-          </section>
-        );
-      })}
+            </div>
+          ))}
+        </section>
+      ))}
     </div>
   );
   return <SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider>;
