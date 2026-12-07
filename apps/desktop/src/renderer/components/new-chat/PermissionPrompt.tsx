@@ -218,7 +218,7 @@ export function PermissionPrompt({ permission, onRespond, companion }: Permissio
       )}
       {/* Why Auto stopped to ask: the reviewer's own explanation, in the user's language.
           Unavailable handoffs keep it too — quota exhaustion is itself the reason. */}
-      {autoReviewReason && (
+      {autoReviewReason && !(autoReviewUnavailable && autoReviewQuotaExhausted) && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-snug text-[var(--chat-input-text)]">
           {t('newChat.permissionPrompt.autoReviewReason', { reason: autoReviewReason })}
         </p>
