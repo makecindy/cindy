@@ -139,6 +139,7 @@ import {
   type RemotePluginRouteAgentStatus,
 } from './ghostModelPicker.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readModelGroupsConfig } from '../model-groups/store.js';
@@ -615,10 +616,7 @@ import {
   type GhostEventSourceCandidate,
   type GhostPipeRoutineSubscriptions,
   type GhostControlPointId,
-  type GhostModelRoute,
   type GhostPickerModel,
-  type GhostStartTaskPointData,
-  type GhostStartTaskRouteResult,
   type GhostControlPointInfo,
 } from '../../shared/ghost.js';
 import { GhostPipeDispatcher } from './pipeDispatcher.js';
@@ -4003,58 +4001,26 @@ export function ghostControlPointInfo(ghostId: string): GhostControlPointInfo[] 
  * 已连接、可新建任务的路由(与插件模型选择器同一校验)；推理强度不合法时去掉强度再查一次。
  * 插件没回应、不可用或给了用不了的模型，都返回 kept，由界面照常用用户原来的模型。
  */
-export async function routeGhostNewTask(pluginId: string, data: GhostStartTaskPointData): Promise<GhostStartTaskRouteResult> {
-  const owner = activeOwnerScopeKey();
-  const ghost = findInstalledGhostByInstanceId(availableGhosts(), pluginId);
-  const pluginName = ghost?.manifest.name ?? pluginId;
-  // 用 block 作出错哨兵：本节点出错一律保留原模型，这里只为区分「没回应」与「没意见」。
-  // 选中的模型已被插件撤下时不问：没有人能替一个不存在的模型作答，沿用原模型。
-  const published = !!ghost && publishedRouteModels(ghost).some((model) => model.id === data.modelId);
-  const result = published
-    ? await screenGhostControlPoint('will-start-task', data, { pluginId, onFailure: 'block' })
-    : { action: 'block' as const };
-  const localViews = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
-  const catalog = await readPluginModelRouteCatalog(result.action === 'route' ? result.route : {}, {
-    local: async () => localViews, remote: readGhostAgentRemoteViews, localAgents: getPluginModelPickerAgents,
-  }).catch(() => ({ views: [] as ProviderView[], agents: [] as readonly string[] }));
-  const { views, agents } = catalog;
-  const nameOf = (route: GhostModelRoute, catalog = views) => {
-    const agent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
-    return catalog.find((view) => view.id === route.providerId)?.models[agent]?.find((m) => m.id === route.model)?.name ?? route.model;
-  };
-  const kept = (why: 'no-opinion' | 'failed' | 'unavailable-route'): GhostStartTaskRouteResult =>
-    ({ outcome: 'kept', pluginName, why, modelName: nameOf(data.route, localViews) });
-  if (owner !== activeOwnerScopeKey()) return kept('failed');
-  if (result.action === 'block') return kept('failed');
-  if (result.action !== 'route') return kept('no-opinion');
-  const base = { ...result.route, fastMode: false as const };
-  const modelName = nameOf(result.route);
-  if (!await isPluginRouteHarnessInstalled(
-    base.agentKind === 'cc' ? 'claude-code' : base.agentKind, base.agentDeviceId, readGhostAgentRemoteStatus,
-  )) {
-    log.warn('plugin chose a Harness that is not installed', { pluginId, agentKind: base.agentKind });
-    return kept('unavailable-route');
-  }
-  if (owner !== activeOwnerScopeKey()) return kept('failed');
-  const routed = (route: GhostModelRoute): GhostStartTaskRouteResult => {
-    if (ghost?.approval.state === 'approved') {
-      const id = installedGhostStoragePart(ghost);
-      const approval = findGhostForUsageInstance(id)?.approval;
-      if (approval?.state === 'approved' && approval.revision === ghost.approval.revision)
-        recordAcceptedPluginUsage(id, 'control-point', 'user');
+export const routeGhostNewTask = createGhostNewTaskRouter({
+  ownerScope: () => activeOwnerScopeKey(),
+  findPlugin: id => findInstalledGhostByInstanceId(availableGhosts(), id) ?? null,
+  readPublishedModels: publishedRouteModels,
+  screen: (data, target) => screenGhostControlPoint('will-start-task', data, target),
+  localViews: () => getDesktopProviderService({ allowSideEffects: false })
+    .listProviders({ allowSideEffects: false, snapshotOnly: true }),
+  localAgents: () => getPluginModelPickerAgents(),
+  remoteViews: id => readGhostAgentRemoteViews?.(id) ?? Promise.resolve([]),
+  harnessInstalled: (agent, device) => isPluginRouteHarnessInstalled(agent, device, readGhostAgentRemoteStatus),
+  recordUsage(ghost) {
+    if (ghost.approval.state !== 'approved') return;
+    const id = installedGhostStoragePart(ghost);
+    const approval = findGhostForUsageInstance(id)?.approval;
+    if (approval?.state === 'approved' && approval.revision === ghost.approval.revision) {
+      recordAcceptedPluginUsage(id, 'control-point', 'user');
     }
-    return { outcome: 'routed', pluginName: result.ghostName, route, modelName, reason: result.reason };
-  };
-  if (result.route.effort && isPluginModelPickerRouteAvailable({ ...base, effort: result.route.effort }, views, agents)) {
-    return routed(result.route);
-  }
-  if (isPluginModelPickerRouteAvailable({ ...base, effort: '' }, views, agents)) {
-    const { effort: _dropped, ...route } = result.route;
-    return routed(route);
-  }
-  log.warn('plugin chose an unavailable model route', { pluginId, agentKind: base.agentKind, model: base.model });
-  return kept('unavailable-route');
-}
+  },
+  warn: (message, fields) => log.warn(message, fields),
+});
 
 /** 自动化事件触发可选的插件：本机已启用、声明了事件的插件，附监听状态。 */
 export function ghostEventSourceCandidates(): GhostEventSourceCandidate[] {

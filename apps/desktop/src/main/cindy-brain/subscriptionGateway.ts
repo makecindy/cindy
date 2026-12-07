@@ -60,7 +60,7 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope } from './runtimeControl.js';
+import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
 
 /** block 理由展示上限(超长截断,防意识用理由塞小作文)。 */
 const BLOCK_REASON_MAX_CHARS = 200;
@@ -678,10 +678,12 @@ export class GhostSubscriptionGateway {
     if (payloadScope && (point !== 'will-model-request' || !('phase' in data)
       || data.phase !== 'payload' || data.route.agentDeviceId
       || !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind))) return { action: 'allow' };
+    const newTaskScope = point === 'will-start-task' ? target.newTaskScope : undefined;
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
       Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
-      payloadScope && { ...payloadScope, installationCurrent: currentTarget });
+      payloadScope && { ...payloadScope, installationCurrent: currentTarget }, newTaskScope);
     if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
+    if (newTaskScope && !newTaskScope.resolutionCurrent()) return failed(ghostId, ghost.manifest.name, 'changed');
     if (toolPoint && !currentTarget()) return { action: 'allow' };
     if (verdict === null) {
       const why = pause?.aborted ? 'profile-held' : e.pointFused ? 'fused' : 'unanswered';
@@ -755,8 +757,9 @@ export class GhostSubscriptionGateway {
     ownerScope: unknown,
     pause?: AbortSignal,
     payloadScope?: PayloadPluginScope & { installationCurrent: () => boolean },
+    newTaskScope?: NewTaskPluginScope,
   ): Promise<HookVerdict | null> {
-    if (pause?.aborted) return null;
+    if (pause?.aborted || newTaskScope?.signal.aborted) return null;
     const ghostId = installedGhostStoragePart(ghost);
     const hookId = this.deps.newHookId?.() ?? randomUUID();
     const deadline = this.deps.now() + timeoutMs;
@@ -785,6 +788,7 @@ export class GhostSubscriptionGateway {
       },
     });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
+    const stopWatchingRequest = newTaskScope && this.watchHookDeliveryPause(newTaskScope.signal, hookId, resolveVerdict);
     const timer = setTimeout(() => {
       const awaitingVerdict = this.pendingHooks.delete(hookId);
       if (awaitingVerdict) this.deps.onControlPointFailure?.('timeout');
@@ -817,6 +821,11 @@ export class GhostSubscriptionGateway {
         delivery = payloadScope.prepareDelivery?.(data, payloadScope.installationCurrent);
       }
       if (!this.pendingHooks.has(hookId)) return;
+      if (newTaskScope && !newTaskScope.dispatchCurrent()) {
+        this.pendingHooks.delete(hookId);
+        resolveVerdict({ action: 'allow' });
+        return;
+      }
       this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
     })().catch((err) => {
       if (this.pendingHooks.delete(hookId)) {
@@ -827,8 +836,9 @@ export class GhostSubscriptionGateway {
     const verdict = await verdictPromise;
     clearTimeout(timer);
     stopWatchingPause?.();
+    stopWatchingRequest?.();
     if (verdict === null) {
-      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted) return null;
+      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || newTaskScope?.signal.aborted) return null;
       e.pointFails += 1;
       this.deps.log?.warn('ghost control point failed', { ghostId, point, why: deliverFailure ?? 'timeout', fails: e.pointFails });
       if (e.pointFails >= GHOST_HOOK_FUSE_THRESHOLD && !e.pointFused) {
