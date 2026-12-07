@@ -25,7 +25,6 @@ export { listEvaluationModels } from './models.js';
 export interface EvaluationContext {
   sessionId?: string;
   signal?: AbortSignal;
-  /** Resolves and authorizes the reference in the caller's own file/installation scope. */
   readImage(ref: string): Promise<Buffer>;
   assertCurrent(): void;
 }
@@ -160,8 +159,6 @@ export async function callEvaluate(request: CindyEvaluateToolRequest, context: E
       response = await dispatch();
       if (response.status === 401) connection.onUnauthorized();
     }
-    // A confirmed header charge survives an unreadable response body. Token estimates
-    // can only be settled later, once usage has arrived.
     const actualBilling = parseGatewayMediaBillingHeader(response.headers.get('X-Nova-AIGateway-Billing'))
       ? recordBilling(response) : undefined;
     let data: Record<string, unknown>;

@@ -1,7 +1,3 @@
-/*
- * 测试价值：用生产 Host HTTP 和临时 SQLite、profile 验证目录读取没有副作用。
- * 最小失败输入是被更换的软链接、跨账号路径和读取中切号。tier: 无窗口联调。
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';

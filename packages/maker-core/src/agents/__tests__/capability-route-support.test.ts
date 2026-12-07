@@ -54,7 +54,6 @@ function hasClaudeEffect(route: CapabilityRouteOverride): boolean {
   );
 }
 
-/** Codex must apply the route without throwing, locally and remotely. */
 function hasCodexEffect(route: CapabilityRouteOverride): boolean {
   const policy = { overrides: [route] };
   try {
@@ -67,11 +66,8 @@ function hasCodexEffect(route: CapabilityRouteOverride): boolean {
       enabled: true,
     }]);
     if (route.invocation === 'explicit-only') {
-      // Local explicit-only sources are narrowed by the desktop plugin overlay.
       return Object.keys(remote).length > 0;
     }
-    // A disabled Skill is hidden through Skill config; plugins and MCP servers
-    // through thread config, in both runtimes.
     if (route.source.surface === 'skill') return Object.keys(skills).length > 0;
     return Object.keys(remote).length > 0 && Object.keys(local).length > 0;
   } catch {

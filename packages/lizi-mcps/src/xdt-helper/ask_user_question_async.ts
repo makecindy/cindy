@@ -14,7 +14,6 @@ export type ManageUserQuestionsCallback = (
   input: Parameters<Session['manageAsyncUserQuestions']>[0],
 ) => ReturnType<Session['manageAsyncUserQuestions']>;
 
-/** Dedicated root-only capability, including Codex questions created through its native tool. */
 export function registerManageUserQuestionsTool(
   registry: XdtHelperToolRegistry,
   getContext: () => LiziMcpSessionContext | undefined,
@@ -51,8 +50,6 @@ export function registerManageUserQuestionsTool(
   });
 }
 
-// Codex owns async questions through its native protocol. Exposing this second
-// path there would give the same card two independent lifecycle owners.
 export function supportsAsyncQuestionTool(context: LiziMcpSessionContext): boolean {
   return context.agentKind === 'claude-code' || context.agentKind === 'pi';
 }

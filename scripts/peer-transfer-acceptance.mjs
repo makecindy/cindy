@@ -1,4 +1,3 @@
-// One command, no accounts/devices or manual fault injection. Run with Node >=22.12.
 import { spawn, fork } from 'node:child_process';
 import { access, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
@@ -95,7 +94,6 @@ try {
   await run('browser-direct', process.execPath, ['scripts/file-peer-smoke.mjs', chrome, '--large']);
   await run('browser-benchmark', process.execPath, ['scripts/file-peer-smoke.mjs', chrome, '--benchmark']);
   await run('browser-faults', process.execPath, ['scripts/peer-transfer-fault-smoke.mjs', chrome]);
-  // Isolated, pinned development fixture; never added to shipping dependencies.
   await run('install-turn-fixture', process.platform === 'win32' ? 'npm.cmd' : 'npm',
     ['install', '--prefix', scratch, '--ignore-scripts', '--no-audit', '--no-fund', 'node-turn@0.0.6']);
   turn = fork(path.join(root, 'scripts/peer-transfer-turn-fixture.cjs'),

@@ -11,8 +11,6 @@ function readPaint(el) {
     dark: document.documentElement.classList.contains('dark') };
 }
 
-// Real settings routes and controls. Host responses are deterministic fixtures;
-// no account, credentials, preference files or external services are accessed.
 export default {
   name: 'settings-search',
   entry: './fixture.tsx',
@@ -84,7 +82,6 @@ export default {
       const restoreWidth = widthRow.getByRole('button', { name: restoreName, exact: true });
       const savedMode = () => page.evaluate(() => localStorage.getItem('chat.layoutMode'));
       const savedWidth = () => page.evaluate(() => localStorage.getItem('chat.layoutWidthPercent'));
-      // Feedback #12: place both compact controls with the layout settings below Wallpaper.
       assert.ok(await row.evaluate(el => {
         const wallpaper = document.getElementById('settings-search-target-appearance-wallpaper');
         return el.closest('#settings-search-target-appearance-sidebar') &&
@@ -134,8 +131,6 @@ export default {
       await slider.press('End');
       assert.equal(await slider.getAttribute('aria-valuetext'), '100%');
       assert.equal(await savedWidth(), '100');
-      // PR #11486: the shared restore controls remove each override independently.
-      // This UI scenario covers the reset action missing from the mode/width selection checks.
       await restoreLayout.click();
       assert.equal(await slider.count(), 0);
       assert.equal(await savedMode(), null);
@@ -186,8 +181,6 @@ export default {
         await back.waitFor();
         assert.equal(await viewport.evaluate(el => el.scrollTop), 0);
 
-        // Start sampling before the input. Waiting for the entry through Playwright
-        // first can miss a frame where General is visible in the wrong position.
         const recording = await page.evaluateHandle(selector => ({
           positions: new Promise(resolve => {
             const frames = [];
@@ -213,8 +206,6 @@ export default {
       }
       return;
     }
-    // Product regression: the opt-in must remain off until selected. Exercise the
-    // real setting, search and local override; existing cases only read controls.
     if (ui.data.modelTokens) {
       const toggle = panel.getByRole('switch', { name: await ui.t('settings.about.analyticsLabel'), exact: true });
       await toggle.scrollIntoViewIfNeeded();
@@ -245,9 +236,6 @@ export default {
       assert.equal(await page.evaluate(() => localStorage.getItem('worktree.modelNaming.enabled')), null);
       return;
     }
-    // 2026-11-14 recording: settled screenshots missed a blank frame caused by each tab's fade-in.
-    // Exercise real SettingsView navigation and Chromium paint, with normal motion, on the first
-    // committed frame. This browser scenario covers the animation gap beside the Suspense unit tests.
     if (ui.data.tabSwitch) {
       await panel.locator('textarea').first().waitFor();
       await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -263,9 +251,6 @@ export default {
       }
       return;
     }
-    // Browser regression: relocating auto archive must preserve discoverability.
-    // A search from General and the previous deep link must both reach the real
-    // Storage controls; a component-only fixture cannot catch a stale route.
     if (ui.case === 'archive-search') {
       const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
       await search.fill(await ui.t('taskManagement.enabled'));
@@ -324,8 +309,6 @@ export default {
       await ui.capture('visibility-committed');
       return;
     }
-    // Regression: desktop transparency previously left every raised control opaque.
-    // Real settings cards + Chromium CSS; cover both sources and the contrast floor.
     if (ui.data.glassBackground || ui.data.hiddenBackground === 'none') {
       const card = panel.locator('[class~="bg-[var(--settings-theme-card-bg)]"]').first();
       const paint = await card.evaluate(readPaint);
@@ -343,8 +326,6 @@ export default {
     if (ui.data.hiddenBackground) {
       const label = ui.data.hiddenBackground === 'none' ? 'desktopBlurLabel' : 'blurLabel';
       const name = await ui.t(`settings.appearance.wallpaper.${label}`);
-      // Windows desktop blur uses Acrylic's on/off switch; artwork and the
-      // other platforms retain the strength slider. Both suspend at visibility 0.
       if (ui.platform === 'win32' && ui.data.hiddenBackground === 'none') {
         const toggle = panel.getByRole('switch', { name });
         await toggle.scrollIntoViewIfNeeded();
@@ -360,8 +341,6 @@ export default {
       }
       await ui.capture('blur-suspended');
     }
-    // Caller annotations must survive custom components, including the two
-    // classical selectors sharing a definition distinct from display language.
     if (ui.data.tab === 'general') {
       assert.equal(await panel.locator('#settings-language [role="combobox"]').getAttribute('data-setting-id'), 'general.displayLanguage');
       if (ui.locale.includes('lzh')) {
@@ -377,13 +356,11 @@ export default {
         assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
       }
     }
-    // Expand actual disclosure buttons without opening selects or write actions.
     for (let i = 0; i < 20; i++) {
       const disclosure = panel.locator('button[aria-expanded="false"]:not([aria-haspopup]):not([role="combobox"]):not([data-state])').first();
       if (!await disclosure.count()) break;
       await disclosure.click();
     }
-    // Inspect each scroll position so the check covers long settings pages too.
     const scroller = panel.locator('xpath=../..');
     const height = await scroller.evaluate(el => el.scrollHeight);
     const viewport = await scroller.evaluate(el => el.clientHeight);
@@ -392,8 +369,6 @@ export default {
       await scroller.evaluate((el, value) => { el.scrollTop = value; }, top);
       await ui.capture(`rows-${top}`);
     }
-    // Search for a rendered setting through the real sidebar and verify the
-    // resulting highlight and scroll position, not just the URL or catalog data.
     const entry = await panel.evaluate((el, tab) => {
       const controls = [...el.querySelectorAll('[data-setting-id]')].reverse();
       const entries = window.settingsFixtureEntries;

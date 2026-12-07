@@ -1,8 +1,3 @@
-/**
- * Settings → General → Get-started guide: reopen the guide that is shown once after the first
- * sign-in on this computer (docs/product-rules/first-run-guide.md). Opened by hand it offers
- * every step, whatever was detected.
- */
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';

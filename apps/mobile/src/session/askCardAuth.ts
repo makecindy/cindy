@@ -1,6 +1,5 @@
 import { createContext, useContext } from 'react';
 
-/** The slice of auth the question-card microphone needs. Kept out of AuthContext so card tests do not load the auth native graph. */
 export type AskCardAuth = {
   getAccessToken(): Promise<string | null>;
   refreshAccessToken(): Promise<string | null>;

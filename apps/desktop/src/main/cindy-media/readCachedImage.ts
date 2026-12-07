@@ -5,7 +5,6 @@ interface CachedImage {
   mimeType: string;
 }
 
-/** Business body of the existing image-cache:read-base64 IPC. */
 export async function readCachedImage(
   params: { url: string },
   deps: {

@@ -1,17 +1,3 @@
-/**
- * Client-mode synchronous cache mirrors for the 6 Host-owned `S:mirror` plugin channels:
- * - `ghosts:recommendations` (trusted renderer only)
- * - `ghosts:recent-usage`
- * - `ghosts:unread` (trusted renderer only)
- * - `ghosts:builtin-status`
- * - `ghosts:workdir-prefs` (parameterized by `workdir`)
- * - `ghosts:errand-prefs` (parameterized by `ghostId`)
- *
- * Preloaded via `POST /api/ghosts/mirrors`, kept live by SSE `plugin_push` events,
- * and cleared atomically on owner changes. Whole-slice updates fence older
- * snapshots; keyed pushes are merged over the snapshot for their own keys only.
- */
-
 import type { IpcMainEvent } from 'electron';
 import { isHostGhostMirrorPush, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -30,7 +16,6 @@ export type HostGhostMirrorChannel =
   | 'ghosts:workdir-prefs'
   | 'ghosts:errand-prefs';
 
-/** The one-way renderer reads this cache serves in client mode. */
 export const HOST_GHOST_MIRROR_CHANNELS: readonly HostGhostMirrorChannel[] = [
   'ghosts:recommendations',
   'ghosts:recent-usage',
@@ -83,7 +68,6 @@ export interface HostGhostMirrorsSnapshot {
   errandPrefs?: {
     byGhostId?: Record<string, PluginTaskConfig>;
     auxiliaryModelLabel?: string | null;
-    /** False when the Host could not read a preference source; absent means authoritative. */
     ready?: boolean;
   };
 }
@@ -92,9 +76,7 @@ export interface HostGhostMirrorsHandle {
   readonly ready: Promise<void>;
   refresh(options?: { broadcast?: boolean }): Promise<void>;
   updateOwner(owner: HostIpcOwnerStamp): boolean;
-  /** Apply a Host SSE `plugin_push` update to keep the synchronous mirrors fresh. */
   applyPush(channel: string, payload: unknown, ownerStamp: unknown): true | void;
-  /** Re-fetch once an app-session boundary that blocked the last refresh has ended. */
   resumeAfterBoundary(): void;
 }
 
@@ -171,7 +153,6 @@ function sanitizeWorkdirMap(raw: unknown): Record<string, string[]> {
   return map;
 }
 
-/** Value comparison for the errand slice: a re-read that changed saved values re-notifies editors. */
 function sameErrandMap(a: Record<string, PluginTaskConfig>, b: Record<string, PluginTaskConfig>): boolean {
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
@@ -189,7 +170,6 @@ function sanitizeErrandMap(raw: unknown): Record<string, PluginTaskConfig> {
   return map;
 }
 
-/** Apply snapshot values to untouched keys, including deletion tombstones. */
 function mergeSnapshotKeys<T>(snapshot: Record<string, T>, live: Record<string, T>,
   updated: Map<string, number>, request: number): Record<string, T> {
   for (const [key, version] of updated) {
@@ -208,13 +188,7 @@ export function registerHostGhostMirrors(input: {
   readonly isTrusted: (event: IpcMainEvent) => boolean;
   readonly mirrors: readonly HostGhostMirrorRegistration[];
   readonly onBroadcast?: (state: { unreadEntries?: GhostUnreadEntry[]; recentIds?: string[] }, owner: HostIpcOwnerStamp) => void;
-  /** True while the app session is between owners: the cache must not serve or absorb anything. */
   readonly isBoundaryPending?: () => boolean;
-  /**
-   * Fired when the errand slice becomes authoritative (the initial snapshot landed
-   * after a deferred refresh) or a keyed push changes one plugin. Mounted editors
-   * re-read the synchronous mirror through this signal.
-   */
   readonly onErrandPrefsChanged?: (ghostId: string | null, owner: HostIpcOwnerStamp) => void;
   readonly ipcMain: {
     on(channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void): void;
@@ -231,9 +205,6 @@ export function registerHostGhostMirrors(input: {
   const unreadKeys = new Map<string, number>();
   const workdirKeys = new Map<string, number>();
   const errandKeys = new Map<string, number>();
-  // Keys whose value a Host push proved, with the sequence at which that push
-  // arrived. A failed whole snapshot revokes every proof older than its request;
-  // only a later keyed push may restore readiness for that plugin.
   const errandReadyKeys = new Map<string, number>();
   const clearKeys = () => {
     unreadKeys.clear();
@@ -256,7 +227,6 @@ export function registerHostGhostMirrors(input: {
   let disabledByWorkdir: Record<string, string[]> = {};
   let errandByGhostId: Record<string, PluginTaskConfig> = {};
   let auxiliaryModelLabel: string | null = null;
-  // The full errand slice has not arrived yet: `{}` is "unknown", not "no preferences".
   let errandPrefsReady = false;
   const revokeErrandReadiness = (through: number): boolean => {
     let changed = errandPrefsReady;
@@ -268,7 +238,6 @@ export function registerHostGhostMirrors(input: {
     }
     return changed;
   };
-  // A refresh skipped by an owner boundary must run once the boundary ends.
   let deferred = false;
 
   const resetState = () => {
@@ -284,11 +253,6 @@ export function registerHostGhostMirrors(input: {
     deferred = false;
   };
 
-  /**
-   * A synchronous mirror read may only answer the cache of the owner it belongs to.
-   * `activeOwner` moves on updateOwner; if the authoritative owner or the app-session
-   * boundary already moved, answer an empty projection instead of another account's data.
-   */
   const cacheIsCurrent = () => !input.isBoundaryPending?.()
     && matchesHostIpcOwnerStamp(input.readOwner(), activeOwner);
 
@@ -335,11 +299,7 @@ export function registerHostGhostMirrors(input: {
     'ghosts:errand-prefs': (event, ghostId) => {
       const current = cacheIsCurrent();
       const key = typeof ghostId === 'string' ? ghostId : '';
-      // Before the full snapshot lands, only a keyed push for this plugin proves
-      // its configuration; an unmaterialized cache means "not ready", not "empty".
       const ready = current && (errandPrefsReady || (key !== '' && errandReadyKeys.has(key)));
-      // A same-owner good cache may still be shown while not ready; `ready: false`
-      // keeps the whole-card save locked until a fresh snapshot lands.
       const config = current && key ? errandByGhostId[key] : undefined;
       event.returnValue = {
         config: config ? { ...config } : {},
@@ -353,8 +313,6 @@ export function registerHostGhostMirrors(input: {
     input.ipcMain.removeAllListeners?.(channel);
     input.ipcMain.on(channel, handlers[channel]);
   }
-  // registerGhostIpc() runs later in client mode and would add a second local listener for each
-  // mirror channel; the Host cache is the only producer of these synchronous reads.
   claimProxiedEventChannels(input.ipcMain, input.mirrors.map(({ channel }) => channel), () => undefined);
 
   const refresh = async (options?: { broadcast?: boolean }): Promise<void> => {
@@ -368,8 +326,6 @@ export function registerHostGhostMirrors(input: {
       if (requestEpoch === epoch) deferred = true;
     };
     const owner = { ...input.readOwner() };
-    // Every slice, not just the first, is fenced by the same owner/boundary test:
-    // a boundary that starts while the response is in flight must leave the cache alone.
     const writable = () => requestEpoch === epoch
       && !input.isBoundaryPending?.()
       && matchesHostIpcOwnerStamp(owner, input.readOwner());
@@ -415,9 +371,6 @@ export function registerHostGhostMirrors(input: {
       if (writable() && snapshot.errandPrefs && take('errandPrefs')) {
         const { byGhostId, ready } = snapshot.errandPrefs;
         if ((ready !== undefined && ready !== true) || !byGhostId || typeof byGhostId !== 'object' || Array.isArray(byGhostId)) {
-          // The Host could not read a preference source. Keep the last good values
-          // for display but stop publishing the slice as authoritative, including
-          // keyed proofs that predate this snapshot.
           errandChanged = revokeErrandReadiness(request);
           defer();
         } else {
@@ -435,14 +388,10 @@ export function registerHostGhostMirrors(input: {
           : null;
       }
       if (writable() && (errandChanged || errandPrefsReady !== errandWasReady || auxiliaryModelLabel !== previousLabel)) {
-        // The mounted editor re-reads the mirror on every authority or value change,
-        // so a reconnect that updates the saved model cannot leave a stale card.
         onErrandPrefsChanged?.(null, owner);
       }
       if (options?.broadcast) broadcast();
     } catch (error) {
-      // A failed prefetch is not an authoritative empty configuration; retry on the
-      // next auth/connection event instead of ever presenting `{}` as saved values.
       defer();
       throw error;
     } finally {

@@ -20,14 +20,6 @@ export interface ProtectedRule {
   family: 'cindy-skin-family' | 'u2-secondary-info' | 'annotation-accent';
   owner: string;
   rule: string;
-  /**
-   * semantic-modeled：Tier-1 semantic slot（治理合同 §3.2「名称与用途延续」）
-   * ——照常 semantic 建模 + 保留 protected 元数据；保护限制的是改值须经
-   * 裁决，不是禁止迁移（review P2 实锤：U2 的 text-secondary 被统一
-   * register-only 分支移出 semantic，DS-8 将无法从新真相源生成它）。
-   * register-only：Tier-3 singleton（治理合同 §3.2「protected 角色或保留
-   * 原位，逐项裁决，默认不动」）——本 PR 未裁决进 semantic，只登记。
-   */
   mode: 'semantic-modeled' | 'register-only';
 }
 
@@ -46,7 +38,6 @@ export interface ClassificationEntry {
   aliasOf?: { light: string | null; dark: string | null };
   hslPairOf?: string;
   protected?: ProtectedRule;
-  /** 语义豁免色（DESIGN.md §10 theme-invariant 族）：照常 semantic 建模，但带豁免元数据——外部主题不可覆盖，DS-8 生成主题入口时据此与可覆写 semantic 区分。 */
   exemption?: ExemptionRule;
   modeledAsSemantic: boolean;
 }
@@ -81,18 +72,6 @@ const TRIPLET_RE = /^-?\d+(?:\.\d+)?\s+\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%$/;
 const LENGTH_RE = /^\d+(?:\.\d+)?(?:px|rem|ms|em)$/;
 const NUMBER_RE = /^\d+(?:\.\d+)?$/;
 
-/**
- * 加严保护值：治理合同 §1.1 / DESIGN.md §15。
- * 两种 mode（治理合同 §3.2 的 Tier-1/Tier-3 分野）：
- *  - semantic-modeled——Tier-1 slot（text-secondary / text-secondary-cross）：
- *    照常 semantic 建模 + protected 元数据。保护（原 U2，2026-10-22 起为墨水文字
- *    阶梯，family id 沿用 u2-secondary-info）限制的是改值须裁决，
- *    不是禁止迁移；「名称与用途延续」要求 DS-8 能从新真相源生成它们。
- *  - register-only——Tier-3 singleton（annotation-accent / login-brand-*）：
- *    只登记、不建模（治理合同「保留原位，逐项裁决，默认不动」）。
- * CINDY 皮肤族在默认 ColorRegistry 里只有登录品牌红两项（其余皮肤值在
- * cindy-light/dark 主题 override，不在本快照）。
- */
 export const PROTECTED_IDS: Readonly<Record<string, ProtectedRule>> = {
   'annotation-accent': {
     family: 'annotation-accent',
@@ -126,17 +105,6 @@ export const PROTECTED_IDS: Readonly<Record<string, ProtectedRule>> = {
   },
 };
 
-/**
- * 语义豁免色（docs/design-rules/exceptions/color.md「Semantic Exemption Colors」，theme-invariant）：
- * 与 PROTECTED_IDS 的区别——豁免色**照常进 semantic 建模**（消费方按语义
- * 角色引用），但外部主题不可覆盖、跨主题恒定。治理合同 §3.2 要求 Tier-3
- * 豁免色作为 semantic 中的 protected 角色迁移；这里用独立的 exemption
- * 标记承载（不塞 PROTECTED_IDS——那个的语义是「只登记不建模」，会被
- * assertProtectedNotSemantic 拒进 semantic）。DS-8 生成主题入口时据此
- * 区分「可覆写 semantic」与「必须保留原值的豁免族」。
- * 只登记已进首批 semantic 角色（SEMANTIC_ROLES）的豁免色；DESIGN.md §10
- * 豁免表其余未建模项（diff-*、login-error-fg 等）进 shadow 层时再登记。
- */
 export const SEMANTIC_EXEMPTION_IDS: Readonly<Record<string, ExemptionRule>> = {
   destructive: {
     family: 'semantic-exemption',
@@ -235,11 +203,9 @@ export function classifyColor(entry: SnapshotColor): ClassificationEntry {
   const lightKind = classifyValue(entry.light);
   const darkKind = classifyValue(entry.dark);
   const protectedRule = PROTECTED_IDS[entry.id];
-  // 豁免色照常建模（category / destination 走正常分支），只附加豁免元数据。
   const exemptionRule = SEMANTIC_EXEMPTION_IDS[entry.id];
 
   if (protectedRule) {
-    // register-only（Tier-3 singleton）：只登记、不建模，维持既有行为。
     if (protectedRule.mode === 'register-only') {
       return {
         id: entry.id,
@@ -251,8 +217,6 @@ export function classifyColor(entry: SnapshotColor): ClassificationEntry {
         modeledAsSemantic: false,
       };
     }
-    // semantic-modeled（Tier-1 slot）：照常走值形态分类（命名与用途延续），
-    // 保留 protected 元数据、强制进 semantic——保护限制改值，不禁止迁移。
     return {
       id: entry.id,
       category: isLiteralKind(lightKind) && isLiteralKind(darkKind)
@@ -275,9 +239,6 @@ export function classifyColor(entry: SnapshotColor): ClassificationEntry {
     };
   }
 
-  // -hsl 后缀只是命名约定，不能单独作为判据：双模式必须真的都是 hsl-triplet
-  // 值（形如 `60 12.5% 97%`）。后缀命中但值不是 triplet 的条目按实际值形态
-  // 落入 alias / literal / runtime-derived 分支，不许冒充 hsl-pair。
   if (
     entry.id.endsWith('-hsl') &&
     lightKind === 'hsl-triplet' &&

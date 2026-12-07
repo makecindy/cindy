@@ -14,7 +14,6 @@ import {
 } from "./clipboardSync";
 import { clipboardSyncFailure } from "./clipboardSyncFailure";
 
-// One phone-local version/digest, memory only; no clipboard text or permission grant.
 const localReadCache: LocalClipboardReadCache = {};
 
 export function useRemoteDesktopSafety(
@@ -72,8 +71,6 @@ export function useRemoteDesktopSafety(
     deviceId,
     value: { local: "", remote: "" },
   });
-  // Foreground/control/lease changes pause synchronization, not copy history.
-  // Explicit opt-out and changing computers start a fresh baseline.
   useEffect(() => {
     if (!sync || syncBaseline.current.deviceId !== deviceId)
       syncBaseline.current = { deviceId, value: { local: "", remote: "" } };
@@ -274,8 +271,6 @@ export function useRemoteDesktopSafety(
           code: failure.code,
         });
         setClipboardNotice(failure.notice);
-        // Permission errors wait for a deliberate retry; transient failures use
-        // bounded backoff. Neither path writes the user's persisted preference.
         if (failure.delay !== null)
           timer = setTimeout(() => void run(), failure.delay);
       }
@@ -285,9 +280,6 @@ export function useRemoteDesktopSafety(
       console.debug("[clipboard-sync] paused");
       current = false;
       clearTimeout(timer);
-      // Pausing stops the caller-owned polling only. The host never initiates
-      // reads; its lease-scoped opt-in ends on control loss or disconnect.
-      // No late cleanup RPC can disable a replacement foreground loop.
     };
   }, [
     deviceId,
@@ -320,7 +312,6 @@ export function useRemoteDesktopSafety(
     hostMute,
     hostMuteAvailable: hostMuteLoaded && caps?.hostMute === true,
     onHostMute: setHostMute,
-    // Failed screen/audio protection must stay visible over transfer notices.
     safetyNotice: privacyNotice ?? hostMuteNotice ?? clipboardNotice,
   };
 }

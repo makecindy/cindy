@@ -11,7 +11,6 @@ let controller: AbortController | undefined;
 let pending: Manifest | undefined;
 let running = false;
 
-/** Start after environment readiness. The app's existing checks supply fresh metadata. */
 export function startBinaryBackgroundUpdates(): void {
   if (unsubscribe || !app.isPackaged || isCindyPersonalRuntime()) return;
   controller = new AbortController();
@@ -23,7 +22,6 @@ export function startBinaryBackgroundUpdates(): void {
     timer.unref?.();
   };
   unsubscribe = onManifestFetched(queue);
-  // Let the main window finish opening; do not add any await to startup.
   timer = setTimeout(() => {
     timer = undefined;
     const manifest = pending ?? getCachedManifest();

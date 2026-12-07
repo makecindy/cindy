@@ -1,7 +1,5 @@
 import { SpeechError } from '../speechError.js';
 
-/** Bounded, pull-driven SSE framing. Join multi-line data before JSON parsing;
- * protocol decoders own completion and must reject truncated/error streams. */
 export function ssePcmStream(
   body: ReadableStream<Uint8Array>,
   decode: (event: unknown) => Uint8Array | undefined,
@@ -26,7 +24,7 @@ export function ssePcmStream(
                 .filter((line) => line.startsWith('data:'))
                 .map((line) => line.slice(5).trimStart())
                 .join('\n');
-              if (!data) continue; // SSE comments/keep-alives.
+              if (!data) continue;
               if (data === '[DONE]') {
                 if (!finished()) throw new SpeechError('format');
                 continue;

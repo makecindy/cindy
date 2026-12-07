@@ -30,7 +30,6 @@ function write(key: string, value: string | null): string | null | undefined {
     }
     return undefined;
   } catch {
-    // The selection still applies to the current renderer if storage is unavailable.
     return value;
   }
 }
@@ -64,7 +63,6 @@ function isWidthPercent(value: number): boolean {
 
 function getSavedWidth(): number {
   const value = Number(read(WIDTH_KEY, fallbackWidth));
-  // Keep the intent of a low setting saved during the earlier 25%–100% preview.
   if (value >= 25 && value < CHAT_WIDTH_PERCENT.min && value % CHAT_WIDTH_PERCENT.step === 0) {
     return CHAT_WIDTH_PERCENT.min;
   }

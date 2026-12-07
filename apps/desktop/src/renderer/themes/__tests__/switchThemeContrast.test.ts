@@ -18,7 +18,6 @@ function parseHex(value: string): Rgb {
   return { r: (number >> 16) & 255, g: (number >> 8) & 255, b: number & 255 };
 }
 
-/** hex 或 HSL 三元组(开启态默认链路解析到 --text-primary-hsl 用)→ RGB;其余格式 fail closed。 */
 function toRgb(value: string): Rgb {
   const t = value.trim();
   if (t.startsWith('#')) return parseHex(t);
@@ -33,10 +32,6 @@ function contrast(first: string, second: string): number {
   return contrastRatio(toRgb(first), toRgb(second));
 }
 
-/**
- * 表面可能是半透明墨水(CINDY 2026-10-22 起的悬停底):按其 alpha 叠到不透明底上取实际颜色。
- * 只认 rgba() 与带 `/ alpha` 的 HSL 三元组;不透明值仍走 toRgb 的 fail-closed 解析。
- */
 function surfaceOver(value: string, base: Rgb): Rgb {
   const t = value.trim();
   const rgba = t.match(/^rgba\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\)$/);
@@ -53,7 +48,6 @@ function surfaceOver(value: string, base: Rgb): Rgb {
   };
 }
 
-/** 开关实际所在的不透明底;半透明表面逐一叠在它们上面比较。 */
 const OPAQUE_BASES = ['surface', 'surface-elevated', 'surface-card-ivory'] as const;
 
 const SURFACES = [
@@ -62,7 +56,6 @@ const SURFACES = [
   'surface-hover-soft',
 ] as const;
 
-/** 开/关两态共用一套守卫:轨道×滑块、轨道×全部表面均 ≥3:1(非文字组件底线)。 */
 const CONTROL_STATES = [
   { state: 'unchecked', trackId: 'switch-track-off', thumbId: 'switch-thumb-off' },
   { state: 'checked', trackId: 'switch-track-on', thumbId: 'switch-thumb-on' },
@@ -100,7 +93,6 @@ function resolveColor(theme: Theme, id: ColorIdentifier, seen = new Set<string>(
     throw new Error(`Theme '${theme.id}' does not resolve --${id}`);
   }
 
-  // 认两种引用形态:var(--x) 与 hsl(var(--x))(开启态默认值 hsl(var(--primary)))。
   const reference = value.match(/^(?:hsl\()?var\(--([^)]+)\)\)?$/);
   return reference ? resolveColor(theme, reference[1], seen) : value;
 }
@@ -111,12 +103,10 @@ describe('Switch contrast', () => {
     expect(colorRegistry.resolveDefault('switch-track-off', 'dark')).toBe('var(--text-secondary)');
     expect(colorRegistry.resolveDefault('switch-thumb-off', 'light')).toBe('var(--surface-on-card)');
     expect(colorRegistry.resolveDefault('switch-thumb-off', 'dark')).toBe('var(--surface-on-card)');
-    // 开启态轨道默认沿用 primary:不覆盖的主题(Classic/导入)外观零变化
     expect(colorRegistry.resolveDefault('switch-track-on', 'light')).toBe('hsl(var(--primary))');
     expect(colorRegistry.resolveDefault('switch-track-on', 'dark')).toBe('hsl(var(--primary))');
     expect(colorRegistry.resolveDefault('switch-thumb-on', 'light')).toBe('hsl(var(--background))');
     expect(colorRegistry.resolveDefault('switch-thumb-on', 'dark')).toBe('hsl(var(--background))');
-    // 禁用态两级弱化的全局定稿值(用户裁决 2026-08-05):整体 0.3 × 滑块 0.5
     for (const [id, expected] of [
       ['switch-disabled-opacity', '0.3'],
       ['switch-disabled-thumb-opacity', '0.5'],
@@ -173,7 +163,6 @@ describe('Switch contrast', () => {
 
   it('composites translucent hover surfaces instead of reading them as opaque ink', () => {
     const page = { r: 242, g: 242, b: 237 };
-    // 黑 5% 压在页底上是浅灰 #E6E6E1 一类,不是纯黑。
     const hover = surfaceOver('rgba(0, 0, 0, 0.05)', page);
     expect(Math.round(hover.r)).toBe(230);
     expect(surfaceOver('0.0 0.0% 0.0% / 0.05', page)).toEqual(hover);

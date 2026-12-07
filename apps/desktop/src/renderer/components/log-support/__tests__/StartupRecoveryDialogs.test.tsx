@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-/** Unit: real confirmation UI must stage diagnosis without sending, serialize startup
- * notices, preserve the retry action on failure, and never collect after dismissal. */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -16,8 +14,6 @@ vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mock
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => ({ brandStageMounted: false }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { sendUiTrigger: mocks.send } }));
-// Draft persistence itself is covered by ErrorLocalization.test.tsx. Keep this
-// modal test on the real prompt builder without loading unrelated composer stores.
 vi.mock('@/lib/composerDraftStore', () => ({
   draftHasContent: vi.fn(), getDraft: vi.fn(), plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn(),
 }));
@@ -141,14 +137,10 @@ it.each([
   mocks.startupSummary.mockResolvedValue({ mode, count: 3 });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast, { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
-  // Main already filtered out what auto-resume continues; nothing is left to ask about.
   await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
-// Regression from #15316: with auto-resume on, interrupted tasks it does not continue (an Orca
-// Worker here; main filters the auto-continued ones out of the candidates) vanished with the
-// dialog and stayed in error. They must still be offered, never auto-sent, and diagnosis waits.
 it('still offers tasks auto-resume left behind in the batch dialog, only on explicit continue', async () => {
   mocks.startupSummary.mockResolvedValue({ mode: 'resumed', count: 2 });
   mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);

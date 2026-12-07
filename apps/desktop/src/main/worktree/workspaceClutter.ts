@@ -1,4 +1,3 @@
-/** Fast, strictly read-only local metadata probe for branch & worktree clutter. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -78,7 +77,6 @@ async function defaultReadActiveWorktreePaths(): Promise<string[]> {
   const refs = await db.readLocalWorktreeReferences();
   const out: string[] = [];
   for (const ref of refs) {
-    // Terminal archived/deleted sessions are not live; null/unknown status stays protected (fail-closed).
     if (ref.status === 'archived' || ref.status === 'deleted') continue;
     if (ref.worktreePath) out.push(ref.worktreePath);
     if (ref.workingDir) out.push(ref.workingDir);
@@ -152,7 +150,6 @@ export async function readWorkspaceClutterSummary(
       return physical === null ? null : { raw, physical, key: normalizePathKey(physical) };
     },
   );
-  // Deduplicate in case symlinked paths resolved identically, and exclude primary repo root.
   const seenKeys = new Set<string>([repoRootKey]);
   const linkedWorktrees: Array<{ raw: string; physical: string; key: string }> = [];
   for (const entry of linkedEntries) {
@@ -186,7 +183,6 @@ export async function readWorkspaceClutterSummary(
   const worktreeCount = linkedWorktrees.length;
   const idleWorktreeCount = Math.max(0, worktreeCount - activeWorktreeCount);
 
-  // Best-effort cached disk size for idle worktrees (skip default disk IO when tests mock gitExec).
   const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? estimateDirectoryDiskBytes : undefined);
   let estimatedIdleBytes: number | undefined;
   if (estimateFn && idleWorktreePaths.length > 0) {

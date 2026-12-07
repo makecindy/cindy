@@ -9,9 +9,6 @@ import {
   type UsageCostRow,
 } from "../usageCostDetails";
 
-// Unit: the shared production projection must not merge subscription value with a charge,
-// double-count media totals, or guess a historical provider. Existing token-format tests
-// do not exercise those billing identities. Minimal input: same model on two channels.
 const money = (
   amount: number,
   kind: UsageCostMoney["kind"] = "actual-cost",
@@ -90,7 +87,6 @@ describe("model and channel cost details", () => {
     expect(split.conversation.amount).toBeCloseTo(1.11);
     expect(split.additional.map((item) => item.amount)).toEqual([1.35, 8]);
   });
-  // Historical production rows used costUsd before structured money existed.
   it.each([false, true])("retains legacy per-model USD amounts (estimate=%s)", (estimate) => {
     const rows = messageUsageCostRows({
       turnCostUsd: 3,

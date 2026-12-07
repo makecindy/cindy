@@ -10,9 +10,6 @@ const {
   withXcodeProject,
 } = require('@expo/config-plugins');
 
-// Main-app iOS App Intents, App Shortcuts, and localized Siri phrases.
-// Compiled directly into the containing app target so Xcode's appintentsmetadataprocessor
-// discovers AppShortcutsProvider and all AppIntents without CocoaPods static-library gaps.
 const SOURCES = [
   'CindyShortcutEntities.swift',
   'CindyAppIntents.swift',
@@ -76,7 +73,6 @@ function patchSceneDelegate(source) {
   return `internal import CindyShortcuts\n${stripped.replace(SCENE_ANCHOR, SCENE_EXTENSION)}`;
 }
 
-/** Merge key/value `.strings` entries without clobbering existing keys written by other plugins. */
 function mergeStringsContent(existingContent, incomingContent) {
   const existingKeys = new Set();
   for (const line of existingContent.split(/\r?\n/)) {

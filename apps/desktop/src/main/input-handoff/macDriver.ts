@@ -20,44 +20,24 @@ import { captureWindowArea, captureWindowQr, cutQrFromImage, type DetectedQr } f
 
 const exec = promisify(execFile);
 
-/** Operating-system surface used by a handoff session; faked in tests. */
 export interface HandoffDriver {
   permission(): Promise<'granted' | 'missing' | 'unknown'>;
   requestPermission(): Promise<void>;
-  /** Apps with a window on screen; background lookups may be narrowed to the already-bound process. */
   windows(options?: { background?: boolean; targetPid?: number }): Promise<NativeWindowList>;
   snapshot(pid: number, window?: NativeWindowRef): Promise<NativeAxSnapshot | { error: string }>;
   act(request: NativeActRequest): Promise<NativeActResult>;
-  /**
-   * Ask a browser to build its page for accessibility, or to stop. True when
-   * this call changed it, so a browser that already had it on is left alone.
-   */
   exposePage?(pid: number, on: boolean): Promise<boolean>;
-  /** Command line of a process, for agent-controlled target detection only. */
   commandLine(pid: number): Promise<string>;
-  /** Screenshot steps. Absent where the platform cannot photograph a single window. */
   capture?(target: { pid: number; window: NativeWindowRef }): Promise<WindowCapture | { error: WindowCaptureError }>;
   focusedField?(pid: number): Promise<{ editable: boolean; secure: boolean }>;
   pointer?(request: PointerRequest): Promise<NativeActResult>;
-  /**
-   * Scan-to-sign-in: the QR code in the window, cut out of it, or null when it
-   * shows none. With `frame` the window is photographed where it is, without
-   * bringing it forward (watching a code already shown); otherwise it is raised first.
-   */
   qr?(target: { pid: number; window: NativeWindowRef }, frame: number[] | null): Promise<FoundQr | null | { error: WindowCaptureError }>;
-  /** Bring the window to the front; its frame and window-server id, for a live view of just that window. */
   raise?(target: { pid: number; window: NativeWindowRef }): Promise<{ frame: number[]; windowId: number; activated?: boolean } | { error: WindowCaptureError }>;
 }
 
-/**
- * Runs the authenticated native helper once per request. Requests travel on
- * stdin so owner values never appear in argv, environment or logs; replies
- * never contain them.
- */
 async function runHelper(request: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
   const binary = await resolveDesktopInputBinary();
   return new Promise((resolve, reject) => {
-    // All three descriptors must be pipes: the helper authenticates its caller on each of them.
     const child = spawn(binary, ['--handoff'], { stdio: 'pipe' });
     child.stderr.resume();
     let output = '';
@@ -95,17 +75,11 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number): P
         resolve({ error: code === 0 ? 'invalid' : 'unavailable' });
       }
     });
-    // Stdin stays open until the helper exits: it checks who launched it on each descriptor,
-    // and a closed one fails that check. The request ends at its newline.
     child.stdin.on('error', () => undefined);
     child.stdin.write(`${JSON.stringify(request)}\n`);
   });
 }
 
-/**
- * QR codes in one photographed window; null when the helper could not look (not "no code").
- * The picture travels on a pipe only; the reply carries no pixels.
- */
 export async function detectHandoffQr(jpeg: Buffer): Promise<DetectedQr[] | null> {
   const binary = await resolveDesktopInputBinary();
   const reply = await new Promise<string>((resolve, reject) => {
@@ -127,7 +101,6 @@ export async function detectHandoffQr(jpeg: Buffer): Promise<DetectedQr[] | null
       child.stdin.destroy();
       resolve(output.trim());
     });
-    // Its length first, then the picture; stdin stays open (see runHelper).
     child.stdin.on('error', () => undefined);
     child.stdin.write(`${jpeg.length}\n`);
     child.stdin.write(jpeg);
@@ -142,7 +115,6 @@ export async function detectHandoffQr(jpeg: Buffer): Promise<DetectedQr[] | null
   const codes: DetectedQr[] = [];
   for (const code of parsed.codes) {
     const entry = code as Partial<DetectedQr>;
-    // Vision may place a code touching the edge slightly outside the picture.
     if (typeof entry?.text !== 'string' || !Array.isArray(entry.box) || entry.box.length !== 4 ||
       !entry.box.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= -0.05 && n <= 1.05)) continue;
     codes.push({ text: entry.text, box: entry.box.map((n) => Math.min(1, Math.max(0, n))) });
@@ -150,10 +122,6 @@ export async function detectHandoffQr(jpeg: Buffer): Promise<DetectedQr[] | null
   return codes;
 }
 
-/**
- * The sign-in QR code in a picture the agent supplied (代输入 from a
- * screenshot): cut out like a window's code; null when the picture has none.
- */
 export async function readPictureQr(
   bytes: Buffer,
 ): Promise<{ text: string; jpeg: Buffer; width: number; height: number } | null | { error: 'not_image' | 'unreadable' }> {
@@ -165,11 +133,6 @@ export async function readPictureQr(
   return { text: found.text, jpeg: found.jpeg, width: found.width, height: found.height };
 }
 
-/**
- * Whether typing into this app would land in a password field: the element at
- * a screen point, or the focused element. Used to point the agent at 代输入
- * instead of typing a secret. Unknown (no permission, helper failure) is false.
- */
 export async function isSecureInputTarget(target: { pid: number; point?: { x: number; y: number } }): Promise<boolean> {
   if (process.platform !== 'darwin' || !Number.isSafeInteger(target.pid) || target.pid <= 0) return false;
   const point = target.point && Number.isFinite(target.point.x) && Number.isFinite(target.point.y)
@@ -186,7 +149,6 @@ function captureError(error: unknown): WindowCaptureError {
   return error === 'target_gone' || error === 'permission' || error === 'locked' ? error : 'unavailable';
 }
 
-/** The window-server id of the window at this frame, left where it is (watching a code already shown). */
 async function windowIdAt(pid: number, frame: number[], windowId?: number): Promise<number | { error: WindowCaptureError }> {
   const found = (await runHelper({ op: 'windowid', pid, frame, windowId }, 3000)) as { windowId?: unknown; error?: string };
   const id = found.windowId;
@@ -237,8 +199,6 @@ export function createMacHandoffDriver(): HandoffDriver {
       return result;
     },
     async act(request) {
-      // Native Unicode key pairs are paced. Keep the full allowed field length
-      // usable instead of killing a long password partway through typing.
       const typingMs = request.kind === 'text' ? Math.min(request.value?.length ?? 0, 4096) * 25 : 0;
       return (await runHelper({ op: 'act', ...request }, 15_000 + typingMs)) as NativeActResult;
     },
@@ -249,7 +209,6 @@ export function createMacHandoffDriver(): HandoffDriver {
     async capture(target) {
       const raised = await raiseWindow(target);
       if ('error' in raised) return raised;
-      // Only the window's own pixels: without its id there is no picture.
       return raised.windowId ? captureWindowArea(raised.frame, raised.windowId) : { error: 'unavailable' };
     },
     async qr(target, frame) {

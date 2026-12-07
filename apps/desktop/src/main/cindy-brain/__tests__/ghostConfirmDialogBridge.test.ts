@@ -1,5 +1,3 @@
-/** ghostConfirmDialogBridge.test — confirm 槽 main↔renderer 往返桥的单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -81,14 +79,13 @@ describe('ghostConfirmDialogBridge · fail closed', () => {
     expect(bridge.resolve('not-a-real-id', true)).toBe(false);
     const pending = bridge.request(ASK);
     expect(bridge.resolve(sent[0].requestId, true)).toBe(true);
-    expect(bridge.resolve(sent[0].requestId, false)).toBe(false); // 二次回包无效
+    expect(bridge.resolve(sent[0].requestId, false)).toBe(false);
     expect(await pending).toBe(true);
   });
 
   it('cancelAll 清在途:全清 / 只清某个插件', async () => {
     const { bridge } = makeBridge({ timeoutMs: 60_000 });
     const a = bridge.request(ASK);
-    // 第一单还在场时桥本身不拦(单飞在 confirmSlot),这里直接再投一单验证按 ghostId 清
     const b = bridge.request({ ...ASK, ghostId: 'g2' });
     expect(bridge.pendingCount).toBe(2);
 

@@ -59,31 +59,20 @@ const store = createOverrideSettingsFile<RuntimePluginPreferences>({
   maxBytes: 1_048_576,
 });
 
-/**
- * 默认生效的纯优化插件清单,由宿主接线时注入(派发层已有已装插件的同步快照)。
- * 本模块不直接枚举已装插件,避免与 cindy-brain 循环依赖。
- */
 let runtimePluginDefaults: readonly RuntimePluginDefaultTarget[] = [];
 
-/**
- * 派发只读这份快照:清单在装卸/启停/换版的通知点刷新,请求路径上不做全量安装扫描。
- * 快照为空时默认生效不成立(优化静默关闭),不会让请求失败。
- */
 export function setRuntimePluginDefaults(entries: readonly RuntimePluginDefaultTarget[]): void {
   runtimePluginDefaults = entries;
 }
 
-/** 派发读:任务选择 + 默认生效的纯优化插件(任务已选同一插件时不重复)。 */
 export function readRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
   return withRuntimePluginDefaults(store.read().tasks[sessionId], runtimePluginDefaults);
 }
 
-/** 界面与任务设置读写只用任务自己的选择:默认生效的插件不写进任务设置。 */
 export function readTaskRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
   return store.read().tasks[sessionId];
 }
 
-/** Load the bounded file during existing owner initialization, before sends. */
 export function warmRuntimePluginSettings(): void {
   if (activeDataOwnerId()) store.read();
 }
@@ -133,7 +122,6 @@ export async function setCompanionPayloadPlugin(
   });
 }
 
-/** Join the install journal's forward archive and inverse rollback. */
 export async function relocateCompanionPayloadPlugins(
   pluginId: string,
   archiveId: string,
@@ -153,7 +141,6 @@ export async function relocateCompanionPayloadPlugins(
       for (const botId of archive.botIds) {
         const grants = Object.hasOwn(companionPayloadPlugins, botId) ? companionPayloadPlugins[botId]! : {};
         if (Object.hasOwn(grants, pluginId)) throw new Error('Companion plugin grant already exists at restore destination');
-        // Restoring a grant issues a new generation, so in-flight work and old handles stay invalid.
         companionPayloadPlugins[botId] = { ...grants, [pluginId]: randomUUID() };
       }
       delete archivedCompanionPayloadPlugins[archiveId];

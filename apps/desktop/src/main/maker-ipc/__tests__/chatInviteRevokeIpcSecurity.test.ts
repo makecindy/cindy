@@ -3,8 +3,6 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { MAKER_INVOKE } from '../channels';
 
-// Execute the production registration with fake Electron dependencies, without
-// starting Desktop or duplicating the handler's security checks in the test.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 const start = source.indexOf('ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REVOKEINVITE,');
 const end = source.indexOf('ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_ACCEPTINVITE,', start);

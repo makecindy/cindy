@@ -10,10 +10,6 @@ import {
   resetLinuxStatusNotifierCacheForTest,
 } from '../linuxStatusNotifier';
 
-// 依据：B6 要求仅在检测到 org.kde.StatusNotifierWatcher 时启用 Linux 托盘与额度卡片，
-// 且外部命令只能走固定绝对路径（禁止 PATH 查找）。覆盖缺口：此前无任何 SNW 探测实现与测试。
-// 最小失败输入：gdbus 返回 (true,)/(false,)、IsStatusNotifierHostRegistered 为 false，以及 gdbus ENOENT 回退 busctl/dbus-send。
-// tier: unit。
 describe('Linux StatusNotifierWatcher D-Bus probe', () => {
   afterEach(() => {
     resetLinuxStatusNotifierCacheForTest();
@@ -158,7 +154,6 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
       ],
     );
 
-    // Review (#14381): dbus-send fallback must also reject when IsStatusNotifierHostRegistered is false.
     const runDbusSendNoHost = vi
       .fn()
       .mockRejectedValueOnce(enoent)
@@ -191,10 +186,6 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
     ).resolves.toBe(true);
   });
 
-  // 依据：评审 #14381 (PRRT_kwDOTgdRUs696cTA) 指出仅查 /usr/bin 且将全工具 ENOENT 等同于无宿主会导致 NixOS 等
-  // Wayland 环境丢失原有托盘与最小化入口。覆盖缺口：此前只测了 /usr/bin/* 路径，未测其他可信系统目录及全工具缺失状态。
-  // 最小失败输入：/usr/bin/* 全部 ENOENT 且 /run/current-system/sw/bin/gdbus 可用，或所有可信路径均 ENOENT。
-  // tier: unit。
   it('finds D-Bus tools in other trusted system directories such as NixOS /run/current-system/sw/bin', async () => {
     const enoent = Object.assign(new Error('not found'), { code: 'ENOENT' });
     const run = vi.fn(async (executable: string, args: string[]) => {
@@ -232,7 +223,6 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
     expect(isLinuxStatusNotifierAvailable()).toBe(false);
     expect(isLinuxStatusNotifierTrayAllowed()).toBe(true);
 
-    // Confirmed absence via an executable probe tool still blocks ghost Wayland trays.
     const confirmedAbsent = vi.fn().mockResolvedValueOnce('(false,)\n');
     await expect(
       probeLinuxStatusNotifierState({
@@ -248,10 +238,6 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
   });
 });
 
-// Production entry: linuxSessionHasXEmbedTrayFallback, used as the Linux tray host gate.
-// Basis: on X11 Electron falls back to the XEmbed tray without a StatusNotifierWatcher,
-// so gating X11 on the watcher would remove a tray icon users already have.
-// Tier: unit.
 it.each([
   [{ DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }, 'linux', true],
   [{ DISPLAY: ':0' }, 'linux', true],

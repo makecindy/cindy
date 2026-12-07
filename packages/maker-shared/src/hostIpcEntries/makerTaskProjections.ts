@@ -35,8 +35,6 @@ export const MAKER_TASK_PROJECTIONS_IPC: readonly HostIpcEntry[] = [
     audience: ['local'],
     access: 'write',
     sender: 'trusted-app-renderer',
-    // The desktop passes full CreateOpts; only the explicit Pi preparation uses
-    // any of them. The adapter validates the fields it consumes.
     params: [SESSION_ID, { type: 'json' }],
     result: {
       type: 'object',
