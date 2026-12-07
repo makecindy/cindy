@@ -10,7 +10,6 @@
 //   设备号变化与非开发构建各一次；unit。
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -341,7 +340,6 @@ const scenarios = [
 
 describe('remote providers page', () => {
   it.each(scenarios)('reads only the instance and offers no change for %s', async (_name, provider) => {
-    const user = userEvent.setup();
     renderPage([xd, openai, custom, usageReader, anthropic], provider.id);
     await screen.findByTestId('provider-detail-scroll');
     await settle();
@@ -355,13 +353,8 @@ describe('remote providers page', () => {
     // No change: no labels, switches, sorting or adding.
     for (const label of WRITE_LABELS) expect(screen.queryByText(label), label).toBeNull();
     expect(screen.queryAllByRole('switch')).toEqual([]);
-    const menu = screen.queryByRole('button', { name: 'settings.providers.detail.moreActionsAria' });
-    if (menu) {
-      await user.click(menu);
-      const items = screen.queryAllByRole('menuitem').map((item) => item.textContent ?? '');
-      for (const label of WRITE_LABELS) expect(items.some((text) => text.includes(label)), label).toBe(false);
-      await user.keyboard('{Escape}');
-    }
+    // Every menu action is a change here, so there is no menu left to open (not an empty popup).
+    expect(screen.queryByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeNull();
 
     // Pressing every button the page shows still only reads.
     for (const button of screen.queryAllByRole('button')) {

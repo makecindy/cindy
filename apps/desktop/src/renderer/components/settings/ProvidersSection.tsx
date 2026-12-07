@@ -762,6 +762,11 @@ function DetailHeader({
             onClick: () => void management.removeBuiltin(),
           }
         : undefined);
+  const showEdit = Boolean(editAction) && can('setup') && !provider?.auth.native;
+  const showDisable = can('disable') && provider?.geminiImageSettingsConnectionId === undefined;
+  // A source can withhold every menu action; an empty menu would still open as a blank popup.
+  const hasMenuActions = canRename || showEdit || can('pickerHide') || showDisable
+    || Boolean(menuItems) || Boolean(menuFooter) || Boolean(resolvedDelete);
   const subscription = pageHooks.useProviderSubscriptionCard(provider);
   // A created subscription provider reads usage per account in its account list instead.
   const resetEnabled = can('codexLimits') && Boolean(provider && providerUsageReaderSource({ ...provider, suspended: false }) === 'codex');
@@ -891,7 +896,7 @@ function DetailHeader({
         overflowMenu={(collapsed) => <>
             {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
               整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
-            {provider && (
+            {provider && (hasMenuActions || taskHeader.menuItem(collapsed)) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Tip text={t('settings.providers.detail.moreActionsAria')}>
@@ -926,7 +931,7 @@ function DetailHeader({
                       {t('settings.providers.menu.resetName')}
                     </DropdownMenuItem>
                   )}
-                  {editAction && can('setup') && !provider?.auth.native && (
+                  {showEdit && editAction && (
                     <DropdownMenuItem onClick={editAction.onClick} disabled={editAction.disabled}>
                       <Pencil size={18} className="mr-2.5" />
                       {editAction.label}
@@ -951,7 +956,7 @@ function DetailHeader({
                         : 'settings.providers.menu.hideProvider',
                     )}
                   </DropdownMenuItem>}
-                  {can('disable') && provider.geminiImageSettingsConnectionId === undefined && <DropdownMenuItem
+                  {showDisable && <DropdownMenuItem
                     onClick={() =>
                       writeProviderDisabled(
                         pageApi,
@@ -2100,7 +2105,8 @@ function XdGatewayHeader({
               } as const);
 
   // 凭证管理三项:各自保留原有的二次确认弹窗(重新获取凭据本身无确认,与改造前一致)。
-  const menuItems = (
+  const disconnectable = connected && can('disconnect');
+  const menuItems = serverManaged || disconnectable ? (
     <>
       {serverManaged && (
         <DropdownMenuItem onClick={handleRetry}>
@@ -2116,14 +2122,14 @@ function XdGatewayHeader({
             : t('settings.providers.xd.sync.rotate')}
         </DropdownMenuItem>
       )}
-      {connected && can('disconnect') && (
+      {disconnectable && (
         <DropdownMenuItem variant="danger" onClick={() => void handleDisconnect()}>
           <LogOut size={14} className="mr-2.5" />
           {t('settings.providers.button.disconnect')}
         </DropdownMenuItem>
       )}
     </>
-  );
+  ) : undefined;
 
   // 菜单末行:只读脱敏 key(点击复制)。它从主位退到这里 —— 对个人用户是纯噪音,
   // 但排障时仍需要能拿到。

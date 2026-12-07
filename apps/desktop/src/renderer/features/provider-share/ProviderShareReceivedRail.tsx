@@ -346,7 +346,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
           ghostId: pluginEngine?.ghostId, providerId: share.providerId, name: share.providerLabel, iconDataUrl: pluginEngine?.iconDataUrl,
         }}/> : undefined}
         usageStatus={taskHeader.usageStatus}
-        actions={<>{noteOwner.dataOwnerId && (
+        actions={<>{!source?.readOnly && noteOwner.dataOwnerId && (
               <ReceivedShareNoteButton
                 key={JSON.stringify([noteOwner.dataOwnerId, noteOwner.generation, share.shareId])}
                 owner={noteOwner}
