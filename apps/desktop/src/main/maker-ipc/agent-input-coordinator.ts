@@ -1852,6 +1852,8 @@ export class AgentInputCoordinator {
   private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
   /** Manual retries reading this recovery may overlap each other and a late Worker steer ACK. */
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
+  /** Keep the original turn, not its retry copy, if BYOK startup still refuses an explicit retry. */
+  private readonly byokManualRetryRecoveries = new WeakMap<AgentInputQueuedMessage, Extract<AgentInputRecovery, { kind: 'active-turn' }>>();
   /** transient busy 期间同一 auto item 已尝试过的派发次数。 */
   private readonly autoResumeDispatchAttempts = new Map<string, number>();
 
@@ -4902,6 +4904,7 @@ export class AgentInputCoordinator {
         );
       }
     }
+    const retryingByokRevocation = !automatic && state.errorReason === ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
@@ -5031,6 +5034,7 @@ export class AgentInputCoordinator {
       // Each replay copy is its own delivery of the same control retry: a revoked retry sends none of them.
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
+      if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       // 「用户显式重试」信号 —— **只在 active-turn recovery 上发**。这一支重试的是
@@ -8336,6 +8340,8 @@ export class AgentInputCoordinator {
     if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_BYOK_MODEL_RELAY_REVOKED_REASON) {
       // Retain the input outside the runnable queue. Only an explicit retry
       // may resubmit it through normal startup and authorization checks.
+      const originalRecovery = this.byokManualRetryRecoveries.get(item);
+      this.byokManualRetryRecoveries.delete(item);
       latest.activeTurn = null;
       this.clearCredentialSwitchWait(latest);
       if (latest.remoteStartupLease?.clientId === item.clientId) {
@@ -8363,7 +8369,7 @@ export class AgentInputCoordinator {
       latest.stickyError = null;
       clearErrorProjectionSignals(latest);
       setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
-      latest.recovery = null;
+      latest.recovery = originalRecovery ?? null;
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
       return;

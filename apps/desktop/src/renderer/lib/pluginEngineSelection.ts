@@ -231,7 +231,10 @@ export function resolvePluginEngineSessionSwitchEffort(
  * so the current choice is shown and can be picked again.
  */
 export function pluginEngineModelRows(
-  engine: Pick<PluginEngineView, 'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView,
+    'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'
+    | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'
+  >,
   activeModelId?: string | null,
   purpose: PluginEngineEffortPurpose = 'new-task',
 ): PluginEngineModelRow[] {

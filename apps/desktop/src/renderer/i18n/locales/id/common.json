@@ -18143,7 +18143,7 @@
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
       "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
-      "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses sebelum memulai tugas baru.",
+      "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",

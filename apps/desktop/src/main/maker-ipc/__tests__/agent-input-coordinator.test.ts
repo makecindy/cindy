@@ -17292,6 +17292,55 @@ describe('Bot subscription startup admission', () => {
     expect(h.networkRecovery).not.toHaveBeenCalled();
   });
 
+  // Unit: the real banner retry and send transaction previously consumed the
+  // active-turn recovery if startup still reported revocation. Fake only the
+  // native startup receipt; the original turn already has assistant output.
+  it('keeps a streamed BYOK turn manually retryable after a revoked restart', async () => {
+    const failure = revokedStartup();
+    const h = startupHarness(false, false, false, false, { failure, byokRelay: true, failingSources: 0 });
+    await h.coordinator.ensureQueueRestored(h.sid);
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+    h.setHasAssistantProgressAfter(async () => true);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(h.sid, 'error', ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, {
+      reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+    });
+    await flush();
+    expect(h.coordinator.getProjection(h.sid).recovery).toMatchObject({
+      kind: 'active-turn', item: { clientId: h.item.clientId },
+    });
+
+    h.bootstrap.mockRejectedValueOnce(failure);
+    await Promise.all([h.coordinator.retryLastError(h.sid), h.coordinator.retryLastError(h.sid)]);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    await h.sendToAgent.mock.results[1].value;
+    await flush();
+    h.coordinator.wakeSession(h.sid, 'idle');
+    await flush();
+    expect(h.bootstrap).toHaveBeenCalledTimes(2);
+    expect(h.session.send).toHaveBeenCalledOnce();
+    expect(h.networkRecovery).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+      errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+      recovery: { kind: 'active-turn', item: { clientId: h.item.clientId } },
+      errorRetryText: h.item.text, pendingQueue: [], networkRecoveryWait: null,
+    });
+    expect(h.coordinator.getProjection(h.sid).unsentInputs ?? []).toEqual([]);
+
+    await h.coordinator.retryLastError(h.sid);
+    await flush();
+    await h.sendToAgent.mock.results[2].value;
+    await flush();
+    expect(h.session.send).toHaveBeenCalledTimes(2);
+    expect(h.session.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ content: CONTINUE_AFTER_ERROR_PROMPT }), expect.anything(),
+    );
+  });
+
   // Unit: run the real queue save/load boundary across coordinator lifetimes.
   // A single retained row must use the same projection before and after restart
   // and never become runnable during snapshot restoration or an idle wake.

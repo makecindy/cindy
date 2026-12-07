@@ -255,9 +255,11 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
-      const activeHostModelRouting = status?.available === true
-        ? (status.hostModelRouting ?? harness.hostModelRouting)
-        : undefined;
+      const available = status?.available === true;
+      const activeHostModelRouting = available ? (status.hostModelRouting ?? harness.hostModelRouting) : undefined;
+      // The manifest fallback is for ordinary routing only; BYOK requires a
+      // current Messages publication in addition to the installed approval.
+      const publishedByokRouting = available && status.hostModelRouting?.protocols.includes('anthropic-messages');
       const hostModelRoutingDeclared = Boolean(
         harness.hostModelRouting?.protocols.length || status?.hostModelRouting?.protocols.length,
       );
@@ -285,7 +287,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(canRelayByok && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
+        ...(publishedByokRouting && canRelayByok && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
           ? { byokModelRelay: true as const } : {}),
         ...(activeHostModelRouting ? {
           hostModelRouting: {

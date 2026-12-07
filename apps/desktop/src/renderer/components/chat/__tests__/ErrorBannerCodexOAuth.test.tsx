@@ -423,12 +423,17 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(dismiss).toHaveBeenCalledOnce();
   });
 
-  // Unit: the host-known terminal must be localized and must not offer resending the old prompt.
-  it('explains enterprise BYOK model revocation without offering retry', () => {
+  // Live Droid revocation regression (unit): ErrorBanner receives the host's
+  // structured reason and a retryable turn. Hiding Retry forces a new task
+  // even though the host can resume this turn after access is restored.
+  it('shows Retry for enterprise BYOK model revocation and calls onRetry once', () => {
+    const onRetry = vi.fn();
     render(<ErrorBanner agentKind="acp" errorReason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
-      error={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} retryText="original" onRetry={vi.fn()} />);
+      error={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} retryText="original" onRetry={onRetry} />);
     expect(screen.getByText('chat.errorBanner.byokModelRelayRevoked')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith('original');
   });
 
   // #14989 · unit: live summary (not collapsed diagnostics) must explain the Host-confirmed update.
