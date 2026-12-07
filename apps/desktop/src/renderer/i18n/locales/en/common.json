@@ -14873,6 +14873,7 @@
       "switchDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
       "switchAction": "Move to “{{device}}”",
       "switched": "{{name}} now runs on “{{device}}”",
+      "operationResultUnknown": "The result could not be confirmed. Refresh the buddy’s status before trying again.",
       "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
       "switchOffline": "Couldn’t connect. {{name}}’s main computer hasn’t changed",
       "switchFailed": "Couldn’t move {{name}} to “{{device}}”",

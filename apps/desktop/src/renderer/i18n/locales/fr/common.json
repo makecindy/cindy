@@ -15008,6 +15008,7 @@
       "switchDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
       "switchAction": "Déplacer vers « {{device}} »",
       "switched": "{{name}} s'exécute désormais sur « {{device}} »",
+      "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Actualisez l’état du compagnon avant de réessayer.",
       "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
       "switchOffline": "Connexion impossible. L'ordinateur principal de {{name}} n'a pas changé",
       "switchFailed": "Impossible de déplacer {{name}} vers « {{device}} »",

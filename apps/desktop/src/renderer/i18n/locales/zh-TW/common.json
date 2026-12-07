@@ -14805,6 +14805,7 @@
       "switchDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
       "switchAction": "換到「{{device}}」",
       "switched": "{{name}} 已換到「{{device}}」執行",
+      "operationResultUnknown": "夥伴操作的結果尚未確認。請先更新狀態，再決定是否重試。",
       "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
       "switchOffline": "連線不上，{{name}} 的主力電腦沒有變",
       "switchFailed": "未能把 {{name}} 換到「{{device}}」",

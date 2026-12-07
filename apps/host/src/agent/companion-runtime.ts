@@ -17,6 +17,8 @@ import { CompanionDeviceIdentityMismatch, type createHostCompanionEntry } from '
 import type { createHostCompanionLocal } from './companion-local.js';
 import type { CompanionCloudControl } from '../../../desktop/src/main/companion-cloud/control.js';
 
+import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
+
 type Profiles = Array<{ id: string; status: string; canonicalSessionId?: string | null }>;
 type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompanionEntry>['readRegistry']>>>;
 type RoomMedia = ReturnType<typeof createChatMediaCore> & { dispose?(): void };
@@ -79,7 +81,10 @@ export function createHostCompanionAuthority() {
 }
 export type CompanionReadAuthority = ReturnType<typeof createHostCompanionAuthority>;
 
+type CompanionActions = Pick<CompanionCloudRuntime, 'dismissArrivalNotices' | 'takeOver' | 'repairProfile' | 'switchHome'>;
+
 export interface HostCompanionReadSource {
+  runCloudAction?<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>): Promise<T>;
   readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
   readCloudState(): ReturnType<typeof companionCloudView>;
 }
@@ -130,7 +135,7 @@ export function startHostCompanionRuntime(ports: {
   const removing = new Set<string>();
   const retirements = new Map<string, Promise<boolean>>();
   const retirementRetryAt = new Map<string, number>();
-  const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; active: boolean }>();
+  const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; signal?: AbortSignal; trackReply?: (check: () => void) => void; active: boolean }>();
   const readAccess = new AsyncLocalStorage<RoomRead>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
@@ -189,26 +194,37 @@ export function startHostCompanionRuntime(ports: {
   }
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
   const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string) => {
-    check();
     assertActionAccess();
+    check();
     gate.check();
     const read = readAccess.getStore();
     const denied = method === 'GET' ? scopeRoom(path, read) : undefined;
+    const action = actionAccess.getStore();
+    const explicitWrite = method !== 'GET' && action?.active === true;
+    let dispatched = false;
+    const beforeHop = read ? (method === 'GET' ? read.assertCurrent : read.assertWritable)
+      : action?.active ? () => { assertActionAccess(); check(); } : undefined;
+    const beforeDispatch = beforeHop && (() => {
+      beforeHop();
+      dispatched = true;
+    });
     try {
-      const beforeDispatch = read && (() => {
-        if (method === 'GET') read.assertCurrent();
-        else read.assertWritable();
-      });
-      beforeDispatch?.();
-      const signal = read ? AbortSignal.any([shutdown.signal, read.signal]) : shutdown.signal;
+      const signal = explicitWrite ? action.signal ?? new AbortController().signal
+        : read ? AbortSignal.any([shutdown.signal, read.signal])
+        : action?.signal ? AbortSignal.any([shutdown.signal, action.signal]) : shutdown.signal;
       const result = await ports.request<T>(path, signal, method, body, actorId,
-        beforeDispatch, read !== undefined, undefined, beforeDispatch);
-      check();
+        beforeHop, read !== undefined || action?.active === true, undefined, beforeDispatch);
+      if (!explicitWrite) check();
       read?.assertCurrent();
       return result;
     } catch (error) {
       denied?.(error);
       gate.observe(error);
+      if (error instanceof RequestNotSentError) throw error.cause ?? error;
+      const status = (error as { status?: number } | null)?.status;
+      if (explicitWrite && dispatched && (status === undefined || status >= 500)) {
+        throw Object.assign(new Error('Companion write result is unknown'), { code: 'REMOTE_RESULT_UNKNOWN' });
+      }
       throw error;
     }
   };
@@ -444,7 +460,8 @@ export function startHostCompanionRuntime(ports: {
             void removeRetiredCopy(actor).catch(() => undefined);
           }
         }),
-        current, actors: () => registry?.isFresh() ? registry.registeredActors : [],
+        current, assertWriteAccess: assertActionAccess,
+        actors: () => registry?.isFresh() ? registry.registeredActors : [],
         bots: () => profiles.flatMap(profile => {
           const actor = registry?.actors.get(profile.id);
           return profile.status === 'active' && actor && canRun(profile.id)
@@ -674,15 +691,50 @@ export function startHostCompanionRuntime(ports: {
 
   const coordinationReady = () => current() && !identityBlocked && runtime !== null && !!ports.syncProfile && !!ports.host.receiveCompanionVersion
     && !!ports.host.stopBotTurns && !!ports.host.isBotBusy;
-  const withAccess = async <T>(assertAccess: () => void, run: () => Promise<T>): Promise<T> => {
+  const withAccess = async <T>(assertAccess: () => void, run: () => T | Promise<T>, signal?: AbortSignal, trackReply?: (check: () => void) => void): Promise<T> => {
     assertAccess();
-    const action = { assertAccess, active: true };
+    const action = { assertAccess, signal, trackReply, active: true };
     try { return await actionAccess.run(action, run); }
     finally { action.active = false; }
   };
 
   return {
     captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>) {
+      check();
+      const active = runtime;
+      const authorization = authority.capabilityRevision;
+      if (!active || !registry?.enabled || !registry.isFresh())
+        throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
+      const assertAuthorized = () => {
+        access();
+        if (runtime !== active || !registry?.isFresh() || authority.capabilityRevision !== authorization)
+          throwIpcError('PRECONDITION_FAILED', 'Cloud companion authorization changed');
+      };
+      return withAccess(assertAuthorized, () => {
+        const actions = {
+          ...active,
+          async repairProfile(botId: string, request: Parameters<CompanionActions['repairProfile']>[1]) {
+            if (request.action !== 'read') return active.repairProfile(botId, request);
+            const target = authority.actors.get(botId);
+            const targetIsCurrent = captureReplyIdentity(() => authority.actors.get(botId));
+            const result = await active.repairProfile(botId, request);
+            if (result.ok && result.draft) {
+              trackReply(() => {
+                if (!target || !targetIsCurrent())
+                  throwIpcError('PRECONDITION_FAILED', 'Cloud companion changed');
+              });
+            }
+            return result;
+          },
+          dismissArrivalNotices(botId: string) {
+            active.dismissArrivalNotices(botId);
+            publish();
+          },
+        };
+        return run(actions);
+      }, signal, trackReply);
+    },
     async readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>) {
       admission.assertCurrent();
       const active = runtime;
@@ -805,6 +857,9 @@ export function startHostCompanionRuntime(ports: {
       ));
     },
     assertActionAccess,
+    trackActionReply(check: () => void) {
+      actionAccess.getStore()?.trackReply?.(check);
+    },
     control(assertAccess: () => void): CompanionCloudControl | null {
       const active = runtime;
       if (!active || !coordinationReady()) return null;
