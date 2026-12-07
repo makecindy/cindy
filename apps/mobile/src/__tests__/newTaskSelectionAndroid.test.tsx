@@ -179,6 +179,14 @@ it("keeps the empty search result hidden while the project catalog is pending", 
   expect(container.textContent).toContain("loading");
 });
 
+it("shows catalog progress only when there are no workspace rows", () => {
+  render({ page: "workspace", workspaceCatalogPending: true });
+  expect(container.textContent).toContain("Project");
+  expect(container.textContent).not.toContain("loading");
+  render({ workspaces: [] });
+  expect(container.textContent).toContain("loading");
+});
+
 it("selects a device and retains the native presentation until its closing animation finishes", () => {
   render();
   click("deviceOption");
