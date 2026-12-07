@@ -4,7 +4,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
  * UsageHistorySection — 设置 → 用量历史 (issue #2785)。
  *
  * 职责边界 (维护者裁决): Billing 管 Cindy AI 的账单与账户信息; 本页只统计
- * **Cindy App 内产生的 token 消耗**, 不出现金额、账户额度、预算或限额窗口,
+ * **Cindy App 内产生的 token 消耗**及其订阅参考估值，不承载实际费用、账户额度、预算或限额窗口，
  * 也不纳入外部 Claude Code / Codex CLI / 网页版的用量 (那是 #2618)。
  *
  * 设备范围: 默认合并同账号所有电脑 (本机库 + 经 device-link 读到并缓存的其它电脑原始行),
@@ -36,6 +36,7 @@ import { usageModelKey } from '@/components/new-chat/usagePalette';
 import { UsageStatRow } from './UsageStatRow';
 import { UsageTokenBars } from './UsageTokenBars';
 import { UsageAgentTable, UsageModelTable, UsageAuxiliaryTable } from './UsageBreakdownTables';
+import { UsageSubscriptionValueText } from './UsageSubscriptionValueText';
 import { UsageTaskTable, buildUsageTaskRows, usageTaskCoverageStart } from './UsageTaskTable';
 import {
   USAGE_DEVICE_ALL,
@@ -49,6 +50,7 @@ import {
   buildAgentRows,
   buildModelRows,
   buildAuxiliaryRows,
+  buildSubscriptionValues,
   buildSummary,
   chartUsageHistoryPayload,
   filterUsageHistoryPayload,
@@ -162,6 +164,7 @@ export function UsageHistorySection(): React.JSX.Element {
   const modelRows = useMemo(() => buildModelRows(filteredHistory), [filteredHistory]);
   const auxiliaryRows = useMemo(() => buildAuxiliaryRows(filteredHistory), [filteredHistory]);
   const agentRows = useMemo(() => buildAgentRows(filteredHistory), [filteredHistory]);
+  const subscriptionValues = useMemo(() => buildSubscriptionValues(filteredHistory), [filteredHistory]);
   // 完整历史按 token 排序建立所有模型的配色，不截断前五名，也不随日期筛选重排。
   // 表格与柱图共用此顺序；history.models 的金额排序不适用于这里。
   const colorOrder = useMemo(
@@ -274,6 +277,12 @@ export function UsageHistorySection(): React.JSX.Element {
               todayLabel={todayLabel}
               hideToday={hideToday}
             />
+            {subscriptionValues && (
+              <dl className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-13">
+                <dt className="font-medium text-[var(--text-secondary)]">{t('usageHistory.subscriptionValue')}</dt>
+                <dd><UsageSubscriptionValueText value={subscriptionValues.total} /></dd>
+              </dl>
+            )}
           </Card>
 
           <Card
@@ -308,6 +317,7 @@ export function UsageHistorySection(): React.JSX.Element {
               <div className="overflow-x-auto">
                 <UsageAgentTable
                   rows={agentRows}
+                  subscriptionValues={subscriptionValues?.byEngine}
                   rangeLabel={rangeLabel}
                   todayLabel={todayLabel}
                   hideToday={hideToday}
