@@ -1,27 +1,3 @@
-/*
- * Cindy-owned durable PI Subagent runner.
- *
- * The generated CommonJS file runs outside the parent PI process. It owns every
- * child process handle, writes bounded durable status/transcript artifacts, and
- * accepts stop/steer control requests through an atomic file protocol.
- *
- * **PID signalling rule.** The host does not signal a PID read from disk: only
- * this runner terminates the *children* it actually spawned, because a recycled
- * pid would otherwise let a stale record kill an unrelated process.
- *
- * **Account-boundary exception (deliberate).** Logout and account switch are a
- * credential-safety boundary: a durable child inherits direct BYOM credentials
- * through its spawn env, and those cannot be revoked the way a proxy token can.
- * A runner that stops consuming its stop mailbox therefore has to be killable
- * from the host. That is allowed for *this runner's own pid* only, and only
- * after strong identity verification: `runnerScript` below records the absolute
- * path of this generated file, which lives inside the run's UUID directory, and
- * the host must confirm the live process's command line still contains it
- * before signalling. Identity mismatch, or any inability to read the command
- * line, means the host does not signal (fail conservative). See
- * `verifyPiSubagentRunnerIdentity` in `pi-subagent-runs.ts`.
- */
-
 import { createPiCacheInputTracker } from './cache-input.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
@@ -118,11 +94,36 @@ function renameWithRetry(tmp, file) {
   }
 }
 
+function fsyncTempFd(fd) {
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    const code = error && error.code;
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw error;
+  }
+}
+
 function atomicWriteJson(file, value) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  const payload = JSON.stringify(value) + '\n';
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    // Flush file data before rename so a sudden OS crash/power loss cannot
+    // journal the new size/entry while leaving zero-filled data extents.
+    fsyncTempFd(fd);
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw error;
+  }
   renameWithRetry(tmp, file);
   try { fs.chmodSync(file, 0o600); } catch (_) {}
 }

@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// Validates the user docs content:
-// - every page has title, description, sources and a verified date;
-// - every `sources` entry matches something that exists in the repository;
-// - zh-cn and en pages come in pairs with the same path;
-// - `markets` only uses known editions.
-// Pages verified more than STALE_DAYS ago are reported as warnings.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +7,6 @@ import { LOCALES, REPO_ROOT, loadPages, sourceToRegExp } from './lib/pages.mjs';
 export const STALE_DAYS = 60;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Lists tracked and untracked (not ignored) repository files. */
 function repositoryFiles() {
   const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
     cwd: REPO_ROOT,

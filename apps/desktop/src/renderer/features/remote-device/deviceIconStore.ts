@@ -1,15 +1,10 @@
-/**
- * deviceIconStore —— 账号级自定义设备图标持久化 + 官方云主机 ID 缓存。
- * ---------------------------------------------------------------------------
- * - 图标偏好按当前 dataOwnerId 隔离落盘到 localStorage（离线/本地模式走 'local'），
- *   跨窗口经 storage 事件实时同步，并监听 dataOwnerGeneration 切换账号自动换仓。
- * - 默认值（null / 未设置）：官方云主机显示 Cindy 图标，其余设备显示 OS 平台图标。
- * - 同时缓存账号已知的官方云主机 deviceId（由云主机列表 / CIS 目录写入），让侧栏
- *   设备下拉菜单在未打开设备管理器前也能即时识别官方云主机并展示 Cindy 图标。
- */
-
 import { useSyncExternalStore } from 'react';
 import { isCloudDeviceId } from '@cindy/device-link';
+import {
+  DEVICE_CUSTOM_ICON_MAX_DEVICES,
+  isValidDeviceCustomIcon,
+  type DeviceCustomIcon,
+} from '../../../shared/deviceIconPresets';
 import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
@@ -17,73 +12,17 @@ import {
 
 const ICON_STORAGE_PREFIX = 'cindy.remoteDevices.icons.v1:';
 const CLOUD_IDS_STORAGE_PREFIX = 'cindy.remoteDevices.cloudIds.v1:';
-const MAX_STORED_DEVICES = 200;
+const MAX_STORED_DEVICES = DEVICE_CUSTOM_ICON_MAX_DEVICES;
 
-export const DEVICE_PRESET_ICON_IDS = [
-  'cindy',
-  'macbook',
-  'mac-studio',
-  'mac-mini',
-  'imac',
-  'mac-pro',
-  'laptop',
-  'desktop',
-  'pc-case',
-  'mini-pc',
-  'server',
-  'nas',
-  'cloud',
-  'handheld',
-  'smartphone',
-  'tablet',
-  'terminal',
-  'apple',
-  'windows',
-  'linux',
-  'android',
-  'ubuntu',
-  'debian',
-  'arch',
-  'fedora',
-  'nixos',
-  'alpine',
-  'raspberry-pi',
-  'docker',
-  'home',
-  'building',
-  'briefcase',
-  'globe',
-  'sparkles',
-  'rocket',
-  'wrench',
-  'shield',
-  'bot',
-  'gamepad',
-] as const;
-
-export type DevicePresetIcon = (typeof DEVICE_PRESET_ICON_IDS)[number];
-export type DeviceCustomImage = `data:image/png;base64,${string}`;
-export type DeviceCustomIcon = DevicePresetIcon | DeviceCustomImage;
-
-const PRESET_SET: ReadonlySet<string> = new Set(DEVICE_PRESET_ICON_IDS);
-
-export function isDevicePresetIcon(value: unknown): value is DevicePresetIcon {
-  return typeof value === 'string' && PRESET_SET.has(value);
-}
-
-/** 仅接受由前端 canvas 规整过的 48×48 PNG 缩略图（与 ProviderAppearanceDialog 同口径）。 */
-export function isDeviceCustomImage(value: unknown): value is DeviceCustomImage {
-  return (
-    typeof value === 'string' &&
-    value.length <= 16_384 &&
-    (value.length - 22) % 4 === 0 &&
-    /^data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw[A-Za-z0-9+/]+={0,2}$/.test(value)
-  );
-}
-
-export function isValidDeviceCustomIcon(value: unknown): value is DeviceCustomIcon {
-  return isDevicePresetIcon(value) || isDeviceCustomImage(value);
-}
+export {
+  DEVICE_PRESET_ICON_IDS,
+  isDeviceCustomImage,
+  isDevicePresetIcon,
+  isValidDeviceCustomIcon,
+  type DeviceCustomIcon,
+  type DeviceCustomImage,
+  type DevicePresetIcon,
+} from '../../../shared/deviceIconPresets';
 
 export function currentDeviceIconAccountKey(): string {
   return getDataOwnerGeneration().dataOwnerId?.trim() || 'local';
@@ -134,7 +73,6 @@ function writeIconMap(accountKey: string, map: IconMap): void {
       );
     }
   } catch {
-    // Storage unavailable or full: retain in-memory map for current session.
   }
 }
 
@@ -166,7 +104,6 @@ function writeCloudIds(accountKey: string, ids: readonly string[]): void {
       );
     }
   } catch {
-    // Storage unavailable or full: retain in-memory list for current session.
   }
 }
 
@@ -282,7 +219,6 @@ export function isKnownOfficialCloudDevice(
   return getCloudIdsForAccount(accountKey).includes(deviceId);
 }
 
-/** 订阅单台设备的自定义图标（未定制返回 null）。 */
 export function useDeviceCustomIcon(deviceId: string | null | undefined): DeviceCustomIcon | null {
   return useSyncExternalStore(
     subscribe,
@@ -294,7 +230,6 @@ export function useDeviceCustomIcon(deviceId: string | null | undefined): Device
   );
 }
 
-/** 订阅某台设备是否属于已知官方云主机（CIS 或云主机）。 */
 export function useIsOfficialCloudDevice(deviceId: string | null | undefined): boolean {
   return useSyncExternalStore(
     subscribe,
@@ -306,7 +241,34 @@ export function useIsOfficialCloudDevice(deviceId: string | null | undefined): b
   );
 }
 
+export interface DeviceIconPreferences {
+  accountKey: string;
+  icons: IconMap;
+  cloudIds: readonly string[];
+}
+
+let lastPreferences: DeviceIconPreferences | null = null;
+
+function getPreferences(): DeviceIconPreferences {
+  const accountKey = currentDeviceIconAccountKey();
+  const icons = getIconMapForAccount(accountKey);
+  const cloudIds = getCloudIdsForAccount(accountKey);
+  if (
+    lastPreferences?.accountKey !== accountKey ||
+    lastPreferences.icons !== icons ||
+    lastPreferences.cloudIds !== cloudIds
+  ) {
+    lastPreferences = { accountKey, icons, cloudIds };
+  }
+  return lastPreferences;
+}
+
+export function useDeviceIconPreferences(): DeviceIconPreferences {
+  return useSyncExternalStore(subscribe, getPreferences, getPreferences);
+}
+
 export function __resetDeviceIconStoreForTests(): void {
+  lastPreferences = null;
   iconCache.clear();
   cloudIdCache.clear();
   listeners.clear();

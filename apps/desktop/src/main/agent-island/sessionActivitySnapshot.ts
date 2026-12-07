@@ -39,7 +39,6 @@ export function toSessionActivity(s: AgentIslandSessionSnapshot): AgentIslandSes
     }),
     phase: s.phase,
     interactionKind: s.interactionKind,
-    // 完成后这份摘要只给其它设备的完成卡片用(本机岛面直接读展示快照)。
     compactDetail: s.phase === 'completed' ? completedReplySummary(s) : s.compactDetail,
     summaryFormat: 'plain-text',
     workingPhase: s.workingPhase,

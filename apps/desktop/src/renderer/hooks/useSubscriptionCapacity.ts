@@ -1,9 +1,3 @@
-/**
- * Local subscription capacity hook and popover card annotation helpers.
- *
- * Queries `maker:usage:subscription-capacity` only when the hover card is open for a local
- * single-account subscription, avoiding background IPC chatter while idle.
- */
 import { useEffect, useState } from 'react';
 import type { TFunction } from 'i18next';
 import {
@@ -16,7 +10,6 @@ import {
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
-import type { MoneyCurrency } from '../../shared/regionalMoney';
 import type { UsageCardAccount, UsageCardWindow } from '../components/status/usageCardModel';
 
 export function useSubscriptionCapacity(options: {
@@ -49,14 +42,9 @@ export function useSubscriptionCapacity(options: {
   return estimates;
 }
 
-/**
- * Formats one quiet secondary line under a hover-card window.
- * Strictly returns `undefined` unless the estimate is `ready`, keeping warming accounts quiet.
- */
 export function formatCapacityHoverNote(
   estimate: SubscriptionCapacityEstimate,
   liveRemainingPercent: number,
-  currency: MoneyCurrency,
   locale: string | undefined,
   t: TFunction,
 ): string | undefined {
@@ -64,8 +52,8 @@ export function formatCapacityHoverNote(
     return undefined;
   }
   const clampedRemaining = Math.min(100, Math.max(0, liveRemainingPercent));
-  const full = formatCapacityMoney(estimate.fullUsd, currency, locale);
-  const remaining = formatCapacityMoney(estimate.fullUsd * (clampedRemaining / 100), currency, locale);
+  const full = formatCapacityMoney(estimate.fullUsd, locale);
+  const remaining = formatCapacityMoney(estimate.fullUsd * (clampedRemaining / 100), locale);
   const tokens =
     estimate.fullTokens !== null && estimate.fullTokens > 0
       ? formatCapacityTokens(estimate.fullTokens)
@@ -130,8 +118,6 @@ function resolveWindowGroupPoolKey(
     const key = capacityGroupPoolKey(parsed.groupName);
     return knownPoolKeys.has(key) ? key : null;
   }
-  // `pluginEngineUsageAccount` localizes the period suffix (`Gemini Models · 周限`),
-  // so fall back to the prefix before ` · ` when it maps to an existing pool estimate.
   const sep = title.lastIndexOf(' · ');
   if (sep > 0) {
     const prefix = title.slice(0, sep).trim();
@@ -143,14 +129,9 @@ function resolveWindowGroupPoolKey(
   return null;
 }
 
-/**
- * Annotates matching windows on a single-account `UsageCardAccount` with ready-only capacity notes.
- * Returns the original object untouched when no ready estimates match.
- */
 export function attachCapacityNotesToCard(
   account: UsageCardAccount,
   estimates: readonly SubscriptionCapacityEstimate[],
-  currency: MoneyCurrency,
   locale: string | undefined,
   t: TFunction,
 ): UsageCardAccount {
@@ -169,7 +150,6 @@ export function attachCapacityNotesToCard(
       if (target) estimate = ready.find(item => item.poolKey === target.poolKey
         && item.windowMinutes === target.windowMinutes && !matchedPools.has(item.poolKey));
     } else if (groupPoolKey) {
-      // Multi-pool plugin engine card: attach only to that group's weekly (or longest) window.
       const candidate = ready.find((item) => item.poolKey === groupPoolKey);
       if (candidate && !matchedPools.has(candidate.poolKey)) {
         const sameGroupWindows = account.windows.filter(
@@ -198,7 +178,7 @@ export function attachCapacityNotesToCard(
     if (!Number.isFinite(win.window.utilization)) return win;
     matchedPools.add(estimate.poolKey);
     const liveRemaining = 100 - win.window.utilization;
-    const note = formatCapacityHoverNote(estimate, liveRemaining, currency, locale, t);
+    const note = formatCapacityHoverNote(estimate, liveRemaining, locale, t);
     if (!note) return win;
     changed = true;
     return { ...win, capacityNote: note };

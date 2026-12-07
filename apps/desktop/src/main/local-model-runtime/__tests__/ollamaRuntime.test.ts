@@ -121,7 +121,6 @@ describe('ollamaRuntime', () => {
   });
 
   it('keeps waiting past the default deadline when the caller extends it', async () => {
-    // Cold sidecar starts were measured at ~19s; the default 15s gave up too early.
     let clock = 0;
     const run = (startTimeoutMs?: number) =>
       startOfficialOllamaApp({
@@ -143,8 +142,6 @@ describe('ollamaRuntime', () => {
     expect((await run(120_000)).kind).toBe('ready');
   });
 
-  // PR #9420: cancellation must also interrupt an HTTP probe, not just polling sleep.
-  // Unit tier; hold the initial or readiness probe until its fetch signal aborts.
   it.each(['initial', 'poll'] as const)('aborts a pending %s probe without launching again', async (phase) => {
     const controller = new AbortController();
     const openApp = vi.fn(async () => undefined);
@@ -191,10 +188,6 @@ describe('ollamaRuntime', () => {
     await expect(pending).rejects.toThrow('aborted');
   });
 
-  // Regression (Linux parity): Linux hosts without Ollama must report
-  // canInstallRuntime=true on x64/arm64 (and false on unsupported arches),
-  // while existing system binaries (/usr/local/bin, ~/.local/bin, absolute PATH)
-  // must be detected and launched directly. Tier: unit (injected fs/fetch).
   it.each(['x64', 'arm64'] as const)(
     'maps connection refused + missing linux %s binary to absent and installable',
     async (arch) => {
@@ -254,14 +247,6 @@ describe('ollamaRuntime', () => {
     expect(started.kind).toBe('ready');
   });
 
-  // Production entry: startOfficialOllamaApp on Linux with AbortSignal.
-  // Basis: findLinuxOfficialOllamaBinary() is async; if the caller aborts while it is running,
-  // startOfficialOllamaApp must call deps.signal?.throwIfAborted() before spawning the sidecar.
-  // Gap: Previously startOfficialOllamaApp only checked throwIfAborted() after probeOllamaStatus,
-  // allowing an abort during findLinuxOfficialOllamaBinary() to still spawn an orphaned sidecar.
-  // Minimal failing input: Linux startOfficialOllamaApp whose signal aborts during the
-  // findLinuxOfficialOllamaBinary() call that follows the initial refused probe.
-  // Tier: unit (injected appExists/fetch/spawnSidecar, zero process spawn).
   it('aborts without spawning sidecar when signal fires during Linux binary lookup', async () => {
     const controller = new AbortController();
     const spawnSidecar = vi.fn();

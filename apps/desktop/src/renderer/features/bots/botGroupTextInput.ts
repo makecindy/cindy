@@ -1,4 +1,5 @@
-/** Full-text offsets are shared by textarea, collapsed paste editing, @ picks and dictation. */
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
 export type BotGroupInitialPaste = { before: string; text: string; selected: string; after: string };
 
 export type BotGroupTextInput = Pick<
@@ -10,7 +11,44 @@ export function botGroupInputElement(input: BotGroupTextInput | null): HTMLEleme
   return input?.element ?? (input as HTMLTextAreaElement | null);
 }
 
-/** Give a topic's input focus even when its long draft loads the editor asynchronously. */
+interface BotGroupComposerMentionTarget {
+  mentionMember: (memberId: string) => boolean;
+  focus: () => void;
+}
+
+const mentionTargets = {
+  owner: getDataOwnerGeneration().dataOwnerId,
+  handlers: new Map<string, BotGroupComposerMentionTarget>(),
+};
+
+function currentMentionTargets() {
+  const owner = getDataOwnerGeneration().dataOwnerId;
+  if (mentionTargets.owner !== owner) {
+    mentionTargets.owner = owner;
+    mentionTargets.handlers.clear();
+  }
+  return mentionTargets.handlers;
+}
+
+export function registerBotGroupMemberMention(
+  groupId: string,
+  target: BotGroupComposerMentionTarget,
+): () => void {
+  const handlers = currentMentionTargets();
+  handlers.set(groupId, target);
+  return () => {
+    if (handlers.get(groupId) === target) handlers.delete(groupId);
+  };
+}
+
+export function mentionBotGroupMember(groupId: string, memberId: string): boolean {
+  return currentMentionTargets().get(groupId)?.mentionMember(memberId) ?? false;
+}
+
+export function focusBotGroupMemberComposer(groupId: string): void {
+  currentMentionTargets().get(groupId)?.focus();
+}
+
 export function focusBotGroupComposer(panel: HTMLElement | null | undefined): (() => void) | undefined {
   if (!panel) return;
   const composer = panel.querySelector('[data-bot-group-composer]');

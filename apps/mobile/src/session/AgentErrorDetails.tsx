@@ -15,7 +15,6 @@ import {
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Local disclosure only: never retries a request or changes the persisted error. */
 export function AgentErrorDetails({
   message,
   actions,
@@ -24,9 +23,7 @@ export function AgentErrorDetails({
 }: {
   message: string;
   actions?: ReactNode;
-  /** 面向用户的「了解原因」按钮（由调用方注入，避免所有使用方都拉入 SheetModal）。 */
   explainButton?: ReactNode;
-  /** Offered only after the user expands details; the caller decides where diagnosis happens. */
   onDiagnose?: () => void;
 }) {
   const { t } = useTranslation();

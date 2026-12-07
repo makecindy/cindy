@@ -41,32 +41,12 @@ function parsePreference(raw: string | null): ComposerSendShortcutPreference | n
   return raw === 'modifier-enter' || raw === 'smart' ? raw : null;
 }
 
-/**
- * Decide what the composer should do with an Enter keydown.
- *
- * The resolver deliberately does not perform any side effect. Callers can
- * therefore share the same preference semantics while keeping their own
- * event-target and delivery plumbing.
- *
- * The send shortcut only decides which key sends. While a turn runs, the
- * sending key delivers `followUpBehavior` (queue or steer); when idle it is an
- * ordinary send. Composers that do not expose the preference omit it and keep
- * the legacy mapping: Enter queues, modifier+Enter in Enter mode steers.
- *
- * In `smart` mode, single-line content sends on Enter (and modifier+Enter),
- * while multiline/structured content keeps plain Enter for line breaks and
- * requires modifier+Enter to send.
- *
- * `alternateOnModifier` is for composers that offer both modes for one message
- * (the send button's delivery tip): with Enter as the send key, modifier+Enter
- * sends this message the other way. When modifier+Enter is itself a send key
- * (`modifier-enter` or `smart`) there is no second key, so the option has no effect.
- */
 export function resolveComposerEnterIntent(
   event: ComposerEnterEvent,
   preference: ComposerSendShortcutPreference,
   options: {
     turnRunning: boolean;
+    queuePaused?: boolean;
     platform: string | undefined;
     followUpBehavior?: ComposerFollowUpBehavior;
     alternateOnModifier?: boolean;
@@ -84,8 +64,8 @@ export function resolveComposerEnterIntent(
   }
 
   const { followUpBehavior } = options;
-  // Idle sends are ordinary sends; queue/steer only differ while a turn runs.
-  const deliver = (mode: ComposerFollowUpBehavior) => (options.turnRunning ? mode : 'queue');
+  const deliver = (mode: ComposerFollowUpBehavior) =>
+    options.turnRunning || options.queuePaused ? mode : 'queue';
 
   if (preference === 'modifier-enter') {
     return hasModifier ? deliver(followUpBehavior ?? 'queue') : 'native';
@@ -105,7 +85,6 @@ export function resolveComposerEnterIntent(
   return deliver(followUpBehavior);
 }
 
-/** Module-level memory is the synchronous source of truth for event handlers. */
 let memoryValue: ComposerSendShortcutPreference | null = null;
 
 const listeners = new Set<() => void>();
@@ -116,7 +95,6 @@ export function getComposerSendShortcutPreference(): ComposerSendShortcutPrefere
     const parsed = parsePreference(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY));
     if (parsed) return (memoryValue = parsed);
   } catch {
-    // localStorage may be unavailable in a restricted renderer.
   }
   return DEFAULT_COMPOSER_SEND_SHORTCUT;
 }
@@ -150,7 +128,6 @@ export function useComposerSendShortcutPreference(): {
         localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, next);
       }
     } catch {
-      // The in-memory value still applies for this renderer.
     }
     listeners.forEach((fn) => fn());
     return { ok: true };
@@ -178,7 +155,6 @@ export function useComposerSendShortcutPreference(): {
   };
 }
 
-/** Test-only reset for the module-level source of truth. */
 export function _resetComposerSendShortcutPreferenceForTests(): void {
   memoryValue = null;
   listeners.clear();

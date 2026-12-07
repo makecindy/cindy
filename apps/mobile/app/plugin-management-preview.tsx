@@ -18,7 +18,6 @@ import type { PluginSettingsClientOptions } from "@/plugins/pluginSettingsClient
 import { PluginNoticePreview } from "@/debug/PluginNoticePreview";
 import assets from "@/debug/pluginSettingsPreviewAssets.json";
 
-// Isolated native visual fixture. No real Host, plugin installation, credentials or authorization.
 export default function PluginManagementPreview() {
   const { scenario } = useLocalSearchParams<{ scenario?: string }>();
   const [options] = useState(createSettingsFixture);

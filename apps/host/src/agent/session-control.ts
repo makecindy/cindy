@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EngineKind, Maker } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
@@ -14,6 +15,7 @@ import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/a
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../../../desktop/src/main/maker-ipc/sessionControlService.js';
+import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { runSessionExecutionAction } from '../../../desktop/src/main/maker-ipc/sessionExecutionActions.js';
@@ -24,7 +26,7 @@ import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/make
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
-import { findModelGroupRoute } from '../../../desktop/src/shared/modelGroups.js';
+import { findModelGroupRoute, modelGroupAutoSwitchFor } from '../../../desktop/src/shared/modelGroups.js';
 import { readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main/subscription-accounts/session.js';
@@ -41,7 +43,6 @@ import type { createHostRuntimeSelection } from './runtime-selection.js';
 type InputQueue = ReturnType<typeof createInputQueue>;
 type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
-/** One production assembly for Device Link and this Host's own cindy_helper. */
 export function createHostSessionControl(ports: {
   input: InputQueue;
   runtime: RuntimeSelection;
@@ -50,6 +51,9 @@ export function createHostSessionControl(ports: {
   isSelfDeviceId(deviceId: string): boolean;
   getKnownDeviceName(deviceId: string): string | null;
   readProviderGroupBinding(sessionId: string): unknown;
+  readSessionContextWindow: SessionControlServiceDeps['readSessionContextWindow'];
+  commitSessionContextWindowBudget: SessionControlServiceDeps['commitSessionContextWindowBudget'];
+  detachSessionModelGroup: SessionControlServiceDeps['detachSessionModelGroup'];
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
 }) {
   const guards = new WeakMap<AgentInputQueuedMessage, TaskActionDeliveryGuard>();
@@ -87,10 +91,6 @@ export function createHostSessionControl(ports: {
       const plugin = getPluginHostToolCaller();
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
-    // 停点必须走宿主队列的持久化闸门(与界面 mutate 同一条路径):先暂停执行、
-    // 等快照写好再放行;保存失败时队列保持暂停,不会先把消息发出去。
-    // 权限断言随请求带进闸门:入口拦不住「排队等压缩/发送让完之后被撤销」,
-    // 实际改动前重断言才是最后一道(与 stop 的 assertAuthority 同口径)。
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
     releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
     runSessionAction: async params => {
@@ -108,7 +108,7 @@ export function createHostSessionControl(ports: {
       }
       return ports.input.sessionControlCommand(params.targetSessionId, () => runSessionExecutionAction(params, {
         coordinator: coordinator(),
-        persist: async () => undefined, // sessionControlCommand flushes the queue before its reply.
+        persist: async () => undefined,
         compact: () => { throw new Error('compact uses the native Host route lock'); },
       }), { resumeInteractions: params.action === 'resume' });
     },
@@ -117,17 +117,18 @@ export function createHostSessionControl(ports: {
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
     getSessionRuntimeDetails: async id => {
-      const profiles = await ports.runtime.readSessionRuntimeProfiles(id);
+      const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
       if (!profiles) throwIpcError('NOT_FOUND', 'Session does not exist');
       const [state, meta, hasExplicitModel] = await Promise.all([
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),
       ]);
       const effectiveDeviceId = profiles.effective.agentDeviceId ?? null;
       const locationKind = !effectiveDeviceId ? 'local' : isProviderShareAgentDeviceId(effectiveDeviceId) ? 'share' : 'device';
-      const accountId = locationKind === 'local' && !meta?.remoteHostId
+      const accountId = builtin && locationKind === 'local' && !meta?.remoteHostId
         ? readSessionSubscriptionAccountBinding(id)?.poolAccountId ?? readTaskPoolAccount(id, {
           status: state.recordStatus ?? 'active',
-          agentKind: makerToDbAgentKind(profiles.effective.agentKind),
+          agentKind: makerToDbAgentKind(builtin.effective.agentKind),
           providerId: profiles.effective.providerId,
         })?.accountId
         : null;
@@ -148,7 +149,8 @@ export function createHostSessionControl(ports: {
         baselineProfile: profiles.baseline,
         effectiveProfile: profiles.effective,
         pendingMutation: profiles.pendingMutation,
-        fallbackEnabled: !hasExplicitModel && ports.runtime.readSessionRuntimeFallbackSettings().enabled,
+        fallbackEnabled: !hasExplicitModel && (builtin ? ports.runtime.readSessionRuntimeFallbackSettings().enabled
+          : modelGroupBinding !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection)),
         routeSource: {
           kind: locationKind,
           providerDeviceId: effectiveDeviceId ?? 'local',
@@ -161,6 +163,9 @@ export function createHostSessionControl(ports: {
         lastRouteChange: profiles.control.lastRouteChange,
       };
     },
+    readSessionContextWindow: id => ports.readSessionContextWindow(id),
+    commitSessionContextWindowBudget: params => ports.commitSessionContextWindowBudget(params),
+    detachSessionModelGroup: (id, beforeMutation) => ports.detachSessionModelGroup(id, beforeMutation),
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) =>
       ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation),
     setSessionRuntime: params => ports.runtime.setSessionRuntimeForControl({ ...params,
@@ -199,11 +204,22 @@ export function createHostSessionControl(ports: {
         ? await deps.captureRequest!(params.callerSessionId, params.message, { sessionId: params.targetSessionId })
         : null;
       const text = captured?.message ?? params.message;
+      const localSenderMessageClientId = !params.remoteSender && params.callerSessionId
+        ? await readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, params.callerSessionId, {
+            candidateClientIds: [
+              coordinator().getActiveInputClientId(params.callerSessionId),
+              coordinator().getAcceptedInputProvenance(params.callerSessionId)?.retrySourceClientId,
+            ],
+          })
+        : undefined;
       const origin: AgentInputQueuedMessage['origin'] = params.remoteSender?.kind === 'session'
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
+          ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
           displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}) }
         : params.callerSessionId
-          ? { kind: 'session', senderSessionId: params.callerSessionId, displayText: text }
+          ? { kind: 'session', senderSessionId: params.callerSessionId,
+            ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
+            displayText: text }
           : undefined;
       const sourcePlugin = params.remoteSender?.kind === 'plugin' ? params.remoteSender.sourcePlugin
         : plugin ? { pluginId: plugin.caller.pluginId } : undefined;
@@ -292,6 +308,10 @@ export function createHostSessionControl(ports: {
       read(params.targetSessionId, () => service.getSessionRuntime(params)),
     setSessionRuntime: (params: Parameters<typeof service.setSessionRuntime>[0]) =>
       write(params.targetSessionId, check => service.setSessionRuntime({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    getSessionContextWindow: (params: Parameters<typeof service.getSessionContextWindow>[0]) =>
+      read(params.targetSessionId, () => service.getSessionContextWindow(params)),
+    setSessionContextWindow: (params: Parameters<typeof service.setSessionContextWindow>[0]) =>
+      write(params.targetSessionId, check => service.setSessionContextWindow({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
@@ -299,8 +319,6 @@ export function createHostSessionControl(ports: {
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
-      // Read-only inspection never restores Host input state, settles discarded
-      // items, or repairs a snapshot, even when the Host owns the profile.
       const liveQueue = () => ports.input.profileHoldReason()
         ? null : coordinator().getQueueInspectionIfRestored(id);
       const live = liveQueue();
@@ -333,6 +351,7 @@ export function createHostSessionControl(ports: {
     releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
       write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     isSelfDeviceId: ports.isSelfDeviceId,
+    supportsModelGroupDetach: true as const,
   };
   return { ...controlled, readLocalActivity: activity };
 }

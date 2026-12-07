@@ -4,6 +4,7 @@
   "private": true,
   "description": "Model provider catalog + routing abstraction for xdt-maker (Anthropic / OpenAI / XD). Pure logic, zero Electron / maker-core runtime deps.",
   "type": "module",
+  "sideEffects": false,
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -21,7 +22,8 @@
     "./model-list": "./src/modelList.ts",
     "./classification": "./src/classification.ts",
     "./invocation": "./src/invocation.ts",
-    "./remote-models": "./src/remoteModels.ts"
+    "./remote-models": "./src/remoteModels.ts",
+    "./provider-use": "./src/providerUse.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

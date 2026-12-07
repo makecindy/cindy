@@ -1,10 +1,3 @@
-/**
- * feishu/attachmentDownloader.test.ts — downloadOne 的入站附件路由。
- * 钉死新契约: 图片 → host.media.cacheImage(白名单外格式标不支持), 视频/音频 →
- * host.media.cacheMedia, 其余文件 → host.files.stage; host 缺对应能力时如实标
- * 不支持且不下载。任何分支都不写冻结的 `cc-agent/feishu-media`(paths.feishuMediaDir)。
- * 临时目录落 os.tmpdir() 并收尾清理。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +22,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // 冻结的老目录从不被写入。
   expect(fs.readdirSync(legacyDir)).toEqual([]);
   fs.rmSync(legacyDir, { recursive: true, force: true });
 });
@@ -101,7 +93,6 @@ const pdfRef: AttachmentRef = { kind: 'file', fileKey: 'file_1', fileName: 'repo
 const videoRef: AttachmentRef = { kind: 'file', fileKey: 'file_v', fileName: 'demo.mp4', video: true };
 
 describe('downloadAttachments: 图片 → 媒体总仓', () => {
-  // Unit regression: forwarded images must use the child message resource endpoint.
   it('downloads a merged child image using its own message ID', async () => {
     wireHost({ media: makeMedia(), files: makeFiles() });
     const { client, get } = makeClient(PNG_BYTES, 'image/png');
@@ -126,7 +117,6 @@ describe('downloadAttachments: 图片 → 媒体总仓', () => {
       token: 'img_1',
       buffer: PNG_BYTES,
       mimeType: 'image/png',
-      // 落库前一律可回收暂存, 换代可回滚。
       staging: true,
     });
     expect(result).toEqual({
@@ -185,7 +175,6 @@ describe('downloadAttachments: 图片 → 媒体总仓', () => {
   it('缓存命中的图片同样套 30MB 上限(升级前缓存可能存有超限图片)', async () => {
     const bigPath = path.join(legacyDir, '..', `${path.basename(legacyDir)}-big-cached.png`);
     try {
-      // 生产入口只读 stat.size；保留真实文件检查，避免 Windows CI 写入 30MB 内容超时。
       const fd = fs.openSync(bigPath, 'wx');
       try {
         fs.ftruncateSync(fd, MAX_FILE_SIZE + 1);
@@ -520,7 +509,6 @@ describe('downloadAttachments: 账号换代与群历史', () => {
     }));
     const client = { im: { v1: { messageResource: { get } } } } as unknown as Lark.Client;
     const second = { kind: 'file' as const, fileKey: 'file_2', fileName: 'b.pdf' };
-    // 第二项写入完成、逐项复查通过之后, 收口前换代。
     files.stage.mockImplementationOnce(async ({ fileName }) => ({ absPath: `/staged/${fileName}`, discard: discards[n++]! }));
     files.stage.mockImplementationOnce(async ({ fileName }) => {
       const result = { absPath: `/staged/${fileName}`, discard: discards[n++]! };

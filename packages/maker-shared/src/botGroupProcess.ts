@@ -2,13 +2,11 @@ import { buildMessageToolResultPairing, parseMessageToolUse } from './messageNor
 import { isSyntheticTriggerContent } from './syntheticTrigger';
 import { segmentTeammateWork, type ProjectableWorkChild, type WorkActivityMessageLike } from './workActivityProjection';
 
-/** Only a locator is posted to the group. Notes and tool data stay on the execution host. */
 export interface BotGroupProcessRef {
   groupId: string;
   executionId: string;
   sessionId: string;
   clientId: string;
-  /** Execution host, independent of the companion's current home. */
   deviceId?: string;
   durationMs?: number;
 }
@@ -43,20 +41,16 @@ export interface BotGroupProcessMessage {
   agentMeta?: { assistantPhase?: unknown; botPrivateReply?: unknown; botGroupLane?: unknown; replyToClientId?: unknown; failedSamplingAttempt?: unknown;
     turnCompleted?: unknown; isSyntheticTrigger?: unknown } | null;
 }
-/** Group-lane privacy routes the reply away from the Bot's private conversation.
- * Its own process remains visible to the owner; unrelated private turns stay hidden. */
 export function isBotGroupProcessMessageVisible(row: BotGroupProcessMessage): boolean {
   const meta = row.agentMeta;
   return !meta?.failedSamplingAttempt && (!meta?.botPrivateReply || meta.botGroupLane === true
     || typeof meta.replyToClientId === 'string' && meta.replyToClientId.startsWith('bot-group:'));
 }
 export interface BotGroupProcessNote { id: string; text: string }
-/** Walk existing bounded history windows, stopping at this exact turn's end. No task-wide fallback. */
 export async function readBotGroupProcessMessages(
   ref: BotGroupProcessRef,
   read: (clientId: string) => Promise<readonly BotGroupProcessMessage[]>,
   cancelled: () => boolean,
-  /** A later input/prose proves this turn can no longer receive work records. */
   onBoundary?: () => void,
 ): Promise<BotGroupProcessMessage[]> {
   const messages: BotGroupProcessMessage[] = [];
@@ -74,16 +68,12 @@ export async function readBotGroupProcessMessages(
     for (const row of tail) {
       seen.add(row.clientId);
       const meta = row.agentMeta;
-      // Like private-chat history, retain work records that settle after the
-      // answer. A seal closes reply prose, not the delivery of thinking/results.
-      // Stop before another input or new prose so its work cannot enter this turn.
       if (completed && row.role !== 'thinking' && row.role !== 'tool_result'
         || row.role === 'user' && meta?.isSyntheticTrigger !== true && !isSyntheticTriggerContent(row.content)) {
         onBoundary?.();
         return messages;
       }
       if (isBotGroupProcessMessageVisible(row)) {
-        // Preserve timing but never copy reasoning/final-answer text into process prose.
         messages.push(row.role === 'thinking' || row.role === 'assistant'
           && (meta?.assistantPhase === 'final_answer' || meta?.turnCompleted === true && meta?.assistantPhase !== 'commentary')
           ? { ...row, content: '' } : row);
@@ -94,7 +84,6 @@ export async function readBotGroupProcessMessages(
   }
 }
 
-/** Public notes only compatibility accessor; the richer projection stays owner-local. */
 export async function readBotGroupProcessNotes(
   ref: BotGroupProcessRef, read: (clientId: string) => Promise<readonly BotGroupProcessMessage[]>, cancelled: () => boolean,
 ): Promise<BotGroupProcessNote[]> {
@@ -108,8 +97,6 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
   const visible = messages.filter(isBotGroupProcessMessageVisible);
   const pairing = buildMessageToolResultPairing(visible);
   const items: BotGroupProcessChild[] = [];
-  // Pi and legacy providers do not label commentary. Subsequent work proves that
-  // their earlier text is a stage note; an unsealed active tail remains visible.
   const lastWork = visible.findLastIndex(row => ['assistant', 'thinking', 'tool_use', 'tool_result'].includes(row.role));
   for (const [index, row] of visible.entries()) {
     const key = row.clientId;
@@ -117,7 +104,7 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
     else if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       const result = pairing.resultContentFor(row, tool);
-      const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.toolName, toolInput: tool.input };
+      const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.mcpToolName ?? tool.toolName, toolInput: tool.input, acp: tool.acp };
       items.push({ kind: 'tools', key, toolCalls: [message],
         resultMap: result === undefined ? new Map() : new Map([[key, result]]),
         settledIds: pairing.hasResultFor(row, tool) ? new Set([key]) : new Set() });

@@ -61,7 +61,9 @@
     "all": "所有人",
     "allHint": "仅真人",
     "label": "点名伙伴",
-    "avatarHint": "在草稿末尾点名这位伙伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "复制名称",
+    "avatarHint": "轻点打开成员菜单，长按可直接点名。",
     "allBots": "所有伙伴",
     "groupBuddyTag": "群伙伴",
     "allBotsHint": "仅伙伴"
@@ -131,20 +133,20 @@
     "runtimeFailureReason": {
       "unclaimed_timeout": {
         "summary": "{{name}}未能在等待期限内开始处理，本次请求已结束。",
-        "advice": "请伙伴的主人检查所属电脑上的 Cindy 是否正常运行、网络是否连接。",
+        "advice": "请该伙伴的所属成员检查对应电脑上的 Cindy 是否正常运行、网络是否连接。",
         "details": "确认 Cindy 和网络恢复正常后，请重新发送消息。"
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}}无法回复：伙伴所在设备保留的远程任务数已达上限。",
-        "advice": "请伙伴的主人归档不用的任务。",
-        "details": "请伙伴的主人归档暂时不用的任务，或请远程电脑的主人在“远程与分享”中提高上限。"
+        "advice": "请该伙伴的所属成员归档不用的任务。",
+        "details": "请该伙伴的所属成员归档暂时不用的任务，或请远程电脑的拥有者在“远程与分享”中提高上限。"
       },
       "REMOTE_TOTAL_LIMIT": {
         "summary": "{{name}}无法回复：远程电脑保留的任务总数已达上限。",
-        "advice": "请远程电脑的主人释放不用的任务或提高上限。",
-        "details": "请那台电脑的主人释放暂时不用的任务，或在“远程与分享”中提高上限。"
+        "advice": "请远程电脑的拥有者释放不用的任务或提高上限。",
+        "details": "请那台电脑的拥有者释放暂时不用的任务，或在“远程与分享”中提高上限。"
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}}无法回复：当前模型不支持图片。",
@@ -194,7 +196,7 @@
     },
     "runtimeFailureSetupHint": "如需调整模型或设置，请在伙伴所属电脑上处理。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由伙伴主人在当前群重新发起。",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
       "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
       "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
@@ -489,6 +491,9 @@
     "hintMany_one": "{{count}} 个话题有新回复",
     "hintMany_other": "{{count}} 个话题有新回复",
     "syncingHistory": "正在追溯更早话题…",
+    "loadMore": "加载更多话题",
+    "loadingMore": "正在加载更多话题…",
+    "loadFailed": "加载失败，重试",
     "rootKind": {
       "task": "任务",
       "image": "图片",
@@ -567,7 +572,7 @@
     "digestEmpty": "暂无新的待整理内容",
     "access": {
       "chat": "仅群内交流",
-      "tools": "主人已授权工具与资料",
+      "tools": "已授权工具与资料",
       "authorizeTitle": "授权本群使用 {{name}} 的工具与资料？",
       "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。",
       "confirm": "允许使用工具"
@@ -614,7 +619,7 @@
     "companionOf": "{{name}} 的伙伴",
     "teammateTag": "伙伴",
     "paused": "已暂停",
-    "accessNone": "仅主人可用",
+    "accessNone": "仅所属成员可用",
     "accessChat": "仅群内交流",
     "accessTools": "可用工具与资料",
     "memberPermissions": "成员权限",
@@ -659,7 +664,7 @@
     "transferTitle": "将群主转让给 {{name}}？",
     "transferHint": "对方成为群主，你将成为管理员。",
     "removeTitle": "将 {{name}} 移出群？",
-    "removeHint": "该成员将无法继续查看或发消息；如果是伙伴的主人，其伙伴也会退出。",
+    "removeHint": "该成员将无法继续查看或发消息；TA 带入的伙伴也会一并退出。",
     "removeOwn": "移出群聊",
     "removeOwnScope": "移出仅影响这个群，伙伴仍保留在你的账号中。",
     "removeOwnHint": "{{name}} 将不再接收「{{group}}」的消息。历史消息会保留，其他群和私聊不受影响。",
@@ -725,7 +730,7 @@
     },
     "externalFormatError": "请从原消息重新打开完整链接。"
   },
-  "waitingForOwner": "等待主人确认",
+  "waitingForOwner": "等待确认",
   "externalBadge": "外部",
   "reaction": {
     "add": "添加表情回应",

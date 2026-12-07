@@ -17,13 +17,11 @@ export interface ForgeOidcInstallConfirmFacts {
   hosts: string[];
 }
 
-/** 所有明确由 ghost_forge_install 发起的安装都记录作者自测来源。 */
 export function forgeInstallOriginForMembership(membershipKind: 'personal' | 'org'): 'agent-forge' {
   void membershipKind;
   return 'agent-forge';
 }
 
-/** 只有企业身份安装声明了 oidc-token 的 Forge 包才需要这扇窄确认窗。 */
 export function forgeOidcInstallConfirmFacts(
   manifest: GhostManifest,
   membershipKind: 'personal' | 'org',
@@ -45,10 +43,6 @@ export interface ForgeOidcInstallMainWindowSenderDeps<TWindow> {
   send(window: TWindow, payload: ForgeOidcInstallConfirmPush): void;
 }
 
-/**
- * 只投挂载 ForgeOidcInstallConfirmHost 的主 App 窗口。辅助窗口即使受信、
- * 当前聚焦或排在窗口列表最前，也不能替代主窗口接这条确认请求。
- */
 export function createForgeOidcInstallMainWindowSender<TWindow>(
   deps: ForgeOidcInstallMainWindowSenderDeps<TWindow>,
 ): (payload: ForgeOidcInstallConfirmPush) => boolean {
@@ -65,10 +59,6 @@ interface PendingConfirm {
   timeoutId: ReturnType<typeof setTimeout>;
 }
 
-/**
- * Forge 企业身份自测确认的 main ↔ renderer 往返桥。只投一个 Cindy 窗口；
- * 无窗口、超时、畸形回包与边界切换都 fail closed。
- */
 export class ForgeOidcInstallConfirmBridge {
   private readonly pending = new Map<string, PendingConfirm>();
 

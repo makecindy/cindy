@@ -5,7 +5,6 @@ import { cn } from '@/lib/utils';
 
 type VoiceInputStatusNoticeProps = {
   message: string;
-  /** `info` is a passing explanation: no error icon, announced politely. */
   tone?: 'error' | 'info';
   actionLabel?: string;
   onAction?: () => void;

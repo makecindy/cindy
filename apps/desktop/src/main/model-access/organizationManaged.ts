@@ -1,6 +1,5 @@
 import type { XdOrgBetaUser } from '../xdOrgBetaDefault.js';
 
-/** Client BYOK is scoped to signed-in organizations (including xd) with a stable organization id. */
 export function isExternalOrganizationByokUser(
   user: (XdOrgBetaUser & { orgId: string | null }) | null | undefined,
 ): user is XdOrgBetaUser & { orgId: string } {

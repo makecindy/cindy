@@ -38,9 +38,6 @@ type CachedProcess = {
 };
 const ProcessCache = createContext<Map<string, CachedProcess> | null>(null);
 
-/** Retain at most 64 histories for this focused timeline, never a global/account cache.
- * Rows still release all work when offscreen. Blur, owner/scope changes and leaving
- * the page discard the cache; retaining data never starts a subscription or read. */
 export function BotGroupProcessCacheProvider({ scope, active = true, children }: { scope: string; active?: boolean; children: ReactNode }) {
   const { accountGeneration } = useAuth();
   const cache = useMemo(() => new Map<string, CachedProcess>(), [accountGeneration, scope]);
@@ -85,15 +82,11 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
     });
     const cached = cache?.get(cacheKey);
     const current = snapshot();
-    // A final answer alone is not a boundary: late tool results may still arrive.
-    // Without a continuous ACK, reconcile that tail on return. Closed turns have
-    // the same stop condition as the reader and need no topic just to be shown.
     const reusable = attempt === 0 && cached && cached.invalidation === current.invalidation
       && cached.connectionEpoch === current.connectionEpoch && (cached.boundary
         || cached.mirror === current.mirror && cached.subscription === current.subscription
           && (current.subscription !== null || cached.result.failed));
     if (reusable) {
-      // Touch insertion order for bounded LRU retention outside virtual cells.
       cache?.delete(cacheKey); cache?.set(cacheKey, cached);
       setResult(cached.result); setLoading(false);
       if (cached.boundary) return;
@@ -145,7 +138,6 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
     };
     const changed = () => {
       if (cancelled || closed) return;
-      // Keep one read in flight; pushes and re-ACKs share one trailing refresh.
       if (reading) { refreshPending = true; return; }
       clearTimeout(timer);
       timer = setTimeout(refresh, 50);
@@ -157,8 +149,6 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
       const nextInvalidation = remoteSessionStore.getHistoryInvalidationToken(process.sessionId);
       const invalidated = nextInvalidation !== undefined && nextInvalidation !== invalidation;
       const origin = remoteSessionStore.getSessionDeviceId(process.sessionId);
-      // Hidden group lanes may not be in the task list. The mirror only invalidates;
-      // every record is still re-read from this process's explicit execution device.
       if (cancelled || closed || (next === messages && !invalidated) || (origin && origin !== deviceId)) return;
       messages = next;
       invalidation = nextInvalidation;
@@ -168,9 +158,6 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
     if (!reusable) refresh();
     return () => { cancelled = true; refreshAfterRecovery.current = null; stopUpdates(); };
   }, [invoke, subscribe, unsubscribe, deviceId, process.sessionId, process.clientId, process.executionId, attempt, cache, cacheKey]));
-  // A restarted host has no push backlog. Its confirmed subscription changes
-  // even when the hidden lane's global history snapshot cannot enter the mirror.
-  // Keep this separate from focus ownership so a re-ACK never churns the topic.
   useEffect(() => {
     if (observedSubscription.current === subscriptionIdentity) return;
     observedSubscription.current = subscriptionIdentity;
@@ -180,7 +167,6 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
     }
   }, [subscriptionIdentity]);
   const failed = result?.failed || subscriptionFailed;
-  // Resolve availability before advertising a disclosure, just like private chat.
   if (!result) return null;
   return <View style={{ marginTop: 2, marginBottom: spacing.xs }}><TeammateProcess id={`group-process:${process.executionId}`} title={title} compact>
     {loading && <ActivityIndicator color={colors.textSecondary} />}
@@ -210,8 +196,6 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
   const actions = useMemo(() => ({ isSessionStreaming: running, onOpenPayload: setPayload, onLoadToolInput: loadToolInput,
     onResolveRemoteMedia: resolveMedia }), [running, loadToolInput, resolveMedia]);
   const tools = useMemo(() => new Map(normalizeRemoteMessages(messages
-    // Keep non-tool record boundaries: removing commentary can falsely pair a
-    // pending tool with an unrelated result through adjacency fallback.
     .filter(isBotGroupProcessMessageVisible)
     .map(message => ({ ...message, id: message.id ?? message.clientId, sessionId,
       role: message.role as RemoteMessage['role'],
@@ -234,8 +218,6 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
         {activities.map(activity => {
           if (activity.kind !== 'tool') return null;
           const normalized = tools.get(activity.message.clientId);
-          // Dispatch cards retain their summary but omit result details during
-          // normalization. Group process rows still need the paired result.
           const tool = normalized?.orcaCard?.variant === 'dispatch'
             ? { ...normalized, secondaryBody: normalized.secondaryBody ?? activity.toolResult }
             : normalized;

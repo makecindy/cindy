@@ -35,17 +35,10 @@ export type BotCanonicalSessionResolution =
   | { status: 'resolved'; sessionId: string }
   | { status: 'missing' | 'conflict'; sessionId: null };
 
-/**
- * Read the one authoritative canonical Session registration for a Bot.
- *
- * `bot_profiles.canonical_session_id` is intentionally absent here. That
- * column is only a compatibility mirror repaired by the migration/reconcile
- * path; runtime ownership and delivery must never fall back to it.
- */
 export async function resolveBotCanonicalSession(
-  botId: string,
+  botId: string, client = getDbClient(),
 ): Promise<BotCanonicalSessionResolution> {
-  const rows = await getDbClient()
+  const rows = await client
     .drizzle.select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
     .where(and(

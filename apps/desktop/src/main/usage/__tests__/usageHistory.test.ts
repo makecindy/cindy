@@ -34,7 +34,6 @@ vi.mock('../modelPricing', () => ({
   getGatewayModelPricing: vi.fn(),
   isModelPricingRefreshInFlight: vi.fn(() => false),
 }));
-// The subscription estimate (usageModelKeys.ts) reads the core the wrapper below re-exports: the same mock.
 vi.mock('../referenceModelPricingCore', async () => await import('../referenceModelPricing'));
 vi.mock('../referenceModelPricing', () => ({
   getReferenceModelPricing: vi.fn(() => ({})),
@@ -150,11 +149,15 @@ import {
 } from '../ledgerCurrency';
 import {
   DEFAULT_USAGE_CURRENCY,
-  USD_TO_CNY_FIXED_RATE,
   zeroUsageMoney,
   type ModelPriceQuote,
   type RegionalMoney,
 } from '../../../shared/regionalMoney';
+import {
+  __resetUsdCnyRateForTesting,
+  applyUsdCnyRate,
+  usdToCnyRate,
+} from '../../../shared/usdCnyRate';
 
 const TODAY = '2026-06-11';
 
@@ -244,13 +247,6 @@ beforeEach(async () => {
   currentDbClient.userId = 'user-a';
   __resetUsageHistoryCacheForTesting();
   __resetPeerUsageSyncForTesting();
-  // 账本币种是跨用例的模块级状态,逐例重置,不受前一例显式设定的账号币种影响。
-  // 重置后必须再显式落一次账号币种:生产里由 modelPricing(报价目录同步/磁盘快照
-  // 恢复)写入,而本文件把它整体 mock 掉了;不落这一笔,回退链会落到与构建区域
-  // 无关的 USD(见 usage/ledgerCurrency),CN 构建上用 actual() 构造的 CNY 行会被
-  // 当成异币种整批归零。落成构建默认币种,使各用例在 cn / global 构建下分别验证
-  // CNY / USD 账本口径,断言两种构建下同形。需要异币种账号的用例(如 USD 结算
-  // 账号)在用例内自行覆写。
   __resetActiveLedgerCurrencyForTesting();
   setActiveLedgerCurrency(DEFAULT_USAGE_CURRENCY);
   vi.mocked(getAllSpendDays).mockResolvedValue([]);
@@ -264,6 +260,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   const dir = mocks.electronAppGetPath();
+  __resetUsdCnyRateForTesting();
   vi.useRealTimers();
   vi.restoreAllMocks();
   if (dir) {
@@ -354,8 +351,6 @@ describe('getSubscriptionValuePriceFor', () => {
 });
 
 describe('readUsageHistoryWith', () => {
-  // Unit, PR #14779: alias coverage must keep two separately priced catalog models
-  // apart through history, menu and widget projection even when one has a variant-shaped suffix.
   it.each([
     {
       base: 'gpt-5.1-codex', variant: 'gpt-5.1-codex-max', vendor: 'openai',
@@ -394,8 +389,6 @@ describe('readUsageHistoryWith', () => {
     expect(scope.modelSeries?.tokens).toEqual([[20, 15, 0]]);
   });
 
-  // Unit, usage history contract: an API variant and a subscription spelling share a
-  // model row, with each amount retained. Previous tests used different model ids.
   it('merges Claude wire variants without merging payment and reference value', async () => {
     const estimate: RegionalMoney = { ...nativeUsd(3), kind: 'value-estimate', approximate: true };
     const result = await readUsageHistoryWith(makeDeps({
@@ -411,8 +404,6 @@ describe('readUsageHistoryWith', () => {
     expect(result.modelDaily.map(row => [row.apiMoney.amount, row.subscriptionEstimateMoney.amount])).toEqual([[2, 0], [0, 3]]);
   });
 
-  // Unit, usage-device-rows-v1: an old row and two engines can all report one model.
-  // The wire sanitizer and history grouping must preserve both named engines and the legacy bucket.
   it('keeps two named plugin engines distinct from legacy ACP rows after sync', async () => {
     const row = modelRow(TODAY, 'acp', 'google/gemini-4-neon-xhigh', actual(0), { inputTokens: 10 });
     const peer = sanitizeUsageDeviceRows({ spendDays: [], modelRows: [
@@ -426,45 +417,56 @@ describe('readUsageHistoryWith', () => {
     ]);
   });
 
-  // Unit: an XD account switches from a USD key to a CNY gateway. Mixed-currency
-  // windows convert foreign rows for display instead of zeroing either half out.
-  it('selects the only source currency, then converts mixed windows into the display currency', async () => {
+  it('selects the only source currency, then shows mixed windows in USD', async () => {
     setActiveLedgerCurrency('CNY');
+    applyUsdCnyRate({ rate: 7.25, publishedAt: '2026-12-05T00:00:00Z' });
     const usd = nativeUsd(2);
     const cny = { ...usd, currency: 'CNY' as const, amount: 3 };
     const before = { day: '2026-06-10', monies: [usd] };
-    const deps = makeDeps({ getAllSpendDays: async () => [before] });
+    const deps = makeDeps({
+      getAllSpendDays: async () => [{ day: TODAY, monies: [cny] }],
+      getModelUsageSince: async () => [modelRow(TODAY, 'acp', 'gemini-4-hydrogen', {
+        ...usd, amount: 0, kind: 'value-estimate', approximate: true,
+      }, { inputTokens: 10 })],
+    });
+    const cnyOnly = await readUsageHistoryWith(deps);
+    expect(cnyOnly.currencies).toEqual(['CNY']);
+    expect(cnyOnly.totals.today).toEqual(cny);
+    expect(cnyOnly.models[0]?.estimatedMoney?.amount).toBe(0);
+    deps.getAllSpendDays = async () => [before];
     expect((await readUsageHistoryWith(deps)).totals.last30Days).toEqual(usd);
     deps.getAllSpendDays = async () => [before, { day: TODAY, monies: [cny] }];
-    const cnyMixed = await readUsageHistoryWith(deps);
-    expect(cnyMixed.currencies).toEqual(['CNY', 'USD']);
-    expect(cnyMixed.totals.last30Days).toMatchObject({
-      currency: 'CNY',
-      approximate: true,
-      estimateReasons: ['fixed-fx'],
-      kind: 'actual-cost',
-    });
-    expect(cnyMixed.totals.last30Days.amount).toBeCloseTo(3 + 2 * USD_TO_CNY_FIXED_RATE);
-    const usdMixed = await readUsageHistoryWith(deps, { currency: 'USD' });
-    expect(usdMixed.totals.last30Days).toMatchObject({
+    const mixed = await readUsageHistoryWith(deps);
+    expect(mixed.currencies).toEqual(['CNY', 'USD']);
+    expect(mixed.totals.today).toMatchObject({ currency: 'USD', approximate: true });
+    expect(mixed.totals.today.amount).toBeCloseTo(3 / 7.25);
+    expect(mixed.totals.last30Days).toMatchObject({
       currency: 'USD',
       approximate: true,
       estimateReasons: ['fixed-fx'],
       kind: 'actual-cost',
     });
-    expect(usdMixed.totals.last30Days.amount).toBeCloseTo(2 + 3 / USD_TO_CNY_FIXED_RATE);
+    expect(mixed.totals.last30Days.amount).toBeCloseTo(2 + 3 / 7.25);
+    const cnyChosen = await readUsageHistoryWith(deps, { currency: 'CNY' });
+    expect(cnyChosen.totals.last30Days).toMatchObject({
+      currency: 'CNY',
+      approximate: true,
+      estimateReasons: ['fixed-fx'],
+      kind: 'actual-cost',
+    });
+    expect(cnyChosen.totals.last30Days.amount).toBeCloseTo(3 + 2 * 7.25);
   });
 
-  // 单测：CNY 与 USD 视图都应按展示币种换算订阅估值与异币种消费，不把另一半静默归零。
-  // 经过菜单栏和 iPhone 小组件投影校验；最小输入是 API 3 + 订阅估值 2 USD（USD 侧再加 9 CNY）。
   it.each(['CNY', 'USD'] as const)('projects %s account and subscription presentation without dropping foreign rows', async (currency) => {
     setActiveLedgerCurrency(currency);
+    const rate = usdToCnyRate();
     const paid: RegionalMoney = { amount: 3, currency, approximate: false, kind: 'actual-cost' };
     const zero = { ...paid, amount: 0 };
-    const estimate = currency === 'CNY' ? 2 * USD_TO_CNY_FIXED_RATE : 2;
+    const estimate = 2;
     const foreign: RegionalMoney = { ...paid, amount: 9, currency: 'CNY' };
-    const foreignConverted = 9 / USD_TO_CNY_FIXED_RATE;
-    const expectedPaid = currency === 'USD' ? 3 + foreignConverted : 3;
+    const foreignConverted = 9 / rate;
+    const paidUsd = currency === 'USD' ? 3 : 3 / rate;
+    const expectedPaid = currency === 'USD' ? 3 + foreignConverted : paidUsd;
     const result = await readUsageHistoryWith(makeDeps({
       getAllSpendDays: async () => [{ day: TODAY, monies: currency === 'USD' ? [paid, foreign] : [paid] }],
       getModelUsageSince: async () => [
@@ -473,15 +475,15 @@ describe('readUsageHistoryWith', () => {
         ...(currency === 'USD' ? [modelRow(TODAY, 'pi', 'foreign-model', foreign, { inputTokens: 30 })] : []),
       ],
     }));
-    expect(result.totals.today.currency).toBe(currency);
+    expect(result.totals.today.currency).toBe('USD');
     expect(result.totals.today.amount).toBeCloseTo(expectedPaid);
-    expect(result.totals.today.approximate).toBe(currency === 'USD');
-    expect(result.totals.last30DaysEstimatedValue).toMatchObject({ currency, approximate: true });
+    expect(result.totals.today.approximate).toBe(true);
+    expect(result.totals.last30DaysEstimatedValue).toMatchObject({ currency: 'USD', approximate: true });
     expect(result.totals.last30DaysEstimatedValue.amount).toBeCloseTo(estimate);
     expect(result.totals.last30DaysWithEstimatedValue.amount).toBeCloseTo(expectedPaid + estimate);
     const scope = usageScope(result, [TODAY], []);
     expect(scope.daily).toHaveLength(1);
-    expect(scope.daily[0].money[0]).toBeCloseTo(3);
+    expect(scope.daily[0].money[0]).toBeCloseTo(paidUsd);
     expect(scope.daily[0].money[1]).toBeCloseTo(estimate);
     expect(scope.daily[0].money[2]).toBeCloseTo(currency === 'USD' ? foreignConverted : 0);
     expect(scope.daily[0].paid).toBeCloseTo(expectedPaid);
@@ -496,8 +498,6 @@ describe('readUsageHistoryWith', () => {
     }
   });
 
-  // 单测：历史拆分写入的同模型多币种行（CNY token=1M/金额 0 与 USD token=0/金额 $12）必须合并为单行，
-  // 否则模型拆分、单价折算与柱图会出现重复行和 token/金额脱节；并覆盖 ACP 跨币种参考价不误标缺价。
   it('merges split-currency subscription rows and preserves cross-currency ACP estimates', async () => {
     setActiveLedgerCurrency('CNY');
     const cnyZeroMarker: RegionalMoney = {
@@ -542,20 +542,18 @@ describe('readUsageHistoryWith', () => {
     const codexRows = result.modelDaily.filter(r => r.agentKind === 'codex' && r.model === 'gpt-6.2-sol');
     expect(codexRows).toHaveLength(1);
     expect(codexRows[0].tokens).toBe(1_000_000);
-    expect(codexRows[0].money.currency).toBe('CNY');
-    expect(codexRows[0].money.amount).toBeCloseTo(12 * USD_TO_CNY_FIXED_RATE);
-    expect(codexRows[0].money.estimateReasons).toContain('fixed-fx');
+    expect(codexRows[0].money.currency).toBe('USD');
+    expect(codexRows[0].money.amount).toBeCloseTo(12);
+    expect(codexRows[0].money.estimateReasons).not.toContain('fixed-fx');
 
     const acpRows = result.modelDaily.filter(r => r.agentKind === 'acp');
     expect(acpRows).toHaveLength(1);
     expect(acpRows[0]).toMatchObject({ acpHasEstimate: true, acpMissingPrice: false });
-    expect(acpRows[0].money.amount).toBeCloseTo(1.5 * USD_TO_CNY_FIXED_RATE);
+    expect(acpRows[0].money.amount).toBeCloseTo(1.5);
     const scope = usageScope(result, [TODAY], []);
-    expect(scope.daily[0].acpEstimate).toBeCloseTo(1.5 * USD_TO_CNY_FIXED_RATE);
+    expect(scope.daily[0].acpEstimate).toBeCloseTo(1.5);
   });
 
-  // #12433 (unit): a single synced ACP model row must survive validation and
-  // add the same token total to history, the menu bar, and the widget projection.
   it.each([
     { amount: null, partial: false }, { amount: 0, partial: false },
     { amount: 0.013841, partial: false }, { amount: 0.013841, partial: true },
@@ -799,8 +797,6 @@ describe('readUsageHistoryWith', () => {
         ],
         getReferenceModelPricing: () => ({
           openai: {
-            // A later catalog price would produce 9. The frozen request-level
-            // estimate must win instead of repricing the day aggregate.
             'gpt-5.5': subscriptionQuote('openai', 'gpt-5.5', 9, 20),
           },
         }),
@@ -867,14 +863,14 @@ describe('readUsageHistoryWith', () => {
     const historicalCurrency = 'CNY';
     const estimateAmount = 2;
     const historicalCost: RegionalMoney = {
-      amount: 5 / USD_TO_CNY_FIXED_RATE,
+      amount: 5 / usdToCnyRate(),
       currency: 'USD',
       approximate: true,
       kind: 'actual-cost',
       estimateReasons: ['fixed-fx'],
     };
     const historicalModelCost: RegionalMoney = {
-      amount: 10 / USD_TO_CNY_FIXED_RATE,
+      amount: 10 / usdToCnyRate(),
       currency: 'USD',
       approximate: true,
       kind: 'actual-cost',
@@ -949,13 +945,6 @@ describe('readUsageHistoryWith', () => {
   });
 
   it('keeps a USD-settled account history intact regardless of build region', async () => {
-    // 结算币种由服务端按账号所属租户下发,不是构建区域。账本币种若按区域取,
-    // 以 USD 结算的账号在 CN 构建上每一行都会被判成异币种归零 —— 等于这些用户不计费。
-    //
-    // 账号币种必须在这里显式落一次:本文件把 modelPricing 整体 mock 掉了,而生产里
-    // 正是它(replaceGatewayModelPricing / 磁盘快照恢复)把报价币种写进账本币种。
-    // 不落这一笔,断言就退化成"构建默认币种恰好是 USD",在 CN 构建上必然红,
-    // 反而验不到本例声称的"与构建区域无关"。
     setActiveLedgerCurrency('USD');
     const usdRow = (amount: number): RegionalMoney => ({
       amount,
@@ -1063,7 +1052,6 @@ describe('readUsageHistoryWith', () => {
       inputTokens: 179_300,
       cacheReadTokens: 1_600_000,
     });
-    // 179.3k * $2 + 9.3k * $6 + 1.6M * $0.50 = $1.2144
     expect(result.models[0].estimatedMoney?.amount).toBeCloseTo(1.2144, 6);
   });
 
@@ -1111,9 +1099,7 @@ describe('readUsageHistoryWith', () => {
 });
 
 describe('production cache and empty payload', () => {
-  // 单测：v10 及更早缓存曾把异币种行归零且未按模型合并，升级必须重算；v11 则继续走原有磁盘复用路径。
-  // 真实 readUsageHistory 读取临时磁盘文件；旧覆盖只检查写出的版本号，不能发现误复用。
-  it.each([5, 6, 7, 8, 9, 10, 11])('recomputes old caches and reuses v11 cache (version %i)', async (version) => {
+  it.each([5, 6, 7, 8, 9, 10, 11, 12])('recomputes old caches and reuses v12 cache (version %i)', async (version) => {
     setActiveLedgerCurrency('CNY');
     const usd: RegionalMoney = { amount: 10, currency: 'USD', approximate: false, kind: 'actual-cost' };
     const cached = emptyUsageHistoryPayload();
@@ -1125,9 +1111,8 @@ describe('production cache and empty payload', () => {
     await writeFile(file, JSON.stringify({ version, optsKey: 'user=user-a|days=30', payload: cached }));
     vi.mocked(getAllSpendDays).mockResolvedValue([{ day: TODAY, monies: [usd] }]);
     const result = await readUsageHistory({ days: 30 });
-    expect(result.totals.today.amount).toBe(version === 11 ? 67 : 10);
-    expect(result.stale).toBe(version === 11);
-    // 等待既有后台刷新完成，避免清理临时目录时还有写入。
+    expect(result.totals.today.amount).toBe(version === 12 ? 67 : 10);
+    expect(result.stale).toBe(version === 12);
     await readUsageHistory({ days: 30, forceRefresh: true });
   });
 
@@ -1152,7 +1137,6 @@ describe('production cache and empty payload', () => {
     vi.mocked(getUsageTaskMeta).mockResolvedValue([meta('s1', 'Old title'), meta('s2', 'Doomed')]);
     const first = await readUsageHistory({ days: 30, includeTasks: true });
     expect(first.tasks?.map((task) => task.title)).toEqual(['Old title', 'Doomed']);
-    // 重命名 s1、删除 s2:不产生用量,聚合缓存照常复用,但出口的任务元数据必须是当前值。
     vi.mocked(getUsageTaskMeta).mockResolvedValue([meta('s1', 'New title', 'cindy-make')]);
     const second = await readUsageHistory({ days: 30, includeTasks: true });
     expect(second.tasks?.map((task) => [task.sessionId, task.title])).toEqual([['s1', 'New title']]);
@@ -1169,8 +1153,6 @@ describe('production cache and empty payload', () => {
     expect(getUsageTaskMeta).not.toHaveBeenCalled();
   });
 
-  // Launch race: the menu bar (and the iPhone widgets it feeds) cached a fresh-looking
-  // empty payload for minutes when the database was not open yet.
   it('marks an unreadable first read stale so callers retry instead of caching zero usage', async () => {
     vi.mocked(getAllSpendDays).mockRejectedValueOnce(new Error('DbClient not ready'));
     const first = await readUsageHistory({ days: 30 });
@@ -1200,8 +1182,7 @@ describe('production cache and empty payload', () => {
         ),
       );
       expect(raw).toMatchObject({
-        // v11 作废曾把异币种行归零且未按模型合并的旧展示缓存。
-        version: 11,
+        version: 12,
         optsKey: 'user=user-a|days=30',
         payload: {
           totals: {
@@ -1235,9 +1216,7 @@ describe('multi-device scope', () => {
     ],
   };
 
-  // 单测：真实设备 scope 装配会调用 combineUsageDeviceRows，不能用本机行的名字冒充跨设备。
-  // 最小失败输入：本机 CNY 3、另一台电脑 USD 10；全部设备按展示币种折算合并，单设备保留各自原币且不改原始行。
-  it('converts peer USD in mixed all-device scope while keeping single-device scopes native', async () => {
+  it('shows mixed all-device scope in USD while keeping single-device scopes native', async () => {
     setActiveLedgerCurrency('CNY');
     const cny: RegionalMoney = Object.freeze({ amount: 3, currency: 'CNY', approximate: false, kind: 'actual-cost' });
     const usd: RegionalMoney = Object.freeze({ ...cny, amount: 10, currency: 'USD' });
@@ -1252,13 +1231,13 @@ describe('multi-device scope', () => {
     });
     const snapshot = { peerRows: new Map([['mate-b13', peer]]) };
     for (const [device, amount, tokens, mixed] of [
-      ['all', 3 + 10 * USD_TO_CNY_FIXED_RATE, 1_000_000_020, true],
+      ['all', 10 + 3 / usdToCnyRate(), 1_000_000_020, true],
       ['mate-b13', 10, 1_000_000_000, false],
       ['local', 3, 20, false],
     ] as const) {
       const result = await readUsageHistoryWith(usageHistoryDepsForScope(base, device, snapshot));
       expect(result.days[0]).toMatchObject({
-        money: { amount, currency: device === 'mate-b13' ? 'USD' : 'CNY', approximate: mixed },
+        money: { amount, currency: device === 'local' ? 'CNY' : 'USD', approximate: mixed },
         tokens,
       });
       if (mixed) expect(result.days[0].money.estimateReasons).toEqual(['fixed-fx']);
@@ -1420,7 +1399,6 @@ todayKey: () => TODAY,
       ]);
     });
 
-    // 本机范围不受跨设备数据影响, 也不带设备列表。
     const local = await readUsageHistory({ days: 'all', modelDays: 'all' });
     expect(local.totals.today).toEqual(actual(2));
     expect(local.devices).toBeUndefined();
@@ -1473,7 +1451,6 @@ todayKey: () => TODAY,
 
     const opts = { days: 'all' as const, modelDays: 'all' as const, device: 'all' };
     const first = readUsageHistory(opts);
-    // 聚合已拿到旧快照并卡在读本机日账时, 让跨设备同步完成。
     await vi.waitFor(() => expect(localReads).toBe(1));
     releaseInvoke();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1513,8 +1490,6 @@ todayKey: () => TODAY,
     await vi.waitFor(async () => expect((await readUsageHistory(opts)).stale).toBe(false));
     const readsAfterSettle = vi.mocked(getAllSpendDays).mock.calls.length;
 
-    // 设置页每分钟一次的定时重读:没有其它电脑、本机也没有新用量。
-    // 每次重读会触发一轮(节流的)设备同步,同步期间如实标为更新中;同步结束后结果即为最新。
     for (let i = 0; i < 3; i += 1) {
       now += 61_000;
       await readUsageHistory(opts);
@@ -1522,7 +1497,6 @@ todayKey: () => TODAY,
     }
     expect(vi.mocked(getAllSpendDays).mock.calls.length).toBe(readsAfterSettle);
 
-    // 本机有新用量时照常经 forceRefresh 重聚合。
     now += 1_000;
     await readUsageHistory({ ...opts, forceRefresh: true });
     expect(vi.mocked(getAllSpendDays).mock.calls.length).toBeGreaterThan(readsAfterSettle);
@@ -1577,7 +1551,6 @@ todayKey: () => TODAY,
     const aggregations = vi.mocked(getAllSpendDays).mock.calls.length;
     const firstSyncedAt = first.devices?.find((d) => d.deviceId === 'device-b')?.syncedAt;
 
-    // 60 秒后的定时重读:对方成功同步但行没变 —— 同步时间更新,不重聚合全量历史。
     now += 61_000;
     await readUsageHistory(opts);
     const second = await settled();
@@ -1586,7 +1559,6 @@ todayKey: () => TODAY,
       firstSyncedAt ?? 0,
     );
 
-    // 对方有新用量:行变化 → 重聚合一次。
     peerTokens = 25;
     now += 61_000;
     await readUsageHistory(opts);

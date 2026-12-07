@@ -1,16 +1,3 @@
-/**
- * loggerRecordFormat.test.ts —— main 日志「记录边界」这条安全不变量的**写侧**锁。
- *
- * 上报侧按行首特征识别记录边界并据此判断来源是否放行（`main/log-upload/mainLogReader.ts`）。
- * 因此写侧必须保证「除记录首行外没有行以边界特征开头」，否则被封禁来源的多行内容里可以嵌入
- * 伪造的放行来源记录头，把用户内容伪装成基础设施日志送出去。
- *
- * 纯函数层的行为在 `log-upload/__tests__/recordBoundary.test.ts` 已覆盖；这一份要钉住的是
- * **`emit()` 确实调用了转义、且哨兵确实被写出来**，所以走真实落盘。
- *
- * 注意 `initLogger()` 是模块级幂等的(一个进程只能 init 一次),因此整个文件共用一个日志目录、
- * 在 beforeAll 里 init 一次;各用例靠自己的唯一标记串在同一份文件里定位内容。
- */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,12 +34,6 @@ afterAll(() => {
   fs.rmSync(logDir, { recursive: true, force: true });
 });
 
-/**
- * 读当天 main 日志,轮询等到 `expected` 出现为止。
- *
- * 落盘走 fs.WriteStream(有内部缓冲),写入不保证在同一 tick 可见;固定 sleep 会在慢机器上
- * 变成偶发失败,所以轮询到出现或超时。
- */
 async function readMainLogContaining(expected: string, timeoutMs = 2_000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   let content = '';
@@ -71,7 +52,6 @@ async function readMainLogContaining(expected: string, timeoutMs = 2_000): Promi
   }
 }
 
-/** 取一段内容里所有命中 head 正则的行的 scope。 */
 function recordScopes(content: string): string[] {
   return content
     .split('\n')
@@ -81,8 +61,6 @@ function recordScopes(content: string): string[] {
 }
 
 describe('main 日志的记录边界（写侧）', () => {
-  // Reported shared-task 4410: mocked logs missed the packaged INFO/upload path.
-  // Unit, existing isolated writer fixture: one failure, repeated retry and close.
   it('collects bounded sharing renewal diagnostics without private identifiers or error text', async () => {
     setLogLevel('info');
     try {
@@ -122,9 +100,6 @@ describe('main 日志的记录边界（写侧）', () => {
     } finally { setLogLevel('trace'); }
   });
 
-  // #11644: new operation labels must survive packaged INFO -> real writer ->
-  // collector, not only a mocked logger. Existing cases tested record boundaries.
-  // Unit with the file's existing isolated log fixture; no private input is logged.
   it('preserves remote-agent operation labels through INFO writing and collection', async () => {
     setLogLevel('info');
     const diagnostics = new StallDiagnostics(message => createLogger('device-link').info(message));
@@ -152,8 +127,6 @@ describe('main 日志的记录边界（写侧）', () => {
     } finally { diagnostics.flush(); setLogLevel('trace'); }
   });
 
-  // Field reports of slow phone task creation need the per-stage start timing in an uploaded
-  // log; it must survive packaged INFO -> real writer -> collector and keep unknown kinds out.
   it('uploads task start timing with fixed stage names only', async () => {
     setLogLevel('info');
     try {
@@ -188,8 +161,6 @@ describe('main 日志的记录边界（写侧）', () => {
     } finally { setLogLevel('trace'); }
   });
 
-  // #13901 unit: an unacknowledged abort and an unfinished close must both
-  // survive ordinary INFO collection without copying user-supplied identifiers.
   it('collects correlated explicit stop outcomes while abort and close are pending', async () => {
     const record = receiveExplicitStop('PRIVATE_SESSION', true, { stopRequestId: 'PRIVATE_REQUEST' });
     record('lookup-found');
@@ -260,7 +231,6 @@ describe('main 日志的记录边界（写侧）', () => {
     const content = await readMainLogContaining(marker);
     const scopes = recordScopes(content);
 
-    // 这两个 scope 只存在于被封禁记录的正文里,绝不该被识别成记录头。
     expect(scopes).not.toContain('xx-fake-process');
     expect(scopes).not.toContain('xx-fake-auth');
     expect(scopes).toContain('voice-input:recorder');

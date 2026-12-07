@@ -50,7 +50,6 @@ vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
 }));
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: confirmSpy }) }));
-// 分享的人一行的 `···` 菜单在 jsdom 里不好驱动 Radix 开合：摊平成普通按钮。
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -108,7 +107,6 @@ const owned = (): ProviderShareOwnerState => ({
         },
       ],
     },
-    // 另一个供应商的分享不出现在这一页。
     { shareId: 'share-2', providerId: 'openai', providerLabel: 'OpenAI', createdAt: '2026-09-01T00:00:00Z', requests: [], members: [] },
   ],
 });
@@ -146,7 +144,6 @@ const usageDay = (day: string, model: string, inputTokens: number, amount: numbe
   day,
 });
 
-/** 按天明细(与 ownUsage / owned 同样的数)：你自己今天在本机、昨天经 Studio；Lizi 前天经 Studio。 */
 const usageHistory = (): ProviderUsageHistoryView => ({
   providerId: 'xd',
   todayKey: TODAY,
@@ -167,13 +164,11 @@ const usageHistory = (): ProviderUsageHistoryView => ({
   }],
 });
 
-/** 「用量」块里第 index 行(按人表)的文字。 */
 const usageRowText = (index: number) => screen.getAllByTestId('provider-usage-row')[index]!.textContent ?? '';
 const pickUsageBreakdown = (dimension: 'party' | 'computer' | 'model') =>
   fireEvent.click(within(screen.getByRole('tablist', { name: 'providerGroup.usage.title' }))
     .getByRole('tab', { name: `providerGroup.usage.stack.${dimension}` }));
 
-/** 这台电脑上 xd 的供应商组：本机、Studio、一台分享来的电脑。 */
 const xdGroup: ProviderGroupConfig = {
   strategy: 'expiring',
   autoSwitch: true,
@@ -216,7 +211,6 @@ beforeEach(() => {
   Object.assign(window, {
     electronAPI: {
       providerShare: { command, exportRoster: vi.fn(), onOwnedChanged: () => () => undefined, onReceivedChanged: () => () => undefined },
-      // 页面上方的供应商组一块(由 ProviderGroupSection 自己的测试覆盖)：这里只给一个空组。
       providerGroup: {
         command: async (cmd: {
           action: string;
@@ -242,10 +236,6 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-// Review R12: real setting + management IPC adapter, using this page's host
-// fixture. Prior page cases do not interleave a catalog push with save failure.
-// Unit tier: defer the IPC, refresh allowFast, then reject; the warning must
-// survive value refresh while identity/owner/unmount boundaries still discard it.
 describe('SubscriptionFastSetting save feedback', () => {
   const subscription = (id = 'openai', allowFast = true) => ({
     id, subscriptionFastPolicy: { allowFast },
@@ -282,7 +272,6 @@ describe('SubscriptionFastSetting save feedback', () => {
   });
 });
 
-/** 「你自己」一行先出来；分享的人等分享读到后才有。 */
 async function findMemberRow(memberId = 'mem-1'): Promise<HTMLElement> {
   return waitFor(() => {
     const row = screen.getAllByTestId('provider-usage-row')
@@ -321,7 +310,6 @@ describe('ProviderShareManagePage', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('providerShare.manage.exportRosterFailed'));
   });
 
-  // Verify the person's row opens a grant for that member, rather than editing the provider-wide policy.
   it('opens and saves the selected person’s model grant from their row menu', async () => {
     const respond = command.getMockImplementation()!;
     const models = { version: 1, models: null, providerModels: null,
@@ -340,11 +328,6 @@ describe('ProviderShareManagePage', () => {
     }));
   });
 
-  /* 测试价值：2026-10-19 用户备注；生产页面的新增入口、保存/清空、原用户名与筛选同步显示。
-   * 现有测试只有暂停/删除。最小输入：一个成员，分别在本机和 studio 管理。tier: unit。
-   * 单文件实测 17.21 秒，其中导入 7.16 秒、30 用例 8.61 秒；复用既有页面与完整用量图表 fixture，
-   * 未拆成第二套页面 fixture 或删除原断言。备注新增 4 个用例的执行合计 2.25 秒。
-   */
   it.each([undefined, 'studio'])('sets and clears a member note through the managed computer (%s)', async (deviceId) => {
     const snapshot = owned();
     const staleSnapshot = owned();
@@ -375,7 +358,6 @@ describe('ProviderShareManagePage', () => {
     const input = await screen.findByLabelText('providerShare.manage.memberNote.label');
     expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: ' Alice ' } });
-    // 模拟保存前已经发出但迟迟没返回的轮询；保存后仍必须重新读，旧回包不能还原用户名。
     holdNextRead = true;
     ownedChanged();
     fireEvent.click(screen.getByText('providerShare.manage.memberNote.save'));
@@ -400,7 +382,6 @@ describe('ProviderShareManagePage', () => {
     expect(screen.getByRole('combobox', { name: 'providerGroup.usage.filter.partyAria' }).textContent).toContain('Lizi');
   });
 
-  // 保存失败不能关闭草稿或假装已改名；旧电脑明确提示更新，不退到控制端保存。
   it.each([undefined, 'studio'])('keeps the note draft when saving fails (%s)', async (deviceId) => {
     const defaultCommand = command.getMockImplementation()!;
     command.mockImplementation(async (cmd) => {
@@ -436,15 +417,6 @@ describe('ProviderShareManagePage', () => {
     expect(screen.getByText(/providerShare\.manage\.members\.statusRunning/)).toBeTruthy();
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：远程管理页构造待审批项；审批弹窗必须把决定发回目标电脑。
-   * - Bug／规则依据：Greptile Review #6279 P1；供应商分享 §4 的跨电脑审批。
-   * - 现有覆盖缺口：全局宿主覆盖了弹窗转发，但页面把待审批项交给弹窗前的 hostDeviceId 还没有断言。
-   * - 最小失败输入：deviceId=studio 且有一条待审批申请。
-   * - tier：unit；验证本地页面状态与跨电脑路由字段。
-   * - 实测耗时：本文件单独运行约 3 秒。
-   */
   it('keeps the managed computer on pending approvals', async () => {
     renderPage('on', { deviceId: 'studio' });
     await screen.findByTestId('provider-share-pending-row');
@@ -473,7 +445,6 @@ describe('ProviderShareManagePage', () => {
     expect(getProviderSharePendingRequests().map((item) => [item.request.requestId, item.hostDeviceId])).toEqual([['req-1', 'studio']]);
   });
 
-  // 2026-10-16 用户反馈页面底部的「生成分享链接」太难找：它在标题一行，待处理紧跟标题，不再有底部的「分享」块。
   it('puts link creation in the title row and pending requests above the usage list', async () => {
     renderPage();
     const usageRow = (await screen.findAllByTestId('provider-usage-row'))[0]!;
@@ -485,7 +456,6 @@ describe('ProviderShareManagePage', () => {
     expect(screen.queryByText(/providerShare\.manage\.description/)).toBeNull();
   });
 
-  // 2026-10-16 用户要求：「已分享的人」并进「用量」，同一个人只占一行。
   it('shows each person’s share status and actions on their usage row instead of a separate list', async () => {
     renderPage();
     const member = await findMemberRow();
@@ -496,7 +466,6 @@ describe('ProviderShareManagePage', () => {
     expect(within(member).getByRole('button', { name: /providerShare\.manage\.members\.moreAria.*Lizi/ })).toBeTruthy();
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
-    // 你自己一行没有分享操作。
     const self = screen.getAllByTestId('provider-usage-row')[0]!;
     expect(within(self).queryByRole('button', { name: /members\.moreAria/ })).toBeNull();
     expect(self.textContent).not.toMatch(/members\.(statusActive|joined)/);
@@ -531,23 +500,15 @@ describe('ProviderShareManagePage', () => {
     const rows = screen.getAllByTestId('provider-usage-row');
     expect(rows.map((row) => row.getAttribute('data-usage-party'))).toEqual(['self', 'member:mem-1']);
     expect(command).toHaveBeenCalledWith({ action: 'usage-history', providerId: 'xd' });
-    // 所有时间的合计只在那台电脑是旧版本时才读。
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'own-usage' }));
-    // 自己按人显示：当前登录账号的昵称，合计本机与 Studio(41k + 1k + 9k + 1k)。
     await waitFor(() => expect(usageRowText(0)).toContain('52.0k'));
     expect(usageRowText(0)).toContain('Magi');
     expect(usageRowText(0)).toContain('providerGroup.usage.selfTag');
     expect(usageRowText(0)).toContain('$3.75');
-    // 分享的人的用量与分享状态在同一行。
     expect(usageRowText(1)).toContain('1.5M');
     expect(usageRowText(1)).toMatch(/members\.statusRunning/);
   });
 
-  // 2026-10-17 用户确认原型：与设置 → 用量同一套，默认合计，可以只看一个人或一台电脑。
-  // 测试价值：经真实管理页验证 2026-10-19 用户要求的单卡切换与移出电脑隐藏；原覆盖同时渲染三张表，
-  // 没有「当前组只有本机、历史仍有另一台」输入。最小失败输入为 xdGroup + 一条已移出电脑的用量，tier: unit。
-  // 本机整文件实测 20.13s（收集 7.87s、42 项执行 10.93s）；真实管理页加载多个设置组件，整体超过 10s。
-  // 复用原有管理页 fixture，避免另开同入口的小文件。
   it('switches one breakdown card between people, current computers and models without losing historical totals', async () => {
     localGroups = { xd: { ...xdGroup, members: [xdGroup.members[0]!] } };
     renderPage();
@@ -557,8 +518,6 @@ describe('ProviderShareManagePage', () => {
     expect(screen.queryByTestId('provider-usage-model')).toBeNull();
 
     const summary = screen.getByTestId('provider-usage-summary').textContent;
-    // Usage history and the group list settle independently. Wait for the
-    // current-group controls before selecting a computer breakdown.
     await within(screen.getByRole('tablist', { name: 'providerGroup.usage.title' }))
       .findByRole('tab', { name: 'providerGroup.usage.stack.computer' });
     pickUsageBreakdown('computer');
@@ -566,14 +525,12 @@ describe('ProviderShareManagePage', () => {
     expect(screen.getAllByTestId('provider-usage-computer').map((row) => row.getAttribute('data-computer-key')))
       .toEqual(['local', '']);
     expect(screen.queryByText('providerGroup.usage.removedMember')).toBeNull();
-    // 已移出电脑的历史用量归进更早的记录，合计与模型明细继续保留。
     expect(screen.getAllByTestId('provider-usage-computer')[1]!.textContent).toContain('1.5M');
     pickUsageBreakdown('model');
     expect(screen.queryByTestId('provider-usage-computer')).toBeNull();
     expect(screen.getAllByTestId('provider-usage-model').map((row) => row.textContent))
       .toEqual(expect.arrayContaining([expect.stringContaining('Opus 5.5')]));
     expect(screen.getByTestId('provider-usage-summary').textContent).toBe(summary);
-    // 已移出电脑的历史在按电脑分色柱图里也归入「更早的记录」，不单独暴露电脑分段。
     const stack = screen.getByRole('radiogroup', { name: 'providerGroup.usage.stack.aria' });
     fireEvent.click(within(stack).getByRole('radio', { name: 'providerGroup.usage.stack.computer' }));
     for (const day of ['2026-10-16', '2026-10-15']) {
@@ -588,10 +545,6 @@ describe('ProviderShareManagePage', () => {
     expect(usageRowText(1)).toContain('1.5M');
   });
 
-  // 测试价值：真实管理页把仅有 cache 的用量显示在概览、按人/电脑/模型和柱图中（provider-groups.md §7），
-  // 并保留只有金额、没有 token 的记录在按人/按电脑表里的估算金额。
-  // 原覆盖的 input/output 都非零，漏掉 cache 仍能显示用量；最小输入为 cacheRead=1000、其余三类为 0。
-  // tier: unit，复用管理页 IPC fixture，不访问真实账号或设备。
   it('counts cache-only usage in the overview, breakdowns and daily chart without losing estimated cost', async () => {
     localGroups = { xd: xdGroup };
     const history = usageHistory();
@@ -602,7 +555,6 @@ describe('ProviderShareManagePage', () => {
     history.members[0]!.days = [
       { ...usageDay(TODAY, 'claude-opus-5-5', 0, 31.2, 'device:studio:xd-2'), outputTokens: 0, cacheReadTokens: 1_000 },
     ];
-    // 只有 SDK 金额、没有 token 的记录：概览与模型表合计金额，按人/按电脑也不能把金额藏成 —。
     history.relays = [{
       deviceId: 'cost-only', deviceName: null, lastUsedAt: 1,
       days: [{ ...usageDay(TODAY, 'claude-sonnet-5', 0, 0.5, 'share:share-9:xd'), outputTokens: 0, turns: 0 }],
@@ -613,36 +565,35 @@ describe('ProviderShareManagePage', () => {
     renderPage();
     await findMemberRow();
     const summary = within(screen.getByTestId('provider-usage-summary'));
-    expect(summary.getByText('1.1k')).toBeTruthy(); // 今日 100 + 1000。
-    expect(summary.getByText('1.3k')).toBeTruthy(); // 所选范围再加昨天的 200。
+    expect(summary.getByText('1.1k')).toBeTruthy();
+    expect(summary.getByText('1.3k')).toBeTruthy();
     expect(summary.getByText('$35.45')).toBeTruthy();
     expect(usageRowText(0)).toContain('300');
     expect(usageRowText(1)).toContain('1.0k');
     expect(usageRowText(1)).toContain('76.9%');
-    // cache-only 成员仍算用过一台组内电脑。
-    expect(within(screen.getAllByTestId('provider-usage-row')[1]!).getAllByRole('cell')[5]!.textContent).toBe('1');
+    const memberCells = within(screen.getAllByTestId('provider-usage-row')[1]!).getAllByRole('cell').map((cell) => cell.textContent);
+    expect(memberCells[7]).toBe('1');
+    expect(memberCells[4]).toBe('100%');
+    expect(memberCells[6]).toBe('$31200.00');
     expect(usageRowText(2)).toContain('$0.50');
+    expect(within(screen.getAllByTestId('provider-usage-row')[2]!).getAllByRole('cell')[6]!.textContent).toBe('—');
 
     pickUsageBreakdown('computer');
     const computers = screen.getAllByTestId('provider-usage-computer');
     expect(computers[0]!.textContent).toContain('100');
     expect(computers[1]!.textContent).toContain('1.2k');
-    // Studio 上只有 cache 的两条记录仍算两个使用方。
-    expect(within(computers[1]!).getAllByRole('cell')[5]!.textContent).toBe('2');
+    expect(within(computers[1]!).getAllByRole('cell')[7]!.textContent).toBe('2');
     expect(computers[2]!.textContent).toContain('$0.50');
 
     pickUsageBreakdown('model');
     const models = screen.getAllByTestId('provider-usage-model');
     expect(models.map((row) => within(row).getAllByRole('cell')[1]!.textContent)).toEqual(['1.0k', '200', '100']);
     expect(within(models[0]!).getAllByRole('cell').map((cell) => cell.textContent))
-      .toEqual(expect.arrayContaining(['1.0k', '76.9%', '0', '0', '1.0k', '0', '100%', '$31.20']));
+      .toEqual(expect.arrayContaining(['1.0k', '76.9%', '0', '0', '1.0k', '0', '100%', '$31.20', '$31200.00']));
     const dailyBar = document.querySelector<HTMLElement>(`[data-day="${TODAY}"]`);
     expect(dailyBar?.getAttribute('aria-label')).toContain('"tokens":"1.1k"');
   });
 
-  // 测试价值：真实管理页在只有 SDK 金额、没有 token/turns 时，概览、按人、按电脑（含更早的记录）
-  // 与按模型都保留该金额；providerShareRuntime 明确保留这类行。原覆盖只查按人/按电脑，未查按模型与移出电脑。
-  // 最小失败输入：单行 turns=0、四类 token=0、amount=0.5 USD，memberKey 为已移出电脑。tier: unit。
   it('keeps amount-only records visible in model and earlier-computer breakdowns', async () => {
     localGroups = { xd: xdGroup };
     const history = usageHistory();
@@ -676,7 +627,6 @@ describe('ProviderShareManagePage', () => {
     history.relays = [
       { deviceId: 'studio', deviceName: null, lastUsedAt: Date.now() - 600_000, days: [usageDay(TODAY, 'claude-sonnet-5', 4_000, 0.5)] },
     ];
-    // 加组内电脑之前记的用量：没有区分电脑。
     history.members[0]!.days.push(usageDay('2026-10-01', 'claude-sonnet-5', 2_000, 0.1, null));
     command.mockImplementation(async (cmd: { action: string }) => {
       if (cmd.action === 'owned') return owned();
@@ -685,15 +635,12 @@ describe('ProviderShareManagePage', () => {
       throw new Error(`unexpected ${cmd.action}`);
     });
     renderPage();
-    // 建了组：多一个组内电脑的筛选；标题下不再有说明文字。
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'providerGroup.usage.filter.computerAria' })).toBeTruthy());
     expect(screen.queryByText(/providerGroup\.usage\.description/)).toBeNull();
-    // 经 Studio 的组转来的受邀者任务：看不到具体的人，按那台电脑一行。
     await waitFor(() => expect(screen.getAllByTestId('provider-usage-row').map((row) => row.getAttribute('data-usage-party')))
       .toEqual(['self', 'member:mem-1', 'relay:studio']));
     expect(usageRowText(2)).toContain('providerGroup.usage.relayName:{"device":"Studio"}');
 
-    // 单卡默认按人，点选的人在切到按电脑后继续生效。
     fireEvent.click(screen.getByRole('button', { name: 'Lizi' }));
     expect(screen.getByRole('button', { name: 'Lizi' }).getAttribute('aria-pressed')).toBe('true');
     pickUsageBreakdown('computer');
@@ -707,14 +654,11 @@ describe('ProviderShareManagePage', () => {
     expect(computers()[0]!.textContent).toContain('providerGroup.member.local');
     expect(computers()[0]!.textContent).toContain("Magi's Mac Mini");
     expect(computers()[1]!.textContent).toContain('Studio');
-    // 这段时间没用过的那台也列出来，只是没有数字。
     expect(computers()[2]!.textContent).toContain('providerGroup.member.shareComputerUnknown');
     expect(computers()[2]!.textContent).not.toContain('%');
     expect(computers()[3]!.textContent).toContain('providerGroup.usage.unattributed');
-    // 只看 Lizi 时，本机没有用量。
     expect(computers()[0]!.textContent).not.toContain('%');
     expect(computers()[1]!.textContent).toContain('%');
-    // 再点一次回到所有人。
     pickUsageBreakdown('party');
     fireEvent.click(screen.getByRole('button', { name: 'Lizi' }));
     expect(screen.getByRole('button', { name: 'Lizi' }).getAttribute('aria-pressed')).toBe('false');
@@ -756,7 +700,6 @@ describe('ProviderShareManagePage', () => {
     pickUsageBreakdown('computer');
     await waitFor(() => expect(screen.getAllByTestId('provider-usage-computer').map((row) => row.getAttribute('data-computer-key')))
       .toEqual(['local', 'device:studio', 'share-host:kai-pc']));
-    // 两个账号合成一台：2k + 1k + 3k + 1k。
     expect(screen.getAllByTestId('provider-usage-computer')[2]!.textContent).toContain('7.0k');
   });
 
@@ -766,7 +709,6 @@ describe('ProviderShareManagePage', () => {
     const reads = () => command.mock.calls.filter(([cmd]) => (cmd as { action: string }).action === 'usage-history').length;
     const before = reads();
     fireEvent.change(screen.getByLabelText('usageHistory.range.date'), { target: { value: '2026-10-16' } });
-    // 那天只有经 Studio 的 9k + 1k；Lizi 那天没用，不写 0。
     await waitFor(() => expect(usageRowText(0)).toContain('10.0k'));
     expect(usageRowText(1)).not.toContain('1.5M');
     expect(reads()).toBe(before);
@@ -779,7 +721,6 @@ describe('ProviderShareManagePage', () => {
     pickUsageBreakdown('model');
     await waitFor(() => expect(screen.getAllByTestId('provider-usage-model').length).toBeGreaterThan(0));
     expect(screen.getByTestId('provider-usage-summary')).toBeTruthy();
-    // 只有一台：没有组内电脑的筛选与「按电脑」。
     expect(screen.queryByRole('combobox', { name: 'providerGroup.usage.filter.computerAria' })).toBeNull();
     expect(screen.queryByTestId('provider-usage-computer')).toBeNull();
     expect(screen.getAllByTestId('provider-usage-model').map((row) => row.textContent)).toEqual(
@@ -802,7 +743,6 @@ describe('ProviderShareManagePage', () => {
     expect(rows[0]!.textContent).not.toMatch(/\d(\.\d)?[kM]/);
   });
 
-  // 那台电脑还没更新、不认识按天明细：退回所有时间的合计，时间固定为所有时间，不显示两张图。
   it('falls back to all-time totals when the provider computer has not been updated', async () => {
     const legacyOwn = ownUsage();
     legacyOwn.local!.models[0]!.cacheReadTokens = 100_000;
@@ -828,13 +768,10 @@ describe('ProviderShareManagePage', () => {
       request: { action: 'manage-share', command: { action: 'own-usage', providerId: 'xd', range: 'all' } },
     }));
     expect(await screen.findByText(/providerGroup\.usage\.legacyNote/)).toBeTruthy();
-    // 旧回包已经带了 cache：不需要更新协议就能在展示时计入，输入分项与金额不变。
     await waitFor(() => expect(usageRowText(0)).toContain('172.0k'));
     expect(usageRowText(0)).toContain('$3.75');
-    // 分享的人所有时间的合计来自 owned。
     expect(usageRowText(1)).toContain('3.6M');
     expect(usageRowText(1)).toContain('$31.20');
-    // 选不了时间：不摆出时间范围与日期。
     expect(screen.queryByRole('combobox', { name: 'usageHistory.range.ariaLabel' })).toBeNull();
     expect(screen.queryByLabelText('usageHistory.range.date')).toBeNull();
     expect(screen.queryByText('usageHistory.daily.title')).toBeNull();
@@ -854,13 +791,6 @@ describe('ProviderShareManagePage', () => {
     expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
   });
 
-  // 转分享(provider-sharing.md §4.3)：成员想经自己的供应商组把这里的供应商转给别人用，主人逐人处理。
-  /* PR #6445 discussion_r4313147989：待处理转分享投影曾丢失成员备注。
-   * 生产入口：真实管理页面；观察申请说明、用量提示与同意后的 toast。
-   * 原覆盖只传没有备注的成员。最小输入：Lizi 的备注为 Alice，并有一个 pending 请求。
-   * tier: unit；扩展既有本机/跨电脑转分享 fixture，保留无备注回退验证。
-   * 单文件实测 10.64 秒：导入 4.87 秒、31 个用例 4.88 秒；复用既有完整页面 fixture，未新增测试文件。
-   */
   it.each([
     { deviceId: undefined, note: undefined },
     { deviceId: undefined, note: 'Alice' },
@@ -917,7 +847,6 @@ describe('ProviderShareManagePage', () => {
       `providerShare.manage.reshare.toastApproved:${JSON.stringify({ name: 'Carol', owner: ownerName, provider: 'Cindy AI' })}`,
     ));
 
-    // 处理过的人列在这个成员那一行下方：已同意的可撤回，拒绝的可改为同意。
     await findMemberRow();
     const extra = document.querySelector('[data-usage-party-extra="member:mem-1"]') as HTMLElement;
     const decided = within(extra).getAllByTestId('provider-share-reshare-item');
@@ -1033,7 +962,6 @@ describe('ProviderShareManagePage', () => {
   });
 });
 
-/* 可见性保存要到供应商所在电脑；旧读不能覆盖刚写成功的开关。tier: unit。 */
 describe('share visibility switches', () => {
   it('saves through remote management without changing the control computer', async () => {
     const remote = vi.spyOn(window.electronAPI.providerGroup, 'command').mockImplementation(async (raw) => {

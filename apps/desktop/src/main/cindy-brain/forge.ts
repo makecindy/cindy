@@ -4,21 +4,6 @@ import interactiveExampleManifest from '../../../resources/system-skills/cindy-p
 import interactiveExampleMain from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/main.js?raw';
 import interactiveExampleHtml from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/ui/page.html?raw';
 import { PLUGIN_UI_MIN_CINDY_VERSION, compareCindyVersions, pluginHasToolUi } from '@cindy/plugin-protocol';
-/**
- * forge.ts — 意识锻造(agent 帮用户做意识的主机真身,2026-07-11 Lizi 定案)。
- *
- * 两件事,全部纯 Node(零 Electron 依赖,单测直喂目录,规则 14):
- * - FORGE_GUIDE:兼容导出内置 cindy-plugin-creator Skill 的编写手册,
- *   ghost_forge_guide 与 Skill 读取同一份随主机发布的文档;
- * - packGhostDir:源码目录 → 校验(与装入同一套 validateGhostManifest)→
- *   打包 .cindy 到源码目录自身(id-version.cindy,同名覆盖;shouldSkip 跳过
- *   *.cindy 防套娃),并同时返回内存里的 `buf`。作者副本给人拿走;安装链路
- *   必须用 `buf` 直写 Host staging,不能从源码目录回读。打包与发布编排由
- *   调用方(mcp-integrations 接线)处理,本文件不碰 UI。
- *
- * 安全边界:agent 能写意识源码(它本来就有文件工具),但打包与装入都必须过
- * 同一套清单/真实包校验；首装与权限变多的更新还要用户在任务里确认(ghostInstallConsent.ts)。
- */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,7 +20,7 @@ import {
 } from '@cindy/plugin-protocol';
 
 import {
-  GHOST_ICON_MAX_BYTES,
+  GHOST_ICON_PORTABLE_MAX_BYTES,
   GHOST_INSTALL_MANIFEST_MAX_BYTES,
   GHOST_MANUAL_ENTRY_FILE,
   GHOST_MANUAL_MD_MAX_BYTES,
@@ -65,15 +50,8 @@ import { isPathInsideDir } from './dirDeposit.js';
 import { brokerRedirectPortDeclarationIssue } from './ghostBrokerRedirectPort.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 
-/**
- * `fs.promises.realpath` 没有 native 变体,promisify 一次(scaffold/pack 的受管根
- * 与 workdir 门都靠它拿到规范路径再比对)。
- */
 const realpathNative = promisify(fs.realpath.native);
 
-/**
- * 解析已存在祖先的真身、保留尚不存在的尾段,让受管根在首次落盘前就可比对。
- */
 async function resolveThroughExistingAncestor(inputPath: string): Promise<string> {
   let cursor = path.resolve(inputPath);
   const tail: string[] = [];
@@ -91,13 +69,6 @@ async function resolveThroughExistingAncestor(inputPath: string): Promise<string
   }
 }
 
-/**
- * 逐段确认一个已存在目录路径没有 symlink / junction 祖先。
- *
- * 不能用 `realpath(path) === path` 判断：Windows 的 8.3 短路径会被 realpath
- * 展开成长路径，二者文本不同但每一段仍都是普通目录。逐段 lstat 才能既放行
- * 这种合法别名，又继续拒绝真正的 reparse-point 祖先。
- */
 async function pathHasLinkSegment(inputPath: string): Promise<boolean> {
   const resolved = path.resolve(inputPath);
   const root = path.parse(resolved).root;
@@ -107,9 +78,6 @@ async function pathHasLinkSegment(inputPath: string): Promise<boolean> {
     current = path.join(current, segment);
     const stat = await fs.promises.lstat(current);
     if (!stat.isSymbolicLink()) continue;
-    // macOS exposes os.tmpdir() under `/var` while realpath resolves it to
-    // `/private/var`. This system alias is safe; links created below the temp
-    // root remain rejected by the ordinary segment check.
     const tempRoot = path.resolve(os.tmpdir());
     const targetRel = path.relative(tempRoot, resolved);
     if (targetRel.startsWith(`..${path.sep}`) || path.isAbsolute(targetRel)) return true;
@@ -132,17 +100,6 @@ async function pathHasLinkSegment(inputPath: string): Promise<boolean> {
   return false;
 }
 
-/**
- * 与 GhostManager 装入侧同一量级的上限(打包侧提前拦,fail fast)。
- *
- * node 档三个上限**直接引用协议常量**,不再手抄数字:同一份 `.cindy` 之后会被
- * plugin-server 的成员发布链路按这三个值权威校验(`docs/plugin-server.md`
- * 「企业成员上传」),打包侧放行、发布侧拒收是最难排查的一类不一致。basic 档
- * 是 Forge 自己的产品判断(小包更快更稳),与发布上限无关,保持本地常量。
- *
- * ZIP 条目口径:协议与服务端数的是**所有 ZIP entry**,Forge 数的是**文件**。
- * 两者相等的前提是包里不含自动补出的目录 entry —— 见下面 `createFolders: false`。
- */
 const MAX_BASIC_FILES = 256;
 const MAX_NODE_FILES = PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES;
 const MAX_BASIC_TOTAL_BYTES = 32 * 1024 * 1024;
@@ -150,25 +107,13 @@ const MAX_NODE_TOTAL_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES;
 const MAX_BASIC_CINDY_BYTES = 8 * 1024 * 1024;
 const MAX_NODE_CINDY_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
 
-/**
- * JSZip 默认 `createFolders: true`,会为 `a/b/c.txt` 自动补出 `a/` 与 `a/b/`
- * 两个目录 entry。Forge 只数文件,plugin-server 数所有 entry,于是「2 个文件」
- * 在服务端是「4 个 entry」——带目录层级的包逼近上限时会被发布侧拒掉,而打包侧
- * 看不出任何问题。
- *
- * 关掉它让两侧口径按构造相等,而不是让 Forge 去模仿 JSZip 的补目录算法。
- * 装入侧不依赖目录 entry:`GhostManager` 解包时对 `entry.dir` 一律 `mkdir` 后
- * `continue`,而写文件那条分支本来就会 `mkdir(path.dirname(dest))`,目录照样建得出来。
- * 空目录两种设置下都不进包(Forge 只收集普通文件),所以也不存在丢空目录的问题。
- */
 const ZIP_FILE_OPTIONS = { createFolders: false } as const;
 const FORGE_AI_ICON_PATH = 'assets/icon.png';
 
-/** 打包时跳过的目录/文件(源码目录里的开发残留,不属于意识本体)。 */
 function shouldSkip(name: string): boolean {
-  if (name.startsWith('.')) return true; // .git / .DS_Store / .disabled 等
+  if (name.startsWith('.')) return true;
   if (name.toLowerCase() === 'node_modules') return true;
-  if (name.toLowerCase().endsWith('.cindy')) return true; // 上次打包产物,防套娃
+  if (name.toLowerCase().endsWith('.cindy')) return true;
   return false;
 }
 
@@ -182,14 +127,12 @@ export type ForgePackResult =
         | 'ENTRY_MISSING'
         | 'TOO_LARGE'
         | 'INTERNAL'
-        // Forge 打包出口的会话 workdir 门 + 受管根禁区(C-4 + #7)。
         | 'SOURCE_OUTSIDE_WORKDIR'
         | 'SOURCE_IS_INSTALLED_PLUGIN'
         | 'PERMISSION_DENIED';
       message: string;
     };
 
-/** 对话制作插件时可直接生成的四种安全起步模板。 */
 export const FORGE_SCAFFOLD_TEMPLATES = [
   'plain',
   'agent-action',
@@ -222,10 +165,6 @@ interface ForgeScaffoldInput {
   minCindyVersion: string;
 }
 
-/**
- * scaffold 落盘能力(C-4):实际写盘委托给隔离的稳定父目录写入器(main 侧
- * forgeScaffoldCapability/worker),forge.ts 只做校验与内容生成,不直接碰盘。
- */
 export interface ForgeScaffoldWriteRequest {
   parentDir: string;
   targetName: string;
@@ -256,13 +195,11 @@ type ForgeOutsideGrantOptions = {
 function staleForgeGrant(
   options?: ForgeOutsideGrantOptions,
 ): { ok: false; errorCode: 'PERMISSION_DENIED'; message: string } | null {
-  // Live authority also guards in-workdir writes after async preparation.
   if (!options?.isCurrent && (!options?.allowOutsideWorkdir || !options.authorizedDir)) return null;
   if (options.isCurrent?.() === true) return null;
   return { ok: false, errorCode: 'PERMISSION_DENIED', message: FORGE_OUTSIDE_GRANT_STALE_MESSAGE };
 }
 
-/** 生成插件清单；先走正式校验，再允许任何文件落盘。 */
 function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   const common = {
     schemaVersion: 3,
@@ -345,7 +282,6 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   };
 }
 
-/** 最小浏览器沙箱插件的 main.js。 */
 function plainMainSource(): string {
   return `cindy.onHostMessage(async function (msg) {
   if (msg.type !== 'tool-call' || msg.tool !== 'hello') return;
@@ -359,7 +295,6 @@ function plainMainSource(): string {
 `;
 }
 
-/** 带交互卡片和真实用户点击票的 Agent 模板。 */
 function agentActionMainSource(): string {
   return `cindy.onHostMessage(async function (msg) {
   if (msg.type === 'tool-call' && msg.tool === 'show_agent_actions') {
@@ -415,7 +350,6 @@ function agentActionMainSource(): string {
 `;
 }
 
-/** 普通 JSON-RPC Node 服务的 main.js。 */
 function nodeJsonRpcMainSource(): string {
   return `cindy.onHostMessage(async function (msg) {
   if (msg.type !== 'tool-call' || msg.tool !== 'node_echo') return;
@@ -438,7 +372,6 @@ function nodeJsonRpcMainSource(): string {
 `;
 }
 
-/** 普通 JSON-RPC Node 服务的零依赖 worker。 */
 function nodeJsonRpcWorkerSource(): string {
   return `const readline = require('node:readline');
 
@@ -463,7 +396,6 @@ readline.createInterface({ input: process.stdin }).on('line', function (line) {
 `;
 }
 
-/** stdio MCP 模板的 main.js。 */
 function nodeMcpMainSource(): string {
   return `cindy.onHostMessage(async function (msg) {
   if (msg.type !== 'tool-call' || msg.tool !== 'echo_via_mcp') return;
@@ -486,7 +418,6 @@ function nodeMcpMainSource(): string {
 `;
 }
 
-/** stdio MCP 的最小零依赖 worker，含 initialize / tools/list / tools/call。 */
 function nodeMcpWorkerSource(): string {
   return `const readline = require('node:readline');
 
@@ -540,7 +471,6 @@ readline.createInterface({ input: process.stdin }).on('line', function (line) {
 `;
 }
 
-/** 按模板产出相对路径到源码内容的完整映射。 */
 function scaffoldFiles(input: ForgeScaffoldInput): Record<string, string | Buffer> {
   const manifest = scaffoldManifest(input);
   if (input.withUi) {
@@ -572,17 +502,10 @@ function scaffoldFiles(input: ForgeScaffoldInput): Record<string, string | Buffe
   return files;
 }
 
-/** 判断 Node 文件错误码，不用平台相关的错误文案做分支。 */
 function hasFsErrorCode(err: unknown, code: string): boolean {
   return Boolean(err && typeof err === 'object' && 'code' in err && err.code === code);
 }
 
-/**
- * 创建一份不覆盖任何现有内容的插件源码骨架。
- *
- * 文件先写进同目录临时文件夹，全部成功后再一次 rename 到目标；目标已经
- * 存在时直接拒绝，因此并发调用也不会把用户原文件覆盖一半。
- */
 export async function scaffoldGhostDir(
   input: ForgeScaffoldInput,
   options?: {
@@ -617,9 +540,6 @@ export async function scaffoldGhostDir(
       message: '没有会话工作目录,无法确定骨架输出位置',
     };
   }
-  // 字面 startsWith 不设防软链:工作目录里若有 out -> /tmp/out 之类的软链祖先,
-  // 字面在内、实际在外。两边都按 realpath 对账——目标还不存在,就取「已存在的最深
-  // 祖先」的真身再拼回剩余段(与打包侧受管根解析共用 resolveThroughExistingAncestor)。
   let realWorkdir: string;
   try {
     realWorkdir = await realpathNative(path.resolve(workdir));
@@ -666,9 +586,6 @@ export async function scaffoldGhostDir(
         message: err instanceof Error ? err.message : String(err),
       };
     }
-    // 与打包侧同形的双向判定:骨架目标既不能落进受管根(已装插件 / 状态根 / seed 根),
-    // 也不能是它们的祖先。祖先方向此处是纵深防御(该目录必已存在,最终 rename 会
-    // TARGET_EXISTS 拒掉),但判定不散落、两半都覆盖,才不会靠读者去推断下游语义。
     if (
       isPathInsideDir(resolvedForbiddenRoot, realTarget) ||
       isPathInsideDir(realTarget, resolvedForbiddenRoot)
@@ -787,7 +704,6 @@ export async function scaffoldGhostDir(
     };
   }
 
-  // 实际落盘委托给隔离的稳定父目录写入器(C-4):forge.ts 只生成内容,不直接写盘。
   if (!options?.writeScaffold) {
     return {
       ok: false,
@@ -825,29 +741,11 @@ export async function scaffoldGhostDir(
   };
 }
 
-/**
- * 打包核心:校验 + 收集 + 生成 zip buffer,不写盘。packGhostDir(产物进源码目录)
- * 与 packGhostDirToFile(产物去调用方指定路径,自定义市场安装管道用)共用,
- * 保证两条路径的校验与打包规则永远一致。
- */
 async function buildGhostPackage(
   dir: string,
-  /**
-   * 调用方**已经校验过**的规范根(realpath 产物)。传入时,这里会核对自己解析出的
-   * realpath 仍等于它,不等即拒。
-   *
-   * 为什么必须由调用方给:光靠"我自己 realpath 一次、再拿它当 containWithin 的锚点"
-   * 是**自我参照**——插件目录或其父目录在调用方校验之后、这里解析之前被换成指向
-   * 目录外的符号链接时,解析结果就是那个外部目录,以它为锚点的一切包含性判定自然
-   * 全部通过,外部 payload 会被打包进去(外部目录只要留着同样的 ghost.json,清单
-   * 对账也发现不了)。锚点必须来自上游的既有结论,不能在下游重新发明。
-   */
   expectedRealDir?: string,
-  options?: { iconPng?: Buffer },
+  options?: { authoring: true; iconPng?: Buffer },
 ): Promise<
-  // manifestRaw = 校验前的原始清单对象。作者期严格校验(见 firstGhostAuthoringIssue)
-  // 需要它来看见「作者写了但被校验器按未登记字段忽略掉」的内容——校验后的
-  // manifest 里那些字段已经不见了,只看它无从判断。
   | { ok: true; buf: Buffer; manifest: GhostManifest; manifestRaw: Record<string, unknown> }
   | Exclude<ForgePackResult, { ok: true }>
 > {
@@ -861,8 +759,6 @@ async function buildGhostPackage(
     if (!stat.isDirectory()) {
       return { ok: false, errorCode: 'DIR_NOT_FOUND', message: `不是目录:${dir}` };
     }
-    // 后续所有读取都以 realpath 根做 containWithin 复核:O_NOFOLLOW 只管最后
-    // 一个路径分量,校验后中间目录被换成根外链接的窗口靠它堵。
     const realDir = await fs.promises.realpath(dir);
     if (expectedRealDir !== undefined && realDir !== expectedRealDir) {
       return {
@@ -872,14 +768,6 @@ async function buildGhostPackage(
       };
     }
 
-    // 1) 清单先行:与装入侧同一套校验,错在打包期就报清楚。
-    // 读到的**原始字节**要留作不可变快照:后面生成 zip 时逐文件重新读盘,若
-    // ghost.json 在"这里校验"与"写入 zip"之间被并发改写(保 id/version、加权限
-    // 声明),返回的 manifest 与包里那份就会分叉——安装侧校验的是旧清单，
-    // 装进去的却是改过的包。快照写入让"校验的 = 返回的 = 包里的"三者恒等。
-    // 与市场发现/安装层同一把闸(单句柄限量读,拒符号链接):打包输入目录是
-    // 用户可写的活目录,按路径无界 readFile 会跟随链接读到目录外、或被超大
-    // 文件耗尽内存。快照字节也必须出自这把闸,不能再按路径重读。
     let manifestRaw: unknown;
     let manifestBytes: Buffer;
     let manifestUnixPermissions: number;
@@ -908,20 +796,15 @@ async function buildGhostPackage(
     }
     const iconPng = options?.iconPng;
     if (iconPng !== undefined) {
-      if (iconPng.byteLength === 0 || iconPng.byteLength > GHOST_ICON_MAX_BYTES) {
+      if (iconPng.byteLength === 0 || iconPng.byteLength > GHOST_ICON_PORTABLE_MAX_BYTES) {
         return {
           ok: false,
           errorCode: 'TOO_LARGE',
-          message: `AI 图标体积必须在 1–${GHOST_ICON_MAX_BYTES} 字节之间`,
+          message: `AI 图标体积必须在 1–${GHOST_ICON_PORTABLE_MAX_BYTES} 字节之间`,
         };
       }
-      // 无效清单先交给正式 validator，避免 overlay 把 null/数组等输入改造成
-      // 另一种形状、掩盖原始 MANIFEST_INVALID。只有普通对象才写入快照。
       if (typeof manifestRaw === 'object' && manifestRaw !== null && !Array.isArray(manifestRaw)) {
-        // icon_source 是打包期 overlay：源码保留原图标或缺省状态，只有用户
-        // 确认生成成功的这一包替换图标。清单快照也同步指向固定安全路径。
         manifestRaw = { ...manifestRaw, icon: FORGE_AI_ICON_PATH };
-        // 采用紧凑 JSON，避免仅为 overlay 重排空白就把清单推过安装侧上限。
         manifestBytes = Buffer.from(`${JSON.stringify(manifestRaw)}\n`, 'utf-8');
       }
     }
@@ -956,8 +839,6 @@ async function buildGhostPackage(
         (compareCindyVersions(manifest.minCindyVersion, PLUGIN_UI_MIN_CINDY_VERSION) ?? -1) < 0))
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面要求 minCindyVersion >= ${PLUGIN_UI_MIN_CINDY_VERSION}` };
 
-    // 2) locale 资源必须真实、可解析且提供的条目合法(缺译回退原文,不拒)。
-    // 与装入侧使用同一 validator，避免 Forge 能打包、安装却被拒的契约漂移。
     const localeValidation = validateGhostLocaleResourcesInDirectory(dir, manifest);
     if (!localeValidation.ok) {
       return {
@@ -967,7 +848,6 @@ async function buildGhostPackage(
       };
     }
 
-    // 3) 清单声明的入口文件必须真实在场(打包期拦,别等装入后沙箱 404)。
     const uiFiles = new Set((getPluginToolUi(manifest)?.resources ?? []).map(resource => resource.file));
     const mustExist: string[] = [...uiFiles];
     if (manifest.entry) mustExist.push(manifest.entry);
@@ -982,32 +862,41 @@ async function buildGhostPackage(
     if (iconPng === undefined && manifest.icon) mustExist.push(manifest.icon);
     for (const rel of mustExist) {
       try {
-        // lstat 与收集侧(walk 的 Dirent)同一语义:声明的入口若是符号链接,
-        // stat 会判"在场"而 walk 不收集它,装出的包缺入口、运行期才 404。
         const st = await fs.promises.lstat(path.join(dir, rel));
         if (!st.isFile()) throw new Error('not a file');
         if (uiFiles.has(rel) && st.size > MCP_APPS_MAX_BYTES) {
           return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面 ${rel} 超过 ${MCP_APPS_MAX_BYTES} 字节上限` };
+        }
+        if (options?.authoring && iconPng === undefined && manifest.icon === rel) {
+          if (st.size <= 0) {
+            return {
+              ok: false,
+              errorCode: 'MANIFEST_INVALID',
+              message: `图标 ${rel} 不能为空文件`,
+            };
+          }
+          if (st.size > GHOST_ICON_PORTABLE_MAX_BYTES) {
+            return {
+              ok: false,
+              errorCode: 'TOO_LARGE',
+              message: `图标 ${rel} 体积 ${st.size} 字节超过跨端上限(${GHOST_ICON_PORTABLE_MAX_BYTES} 字节 / 180 KiB，超限图标在旧版手机端会回退为默认图标)，请压缩或缩放至 256×256–512×512 PNG/WebP 后重试`,
+            };
+          }
         }
       } catch {
         return { ok: false, errorCode: 'ENTRY_MISSING', message: `清单声明的文件不存在:${rel}` };
       }
     }
 
-    // 3.4) 详细介绍:声明的 Markdown 与正文引用的包内图片在场且不超限,
-    // 与详情页读取同一套上限(读取侧超限只静默跳过,作者在这里得到明确原因)。
     const readmeProblem = await checkGhostReadmeForPack(dir, manifest);
     if (readmeProblem) {
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: readmeProblem };
     }
 
-    // 3.5) skill 能力:SKILL.md frontmatter 与清单声明必须逐字一致。与装入侧
-    // (GhostManager.parse)共用同一裁判,避免"Forge 能打包、安装被拒"的漂移。
     for (const item of manifest.skill?.items ?? []) {
       const skillMdPath = path.join(dir, ...item.dir.split('/'), 'SKILL.md');
       let content: string;
       try {
-        // 同一把单句柄限量闸:超限在读之前拒,符号链接不放行。
         const bytes = await readBoundedFileNoFollow(skillMdPath, GHOST_SKILL_MD_MAX_BYTES, {
           containWithin: realDir,
         });
@@ -1036,10 +925,6 @@ async function buildGhostPackage(
       }
     }
 
-    // 3.6) manual:每个声明单元必须以 MANUAL.md 为入口，目录内只允许普通
-    // Markdown 文件；逐文件限量、严格 UTF-8，并拒绝并发截短与二进制内容。
-    // 缓存本次校验过的字节，生成 zip 时直接使用同一份快照，避免“预检一份、
-    // 入包时又读到另一份”的竞态。嵌套单元共享缓存，同一物理文件只校验一次。
     const manualFileSnapshots = new Map<string, { bytes: Buffer; unixPermissions: number }>();
     for (const item of manifest.manual?.items ?? []) {
       const unitRoot = path.join(dir, ...item.dir.split('/'));
@@ -1151,15 +1036,6 @@ async function buildGhostPackage(
       if (manualError) return manualError;
     }
 
-    // 4) 收集文件(递归,跳过开发残留),数量/体积设限。
-    // 分类一律走 lstat(不信 readdir Dirent 的类型位——libuv 对 junction 的类型位
-    // 跨平台不稳),按我们分支的加固语义处理:
-    //  - 目录:进递归前按 realpath 复核仍在规范源码根内。目录可能在"分类"与
-    //    "递归"之间被换成指向根外/受管根的 junction(TOCTOU);realpath 越界即拒
-    //    (SOURCE_OUTSIDE_WORKDIR),避免把根外字节递归卷进 .cindy。
-    //  - 符号链接:清单声明的入口是链接 → ENTRY_MISSING(装入侧会缺入口 404,
-    //    打包期就拦);非声明的链接 → 跳过,不穿透、不把目标字节打进包。
-    //  - 普通文件:收集(字节读取仍在下面按 realDir containWithin 现读)。
     const files: Array<{ rel: string; abs: string }> = [];
     let totalBytes = 0;
     const maxFiles = manifest.node ? MAX_NODE_FILES : MAX_BASIC_FILES;
@@ -1188,7 +1064,6 @@ async function buildGhostPackage(
         try {
           st = await fs.promises.lstat(abs);
         } catch {
-          // 分类时条目已消失(并发删除):声明入口 → ENTRY_MISSING,其它跳过。
           if (requiredPackPaths.has(foldedRel)) {
             return {
               ok: false,
@@ -1209,8 +1084,6 @@ async function buildGhostPackage(
           continue;
         }
         if (st.isDirectory()) {
-          // 进递归前按 realpath 复核:分类与递归之间目录可能被换成指向根外的
-          // junction。realpath 越出规范源码根即拒,不把根外字节卷进包。
           let realCur: string;
           try {
             realCur = await realpathNative(abs);
@@ -1228,9 +1101,6 @@ async function buildGhostPackage(
           if (bad) return bad;
         } else if (st.isFile()) {
           files.push({ rel, abs });
-          // 体积预算用 stat(而非 lstat.size):这是"walk 期预估"值,真正的
-          // 权威边界在下面 zip 步按剩余预算 containWithin 现读时强制(文件可能在
-          // walk 与读取之间被并发撑大)。分类归 lstat,预算归 stat,各司其职。
           totalBytes += (await fs.promises.stat(abs)).size;
           if (files.length > maxFiles) {
             return { ok: false, errorCode: 'TOO_LARGE', message: `文件过多(上限 ${maxFiles} 个)` };
@@ -1243,7 +1113,6 @@ async function buildGhostPackage(
             };
           }
         } else if (requiredPackPaths.has(foldedRel)) {
-          // 声明入口是块/字符设备、FIFO 等非常规条目 → 视为缺失。
           return {
             ok: false,
             errorCode: 'ENTRY_MISSING',
@@ -1283,10 +1152,6 @@ async function buildGhostPackage(
         };
       }
     }
-    // AI icon overlay changes both the manifest snapshot and the icon bytes. A
-    // source tree carrying a publisher/reviewer signature cannot be modified
-    // here without re-signing, so let the host fall back to the original icon
-    // package instead of producing a package that installation must reject.
     const signatureEntry = files.find((file) => file.rel === GHOST_SIGNATURE_FILE);
     if (iconPng !== undefined && signatureEntry) {
       return {
@@ -1319,14 +1184,7 @@ async function buildGhostPackage(
       return { ok: false, errorCode: 'TOO_LARGE', message: `文件过多(上限 ${maxFiles} 个)` };
     }
 
-    // 5) 生成 zip buffer。文件收集在此之前完成 + shouldSkip 跳过 *.cindy,
-    // 产物自身不会进包;写盘位置由调用方决定(packGhostDir 进源码目录,
-    // packGhostDirToFile 进调用方指定路径)。
     const zip = new JSZip();
-    // 身份卡用第 1 步的不可变快照,其余文件走同一把单句柄限量闸现读:walk 里
-    // 的 stat 只是预算预估,文件可在 walk 与此处之间被换成超大文件或符号链接
-    // (网络共享/并发写)。真正的边界在读取时按**剩余总预算**强制执行,任何
-    // 文件被并发改动(换链接/删除/膨胀)都结构化拒绝,不把无界字节交给 JSZip。
     let packedBytes = 0;
     for (const f of files) {
       let content: Buffer;
@@ -1359,6 +1217,22 @@ async function buildGhostPackage(
         }
         content = read.bytes;
         unixPermissions = unixRegularFilePermissionsForArchive(read.stat.mode);
+        if (options?.authoring && iconPng === undefined && f.rel === manifest.icon) {
+          if (content.byteLength === 0) {
+            return {
+              ok: false,
+              errorCode: 'MANIFEST_INVALID',
+              message: `图标 ${f.rel} 不能为空文件`,
+            };
+          }
+          if (content.byteLength > GHOST_ICON_PORTABLE_MAX_BYTES) {
+            return {
+              ok: false,
+              errorCode: 'TOO_LARGE',
+              message: `图标 ${f.rel} 体积 ${content.byteLength} 字节超过跨端上限(${GHOST_ICON_PORTABLE_MAX_BYTES} 字节 / 180 KiB，超限图标在旧版手机端会回退为默认图标)，请压缩或缩放至 256×256–512×512 PNG/WebP 后重试`,
+            };
+          }
+        }
       }
       packedBytes += content.byteLength;
       if (packedBytes > maxTotalBytes) {
@@ -1412,37 +1286,17 @@ async function buildGhostPackage(
   }
 }
 
-/**
- * 校验 + 打包一个意识源码目录。产物写到源码目录自身(<id>-<version>.cindy,
- * 同名覆盖——同 id 同版本重打包语义上就是同一个包),用户在自己的意识目录里
- * 就能拿到成品;出错返回结构化分类,agent 按 message 修源码即可,不抛异常。
- */
 export async function packGhostDir(
   dir: string,
   options?: {
     sessionWorkdir?: string | null;
     forbiddenRootDirs?: readonly string[];
     iconPng?: Buffer;
-    /**
-     * Host already authorized this source via the session permission path
-     * (Full Access / auto-review / user confirm). Forbidden managed roots
-     * still apply. `authorizedDir` is the granted canonical identity and is
-     * required whenever `allowOutsideWorkdir` is true.
-     */
     allowOutsideWorkdir?: boolean;
     authorizedDir?: string;
-    /**
-     * Host grant generation captured at authorize time. Required whenever
-     * `allowOutsideWorkdir` is used with `authorizedDir`; rechecked after the
-     * long pack and immediately before the `.cindy` write.
-     */
     isCurrent?: () => boolean;
   },
 ): Promise<ForgePackResult> {
-  // Forge 打包出口专属安全门(C-4 + #7):source 默认必须在会话 workdir 内;Host 已按
-  // 当前会话权限放行后可带 allowOutsideWorkdir。受管根(已装插件 / 批准状态根 /
-  // seed 根)始终双向拒绝。算出的 realSourceDir 作为 buildGhostPackage 的
-  // expectedRealDir 上游锚点——正是它要求"由上游校验后传入"的那份。
   const workdir = options?.sessionWorkdir;
   if (!workdir) {
     return {
@@ -1485,9 +1339,6 @@ export async function packGhostDir(
   }
   for (const forbiddenRoot of options?.forbiddenRootDirs ?? []) {
     const resolvedForbiddenRoot = await resolveThroughExistingAncestor(forbiddenRoot);
-    // 双向:源目录落在受管根内要拒(拿已安装插件当源码),源目录是受管根祖先也要拒
-    //(递归打包会走进 cindy-brain / ghost-install-state / seed 根,把已装字节、批准
-    // receipt、技能快照打进 .cindy)。
     if (
       isPathInsideDir(resolvedForbiddenRoot, realSourceDir) ||
       isPathInsideDir(realSourceDir, resolvedForbiddenRoot)
@@ -1503,17 +1354,13 @@ export async function packGhostDir(
   const built = await buildGhostPackage(
     dir,
     realSourceDir,
-    options ? { iconPng: options.iconPng } : undefined,
+    { authoring: true, iconPng: options?.iconPng },
   );
   if (!built.ok) return built;
   const authoringIssue = firstGhostAuthoringIssue(built.manifestRaw);
   if (authoringIssue) {
     return { ok: false, errorCode: 'MANIFEST_INVALID', message: authoringIssue };
   }
-  // 产物跟源码住一起(2026-07 Lizi 定案:拿取直观);文件收集在写盘之前完成
-  // + shouldSkip 跳过 *.cindy,自身产物不会进包;同名覆盖。
-  // 落地到**规范源码目录**(realpath 产物)而非可能是符号链接/别名的入参 `dir`:
-  // 产物必须写进真实目录,别名只是通往它的一条路径。
   const cindyPath = path.join(
     realSourceDir,
     `${built.manifest.id}-${built.manifest.version}.cindy`,
@@ -1529,23 +1376,9 @@ export async function packGhostDir(
       message: `写入打包产物失败:${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  // 作者目录里的副本只给人手动拿走。安装链路必须用内存里的 `buf` 直写
-  // staging，绝不能从 cindyPath 回读——agent 能在确认前替换那份文件。
   return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf };
 }
 
-/**
- * **作者期严格校验**(只在 packGhostDir 这条打包出口上跑,不进任何安装路径)。
- *
- * 未读角标由顶层 `badge: true` 声明。真正会静默失败的是另一种:
- * 作者(或 agent)照着**早期示例**写成顶层 `notify: { badge: ... }` —— 那个字段
- * 从来没被登记过,校验器一律忽略,于是包打出来了、装进去了、运行期每次发 badge
- * 都被拒,作者却以为自己声明过(codex review)。
- *
- * 这里在打包期把它变成一条可行动的报错。放在 packGhostDir 而不是共用校验器或
- * packGhostDirToFile:后两者会作用到**已在用户机器上**的清单与自定义市场安装管道,
- * 给它们加新拒绝面就会踩存量红线;而作者正在打包的这一份没有存量问题。
- */
 function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {
   const notifyRaw = raw.notify;
   if (
@@ -1559,14 +1392,6 @@ function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {
   return null;
 }
 
-/**
- * 打包到调用方指定的绝对路径。自定义市场安装管道用:市场克隆缓存是只读事实,
- * 产物落到临时目录,装完即删。校验与打包规则与 packGhostDir 完全一致。
- *
- * `expectedRealDir` **必填**:这条路径的输入来自用户可写的市场目录,打包器不能
- * 自己 realpath 一次就当锚点(自我参照,见 buildGhostPackage 的说明)。做成必填
- * 而不是可选,是为了让新调用方无法跳过——签名逼着它交出上游已经校验过的规范根。
- */
 export async function packGhostDirToFile(
   dir: string,
   destPath: string,
@@ -1575,7 +1400,6 @@ export async function packGhostDirToFile(
   const built = await buildGhostPackage(dir, expectedRealDir);
   if (!built.ok) return built;
   try {
-    // 0o600:临时包可能落在共享 /tmp,不给同机其它用户读权限。
     await fs.promises.writeFile(destPath, built.buf, { flag: 'wx', mode: 0o600 });
   } catch (err) {
     return {
@@ -1587,5 +1411,4 @@ export async function packGhostDirToFile(
   return { ok: true, cindyPath: destPath, manifest: built.manifest, buf: built.buf };
 }
 
-// Keep the existing tool/test export while the built-in Skill owns the documentation.
 export { FORGE_GUIDE, FORGE_PAGE_MANUAL } from './forgeGuide.js';

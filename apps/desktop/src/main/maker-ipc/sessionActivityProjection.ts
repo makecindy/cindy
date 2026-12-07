@@ -17,14 +17,12 @@ export type { SessionActivityReaderDeps } from './sessionActivityReader.js';
 type ProvisioningLookup = (sessionId: string) => WorktreeProvisioningSnapshot | null;
 let provisioningSnapshotLookup: ProvisioningLookup | null = null;
 
-/** Desktop and Node Host supply their owner-scoped worktree service at startup. */
 export function setSessionActivityProvisioningLookup(lookup: ProvisioningLookup | null): void {
   provisioningSnapshotLookup = lookup;
 }
 
 let hasPendingWorkerPermission: ((sessionId: string) => boolean) | null = null;
 
-/** Desktop owns this confirmation independently of the Lead's current Agent turn. */
 export function setSessionActivityWorkerPermissionLookup(lookup: typeof hasPendingWorkerPermission): void {
   hasPendingWorkerPermission = lookup;
 }
@@ -32,6 +30,7 @@ export function setSessionActivityWorkerPermissionLookup(lookup: typeof hasPendi
 export interface PersistedSidebarActivityFacts extends PersistedSessionActivityFacts {
   source: SessionSource;
   remoteHostId: string | null;
+  hiddenAt: number | null;
   scheduleUnread?: 'error' | 'done' | null;
 }
 
@@ -46,17 +45,12 @@ const readDefaultSessionActivity = createSessionActivityReader({
   getLatestTerminal: readLatestSessionTerminal,
 });
 
-/** Main-owned canonical activity read shared by UI-backed state and MCP probes. */
 export function readCanonicalSessionActivity(
   sessionId: string,
 ): Promise<SessionActivitySnapshot> {
   return readDefaultSessionActivity(sessionId);
 }
 
-/**
- * Batch read for list views: one live projection pass, with persisted facts
- * supplied by the caller's own query, so each session does not rebuild the live list.
- */
 export function createCanonicalSessionRightStatusBatchReader(
   persisted: ReadonlyMap<string, PersistedSidebarActivityFacts>,
   db: DbClient['drizzle'],
@@ -78,10 +72,10 @@ export function createCanonicalSessionRightStatusBatchReader(
       activeTurnStartedAt: row.startedAt,
       lastTurnEndedAt: row.endedAt,
       clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
-    });
+      hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
+    }, id);
     let error = interrupted !== null || row.scheduleUnread === 'error' || provisioning === 'failed';
     if (!error && row.status === 'active') {
-      // The native sidebar keeps an unresolved error visible even when the session has live activity.
       errorTailIds ??= readSidebarErrorTailIds(db, [...persisted]
         .filter(([, facts]) => facts.status === 'active' && facts.scheduleUnread !== 'error'
           && DESKTOP_TASK_LIST_SESSION_SOURCES.includes(facts.source))

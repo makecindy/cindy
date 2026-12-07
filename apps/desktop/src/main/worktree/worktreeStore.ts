@@ -1,11 +1,11 @@
-/** Node-safe profile JSON binding of the shared Worktree registry. */
-
 import path from 'node:path';
 
+import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import {
   configureWorktreeStorePorts,
+  normalizeWorktreeRegistry,
   type SafeDirectoryCleanupStoreBackend,
   type WorktreesStoreBackend,
 } from './worktreeStoreCore.js';
@@ -15,13 +15,15 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Synchronous atomic JSON, matching the store API used by the registry locks. */
 class ProfileJsonStore {
-  constructor(private readonly file: string, private readonly clearInvalidConfig: boolean) {}
+  constructor(
+    private readonly file: string,
+    private readonly clearInvalidConfig: boolean,
+    private readonly options: { repairReads?: boolean } = {},
+  ) {}
 
   private read(): Record<string, unknown> {
-    // Also restores a .bak left by an interrupted Windows replacement.
-    const text = readAtomicFileSync(this.file);
+    const text = readAtomicFileSync(this.file, { repair: this.options.repairReads !== false });
     if (text === null) return {};
     try {
       const value: unknown = JSON.parse(text);
@@ -41,7 +43,6 @@ class ProfileJsonStore {
   protected setValue(key: string, value: unknown): void {
     const current = this.read();
     current[key] = value;
-    // Shared helper: retries transient Windows locks and never drops the previous file.
     atomicWriteFileSync(this.file, `${JSON.stringify(current, null, 2)}\n`);
   }
 }
@@ -91,15 +92,24 @@ function getCleanupStore(): SafeDirectoryCleanupStoreBackend {
   return cleanup;
 }
 
-configureWorktreeStorePorts({ getStore, getCleanupStore });
+configureWorktreeStorePorts({
+  getStore,
+  getCleanupStore,
+  getOwnerStamp: () => getActiveDataOwnerPushStamp(),
+});
 
-/** Existing Desktop test hook; production uses the profile-root JSON file. */
+export function readWorktreesForRead(profileDir: string): WorktreeMeta[] {
+  const reader = new JsonWorktreesStore(path.join(profileDir, 'worktrees.json'), false, { repairReads: false });
+  return Object.values(normalizeWorktreeRegistry(reader.get('worktrees', {})));
+}
+
 export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
   storeOverride = store;
 }
 
 export {
   addPendingSafeDirectoryCleanups,
+  captureOwnerStamp,
   del,
   get,
   getAll,

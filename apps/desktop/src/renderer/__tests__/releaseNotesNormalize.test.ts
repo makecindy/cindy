@@ -1,9 +1,3 @@
-/**
- * release-notes 归一化单测(更新公告 topic 格式 v2)。
- * 守住:legacy 作者分组 payload 展开为 flat items 且 topics 为空数组;
- * v2 payload 的 topics/intro 透传、缺 sections 不炸;畸形 topic 条目被丢弃
- * 而不是让弹窗崩溃。模块级缓存:每个用例 vi.resetModules() + 动态 import。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 beforeEach(() => {
@@ -262,13 +256,13 @@ describe('release-notes normalization', () => {
       date: '2026-07-31',
       contributors: ['A', 42, null],
       sections: [
-        { title: 'Bug Fixes' }, // 缺 items
-        { items: [{ name: 'X', list: ['x'] }] }, // 缺 title
+        { title: 'Bug Fixes' },
+        { items: [{ name: 'X', list: ['x'] }] },
         {
           title: 'New Features',
           items: [
             { name: 'A', list: ['正常条目', 7, null] },
-            { name: 'B' }, // 缺 list
+            { name: 'B' },
             'not-a-group',
           ],
         },
@@ -291,7 +285,6 @@ describe('release-notes normalization', () => {
     });
     const mod = await import('@/release-notes');
     expect(await mod.fetchReleaseNotes('0.1.20')).toBeNull();
-    // 不缓存失败结果:同版本再次调用要重新发起请求,修复后的 CDN payload 可以生效。
     expect(await mod.fetchReleaseNotes('0.1.20')).toBeNull();
     expect(fetchReleaseNotes).toHaveBeenCalledTimes(2);
   });

@@ -1,3 +1,4 @@
+import { projectSkillList } from './customizationScanHost';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -27,7 +28,7 @@ import {
   isPluginManagedSkillPath,
 } from './localSkillTarget';
 import { tryAcquireSkillInstallLock } from './installLock';
-import * as installService from './installService';
+import * as installService from './installService.desktop';
 import type { SkillhubMarketService } from './marketService';
 import type { RegisterSkillhubIpcOptions } from './registerIpc';
 import { joinSharedSkillPreparation } from './sharedSkillPreparation';
@@ -66,7 +67,6 @@ interface Target {
   uninstall: ReturnType<typeof inspectLocalSkillTarget>;
 }
 
-/** Adapt existing SkillHub services, preserving their locks, backups and trash semantics. */
 export function createRemoteSkillsHost(
   options: RegisterSkillhubIpcOptions,
   marketService: SkillhubMarketService,
@@ -114,6 +114,7 @@ export function createRemoteSkillsHost(
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills?.() ?? [],
+      projectSkillList,
     );
     if (!result.skills.length && result.sources.some((source) => source.status.state === 'error'))
       throw new Error('Skill discovery unavailable');

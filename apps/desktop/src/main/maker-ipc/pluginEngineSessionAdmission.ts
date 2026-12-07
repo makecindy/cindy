@@ -1,15 +1,3 @@
-/**
- * Model admission for tasks that run on a plugin-provided engine (`agent_kind = 'acp'`,
- * docs/plans/acp-plugin-bridge.md).
- *
- * The ordinary admission (`resolveSessionExecutionSelection`) checks a task against the built-in
- * Harness catalog and provider routing; a plugin engine is neither, so it would always be refused
- * there. Instead the engine must be one this computer offers right now (enabled, approved and
- * declared, see pluginHarnesses.ts) and not reported unavailable by its plugin. The model stays the
- * engine's own value (`default` lets the engine choose). A reasoning level is kept only when the
- * engine lists it for that model (otherwise the engine keeps its own); Fast does not apply. Built-in
- * tasks never reach this function.
- */
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -27,6 +15,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
   isPluginEngineEffort,
+  isPureHostRoutedPluginEngine,
   parseOfferedPluginEngines,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
@@ -36,21 +25,14 @@ import {
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 
-/** The user turned the engine off in Settings → Model providers; the plugin itself is still on. */
 function pluginEngineSuspendedMessage(name: string): string {
   return `${name} 已在「设置 → 模型供应商」中停用。启用后才能用它运行任务。`;
 }
 
-/** The user turned this model of the engine off in Settings → Model providers. */
 function pluginEngineModelOffMessage(name: string): string {
   return `${name} 的这个模型已在「设置 → 模型供应商」中关闭。请重新选择模型。`;
 }
 
-/**
- * Re-checks disable overrides on the underlying Cindy provider and target model for
- * host-routed plugin harness launches (`acp-plugin:<key>@<hostProviderId>`).
- * Existing sessions continue running undisturbed; only new opens/switches/dispatches pass here.
- */
 function assertHostRoutedModelEnabled(
   hostProviderId: string,
   modelId: string,
@@ -76,20 +58,10 @@ function assertHostRoutedModelEnabled(
   }
 }
 
-/**
- * Callers branch on `isPluginEngineKind(body.agentKind)` first. The storage body type only names
- * the built-in kinds (the renderer's `'acp'` reaches it through createUserSession's cast), so the
- * engine kind is kept as the caller passed it rather than rewritten here.
- */
 export function admitPluginEngineSession(
   body: SessionOpenBody,
   harnesses: readonly PluginHarness[],
-  /** The models the picker offered for an engine (pluginEnginesIpc.pluginEngineModelsOf). */
   modelsOf: (harness: PluginHarness) => readonly PluginEngineModel[],
-  /**
-   * What the user set for an engine in Settings → Model providers
-   * (pluginEnginesIpc.pluginEngineSettingsOf); absent = nothing is turned off.
-   */
   settingsOf?: (provider: Pick<PluginHarness, 'key'>) => {
     suspended?: boolean;
     disabledModels?: readonly string[];
@@ -106,15 +78,21 @@ export function admitPluginEngineSession(
   if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) {
     return admitPluginEngineSessionElsewhere(body, isRemoteDisabled);
   }
-  // A provider taken out of an engine (`<engine>~<suffix>`) runs that engine with its own settings
-  // (turning off, model switches); its own accounts are checked when the runtime starts
-  // (plugin-engine-accounts).
   const harness = harnesses.find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, ''));
   if (!harness) {
     throw new SessionModelUnavailableError('提供这个引擎的插件已停用或卸载。请在新建任务时重新选择模型。');
   }
   const settings = settingsOf?.({ key });
-  if (settings?.suspended) throw new SessionModelUnavailableError(pluginEngineSuspendedMessage(harness.name));
+  const pureHostRouted = isPureHostRoutedPluginEngine({
+    hostModelRouting: harness.hostModelRouting,
+    hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
+    models: modelsOf(harness),
+    accounts: harness.accounts,
+  });
+  if (!pureHostRouted && settings?.suspended) {
+    throw new SessionModelUnavailableError(pluginEngineSuspendedMessage(harness.name));
+  }
   if (harness.availability.state === 'unavailable') {
     const hint = harness.availability.message?.trim();
     throw new SessionModelUnavailableError(hint ? `${harness.name} 当前不可用：${hint}` : `${harness.name} 当前不可用。`);
@@ -142,14 +120,6 @@ export function admitPluginEngineSession(
   return { ...body, model, effort, fastMode: false };
 }
 
-/**
- * The engine belongs to another computer or a shared provider (`body.agentDeviceId`): the plugin
- * need not be installed here, so this computer cannot check the engine itself. Whether that host
- * offers it (plugin supports remote/guest workspace, engine available, opened for remote use, and
- * active share grant) is decided there when the task starts; a refusal surfaces as the start error
- * and never falls back to an engine of this computer.
- */
-/** Raw device-link wire peers (shared-task / provider-share channels) cannot host a plugin engine. */
 export function isDisallowedPluginEngineDeviceId(deviceId: string | null | undefined): boolean {
   return Boolean(deviceId && (isSharedTaskPeer(deviceId) || parseProviderSharePeer(deviceId)));
 }
@@ -173,17 +143,13 @@ function admitPluginEngineSessionElsewhere(
   return { ...body, model, effort: isPluginEngineEffort(body.effort) ? body.effort : '', fastMode: false };
 }
 
-/** What a task switching onto a plugin engine starts with (the engine's own values, see below). */
 export interface PluginEngineSwitchTarget {
   model: string;
-  /** '' = the engine keeps its own level. */
   effort: PluginEngineEffort | '';
   permissionMode: PluginEnginePermissionModeId;
-  /** The engine's name, for the handoff and the switch divider. */
   engineName: string;
 }
 
-/** Dispatch must honor an explicit model from the destination's advertised catalog. */
 export function admitDispatchedPluginEngineTarget(
   target: { providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
@@ -205,29 +171,10 @@ export function admitDispatchedPluginEngineTarget(
   return admitPluginEngineSwitchTarget({ ...target, model, providerId: target.providerId }, engines, hostModelAccess);
 }
 
-/**
- * Admission for an existing task switching onto a plugin engine (sessionAgentSwitchHandler).
- * Same rules as opening a task on it: the engine must be offered on this computer right now; the
- * model is the engine's own value; a reasoning level only when the engine lists it for that model.
- * The task keeps its permission mode when the engine offers it, else it takes the mode a new task on
- * that engine starts in. Full access is offered by every engine, so it is kept only when the task
- * already had it.
- */
-/**
- * Admit a plugin-engine target on another computer of the account. Not reaching that computer
- * (Device Link circuit open, offline, timeout) is a network failure, never an unavailable model:
- * callers keep the saved choice instead of treating it as gone (#15218).
- */
 export async function admitRemotePluginEngineSwitchTarget(
   deps: {
-    /** Reads the plugin engines the other computer offers. */
     listEngines(deviceId: string): Promise<{ ok: boolean; result?: unknown }>;
-    /** Device Link controllers keep the older wire code. */
     unreachableCode: 'PRECONDITION_FAILED' | 'REMOTE_AGENT_DEVICE_UNREACHABLE';
-    /**
-     * Reads which remote engines the user turned off here. Called after the other computer
-     * answers, so a setting saved while waiting still applies.
-     */
     readSuspended?(): (engine: PluginEngineView) => boolean;
   },
   deviceId: string,

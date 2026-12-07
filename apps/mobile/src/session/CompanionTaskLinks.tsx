@@ -92,9 +92,9 @@ type TaskNavigation = {
 
 function useWallpaperPillFill() {
   const { colors, mode } = useTheme();
-  const { selected } = useWallpaper();
+  const { selected, appearance: paperAppearance } = useWallpaper();
   return selected === 'none' ? undefined : {
-    backgroundColor: wallpaperRaisedFill(colors.surfaceChip, mode),
+    backgroundColor: wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance),
     borderColor: colors.borderTranslucent,
     borderWidth: StyleSheet.hairlineWidth,
   };
@@ -157,18 +157,14 @@ export function CompanionStartedTasks({ tasks, standalone = false, ...navigation
   );
 }
 
-/**
- * Quiet origin pill under the task header when this task was opened by another task via
- * `send_to_session` (create mode); tapping navigates straight to the exact originating session.
- */
 export function SessionOriginBanner({
   origin,
   hostDeviceId,
   onOpenSession,
 }: {
-  origin: { sessionId: string; title?: string } | null | undefined;
+  origin: { sessionId: string; title?: string; messageClientId?: string } | null | undefined;
   hostDeviceId?: string;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, focusClientId?: string) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -198,7 +194,10 @@ export function SessionOriginBanner({
           accessibilityLabel={label}
           accessibilityRole="button"
           hitSlop={ROW_HIT_SLOP}
-          onPress={() => onOpenSession(origin.sessionId)}
+          onPress={() => {
+            if (origin.messageClientId) onOpenSession(origin.sessionId, origin.messageClientId);
+            else onOpenSession(origin.sessionId);
+          }}
           style={({ pressed }) => [styles.pill, fill, pressed && styles.pressed]}
           testID="session.originBanner"
         >
@@ -273,10 +272,12 @@ export function CompanionTaskLetterPill({
 
 export function CompanionTaskLetterOpen({
   senderSessionId,
+  senderMessageClientId,
   onOpenSession,
 }: {
   senderSessionId?: string;
-  onOpenSession?: (sessionId: string) => void;
+  senderMessageClientId?: string;
+  onOpenSession?: (sessionId: string, focusClientId?: string) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -288,7 +289,10 @@ export function CompanionTaskLetterOpen({
     <Pressable
       accessibilityRole="button"
       hitSlop={ROW_HIT_SLOP}
-      onPress={() => onOpenSession(senderSessionId)}
+      onPress={() => {
+        if (senderMessageClientId) onOpenSession(senderSessionId, senderMessageClientId);
+        else onOpenSession(senderSessionId);
+      }}
       style={({ pressed }) => [styles.openTaskButton, pressed && styles.pressed]}
       testID="companion.taskLetterOpen"
     >

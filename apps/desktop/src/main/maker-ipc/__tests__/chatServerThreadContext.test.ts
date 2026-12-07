@@ -12,7 +12,18 @@ vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => 
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}'
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null, getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
@@ -48,13 +59,6 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE } from '@cindy/maker-core';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 
-/**
- * A minimal in-memory Chat Server: message reads honor `all`, `threadRootId`,
- * `before` and `limit` like the real list query, and completions are stored
- * in the source message's Thread like the real execution route. Every assertion
- * below is made on the final Agent input handed to `dispatch`.
- * All conversation content is synthetic.
- */
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const roomId = uuid(1);
 const ownerId = uuid(2);
@@ -79,9 +83,7 @@ let queue = new Map<string, FakeExecution[]>();
 let executions = new Map<string, FakeExecution>();
 let completed: Array<{ executionId: string; body: Record<string, unknown> }> = [];
 let directPosts = 0;
-/** The room's execution list; off by default so other cases keep reading no executions. */
 let listExecutions = false;
-/** Message IDs whose next single read fails like a dropped connection. */
 let failNextRead = new Set<string>();
 
 function post(text: string, options: { by?: 'owner' | number; threadRootId?: string; mentions?: string[]; media?: string[] } = {}) {
@@ -93,7 +95,6 @@ function post(text: string, options: { by?: 'owner' | number; threadRootId?: str
   messages.push(message);
   return message;
 }
-/** Mirrors the server: mentions target named bots, an unmentioned message targets everyone. */
 function trigger(source: FakeMessage, extra: Partial<FakeExecution> = {}) {
   const targets = source.mentions.length ? bots.filter(bot => source.mentions.includes(bot.id)) : bots;
   return targets.map(bot => {
@@ -117,8 +118,6 @@ function handle(route: string, method: string, body: Record<string, unknown> | u
   if (path === '/me') return { body: { actor: { id: ownerId } } };
   if (path === '/actors') return { body: bots.map(bot => ({ id: bot.id, kind: 'bot', externalId: bot.local, name: bot.name })) };
   if (path === '/executions/claim') {
-    // Like the server, only a queued execution can be claimed, and claiming is atomic. A named
-    // execution is taken exactly; otherwise the oldest queued one.
     const named = typeof body?.executionId === 'string' ? body.executionId : undefined;
     let next = named ? queue.get(actor ?? '')?.find(e => e.id === named) : queue.get(actor ?? '')?.shift();
     if (named && next) queue.set(actor ?? '', queue.get(actor ?? '')!.filter(e => e !== next));
@@ -154,7 +153,7 @@ function handle(route: string, method: string, body: Record<string, unknown> | u
     }
     return { body: {} };
   }
-  if (path.endsWith('/executions') && listExecutions) return { body: [...executions.values()].map(e => ({ ...e })) };
+  if (path.endsWith('/executions') && listExecutions) return { body: [...executions.values()].map(({ conversation_id: _omitted, ...e }) => ({ ...e })) };
   if (path.endsWith('/execution-failures')) return { body: [...executions.values()].filter(e => e.status === 'failed'
     && url.searchParams.get('sourceIds')?.split(',').includes(e.source_message_id) && !hidden.has(e.source_message_id)).map(e => ({ ...e })) };
   if (path.endsWith('/members') || path.endsWith('/executions') || path.includes('/plans')) return { body: [] };
@@ -186,8 +185,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
   const payload = (message: string) => JSON.parse(message.split('<untrusted-data>\n')[1].split('\n</untrusted-data>')[0]);
   const settle = (local: string, resultText: string) => service.settleLaneTurn({ sessionId: `lane-${local}`, activeInputClientId: null, outcome: 'done', resultText });
 
-  // #13271 / unit: claim, dispatch and settle both turns. A silent local peer's
-  // description is the only clue to the requested mention in a 175-member room.
   it('keeps a silent specialist addressable in full and incremental group turns', async () => {
     deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
     const specialty = '负责前端界面';
@@ -214,7 +211,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
       const participants = payload(input.message).participants;
       const { rows, columns } = participants as { rows: unknown[][]; columns: string[] };
       expect(rows).toHaveLength(175);
-      // This computer's own companions read without the owner suffix (bot-group-chat.md「群里显示什么」).
       expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member => member.name));
       const specialist = rows.find(row => row[columns.indexOf('description')] === specialty);
       const name = specialist?.[columns.indexOf('name')];
@@ -224,8 +220,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     }
   });
 
-  // #11097 / unit: real claim -> failed settlement -> peer follow-up dispatch.
-  // Existing context tests exercise text changes, not failures without messages.
   it.each([false, true])('refreshes peer failures even with unchanged incremental history (Thread=%s)', async inThread => {
     deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
     const root = post('共同目标');
@@ -244,7 +238,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     const state = payload(inputs('nova').at(-1)!.message).peerExecutionFailures;
     expect(state.failures).toEqual([expect.objectContaining({ sourceMessageId: assignment.id, botName: 'Pico', code: 'AUTH_REQUIRED', epoch: 1 })]);
     await settle('nova', 'Pico 本次失败');
-    // Retry, cancellation and success are not current failures. The text is unchanged.
     failed.epoch++;
     failed.status = 'running';
     trigger(post('@Nova 再确认', { mentions: [bots[0].id], ...location }));
@@ -254,9 +247,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova').at(-1)!.message).not.toContain('AUTH_REQUIRED');
   });
 
-  // bot-group-chat.md「群里显示什么」/ unit: alone in a group the owner's screen shows its own Pico
-  // plainly, but a teammate reads the participants with namesakes apart. Its failure snapshot must
-  // name the failed companion the same way, not as the other Pico.
   it('names a failed own companion as the participants do when a namesake shares the group', async () => {
     const members = [{ id: ownerId, kind: 'human', name: 'Alex', state: 'joined' },
       ...bots.map(bot => ({ id: bot.id, kind: 'bot', name: bot.name, ownerActorId: ownerId, state: 'joined' })),
@@ -323,8 +313,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(fixture.handle.mock.calls.filter(([route]) => route.endsWith('/executions'))).toHaveLength(status === 404 ? 1 : 0);
   });
 
-  // #11097 / unit: a remote stop/revocation during a slow status read must
-  // still be caught by the final lease check, even without a pushed change.
   it.each([409, 403])('rechecks the lease after a delayed failure snapshot (HTTP %s)', async status => {
     let release: ((value: { body: unknown[] }) => void) | undefined;
     let stopped = false;
@@ -360,8 +348,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(input.message).not.toContain('private diagnostic');
   });
 
-  // #11097 review / unit: a failed queue speaker has no result message, but the
-  // next speaker must still receive the real failure through its dispatch input.
   it.each([false, true])('passes a failed talk speaker to the next speaker (Thread=%s)', async inThread => {
     const root = post('discussion');
     const request = post('everyone answer', inThread ? { threadRootId: root.id } : {});
@@ -382,8 +368,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     ]);
   });
 
-  // Regression: automatic talk queues dropped the candidate list before a follow-up.
-  // Unlike existing quote/file tests, inspect each speaker's actual dispatch (unit).
   it.each([false, true])('keeps the original discussion background for every speaker (thread=%s)', async inThread => {
     const root = post('选择联网方式');
     const background = post('候选方案：公网 SSH、VPN、Tailscale、ZeroTier', { by: 0, ...(inThread ? { threadRootId: root.id } : {}) });
@@ -404,9 +388,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     }
   });
 
-  // Review regression: Thread talk background repeated complete 8000-character
-  // answers beside the bounded handoff. Existing tests used only short replies.
-  // Unit: assert production dispatch keeps candidates but sends each answer once.
   it('keeps long Thread queue answers only in the bounded handoff', async () => {
     const root = post('选择联网方式');
     const background = post('候选：Tailscale、ZeroTier', { threadRootId: root.id });
@@ -437,8 +418,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(payload(input.persistedContent!).thread.replies).toEqual(data.thread.replies);
   });
 
-  // Text cursors consume only successful, verified native context. Cover actual
-  // service input/history/settlement and the recovery snapshot separately (unit).
   it('sends only new main-group text while keeping the current request and full explicit quote', async () => {
     deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
     const old = post('完整原文'.repeat(300));
@@ -460,9 +439,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(next.persistedContent).toContain('新增背景');
   });
 
-  // #13653 / unit: the existing pagination case covered plain text only. Put
-  // special records before the latest page and check the dispatched and replayed
-  // prompts explain how to interpret them, so history cannot be mistaken for a new request.
   it.each([false, true])('explains additions from older pages and restores lost/failed context (Thread=%s)', async inThread => {
     let key = 'native-context';
     deps.readLaneContext = () => key ? { key, contextTokens: 1000 } : null;
@@ -554,7 +530,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[3].message).toContain('主群新问题');
   });
 
-  /** The reported case: a permissions root, a Thread question, and unrelated main-group chatter. */
   function reportedCase() {
     const root = post('工具开关看得头大。只要伙伴能管理任务，是不是就等于拿到了所有权限？', { media: ['tool-settings.png'] });
     for (let n = 0; n < 120; n++) post(n % 2 ? '引用回复应该优先于 Thread。' : '点发送就应该立刻看到自己的消息（乐观显示）。');
@@ -575,7 +550,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     const data = payload(input.message);
     expect(data.currentRequest).toEqual({ id: question.id, from: 'Alex', kind: 'human', text: '@所有人 我说的对吗？',
       threadRootId: root.id, location: 'thread' });
-    // The root is 120+ messages older than the request and outside the mixed page.
     expect(data.thread.root).toEqual({ id: root.id, from: 'Alex', kind: 'human', text: expect.stringContaining('管理任务'),
       attachments: [{ name: 'tool-settings.png', delivery: 'included' }] });
     expect(data.thread.replies.map((m: { id: string }) => m.id)).toEqual([question.id]);
@@ -583,7 +557,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(data.messages).toBeUndefined();
     expect(data.mainGroupBackground).toBeUndefined();
     expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({ botId: 'nova', threadRootId: root.id }));
-    // Neither main-group chatter nor another Thread reaches a Thread's own lane.
     expect(input.message).not.toContain('点发送就应该立刻看到');
     expect(input.message).not.toContain(otherReply.id);
     expect(input.message).not.toContain('其他话题');
@@ -597,24 +570,18 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(messages.at(-1)).toMatchObject({ authorId: bots[0].id, threadRootId: root.id });
   });
 
-  /** A main-timeline 引用回复 card, as the host writes it. */
   function quoting(message: FakeMessage, original: Pick<FakeMessage, 'id' | 'seq' | 'author'>, files: { count: number; name: string | null } = { count: 0, name: null }) {
     message.content.unshift(buildBotGroupQuoteCard({ messageId: original.id, authorName: original.author.name, authorKind: 'user',
       excerpt: 'snapshot words', attachmentCount: files.count, attachmentName: files.name, sequence: Number(original.seq) }) as never);
     return message;
   }
 
-  // #13022 / unit: exercise the completed reply, including an interleaved message and a
-  // deleted target. Composer and context coverage alone cannot detect a missing outbound card.
-  // A refused quote also must not strip a real teammate mention from the published reply.
   it.each(['mention', 'quote', 'personal reply', 'deleted', 'refused'] as const)('publishes one authorized reply target (%s)', async kind => {
     const personal = kind === 'personal reply';
     const original = post('previous answer', { by: personal ? 'owner' : 0 });
     const request = post('question', { mentions: [bots[0].id] });
     if (kind !== 'mention') quoting(request, original);
     if (personal) {
-      // This case protects quote delivery when personal replies are enabled.
-      // The release default is tested separately in chatServer.test.ts.
       const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
       onTestFinished(() => enabled.mockRestore());
       request.authorId = uuid(++ids);
@@ -662,8 +629,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     }
   });
 
-  // #13022 / unit: a serialized reply can fit on its own but exceed Chat Server's
-  // 64 KiB content limit with a quote. Check the first completion, before any fallback.
   it('keeps a deliverable reply within the content limit when its quote would overflow', async () => {
     trigger(post('问'.repeat(280), { mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
@@ -675,8 +640,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(sent.some(block => block.namespace === 'cindy.work-record')).toBe(true);
   });
 
-  // #13022 / unit: two request inputs arrive out of order in the talk plan, interleaved
-  // with group history. Assert target and visible addressee at the completion endpoint.
   it('quotes the newest delivered discussion input and names its author in the reply', async () => {
     const source = post('start');
     const first = post('first addition');
@@ -698,7 +661,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
   it('names the quoted file for the Agent, from the original when read and from the snapshot otherwise', async () => {
     const live = post('', { media: ['live-plan.pdf'] });
     const background = quoting(post('看看这个'), live);
-    // An original older than what this run reads: only its card snapshot is known.
     const older = { id: uuid(++ids), seq: '1', author: { kind: 'human', name: 'Alex' } };
     const request = quoting(post('@所有人 处理这个文件'), older, { count: 2, name: 'q3-report.pdf' });
     request.mentions = bots.map(bot => bot.id);
@@ -774,7 +736,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     const releaseQuestion = post('@Pico 这样安排行吗？', { threadRootId: release.id, mentions: [bots[1].id] });
     const [nova] = trigger(permissionsQuestion);
     const [pico] = trigger(releaseQuestion);
-    // A redelivered queue entry for an execution already claimed must not start a second turn.
     queue.get(bots[0].id)!.push(nova);
     await vi.advanceTimersByTimeAsync(2000);
     post('主群新消息：今天先发版。');
@@ -796,7 +757,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(messages.filter(m => m.author.kind === 'bot').map(m => [m.authorId, m.threadRootId]))
       .toEqual([[bots[1].id, release.id], [bots[0].id, permissions.id]]);
 
-    // A later queued request for the same bot reads its own Thread and context bound.
     const followUp = post('@Nova 那发布这边呢？', { threadRootId: release.id, mentions: [bots[0].id] });
     trigger(followUp);
     await vi.advanceTimersByTimeAsync(2000);
@@ -807,7 +767,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(later.thread.replies.map((m: { id: string }) => m.id)).not.toContain(permissionsQuestion.id);
   });
 
-  // bot-group-chat.md §3: a companion answers in several Threads at once, one turn at a time in each.
   it('runs one companion in two Threads at once and keeps a second request in a busy Thread waiting', async () => {
     listExecutions = true;
     const laneOf = (local: string, threadRootId?: string) => `lane-${local}${threadRootId ? `:${threadRootId}` : ''}`;
@@ -820,7 +779,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(sessions()).toEqual([laneOf('nova', pricing.id)]);
 
-    // While Nova answers about pricing, it is asked in the release Thread and again about pricing.
     const [other] = trigger(post('@Nova 发布这边呢？', { threadRootId: release.id, mentions: [bots[0].id] }));
     const [again] = trigger(post('@Nova 再补充一下定价？', { threadRootId: pricing.id, mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
@@ -828,12 +786,33 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(executions.get(other.id)!.status).toBe('running');
     expect(executions.get(again.id)!.status).toBe('queued');
 
-    // The pricing turn ends; the waiting request in that Thread runs next, in the same lane.
     await service.settleLaneTurn({ sessionId: laneOf('nova', pricing.id), activeInputClientId: null, outcome: 'done', resultText: '先不调。' });
     expect(completed.map(c => c.executionId)).toEqual([first.id]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sessions()).toEqual([laneOf('nova', pricing.id), laneOf('nova', release.id), laneOf('nova', pricing.id)]);
     expect(executions.get(again.id)!.status).toBe('running');
+  });
+
+  it.each(['main to thread', 'thread to main'] as const)('claims a busy companion across %s when /executions omits conversation_id', async direction => {
+    listExecutions = true;
+    const laneOf = (local: string, threadRootId?: string) => `lane-${local}${threadRootId ? `:${threadRootId}` : ''}`;
+    deps.ensureLane = vi.fn(async ({ botId, threadRootId }: { botId: string; threadRootId?: string }) =>
+      ({ ok: true, sessionId: laneOf(botId, threadRootId) })) as unknown as BotGroupChatServiceDeps['ensureLane'];
+    const sessions = () => vi.mocked(deps.dispatch).mock.calls.map(call => call[0].targetSessionId);
+    const topic = post('主群话题根消息');
+    const firstInThread = direction === 'thread to main';
+    const [first] = trigger(post('@Nova 第一条长任务', { ...(firstInThread ? { threadRootId: topic.id } : {}), mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sessions()).toEqual([laneOf('nova', firstInThread ? topic.id : undefined)]);
+
+    const [second] = trigger(post('@Nova 另一通道的问题', { ...(firstInThread ? {} : { threadRootId: topic.id }), mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(executions.get(first.id)!.status).toBe('running');
+    expect(executions.get(second.id)!.status).toBe('running');
+    expect(sessions()).toEqual([
+      laneOf('nova', firstInThread ? topic.id : undefined),
+      laneOf('nova', firstInThread ? undefined : topic.id),
+    ]);
   });
 
   it('keeps taking a busy companion\'s other Threads after reading its turn\'s Thread failed once', async () => {
@@ -846,7 +825,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     const release = post('发布前要不要先冻结主干？');
     const question = post('@Nova 你怎么看定价？', { threadRootId: pricing.id, mentions: [bots[0].id] });
     trigger(question);
-    // The turn still starts from its history page; only the separate read of its Thread fails.
     failNextRead.add(question.id);
     await vi.advanceTimersByTimeAsync(2000);
     expect(sessions()).toEqual([laneOf('nova', pricing.id)]);
@@ -858,7 +836,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
   it.each([['everyone', undefined, ['nova', 'pico']], ['one companion', 0, ['nova']]] as const)(
     'runs only the server-targeted companions for a Thread mention of %s', async (_label, target, expected) => {
       const root = post('只要伙伴能管理任务，是不是就拿到了所有权限？');
-      // An older mention in the Thread is history, not a new trigger.
       post('@Pico 你之前怎么看？', { threadRootId: root.id, mentions: [bots[1].id] });
       const question = post(target === undefined ? '@所有人 我说的对吗？' : '@Nova 我说的对吗？',
         { threadRootId: root.id, mentions: target === undefined ? bots.map(bot => bot.id) : [bots[target].id] });
@@ -879,12 +856,10 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(question, { attachment_after_seq: '0' });
     await vi.advanceTimersByTimeAsync(2000);
     const input = inputs('nova')[0];
-    // The 45 main-group images belong to the main lane, not to this Thread.
     expect(input.attachments?.map(a => a.id)).toEqual([root.content[1].mediaId]);
     expect(payload(input.message).thread.root.attachments).toEqual([{ name: 'permissions.png', delivery: 'included' }]);
     expect(payload(input.message).unavailableAttachments).toEqual([]);
 
-    // The successful Thread turn examined the root. A text follow-up does not resend its files.
     const followUp = post('@Pico 那现在呢？', { threadRootId: root.id, mentions: [bots[1].id] });
     await settle('pico', '对。');
     trigger(followUp, { attachment_after_seq: String(Number(followUp.seq) - 1) });
@@ -920,8 +895,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(payload(input.message).currentRequest.attachments).toEqual([{ name: 'board.png', delivery: 'included' }]);
   });
 
-  // Regression: servers without attachment_after_seq sent the same ten images on
-  // every greeting. Exercise dispatch/settlement/restart, not a selection helper (unit).
   it('remembers successful lane progress without a server watermark and still resolves old image quotes', async () => {
     const pictures = Array.from({ length: 10 }, (_, n) => post(`old image ${n}`, { media: [`old-${n}.png`] }));
     const first = post('@Nova 在吗？', { mentions: [bots[0].id] });
@@ -945,7 +918,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[2].attachments?.map(a => a.id)).toEqual([pictures[0].content[1].mediaId]);
   });
 
-  // #14372 (unit): settle the exact queued input and inspect the next ordinary group dispatch.
   it.each([true, false])('recovers only from a confirmed history image rejection (budget=%s)', async budget => {
     const count = budget ? 41 : 1;
     post('old pictures', { media: Array.from({ length: count }, (_, i) => `old-${i}.png`) });
@@ -973,7 +945,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[3].attachments).toEqual([]);
   });
 
-  // #14372 (unit): explicit media must not hide the history portion of a rejected batch.
   it('isolates only background images from a rejected mixed request', async () => {
     const old = post('background', { media: ['old.png'] });
     const quoted = post('original', { media: ['quoted.png'] });
@@ -992,7 +963,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     await settle('nova', 'hello');
   });
 
-  // #14372 (unit): a second refused batch must not re-enable the first on an independent request.
   it('keeps both rejected history batches isolated when a newer unread image also fails', async () => {
     const requests = [];
     for (const name of ['first', 'second']) {
@@ -1020,8 +990,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     await settle('nova', 'hello');
   });
 
-  // #13589 (unit): a failed history file used to be retried on every unrelated request.
-  it.each([1, 42])('retires examined history on the settled lane after a download fails among %i files', async count => {
+  it.each([1, 42])('retires examined history without posting a group notice when only a background file fails among %i files', async count => {
     const picture = post('截图', { media: Array.from({ length: count }, (_, i) => `board-${i}.png`) });
     fixture.download.mockRejectedValueOnce(new Error('download failed'));
     trigger(post('@Nova 看图', { mentions: [bots[0].id] }));
@@ -1029,23 +998,129 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[0].attachments).toHaveLength(Math.min(count - 1, 40));
     const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
       route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
-    expect(notices()).toHaveLength(1);
-    expect(notices()[0].data).toEqual({ code: count === 1 ? 'ATTACHMENTS_DOWNLOAD_FAILED' : 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED' });
-    expect(notices()[0].fallback).not.toContain('board-');
+    expect(notices()).toHaveLength(0);
     await settle('nova', '图片暂时没收到。');
     trigger(post('@Nova 再试一次', { mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('nova')[1].attachments).toEqual([]);
     expect(fixture.download).toHaveBeenCalledTimes(Math.min(count, 41));
-    expect(notices()).toHaveLength(1);
+    expect(notices()).toHaveLength(0);
     await settle('nova', '已看到。');
     trigger(post('@Pico 看图', { mentions: [bots[1].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('pico')[0].attachments?.map(a => a.id)).toEqual(picture.content.slice(1, 41).map(block => block.mediaId));
+    expect(notices()).toHaveLength(0);
   });
 
-  // Review regression: a multi-speaker talk queue excluded explicitly quoted
-  // media from its allowed-message filter. Assert actual per-speaker dispatch (unit).
+  it('posts ATTACHMENTS_DOWNLOAD_FAILED only when the current message or explicit quote fails to download', async () => {
+    const oldBroken = post('旧截图', { media: ['old-broken.png'] });
+    const quotedBroken = post('引用原图', { media: ['quoted-broken.png'] });
+    const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
+      route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
+
+    fixture.download.mockImplementation(async (_room, mediaId) => {
+      if (mediaId === oldBroken.content[1].mediaId) throw Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 });
+      return { id: mediaId, name: 'ok.png', category: 'image', mimeType: 'image/png', size: 1, url: `cindy-media://blobs/${mediaId}`, path: null };
+    });
+    trigger(post('@Nova 你好', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(0);
+    await settle('nova', '你好');
+
+    const withBroken = post('@Nova 看这张图', { mentions: [bots[0].id], media: ['current-broken.png'] });
+    fixture.download.mockImplementation(async (_room, mediaId) => {
+      if (mediaId === withBroken.content[1].mediaId || mediaId === quotedBroken.content[1].mediaId) {
+        throw Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 });
+      }
+      return { id: mediaId, name: 'ok.png', category: 'image', mimeType: 'image/png', size: 1, url: `cindy-media://blobs/${mediaId}`, path: null };
+    });
+    trigger(withBroken);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
+    await settle('nova', '未收到');
+
+    const quotingBroken = quoting(post('@Nova 看我引用的图', { mentions: [bots[0].id] }), quotedBroken, { count: 1, name: 'quoted-broken.png' });
+    trigger(quotingBroken);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(2);
+    expect(notices()[1].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
+  });
+
+  it('advances mask lane attachment progress past permanent failures and recovers transient download and quote failures', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    post('永久坏图', { media: ['gone.png'] });
+    const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
+      route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
+    const maskQueue: FakeExecution[] = [];
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = actor === bots[0].id ? maskQueue.find(item => item.status === 'queued') : undefined;
+        if (!next) return { body: { execution: null } };
+        next.status = 'running';
+        return { body: { execution: next } };
+      }
+      return handle(route, method, body, actor);
+    });
+    const triggerMask = (request: FakeMessage) => {
+      request.authorId = uuid(++ids);
+      const [execution] = trigger({ ...request, mentions: [bots[0].id] });
+      queue.clear();
+      Object.assign(execution, { mask_kind: 'reply', mask_owner_id: ownerId, requester_id: request.authorId });
+      maskQueue.push(execution);
+      return execution;
+    };
+
+    const attachmentAfterOf = () => (fixture.workspaces.get(roomId) as { attachmentAfter?: Record<string, string> } | undefined)?.attachmentAfter?.['lane-nova'];
+    fixture.download.mockRejectedValue(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+
+    triggerMask(post('代答一'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(0);
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+    await settle('nova', '代答回复 1');
+    expect(attachmentAfterOf()).toBeDefined();
+
+    triggerMask(post('代答二'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+    expect(notices()).toHaveLength(0);
+    await settle('nova', '代答回复 2');
+
+    const flaky = post('网络抖动图', { media: ['flaky.png'] });
+    const watermarkBefore = attachmentAfterOf();
+    fixture.download.mockRejectedValueOnce(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 503 }));
+    triggerMask(post('代答三'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(0);
+    expect(fixture.download).toHaveBeenCalledTimes(2);
+    await settle('nova', '代答回复 3');
+    expect(attachmentAfterOf()).toBe(watermarkBefore);
+
+    fixture.download.mockResolvedValueOnce({ id: flaky.content[1].mediaId, name: 'flaky.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/flaky', path: null });
+    triggerMask(post('代答四'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments?.map(a => a.id)).toEqual([flaky.content[1].mediaId]);
+    await settle('nova', '代答回复 4');
+
+    const original = post('引用原图', { media: ['original.png'] });
+    const beforeQuote = attachmentAfterOf();
+    failNextRead.add(original.id);
+    triggerMask(quoting(post('看引用图'), original, { count: 1, name: 'original.png' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments).toEqual([]);
+    await settle('nova', '暂时没收到图片');
+    expect(attachmentAfterOf()).toBe(beforeQuote);
+
+    const originalMediaId = original.content[1].mediaId!;
+    fixture.download.mockResolvedValueOnce({ id: originalMediaId, name: 'original.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/original', path: null });
+    triggerMask(post('再看看'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments?.map(a => a.id)).toEqual([originalMediaId]);
+  });
+
   it('delivers an old quoted image to each speaker in a talk queue without unrelated files', async () => {
     const picture = post('原图', { media: ['quoted.png'] });
     for (let n = 0; n < 105; n++) post(`later text ${n}`);
@@ -1063,8 +1138,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('pico')[0].attachments?.map(a => a.id)).toEqual([picture.content[1].mediaId]);
   });
 
-  // Review regression: plan preparation yielded with stale settings, then erased
-  // another lane's completed media progress. Exercise dispatch/settlement (unit).
   it('keeps attachment progress settled while another lane prepares its workspace', async () => {
     trigger(post('@Nova 看图', { mentions: [bots[0].id], media: ['board.png'] }));
     const request = post('@Pico 准备分工', { mentions: [bots[1].id] });
@@ -1109,7 +1182,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     const data = payload(input.message);
     expect(data.currentRequest).toEqual({ id: request.id, from: 'Alex', kind: 'human', text: '大家觉得乐观显示要先做吗？', location: 'main' });
     expect(data.thread).toBeUndefined();
-    // Threads have their own lanes: their replies stay out of the main lane.
     expect(data.messages.map((m: { id: string }) => m.id)).toEqual([root.id, request.id]);
     expect(input.message).not.toContain(reply.id);
     expect(vi.mocked(deps.ensureLane).mock.calls.every(([input]) => input.threadRootId === undefined)).toBe(true);
@@ -1117,11 +1189,6 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(fixture.handle.mock.calls.some(([route]) => String(route).includes('threadRootId='))).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：runExecution 生成的群聊伙伴模型输入；无关条件规则与增量轮重复说明被裁剪。
-  // - Bug 依据：每次群聊唤起伙伴都重复附带冗长英文说明（无引用/无系统消息/无失败/空群简介仍全量复读）。
-  // - 缺口：既有测试分别验证有引用、有失败、有群简介时的规则，未守护无这些条件及增量轮的瘦身边界。
-  // - 最小失败输入：普通主群连续两轮无引用/无失败/无简介的 @Nova 请求；tier=unit。
   it('omits unused conditional rules and first-turn boilerplate on incremental group turns', async () => {
     deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
     trigger(post('@Nova 看看这个方案', { mentions: [bots[0].id] }));

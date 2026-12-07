@@ -5,7 +5,7 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/renderer/features/scheduler/**"
-  - "docs/product-rules/schedule-webhook-trigger.md"
+  - "apps/desktop/src/main/scheduler-host/runner.ts"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---

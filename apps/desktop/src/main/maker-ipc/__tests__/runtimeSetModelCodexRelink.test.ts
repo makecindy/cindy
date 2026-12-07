@@ -36,7 +36,6 @@ function rememberSession(sessionId: string): string {
   return sessionId;
 }
 
-// Exercise both credential directions with the actual discounted and subscription IDs.
 const routeCases = ['codex/gpt-5.6-sol', 'codex/gpt-5.6-luna'].flatMap((discounted) => [
   {
     sourceProvider: 'xd',
