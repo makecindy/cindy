@@ -1,26 +1,4 @@
 #!/usr/bin/env node
-/**
- * Repeatable internal benchmark for Realtime Voice Conductor models.
- *
- * Drives the exact production RealtimeVoiceSession, RealtimeProtocolAdapter,
- * nativeVoiceCallInstructions, and matchesVoiceTaskQuery across 12 realistic
- * orchestration & voice-UX scenarios (S1–S12), optional S0 protocol capability
- * probing (`--probe`), optional audio-input VAD pause resilience (`--audio-input`),
- * multi-run stability (`--runs N`), P50/P95 TTFB, and modality token/cost estimates.
- *
- * Modes:
- *   1. Offline loopback dry-run (default, 0 API calls, <1s):
- *        pnpm benchmark:voice-conductor [--target companion|session] [--probe] [--audio-input]
- *   2. Live direct endpoint (OpenAI / Gateway / Qwen / GLM / Gemini Live):
- *        CINDY_REALTIME_BASE_URL="https://api.openai.com/v1" \
- *        CINDY_REALTIME_API_KEY="<key>" \
- *        pnpm benchmark:voice-conductor --live --models gpt-realtime-mini@marin,gpt-realtime@cedar
- *   3. Live Cindy Gateway via isolated Desktop dev sandbox (--cdp):
- *        CINDY_VOICE_BENCHMARK_IPC=1 XDT_CDP_PORT=9247 \
- *          pnpm restart:desktop:remote --region=global --isolated=@worktree
- *        pnpm benchmark:voice-conductor --cdp --cdp-port 9247 --runs 3 --probe \
- *          --models cindy/realtime@marin,cindy/realtime-beta@longanqian_v3.1
- */
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -60,7 +38,9 @@ Options:
   --thinking-levels <l1,l2>    Sweep multiple Gemini Live thinking levels (e.g. minimal,low,high)
   --voice <voice>              Default realtime voice ID (default: cedar, or ${DEFAULT_GEMINI_LIVE_VOICE} for gemini-live)
   --target <kind>              companion | session (default: companion)
-  --scenarios <S1,S3,...>      Run only a subset of scenario IDs (S1–S12)
+  --scenarios <S1,S3,...>      Run only a subset of scenario IDs (S1–S12, H1–H5)
+  --core-only                  Run only core scenarios (S1–S12), excluding held-out H1–H5
+  --held-out-only              Run only held-out generalization scenarios (H1–H5)
   --runs <N>                   Repeat N runs per model (1..10) for multi-run stability & P50/P95
   --probe                      Run S0 pre-flight protocol compatibility probe (noise_reduction, role=system, delete, greeting)
   --audio-input [synthetic|path]
@@ -98,6 +78,9 @@ function parseArgs(argv) {
     voice: '',
     target: 'companion',
     scenarios: [],
+    split: 'all',
+    coreOnly: false,
+    heldOutOnly: false,
     runs: 1,
     probe: false,
     audioInput: '',
@@ -137,6 +120,12 @@ function parseArgs(argv) {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+    } else if (flag === '--core-only') {
+      args.coreOnly = true;
+      args.split = 'core';
+    } else if (flag === '--held-out-only') {
+      args.heldOutOnly = true;
+      args.split = 'held-out';
     } else if (flag === '--runs') {
       const n = Number(argv[++i] ?? 1);
       if (!Number.isInteger(n) || n < 1 || n > 10) {
@@ -169,6 +158,10 @@ function parseArgs(argv) {
     }
   }
 
+  if (args.coreOnly && args.heldOutOnly) {
+    console.error('--core-only and --held-out-only cannot be used together.');
+    process.exit(2);
+  }
   if (args.target !== 'companion' && args.target !== 'session') {
     console.error(`Invalid --target "${args.target}"; expected "companion" or "session".`);
     process.exit(2);
@@ -284,6 +277,7 @@ async function runViaCdp(args) {
       voice: args.voice,
       targetKind: args.target,
       ...(args.scenarios.length ? { scenarioIds: args.scenarios } : {}),
+      ...(args.split !== 'all' ? { split: args.split } : {}),
       ...(args.runs > 1 ? { runs: args.runs } : {}),
       ...(args.probe ? { probeProtocol: true } : {}),
       ...(args.audioInput ? { audioVad: true } : {}),
@@ -344,6 +338,7 @@ async function runLiveDirect(args) {
       mode: 'live',
       targetKind: args.target,
       scenarioIds: args.scenarios.length ? args.scenarios : undefined,
+      split: args.split,
       runs: args.runs,
       probeProtocol: args.probe,
       audioVad,
@@ -406,6 +401,7 @@ async function main() {
     report = await runOfflineVoiceConductorBenchmark({
       targetKind: args.target,
       scenarioIds: args.scenarios.length ? args.scenarios : undefined,
+      split: args.split,
       runs: args.runs,
       probeProtocol: args.probe,
       audioVad,

@@ -56,8 +56,6 @@ function harness() {
 }
 
 describe('terminal prompt handoff', () => {
-  // #9276 review, unit: existing card tests did not cancel the waiting MCP call
-  // or share its budget across cards. Late answers must never reach Main.
   it('closes host input on caller cancellation and rejects a late secret', async () => {
     const h = harness();
     const controller = new AbortController();
@@ -93,8 +91,6 @@ describe('terminal prompt handoff', () => {
     expect(await h.service.submit(second.requestId, { expectedRevision: second.revision,
       values: { answer: 'late-key' }, action: { kind: 'submit' } }, { deviceId: 'phone-1' })).toBe(false);
   });
-  // Unit: host credentials must use the existing sealed submission/holder flow,
-  // even without a desktop driver. Terminal-only coverage did not exercise this entry.
   it('delivers a host API key only to Main, with origin and no fake terminal command', async () => {
     const h = harness();
     h.service.startHostSecretPrompt({ sessionId: 'task', step: {

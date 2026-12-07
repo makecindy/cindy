@@ -3,7 +3,6 @@ import path from 'node:path';
 
 import { hasPersistedSessionHint } from '../authSessionHint';
 
-/** 全部走注入的 fake fs,不落盘(规则 23:测试不得触碰真实 userData / 仓库路径)。 */
 function makeDeps(files: Record<string, string | true>) {
   const userDataPath = path.join('/fake-user-data');
   const abs = (rel: string) => path.join(userDataPath, rel);

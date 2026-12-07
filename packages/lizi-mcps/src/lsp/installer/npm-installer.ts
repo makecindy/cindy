@@ -9,10 +9,6 @@ export interface NpmInstallerOptions {
   logger: LiziMcpLogger;
 }
 
-/**
- * Installs the TypeScript language server into the host-provided userData cache
- * on first use. This stays package-local and does not depend on Electron APIs.
- */
 export class NpmInstaller {
   private inflightTsls: Promise<string> | null = null;
 

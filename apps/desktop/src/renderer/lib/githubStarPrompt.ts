@@ -10,15 +10,11 @@ const OPPORTUNITY_MS = 5 * 60_000;
 const REPOSITORY_URL = 'https://github.com/makecindy/cindy';
 
 export interface PromptEnvironment {
-  /** No running/queued work, unresolved requests, errors or foreground overlays. */
   isQuiet(): boolean;
-  /** The just-completed task or the empty new-task page; never an unrelated task. */
   isEligiblePage(completedSessionId: string): boolean;
-  /** Unsent content or an embedded editor prevents admission; composer focus alone does not. */
   isEditing(): boolean;
 }
 
-/** A recent successful user turn offers one opportunity, never an idle-time retry loop. */
 export function createGithubStarPrompt(deps: PromptEnvironment & {
   storage: Storage;
   ownerId: string;
@@ -51,14 +47,13 @@ export function createGithubStarPrompt(deps: PromptEnvironment & {
     document.removeEventListener('visibilitychange', cancel);
   };
   const onActivity = (event: Event) => {
-    // Allow navigation/autofocus before arming, but never restart after actual input.
     if (candidate?.armed || ['keydown', 'wheel', 'input'].includes(event.type)) cancel();
     else queueMicrotask(() => environmentChanged());
   };
   const onBlur = (event: Event) => { if (event.target === event.currentTarget) cancel(); };
   const dismiss = () => {
     if (!current()) return;
-    try { deps.storage.setItem(dismissedKey, 'true'); } catch { /* Already reserved as shown. */ }
+    try { deps.storage.setItem(dismissedKey, 'true'); } catch { }
   };
   const safe = () => current() && foreground() && !suppressed() && deps.isQuiet()
     && (!candidate || Date.now() < candidate.expiresAt);
@@ -81,7 +76,6 @@ export function createGithubStarPrompt(deps: PromptEnvironment & {
       timer = setTimeout(async () => {
         try {
           if (candidate !== opportunity || !safe() || !deps.isEligiblePage(opportunity.sessionId) || deps.isEditing()) return cancel();
-          // Check the current GitHub login and Star immediately before display, once per controller lifetime.
           attempted = true;
           accepted.clear();
           const starred = await deps.check();
@@ -89,19 +83,17 @@ export function createGithubStarPrompt(deps: PromptEnvironment & {
             || Date.now() >= opportunity.expiresAt) return;
           if (starred === true) { dismiss(); return; }
           if (starred !== false) return;
-          // Persist before painting. If persistence fails, suppress the optional notification.
-          // Same-tick admission below never waits in the normal toast queue.
           deps.storage.setItem(shownKey, 'true');
           cancel();
           close = deps.show(dismiss);
-        } catch { /* Unknown eligibility or persistence means no prompt. */ }
+        } catch { }
         finally { if (candidate === opportunity) cancel(); }
       }, QUIET_MS);
     } catch { cancel(); }
   };
   const onStorage = (event: StorageEvent) => {
     if (event.key !== dismissedKey && event.key !== shownKey && event.key !== null) return;
-    try { if (!suppressed()) return; } catch { /* Unreadable suppression also closes. */ }
+    try { if (!suppressed()) return; } catch { }
     cancel(); close?.();
   };
   window.addEventListener('storage', onStorage);
@@ -114,11 +106,9 @@ export function createGithubStarPrompt(deps: PromptEnvironment & {
         if (suppressed()) return;
         if (deps.storage.getItem(firstUsedKey) === null) deps.storage.setItem(firstUsedKey, String(Date.now()));
         accepted.set(sessionId, clientId);
-      } catch { /* No persistence, no invitation. */ }
+      } catch { }
     },
     complete(sessionId: string, successfulClientId: string | null) {
-      // A completion that is not the recorded input (an earlier turn, or null while newer work is
-      // queued) must not consume the newer turn's receipt.
       const expected = accepted.get(sessionId);
       if (!expected || expected !== successfulClientId) return;
       accepted.delete(sessionId);
@@ -152,12 +142,10 @@ export function createGithubStarPrompt(deps: PromptEnvironment & {
 
 let active: ReturnType<typeof createGithubStarPrompt> | undefined;
 
-/** Only renderer-originated, accepted sends call this; push/history/automation do not. */
 export function recordGithubStarPromptSend(sessionId: string, clientId: string, owner = getDataOwnerGeneration()): void {
   if (isDataOwnerGenerationCurrent(owner)) active?.record(sessionId, clientId);
 }
 
-/** Called only at the live terminal boundary, with the matched user message on clean success. */
 export function recordGithubStarPromptCompletion(sessionId: string, clientId: string | null, owner = getDataOwnerGeneration()): void {
   if (isDataOwnerGenerationCurrent(owner)) active?.complete(sessionId, clientId);
 }
@@ -178,7 +166,6 @@ export function installGithubStarPrompt(environment: PromptEnvironment & {
   let storage: Storage;
   try { storage = window.localStorage; } catch { return () => {}; }
   let stopped = false;
-  // Same-owner repairs advance the generation without remounting; storage is keyed by owner id only.
   const isCurrent = () => !stopped && isDataOwnerIdCurrent(owner);
   const controller = createGithubStarPrompt({
     ...environment,
@@ -199,7 +186,6 @@ export function installGithubStarPrompt(environment: PromptEnvironment & {
   };
 }
 
-/** Shared notification interaction, also exercised by the isolated UI preview. */
 export function showGithubStarPrompt(
   dismiss: () => void,
   isCurrent: () => boolean,
@@ -216,7 +202,7 @@ export function showGithubStarPrompt(
       const result = await actions.open();
       if (!isCurrent() || closed) return;
       if (result.success) { dismiss(); toast.dismiss(id); return; }
-    } catch { /* Keep a retryable link visible if the browser could not open. */ }
+    } catch { }
     if (isCurrent() && !closed) toast.update(id, i18n.t('githubStar.openFailed'));
   };
   const star = async (point?: ToastActionPoint) => {
@@ -227,7 +213,7 @@ export function showGithubStarPrompt(
       action: { label: i18n.t('githubStar.starring'), emphasis: 'cta', onClick: () => {}, disabled: true, keepOpen: true },
     });
     let starred = false;
-    try { starred = await actions.star() === true; } catch { /* Browser fallback. */ }
+    try { starred = await actions.star() === true; } catch { }
     if (closed || !isCurrent()) return;
     if (starred) {
       dismiss();

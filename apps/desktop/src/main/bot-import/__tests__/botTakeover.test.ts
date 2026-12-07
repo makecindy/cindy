@@ -6,7 +6,6 @@ import { discoverImportSources, inspectImportSource } from '../sources.js';
 import { takeOverImportedBot, type ImportBotRecord } from '../botTakeover.js';
 import type { ImportedImBotTarget } from '../imBotConnections.js';
 
-// Fake native CLIs only: the host's real hermes / openclaw are never reachable (home/.local/bin is searched first).
 const FAKE = `
 const fs = require('node:fs'), path = require('node:path');
 const home = process.env.HERMES_HOME || process.env.OPENCLAW_STATE_DIR;
@@ -47,11 +46,9 @@ async function setup(kind: 'hermes' | 'openclaw', config: Record<string, unknown
   if (options.profile) await fs.writeFile(path.join(state, 'config.yaml'), JSON.stringify(config));
   if (options.env) await fs.writeFile(path.join(state, '.env'), options.env);
   if (options.parked) await fs.writeFile(path.join(state, 'gateway.parked'), '');
-  // A named profile is served by the host gateway under "<profile>:<platform>".
   const key = options.profile ? `${options.profile}:telegram` : 'telegram';
   await fs.writeFile(path.join(host, 'gateway_state.json'), JSON.stringify({ pid: process.pid, platforms: { [key]: { state: options.live ? 'connected' : 'disconnected', writer_pid: process.pid } } }));
   if (process.platform === 'win32') {
-    // Windows finds the .cmd wrapper and runs it through the system shell, which needs the host environment.
     await fs.writeFile(path.join(bin, `${kind}.cjs`), FAKE);
     await fs.writeFile(path.join(bin, `${kind}.cmd`), `@echo off\r\n"${process.execPath}" "%~dp0${kind}.cjs" %*\r\n`);
   } else {
@@ -87,7 +84,6 @@ it('stops a live Hermes bot, restarts the gateway, waits for it to let go, then 
 
 it('never restarts a parked Hermes profile and waits for the host to drop the bot', async () => {
   const t = await setup('hermes', { name: 'Family' }, { profile: 'family', parked: true, live: true, env: telegramEnv });
-  // The host rescan drops the bot after the second poll.
   t.sleep.mockImplementationOnce(async () => {}).mockImplementationOnce(async () => {
     await fs.writeFile(path.join(t.host, 'gateway_state.json'), JSON.stringify({ platforms: { 'family:telegram': { state: 'disconnected' } } }));
   });
@@ -106,7 +102,6 @@ it.each([
   expect(await t.run()).toBe('IMPORT_IM_BOT_GATEWAY_RUNNING');
   expect(await t.calls()).toEqual(['config set platforms.telegram.enabled false', 'gateway restart', restore, 'gateway restart']);
   expect(object((await t.readConfig()).platforms?.telegram).enabled).toBe(original);
-  // A later retry starts from scratch.
   expect(t.saves.at(-1)).toBeUndefined();
 });
 
@@ -120,7 +115,6 @@ it('does not connect when the source switch or the live bot does not stop', asyn
   t.saves.length = 0;
   expect(await t.run()).toBe('IMPORT_IM_BOT_SOURCE_STOP_UNCONFIRMED');
   expect(t.target.connect).not.toHaveBeenCalled();
-  // The switch stays off: the user moved the bot, the gateway has just not let go yet.
   expect(t.saves.at(-1)).toMatchObject({ phase: 'stopped', changed: true, restarted: true });
   expect((await t.readConfig()).platforms.telegram.enabled).toBe(false);
 });
@@ -140,12 +134,10 @@ it('retries a gateway restart that did not succeed instead of waiting on it fore
 
 it('finishes an interrupted rollback and re-stops a source that came back on, never serving both sides', async () => {
   const t = await setup('hermes', { name: 'Ada' }, { env: telegramEnv });
-  // Crash after the switch was restored but before the record was cleared.
   const restoring: ImportBotRecord = { phase: 'restoring', original: { present: false }, wasLive: false, changed: true };
   expect(await t.run(restoring)).toBe('IMPORT_IM_BOT_CONNECT_FAILED');
   expect(t.target.connect).not.toHaveBeenCalled();
   expect(t.saves.at(-1)).toBeUndefined();
-  // A "stopped" record whose source is enabled again is stopped once more before connecting.
   expect(await t.run({ ...restoring, phase: 'stopped' })).toBeUndefined();
   expect(await t.calls()).toEqual(['config unset platforms.telegram.enabled', 'config set platforms.telegram.enabled false']);
   expect((await t.readConfig()).platforms.telegram.enabled).toBe(false);
@@ -154,12 +146,10 @@ it('finishes an interrupted rollback and re-stops a source that came back on, ne
 
 it('keeps the source off when another companion claimed the bot, and retries a rollback whose restart failed', async () => {
   const t = await setup('hermes', { name: 'Ada' }, { live: true, env: telegramEnv });
-  // A concurrent import connected the bot to another companion first.
   t.target.connect.mockResolvedValueOnce('IMPORT_IM_BOT_IN_USE');
   expect(await t.run()).toBe('IMPORT_IM_BOT_IN_USE');
   expect((await t.readConfig()).platforms.telegram.enabled).toBe(false);
   expect(t.saves.at(-1)).toBeUndefined();
-  // An ordinary connect failure rolls back; a failed restart keeps the rollback pending.
   const stopped = { phase: 'stopped' as const, original: { present: false }, wasLive: true, changed: true, restartRequested: true, restarted: true };
   t.target.connect.mockResolvedValueOnce('IMPORT_IM_BOT_CONNECT_FAILED');
   await fs.writeFile(path.join(t.state, 'fail-restart'), '');
@@ -186,7 +176,6 @@ it('resumes an interrupted takeover without stopping or restarting twice', async
   expect(await t.run(record)).toBeUndefined();
   expect(await t.calls()).toEqual([]);
   expect(t.target.connect).toHaveBeenCalledTimes(1);
-  // A connection created just before the crash is recognized instead of added again.
   t.target.existing.mockReturnValue('self');
   expect(await t.run(record)).toBeUndefined();
   expect(await t.run({ ...record, phase: 'connected' })).toBeUndefined();

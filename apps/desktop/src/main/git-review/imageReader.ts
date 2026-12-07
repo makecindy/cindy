@@ -1,11 +1,3 @@
-/**
- * Binary-safe image preview reader for git-review.
- *
- * Renderer never reads git or the filesystem directly; this module resolves
- * each old/new side according to the current review source and returns small,
- * guarded data URLs for raster image diffs.
- */
-
 import { promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
 
@@ -130,8 +122,6 @@ function mimeForPath(gitPath: string | null | undefined): string | null {
 }
 
 export function isPreviewableRasterPath(gitPath: string | null | undefined): boolean {
-  // SVG is intentionally excluded: it is a text format and needs separate
-  // sanitize/sandbox design before image-style previewing.
   return Boolean(mimeForPath(gitPath));
 }
 
@@ -281,9 +271,6 @@ async function readWorktreeSide(
     const stat = await deps.stat(targetReal);
     if (!stat.isFile()) return missingSide(null, mime, 'image file is unavailable');
     if (stat.size > IMAGE_PREVIEW_MAX_BYTES) return tooLargeSide(null, mime, stat.size);
-    // Worktree content has no stable object id yet. Use stat metadata as a
-    // cheap short-lived cache key instead of running `git hash-object` on every
-    // preview request.
     const cacheKey = `worktree:${repoRoot}:${gitPath}:${stat.size}:${stat.mtimeMs}`;
     const cached = deps.cache.get(cacheKey);
     if (cached) {

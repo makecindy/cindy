@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "提问导航",
+    "current": "正在看",
+    "loadEarlier": "加载更早的提问",
+    "loading": "正在加载…",
+    "count_one": "{{count}} 条",
+    "count_other": "{{count}} 条",
+    "attachments_one": "{{count}} 件附件",
+    "attachments_other": "{{count}} 件附件",
+    "all": "全部",
+    "mine": "我的",
+    "showAll": "显示全部提问",
+    "onlyMine": "只看我的提问"
+  },
   "githubPrs": {
     "status": {
       "open": "开放中",
       "draft": "草稿",
       "merged": "已合并",
       "closed": "已关闭"
+    },
+    "details": {
+      "comments": "评论",
+      "unresolvedCount": "{{count}} 未解决",
+      "approvals": "审批",
+      "approved": "已批准",
+      "changesRequested": "要求修改",
+      "reviewRequired": "等待审核",
+      "running": "运行中",
+      "queued": "排队中",
+      "openProvider": "在 {{provider}} 打开",
+      "checks": "检查",
+      "passed": "通过",
+      "failed": "失败",
+      "skipped": "跳过或中立"
     },
     "statusUnavailable": "暂未获取到状态",
     "title": "管理 PR 链接",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此任务已移到 {{name}} 继续，这里只读。",
+    "taskMoving": "正在移到 {{name}}…移动结束前不接收新消息。",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
@@ -344,6 +375,8 @@
     "createFailedNotice": "任务创建失败：{{message}}",
     "backToEdit": "返回编辑",
     "retry": "重试",
+    "changeModel": "切换模型",
+    "useProjectFolder": "改用项目目录",
     "firstMessageNotSent": "首条消息没有发出，内容已还原到输入框。",
     "attachmentsNotCarriedBack": "有 {{count}} 个附件没能一起带回，需要重新添加。",
     "pendingAttachmentsNotCarriedBack": "尚未完成选择或上传的附件没能一起带回，请重新添加。",
@@ -762,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "所选模型在该供应商下已不可用。请在设置中检查连接，或重新选择可用模型。",
     "MODEL_CATALOG_UNCONFIRMED": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "未发送消息，Cindy 未能及时确认安全记录",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切换。请查看错误详情，待 Harness 就绪后重试。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切换，请稍后重试。",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "此模型的可用账号已达到用量上限。可换用其他模型，或等配额重置后继续。",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "电脑组里的电脑现在都不能运行这个任务：可能都不在线、已暂停分配、正在冷却，或没有这个模型。可以在电脑上这个供应商的「远程与分享」页查看组内电脑。",
     "REMOTE_DAEMON_CLOSED": "远程连接中断了，可能正在更新。这一轮已经结束，请重新发送。",
@@ -810,8 +843,8 @@
     "REMOTE_AGENT_EXPIRED": "这个任务在运行 Agent 的电脑上已经结束。请重新发送。",
     "REMOTE_AGENT_NOT_FOUND": "这个任务在运行 Agent 的电脑上已经结束。请重新发送。",
     "REMOTE_AGENT_BUSY": "那台电脑上同时运行的任务太多。先结束一些任务后再试。",
-    "REMOTE_AGENT_DEVICE_LIMIT": "这台设备保留的远程任务数已达上限。可归档暂时不用的任务，或请远程电脑的主人在「远程与分享」中提高上限。",
-    "REMOTE_AGENT_TOTAL_LIMIT": "远程电脑保留的任务总数已达上限。请那台电脑的主人释放暂时不用的任务，或在「远程与分享」中提高上限。",
+    "REMOTE_AGENT_DEVICE_LIMIT": "这台设备保留的远程任务数已达上限。可归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」中提高上限。",
+    "REMOTE_AGENT_TOTAL_LIMIT": "远程电脑保留的任务总数已达上限。请那台电脑的拥有者释放暂时不用的任务，或在「远程与分享」中提高上限。",
     "REMOTE_AGENT_RESUME_LOST": "之前在那台电脑上的对话没能接上，Agent 会在没有之前上下文的情况下继续。",
     "REMOTE_AGENT_UNSUPPORTED": "那台电脑上这个 Agent 不可用。在那台电脑上安装或登录后再试，或换一个 Agent。",
     "REMOTE_AGENT_RESUME_UNAVAILABLE": "这台电脑无法恢复任务原来的运行状态。请选择其他电脑或供应商的模型，通过上下文交接继续；原消息会保留。",
@@ -1035,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
+    "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
     "textPendingSnapshot": "该任务的 worktree「{{name}}」有一份未应用的更改快照。",
     "restoreAction": "恢复 worktree",
     "applySnapshotAction": "应用更改",

@@ -1,15 +1,3 @@
-/**
- * resolveMemoryScopeKey — worktree 归一化 (#2379) 的单元测试 (默认 unit tier)。
- *
- * 默认层只保留进程内 fake probe 全量覆盖 + 一条真实 Git smoke
- * (engineering-conventions §3.1); 完整真实 Git 矩阵 (多 worktree /
- * separate-git-dir / 主仓内 cwd 等组合语义) 在
- * scope-resolver.git-integration.test.ts, 由 `pnpm test:git-integration` 执行。
- *
- * 与 scope-key.test.ts 的分工: 那边固定 buildMemoryScopeKey 的同步契约
- * (本地原样返回 + SSH 单射); 这边固定 async resolver 的归一化与回落语义。
- */
-
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
@@ -17,8 +5,6 @@ import * as path from 'node:path';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Passthrough: only the Windows timeout case below replaces execFile; every other case
-// (including the real Git smoke) runs the real one.
 const childProcess = vi.hoisted(() => ({
   execFile: null as null | ((file: string, args: string[], ...rest: unknown[]) => unknown),
 }));
@@ -86,13 +72,6 @@ describe('resolveMemoryScopeKey — SSH 与空输入旁路', () => {
   });
 });
 
-/**
- * resolver 的两种探测: rev-parse 单次返回 toplevel/git-dir/common-dir/
- * superproject 四行 (无 superproject 时第四行为空);
- * 仅在真 linked worktree 或 worktree 内 submodule 时再调
- * `worktree list --porcelain` 取主仓根。不传 mainRoot 表示该用例不允许
- * 出现第二次 spawn (在更早的分支就已回落)。
- */
 const probeFor =
   (
     toplevel: string,
@@ -136,9 +115,6 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
   });
 
   it('separate-git-dir checkout (gitdir == common-dir 且 basename 为 .git) → 原样返回', async () => {
-    // `git clone --separate-git-dir=/some/storage/.git` 的 common-dir basename
-    // 恰好也是 .git, 不做 gitdir ≠ common-dir 区分会把主仓根错误推导到 git
-    // 存储目录 (Codex review on #2399)。
     const probe = probeFor('/fake/checkout', '/some/storage/.git', '/some/storage/.git');
     expect(await resolveMemoryScopeKey('/fake/checkout', null, { execGit: probe })).toBe(
       '/fake/checkout',
@@ -146,8 +122,6 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
   });
 
   it('主仓内 submodule (gitdir == common-dir + superproject == 主仓根) → 原样返回', async () => {
-    // 有 superproject 时仍会调 worktree list 确认外层不是 linked worktree;
-    // 主仓根与 superproject 相同则保持原路径。
     const probe = probeFor(
       '/main/mod',
       '/main/.git/modules/mod',
@@ -223,8 +197,6 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
   });
 
   it('主仓本身是 separate-git-dir 布局: linked worktree 映射到真实主 checkout', async () => {
-    // common-dir 是 git 存储目录 (/storage/.git), dirname 不是工作树;
-    // 主仓根必须来自 `worktree list --porcelain` 第一条 (Codex review 第二轮)。
     const probe = probeFor(
       '/fake/wt',
       '/storage/.git/worktrees/w',
@@ -238,15 +210,13 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
 
   it('worktree list 取不到主仓根 → 原样返回', async () => {
     const probe: GitProbe = async (args) => {
-      if (args.includes('worktree')) return '\n'; // 无 worktree 记录
+      if (args.includes('worktree')) return '\n';
       return '/fake/wt\n/main/.git/worktrees/w\n/main/.git\n';
     };
     expect(await resolveMemoryScopeKey('/fake/wt', null, { execGit: probe })).toBe('/fake/wt');
   });
 
   it('同 cwd 重复解析只 spawn 一轮 git (正结果缓存)', async () => {
-    // 平台绝对路径: POSIX 风格 '/repo' 在 Windows 上会被 resolve 到当前盘符,
-    // fake 输出直接给平台绝对形态, 让断言与盘符无关。
     const abs = (p: string) => (process.platform === 'win32' ? `C:${p}` : p);
     let calls = 0;
     const base = probeFor(
@@ -267,7 +237,7 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
     });
     expect(first).toBe(path.join(abs('/repo'), 'apps', 'a'));
     expect(second).toBe(first);
-    expect(calls).toBe(2); // rev-parse + worktree list 各一次, 第二轮全缓存
+    expect(calls).toBe(2);
   });
 
   it('失败结果同样缓存 (负结果不重复 spawn)', async () => {
@@ -316,17 +286,6 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
   );
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：resolveMemoryScopeKey（agent 启动与 memory 工具都 await 它）在 Windows
- *   上 git 探测超时后必须有界返回，回落为 cwd 原样。
- * - Bug／规则依据：PR #10043 review P1：taskkill 成功但树里有进程漏杀、仍占着输出管道时，
- *   execFile 回调永不触发，探测永久挂起；模块契约「宁可回落也不卡 spawn」。
- * - 现有覆盖缺口：其余用例注入 execGit，绕过真实的 Windows 执行与超时路径。
- * - 最小失败输入：Windows、目录带 .git、git 永不结束且管道不关、taskkill 报成功。
- * - tier：unit（fake timers + 替换 execFile，无真实进程与等待）；Windows 真实杀树另见 PR 手工验证。
- * - 实测耗时：整个文件约 1 秒。
- */
 describe('resolveMemoryScopeKey — Windows 探测超时', () => {
   it('taskkill 后管道仍被占住时也有界回落为 cwd', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scope-timeout-'));
@@ -339,7 +298,6 @@ describe('resolveMemoryScopeKey — Windows 探测超时', () => {
         return {};
       }
       gitStarted = true;
-      // A git whose pipes stay open: execFile's own callback never comes.
       return { pid: 4242, exitCode: null, stdout: { destroy() {} }, stderr: { destroy() {} }, kill() {} };
     };
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -359,9 +317,6 @@ describe('resolveMemoryScopeKey — Windows 探测超时', () => {
     }
   });
 
-  // PR #15451 Codex P2: aborting a cancelled startup must stop the Windows git tree immediately
-  // via taskkill instead of waiting for the 3s timeout, and must not cache the fallback cwd.
-  // Unit tier (replaced execFile, no real git process or wall-clock wait).
   it('signal 中止时立即 taskkill 探测树、不缓存回落 cwd，且不影响仍有活跃等待者的共享探测', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scope-abort-'));
     await fs.mkdir(path.join(dir, '.git'));
@@ -390,7 +345,6 @@ describe('resolveMemoryScopeKey — Windows 探测超时', () => {
       expect(await abortedProbe).toBe(dir);
       expect(taskkillPids).toEqual(['5151']);
 
-      // Aborted fallback must not poison scopeKeyCache: a fresh call for the SAME dir re-runs git probe.
       let reProbeCalls = 0;
       const reProbe = probeFor(dir, `${dir}/.git/worktrees/x`, `${dir}/../main/.git`, `${dir}/../main`);
       const freshKey = await resolveMemoryScopeKey(dir, null, {
@@ -402,7 +356,6 @@ describe('resolveMemoryScopeKey — Windows 探测超时', () => {
       expect(reProbeCalls).toBeGreaterThan(0);
       expect(freshKey).toBe(path.normalize(`${dir}/../main`));
 
-      // Concurrent callers sharing an in-flight probe: aborting one must not cancel the other.
       const sharedAbort = new AbortController();
       let sharedSignalAborted = false;
       let releaseShared!: () => void;
@@ -428,14 +381,11 @@ describe('resolveMemoryScopeKey — Windows 探测超时', () => {
   });
 });
 
-// 默认 unit tier 唯一一条真实 Git smoke (§3.1): 端到端打通「真实 git 探测 +
-// 映射」主路径。组合矩阵见 scope-resolver.git-integration.test.ts。
 describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', () => {
   let tmpRoot: string | undefined;
   let repoRoot: string;
   let sub: string;
 
-  // 建仓与清理使用独立的 hook 预算,不占用真实探测断言的 5 秒时限。
   beforeAll(async () => {
     tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-')));
     repoRoot = path.join(tmpRoot, 'repo');
@@ -459,7 +409,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', (
     try {
       await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
     } catch {
-      /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
     }
   });
 

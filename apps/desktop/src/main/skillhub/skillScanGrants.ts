@@ -14,11 +14,11 @@ export interface SkillScanGrantInput {
   approvedPluginSnapshots?: ReadonlyArray<ApprovedPluginSkillSnapshot & { items: ReadonlyArray<{ dir: string }> }>;
 }
 
-/** Private Main/worker snapshot; never sent to Renderer. Operations revalidate it. */
 export interface SkillScanGrants {
   error?: string;
   entries: Array<{ root: string; projectRootKey?: string; builtIn?: boolean; pluginSnapshot?: ApprovedPluginSkillSnapshot }>;
   records: Array<{ skill: Skill; physicalIdentity: string; target: LocalSkillTarget | null; pluginSnapshot?: ApprovedPluginSkillSnapshot }>;
+  files: Array<{ source: string; physicalIdentity: string | null; projectRootKey?: string }>;
 }
 
 export function projectRootKey(value: unknown): string | null {
@@ -28,9 +28,12 @@ export function projectRootKey(value: unknown): string | null {
   const resolved = path.resolve(normalized);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
+export function physicalIdentityFromDevIno(realPath: string, dev: bigint | string, ino: bigint | string): string {
+  return JSON.stringify([realPath, String(dev), String(ino)]);
+}
 export function physicalIdentity(source: string): string {
   const st = fs.statSync(source, { bigint: true });
-  return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
+  return physicalIdentityFromDevIno(fs.realpathSync.native(source), st.dev, st.ino);
 }
 export function prepareSkillScanGrants(
   input: SkillScanGrantInput,
@@ -89,11 +92,6 @@ export function prepareSkillScanGrants(
       }
       continue;
     }
-    // A built-in discovered through ~/.agents/skills still resolves to the
-    // app-owned physical root. Keep Main's built-in attestation instead of
-    // downgrading it to an ordinary discovery grant, otherwise the later
-    // read handlers re-apply the lexical user-skill whitelist and reject the
-    // exact path that the scan returned.
     if (skill.builtIn === true) {
       const root = configuredBuiltInRoot(skill.absolutePath);
       const entryKey = root ? `${root}\0built-in` : null;
@@ -103,8 +101,6 @@ export function prepareSkillScanGrants(
       }
       continue;
     }
-    // discoveredPath preserves an allowed lexical alias when absolutePath was
-    // canonicalized through a parent-directory symlink.
     for (const candidate of [skill.discoveredPath, skill.absolutePath]) {
       const root = resolveGrant(candidate);
       if (root) {
@@ -133,17 +129,37 @@ export function prepareSkillScanGrants(
   const aliasesByIdentity = new Map<string, Set<string>>();
   for (const record of records) {
     const aliases = aliasesByIdentity.get(record.physicalIdentity) ?? new Set<string>();
-    for (const alias of record.target?.aliases ?? []) aliases.add(alias);
+    for (const alias of [...(record.target?.aliases ?? []), ...(record.target?.pendingAliases ?? [])]) {
+      aliases.add(alias);
+    }
     aliasesByIdentity.set(record.physicalIdentity, aliases);
   }
   for (const record of records) {
-    // Removing the physical entity must clean every scanned scope's links.
-    // Removing an external import keeps its scope-local operation/aliases.
     if (record.target && !record.target.linkOnly) {
       record.target.aliases = [...aliasesByIdentity.get(record.physicalIdentity)!];
     }
   }
-  return { entries, records };
+  const files: SkillScanGrants['files'] = [];
+  const seenFiles = new Set<string>();
+  for (const skill of skills) {
+    if (skill.kind === 'skill' || skill.builtIn === true || pluginManaged.has(skill)) continue;
+    const skillProjectRootKey = skill.scope === 'project' ? projectRootKey(skill.projectRoot) : undefined;
+    if (skill.scope === 'project' && !skillProjectRootKey) continue;
+    let root: string | null = null;
+    for (const candidate of [skill.discoveredPath, skill.absolutePath]) {
+      root = resolveGrant(candidate);
+      if (root) break;
+    }
+    if (!root) continue;
+    const fileKey = JSON.stringify([root, skillProjectRootKey ?? '']);
+    if (seenFiles.has(fileKey)) continue;
+    seenFiles.add(fileKey);
+    try {
+      files.push({ source: root, physicalIdentity: physicalIdentity(root),
+        ...(skillProjectRootKey ? { projectRootKey: skillProjectRootKey } : {}) });
+    } catch { }
+  }
+  return { entries, records, files };
 }
 
 export async function validateRequestedProjects(
@@ -174,7 +190,6 @@ export async function validateRequestedProjects(
     const owned = key && aliases.get(key);
     const ownedKey = projectRootKey(owned);
     if (!owned || !ownedKey || !allowedKeys.has(ownedKey)) {
-      // A rejected root must never reach discovery, but cannot suppress other sources.
       const rejectedPath = typeof project.projectRoot === 'string' ? project.projectRoot : '';
       sources.push({ kind: 'skill', scope: 'project', projectRoot: rejectedPath, path: rejectedPath,
         status: { state: 'error', message: 'projectRoot is not owned by an active local project session' } });

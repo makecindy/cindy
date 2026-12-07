@@ -1,16 +1,3 @@
-/**
- * pendingQueueDefer.test.ts
- * ---------------------------------------------------------------------------
- * Renderer-side contract for queued input after queue/steer moved to main.
- *
- * The old tests asserted reducer-owned drain behavior in the renderer. That was
- * the architectural bug: renderer only sees a local UI slice, while one user
- * input crosses queue projection, visible bubble, SQLite persistence and the
- * maker-core accepted boundary. These tests now pin the renderer as a thin
- * intent/projection facade. Transaction behavior lives in
- * `agent-input-coordinator.test.ts`.
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -266,9 +253,6 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
-  // #14996, unit: real coordinator -> input projection -> store deletion push
-  // -> MessageStream render items. Existing helper-only de-dup tests cannot see
-  // this race. Minimum input: one persisted image steer, delayed deletion.
   it('shows the reclaimed image row after deletion and resumes it only once', async () => {
     const sid = 'reclaimed-steer-render-projection';
     makerChatStore.initGlobalListeners();
@@ -308,7 +292,6 @@ describe('renderer input queue facade', () => {
     coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
     coordinator.reclaimDiscardedSteers(sid, [uuid]);
     await expect.poll(() => coordinator.getProjection(sid).queueAbortPending).toBe(false);
-    // This is the real pre-delete overlap, not a duplicate-ID helper fixture.
     expect(coordinator.getProjection(sid).pendingQueue).toHaveLength(1);
     releaseDeletion();
     await expect.poll(() => rendered().filter(row => row.type === 'message' && row.pending).length).toBe(1);
@@ -446,16 +429,12 @@ describe('renderer input queue facade', () => {
     expect(snap.queueInteractionLocks).toEqual(['drag']);
     expect(snap.queueEditLocks).toEqual(['q-1']);
     expect(snap.queueAbortPending).toBe(true);
-    // Queue menus subscribe to the lightweight view, not the full message store.
-    // The full-state assertions alone cannot catch missing lock/stop projection.
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
       queueEditLocks: ['q-1'], queueInteractionLocks: ['drag'], queueAbortPending: true,
     });
     expect(snap.error).toBe('paused');
     expect(snap.errorRetryText).toBe('from main');
 
-    // 旧被控端 projection 缺省新字段时回落 null，不能把前一轮 in-flight
-    // Continue 标记永久留在 renderer。
     projectionHandler?.(projection(sid));
     expect(makerChatStore.getSnapshot(sid).continuationInFlightClientId).toBeNull();
     expect(makerChatStore.getLightSnapshot(sid)).toMatchObject({
@@ -1249,7 +1228,7 @@ describe('renderer input queue facade', () => {
       { touchUserSend: true },
     );
     expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
-    expect(input.resume).toHaveBeenCalledWith(sid);
+    expect(input.resume).toHaveBeenCalledWith(sid, { resumeExecution: true });
     expect(input.retryLastError).toHaveBeenCalledWith(sid);
     expect(input.clearError).toHaveBeenCalledWith(sid);
     expect(legacySend).not.toHaveBeenCalled();
@@ -1257,9 +1236,6 @@ describe('renderer input queue facade', () => {
   });
 
   it('settles a materialized composer steer as handled so the composer draft clears', async () => {
-    // review #939 第五轮:投递结果不确定时 coordinator 把 composer 插话物化进
-    // 暂停队列;steer IPC 返回 false 但文本已由队列行接管,steerMessage 必须
-    // 按"已处置"返回 true,否则草稿保留 + 暂停行并存,再发送会双份消费。
     const sid = `steer-materialized-${Math.random().toString(36).slice(2, 8)}`;
     input.steer.mockResolvedValueOnce(false);
     input.getProjection.mockImplementationOnce(async (sessionId: string) => {
@@ -1289,7 +1265,6 @@ describe('renderer input queue facade', () => {
 });
 
 describe('annotation burn-in in the renderer send / queue-edit paths', () => {
-  /** 最近一次物化调用的选项(mock 签名只声明了 files,这里按真实签名取第三参)。 */
   function materializeOptions(): Record<string, unknown> | undefined {
     const call = annotationBurnInMocks.materialize.mock.calls.at(-1) as unknown as
       | [unknown, unknown, Record<string, unknown> | undefined]
@@ -1329,7 +1304,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       cacheUrlShared: true,
     };
     item.chatMessage.retryFiles = [retryFile];
-    // 队列编辑草稿里的可编辑态(queueMessageToComposerEditDraft 的产物形态)。
     const editableFile: AttachedFile = {
       ...item.files[0],
       path: sourceUrl,
@@ -1361,7 +1335,6 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
 
     expect(saved).toBe(true);
     const [materializeInput] = annotationBurnInMocks.materialize.mock.calls.at(-1) ?? [];
-    // 交给物化的是队列里的烧录附件本身(retryFile,含所有权标记与元数据),不再重烧。
     expect(materializeInput?.[0]).toBe(retryFile);
     const replacement = input.updateContent.mock.calls.at(-1)?.[2] as unknown as QueuedMessage;
     expect(replacement.files?.[0]).toMatchObject({

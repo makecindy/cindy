@@ -14,7 +14,6 @@ function normalizedName(name: string): string {
     .toLowerCase();
 }
 
-/** Family names A–Z; numeric model versions descending within a family. This is NOT release order. */
 export function compareModelNames(
   a: Pick<CatalogModel, 'id' | 'name'>,
   b: Pick<CatalogModel, 'id' | 'name'>,
@@ -29,11 +28,6 @@ export function compareModelNames(
   );
 }
 
-/**
- * 设置页组内顺序与模型选择器一致：来源给出完整顺序(每项都有 sortOrder,如按账号顺序
- * 装配的订阅)时按 sortOrder;只要有一项缺 sortOrder,局部权重会把新型号压到旧的
- * 策展位置之后，这时退回 compareModelNames。
- */
 export function sortModelsForManagement<T extends Pick<CatalogModel, 'id' | 'name' | 'sortOrder'>>(
   models: readonly T[],
 ): T[] {

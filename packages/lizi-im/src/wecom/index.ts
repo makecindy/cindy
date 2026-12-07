@@ -153,24 +153,9 @@ interface CardRecord {
 export interface WecomIMOptions {
   clientFactory?: (options: WSClientOptions) => WSClient;
   now?: () => number;
-  /**
-   * 凭证在 host.secrets 里的键名前缀。缺省为空 = 设置页那份个人 bot 的历史键名;
-   * 伙伴自有连接各给一个前缀, 同一进程里多份实例互不读写对方的凭证。
-   */
   secretKeyPrefix?: string;
-  /**
-   * 是否注册 `wecomBot:*` 设置卡 IPC 并广播状态(缺省 true)。通道名固定, 同进程
-   * 第二份实例必须关掉, 由宿主自己的 IPC 按实例分发。
-   */
   ipc?: boolean;
-  /**
-   * 个人 bot 的「群成员也能提问」(宿主按群现读): 主人之外的人在这个群里 @ 机器人也进业务层,
-   * 带非主人标记。缺省 = 只有主人。私聊永远只认主人。
-   */
   admitMember?: (chatId: string) => boolean;
-  /**
-   * 是否允许发送上线 / 离线生命周期公告（用于避免共享配置的开发预览实例重复发上线通知）。
-   */
   shouldAnnounceLifecycle?: () => boolean;
 }
 
@@ -182,13 +167,11 @@ export interface WecomConfigState {
   saveErrorStatus?: IMStatus;
 }
 
-/** 原生图片/视频消息的 MIME: 共用判据认出同类就用它, 否则按消息类型的默认容器。 */
 function nativeMediaMime(fileName: string, kind: "image" | "av", fallback: string): string {
   const classified = classifyInboundAttachment(mimeTypeForFilename(fileName), fileName);
   return classified.kind === kind ? classified.mimeType : fallback;
 }
 
-/** Enterprise WeChat transport with live streaming, native template cards, QR onboarding, and durable terminal delivery. */
 export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly statusHandlers = new Set<StatusHandler>();
@@ -247,7 +230,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.setStatus({ kind: "idle" });
   }
 
-  /** 本实例的 secret 键名(见 WecomIMOptions.secretKeyPrefix)。 */
   private key(base: string): string {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
@@ -268,15 +250,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     };
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
-  /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
-   * 避免 TOFU 在迁移后换人。写不进安全存储时返回 false, 内存态不变。
-   */
   presetOwnerUserId(ownerUserId: string): boolean {
     const next = ownerUserId.trim();
     if (!next) return false;
@@ -285,11 +262,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return true;
   }
 
-  /**
-   * 保存凭证并建连(设置卡与伙伴连接共用)。凭证写不进安全存储时回滚并返回
-   * saveErrorStatus; 建连是异步的, 返回时 status 通常还是 connecting, 调用方按
-   * onStatusChange 等终态。
-   */
   async setConfig(payload: unknown): Promise<WecomConfigState> {
     const record = isRecord(payload) ? payload : {};
     const botId = typeof record.botId === "string" ? record.botId.trim() : "";
@@ -340,7 +312,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return this.getConfigState();
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
   async clearCredentials(): Promise<WecomConfigState> {
     this.cancelRegistrationInternal();
     this.generation += 1;
@@ -359,8 +330,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   }
 
   registerIpc(): void {
-    // 伙伴自有连接不注册设置卡 IPC: 通道名固定, 第二份实例会重复注册;
-    // 它们由宿主的伙伴连接 IPC 按连接 id 分发到实例方法。
     if (this.options.ipc === false) return;
     const runAccountScoped = <T>(operation: () => Promise<T>): Promise<T> => {
       const accountScope = this.host.accountScope;
@@ -626,6 +595,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return this.sendChunks(userId, chunkWecomMarkdown(markdown));
   }
 
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeWecomLane(userId).kind === "group");
+  }
+
   async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,
@@ -640,11 +613,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const targetId = deliverToOwnerDm ? this.ownerUserId : lane.targetId;
     const ownerDmNote = deliverToOwnerDm ? opts?.ownerDmNote : undefined;
     const taskId = `cindy_${randomUUID().replace(/-/g, "")}`;
-    // The caller supplies the verified source summary in the permission body.
-    // This transport has no verified message URL to add to that summary.
     const built = buildWecomTemplateCard(withOwnerDmNote(spec, ownerDmNote), taskId);
 
-    // Full markdown companion when body is longer than template_card's compact quote area.
     if (built.longBodyMarkdown) {
       await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
     }
@@ -714,8 +684,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
 
     if (record.spec !== spec || !this.isCurrent(client, generation)) return;
-    // Without a live click callback, publish the current body (including the text reply code).
-    // A successful in-place update only needs a companion message when the body was truncated.
     const markdown = updated ? built.longBodyMarkdown : visibleSpec.body.trim() || visibleSpec.title;
     if (markdown) await this.sendCardMarkdown(client, record.targetId, markdown);
   }
@@ -738,7 +706,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   ): Promise<StreamingTextHandle> {
     const client = this.requireConnectedClient();
     const generation = this.generation;
-    // A resumed stream belongs to the same logical turn. It must not consume the next queued input.
     const turn = opts?.turn === undefined ? undefined : this.outboundTurns.get(opts.turn);
     const claimFrame = turn
       ? turn.userId === userId && !turn.claimed
@@ -892,8 +859,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           clearTimeout(state.timer);
           state.timer = null;
         }
-        // Leave `activeStreams` entry briefly so an immediate `commitFinal({ progressMessageId })`
-        // can finalize this exact stream in place without creating a second message bubble.
         if (state.frame && state.passiveStarted) {
           state.closeTimer = setTimeout(() => {
             state.closeTimer = null;
@@ -969,11 +934,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  /**
-   * Preserve the callback reply window before the Agent starts. The final
-   * response reuses this stream id; after the safe window it falls back to an
-   * active markdown message.
-   */
   async beginReply(userId: string): Promise<void> {
     const client = this.requireConnectedClient();
     const response: PendingResponse = {
@@ -1333,7 +1293,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         )
       : tt(
           "imBot.text.transport.wecom.welcomeUnbound",
-          "你好！发一条消息即可完成本机主人绑定并开始使用 Cindy，发送 /help 查看全部命令。",
+          "你好！发一条消息即可完成本机用户绑定并开始使用 Cindy，发送 /help 查看全部命令。",
         );
     try {
       await client.replyWelcome(frame, {
@@ -1386,8 +1346,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       return;
     }
 
-    // A text-only update leaves the old buttons visible. Only dispatch the action that was
-    // actually shown, and only while the current card still offers that action.
     const button = record.displayedSpec.buttons[parsedKey.index];
     if (!button || !record.spec.buttons.some(
       (candidate) => candidate.id === button.id && isDeepStrictEqual(candidate.payload, button.payload),
@@ -1873,7 +1831,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  /** 主人 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
   private async acceptSender(body: BaseMessage): Promise<"owner" | "member" | null> {
     if (await this.acceptOwner(body)) return "owner";
     if (!this.ownerUserId || body.chattype !== "group" || !body.chatid) return null;
@@ -1924,7 +1881,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         },
       };
     }
-    // 图片只进 cindy-media 总仓; host 未提供时不下载, 不写 legacy 目录。
     if (!this.host.media) return null;
     try {
       const downloaded = await client.downloadFile(image.url, image.aeskey);
@@ -2087,7 +2043,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const previous = this.inboundTails.get(lane) ?? Promise.resolve();
     const current = previous
       .catch(() => {
-        // One malformed message must not block later messages in the lane.
       })
       .then(operation)
       .catch((error) => {

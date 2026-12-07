@@ -22,9 +22,6 @@ import { McpAppsHost } from '../host';
 import type { AppConnection, AppServerConfig } from '../connection';
 import { configurePluginSettings } from '../../app-settings/plugins';
 
-// 生产入口：Main 的资源来源绑定和真实宿主工具，观察给所属编辑器的命令与拒绝结果。
-// 规则：页面不能自选任务/操作、缺能力不开放、任务清空/owner 切换撤权。
-// 原标准工具卡测试不覆盖无卡片 Host 操作；最小输入为覆盖 sessionId 或操作前撤销。tier: unit。
 beforeEach(() => {
   boundary.owner = 'owner'; boundary.send.mockClear();
   boundary.setAppearance.mockClear();
@@ -52,8 +49,6 @@ it('keeps legacy appearance writes within the newly approved field list', async 
 });
 afterEach(() => { releasePluginUiRegions('plugin'); vi.restoreAllMocks(); });
 
-// Unit: only the approved renderer-bound entry gets v1. Context, page arguments
-// and a sidebar-only window cannot claim another click or editor.
 it('binds the composer action to the declared task view and opening window', async () => {
   const { host } = boundary.entry as { host: { contributions: object[] } };
   host.contributions = [{ id: 'apply', title: 'Apply', position: 'composer.toolbar',
@@ -81,7 +76,6 @@ it('binds the composer action to the declared task view and opening window', asy
 
   for (const reply of [{ started: 'true' }, { started: true }]) {
     const pending = binding.callHostTool!('cindy.ui.composerAction', { phase: 'start' }, signal);
-    // Handle rejection while waiting for the request to reach the intended renderer.
     void pending.catch(() => {});
     await vi.waitFor(() => expect(boundary.send).toHaveBeenCalledExactlyOnceWith('plugin-ui:action',
       expect.objectContaining({ kind: 'composer-action-start', sessionId: 'task-a', composerAction: { ...source, instanceId: 'plugin' } })));
@@ -100,8 +94,6 @@ it('binds the composer action to the declared task view and opening window', asy
     expect.objectContaining({ kind: 'draft', mode: 'append', composerAction: { ...source, instanceId: 'plugin' } })));
   finishPluginUiAction('renderer:4', boundary.send.mock.calls[0][1].requestId, { revision: '2' });
   await writing;
-  // Presentation is independent of draft permission: tools that do other work
-  // still get a click lifetime, with no draft API added to their authority.
   (boundary.entry as { host: { capabilities: string[] } }).host.capabilities = [];
   const nonDraft = bindPluginUiResource('renderer:4', 'task-a', 'plugin', 'task', () => 'rev',
     undefined, undefined, source);
@@ -109,8 +101,6 @@ it('binds the composer action to the declared task view and opening window', asy
   await expect(nonDraft.callHostTool!('cindy.ui.draft', { mode: 'read' }, signal)).rejects.toThrow('MCP_APP_TOOL_NOT_VISIBLE');
 });
 
-// Unit: text and structured content share the existing draft tool and authority.
-// Invalid or ambiguous payloads must be rejected before reaching the editor.
 it('forwards a structured draft without mixing it with a text replacement', async () => {
   const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev');
   const signal = new AbortController().signal;
@@ -131,7 +121,6 @@ it('forwards a structured draft without mixing it with a text replacement', asyn
   await expect(pending).resolves.toMatchObject({ content: [{ type: 'text', text: '{"revision":"two"}' }] });
 });
 
-// 旧版支持单独隐藏界面区域，整窗 hide 不能替代；仅显式调用走一次所属布局桥。tier: unit。
 it('changes individual layout regions without hiding the whole application window', async () => {
   (boundary.entry as {host: {capabilities: string[]}}).host.capabilities = ['visibility'];
   const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev');
@@ -164,8 +153,6 @@ it('keeps the declared source scope and omits task-only tools from a global view
   expect(global.hostTools?.map(tool => tool.name)).toEqual(['cindy.ui.open']);
 });
 
-// New host settings tool: a page cannot choose a different instance namespace.
-// Existing draft/appearance tests do not cross the unified settings service (unit).
 it('exposes only approved registered settings and ignores a forged namespace', async () => {
   const entry = boundary.entry as { host: { settings?: { id: string; title: string; type: 'boolean'; default: boolean }[] }; config: AppServerConfig };
   const settings = [{ id: 'enabled', title: 'Enabled', type: 'boolean' as const, default: true }];
@@ -194,7 +181,6 @@ it('does not let a page override the bound task or the operation through tool ar
   expect(action).toMatchObject({ kind: 'draft', sessionId: 'task-a', mode: 'append', text: 'Hello' });
 });
 
-// Opus F1：草稿正文按需沿现有工具读取，仍绑定原编辑器且每页必须有一致版本。tier: unit。
 it('routes an explicit draft read to the owning editor and validates continuation arguments', async () => {
   const binding = bindPluginUiResource('renderer:2', 'task-a', 'plugin', 'task', () => 'rev');
   for (const args of [{ mode: 'read', offset: -1 }, { mode: 'read', offset: 128000 }])
@@ -284,9 +270,6 @@ it('takes draft context from the original composer stream and releases it with t
   } finally { stop?.(); abort.abort(); await watching.catch(() => {}); }
 });
 
-// PR #9496 / discussion_r4536628104: View teardown coverage alone misses a
-// cleared task whose page remains open. Real committed-session notification;
-// no database checks on editor pushes. Minimum: one active draft observer. tier: unit.
 it.each([
   ['clear', { clearedAt: 1 }], ['archive', { status: 'archived' }],
 ] as const)('releases the old draft observer when its task is %s', async (_kind, patch) => {
@@ -334,9 +317,6 @@ it('cancels a draft observer when the task clears before its initial snapshot ar
   } finally { abort.abort(); await settled; }
 });
 
-// The same task boundary protects renderer selectionchange -> host.context,
-// including pages with context but no draft capability. Exercise the real Host
-// entry, with only resource I/O mocked; no card read or per-push scope query.
 it.each([
   ['clear', { clearedAt: 1 }], ['archive', { status: 'archived' }],
 ] as const)('rejects new selection pushes to a context-only page after task %s', async (_kind, patch) => {
@@ -369,8 +349,6 @@ it.each([
   } finally { await host.reset(); }
 });
 
-// Complete application windows own their composer; both sidebar factories use
-// the existing RSB registry and own no composer. Check reads and both writes.
 it.each([
   ['main', 1, 1], ['detached sidebar', 2, 1], ['popped tab', 3, 1], ['secondary application', 4, 4],
 ] as const)('keeps draft snapshots and writes on the editor owner for %s', async (_kind, sourceId, editorId) => {

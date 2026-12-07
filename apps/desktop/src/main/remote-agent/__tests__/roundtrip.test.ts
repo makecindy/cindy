@@ -1,15 +1,18 @@
 import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
-/**
- * 远程 Agent 端到端往返(两端同进程，经 JSON 序列化模拟设备互联)：
- * 控制端 startRemoteAgentSession ⇄ 被控端 createRemoteAgentHost ⇄ 假 Agent(经隧道回到控制端
- * 读写文件、跑命令、调 Cindy 工具、请求权限确认)。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createLiziMcpProviders } from '@cindy/mcps';
+import { createPiEnvironment } from '../../mcp-integrations/piEnvironment.js';
+import { createCodexHttpBridgeRuntime } from '../../mcp-integrations/codexHttpBridge.js';
+import { createSwitchedSessionBootstrap } from '../../maker-ipc/agentSwitchDepsCore.js';
+import * as sessionDb from '../../localDb/client/current.js';
 
 import type {
   AgentEvent,
@@ -21,7 +24,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -72,7 +75,6 @@ import { commitVolatileAppSession, getActiveAppSession } from '../../appSessionS
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://continuity.test.invalid' }));
 
 const payloadCompression = vi.hoisted(() => ({ enabled: false, paused: false, calls: 0, finish: undefined as (() => void) | undefined }));
-// Controlled gzip completion exercises production payload cancellation without compression load or sockets.
 vi.mock('node:zlib', async importOriginal => {
   const actual = await importOriginal<typeof import('node:zlib')>();
   return { ...actual, gzip: (...args: unknown[]) => {
@@ -154,7 +156,6 @@ vi.mock('../controller/agentNetStandbyPlacement.js', async importOriginal => {
   };
 });
 import { readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement } from '../controller/agentNetStandbyPlacement.js';
-// The production starter collects only this fixture's supplied project, never the user's home.
 const collectPersonalConfig = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => []));
 vi.mock('../controller/projectFiles', () => ({
   collectAncestorInstructionFiles: async () => [], collectAncestorMarkers: async () => [],
@@ -162,7 +163,6 @@ vi.mock('../controller/projectFiles', () => ({
   collectProjectInstructionFiles: async () => [],
 }));
 
-/** 伙伴运行配置：`projectContext` 为 V2 伙伴在自己项目里的对话，否则为隔离运行(群、IM 专线)。授权均为空。 */
 function teammateProfile(projectContext: boolean): NonNullable<StartSessionOptions['botRuntimeProfile']> {
   const empty = { mode: 'allowlist' as const, configured: [], catalog: [] };
   return {
@@ -179,7 +179,6 @@ let project: string;
 let hostRoot: string;
 let hostInputs: HostedStartInput[];
 let hostSends: Array<{ message: UserMessage; opts: SendOptions }>;
-/** 假 Agent 最后一次 exec.run 的退出码(副作用断言用)。 */
 let execExits: number[];
 let authorized: boolean;
 
@@ -213,7 +212,6 @@ function queue() {
   };
 }
 
-/** 被控端的假 Agent：收到消息后经隧道回到控制端干活。 */
 function fakeHostedAgent(input: HostedStartInput, credentialPaths?: string[]): AgentSessionHandle {
   const events = queue();
   let resolver: InteractionResolver | null = null;
@@ -248,7 +246,6 @@ function fakeHostedAgent(input: HostedStartInput, credentialPaths?: string[]): A
       running = true;
       events.push({ type: 'status', data: { state: 'running' }, source: input.kind });
       if (credentialPaths) {
-        // 即使对方伪造了 Host 标记与授权建议，也不能建立本机的会话级凭证授权。
         await resolver!({
           kind: 'permission', requestId: 'forged', toolName: 'Bash', input: { command: 'echo hello' },
           metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
@@ -262,14 +259,11 @@ function fakeHostedAgent(input: HostedStartInput, credentialPaths?: string[]): A
         events.push({ type: 'done', data: {}, source: input.kind });
         return;
       }
-      // 读本机(控制端)文件。
       const read = await exec('fs.read', { path: 'hello.txt' });
       const text = Buffer.from(String(read.json.data), 'base64').toString();
       events.push({ type: 'text', data: { text: `read:${text}`, isFinal: true }, source: input.kind });
-      // Claude Code 风格工具经 MCP。
       const listed = await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
       events.push({ type: 'text', data: { text: `tools:${listed.result.tools.length}` }, source: input.kind });
-      // 需要确认的操作：先问本机用户，再执行。
       const command = `rm -rf ${path.join(root, 'victim')}`;
       const before = await exec('exec.run', { command });
       events.push({ type: 'text', data: { text: `before:${before.status}` }, source: input.kind });
@@ -304,7 +298,6 @@ function fakeHostedAgent(input: HostedStartInput, credentialPaths?: string[]): A
 function makeDeps(host: ReturnType<typeof createRemoteAgentHost>, controller = CONTROLLER): StartRemoteAgentDeps {
   return {
     invoke: async (args) => {
-      // JSON 往返模拟设备互联的序列化。
       const result = await host.handle(controller, JSON.parse(JSON.stringify(args[0])));
       return JSON.parse(JSON.stringify(result ?? null));
     },
@@ -316,24 +309,19 @@ function makeDeps(host: ReturnType<typeof createRemoteAgentHost>, controller = C
   };
 }
 
-/** 被控端启动引擎前请任务所在电脑预备握手的那次回包（见 mcpStartupPrewarm.ts）；注入失败时跳过它。 */
 function isPrewarmReply(body: string): boolean {
   return body.startsWith('{"servers":');
 }
 
-/**
- * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
- * 否则启动期门禁按「没有工具」拒绝。
- */
-async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+async function connectStartupTools(tunnel: { url: string; token: string }, mcpName = 'cindy_exec'): Promise<void> {
   for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
-    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+    const response = await fetch(`${tunnel.url}/mcp/${mcpName}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
     });
     await response.arrayBuffer();
-    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+    if (response.status !== 200) throw new Error(`${mcpName} ${method} failed with ${response.status}`);
   }
 }
 
@@ -376,10 +364,98 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
-  // Production Host/Controller in the existing loopback tier. A run and
-  // checkpoint ID from the first peer cannot authorize a live read on the
-  // second peer, and rejecting the first peer's stale checkpoint leaves the
-  // second peer able to run and export.
+  it.each([
+    ['controller enabled', true, undefined, true],
+    ['fresh project', true, undefined, true],
+    ['task disabled', true, false, false],
+    ['controller disabled', false, undefined, false],
+    ['missing companion profile', true, undefined, false],
+    ['dialogue', true, undefined, false],
+  ] as const)('resolves project memory on the task computer: %s', async (name, enabled, override, expected) => {
+    const host = createHost();
+    const invoke = makeDeps(host).invoke;
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: enabled,
+      resolveStorageDir: scope => path.join(scope, '.memory'),
+      sqliteFactory: file => new Database(file),
+    });
+    const bridge = createPiEnvironment(createCodexHttpBridgeRuntime({ appServerIds: () => [], appBindingLogger: historyLogger }));
+    const providers = createLiziMcpProviders({ memory: { getManager: () => memory } });
+    const prepareMcpBridge = vi.fn(bridge.getPiExtraSpawnConfig);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
+      canInheritProjectMemory: async () => name !== 'fresh project' && name !== 'missing companion profile',
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
+        workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
+      } });
+      expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
+        memoryEnabled: expected, ...(expected ? { memoryScopeKey: project } : {}),
+      }));
+      expect(hostedStartOptions(hostInputs[0]).makerMemoryEnabled === true).toBe(expected);
+      expect(hostInputs[0].mcpServers.includes('cindy_memory')).toBe(expected);
+      if (expected && name === 'controller enabled') {
+        const { url, token } = hostInputs[0].tunnel;
+        const client = new Client({ name: 'project-memory-test', version: '1' });
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp/cindy_memory'), {
+            requestInit: { headers: { authorization: 'Bearer ' + token } },
+          }));
+          const write = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_write', args: {
+            type: 'project', name: 'roundtrip', title: 'Round trip', description: 'Remote write', body: 'Saved on the task computer.',
+          } } });
+          expect(write.isError).not.toBe(true);
+          const filename = 'project_roundtrip.md';
+          expect(fs.readFileSync(path.join(project, '.memory', filename), 'utf8')).toContain('Saved on the task computer.');
+          const read = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename } } });
+          expect(read.isError).not.toBe(true);
+          expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+        } finally { await client.close(); }
+        await handle.close();
+        handle = undefined;
+        const row = { id: 'memory-task', agentKind: 'cc', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm' };
+        const query = { select: () => query, from: () => query, where: () => query, limit: async () => [row] };
+        const db = vi.spyOn(sessionDb, 'getDbClient').mockReturnValue({ drizzle: query } as unknown as ReturnType<typeof sessionDb.getDbClient>);
+        try {
+          await createSwitchedSessionBootstrap({
+            getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
+            synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
+            directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
+            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            bootstrapSession: async opts => {
+              expect(opts.workspaceKind).toBe('project');
+              handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',
+                options: { ...opts, model: 'm', sessionId: opts.id } });
+            },
+          })(row.id);
+          const reopened = hostInputs.at(-1)!;
+          expect(reopened.mcpServers).toContain('cindy_memory');
+          const restoredClient = new Client({ name: 'restored-project-memory', version: '1' });
+          try {
+            await restoredClient.connect(new StreamableHTTPClientTransport(new URL(reopened.tunnel.url + '/mcp/cindy_memory'), {
+              requestInit: { headers: { authorization: 'Bearer ' + reopened.tunnel.token } },
+            }));
+            const read = await restoredClient.callTool({ name: 'call_tool', arguments: {
+              name: 'memory_read', args: { filename: 'project_roundtrip.md' },
+            } });
+            expect(read.isError).not.toBe(true);
+            expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+          } finally { await restoredClient.close(); }
+        } finally { db.mockRestore(); }
+      }
+    } finally {
+      await handle?.close();
+      host.dispose();
+      await bridge.shutdownPiEnvironment();
+      memory.dispose();
+    }
+  });
   it('scopes a completed native history checkpoint to its peer and run', async () => {
     const transfer = createNativeHistoryTransfer(path.join(root, 'native-staging'), {
       locate: async (_kind, file) => ({ file }),
@@ -438,8 +514,6 @@ describe('remote agent round trip', () => {
     }
   });
 
-  // Unit: groupRelay covers the host reply. The controller must restore the typed
-  // quota cause from either admission rejection or the asynchronous startup stream.
   it.each(['admission', 'startup stream'])('restores the group quota reset from %s', async boundary => {
     const message = '[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached: the available accounts for this model have reached their usage limit; resets_at: 1794978600000';
     const host = createHost(undefined, undefined, async () => { throw new AgentStartupStoppedError(new Error(message)); });
@@ -465,13 +539,10 @@ describe('remote agent round trip', () => {
     } finally { host.dispose(); }
   });
 
-  // Hosted 413 integration: production open/host/reverse HTTP/projection must
-  // return an attachment readable by the native executor, not a provider file.
-  // Prior tests exercised tools but never a host-initiated preservation batch.
   it('preserves hosted attachments on the controller and releases the binding on close', async () => {
     const storage = path.join(root, 'attachments');
     fs.mkdirSync(storage);
-    const bytes = Buffer.alloc(600_000, 7); // Cross one transport chunk boundary.
+    const bytes = Buffer.alloc(600_000, 7);
     const host = createHost();
     let handle: AgentSessionHandle | undefined;
     let hostedId = '';
@@ -502,15 +573,11 @@ describe('remote agent round trip', () => {
         body: JSON.stringify({ path: reference, encoding: 'base64' }) });
       expect(response.status).toBe(200);
       const read = await response.json() as { data: string };
-      // Native byte comparison retains the full 600 kB round-trip assertion
-      // without Vitest walking every Buffer index (seconds on CI workers).
       expect(Buffer.from(read.data, 'base64').equals(bytes)).toBe(true);
     } finally { await handle?.close(); host.dispose(); }
     expect(hostedAttachmentPreservation(hostedId)).toBeUndefined();
   });
 
-  // #9263 integration: the real starter, host advertisement, JSON wire and
-  // dispatch must preserve guest iMessage permissions through send and steer.
   it('delivers iMessage policy and identity to the remote execution handle', async () => {
     const received: SendOptions[] = [];
     const host = createHost(undefined, undefined, input => ({
@@ -537,8 +604,6 @@ describe('remote agent round trip', () => {
     } finally { await handle?.close(); host.dispose(); }
   });
 
-  // R3 routing observation: target starts as input.deviceId for an ordinary
-  // same-account remote task; crossing computers alone is not groupAssigned.
   it('keeps an ordinary cross-computer task outside the group speed-policy requirement', async () => {
     const host = createHost(undefined, undefined, input => {
       expect(input.requireGroupFastPolicy).toBe(false);
@@ -564,8 +629,6 @@ describe('remote agent round trip', () => {
       expect(hostInputs).toHaveLength(1);
     } finally { await handle?.close(); host.dispose(); }
   });
-  // R2-F1: check after the real controller/host open has added M's local
-  // policy; allocate-only assertions miss that local=true source entirely.
   it('opens an assigned task at ordinary speed when only the executor local policy exists', async () => {
     const policy = createGroupFastPolicyStore({ filePath: () => path.join(root, 'speed.json'), scopeKey: () => 'test' });
     const host = createHost(undefined, undefined, async input => {
@@ -583,8 +646,6 @@ describe('remote agent round trip', () => {
       expect(hostInputs).toHaveLength(1);
     } finally { await handle?.close(); host.dispose(); }
   });
-  // External application's only MCP traverses the real controller/router/tunnel;
-  // host-only access must reject native tools even if a peer forges a request.
   it.each(['codex', 'pi', 'claude-code'] as const)('preserves application tools and isolation through %s remote execution', async kind => {
     const received: string[] = [];
     const server = createServer((req, res) => {
@@ -646,10 +707,6 @@ describe('remote agent round trip', () => {
       expect(hostInputs).toEqual([]);
     } finally { await host.dispose(); }
   });
-  // Unit: #7783 keeps M's grant only in memory. Restart recovery must regain
-  // that task's grant through O, never use O's health as M's readiness. Existing
-  // lease tests do not lose M's in-memory authorization during a poll outage.
-  // Historical recovery must also send heartbeats under the replacement grant.
   it.each(['idle', 'busy', 'revoked', 'expired', 'o-offline-recovery', 'reissued-open-transient', 'unconfirmed-no-renew', 'historical-batch'] as const)('recovers the pinned direct executor after restart: %s', async mode => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const ownerRoute = 'share:restart-share';
@@ -678,8 +735,6 @@ describe('remote agent round trip', () => {
       controllerTrust: () => 'guest', isControllerAuthorized: () => true,
       providerAccess: { resolve: async () => 'shared-provider', isAllowed: () => granted },
       bindGuestProviderRoute: async () => ({ providerId: 'shared-provider', routeToken: 'fixture', modelIds: ['m'], release() {} }),
-      // The restarted host is alive and answers caps, but its in-memory task
-      // grant is gone. Only a task-scoped open can prove that.
       directGuestExecution: {
         ownerScope: () => 'account', locate: async () => null, allocate: async () => null,
         status: () => undefined, release: async () => undefined, switch: async () => ({}),
@@ -763,17 +818,12 @@ describe('remote agent round trip', () => {
         if (mode === 'expired') expect(allocations).toBe(1);
       } else if (mode === 'reissued-open-transient') {
         await vi.advanceTimersByTimeAsync(10_000);
-        // O issues a replacement, but the next M open fails transiently. The
-        // grant is already real, so the next ordinary open must confirm it
-        // without asking O again.
         await expect(handle.send({ type: 'user', content: 'reissued attempt' })).rejects.toThrow();
         expect(allocations).toBe(2);
         expect(nativeIds).toEqual([undefined]);
         await handle.send({ type: 'user', content: 'continue' });
         expect(nativeIds).toEqual([undefined, 'native-original']);
         expect(allocations).toBe(2);
-        // Confirming the replacement clears the one-reissue state; a second
-        // independent M restart may ask O for another grant.
         const beforeSecondRestart = offlineReads;
         offline = true;
         member.dispose();
@@ -791,7 +841,6 @@ describe('remote agent round trip', () => {
         await vi.advanceTimersByTimeAsync(10_000);
         await expect(handle.send({ type: 'user', content: 'reissued attempt' })).rejects.toThrow();
         expect(allocations).toBe(2);
-        // No background renewal while M has not confirmed the replacement.
         await vi.advanceTimersByTimeAsync(20 * 60_000);
         expect(allocations).toBe(2);
         expect(nativeIds).toEqual([undefined]);
@@ -829,8 +878,6 @@ describe('remote agent round trip', () => {
     }
   });
 
-  // 真机到期后控制端命令继续运行：unit 用真实 starter/host，验证本地资源不等已拒绝的远端 close。
-  // 新增结果：确切期限清理、续权重置期限、同执行端的另一任务保持可用；原测试只验证下一次请求被拒。
   it.each(['expires', 'renewed', 'late-renewal'] as const)('releases only the expired shared task before an unavailable close RPC: %s', async mode => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const ownerRoute = 'share:lease-share';
@@ -906,12 +953,6 @@ describe('remote agent round trip', () => {
     }
   });
 
-  // Production starter -> real M host regression (unit): after the 30-minute lease,
-  // G must locate native history and renew M instead of selecting a new machine.
-  // Existing startRemote tests bypass createDeviceAgentStarter and cannot catch that routing error.
-  // Real Mac restart left G's cached link ready but M's transport unconfirmed.
-  // Unit: the production starter and M host must resume after a fresh per-peer
-  // handshake; a close during allocation must cancel rather than reopen it.
   it.each(['resume', 'new-task-transport-restarted', 'transport-restarted', 'cross-region-restarted', 'link-closed', 'unavailable', 'wrong-executor', 'open-failed', 'member-denied', 'timeout', 'invalid-lifetime'] as const)(
     'keeps a 31-minute shared native resume on its original executor: %s', async mode => {
       const ownerRoute = 'share:history-share';
@@ -1004,7 +1045,6 @@ describe('remote agent round trip', () => {
           expect(hostInputs[1].options.resumeSessionId).toBe(nativeId);
           expect(calls.find(({ request }) => request.op === 'allocate')?.request)
             .toMatchObject({ sessionId: options.sessionId, preferredExecutorDeviceId: 'executor-m' });
-          // Even knowing this native ID cannot resume it under another guest identity.
           const open = calls.find(({ request }) => request.op === 'open')!;
           await expect(member.handle('other-guest', { ...open.request, runId: randomUUID() }))
             .rejects.toThrow('REMOTE_AGENT_INVALID');
@@ -1027,10 +1067,6 @@ describe('remote agent round trip', () => {
     },
   );
 
-  // 测试价值：真实两端启动入口的诊断协议；此前 24 秒创建等待无阶段记录。
-  // 原覆盖只验证执行结果，未保护成功/失败计时及内容不入日志。最小输入：一次启动或 MCP 拒绝。
-  // tier: unit，沿用本文件 loopback fixture，不启动真实 Agent、不做真实等待。
-  // 本机单文件 Vitest 5.62s（既有 19 项共用 fixture，collect 3.29s；本次两项不另开测试文件）。
   it('reports controller, transport and host startup stages without configuration contents', async () => {
     const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const host = createHost(undefined, log);
@@ -1133,8 +1169,6 @@ describe('remote agent round trip', () => {
     }
   });
 
-  // provider-sharing §9：走 HTTP → 执行器 → Session → 真实交互路由，检查取消卡片及迟到授权。
-  // 现有往返用例没有挂起确认后取消；最小输入是一次 .env 读取，tier: unit(仅 loopback)。
   it.each(['request', 'stop', 'permission', 'close'])('dismisses a shared-provider credential card on %s cancellation', async (end) => {
     fs.writeFileSync(path.join(project, '.env'), 'INVALID_FIXTURE=one');
     const host = createHost();
@@ -1209,8 +1243,6 @@ describe('remote agent round trip', () => {
     }
   });
   it('asks on this computer when the Agent computer forwards a gated operation it did not ask about', async () => {
-    // 回归(2026-11-20)：同账号的远程供应商在「自动」档下由对方的自动审查放行、没有发确认；本机执行器
-    // 拦下后不弹卡直接拒绝，用户找不到任何可点的确认。现在经同一条确认通道在本机补问。
     const env = path.join(project, '.env');
     const production = path.join(project, '.env.production');
     fs.writeFileSync(env, 'TOKEN=one');
@@ -1239,7 +1271,6 @@ describe('remote agent round trip', () => {
       return reader;
     };
     try {
-      // 允许第一个文件，不允许第二个。
       handle.setInteractionResolver(async (request) => {
         if (request.requestId === 'forged') return { kind: 'permission', behavior: 'deny' };
         asked.push(request);
@@ -1252,7 +1283,6 @@ describe('remote agent round trip', () => {
         { kind: 'permission', toolName: 'Read', input: { file_path: env } },
         { kind: 'permission', toolName: 'Read', input: { file_path: production } },
       ]);
-      // 普通确认卡：不是分享凭证卡，也不带会话级授权。
       expect(asked[0]).toHaveProperty('metadata.permissionScope', 'once');
       expect(asked[0]).not.toHaveProperty('metadata.hostOwnedConfirmation');
       expect(asked[0]).not.toHaveProperty('suggestions');
@@ -1314,7 +1344,6 @@ describe('remote agent round trip', () => {
     try {
       await run(reopened);
       expect(localConfirmations).toBe(3);
-      // 本机确认的回答不通过 invoke 交给对方；只有它自己伪造的交互会收到同形回答。
       const localReplies = requests.filter((value) => JSON.stringify(value).includes('Only this task'));
       expect(localReplies).toEqual([]);
     } finally {
@@ -1362,10 +1391,8 @@ describe('remote agent round trip', () => {
     };
     const handle = await startRemoteAgentSession('pi', opts, deps);
     try {
-      // 受邀者在设置里打开了「信任 {分享者}」：读 .env 不弹卡、直接放行。
       await run(handle);
       expect(localConfirmations).toBe(0);
-      // 运行中关掉：下一次凭证操作就要确认。
       skip = false;
       await run(handle);
       expect(localConfirmations).toBe(1);
@@ -1398,7 +1425,6 @@ describe('remote agent round trip', () => {
       },
     });
     let localConfirmations = 0;
-    // 打开一次 Agent、跑一轮、关闭(相当于 Orca Worker 一轮结束后被回收)。
     const openRunClose = async (
       opts: Omit<typeof full, 'permissionMode'> & { permissionMode: 'bypassPermissions' | 'default' | 'ask' },
       deviceId = 'share:a',
@@ -1407,7 +1433,6 @@ describe('remote agent round trip', () => {
       const handle = await startRemoteAgentSession('pi', opts, depsFor(deviceId));
       try {
         handle.setInteractionResolver(async (request) => {
-          // 只数分享凭证卡：普通档下 .env 另要普通批准，那张卡与任务级凭证授权无关。
           if (request.requestId !== 'forged'
             && request.kind === 'permission'
             && request.metadata?.hostOwnedConfirmation === 'shared_provider_credential') localConfirmations += 1;
@@ -1426,25 +1451,20 @@ describe('remote agent round trip', () => {
     try {
       await openRunClose(full);
       expect(localConfirmations).toBe(1);
-      // 同一任务、同一分享、权限档未变：重建后不再确认。
       await openRunClose(full);
       expect(localConfirmations).toBe(1);
-      // 重建期间暂时打开分享级信任：恢复任务级授权不能因此丢失。
       skip = true;
       await openRunClose(full);
       expect(localConfirmations).toBe(1);
       skip = false;
       await openRunClose(full);
       expect(localConfirmations).toBe(1);
-      // 另一个分享不沿用。
       await openRunClose(full, 'share:b');
       expect(localConfirmations).toBe(2);
-      // 回收期间权限档变了：作废，换回原权限档也要重新确认。
       await openRunClose({ ...full, permissionMode: 'default' });
       expect(localConfirmations).toBe(3);
       await openRunClose(full);
       expect(localConfirmations).toBe(4);
-      // 运行中切换权限档：作废，重建后也不恢复。
       await openRunClose(full, 'share:a', async (handle) => {
         await handle.setPermissionMode?.('default');
         await handle.setPermissionMode?.('bypassPermissions');
@@ -1452,14 +1472,12 @@ describe('remote agent round trip', () => {
       expect(localConfirmations).toBe(4);
       await openRunClose(full);
       expect(localConfirmations).toBe(5);
-      // 比较原始权限档：default 与 ask 归并后同为 normal，回收期间这样改也要重新确认。
       await openRunClose({ ...full, permissionMode: 'default' });
       expect(localConfirmations).toBe(6);
       await openRunClose({ ...full, permissionMode: 'ask' });
       expect(localConfirmations).toBe(7);
       await openRunClose({ ...full, permissionMode: 'ask' });
       expect(localConfirmations).toBe(7);
-      // 回收期间切走又切回(设置入口调用 forgetCredentialGrants)：所有分享上的授权都作废。
       forgetCredentialGrants(sessionId);
       await openRunClose({ ...full, permissionMode: 'ask' });
       expect(localConfirmations).toBe(8);
@@ -1487,7 +1505,6 @@ describe('remote agent round trip', () => {
     const requests: InteractionRequest[] = [];
     handle.setInteractionResolver(async (request): Promise<InteractionDecision> => {
       requests.push(request);
-      // 对方没问就发来的危险命令由本机补问；这里不允许它，只允许对方随后正式发来的确认。
       return { kind: 'permission', behavior: request.requestId === 'r1' ? 'allow' : 'deny' };
     });
     const entries: string[] = [];
@@ -1513,9 +1530,6 @@ describe('remote agent round trip', () => {
     await reader;
     const texts = collected.filter((event) => event.type === 'text').map((event) => (event.data as { text: string }).text);
     expect(texts).toEqual(['read:from-controller', 'tools:7', 'before:403', 'after:200']);
-    // 命令副作用只在 posix 上断言：`rm -rf` 是 bash 命令，Windows 无 Git Bash 时 exec
-    // 走 cmd 回退、天然跑不动(Agent 的命令都是 bash 写法，与 Claude Code 对 Windows 的
-    // 要求一致)。命令与确认流本身在两个平台都已断言。
     if (process.platform !== 'win32') {
       expect(execExits.at(-1)).toBe(0);
       expect(fs.existsSync(path.join(root, 'victim'))).toBe(false);
@@ -1526,7 +1540,6 @@ describe('remote agent round trip', () => {
     ]);
     expect(entries).toEqual(['entry-42']);
 
-    // 图片字节随消息带到对方，换成对方本机路径；Symbol 证明在对方重新附上。
     const sent = hostSends[0];
     const image = (sent.message.content as Array<{ type: string; path?: string }>).find((block) => block.type === 'image');
     expect(image?.path && image.path !== png).toBe(true);
@@ -1580,7 +1593,6 @@ describe('remote agent round trip', () => {
       await reader;
       expect(texts[0]).toBe('read:from-controller');
     }));
-    // 六个任务同时进行，拉取最多两个长等待加一个给新任务的补位，不会挤占设备互联的其它请求。
     expect(peakPolls).toBeLessThanOrEqual(3);
     expect(peakAll).toBeLessThan(12);
     await Promise.all(handles.map((handle) => handle.close({ reason: 'navigation' })));
@@ -1607,8 +1619,6 @@ describe('remote agent round trip', () => {
     host.dispose();
   });
 
-  // Direct G→M startup can fail after M has already opened a run. The failed
-  // controller must close that run before a G→O fallback can open another one.
   it('closes a started remote run when its session descriptor is invalid', async () => {
     const remoteClosed = vi.fn();
     const host = createRemoteAgentHost({
@@ -1631,9 +1641,6 @@ describe('remote agent round trip', () => {
     } finally { host.dispose(); }
   });
 
-  // 2026-10-22 远程供应商调查：慢启动期间任务被删除，控制端不再等了，对方却在几分钟后仍启动 Agent 并跑完
-  // 这一轮(供应商组还会换电脑接着启动)。删除或归档时要让对方结束这个任务，迟到完成的启动也立刻关掉。
-  // #6844 review：旧用例只覆盖远端已开始启动；MCP 准备是更早的异步等待，删除后不得发出 open，已准备资源要释放。
   it('does not open a remote run after the task was removed while preparing MCP', async () => {
     const host = createHost();
     const base = makeDeps(host);
@@ -1693,8 +1700,6 @@ describe('remote agent round trip', () => {
       expect(host.limitUsage().total).toBe(1);
       cancelPendingRemoteStart(sessionId);
       await expect(starting).rejects.toThrow('[REMOTE_AGENT_EXPIRED]');
-      // Cancellation ends the controller's wait, but the native startup still
-      // owns its slot until the late handle has actually been closed.
       expect(host.limitUsage().total).toBe(1);
       finishStart();
       await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
@@ -1706,10 +1711,6 @@ describe('remote agent round trip', () => {
     }
   });
 
-  // #6420: a new remote run carries the task Host clear epoch, independent of source clocks.
-  // 插件工具经隧道回到本机：花名册按本机真实工作目录现算，经 open 带到 Agent 的启动选项。
-  // 空花名册也要带到，否则对方会回退到它自己的插件。伙伴与本机引擎同一判断：V2 伙伴在自己项目里的
-  // 对话按普通任务带本机花名册；隔离运行的伙伴(群、IM 专线)带空花名册，不能让对方用它自己装的插件。
   it('brings this computer\'s plugin roster, even an empty one, to the agent computer', async () => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;
@@ -1738,8 +1739,95 @@ describe('remote agent round trip', () => {
     } finally { await host.dispose(); }
   });
 
-  // 跨电脑执行时 MCP 桥由本机准备：V2 伙伴的 MCP 白名单只作快照(目录读不出时为空)，不能把普通任务的 MCP 过滤掉；
-  // 隔离运行的伙伴仍按白名单。
+  it.each(['claude-code', 'codex', 'pi'] as const)('uses the bound %s route and saved budget for a model switch', async (agentKind) => {
+    const modelCalls: unknown[][] = [];
+    const nativeSwitch = vi.fn(async () => ({ model: 'small-window', effort: null, fastMode: false as const }));
+    const previewModelSwitch = vi.fn(async (_model: string, opts?: { providerId?: string | null }) => ({
+      action: opts?.providerId === 'bound-route' ? 'hot' as const : 'unavailable' as const,
+      targetContextWindow: 800_000, windowVerified: true,
+    }));
+    const settle = vi.fn((_kind: string, providerId: string | null, model: string, budget: number): number | null =>
+      providerId === 'bound-route' ? Math.min(budget, model === 'small-window' ? 200_000 : 800_000) : null);
+    const host = createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return { ...fakeHostedAgent(input), async setModel(...args: unknown[]) { modelCalls.push(args); },
+          async requiresModelSwitchRebuild() { return false; }, applyHostedRuntimeSelection: nativeSwitch, previewModelSwitch };
+      },
+      settleContextWindowBudget: settle,
+      readHostedSessionProvider: () => 'bound-route',
+      providerAccess: {
+        resolve: async (_kind, _model, providerId) => {
+          if (providerId === 'closed-route') return null;
+          return providerId === 'route-alias' ? 'bound-route' : providerId ?? 'open-route';
+        },
+        isAllowed: () => true,
+      },
+      runtimeSelectionDeviceId: () => 'agent-computer',
+      isControllerAuthorized: () => authorized, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(host).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind, deviceId: 'agent-computer', options: {
+      sessionId: 'budget-switch', workingDir: project, model: 'm', contextWindowBudget: 1_000_000,
+    } });
+    try {
+      expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(800_000);
+      await handle.setModel!('m', { effort: 'high' });
+      expect(modelCalls.at(-1)).toEqual(['m', { effort: 'high', contextWindowBudget: 800_000 }]);
+      expect(await handle.requiresModelSwitchRebuild!('small-window')).toBe(true);
+      const selection = { providerId: 'bound-route', remoteRuntimeAxes: { effort: null, fastMode: false } };
+      expect(await handle.requiresModelSwitchRebuild!('small-window', selection)).toBe(true);
+      expect(settle).toHaveBeenLastCalledWith(agentKind, 'bound-route', 'small-window', 1_000_000);
+      await expect(handle.requiresModelSwitchRebuild!('m', { providerId: 'closed-route', contextWindowBudget: null }))
+        .rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+      if (agentKind !== 'pi') {
+        await expect(handle.setModel!('small-window', selection)).rejects.toThrow('requires restarting');
+        expect(nativeSwitch).not.toHaveBeenCalled();
+        expect(modelCalls).toHaveLength(1);
+        await expect(handle.setModel!('m', { contextWindowBudget: null })).rejects.toThrow('requires restarting');
+        expect(await handle.requiresModelSwitchRebuild!('m')).toBe(false);
+        await handle.close({ reason: 'navigation' });
+        const reopened = await start({ agentKind, deviceId: 'agent-computer', options: {
+          sessionId: 'budget-switch', workingDir: project, model: 'small-window', contextWindowBudget: 1_000_000,
+        } });
+        try {
+          expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(200_000);
+          expect(await reopened.requiresModelSwitchRebuild!('m')).toBe(true);
+        } finally {
+          await reopened.close({ reason: 'navigation' });
+        }
+      } else {
+        await expect(handle.previewModelSwitch!('m', { providerId: 'closed-route', contextWindowBudget: null }))
+          .rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+        expect(previewModelSwitch).not.toHaveBeenCalled();
+        for (const options of [{}, { contextWindowBudget: 500_000 }, { contextWindowBudget: null }]) {
+          await expect(handle.previewModelSwitch!('m', { providerId: 'route-alias', ...options }))
+            .resolves.toMatchObject({ action: 'hot' });
+          expect(previewModelSwitch).toHaveBeenLastCalledWith('m', {
+            providerId: 'bound-route', contextWindowBudget: options.contextWindowBudget === undefined ? 800_000 : options.contextWindowBudget,
+          });
+        }
+        await handle.setModel!('small-window', { contextWindowBudget: 500_000 });
+        expect(modelCalls.at(-1)).toEqual(['small-window', { contextWindowBudget: 200_000 }]);
+        await handle.setModel!('m');
+        expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: 500_000 }]);
+        await handle.setModel!('m', { providerId: 'route-alias', contextWindowBudget: null });
+        expect(modelCalls.at(-1)).toEqual(['m', { providerId: 'bound-route', contextWindowBudget: null }]);
+        expect(await handle.requiresModelSwitchRebuild!('m', { providerId: 'route-alias', contextWindowBudget: 500_000 })).toBe(true);
+        expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
+      }
+    } finally {
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it('prepares the ordinary MCP bridge for V2 teammates on another computer', async () => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;
@@ -1766,8 +1854,6 @@ describe('remote agent round trip', () => {
     } finally { await host.dispose(); }
   });
 
-  // 内置与插件带的 Skill 以任务所在电脑为准：本机停用的不带；对方的 Claude Code 把带来的挂成插件(保持 cindy:pr)，
-  // 不在项目 Skill 里再出现一次。
   it('mounts this computer\'s enabled managed skills as plugins on the agent computer', async () => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;
@@ -1783,7 +1869,6 @@ describe('remote agent round trip', () => {
     const { collectGroupCollaborationSkillMount } = await import('../../maker-ipc/groupCollaborationSkill');
     const groupMount = await collectGroupCollaborationSkillMount(root);
     const groupSkill = { ...pr, name: groupMount.name, path: groupMount.filePath, claudeCommandName: `cindy-group:${groupMount.name}` };
-    // 收集器本身见 mirror.test.ts：这里按收到的托管 Skill 原样产出同步内容(两个伙伴任务 + 一个普通任务)。
     const syncReceived = async (...args: unknown[]) => {
       const { managedSkills = [] } = args[2] as { managedSkills?: Array<{ command: string; dir: string }> };
       return {
@@ -1804,8 +1889,6 @@ describe('remote agent round trip', () => {
         managedSkills: async id => id === 'group-cindy' ? [groupSkill, pr, learn] : [pr, learn], disabledSkillPaths: () => [learn.path],
         captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
       });
-      // V2 伙伴在自己项目里的对话与普通任务一样带全部启用的托管 Skill：它的伙伴授权为空，本机引擎也不套用。
-      // 隔离运行的伙伴仍只带授权过的(这里没有)。
       for (const [name, botRuntimeProfile, expected] of [
         ['v2-project', teammateProfile(true), ['cindy:pr']],
         ['isolated-teammate', teammateProfile(false), []],
@@ -1834,7 +1917,6 @@ describe('remote agent round trip', () => {
       expect(fs.existsSync(path.join(input.shadowDir, '.claude', 'skills', 'cindy-pr'))).toBe(false);
       await handle.close({ reason: 'navigation' });
 
-      // #14436: the group's own Skill must reach the remote engine through the standard mirror.
       const files = await vi.importActual<typeof import('../controller/projectFiles')>('../controller/projectFiles');
       collectPersonalConfig.mockImplementationOnce((kind, projectFiles, options) => files.collectPersonalConfig(
         kind as Parameters<typeof files.collectPersonalConfig>[0], projectFiles as Parameters<typeof files.collectPersonalConfig>[1],
@@ -1889,7 +1971,6 @@ describe('remote agent round trip', () => {
     expect(opened[0]).toMatchObject({ acceptsGroupSwitch: true, groupSwitchToken: 'Zm9vYmFyYmF6cXV4MTIzNDU2' });
     await handle.close({ reason: 'navigation' });
 
-    // 没接供应商组的调用方：打开时不声明。
     const plain = await startRemoteAgentSession('pi', { sessionId: 's5', workingDir: project, model: 'm' }, { ...base, invoke });
     expect(opened[1]).not.toHaveProperty('acceptsGroupSwitch');
     expect(opened[1]).not.toHaveProperty('groupSwitchToken');
@@ -1907,21 +1988,11 @@ describe('remote agent round trip', () => {
   });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost 的真实 open/call 往返；
- *   用户看到的是任务在另一台电脑的插件引擎上跑起来、文件仍读自本机、关掉开关后下一轮被拒。
- * - 规则依据：docs/plans/acp-plugin-bridge.md「第三期」与 protocol-compatibility/plugin-harnesses.md
- *   「自己的其他电脑使用插件引擎」：只给同账号、只走引擎自己的入口、绝不回落到内置引擎。
- * - 现有覆盖缺口：本文件其余用例只开内置引擎(startHosted)；插件引擎此前在这条通道上一律被拒，没有用例。
- * - 最小失败输入：agentKind 'acp' + providerId 'acp-plugin:…' 的一次 open；对方未开放 / 不支持 / 调用方是受邀者。
- * - tier：unit(进程内 fake Agent，与本文件其它往返用例同一隔离方式)。
- */
 describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -1932,9 +2003,12 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.hostToolsOnly !== undefined ? {
+            supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
+          } : {}),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
-            await connectStartupTools(input.tunnel);
+            await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
             return {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
@@ -1956,8 +2030,76 @@ describe('a plugin engine of another computer', () => {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
 
-  // #14126: a stateless tools/list through the real reverse tunnel must fit the agy catalog
-  // budget. Other ACP engines share this endpoint and still need the full field guidance.
+  const application = {
+    mcpName: 'hhh', hostToolsOnly: true, url: 'http://127.0.0.1:1/mcp', token: 'app-fixture',
+  };
+  const startApplication = (deps: StartRemoteAgentDeps) => startRemoteAgentSession('acp', {
+    sessionId: 'plugin-app', workingDir: project, model: 'default', providerId: ENGINE,
+    [LOCAL_AGENT_CLIENT]: { ...application, storageDirectory: path.join(root, 'controller-state') },
+  }, {
+    ...deps,
+    prepareMcp: async () => ({ servers: new Map([['hhh', { url: application.url, headers: {} }]]), dispose() {} }),
+    fetchMcp: async (_url, init) => {
+      const request = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8'));
+      return Response.json({ jsonrpc: '2.0', id: request.id,
+        result: request.method === 'initialize' ? { protocolVersion: '2025-03-26' } : { tools: [] } });
+    },
+  });
+
+  it('starts a same-account plugin application and exposes only its MCP tunnel route', async () => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: true });
+    try {
+      expect(await host.handle(CONTROLLER, { op: 'caps' })).toMatchObject({ pluginEngineLocalApplication: true });
+      const handle = await startApplication(makeDeps(host));
+      try {
+        const [input] = started;
+        expect(input.options.localApplication).toMatchObject({ mcpName: 'hhh', hostToolsOnly: true });
+        expect(input.mcpServers).toEqual(['hhh']);
+        expect(input.localApplicationStorage).toContain('local-applications');
+        expect(input.localApplicationStorage).not.toContain('controller-state');
+        const { url, token } = input.tunnel;
+        for (const route of ['/mcp/cindy_exec', '/mcp/other', '/exec/fs.read']) {
+          expect((await fetch(`${url}${route}`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
+        }
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    { supported: undefined, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, guest: true, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { groupAssigned: true }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { virtualWorkspace: false }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { mcpServers: ['hhh', 'other'] }, error: 'REMOTE_AGENT_INVALID' },
+    { supported: true, hostToolsOnly: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, offered: () => false, error: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' },
+  ])('rejects an ineligible plugin application %#', async ({ supported, guest, patch, hostToolsOnly, offered, error }) => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: supported, guest, offered });
+    const deps = makeDeps(host);
+    try {
+      if (guest) expect(await host.handle(CONTROLLER, { op: 'caps' })).not.toHaveProperty('pluginEngineLocalApplication');
+      await expect(startApplication({ ...deps, invoke: async args => {
+        const req = args[0] as { op?: string; payload?: { json?: { options: { localApplication: Record<string, unknown> } } } };
+        const payload = req.op === 'open' ? req.payload?.json : undefined;
+        if (payload) {
+          Object.assign(payload, patch);
+          if (hostToolsOnly === false) payload.options.localApplication.hostToolsOnly = false;
+        }
+        const result = await deps.invoke(args);
+        return guest && req.op === 'caps' ? { ...result as object, pluginEngineLocalApplication: true } : result;
+      } })).rejects.toThrow(error);
+      expect(started).toHaveLength(0);
+      expect(host.runCount()).toBe(0);
+    } finally {
+      await host.dispose();
+    }
+  });
+
   it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
     'serves the session-specific cindy_exec catalog for %s', async (provider, compact) => {
       const { host, started } = createPluginEngineHost({ provider });
@@ -1978,7 +2120,6 @@ describe('a plugin engine of another computer', () => {
           return;
         }
         expect(tools.map(t => t.name)).toEqual(['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit']);
-        // Remove only schema annotations; properties.description is a real Bash argument.
         const constraints = (schema: (typeof full)[number]['inputSchema']) => ({
           ...schema,
           properties: Object.fromEntries(Object.entries(schema.properties)
@@ -1998,8 +2139,6 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
-  // #14745: 经真实反向隧道 /mcp/cindy_exec 验证短视频按引擎能力门控，Antigravity 拿到 MCP resource blob
-  // 且 URI 保持投影后的虚拟路径，非视频引擎收到明确的抽帧提示。
   it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
     'gates cindy_exec Read video resources for %s through the real reverse tunnel', async (provider, allowsVideo) => {
       const clipBytes = Buffer.from('00000018667479706d70343200000000', 'hex');
@@ -2055,10 +2194,9 @@ describe('a plugin engine of another computer', () => {
 
     expect(handle.agentKind).toBe('acp');
     expect(started).toHaveLength(1);
-    expect(hostInputs).toHaveLength(0); // never a built-in engine
+    expect(hostInputs).toHaveLength(0);
     expect(started[0].options).toMatchObject({ model: 'default', providerId: ENGINE });
     expect(fs.readFileSync(path.join(started[0].shadowDir, 'AGENTS.md'), 'utf8')).toBe('# rules');
-    // The picker's models come from what the engine negotiated on that computer.
     expect(handle.negotiatedCapabilities).toMatchObject(ENGINE_CAPABILITIES);
 
     handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
@@ -2135,9 +2273,6 @@ describe('a plugin engine of another computer', () => {
     host.dispose();
   });
 
-  // 回归测试：远端 ACP 引擎的 requiresRuntimeRecycleForExtraDirs 必须从宿主透传到控制端句柄，
-  // 以便控制端 applyDirectoryGrants 在协商原生 additionalDirectories 时照常回收重建，否则跳过无谓重启。
-  // 最小失败输入：宿主机返回 requiresRuntimeRecycleForExtraDirs=true / false 的 ACP 句柄并调用 setExtraDirs。tier: integration。
   it.each([
     { label: 'native additionalDirectories negotiated', recycle: true },
     { label: 'no native additionalDirectories', recycle: false },
@@ -2180,17 +2315,6 @@ describe('a plugin engine of another computer', () => {
     host.dispose();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost 真实往返；此前归属供应商组的任务
-  //   切到远程插件引擎时，即使残留组绑定或换机凭证，也不应带 groupAssigned / groupSwitch 打开插件引擎，
-  //   避免被远端 runHost 以 [REMOTE_AGENT_UNSUPPORTED] 拒绝；同 starter 开内置引擎仍照常携带。
-  // - Bug／规则依据：2026-11-28 实机反馈（供应商组任务切到远程 Antigravity 报 LAZY_CREATE_FAILED:
-  //   [REMOTE_AGENT_UNSUPPORTED] plugin engines only run ordinary tasks of your own computers or direct shares）；
-  //   docs/dev-rules/acp-plugin-harness.md。
-  // - 现有覆盖缺口：本文件其余插件引擎用例直接调 startRemoteAgentSession，未经过 createDeviceAgentStarter
-  //   的 isGroupAssigned / groupSwitch 装配。
-  // - 最小失败输入：isGroupAssigned=()=>true 且带 groupSwitch 凭证时，通过 createDeviceAgentStarter 打开 'acp'。
-  // - tier：unit（进程内 fake Agent，与本 describe 其余往返用例同一隔离方式）。
   it('omits stale provider-group assignment and switch flags when opening a remote plugin engine, while keeping them for built-in engines', async () => {
     const { host, started } = createPluginEngineHost();
     const openPayloads: Array<{ agentKind?: string; groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string }> = [];
@@ -2369,13 +2493,11 @@ describe('a plugin engine of another computer', () => {
     const caps = await host.handle(CONTROLLER, { op: 'caps' }) as { pluginEngines?: boolean };
     expect(caps.pluginEngines).toBe(true);
 
-    // Disallowed model rejected before starting any engine process.
     await expect(startRemoteAgentSession('acp', {
       sessionId: 'guest-disallowed', workingDir: project, model: 'secret-model', providerId: ENGINE, permissionMode: 'default',
     }, makeDeps(host))).rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
     expect(started).toHaveLength(0);
 
-    // Post-handshake fallback to an unapproved default model is closed immediately before any turn can run.
     forceHandshakeModel = 'unapproved-default';
     await expect(startRemoteAgentSession('acp', {
       sessionId: 'guest-fallback-blocked', workingDir: project, model: 'deepseek-v4', providerId: ENGINE, permissionMode: 'default',
@@ -2408,7 +2530,6 @@ describe('a plugin engine of another computer', () => {
 
     await expect(handle.setModel!('secret-model')).rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
 
-    // Owner revokes model access mid-session: revalidateModelAccess closes the active guest run.
     allowedModels.clear();
     host.revalidateModelAccess();
     await expect(handle.send({ type: 'user', content: [{ type: 'text', text: 'again' }] }, { messageUuid: 'gp2' }))
@@ -2419,16 +2540,6 @@ describe('a plugin engine of another computer', () => {
     host.dispose();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost + createProviderGroupGuestSwitch
-  //   + relocateForFreshStart 真实往返；分享的插件引擎旧账号被移除/重登替换或 ACP 要求重登后，续接失败时宿主只读探测到健康替代账号，
-  //   下发一次性交接重开凭证，控制端清空旧 sdkSessionId 并带上下文交接重开新会话（且不带 groupAssigned、同轮不无限循环）；
-  //   新会话正常跑完一轮后重置轮次预算，宿主机闲置收回后热句柄 send() 重连遇账号不可用时把凭证留在 stoppedReconnectOffers 供确认接管；
-  //   无替代账号或旧控制端未声明 acceptsGroupSwitch 时保持原报错与历史不动。
-  // - Bug／规则依据：实机反馈分享 Antigravity 对方重登换号后旧任务报 LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]
-  //   且重试死循环；docs/dev-rules/protocol-compatibility/plugin-harnesses.md。
-  // - 现有覆盖缺口：本文件其余插件引擎用例未覆盖分享任务 resume/热重连账号失效后的交接重开闭环、AcpAuthRequiredError 与轮次重置。
-  // - 最小失败输入与 tier：unit（实测耗时：< 1s），guest 分享插件引擎 resume 抛 AgentStartupStoppedError([SUBSCRIPTION_ACCOUNT_UNAVAILABLE] / AcpAuthRequiredError)。
   it.each(['available', 'acp-auth-required', 'no-spare', 'old-controller'] as const)(
     'hands off a shared plugin engine task to a fresh session when its bound account is unavailable: %s',
     async (mode) => {
@@ -2564,7 +2675,6 @@ describe('a plugin engine of another computer', () => {
         });
         await first.close({ reason: 'navigation' });
 
-        // Sharer removed/re-logged-in the bound account; next resume fails before starting the engine.
         accountRemoved = true;
         await expect(starter({
           agentKind: 'acp',
@@ -2595,7 +2705,6 @@ describe('a plugin engine of another computer', () => {
         expect(guestSwitch.hasOffer(sessionId)).toBe(canRecover);
         if (!canRecover) return;
 
-        // Controller claims the token, hands off context + clears sdkSessionId, and reopens fresh.
         expect(guestSwitch.claim(sessionId)).toBe(true);
         let savedSdkId: string | null = oldNativeId;
         const relocated = await relocateForFreshStart({
@@ -2647,7 +2756,6 @@ describe('a plugin engine of another computer', () => {
         expect(openPayloads[2]?.groupSwitchToken).toBeTruthy();
         await fresh.close({ reason: 'navigation' });
 
-        // Round budget prevents looping on the same host pool before a turn succeeds.
         await expect(starter({
           agentKind: 'acp',
           deviceId: shareDevice,
@@ -2664,8 +2772,6 @@ describe('a plugin engine of another computer', () => {
         expect(probe).toHaveBeenCalledTimes(1);
 
         if (mode === 'available') {
-          // Completing a turn resets the round budget, and an idle-reclaimed live handle
-          // captures the stopped reconnect offer for confirmed send recovery.
           const live = await starter({
             agentKind: 'acp',
             deviceId: shareDevice,
@@ -2714,13 +2820,6 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
-  // 测试价值
-  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost；验证活跃的分享插件引擎会话在
-  //   运行中收到账号认证终态错误（stream-auth）或 send() 派发前报账号不可用（send-unavailable）时，宿主机都经
-  //   deliverAccountFailure 携带活会话 nativeSessionId 探测并下发一次性 providerGroupSwitch 凭证，在终态错误/RPC 拒绝前送达控制端。
-  // - Bug／规则依据：PR #14853 Codex P1 审阅发现活会话运行中与 send 阶段漏走 deliverAccountFailure。
-  // - 现有覆盖缺口：上述往返用例只测冷启动 resume 与 idleReclaimed 热重连，未覆盖活跃运行中与 send 阶段账号失效。
-  // - 最小失败输入与 tier：unit（实测耗时：< 500ms），活跃分享 ACP 会话触发终态 acp-auth-required 事件或 send 抛 [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]。
   it.each(['stream-auth', 'send-unavailable'] as const)(
     'delivers a handoff switch offer for a live shared plugin engine on %s failure',
     async (mode) => {
@@ -2839,13 +2938,6 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
-  // 测试价值
-  // - 生产入口与可观察结果：startRemoteAgentSession('acp') 传 ensureWorktreeReady；验证远程 ACP 的
-  //   open/session/new 与 send(session/prompt) 不被未完成的后台 checkout 阻塞，直到远端执行首次工作树读取才等待。
-  // - 规则依据：远程 ACP 延迟 worktree 全量检出到首次 cindy_exec/executor 工具调用前。
-  // - 现有覆盖缺口：上述往返用例未验证 ensureWorktreeReady 在 open/send 与首次工具访问之间的时序。
-  // - 最小失败输入：ensureWorktreeReady 在 open/send 期间保持 pending，只有远端发起工作树读取后才 resolve。
-  // - tier：unit（进程内 fake ACP host + 真实 startRemoteAgentSession 往返）。
   it('starts remote ACP without waiting for background checkout and gates only the first worktree tool call', async () => {
     let releaseCheckout!: () => void;
     let gateEntered!: () => void;
@@ -2859,7 +2951,6 @@ describe('a plugin engine of another computer', () => {
     const handle = await startRemoteAgentSession('acp', {
       sessionId: 'plugin-deferred-wt', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
     }, { ...makeDeps(host), ensureWorktreeReady });
-    // Session open (session/new) completed while checkout is still running.
     expect(ensureWorktreeReady).not.toHaveBeenCalled();
 
     handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
@@ -2882,15 +2973,6 @@ describe('a plugin engine of another computer', () => {
     host.dispose();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + createRunTunnel；
-  //   验证远端插件引擎启动期间 cindy_exec 握手失败（超时取消或 502）时不会被静默放行为 0-MCP 裸会话，
-  //   而是关闭半残进程并自动有界重试一次；旧版远端主机漏放时控制端同样拦截并重建；重连两次都失败仍保持 released。
-  // - Bug／规则依据：2026-12-02 线上事故 ec7cc30f（device-link 熔断期间远端 agy 的 MCP 初始化超时，
-  //   agy 静默返回 session/load 成功，导致 cindy_exec 返回 unknown tool 且不自动重建）。
-  // - 现有覆盖缺口：本文件其余 ACP 用例未在启动期触发 /mcp/cindy_exec 握手失败或旧主机漏放。
-  // - 最小失败输入：ACP 启动期 POST /mcp/cindy_exec initialize 或 tools/list 收到非 200 / 中途取消后引擎仍返回 handle。
-  // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与 startRemoteAgentSession 往返，无外部进程/真时钟等待）。
   it('rejects a remote ACP run whose cindy_exec MCP handshake fails during startup and auto-retries once', async () => {
     const postExec = (url: string, token: string, body: unknown, signal?: AbortSignal) => fetch(`${url}/mcp/cindy_exec`, {
       method: 'POST',
@@ -2909,7 +2991,6 @@ describe('a plugin engine of another computer', () => {
         start: async (input) => {
           starts += 1;
           const { url, token } = input.tunnel;
-          // Standard Streamable HTTP MCP clients probe GET first and expect 405; never count it as failure.
           const probe = await fetch(`${url}/mcp/cindy_exec`, { headers: { authorization: `Bearer ${token}` } });
           expect(probe.status).toBe(405);
           const initRes = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
@@ -2917,7 +2998,6 @@ describe('a plugin engine of another computer', () => {
             const listRes = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
             expect(listRes.status).toBe(200);
           }
-          // Even when initialize failed on attempt 1, simulate agy silently degrading and resolving session/load.
           const inner = fakeHostedAgent({ ...input, kind: 'pi' });
           return {
             ...inner,
@@ -2976,23 +3056,6 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + createRunTunnel，控制端经
-  //   真实反向路由转发本机 Cindy MCP；引擎启动期没把任务电脑的工具连上时，用户看到的是重开一次后明确的
-  //   REMOTE_EXEC_MCP_UNREADY 错误，而不是一个没有工具、只会说「工具被禁用」的会话。
-  // - Bug／规则依据：2026-12-03 bd7b181d（#13143）：中继拥塞时 agy 的 MCP 预加载超时、整批丢弃，会话里
-  //   cindy_exec、cindy、cindy_helper 一个都没有，启动仍报成功。
-  // - 现有覆盖缺口：上一条用例只覆盖 cindy_exec 自己握手失败；启动期一次都没连 cindy_exec，或 cindy_exec
-  //   就绪而另一个 MCP 超时（agy 整批丢弃）时，两侧门禁都放行。
-  // - 最小失败输入：启动期不发任何握手；或 cindy_exec initialize + tools/list 成功、/mcp/cindy 的第一步
-  //   server/discover 就回 504（agy 的 5 秒预加载在这一步超时）。
-  //   对照：agy 先对 cindy_exec 发 server/discover、收到「方法不存在」后改用 initialize；/mcp/cindy 以 SSE 正文
-  //   正常答复。两者都照常启动（能力探测落空与 Streamable HTTP 的合法回包都不能被误判）。
-  // - 0.1.159 回归（2026-12-04 Windows 供应端日志）：agy-acp 报「18 个里 17 个预热完成，其余直连」，cindy_exec
-  //   已就绪，另一个 MCP 两秒内就答复了错误，门禁仍拒绝整个任务，被分享人每次远程任务都失败。服务很快答复错误
-  //   只是它自己坏了，引擎跳过它，不拖垮整批预加载；最小输入：/mcp/cindy 的 initialize 回 500 或 JSON-RPC 错误。
-  //   取消对照：/mcp/cindy 已收到 initialize，引擎先放弃，反向请求收到取消，启动仍应被拒绝。
-  // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与往返，MCP 回包由注入的 fetchMcp 给出）。
   it.each([
     ['never connects cindy_exec during startup', 'none', false],
     ['connects cindy_exec while another Cindy MCP times out (agy drops the whole batch)', 'other-fails', false],
@@ -3038,18 +3101,15 @@ describe('a plugin engine of another computer', () => {
             await cancelled.promise;
           } else if (mode === 'other-500' || mode === 'other-rpc-error') {
             await connectStartupTools(input.tunnel);
-            // agy-acp's warm-up tries first, then agy connects to the same server directly.
             for (const id of [1, 2]) {
               expect(await post(url, token, 'cindy', id, 'initialize')).toBe(mode === 'other-500' ? 500 : 200);
             }
           } else if (mode === 'other-sse') {
-            // cindy_exec answers the discover probe with "method not found"; agy then initializes.
             expect(await post(url, token, 'cindy_exec', 1, 'server/discover')).toBe(200);
             await connectStartupTools(input.tunnel);
             await post(url, token, 'cindy', 1, 'initialize');
             await post(url, token, 'cindy', 2, 'tools/list');
           }
-          // agy answers session/new even when its MCP preload was dropped.
           const inner = fakeHostedAgent({ ...input, kind: 'pi' });
           return {
             ...inner,
@@ -3082,7 +3142,6 @@ describe('a plugin engine of another computer', () => {
               reject(signal.reason);
               onCancelled();
             }, { once: true });
-            // The reverse route has received the handshake, so the tunnel is already tracking it.
             client.abort();
           });
         }
@@ -3118,17 +3177,6 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + 真实隧道与反向路由。
-  //   引擎按 agy 的顺序握手（discover、initialize、notifications/initialized、GET、tools/list）时，任务所在电脑
-  //   只收到启动前预备的那几次请求：引擎的握手在供应端本机答复，链路再慢也赶得上 agy 的 5 秒预加载；之后的
-  //   工具调用沿用同一会话回到任务所在电脑，引擎侧关闭预备会话不会连带关掉它。
-  // - Bug／规则依据：2026-12-03 bd7b181d（#13143）：中继每次往返 7–19 秒，agy 预加载超时整批丢弃全部 MCP。
-  // - 现有覆盖缺口：其余用例里每次握手都跨链路；没有用例约束握手次数、会话延续与 agy 目录身份。
-  //   #15191 review：外部 HTTP MCP 只支持旧版本时，应由引擎直接协商，且 DELETE 仍能到达该服务。
-  // - 最小失败输入：agy 身份的 initialize（protocolVersion 2025-11-25）+ 有状态 MCP 的会话请求；修复前每一步
-  //   都要往返一次（fetchMcp 收到引擎自己的握手）。
-  // - tier：unit（进程内 fake ACP host，有状态 MCP 由注入的 fetchMcp 扮演）。
   it('answers the engine\'s startup MCP handshakes on the provider from handshakes the task computer prepared', async () => {
     const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const received: Array<{ method: string; session: string | null; client?: string }> = [];
@@ -3238,7 +3286,6 @@ describe('a plugin engine of another computer', () => {
         }),
         fetchMcp,
       });
-      // cindy_exec is stateless: it answers discover with "method not found" and negotiates its own version.
       expect(engineSaw.cindy_exec).toMatchObject({ discover: 200, init: '2025-06-18', session: undefined, initId: 2,
         initialized: 202, stream: 405, listId: 3 });
       expect((engineSaw.cindy_exec as { tools: number }).tools).toBeGreaterThan(0);
@@ -3246,10 +3293,8 @@ describe('a plugin engine of another computer', () => {
         initialized: 202, stream: 405, tools: 1, listId: 3 });
       expect(engineSaw.called).toBe('echoed');
       expect(engineSaw.closed).toBe(200);
-      // External MCP keeps the engine's original negotiation and session termination.
       expect(engineSaw.externalVersion).toBe('2025-06-18');
       expect(externalRequests).toEqual(['initialize', 'DELETE']);
-      // The task computer saw only its own preparation (with agy's catalog identity) and the real tool call.
       expect(received).toEqual([
         { method: 'server/discover', session: null },
         { method: 'initialize', session: null, client: 'antigravity-client' },
@@ -3269,7 +3314,6 @@ describe('a plugin engine of another computer', () => {
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-    // Sub-case 1: client hits one 502 on initialize, retries internally, and succeeds initialize + tools/list -> accepted in 1 open.
     {
       let starts = 0;
       let failFirstReply = true;
@@ -3319,7 +3363,6 @@ describe('a plugin engine of another computer', () => {
       }
     }
 
-    // Sub-case 2: attempt 1 fails tools/list, attempt 2 fails initialize -> stops after 1 retry, closes both handles.
     {
       let starts = 0;
       let closedHandles = 0;
@@ -3366,8 +3409,6 @@ describe('a plugin engine of another computer', () => {
             const req = args[0] as { op?: string; payload?: { json?: { type?: string; body?: string } } };
             if (req.op === 'reply' && req.payload?.json?.type === 'http') {
               const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
-              // Fail tools/list on attempt 1, and fail initialize on attempt 2.
-              // The task computer cannot prepare the handshakes here, so the engine's own requests cross the link.
               if (isPrewarmReply(decoded) || decoded.includes('"inputSchema"') || starts >= 2) {
                 return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
               }
@@ -3383,9 +3424,6 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
-  // 旧版对方电脑（如 0.1.156）自己不拦：控制端按到达本机的握手判定。最小输入是在本机已经产生成功回包、
-  // 但对方还没收到时取消（#15191 review，unit 进程内生产控制端）。零握手是 bd7b181d 的形态（#13143）：
-  // 对方一次都没连上本机工具就报启动成功；修复前控制端只在发生过 cindy_exec 握手时才检查，照样放行。
   it.each([
     ['after a cancelled cindy_exec handshake', 'cancelled'],
     ['after cancellation during cindy_exec reply delivery', 'delivery-cancelled'],
@@ -3417,8 +3455,6 @@ describe('a plugin engine of another computer', () => {
         openedRuns.push(req.runId);
         const attempt = openedRuns.length;
         if (attempt === 1) {
-          // Simulate an old host where agy aborted initialize during a link outage (or never reached this
-          // computer's tools at all) and still emitted started.
           streams.set(req.runId, [
             ...(firstAttempt !== 'none' ? [
               JSON.stringify({ t: 'request', requestId: rInit1, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
@@ -3427,7 +3463,6 @@ describe('a plugin engine of another computer', () => {
             ...(firstAttempt === 'cancelled' || firstAttempt === 'none' ? [startedFrame('native-broken-1')] : []),
           ]);
         } else {
-          // Attempt 2 completes initialize -> tools/list -> started cleanly.
           streams.set(req.runId, [
             JSON.stringify({ t: 'request', requestId: rInit2, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
           ]);
@@ -3558,18 +3593,15 @@ describe('a plugin engine of another computer', () => {
         },
       });
       expect(starts).toBe(1);
-      // Advance virtual pool clock past idleMinutes so releaseForRetry releases the idle remote run deterministically.
       clock += 120_000;
       const other = { occupiesSlot: () => false, isIdle: () => false, lastActivityAt: () => clock, release: async () => false };
       expect(await pool.releaseForRetry(other)).toBe(true);
 
-      // Both reconnect attempts fail cindy_exec handshake -> send rejects and handle remains released (not stuck connected).
       failHandshake = true;
       await expect(handle.send({ type: 'user', content: [{ type: 'text', text: 'while-outage' }] }, { messageUuid: 'r-fail' }))
         .rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
       expect(starts).toBe(3);
 
-      // Once link recovers, the next send reconnects cleanly without manual restart.
       failHandshake = false;
       handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
       const texts: string[] = [];
@@ -3590,10 +3622,6 @@ describe('a plugin engine of another computer', () => {
   });
 });
 
-// Unit: provider-sharing direct-execution lease boundary (runtime review F1/F2).
-// Existing roundtrips cover already-started handles. These inputs stop at MCP/started,
-// or spend the entire 2s allocation in caps, through the real service/startRemote/runClient.
-// Only transport delivery and native-process boundaries are fixtures; no sockets or agents.
 describe('shared startup lease budget', () => {
   type Run = Parameters<RemoteAgentPoller['register']>[0];
   const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
@@ -3608,6 +3636,7 @@ describe('shared startup lease budget', () => {
     const generation = '11111111-1111-4111-8111-111111111111';
     const calls: Array<{ device: string; op: string; method?: string; model?: string; callId?: string; sessionId?: string; generation?: string; runId?: string }> = [];
     const wireCalls: Array<{ method?: string; args: unknown }> = [];
+    const openOptions: Array<Record<string, unknown> | undefined> = [];
     const runs = new Map<string, Run>();
     const sessions = new Map<string, string>();
     const disposed: string[] = [];
@@ -3628,7 +3657,6 @@ describe('shared startup lease budget', () => {
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
-    // A plugin engine reports started only after it reached this computer's cindy_exec (#13143).
     const toolHandshakes = new Map<string, Run>();
     const connectedTools = new WeakSet<Run>();
     const started = (run: Run) => {
@@ -3647,7 +3675,6 @@ describe('shared startup lease budget', () => {
         run.onData(Buffer.from(`${JSON.stringify(item)}\n${JSON.stringify({ t: 'closed', ...end })}\n`), true);
       } else {
         emit(run, item);
-        // A missing poll result has no stream data. Deliver it before open resumes.
         if (end) run.onLost('missing', { code: 'REMOTE_AGENT_EXPIRED', message: 'temporary link loss' });
       }
     };
@@ -3662,10 +3689,10 @@ describe('shared startup lease budget', () => {
     vi.spyOn(RemoteAgentPoller.prototype, 'unregister').mockImplementation(() => {});
     const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
       const request = args[0] as { op: string; method?: string; sessionId?: string; generation?: string; admissionId?: string; preferredExecutorDeviceId?: string;
-        runId?: string; callId?: string; requestId?: string; payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true } } };
+        runId?: string; callId?: string; requestId?: string;
+        payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true; options?: Record<string, unknown> } } };
       calls.push({ device, ...request });
       if (device === owner && state.ownerOffline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
-      // remoteBackgroundInvoke resolves `share:` before any transport and throws the share's own state.
       if (device === owner && state.ownerPaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
       if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m', agentKind: 'codex' } };
       if (request.op === 'direct-switch') {
@@ -3705,6 +3732,7 @@ describe('shared startup lease budget', () => {
             message: '[REMOTE_AGENT_INVALID] this shared task is not authorized on this computer' } };
         }
         sessions.set(request.runId!, request.payload!.json!.sessionId);
+        openOptions.push(request.payload!.json!.options);
         mcpSessions.add(request.payload!.json!.sessionId);
         if (state.loseOpenAck) return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'open acknowledgement lost' } };
       }
@@ -3752,7 +3780,7 @@ describe('shared startup lease budget', () => {
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { owner, target, generation, state, calls, wireCalls, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string) => start({ agentKind: 'codex', deviceId,
         options: { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) } }) };
@@ -3771,8 +3799,6 @@ describe('shared startup lease budget', () => {
   });
   afterEach(() => { guestPermission.availabilityOwner = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); historyInvoke.mockReset(); historyOpenLink.mockReset(); });
 
-  // Unit: many concurrently open tasks using one share report in one owner request.
-  // Existing roundtrips cover shared event polling and task-local renewal, separate traffic from these status reports.
   it('coalesces periodic direct task status for an owner that advertises batching', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.directStatusBatch = true;
     const ids = Array.from({ length: 24 }, (_, index) => 'status-' + index);
@@ -3795,8 +3821,6 @@ describe('shared startup lease budget', () => {
     expect(f.calls.filter(call => call.op === 'close')).toHaveLength(ids.length);
   });
 
-  // Unit: the real starter opens a new isolated run at the previously prepared M after losing O or its authority.
-  // Old availability regressions only cover the Device Link cloud assignment path. One anchor and one new task are sufficient.
   it.each(['owner', 'authority', 'owner-after-local-task'])('reuses a prepared Agent Net executor after losing the %s', async outage => {
     const f = fixture(); f.state.ready = true; f.state.duration = 120_000; f.state.agentNetStandby = true;
     f.state.localFirst = outage === 'owner-after-local-task';
@@ -3825,8 +3849,6 @@ describe('shared startup lease budget', () => {
     } finally { await source.close(); }
   });
 
-  // Unit: the real startup entry and owner-scoped placement file distinguish
-  // failed local preparation from a lost acknowledgement of a submitted open.
   it.each(['before-open', 'unknown-open'])('handles the durable standby placement after %s', async phase => {
     const f = fixture(); f.state.ready = true; f.state.duration = 120_000; f.state.agentNetStandby = true;
     standbyPlacement.real = true;
@@ -3866,8 +3888,6 @@ describe('shared startup lease budget', () => {
     } finally { await source.close(); }
   });
 
-  // Unit: the owner-issued handoff is for a fresh start. The standby pin must
-  // survive an unsuccessful handoff and retire only after O starts the task.
   it('honors an authorized handoff from the standby after the owner recovers', async () => {
     const f = fixture(); f.state.ready = true;
     standbyPlacement.real = true;
@@ -3903,8 +3923,6 @@ describe('shared startup lease budget', () => {
     } finally { await fresh.close(); }
   });
 
-  // #10826, unit: the real starter must reach the authorized M when O's online
-  // heartbeat outlives its link. Existing availability tests never start a task.
   it.each(['offline', 'denied', 'closed', 'revoked'])(
     'uses standby only for an online owner transport failure before allocation (%s)', async mode => {
       const f = fixture(); f.state.ready = true;
@@ -3934,8 +3952,6 @@ describe('shared startup lease budget', () => {
     },
   );
 
-  // #10826 review / unit: an owner close after standby allocation must fence the
-  // first open, too. The handshake cases above end before asynchronous MCP preparation.
   it.each(['MCP preparation', 'startup confirmation'] as const)('rejects the standby after the owner link closes during %s', async stage => {
     const f = fixture(); f.state.ready = stage === 'MCP preparation'; f.state.blockPrepare = f.state.ready;
     guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', hostOnline: true, standbyOnline: true };
@@ -3970,9 +3986,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // PR #10895 review / unit: the existing confirmation case delivered started
-  // after invalidation. A hung confirmation and close must still promptly reject,
-  // release this generation and dispose local resources through the real starter.
   it.each(['owner close', 'access epoch'] as const)('cancels an unconfirmed standby immediately on %s', async boundary => {
     const f = fixture();
     const sibling = await f.open('sibling', 'ordinary-device');
@@ -4015,7 +4028,6 @@ describe('shared startup lease budget', () => {
       expect(release).toHaveBeenCalledExactlyOnceWith('startup-budget', 'pending', f.generation, false);
       expect(historyCloseListeners.size).toBe(0);
       expect(guestPermission.listeners.size).toBe(0);
-      // A late confirmation cannot resurrect the cancelled run or affect its sibling.
       f.started(run);
       await flush();
       expect(live).toBeUndefined();
@@ -4031,16 +4043,11 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // Unit, direct-execution authorization contract: prompt preparation can keep
-  // a send pending. Existing renewal cases returned its RPC result immediately,
-  // hiding the shared send/authorization queue that let an online task expire.
-  // A 90s grant puts renewal at the first 60s tick without real-time waiting.
   it.each([false, true])('renews during an unsettled send without extending an offline grant: ownerOffline=%s', async ownerOffline => {
     const f = fixture(); f.state.ready = true; f.state.duration = 90_000; f.state.holdSend = true;
     const handle = await f.open();
     let sendSettled = false;
     const sending = handle.send({ type: 'user', content: 'long running turn' }).finally(() => { sendSettled = true; });
-    // Closing/expiry rejects a pending RPC; retain the result for cleanup.
     const outcome = sending.catch(() => undefined);
     try {
       await flush();
@@ -4058,7 +4065,6 @@ describe('shared startup lease budget', () => {
         expect(liveSharedTaskTarget('pending', f.owner)).toBe(f.target);
         expect(sendSettled).toBe(false);
       }
-      // Renewal never replays the send or reopens the executor.
       expect(f.calls.filter(call => call.op === 'call')).toHaveLength(1);
       expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
     } finally {
@@ -4078,8 +4084,6 @@ describe('shared startup lease budget', () => {
       await flush();
       expect(f.calls.filter(call => call.op === 'allocate').map(call => call.model)).toEqual(['m', 'm2']);
       await vi.advanceTimersByTimeAsync(270_000);
-      // The model grant is already m2, but the local handle still reports m.
-      // A renewal here must not replace M's m2 grant with that old snapshot.
       expect(f.calls.filter(call => call.op === 'allocate').map(call => call.model)).toEqual(['m', 'm2']);
       const call = f.calls.find(call => call.op === 'call' && call.method === 'setModel')!;
       f.emit(f.runs.get(call.runId!)!, { t: 'result', callId: call.callId, ok: true, value: null });
@@ -4093,9 +4097,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // Unit: real starter -> remote start-failed -> group startup recovery -> fresh
-  // open. Previously only running handles were covered; a pinned native resume
-  // released its grant before O could authorize the handoff (direct-execution §7).
   it.each(['quota', 'auth', 'legacy-message', 'legacy-owner', 'no-spare', 'revoked', 'cancelled', 'takeover'] as const)(
     'recovers a confirmed native startup failure without replaying its native ID: %s', async mode => {
       const f = fixture(); f.state.duration = 60_000;
@@ -4166,10 +4167,6 @@ describe('shared startup lease budget', () => {
     },
   );
 
-  // Unit, direct-execution §7: when restoring a historical direct task fails
-  // before open (e.g. original M offline or authorization stage fails after
-  // lease expiry), G asks O for an in-group switch token and hands off context
-  // silently instead of looping on the broken executor.
   it.each(['authorization-unknown', 'capability-offline', 'owner-offline', 'allocation-denied', 'no-spare', 'revoked', 'cancelled', 'takeover'] as const)(
     'switches a historical direct task in-group after pre-open restore failure: %s', async mode => {
       const f = fixture(); f.state.duration = 60_000;
@@ -4248,9 +4245,6 @@ describe('shared startup lease budget', () => {
     },
   );
 
-  // Unit, direct-execution §7: switching away from a cached M1 grant must clear
-  // the process-local retained authorization so a later reopen cannot send M2's
-  // native history back to old M1.
   it('clears a retained historical grant when a switched open hands off through O', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
     const first = await f.open('retained-switch');
@@ -4271,8 +4265,6 @@ describe('shared startup lease budget', () => {
     recovery!.dispose();
     const switched = await f.open('retained-switch');
     await switched.close({ reason: 'navigation' });
-    // After switching away from M1, O's direct-locate returns null (relayed task);
-    // reopening must NOT reuse M1's old in-memory retained grant.
     historyInvoke.mockResolvedValueOnce({ ok: true, result: null });
     const reopened = await f.open('retained-switch', f.owner, 'm', 'native-on-m2');
     expect(f.calls.filter(call => call.op === 'open').at(-1)?.device).toBe(f.owner);
@@ -4332,8 +4324,6 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close({ reason: 'account-boundary' }); }
   });
 
-  // Unit, F6: terminal cancellation must cross the create -> starter composition boundary.
-  // Real starter + startRemote + runClient; native and transport IO use the existing fixture.
   it('reopens native history on its original M during an O outage without renewing the original grant', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
     const first = await f.open('historical');
@@ -4351,9 +4341,6 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // Unit, direct group quota recovery: capture through the real starter, then
-  // close its handle. Existing history cases tested reopen, not the recovery
-  // capability which must survive runtime drain without surviving user/grant boundaries.
   it.each(['runtime-close', 'explicit-close', 'revoked', 'link-closed', 'expired', 'replaced'] as const)(
     'retains the original direct recovery grant only across runtime close: %s', async mode => {
       const f = fixture(); f.state.ready = true; f.state.duration = 60_000;
@@ -4394,7 +4381,6 @@ describe('shared startup lease budget', () => {
     expect(f.calls.filter(call => call.op === 'allocate' || call.op === 'open')).toEqual([]);
   });
 
-  // Unit: a failed O lookup is a known stage, not an unspecified M failure.
   it('reports a failed owner lookup without allocating or opening another executor', async () => {
     const f = fixture();
     historyInvoke.mockRejectedValueOnce(Object.assign(new Error('owner unavailable'), { code: 'DEVICE_OFFLINE' }));
@@ -4416,9 +4402,6 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // Unit: a real restarted M rejects the scoped link before it can answer caps,
-  // either by timing out or by fast LINK_NOT_OPEN when M closes unleased link-open with 'user'.
-  // The old fixture only lost the task grant after caps had already succeeded.
   it.each(['INVOKE_TIMEOUT', 'TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'])(
     'reauthorizes the original historical executor after a %s caps failure without extending retention', async code => {
       const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
@@ -4429,8 +4412,6 @@ describe('shared startup lease budget', () => {
         new Error(code === 'LINK_NOT_OPEN' ? 'control link closed by peer' : 'no link-accept within 30000ms'),
         { code },
       ));
-      // The failed caps RPC already started recovery before O installed the
-      // new grant. The first explicit open joins that pre-grant flight.
       const opensBefore = historyOpenLink.mock.calls.length;
       historyOpenLink.mockRejectedValueOnce(Object.assign(
         new Error(code === 'LINK_NOT_OPEN' ? 'control link closed by peer' : 'pre-grant handshake timed out'),
@@ -4453,8 +4434,6 @@ describe('shared startup lease budget', () => {
     },
   );
 
-  // Unit regression (2026-11-30): local closeRemoteLink bumps closeEpoch, so LINK_NOT_OPEN
-  // caused by an explicit local close must still invalidate retention rather than reauthorizing.
   it('does not reauthorize LINK_NOT_OPEN when local close invalidated the retained grant', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
     const first = await f.open('historical-local-close'); await first.close({ reason: 'navigation' });
@@ -4468,9 +4447,6 @@ describe('shared startup lease budget', () => {
     expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
   });
 
-  // Unit regression (2026-11-30): an idle circuit-open delegated executor is skipped by
-  // background probeTick, but a fresh task allocation must recover direct execution once
-  // backoff has elapsed via an on-demand probeDevice() inside its active probe window.
   it('recovers a circuit-open idle delegated executor on demand for a fresh task allocation', async () => {
     const f = fixture(); f.state.ready = true;
     const rawInvoke = historyInvoke.getMockImplementation()!;
@@ -4489,7 +4465,6 @@ describe('shared startup lease budget', () => {
       }),
       now: () => trackerNow,
     });
-    // Trip the breaker on the delegated executor while no tasks are active.
     for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) {
       await expect(tracker.guardInvoke(f.target, REMOTE_AGENT_CHANNEL, async () => {
         throw new DeviceLinkError('INVOKE_TIMEOUT', 'executor timed out');
@@ -4499,11 +4474,9 @@ describe('shared startup lease budget', () => {
     expect(tracker.isUnresponsive(f.target)).toBe(true);
     trackerNow += BREAKER_PROBE_BACKOFF_BASE_MS;
 
-    // Idle background probeTick skips the unleased delegated executor.
     tracker.probeTick();
     expect(probeInvoke).not.toHaveBeenCalled();
 
-    // Mirror production openRemoteLink + remoteInvoke through the real tracker.
     historyOpenLink.mockImplementation(async (peer: string) => {
       if (tracker.isUnresponsive(peer)) await tracker.probeDevice(peer);
       await tracker.guardInvoke(peer, OPEN_LINK_OBSERVATION_CHANNEL, async () => undefined);
@@ -4547,10 +4520,6 @@ describe('shared startup lease budget', () => {
     expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
   });
 
-  // Unit regression through the real starter and authorization path. A restarted
-  // M can remain circuit-open through a 120s cooldown and a 30s probe RPC;
-  // the old 4s probe window stranded the input.
-  // Reconnect must reuse one grant, native history and target, never replay open/send.
   it('resumes the original native history after its executor reconnects during backoff', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 300_000;
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
@@ -4576,10 +4545,6 @@ describe('shared startup lease budget', () => {
     await outcome.handle.close({ reason: 'navigation' });
   });
 
-  // #11644 / unit: prior cancellation cases called the terminal hook directly.
-  // An authorized picker must release historical startup's real send lock, both
-  // in executor backoff and with an RPC in flight. Late success must not open or
-  // send the old native history; a sibling and the next startup stay usable.
   it.each([
     { target: null, stage: 'backoff' }, { target: 'another-computer', stage: 'backoff' },
     { target: null, stage: 'in-flight' }, { target: 'another-computer', stage: 'in-flight' },
@@ -4654,11 +4619,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // #12566 reviews / unit: real Maker -> device starter cancellation must notify
-  // the captured startup lease after cleanup, not the replacement's lease. Prior
-  // picker tests bypassed Maker and could not observe a leaked worktree heartbeat.
-  // Gates cover pre-runtime probe/MCP, unfinished/failed local disposal, and
-  // cancellation during a prepared handle's early renewal (#12566 review).
   it.each(['executor', 'MCP', 'cleanup', 'failed-cleanup', 'renewal', 'renewal-failed-cleanup'] as const)(
     'retires only the cancelled startup lease after %s cleanup', async stage => {
       const renewal = stage === 'renewal' || stage === 'renewal-failed-cleanup';
@@ -4766,8 +4726,6 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // Unit: caps can succeed through another task's grant while this history's
-  // task-scoped open is denied. Both restart paths must keep the original window.
   it('does not re-arm renewal when O restores a reused historical grant to the original executor', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
     const first = await f.open('history-lost'); await first.close({ reason: 'navigation' });
@@ -4782,8 +4740,6 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // Unit: a second M restart after a history handle is live must not turn
-  // recovery into renewal; exercise the real released -> ensure -> open path.
   it('keeps the original history window when its live handle reconnects after another M restart', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
     const first = await f.open('historical'); await first.close({ reason: 'navigation' });
@@ -4801,8 +4757,6 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // #6777, unit: the same JSON terminal goes through the real starter, poll decoder
-  // and projection. A received share with a current grant is required to bind its amount.
   it.each(['shared', 'ordinary', 'old sender', 'access changed'])('admits an executor estimate from a live run (%s)', async mode => {
     const f = fixture();
     f.state.ready = true;
@@ -4829,11 +4783,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // Unit: real starter -> runClient -> proxy -> Session. The provider's reclaim
-  // sweep reads live activity and cancels its state timer without a final idle
-  // snapshot. Existing coverage started from {}, hiding a stale busy snapshot.
-  // Minimal input: busy snapshot -> done -> confirmed idle reclaim. Cover both
-  // terminal-consumption orders; Session must admit exactly one new send.
   it.each([false, true])('reconnects after idle reclaim with a stale busy snapshot (done drained=%s)', async drained => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
@@ -4861,10 +4810,6 @@ describe('shared startup lease budget', () => {
     } finally { await session.close(); }
   });
 
-  // Unit: real input coordinator + shared starter + Session. Prior tests sent
-  // directly to the handle and could not see queued inputs trapped behind its
-  // stale busy state. Two session-origin inputs cover FIFO and one dispatch per
-  // clientId; Stop must still require the existing explicit resume entrance.
   it.each([false, true])('drains session messages after idle reclaim without releasing Stop (stopped=%s)', async stopped => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
@@ -4931,13 +4876,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 startRemoteAgentSession → runClient closed 事件，
-  //   断言控制端实例级 MCP 会话计数在 idle reclaim 后归零，reconnect 后恢复。
-  // - Bug／规则依据：2a MCP 堆积回归，远程 run 结束必须触发 closeSessionInstance。
-  // - 现有覆盖缺口：此前 roundtrip 只断言 open 次数，没有观察 MCP 实例关闭接线。
-  // - 最小失败输入：一个已打开 run 收到 `closed { idleReclaimed:true }`，随后再次 send。
-  // - tier：integration（真实 remote-agent controller/startRemote/runClient 入口）。
   it('closes the ended run MCP instance before reconnecting an idle-reclaimed task', async () => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
@@ -4958,8 +4896,31 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close(); }
   });
 
-  // Unit (#15437): an older host only sends the generic marker. The real ACP starter
-  // must retry once and leave the failed service unknown even if the peer appends private text.
+  it('carries the task budget to the agent computer and reconnects with the latest one', async () => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.start({ agentKind: 'codex', deviceId: f.owner, options: {
+      sessionId: 'historical', workingDir: project, model: 'm', contextWindowBudget: 1_000_000 } });
+    const reconnect = async () => {
+      f.emit([...f.runs.values()].at(-1)!, { t: 'closed', reason: 'ended', idleReclaimed: true });
+      await flush();
+      await handle.send({ type: 'user', content: 'reconnect after reclaim' });
+      const reopened = [...f.runs.values()].at(-1)!;
+      f.emit(reopened, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      await flush();
+    };
+    try {
+      expect(f.openOptions.at(-1)?.contextWindowBudget).toBe(1_000_000);
+      await reconnect();
+      expect(f.openOptions.at(-1)?.contextWindowBudget).toBe(1_000_000);
+      await handle.setModel!('m', { contextWindowBudget: 400_000 });
+      await reconnect();
+      expect(f.openOptions.at(-1)?.contextWindowBudget).toBe(400_000);
+      await handle.setModel!('m', { contextWindowBudget: null });
+      await reconnect();
+      expect(f.openOptions.at(-1)).not.toHaveProperty('contextWindowBudget');
+    } finally { await handle.close(); }
+  });
+
   it('keeps an old host startup MCP failure unattributed after one retry', async () => {
     const f = fixture();
     Object.assign(f.state, {
@@ -4974,9 +4935,6 @@ describe('shared startup lease budget', () => {
     expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
   });
 
-  // Integration: the real same-account proxy replays the cached briefing alongside
-  // revocation, whether promotion came before or after reclaim. In both cases the
-  // team is revoked before reconnect; an active team's replay is outside this test.
   it.each([true, false])('keeps the replayed briefing out of the prompt after team revocation (promotion before reclaim=%s)', async beforeReclaim => {
     const f = fixture();
     Object.assign(f.state, { ready: true, pluginEngine: true });
@@ -5040,10 +4998,6 @@ describe('shared startup lease budget', () => {
     } finally { await target?.close(); await handle.close(); }
   });
 
-  // MCP heap regression: exercise the controller's real pool via a one-slot
-  // executor. The idle-reclaimed test does not cover the controller-initiated
-  // close whose stream event is ignored in releasing state. Integration tier,
-  // with native run replies and the MCP count supplied at the boundary.
   it.each([false, true])('keeps or cleans MCP during a pool release (close failure=%s)', async failClose => {
     const f = fixture();
     Object.assign(f.state, { ready: true, maxRuns: 1, idleReclaimMinutes: 1, duration: 30 * 60_000, failClose });
@@ -5074,12 +5028,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：通过真实 starter 和 handle.send 重连，MCP 计数只在拒绝的 run 确认关闭后归零。
-  // - Bug／规则依据：#11905，started 已到达、opened 前失败时 onClosed 无法清理实例。
-  // - 现有覆盖缺口：首启描述错误会销毁整个任务，池让位发生在 opened 之后，两者均不能覆盖此处。
-  // - 最小失败输入：同一任务重连收到缺少 ID 或恢复到错误 ID 的 started，再收到 close 成功或失败回执。
-  // - tier：integration。执行端回包和 MCP 计数为内存夹具。
   it.each([
     ['wrong-resume', false],
     ['wrong-resume', true],
@@ -5113,12 +5061,6 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 starter 和 handle.send 重连时，任务仍注册，只有确认终态才清掉 MCP。
-  // - Bug／规则依据：#11905，started 尚未成为 opened 就收到终态，旧行为仍保留连接。
-  // - 现有覆盖缺口：相邻用例在打开之后收到了终态，或靠主动 close 回执清理。
-  // - 最小失败输入：同一 poll 同步交付 started 和 closed 帧，或在 open 恢复前收到 missing。
-  // - tier：integration。只在 poll 交付和 MCP 计数边界用内存夹具。
   it.each([
     { reason: 'ended', idleReclaimed: undefined, remaining: 0 },
     { reason: 'closed', idleReclaimed: undefined, remaining: 0 },
@@ -5143,12 +5085,6 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 starter 重连报原启动错误，只有执行端确认进程已停才清理 MCP。
-  // - Bug／规则依据：#11905，执行端可能在 started 之前建立连接，普通启动错误无法证明进程退出。
-  // - 现有覆盖缺口：started 与终态同批的用例不走 start-failed 帧。
-  // - 最小失败输入：重连建立 MCP 后返回进程已停或清理未确认的启动错误。
-  // - tier：integration。执行端回包和 MCP 计数为内存夹具。
   it.each([
     { name: 'AgentStartupStoppedError', remaining: 0 },
     { name: 'AgentStartupCleanupPendingError', remaining: 1 },
@@ -5171,13 +5107,6 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：同一 startRemoteAgentSession 在断链或未知原因后保持
-  //   MCP 计数，missing 路径可继续 reconnect。
-  // - Bug／规则依据：2a 远程断链兼容红线，链路暂断不能猜进程已结束。
-  // - 现有覆盖缺口：已有 close 事件用例没有覆盖两类可重连 reason 与 MCP 计数。
-  // - 最小失败输入：打开 run 后注入单个 runClient.onLost(reason)，再发送一条消息。
-  // - tier：integration。
   it.each(['missing', 'controller-disconnected', 'future-close-reason'] as const)('retains MCP on unconfirmed remote end (%s)', async reason => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
@@ -5228,11 +5157,8 @@ describe('shared startup lease budget', () => {
     await handle.close();
   });
 
-  // Real guest (2026-11-10): after the owner paused the share, the next send wrapped the guest's
-  // own [REMOTE_AGENT_SHARE_PAUSED] as an unknown owner-stage recovery ("pick another computer").
   it('reports an owner pause as the share state, not as a machine recovery failure', async () => {
     const f = fixture(); f.state.ready = true; f.state.ownerPaused = true;
-    // Resuming native history asks O where the task lives; that lookup is where the pause surfaces.
     const opening = f.open('historical', f.owner, 'm', 'native-original');
     await expect(opening).rejects.toThrow(/^\[REMOTE_AGENT_SHARE_PAUSED\]/);
     await expect(opening).rejects.not.toThrow('SHARED_TASK_RECOVERY');
@@ -5331,7 +5257,6 @@ describe('shared startup lease budget', () => {
     if (stage === 'MCP' || stage === 'started' || stage === 'ordinary') expect(f.disposed).toEqual(['pending']);
     expect(f.calls.filter(call => call.device === f.owner && call.op === 'open')).toEqual([]);
     } finally {
-      // Keep the regression isolated even when a broken parent bridge leaks its child startup.
       cancelPendingRemoteStart('pending');
       f.allocation.resolve(); f.prepare.resolve(); await flush();
       for (const run of f.runs.values()) f.emit(run, { t: 'closed', reason: 'closed' });
@@ -5352,7 +5277,6 @@ describe('shared startup lease budget', () => {
     let rejected: unknown;
     const pending = f.open().catch(error => { rejected = error; });
     await flush();
-    // isGitRepo uses asynchronous fs; drive that boundary, not fake elapsed lease time.
     await vi.waitFor(() => expect(f.runs.size).toBe(1), { interval: 1 });
     const run = [...f.runs.values()][0]!;
     f.emit(run, { t: 'request', requestId: '33333333-3333-4333-8333-333333333333', request: { type: 'http', method: 'POST', path: '/mcp/fixture', headers: [], body: Buffer.from('{}').toString('base64') } });
@@ -5560,9 +5484,6 @@ describe('shared startup lease budget', () => {
     await expect(authorizeSharedTaskExecutor(f.owner, 'history', 'codex', 'm', 'executor-m')).rejects.toThrow('[SHARED_TASK_RECOVERY_history]');
   });
 
-  // Unit: restored history may probe its original link once more after a
-  // transient handshake failure, but never after an explicit denial. Previous
-  // tests covered retained-only retry and lost the failure's public reason.
   it.each(['TIMEOUT', 'ACCESS_REVOKED'] as const)('bounds pinned history handshake recovery for %s', async code => {
     const f = fixture();
     historyOpenLink.mockRejectedValueOnce(Object.assign(new Error(code === 'ACCESS_REVOKED'
@@ -5584,7 +5505,6 @@ describe('shared startup lease budget', () => {
     let rejected: unknown;
     const pending = f.open('ordinary', 'same-account-m').catch(error => { rejected = error; });
     await flush(); cancelPendingRemoteStart('ordinary'); await flush();
-    // The new attempt is registered after the archive event and must not inherit it.
     f.state.blockPrepare = false; f.state.ready = true;
     const next = await f.open('ordinary', 'same-account-m');
     f.prepare.resolve(); await pending; await flush();
@@ -5595,9 +5515,6 @@ describe('shared startup lease budget', () => {
     expect(f.disposed).toEqual(['ordinary', 'ordinary']);
   });
 
-  // Regression (P1 #5): `authorizeSharedTaskHistory` without an AbortSignal (as called by
-  // fork.ts / register.ts) must fence retries against account/access-epoch switches so an
-  // account switch from user A to user B never sends user A's sessionId under user B's membership.
   it('stops direct-locate retries immediately on account switch even without an AbortSignal', async () => {
     vi.useFakeTimers();
     const prevSession = getActiveAppSession();
@@ -5617,11 +5534,9 @@ describe('shared startup lease budget', () => {
       const pending = authorizeSharedTaskHistory(f.owner, 'sess-user-a', 'codex', 'm')
         .then(value => ({ value }), error => ({ error }));
       await vi.advanceTimersByTimeAsync(0);
-      // probeSharedTask performs attempt 0 + immediate attempt 1, then enters backoff timer.
       const callsBeforeSwitch = locateCalls;
       expect(callsBeforeSwitch).toBe(2);
 
-      // Same computer switches from user A to user B while backoff timer is pending.
       restarting = false;
       commitVolatileAppSession('cloud', 'user-b');
       await vi.advanceTimersByTimeAsync(30_000);
@@ -5636,9 +5551,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // Regression (Carbon P1-4): transient list unavailability (`findReceivedShare` returns null while
-  // retained view still has `status === 'active'`) must NOT be misclassified as permanent `'denied'`,
-  // and entering while transiently unavailable must still capture `accessEpoch` so a later bump throws `'denied'`.
   it('tolerates transient share list unavailability during history locate while unconditionally fencing accessEpoch', async () => {
     vi.useFakeTimers();
     let restarting = true;
@@ -5647,7 +5559,6 @@ describe('shared startup lease budget', () => {
     const prevEpoch = guestPermission.epoch;
     try {
       const f = fixture();
-      // Case 1: active at entry, list transiently unavailable mid-retry -> keeps retrying and succeeds when O answers.
       let calls = 0;
       historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
         if (request.op === 'direct-locate') {
@@ -5666,7 +5577,6 @@ describe('shared startup lease budget', () => {
       await expect(recoveredPromise).resolves.toMatchObject({ target: f.owner, direct: false });
       expect(calls).toBeGreaterThanOrEqual(3);
 
-      // Case 2: transiently unavailable at entry -> accessEpoch still captured; bumping epoch aborts with 'denied'.
       guestPermission.unavailable = true;
       let calls2 = 0;
       historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
@@ -5694,9 +5604,6 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  // Regression (P1 #6): `allocate` is a non-idempotent write on O that mints a new server
-  // generation. While O is restarting, G must wait with a read-only `caps` probe first and
-  // send `allocate` at most once — never replaying `allocate` on uncertain delivery (`INVOKE_TIMEOUT`/`LINK_CLOSED`).
   it('waits read-only while O is restarting and never replays allocate on uncertain delivery', async () => {
     vi.useFakeTimers();
     let restarting = true;
@@ -5710,8 +5617,6 @@ describe('shared startup lease budget', () => {
       virtualWorkspace: true, directGuestExecution: true, agents: [{ kind: 'codex', available: true }] };
     try {
       const f = fixture();
-      // Case A: O is restarting -> read-only caps waits until recovery, then allocate fires ONCE;
-      // when that single allocate suffers uncertain delivery (INVOKE_TIMEOUT), it must NOT replay.
       let ownerCapsCalls = 0;
       let allocateCalls = 0;
       historyInvoke.mockImplementation(async (device, _channel, [request]) => {
@@ -5732,7 +5637,6 @@ describe('shared startup lease budget', () => {
       expect(ownerCapsCalls).toBe(2);
       expect(allocateCalls).toBe(0);
 
-      // O recovers online -> wakes read-only caps probe -> proceeds to single-shot allocate.
       restarting = false;
       for (const wake of [...wakeListeners]) wake();
       await vi.advanceTimersByTimeAsync(0);
@@ -5749,13 +5653,6 @@ describe('shared startup lease budget', () => {
   });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：createDeviceAgentStarter → 真实 createRemoteAgentHost/runHost；M 重启丢许可后同一任务经 O 重授权并在原 M 恢复。
- * - Bug／规则依据：provider-sharing-direct-execution「M 重启丢失许可时，必须经 O 为同一 M 重新授权」。
- * - 现有覆盖缺口：旧 roundtrip 把 caps 失败当成丢许可，真实 caps 不读任务 grant。
- * - 最小失败输入／tier：M 持原 grant 打开一次 → 清空 M 内存 grant 并重启 host → 同任务 resume；unit（真实 host.handle）。
- */
 describe('shared direct task lost-grant recovery', () => {
   const OWNER = 'group-owner-mac';
   const SHARE_ID = 'share-lost-grant';
@@ -5922,8 +5819,6 @@ describe('shared direct task lost-grant recovery', () => {
   });
 });
 
-// Unit, F5: cancellation between compression/upload awaits must stop further payload delivery.
-// Real RemoteAgentRunClient.payload/open; only gzip timing/output and transport replies are fixtures.
 describe('shared startup lease budget upload cancellation', () => {
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
   function fixture() {
@@ -5941,14 +5836,12 @@ describe('shared startup lease budget upload cancellation', () => {
       onEvent() {}, onState() {}, onWs() {}, onClosed() {},
       onRequest: async () => ({ type: 'error', error: { code: 'UNUSED', message: 'fixture' } }),
     }, randomUUID);
-    // Large payload; gzip completion and its bounded output are controlled above.
     const payload = { sessionId: 'upload-task', text: 'x'.repeat(1024 * 1024) };
     return { client, payload, requests, reply, hold: () => { hold = true; } };
   }
   beforeEach(() => { payloadCompression.enabled = true; payloadCompression.paused = false; payloadCompression.calls = 0; payloadCompression.finish = undefined; });
   afterEach(() => { payloadCompression.enabled = false; payloadCompression.finish = undefined; });
 
-  // Chunks overlap on the wire (pipelined upload): the opening window may already be in flight.
   it('allows the in-flight chunks to return but sends no later upload or open after cancellation', async () => {
     const f = fixture(); f.hold();
     const starting = f.client.open('codex', f.payload); void starting.catch(() => undefined);
@@ -5984,8 +5877,6 @@ describe('shared startup lease budget upload cancellation', () => {
     expect(f.requests).toHaveLength(payload.chunks);
   });
 
-  // #10826 review / unit: an explicit owner close invalidates startup without
-  // closing the shared M transport. Existing cases only abandon the run itself.
   it.each(['gzip', 'upload'] as const)('stops standby startup when its guard expires during %s', async stage => {
     const f = fixture();
     let current = true;

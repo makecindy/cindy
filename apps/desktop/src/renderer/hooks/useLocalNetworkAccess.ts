@@ -2,14 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import type { LocalNetworkState } from '../../shared/localNetwork';
 
-/**
- * macOS Local Network access of this computer. Main pushes every change; `poll`
- * also re-reads while a settings row is on screen, so a grant made in System
- * Settings shows up without returning focus to Cindy. With `probe: false` the
- * hook only reads what Main already knows; `probeOnFocus` decides at focus time
- * whether to probe (an always-mounted surface passes "am I visible"), so a
- * hidden surface never triggers the system prompt.
- */
 export function useLocalNetworkAccess({
   poll = false,
   probe = true,
@@ -41,7 +33,6 @@ export function useLocalNetworkAccess({
       const next = await window.electronAPI.localNetwork.status({ probe: fresh });
       if (mounted.current) applyState(next);
     } catch {
-      // Unknown is not denied: say nothing rather than a wrong reminder.
     }
   }, [applyState, probe, supported]);
 
@@ -56,8 +47,6 @@ export function useLocalNetworkAccess({
     });
     const onFocus = () => void refresh(focusProbe.current ? focusProbe.current() : probe);
     window.addEventListener('focus', onFocus);
-    // With background throttling off (running tasks), a minimized window still reports
-    // `visible`; the window-hidden broadcast is the reliable signal (main/windowHiddenBroadcast.ts).
     const timer = poll
       ? setInterval(() => {
           if (!document.hidden && !isWindowHidden()) void refresh();
@@ -71,7 +60,6 @@ export function useLocalNetworkAccess({
     };
   }, [applyState, poll, probe, refresh, supported]);
 
-  /** Trigger the native macOS permission prompt without hijacking focus to System Settings. */
   const request = useCallback(async () => {
     if (!supported || requesting) return;
     setRequesting(true);
@@ -88,7 +76,6 @@ export function useLocalNetworkAccess({
     }
   }, [applyState, requesting, supported]);
 
-  /** Open System Settings (or a fresh System Settings window on retry). */
   const openSettings = useCallback(async () => {
     if (!supported || requesting) return;
     setRequesting(true);

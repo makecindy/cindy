@@ -7,7 +7,6 @@ import { createChatOutboxDelivery, suspendChatOutbox } from './chatOutbox';
 import { forgetChatMessages, subscribeChatInvalidation } from './chatMessageCache';
 import { useChatClient } from './useChatServer';
 
-/** Mounted with MobileOutboxBridge so leaving a group does not stop its saved sends. */
 export function useChatOutboxDelivery(accountId: string) {
   const api = useChatClient();
   useEffect(() => {
@@ -60,8 +59,6 @@ export function useChatOutboxDelivery(accountId: string) {
       const before = previous;
       previous = snapshot();
       if (!current() || !foreground) return;
-      // Updating the prepared body or recording a retryable error also emits.
-      // Neither creates new work. One trailing pass covers all actual changes.
       let send = false, confirm = false;
       for (const [item, row] of previous) {
         const old = before.get(item);

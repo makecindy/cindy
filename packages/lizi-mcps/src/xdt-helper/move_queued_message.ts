@@ -1,11 +1,3 @@
-/**
- * xdt-helper/move_queued_message.ts —— 调整一条排队中的协同消息在队列中的位置。
- *
- * 可操作范围与 steer_queued_message 相同:worker 队列里只能移动 Lead 自己发的条目;
- * 省略 worker_id 时移动调用方自身队列里的协同消息。position 越界时放到队尾,
- * 返回 host 实际落定的位置。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -19,17 +11,14 @@ export interface MoveQueuedMessageDeps {
   };
   moveWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
-    /** 省略即操作调用方自己的输入队列。 */
     workerRef?: string;
     queuedMessageId: string;
     position: number;
   }) => Promise<
     ControlResult<
       {
-        /** 操作调用方自身队列时为 null。 */
         workerId: string | null;
         queuedMessageId: string;
-        /** 移动后的实际位置。 */
         position: number;
       },
       QueuedMessageControlErrorCode

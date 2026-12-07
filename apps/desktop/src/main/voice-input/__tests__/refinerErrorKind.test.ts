@@ -35,8 +35,6 @@ describe('describeErrorWithCause', () => {
   });
 
   it('surfaces the undici fetch-failed cause whose detail lives only in code', () => {
-    // Mirrors undici's shape on network failure: TypeError('fetch failed')
-    // wrapping an Error with an empty message and only `code` set.
     const cause = new Error('') as NodeJS.ErrnoException;
     cause.code = 'ETIMEDOUT';
     const error = new TypeError('fetch failed', { cause });

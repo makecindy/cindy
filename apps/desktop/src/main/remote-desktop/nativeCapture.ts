@@ -34,13 +34,8 @@ import { GNOME_DISPLAY, gnomeMonitor, resolveGnomeCaptureBinary } from './gnomeD
 const log = createLogger('remote-desktop:native-capture');
 const exec = promisify(execFile);
 const name = 'cindy-macos-desktop-capture';
-// A running helper answers within this; a fresh one may still be starting capture.
 const FRAME_MS = 3000;
-// A failed helper (e.g. SCShareableContent while macOS switches login state)
-// is restarted after a growing pause instead of on the caller's next frame.
 const RESTART_BACKOFF_MS = [250, 500, 1000, 2000] as const;
-// The macOS helper has a five-second bound for completing SCStream shutdown.
-// Leave it time to finish an in-flight start and stop before forcing termination.
 const CAPTURE_SHUTDOWN_MS = 6000;
 function stopCaptureProcess(child: ChildProcessWithoutNullStreams): void {
   if (process.platform !== 'darwin') {
@@ -58,7 +53,6 @@ function stopCaptureProcess(child: ChildProcessWithoutNullStreams): void {
   };
   child.once('exit', closed);
   child.once('close', closed);
-  // Discard any late frame while the helper processes EOF and stops its stream.
   child.stdout.resume();
   child.stdin.end();
 }
@@ -79,7 +73,6 @@ async function binary(): Promise<string> {
       await fs.access(output);
       return output;
     } catch {
-      /* compile this source */
     }
     await fs.mkdir(directory, { recursive: true });
     const temporary = `${output}.${process.pid}.tmp`;
@@ -128,11 +121,6 @@ async function binary(): Promise<string> {
   return building;
 }
 
-/**
- * 代输入 (macOS): one photo of just this window, from the same window-only
- * stream as the live view. Its own pixels only, whatever covers it; never the
- * display. Null when it cannot be taken. Nothing is written to disk.
- */
 export async function photographMacWindow(
   displayId: string,
   windowId: number,
@@ -141,7 +129,6 @@ export async function photographMacWindow(
   if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > 0xffff_ffff) return null;
   const executable = await binary();
   return new Promise((resolve) => {
-    // Physical pixels up to 2800 on the long side and a 3 MB frame keep small text and QR codes sharp.
     const child = spawn(
       executable,
       [displayId, 'cursor-overlay', '30', '0.9', '2800', '3000000', `window:${windowId}`],
@@ -179,11 +166,6 @@ export async function photographMacWindow(
   });
 }
 
-/** The X root pixel rectangle of one Electron display, shared with XTest input
- * so pointer coordinates and cursor positions use the same mapping. Monitors
- * beyond the helper's buffer bound (`x11_geometry` in linux-capture/x11.h:
- * 8192 per side, 16777216 pixels), or mixed-DPI layouts without RandR outputs,
- * keep the existing Chromium capture instead of failing the connection. */
 function formatX11CaptureDisplay(
   displays: readonly { id: number; scaleFactor: number }[],
   display: string,
@@ -250,9 +232,6 @@ export async function resolveX11CaptureDisplay(
   const existing = cache.results.get(display);
   if (existing) return existing;
   let pending: Promise<{ output: string; scale: number } | null> | undefined;
-  // Distinguish transient RandR read errors (timeout, busy X server) from
-  // definitive unsupported layouts (unmatched/ambiguous/oversized output):
-  // transient read errors must not stay cached so the next frame retries.
   let transientFailure = false;
   pending = (async () => {
     try {
@@ -292,26 +271,15 @@ export async function resolveX11CaptureDisplay(
   return pending;
 }
 
-/** One capture child for the current lease. No sockets, files, or frame history.
- * macOS/Linux use user-session children; Windows uses the authorized SYSTEM broker.
- * No adapter keeps frame history on disk.
- */
 export class NativeDesktopCapture {
-  // Demand encoding defers JPEG work until a frame is requested, so frames the
-  // caller never pulls are never encoded.
   constructor(private readonly options: { encodeOnRequest?: boolean } = {}) {}
 
-  // The macOS helper answers "unchanged" instead of resending a picture this
-  // process already received. Keep that picture so callers that always need
-  // pixels (relay viewers, recording) still get one, and track which version
-  // the unchanged-aware caller has drawn.
   private lastJpeg = '';
   private lastCursor: RemoteDesktopCursorFrame['cursor'] = null;
   private pictureVersion = 0;
   private deliveredVersion = 0;
   private retryAt = 0;
   private failures = 0;
-  /** Do not start a new helper for `ms`, e.g. while macOS finishes unlocking. */
   deferRestart(ms: number): void {
     this.retryAt = Math.max(this.retryAt, Date.now() + ms);
   }
@@ -325,7 +293,6 @@ export class NativeDesktopCapture {
     this.excludedWindows = next;
   }
   private onlyWindow = '';
-  /** 代输入 live view (macOS): capture just this window; null returns to the whole display. */
   setWindow(id: number | null): void {
     const next =
       id && Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff ? `window:${id}` : '';
@@ -355,8 +322,6 @@ export class NativeDesktopCapture {
     overlay?: boolean,
     settings?: RemoteDesktopVideoSettings,
   ): Promise<string | RemoteDesktopCursorFrame | null>;
-  /** For a caller that keeps the picture it drew: an unchanged picture comes
-   * back as `{ unchanged: true }` unless `keyframe` asks for it again. */
   frame(
     display: string,
     overlay: boolean,
@@ -418,9 +383,7 @@ export class NativeDesktopCapture {
         : '';
     if (this.child && this.config !== config) this.stop();
     const linux = process.platform === 'linux';
-    // X11 displays keep Electron's numeric IDs; the helper reads root pixels.
     const x11 = linux && isX11Desktop() && /^[0-9]{1,20}$/.test(display);
-    // GNOME monitors are recorded by their Mutter connector (gnomeDesktop.ts).
     const gnome = linux && GNOME_DISPLAY.test(display);
     if (
       linux
@@ -432,12 +395,9 @@ export class NativeDesktopCapture {
     )
       return null;
     if (this.busy) return null;
-    // A window view exists only as the macOS overlay stream; never widen it to the display.
     if (this.onlyWindow && (linux || !overlay)) return null;
     if (this.display && this.display !== display) this.stop();
     const restartDelay = this.child ? 0 : this.retryAt - Date.now();
-    // An initial full-frame request (including a screenshot) waits through
-    // unlock. Returning null here would reject the offer before its first frame.
     if (restartDelay > 0 && request && !request.keyframe) return null;
     this.busy = true;
     const generation = this.generation;
@@ -489,7 +449,6 @@ export class NativeDesktopCapture {
             : [display];
         if (!linux && this.onlyWindow) args.push(this.onlyWindow);
         else if (!linux && this.excludedWindows) args.push(this.excludedWindows);
-        // X11 rebuilds local-only windows from what lies beneath them (x11.h).
         else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
         const child = spawn(executable, args, { stdio: 'pipe' });
         this.child = child;
@@ -505,7 +464,6 @@ export class NativeDesktopCapture {
         child.on('exit', (code) => {
           if (this.child !== child) return;
           log.warn(`Native capture helper exited code=${code}`);
-          // ScreenCaptureKit can transiently fail while login state is changing.
           if (process.platform === 'darwin' && code === 5) {
             this.failures++;
             const pause =
@@ -521,15 +479,11 @@ export class NativeDesktopCapture {
         });
       }
       const child = this.child;
-      // macOS overlay frames follow the tier's byte budget; the base64 frame
-      // plus the bounded cursor PNG and JSON keep the historical 1.5 MB margin.
       const frameBytes = overlay && !linux ? profile.maxFrameBytes : 1_000_000;
       const jpegLimit = Math.ceil(frameBytes / 3) * 4;
       const textLimit = jpegLimit + 166_664;
       return await new Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>(
         (resolve, reject) => {
-          // Collect raw chunks and decode the line once: appending to one
-          // multi-megabyte string re-copies it for every pipe chunk.
           const chunks: Buffer[] = [];
           let size = 0;
           const finish = (
@@ -572,7 +526,6 @@ export class NativeDesktopCapture {
                 if (generation !== this.generation) return finish(null);
                 this.lastCursor = cursor;
                 if (value.same === true) {
-                  // Only the macOS helper sends this, and only after a full picture.
                   if (!this.lastJpeg) throw new Error('INVALID_CURSOR_FRAME');
                   if (
                     request?.unchanged &&
@@ -589,8 +542,6 @@ export class NativeDesktopCapture {
                   !isStrictBase64Chars(value.jpeg)
                 )
                   throw new Error('INVALID_CURSOR_FRAME');
-                // The helper measures change from the picture it sent before;
-                // it only applies when this caller received that picture.
                 const follows = this.deliveredVersion === this.pictureVersion;
                 this.pictureVersion++;
                 this.lastJpeg = process.platform === 'darwin' ? value.jpeg : '';
@@ -618,8 +569,6 @@ export class NativeDesktopCapture {
             }
             finish(generation === this.generation ? jpeg : null);
           };
-          // Starting capture and the first cursor read can take seconds on a busy
-          // or high-resolution Mac; only later frames use the steady-state bound.
           const waitMs = cold ? REMOTE_DESKTOP_OFFER_BUDGET.captureReadyMs : FRAME_MS;
           const timer = setTimeout(() => {
             if (generation === this.generation)
@@ -632,7 +581,6 @@ export class NativeDesktopCapture {
         },
       );
     } finally {
-      // A cancelled old request must not reset a newer reader's backpressure.
       if (generation === this.generation) this.busy = false;
     }
   }

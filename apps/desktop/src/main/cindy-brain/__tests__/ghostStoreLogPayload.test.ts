@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：readGhostRecommendationEntries / loadGhostUnread 读取真实 profile 文件后，
- *   日志里出现的字段；推荐文案与未读摘要不得进入 INFO/WARN 日志，损坏文件也不得带出原始解析错误。
- * - Bug／规则依据：独立预审 #8（通用 override-settings 默认日志把已加载配置与解析错误写进日志）。
- * - 现有覆盖缺口：overrideSettingsFile.test.ts 已覆盖 logLoadedValue / logReadErrorDetails 的通用开关，
- *   但两个意识存储未接线，读取真实损坏文件仍会把载荷写进日志。
- * - 最小失败输入：ghost-recommendations.json / ghost-unread.json 内含可识别文案；或 JSON 被截断。
- * - tier：unit（临时 profile 目录、真实存储文件、记录式日志，无窗口无钥匙串）。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

@@ -1,27 +1,5 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
-/**
- * DetailView — a single Subagent run, read as a conversation.
- *
- * Routing: PI durable runs (the only product surface) get the session-style
- * conversation view; anything else falls back to `LegacyDetailView`, the
- * read-only summary kept for Claude Code / Codex records collected by the
- * internal compatibility layer.
- *
- * The PI view's contract:
- *  - The transcript *is* the conversation. Parent lines are user bubbles,
- *    subagent lines are assistant prose, tool frames are folded cards, and
- *    runtime noise (`role: 'system'`) is routed to technical details.
- *  - Nothing is rendered twice: `returnedResult` is the transcript's last
- *    assistant message, so it only renders when the transcript did not supply
- *    one. The test is "no assistant item", not "no items at all" — a run that
- *    hit the 50MB transcript cap, or whose reply sits outside the eagerly paged
- *    window, still shows task and tool items, and gating on those swallowed a
- *    result the durable record had (older records, truncated storage, remote
- *    devices that do not expose the transcript).
- *  - Run meta (harness · model · duration · tokens) is one quiet line at the
- *    top instead of a divider stripe cutting through the conversation.
- */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -85,7 +63,6 @@ export interface SubagentDetailViewProps {
   stopping: boolean;
   transcript: readonly SubagentTranscriptEntry[];
   transcriptLoading: boolean;
-  /** Non-null only when the eager paging loop stopped at its page bound. */
   transcriptCursor: string | null;
   onLoadMoreTranscript: () => void;
   onBack: () => void;
@@ -295,27 +272,12 @@ function TranscriptDetailView({
   const submittingVoiceRef = useRef(false);
   const children = detail?.children ?? [];
   const hasMultipleChildren = children.length > 1;
-  // The selection survives a resume, which renames the child underneath it: the
-  // id held here is the generation the user clicked, and the detail now carries
-  // the next one. Resolving on the current id alone returned undefined, which
-  // this component reads as "no child selected" — so a parallel run went back to
-  // showing every sibling's transcript under a chip the user had picked to
-  // narrow it. Match the whole identity, not the latest label.
   const resolvedChild = selectedChildId
     ? children.find((child) => (
       child.id === selectedChildId || child.identityAliases?.includes(selectedChildId) === true
     ))
     : undefined;
-  // A selection that resolves to nothing at all (an id from a run that is no
-  // longer listed) falls back to exactly what no selection does, rather than to
-  // "unfiltered": with one child that is still that child's own conversation,
-  // and with several it is the overview.
   const selectedChild = resolvedChild ?? (hasMultipleChildren ? undefined : children[0]);
-  // Every id this child has ever had. A resumed generation labels the same
-  // conversation with a new `childId`, so matching on the current one alone
-  // filtered the child's own earlier generations back out of the transcript the
-  // Host had just gone to the trouble of reading across all of them — and a
-  // resumed run auto-selects that child, so it was the default view.
   const selectedChildIds = useMemo(
     () => (selectedChild
       ? new Set([selectedChild.id, ...(selectedChild.identityAliases ?? [])])
@@ -379,15 +341,8 @@ function TranscriptDetailView({
     ? selectedChild.output ?? ''
     : detail.returnedResult ?? (detail.status === 'failed' ? '' : detail.summary ?? '');
   const displayedRunStatus = selectedChild?.status ?? detail.status;
-  // Commentary can populate output while tools are still running. Only older
-  // hosts/runners without explicit readiness need the output-based fallback.
   const selectedChildResultReady = selectedChild?.resultReady
     ?? Boolean(selectedChild?.output?.trim());
-  // The composer works like the session's: one box, one send, and the same
-  // keystrokes. While running, plain send queues a follow-up and the modifier
-  // send interjects (steer) — exactly the main composer's Enter / ⌘+Enter
-  // split. A settled reply may not be steered over, and a finished run reads
-  // any send as continuing it.
   const composerActionForIntent = (
     intent: 'queue' | 'steer',
   ): SubagentControlIntent | undefined => {
@@ -443,25 +398,6 @@ function TranscriptDetailView({
     && selectedChildActive;
 
   const hasConversation = conversation.items.length > 0;
-  // Whether the transcript actually carries the agent's reply — not merely
-  // *some* item. A long run can hit the 50MB transcript cap, or keep its reply
-  // outside the eagerly paged window, leaving only task and tool items behind.
-  // Gating the durable-result fallback on "any item" then swallowed a finished
-  // result that the durable record still had.
-  //
-  // Scoped to the *current* generation. The transcript now carries every
-  // generation of this child permanently, so a reply the previous one gave
-  // would otherwise go on standing in for a newest generation that has none —
-  // truncated at the 50MB cap, unreadable, or simply outside the paged window.
-  // That is a steady state, not a moment: the user would be left reading the
-  // old answer with the new `returnedResult` nowhere on screen.
-  //
-  // Judged on the transcript entries rather than `conversation.items`, which
-  // drop `childId` in the projection. `entry.role === 'subagent'` is exactly
-  // the predicate that produces a `kind: 'subagent'` item, so the two cannot
-  // disagree. An entry with no `childId` at all — a single-generation record,
-  // or an older wire format — counts as current, which is what it always was
-  // before aliases existed.
   const currentGenerationChildIds = useMemo(
     () => new Set(selectedChild ? [selectedChild.id] : children.map((child) => child.id)),
     [children, selectedChild],
@@ -474,25 +410,9 @@ function TranscriptDetailView({
     )),
     [detail.provider, visibleResult, currentGenerationChildIds, visibleTranscript],
   );
-  // Old or truncated records can start mid-run. The assignment is still the
-  // first thing the user needs, so it is prepended when the transcript itself
-  // carries no parent line.
   const assignment = selectedChild?.task ?? detail.description ?? '';
   const showAssignmentFallback = Boolean(assignment)
     && !conversation.items.some((item) => item.kind === 'parent');
-  // Same criterion as the fallback below, so "a reply is on screen" and "we
-  // rendered one" cannot disagree: previously this counted a `visibleResult`
-  // that the suppressed fallback never drew, so neither the result nor the
-  // missing-reply notice appeared.
-  /**
-   * Is what we are looking at the *end* of this generation's transcript?
-   *
-   * Two ways it is not. The runner stops appending the moment the record hits
-   * its byte cap and writes a `transcript-truncated` marker — so truncation
-   * always loses the *tail*, which is exactly where the newest reply is. And the
-   * renderer pages head-first with a page bound, so a long transcript can stop
-   * short with `transcriptCursor` still set.
-   */
   const currentGenerationTruncated = useMemo(
     () => conversation.system.some((entry) => (
       entry.systemEvent?.kind === 'transcript-truncated'
@@ -501,28 +421,10 @@ function TranscriptDetailView({
     [conversation.system, currentGenerationChildIds],
   );
   const transcriptTailComplete = transcriptCursor === null && !currentGenerationTruncated;
-  // An assistant item is only proof that *this* generation replied — not that we
-  // are looking at its latest reply. A follow-up produces another `message_end`,
-  // and the runner overwrites `task.output` each time, so the durable result is
-  // always the newest one while the transcript may still be showing an earlier
-  // one. With the tail missing, "some assistant line exists" and "the newest
-  // reply is on screen" come apart, and suppressing on the first was how the
-  // user ended up reading a stale answer with the current one nowhere.
-  //
-  // When the tail is complete this is exactly the previous condition. When it is
-  // not, the result is shown even at the cost of repeating a reply that happens
-  // to already be visible: seeing the newest answer twice is a far smaller
-  // failure than not seeing it at all.
   const showDurableResultFallback =
     (!hasAssistantItem || !transcriptTailComplete) && Boolean(visibleResult);
   const hasAssistantReply = hasAssistantItem || showDurableResultFallback ||
     (detail.provider !== 'pi' && visibleTranscript.some(entry => entry.role === 'subagent'));
-  // A parallel run stays `running` until its last child settles, so the run
-  // status alone would keep a waiting spinner under a child that already
-  // finished — contradicting that child's own terminal label and its disabled
-  // composer on the same screen. When a child is selected the wait belongs to
-  // that child; `selectedChildActive` is already true with no child selected,
-  // so the overview and single-child aggregate keep their existing behaviour.
   const activeNoticeKey = selectedChild?.awaitingApproval
     || detail.capabilities.reportedActivity === 'requires_action' ? 'awaitingApprovalDetail'
     : selectedChild?.status === 'queued'
@@ -619,9 +521,6 @@ function TranscriptDetailView({
             />
           ) : null}
 
-          {/* The durable result, only when the transcript did not already carry
-              the reply — a complete transcript ending in that result must not
-              render it a second time. */}
           {showDurableResultFallback ? (
             <AssistantMessage
               pluginUi={pluginUi}

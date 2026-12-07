@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value (#10568): verifies BotWorkspaceLocationSettings UI flows against the desktop
- * preload API surface (choose folder -> preview -> schedule/restart, pending -> cancel/restart,
- * moved/unavailable error state, failed -> dismiss). Unit tier; jsdom, no Electron window.
- */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {

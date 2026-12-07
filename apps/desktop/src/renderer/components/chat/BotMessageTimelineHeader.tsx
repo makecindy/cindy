@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { formatBotMessageGroupTime } from '@/features/bots/botConversationTimeline';
 
-/** Stream-owned separators preceding a message, outside its content/selection body. */
 export function BotMessageTimelineHeader({
   startsUnread,
   groupTimestamp,

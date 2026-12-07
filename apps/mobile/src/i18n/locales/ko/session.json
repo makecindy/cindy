@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "질문 탐색",
+    "current": "보는 중",
+    "loadEarlier": "이전 질문 불러오기",
+    "loading": "불러오는 중…",
+    "count_one": "{{count}}개",
+    "count_other": "{{count}}개",
+    "attachments_one": "첨부 {{count}}개",
+    "attachments_other": "첨부 {{count}}개",
+    "all": "전체",
+    "mine": "내 질문",
+    "showAll": "모든 질문 보기",
+    "onlyMine": "내 질문만 보기"
+  },
   "githubPrs": {
     "status": {
       "open": "열림",
       "draft": "초안",
       "merged": "병합됨",
       "closed": "닫힘"
+    },
+    "details": {
+      "comments": "댓글",
+      "unresolvedCount": "미해결 {{count}}개",
+      "approvals": "승인",
+      "approved": "승인됨",
+      "changesRequested": "변경 요청됨",
+      "reviewRequired": "검토 필요",
+      "running": "실행 중",
+      "queued": "대기 중",
+      "openProvider": "{{provider}}에서 열기",
+      "checks": "검사",
+      "passed": "통과",
+      "failed": "실패",
+      "skipped": "건너뜀 또는 중립"
     },
     "statusUnavailable": "아직 상태 정보가 없습니다",
     "title": "PR 링크 관리",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "이 작업은 이제 {{name}}에서 계속됩니다. 여기는 읽기 전용입니다.",
+    "taskMoving": "{{name}}(으)로 옮기는 중… 옮기기가 끝날 때까지 새 메시지를 받지 않습니다.",
     "thinking": "생각 중…",
     "replyStreaming": "생성 중…",
     "tokenCount": "{{tokens}} tok",
@@ -344,6 +375,8 @@
     "createFailedNotice": "세션 생성 실패: {{message}}",
     "backToEdit": "편집으로 돌아가기",
     "retry": "다시 시도",
+    "changeModel": "모델 변경",
+    "useProjectFolder": "프로젝트 폴더 사용",
     "firstMessageNotSent": "첫 메시지가 전송되지 않았습니다. 내용이 입력창에 복원되었습니다.",
     "attachmentsNotCarriedBack": "첨부 {{count}}개는 되돌리지 못했습니다. 다시 추가해 주세요.",
     "pendingAttachmentsNotCarriedBack": "선택 또는 업로드 중인 첨부 파일은 되돌리지 못했습니다. 다시 추가해 주세요.",
@@ -762,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "선택한 모델을 해당 제공자에서 더 이상 사용할 수 없습니다. 설정에서 연결을 확인하거나 사용 가능한 모델을 다시 선택하세요.",
     "MODEL_CATALOG_UNCONFIRMED": "모델 목록을 확인할 수 없습니다. 선택한 모델은 유지됩니다. 모델 목록을 새로 고친 후 다시 시도하세요.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Cindy가 안전 기록을 제때 확인하지 못해 메시지를 보내지 않았습니다.",
-    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 완료되지 않았습니다. 오류 세부 정보를 확인하고 Harness가 준비되면 다시 시도하세요.",
+    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 아직 완료되지 않았습니다. 잠시 후 다시 시도하세요.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "이 모델을 사용할 수 있는 계정의 사용량이 한도에 도달했습니다. 다른 모델로 전환하거나 할당량이 초기화된 후 계속하세요.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "컴퓨터 그룹의 컴퓨터가 지금 이 세션을 실행할 수 없습니다. 모두 오프라인이거나, 배정이 일시 중지되었거나, 대기 중이거나, 이 모델이 없을 수 있습니다. 컴퓨터에서 이 제공자의 원격 및 공유 페이지를 확인하세요.",
     "REMOTE_DAEMON_CLOSED": "원격 연결이 끊겼습니다. 업데이트 중일 수 있습니다. 이번 턴은 종료되었으니 메시지를 다시 보내 주세요.",
@@ -1035,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "이 세션의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
+    "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
     "textPendingSnapshot": "이 세션의 worktree({{name}})에 적용되지 않은 변경 스냅샷이 있습니다.",
     "restoreAction": "worktree 복원",
     "applySnapshotAction": "변경 사항 적용",

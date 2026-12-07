@@ -61,7 +61,6 @@ vi.mock('electron', () => ({
   },
   shell: { openExternal: vi.fn() },
 }));
-// Native input uses explicit Host context, not roster rendering or MCP ALS.
 vi.mock('cindy-tools', () => ({ buildGhostRosterPrompt: vi.fn() }));
 vi.mock('@cindy/mcps', () => ({
   getLiziMcpSessionContext: () => undefined,
@@ -197,8 +196,6 @@ beforeEach(() => {
   registerMcpAppsIpc(async () => {}, request);
 });
 describe('MCP App persistence and IPC wiring', () => {
-  // Unit: dynamic labels never carry new authority. Main accepts only IDs in
-  // this caller's currently published collection and retains the declared tool.
   it('dispatches only visible enabled items from a declared dynamic action', async () => {
     state.plugin = { host: { contributions: [{ id: 'actions', title: 'Actions', position: 'composer.header',
       dynamicItems: true, visible: true, tool: 'apply', arguments: { scope: 'fixed' } }] },
@@ -228,9 +225,6 @@ describe('MCP App persistence and IPC wiring', () => {
     } finally { snapshot.mockRestore(); }
   });
 
-  // Unit at the Main IPC boundary: a local session whose Agent executes remotely
-  // still owns its local draft editor, while SSH remoteHostId sessions remain blocked.
-  // Minimal failing inputs: agentDeviceId set (must allow) vs remoteHostId set (must reject).
   it('allows dynamic and inline composer actions on remote-agent local sessions while rejecting SSH sessions', async () => {
     const { webContents, BrowserWindow } = await import('electron');
     const mainWindow = { isDestroyed: () => false, webContents: { id: 1 } };
@@ -279,8 +273,6 @@ describe('MCP App persistence and IPC wiring', () => {
     } finally { snapshot.mockRestore(); }
   });
 
-  // Unit: the AppBridge tests bypass Electron. A subframe calling the drop IPC
-  // must fail before any ticket lookup, and only Electron supplies the window ID.
   it('binds drag redemption to the trusted top-level IPC sender', async () => {
     const payload = { sessionId: 'task', ticket: 'ab'.repeat(24), caller: 'renderer:9' };
     const event = { sender: { id: 7 } };
@@ -291,9 +283,6 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(state.redeem).toHaveBeenCalledWith('renderer:7', 'task', payload.ticket);
   });
 
-  // Unit at the Main IPC boundary. Only Main can map a renderer to its window.
-  // A card in the detached sidebar was offered the composer and staged files into
-  // a renderer without ChatInput. Minimal failing input: a sidebar window caller.
   it('offers the composer only to renderers in a task composer window', async () => {
     const { webContents, BrowserWindow } = await import('electron');
     const main = { isDestroyed: () => false };
@@ -307,10 +296,6 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(state.deps!.composerCaller!('device:phone')).toBe(false);
   });
 
-  // Tier: unit at the production Main IPC boundary. A local MCP App resource
-  // must be staged and delivered back to the renderer, using the same owner
-  // identity as the active DB snapshot. The previous code read a nonexistent
-  // `dataOwnerId` field and rejected every request with MCP_APP_OWNER_ONLY.
   it('stages a local composer attachment with the DB snapshot user id', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-composer-ipc-'));
     state.userData = root;
@@ -336,9 +321,6 @@ describe('MCP App persistence and IPC wiring', () => {
     }
   });
 
-  // Unit at the Main IPC boundary. Sending treats `.gif` as a file, so the
-  // extension must follow the validated bytes, not the page-supplied name.
-  // Minimal failing inputs: a GIF without `.gif`, a PNG named `.gif`.
   it.each([
     { name: 'animation', mimeType: 'image/gif', ext: '.gif' },
     { name: 'photo.gif', mimeType: 'image/png', ext: '.png' },
@@ -362,8 +344,6 @@ describe('MCP App persistence and IPC wiring', () => {
     }
   });
 
-  // Security regression #10649, unit: a trusted renderer's path is not proof
-  // that the user supplied its bytes. Reject it before any provider dispatch.
   it.each([false, true])('rejects a renderer-supplied absolute attachment path before dispatch (with bytes: %s)', async withBytes => {
     state.plugin = { host: { contributions: [{ id: 'parse', title: 'Parse', position: 'composer.attachment',
       tool: 'parse', accept: { extensions: ['.txt'] } }] }, config: { id: 'plugin-source', url: '', transport: 'in-process',
@@ -377,9 +357,6 @@ describe('MCP App persistence and IPC wiring', () => {
     })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
     expect(state.action).not.toHaveBeenCalled();
   });
-  // Unit integration, #9987: real native IPC -> Host -> SDK -> attachment adapter.
-  // Old tests mocked a successful host; an unsent clipboard blob never reached
-  // the provider. Both input paths must deliver real bytes without Agent approval.
   it.each(['disk', 'cached-paste'] as const)('directly delivers %s input through the native IPC', async kind => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-attachment-ipc-'));
     state.userData = root;
@@ -436,8 +413,6 @@ describe('MCP App persistence and IPC wiring', () => {
       await host.reset();
     } finally { await client.close(); await fs.rm(root, { recursive: true, force: true }); state.userData = ''; }
   });
-  // Unit: selected File bytes go through the Main-owned input, not tool JSON.
-  // Existing completion cases have no files; a MIME/extension mismatch must not call it.
   it('matches added attachments and passes bytes only in the Main-owned call', async () => {
     state.plugin = { host: { contributions: [{ id: 'parse', title: 'Parse', position: 'composer.attachment',
       tool: 'parse', accept: { extensions: ['.pdf'] } }] }, config: { id: 'plugin-source', url: '', transport: 'in-process',
@@ -455,9 +430,6 @@ describe('MCP App persistence and IPC wiring', () => {
       name: 'input.exe', mimeType: 'application/octet-stream' } } })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
     expect(state.action).not.toHaveBeenCalled();
   });
-  // New provider contract, unit: production Main handler must bind trigger/query,
-  // cancellation to the renderer and all settings writes to the physical instance.
-  // Existing card persistence/policy tests do not exercise native provider requests.
   it('validates completion input and scopes cancellation to the requesting renderer', async () => {
     state.plugin = { host: { contributions: [{ id: 'lookup', title: 'Lookup', position: 'composer.completion',
       trigger: '@', tool: 'lookup', arguments: { scope: 'declared' } }] },
@@ -472,7 +444,6 @@ describe('MCP App persistence and IPC wiring', () => {
       return new Promise((_resolve, reject) => nextSignal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
     });
     const pending = state.handle!(event, null, action);
-    // IPC intentionally hides arbitrary plugin errors behind its public code.
     const rejected = expect(pending).rejects.toThrow('MCP_APP_REQUEST_FAILED');
     await vi.waitFor(() => expect(state.action).toHaveBeenCalledOnce());
     expect(state.action.mock.calls[0].slice(0, 5)).toEqual(['renderer:1', null,
@@ -499,8 +470,6 @@ describe('MCP App persistence and IPC wiring', () => {
     await expect(state.handle!(event, null, input)).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
     expect(stored).toEqual({ private: 'keep', enabled: false });
   });
-  // Unit regression: cancel can arrive at the first await, before tool dispatch.
-  // The existing cancellation case waits for dispatch and misses this window.
   it.each(['composer.completion', 'composer.attachment'] as const)('cancels %s before its first asynchronous source check finishes', async position => {
     state.plugin = { host: { contributions: [{ id: 'provider', title: 'Provider', position, tool: 'provider',
       ...(position === 'composer.completion' ? { trigger: '@' as const } : { accept: { extensions: ['.pdf'] } }) }] },
@@ -686,7 +655,6 @@ describe('MCP App persistence and IPC wiring', () => {
 
     expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined);
 
-    // Mobile still reaches the execution Host over the existing same-account channel.
     state.remote = { controllerDeviceId: 'phone' };
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
@@ -700,8 +668,6 @@ describe('MCP App persistence and IPC wiring', () => {
   });
 });
 
-// unit: page tools must use existing Auto-review, not always prompt. Minimal input:
-// one custom MCP call in auto mode, with each possible reviewer decision.
 it.each(['allow', 'block', 'ask'] as const)('routes page approval through Auto (%s)', async verdict => {
   state.session.permissionMode = 'auto';
   const review = vi.fn(async () => ({ verdict }));
@@ -716,7 +682,6 @@ it.each(['allow', 'block', 'ask'] as const)('routes page approval through Auto (
   if (verdict === 'ask') expect(request).toHaveBeenCalledWith('task', expect.objectContaining({ metadata: expect.objectContaining({ mcpApp: { clientId: 'card', serverId: 'custom', title: 'Planner', scope: 'once' } }) }), expect.any(AbortSignal));
 });
 
-// #8706 unit: this page-specific approval path builds its own metadata.
 it('retains a safe quota cause while requiring page confirmation', async () => {
   state.session.permissionMode = 'auto';
   const review = vi.fn(async () => ({ verdict: 'ask' as const, unavailable: true,
@@ -729,8 +694,6 @@ it('retains a safe quota cause while requiring page confirmation', async () => {
   }), expect.any(AbortSignal));
 });
 
-// unit: page-only task grants were absent. Minimum input is two page calls with one
-// session-scoped answer, then change one authority boundary. Model stores are never involved.
 describe('page-only task permission lifetime', () => {
   const source = { clientId: 'card', serverId: 'example', title: 'Planner' };
   const tool = { name: 'read', inputSchema: { type: 'object' as const } };
@@ -781,9 +744,6 @@ describe('page-only task permission lifetime', () => {
   });
 });
 
-// M05, unit: original Host tests bypassed the second IPC error envelope on the
-// viewer. Exercise the registered remote entry + RemoteMcpAppViews + real Host,
-// with only device-link transport substituted. One Library result is sufficient.
 it('preserves the local-files limitation across Desktop and phone remote entry points', async () => {
   const { McpAppsHost: RealHost, appServerRevision: revision } = await vi.importActual<typeof import('../host.js')>('../host.js');
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
@@ -802,7 +762,6 @@ it('preserves the local-files limitation across Desktop and phone remote entry p
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
   });
   state.open.mockImplementation(actual.open.bind(actual));
-  // Model the actual IPC serialization, including its [PRECONDITION_FAILED] prefix.
   state.invoke.mockImplementation(async (_device, _channel, args, options) => {
     options.preSend();
     const saved = state.remote;
@@ -824,7 +783,6 @@ it('preserves the local-files limitation across Desktop and phone remote entry p
   } finally { await actual.reset(); }
 });
 
-// Wrapped public codes survive, but upstream text/URLs/secrets must never leak.
 it.each([
   ['MCP_APP_FILE_NOT_AUTHORIZED', 'MCP_APP_FILE_NOT_AUTHORIZED'],
   ['MCP_APP_TOOL_DENIED', 'MCP_APP_TOOL_DENIED'],
@@ -838,9 +796,6 @@ it.each([
     .rejects.toThrow(`[PRECONDITION_FAILED] ${expected}`);
 });
 
-// Unit: real registerMcpAppsIpc authorizer + production ghost_call classifier.
-// Plugin pages formerly skipped this path; two ordinary page calls must share only
-// a page grant, while Full Access, media policy and Auto produce distinct outcomes.
 describe('plugin page ghost_call approval policy', () => {
   const source = { clientId: 'card', serverId: 'plugin-example', title: 'Page' };
   const tool = { name: 'save', description: 'Save a local draft; does not send messages.',
@@ -860,8 +815,6 @@ describe('plugin page ghost_call approval policy', () => {
     expect(request).toHaveBeenCalledWith('task', expect.objectContaining({ suggestions: expect.any(Array),
       metadata: { mcpApp: { ...source, scope: 'session' } } }), expect.any(AbortSignal));
   });
-  // 4420282600, unit: the real page authorizer must observe the independent plan toggle.
-  // Existing coverage only used permissionMode; a remembered grant and an in-flight approval missed it.
   it.each(['default', 'auto', 'bypassPermissions', 'media'] as const)('denies a page call in plan mode before %s policy can allow it', async mode => {
     bind(mode === 'media' ? 'cindy-art' : 'notes');
     state.session.permissionMode = mode === 'media' ? 'default' : mode;
@@ -903,9 +856,6 @@ describe('plugin page ghost_call approval policy', () => {
     expect(review).toHaveBeenCalledTimes(mode === 'media-auto' ? 1 : 0);
     expect(request).toHaveBeenCalledTimes(mode === 'bypassPermissions' ? 0 : 1);
   });
-  // Unit regression: the real page authorizer dropped plugin tool contracts, so
-  // Auto could not distinguish a draft from a send. A named tool with a description
-  // and schema must reach review with its original identity; prior coverage omitted both.
   it.each([undefined, null, 'example'])('reviews the original ghost_call identity, page origin and tool definition in Auto: %s', async namespace => {
     bind('notes', namespace); state.session.permissionMode = 'auto';
     const review = vi.fn(async () => ({ verdict: 'allow' as const }));

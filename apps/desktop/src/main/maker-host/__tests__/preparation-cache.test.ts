@@ -44,8 +44,6 @@ describe('successful preparation cache', () => {
     expect(other).toHaveBeenCalledTimes(1);
   });
 
-  // #14841, unit: requests can arrive for the reconciled root and a later change
-  // while the first preparation still owns the queue.
   it('reuses a verified final key for its waiter and prepares the next distinct key', async () => {
     const cache = new PreparationCache(30_000);
     let release!: (key: string) => void;

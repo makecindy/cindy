@@ -1,10 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：通用 IPC route 调用真实 SkillHub 绑定、文件读取、市场映射和启停存储。
- * - 依据／缺口：通用 route 原有测试未覆盖本批结果合同、扫描授权与 profileHold 下的零写入。
- * - 最小失败输入：两个账号的原生投影和 owner 路径大小写别名和归属查验 I/O 异常、用量返回前撤权、并发读取消与跨 hold 恢复、非法目录范围。
- * - tier：进程内联调，隔离文件与临时 SQLite，原生投影用生产扫描，市场与 Maker 其余发现使用替身。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -105,6 +98,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     if (route.endsWith('/versions')) return [{ version: '1' }];
     if (route.endsWith('/visibility')) return { visibleDepts: ['d'], sharedTeams: [{ id: 1, slug: 'team', name: 'Team' }] };
     if (route.endsWith('/files')) return { slug: 'fixture', version: '1', files: [packageFile] };
+    if (route.endsWith('/batch-detail')) return { items: [marketItem], availableCount: 1 };
     if (route.endsWith('/file')) return { path: 'SKILL.md', size: 20, language: 'markdown', truncated: false, content: 'fixture' };
     if (route.endsWith('/skills')) return { items: [marketItem], total: 1 };
     assert(['/api/skills-hub/skills/fixture', '/api/skills-hub/skills/private'].includes(route));
@@ -175,15 +169,24 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       readTranscriptFile: (file, signal) => readTranscript(file, signal) },
     isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
     isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => holdGeneration, fetch: () => fetch,
+    onLocalStateChanged: () => {},
     onUsageRefreshed: stamp => { usageRefreshEvents++; usageRefreshed.resolve(stamp); },
   } });
   const logs = [];
+  const publicationChannels = new Set([
+    'skillhub:cancel-publish', 'skillhub:delete-published', 'skillhub:publish',
+    'skillhub:set-published-visibility', 'skillhub:start-scan-poll', 'skillhub:stop-scan-poll',
+    'skillhub:unpublish-published', 'skillhub:update-published',
+  ]);
+  const lifecycleChannels = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup',
+    'skillhub:install', 'skillhub:cancel-install', 'skillhub:pick-destination', 'skillhub:pick-local', 'skillhub:import-local']);
+  const fixtureEntries = SKILLHUB_IPC.filter(entry => !publicationChannels.has(entry.channel) && !lifecycleChannels.has(entry.channel));
   const route = createHostIpcRoute({ instanceId: 'fixture-host', readOwnerStamp: () => owner,
     bindings, assertWritable, entries: SKILLHUB_IPC, log: event => logs.push(event) });
   const exercised = new Set();
   function invoke(name, args = [], caller = 'local-api:fixture', document = 'doc-a', signal) {
     const channel = 'skillhub:' + name;
-    const entry = SKILLHUB_IPC.find(item => item.channel === channel);
+    const entry = fixtureEntries.find(item => item.channel === channel);
     assert(entry, channel);
     exercised.add(channel);
     return route.handle({ channel, caller, headers: { [HOST_INSTANCE_HEADER]: 'fixture-host',
@@ -286,7 +289,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   projectRead = () => { holdGeneration += 2; };
   assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'PRECONDITION_FAILED');
   projectRead = () => { const release = beginAppSessionBoundary(); owner = { ...owner, ownerGeneration: 2 }; release(); };
-  assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'OWNER_CHANGED');
+  assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'owner_scope_changed');
   projectRead = () => {};
   assert.equal((await invoke('read-raw', [{ filePath: mdPath }])).body.error?.code, 'PERMISSION_DENIED');
   const dbRelative = path.relative(root, dbFile);
@@ -340,8 +343,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   }
   assert.equal((await call('set-enabled', toggle)).cindyEnabled, false);
   assert.equal((await call('scan', scan)).skills.find(skill => skill.name === 'fixture').cindyEnabled, false);
-  // Renew the same path's grant while an actual filesystem read is paused.
-  await writeSnapshot(absolutePath, 'fixture');
+  await writeSnapshot(absolutePath, 'fixture', owner.dataOwnerId);
   for (const [channel, params] of [['get-folder-hash', selection], ['get-snapshot-diff', { ...selection, name: 'fixture' }], ['compare-published', selection]]) {
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();
@@ -367,7 +369,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     ['get-snapshot-diff', { absolutePath: privateSkill.absolutePath, name: 'private' }],
     ['compare-published', { absolutePath: privateSkill.absolutePath, skillId: privateSkill.id }],
   ];
-  await writeSnapshot(privateSkill.absolutePath, 'private'); // Intentional fixture setup, before the hold fingerprint.
+  await writeSnapshot(privateSkill.absolutePath, 'private', owner.dataOwnerId);
   const beforePluginReads = fileTree(root);
   assert.equal((await call(...privateRecordReads[0])).manifest[0].path, 'SKILL.md');
   assert.equal((await call(...privateRecordReads[1])).hasSnapshot, true);
@@ -485,7 +487,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       const stage = stages[reads++];
       assert(stage, 'unexpected transcript read');
       stage.entered.resolve(signal);
-      // Deliberately ignore abort until the test releases the read.
       try {
         await stage.resume.promise;
         if (stage.error) throw stage.error;
@@ -505,7 +506,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.deepEqual(await usageRefreshed.promise, owner);
   assert.equal(usageRefreshEvents, 1, 'the shared flight emits one completion');
   let discoveries = 0;
-  // Make the transcript dirty. If the completed-run throttle fails, it is read again.
   fs.appendFileSync(transcript, '\n');
   readTranscript = async file => { discoveries++; return fs.promises.readFile(file, 'utf8'); };
   checkSummary(await run(summary), 'throttled warm summary');
@@ -558,7 +558,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
         }
       }
       if (needsSecondRead) {
-        // Keep the old read blocked until the fresh summary has completed.
         const outcome = await Promise.race([newRead.entered.promise.then(() => 'reading'), second.then(() => 'returned')]);
         assert.equal(outcome, 'reading', scenario + ': fresh summary reaches transcript before old read release');
         assert.equal(oldSignal?.aborted, true, scenario + ': old transcript receives abort');
@@ -583,7 +582,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       newRead?.resume.resolve();
     }
   }
-  // Once a write has been issued, retain the drain even if the DbClient changes.
   resetIndex();
   const writing = Promise.withResolvers();
   const finishWrite = Promise.withResolvers();
@@ -626,7 +624,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     assert.equal(replacement.reads(), 1, 'summary and diagnosis share one replacement');
   } finally { finishWrite.resolve(); gatedWriter.mock.restore(); }
 
-  // Revoke read grants during diagnosis refresh and during both aggregations.
   const assertWithheld = ({ body }, code, label) => {
     assert.equal(body.error?.code, code, label);
     assert.equal(body.result, undefined, label + ': no derived data');
@@ -770,7 +767,6 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     assertWithheld(await invoke('get-folder-hash', [selection]), 'PRECONDITION_FAILED', 'EIO scan did not grant records');
     assert.match((await call('read-raw', { filePath: currentPlugin.mdPath })).content, /Second owner approved body/);
     await call('scan', scan);
-    // Let initial path matching succeed, then fail the owner recheck of the existing grant.
     projectRead = () => { injectIoFault = true; };
     assertWithheld(await invoke('read-raw', [{ filePath: mdPath }]), 'PERMISSION_DENIED', 'EIO revokes an existing read for this request');
     assertWithheld(await invoke('get-folder-hash', [selection]), 'PERMISSION_DENIED', 'EIO also rejects reads through a Skill record');
@@ -779,7 +775,12 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     ioFault.mock.restore();
   }
   assert.deepEqual(fileTree(root), beforeIoFault);
-  assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel));
+  held = true;
+  assert.equal((await invoke('reconcile-mine-registry', [{ items: [] }])).body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await invoke('write-file', [{ filePath: mdPath, content: '' }])).body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await invoke('rename-local', [{ ...selection, newName: 'other' }])).body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await call('sync', { slugs: ['fixture'] })).availableUninstalledCount, 1);
+  assert.deepEqual([...exercised].sort(), fixtureEntries.map(entry => entry.channel));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 

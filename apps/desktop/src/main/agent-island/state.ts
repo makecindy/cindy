@@ -67,9 +67,6 @@ export const AGENT_ISLAND_COMPLETION_DWELL_MS = 5_000;
 export const AGENT_ISLAND_ERROR_DWELL_MS = 12_000;
 export const AGENT_ISLAND_REVEAL_DWELL_MS = 5_000;
 const AGENT_ISLAND_SUBTLE_REMINDER_MS = 3_000;
-// 12s → 8s:完成卡片的 dwell 现在能真正走完(临时会话调度 run 收尾时的 closeSession
-// 不再抹掉条目,见 closeAgentIslandSessionPreservingUnread),不需要再用更长的上限去弥补
-// 「随时可能被整条删掉」。
 export const AGENT_ISLAND_COMPLETION_REVEAL_DWELL_MS = 8_000;
 export const AGENT_ISLAND_ERROR_REVEAL_DWELL_MS = 12_000;
 export const AGENT_ISLAND_EXPANDED_MIN_DWELL_MS = 1_000;
@@ -81,12 +78,7 @@ export const AGENT_ISLAND_TOOL_DETAIL_LINGER_MS = 2_000;
 export const AGENT_ISLAND_MESSAGE_PREVIEW_MIN_DWELL_MS = 1_600;
 export const AGENT_ISLAND_FOCUS_VERIFY_TIMEOUT_MS = 1_500;
 const AGENT_ISLAND_FOCUS_NAVIGATION_TIMEOUT_MS = 60_000;
-// 已完成条目在**灵动岛浮窗**里的最长保留期。超过一天后无论是否未读、是否正悬停
-// 展开,都不再展示;会话本身在侧栏 / 远程账本里的状态不受影响。岛 state 会按 TTL
-// prune;远程绿/红点改订独立的 remoteUnreadTerminals 账本,不跟完整会话(含活动文本)
-// 一起留下。
 export const AGENT_ISLAND_COMPLETED_RETENTION_MS = 24 * 60 * 60 * 1_000;
-// 未读 error 条目在灵动岛列表里驻留的上限;超过后即便用户没 ack 也 prune 掉。
 export const AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS = 4 * 60 * 60 * 1_000;
 const AGENT_ISLAND_COMPACT_CURRENT_MIN_DWELL_MS = 1_200;
 const AGENT_ISLAND_MEASURED_HEIGHT_MAX = 2_000;
@@ -127,14 +119,12 @@ interface AgentIslandSessionMeta {
   projectDir?: string | null;
   title?: string | null;
   workspaceKind?: string | null;
-  /** undefined = not resolved yet; null = not a companion's Session. */
   companion?: AgentIslandCompanionSnapshot | null;
 }
 
 interface ApplyAgentIslandEventOptions {
   suppressCompletionAttention?: boolean;
   preserveCompletionAttention?: boolean;
-  /** Snapshot that permits this terminal error's paired completion event. */
   allowCompletionAfterTerminalError?: boolean;
 }
 
@@ -168,7 +158,6 @@ interface AgentIslandSessionState {
   projectName: string | null;
   detail: string;
   detailSource: 'tool' | 'status' | 'interaction' | null;
-  /** Localized transient reconnect progress; kept separate from tool/interaction detail. */
   reconnectStatus: string | null;
   workingPhase?: WorkingPhase;
   workingTools: Map<string, WorkingPhase>;
@@ -184,23 +173,11 @@ interface AgentIslandSessionState {
   permissionRequestId: string | null;
   permissionCanAllowForSession: boolean;
   running: boolean;
-  /**
-   * `running` comes from a plugin engine still working after answering its prompt
-   * (see setAgentIslandSessionBackgroundWork), not from a turn.
-   */
   backgroundWork?: boolean;
-  /**
-   * The background-work signal is on. It is sent only when it changes, and a turn or an
-   * interaction may still hold the session at that moment (a deferred completion, for
-   * example). Kept until the signal goes off so the work takes over once the session is
-   * released (resumeAgentIslandBackgroundWork).
-   */
   backgroundWorkSignal?: boolean;
   completedUntil: number | null;
   errorUntil: number | null;
-  /** Whether this terminal error belongs to a flow that deliberately emits a paired done. */
   completionAllowedAfterTerminalError: boolean;
-  /** First time this session was seen completed; drives the one-day island retention. */
   completedAt: number | null;
   revealUntil: number | null;
   visibleInteractionSuppressedUntil: number | null;
@@ -208,7 +185,6 @@ interface AgentIslandSessionState {
   deferredReveal: boolean;
   deferredRevealReason: 'visible-session' | 'app-focus' | 'queued' | 'manual-dismiss' | null;
   queuedRevealDwellMs: number | null;
-  /** Reminder request order, including remote/group entries; preserved when requeued. */
   revealSequence: number;
   unread: boolean;
   activityLines: AgentIslandActivityLine[];
@@ -221,29 +197,12 @@ interface AgentIslandSessionState {
   } | null;
   messagePreviewQueue: AgentIslandActivityLine[];
   startedAt: number;
-  /**
-   * Sidebar-style sort clock: the latest user/scheduler prompt accepted for
-   * this session. Agent replies, streaming text and tool progress must not
-   * bump it. Sessions first observed through an agent event use startedAt as
-   * the same fallback role as the sidebar's `userSendAt ?? updatedAt`.
-   */
   sortActivityAt: number;
   lastActivityAt: number;
-  /**
-   * 无碰撞的卡片身份代数(全局单调不复用):只在真正换卡(新一轮 / 新失败 / 新完成)时
-   * 推进,记账 / 样式事件不推进 —— 毫秒时间戳同毫秒会撞(review P1),无差别推进又会把
-   * 收尾记账当成换卡(review P1 后续)。
-   */
   activityGeneration: number;
-  /**
-   * 非 null = 镜像另一台设备(device-link「我控制它」)上运行的任务,生命周期由
-   * {@link syncAgentIslandDeviceSessions} 的输入决定;本机 Maker 事件不会触达它。
-   */
   sourceDeviceId: string | null;
   sourceCompletionToken?: string;
-  /** Remote task hidden by this window's active left-sidebar rules (running & question still surface). */
   sidebarHidden?: boolean;
-  /** Display-only chat projection; never written into the activity/relay state. */
   companionChat?: { unread: boolean; token: string };
 }
 
@@ -262,12 +221,7 @@ export interface AgentIslandUserPromptRollbackToken {
   session: AgentIslandSessionState | null;
 }
 
-/**
- * Mutable reducer state for the island. It stays in main so the renderer only
- * receives a display-ready snapshot and does no product-state arbitration.
- */
 export interface AgentIslandState {
-  /** A local display preference; does not alter unread or interaction state. */
   subtleReminders: boolean;
   sessions: Map<string, AgentIslandSessionState>;
   isMouseInMenuBarZone: boolean;
@@ -287,9 +241,6 @@ export interface AgentIslandState {
   transientRevealQueue: string[];
   pendingFocusSessionId: string | null;
   pendingFocusDismissOnAck: boolean;
-  // Short grace for a renderer ack before OS focus settles. Navigation itself
-  // may take longer (for example a renderer reload); its bounded deadline is
-  // derived from this timestamp by pendingFocusNavigationExpiresAt.
   pendingFocusUntil: number | null;
   lastDisplayMode: AgentIslandDisplayState['mode'] | null;
   lastDisplayPolicy: AgentIslandDisplayPolicy | null;
@@ -301,27 +252,10 @@ export interface AgentIslandState {
   compactCurrentUntil: number | null;
   strings: AgentIslandStrings;
   retryStrings: AgentIslandRetryStrings;
-  /** 工具状态文案的措辞实现:默认共享包中文表,service 注入本地化版(lazy t())。 */
   toolWording: ToolRowWording;
-  /**
-   * 远程侧栏绿/红点的未读账本。岛面 TTL 只决定浮窗还显不显,不删这里。
-   * 条目只保留 phase / lastActivityAt,不含活动文本;resetRuntimeState 会清掉
-   * (进程重启后靠 localDb 兜底补发收尾包)。
-   */
   remoteUnreadTerminals: Map<string, AgentIslandRemoteUnreadTerminal>;
   turnInboxPolicies: Map<string, { policy: 'silent' | 'notify'; at: number }>;
-  /**
-   * 「消息免打扰」任务：只从**展示面**（岛面 / 菜单栏 / 提示音）排除，不删
-   * `state.sessions`、也不影响事件摄取 —— 侧栏卡片的逐步活动、等待交互态与远端
-   * 活动镜像都长在这份状态上，静音不该把任务藏起来。按 sessionId 保存而不是塞进
-   * session 条目：条目会随岛面 TTL 被裁剪后重建，塞进去会丢。
-   */
   displaySuppressedSessionIds: Set<string>;
-  /**
-   * 左侧任务栏隐藏/筛选规则排除的本机任务：运行中与提问仍可上岛，等待查看（completed）
-   * 与等待处理（error / 非提问交互）不上岛面、Live Activity、菜单栏与提示音。
-   * 同样不动 `state.sessions`、侧栏实时活动、远端镜像与手机计数。
-   */
   sidebarHiddenSessionIds: Set<string>;
 }
 
@@ -332,8 +266,6 @@ export interface AgentIslandRemoteUnreadTerminal {
   lastActivityAt: number;
 }
 
-// 卡片身份的无碰撞活动代数:全局单调递增、不复用。不要退回毫秒时间戳 —— 重试在同一
-// 毫秒内再落新终态时时间戳会撞上(review P1),旧点击会误处置新提醒。
 let agentIslandActivityGeneration = 0;
 let agentIslandRevealSequence = 0;
 
@@ -341,12 +273,10 @@ function nextActivityGeneration(): number {
   return ++agentIslandActivityGeneration;
 }
 
-/** 活动时间戳照常推进;卡片身份不动 —— 记账 / 样式事件不得驱逐被点击的卡(review P1)。 */
 function touchSessionActivity(session: AgentIslandSessionState, now: number): void {
   session.lastActivityAt = now;
 }
 
-/** 新一轮 / 新失败 / 新完成真正换卡时推进身份代数,被点击的旧卡随之失效。 */
 function replaceAgentIslandCard(session: AgentIslandSessionState, now: number): void {
   session.lastActivityAt = now;
   session.activityGeneration = nextActivityGeneration();
@@ -424,10 +354,8 @@ export function resetAgentIslandState(state: AgentIslandState): void {
   state.strings = fresh.strings;
   state.remoteUnreadTerminals = fresh.remoteUnreadTerminals;
   state.turnInboxPolicies = fresh.turnInboxPolicies;
-  // 展示面抑制(静音 / 侧栏规则)跟着账号/数据源一起重置:publish() 会重新对齐。
   state.displaySuppressedSessionIds = fresh.displaySuppressedSessionIds;
   state.sidebarHiddenSessionIds = fresh.sidebarHiddenSessionIds;
-  // toolWording 是注入的配置(非会话状态),reset 时保留,避免退回默认中文表。
 }
 
 export function setAgentIslandStrings(state: AgentIslandState, strings: AgentIslandStrings, retryStrings?: AgentIslandRetryStrings): void {
@@ -584,8 +512,6 @@ export function requestAgentIslandManualCollapse(state: AgentIslandState, now: n
   state.collapseAt = null;
   state.protectedDismissPending = false;
   state.hoverCooldownUntil = now + AGENT_ISLAND_HOVER_SHORT_COOLDOWN_MS;
-  // Keep current pointer-zone flags. Hover expand only re-arms after leave+re-enter,
-  // so clicking the original compact position does not immediately pop the island open again.
   return changed;
 }
 
@@ -658,8 +584,6 @@ export function rollbackAgentIslandUserPrompt(
   state: AgentIslandState,
   token: AgentIslandUserPromptRollbackToken,
 ): void {
-  // 只还原该 session 自己的条目和它自己的 reveal 归属。禁止整份写回
-  // activeTransientSessionId / reveal queue,否则会盖掉其它 session。
   if (token.session) {
     const restored = cloneSession(token.session);
     state.sessions.set(token.sessionId, restored);
@@ -675,7 +599,6 @@ function restoreSessionScopedReveal(
   session: AgentIslandSessionState,
   now: number,
 ): void {
-  // 静音或受侧栏规则抑制的卡不该重新活过来（展示面才有的概念，活动快照不受影响）。
   if (isSessionDisplaySuppressed(state, session)) return;
   const sessionId = session.sessionId;
   const wantsActive = session.revealUntil != null
@@ -715,22 +638,14 @@ export function applyAgentIslandEvent(
   options: ApplyAgentIslandEventOptions = {},
 ): boolean {
   if (!isIslandRelevantEvent(event)) return false;
-  // A claimed done/status pair only seals one SDK turn. The product turn is
-  // still running, so do not create/update an island entry or trigger any
-  // completion transition here; the unclaimed terminal tail will do that.
   if (isTurnContinuationBoundaryEvent(event)) return false;
   const parentToolUseId = asRecord(event.data)?.parentToolUseId;
   const foreground = event.turnScope !== 'background' && !(typeof parentToolUseId === 'string' && isSubagentParentToolUseId(parentToolUseId));
   if (event.type === 'thinking' && !foreground) return false;
   const isRetryNotice = event.type === 'error' && !isTerminalAgentErrorEvent(event);
-  // A notice describes work owned by an active turn. It cannot start a turn
-  // or replace the generation used by an in-flight attention clear.
   if (isRetryNotice && (!foreground || !state.sessions.get(meta.sessionId)?.running)) return false;
   const assistantText = event.type === 'text' ? assistantTextFromEvent(event) : null;
   if (event.type === 'text' && !assistantText) return false;
-  // A plugin engine's work after its turn shows only while the background-work signal holds
-  // the session running (setAgentIslandSessionBackgroundWork). On its own it would open a
-  // run that no turn end closes, and a new entry starts out as running.
   if (event.turnScope === 'background' && meta.agentKind === 'acp'
     && !state.sessions.get(meta.sessionId)?.running) return false;
 
@@ -744,8 +659,6 @@ export function applyAgentIslandEvent(
     return true;
   }
   if (event.type === 'thinking') {
-    // Observe only the event kind. Repeated reasoning deltas neither change
-    // public status nor wake the roster/resource subscribers.
     if (!session.running || session.workingPhase?.startsWith('reviewing-')) return false;
     const recovered = session.reconnectStatus !== null && Boolean(assistantTextFromEvent(event)?.trim());
     if (session.workingPhase === 'thinking' && !recovered) return false;
@@ -832,9 +745,6 @@ export function applyAgentIslandEvent(
       ? formatIslandToolDetail(toolName, toolInput, { wording: state.toolWording }, data ?? undefined)
       : firstNonEmptyString(data?.description, data?.toolDescription);
     markSessionRunning(state, session, now);
-    if (toolUseId) {
-      dismissPendingInteraction(state, session, toolUseId, now, { requirePending: true });
-    }
     if (session.pendingInteractionIds.size > 0) {
       session.currentToolUseId = null;
       session.toolDetailUntil = null;
@@ -878,10 +788,6 @@ export function applyAgentIslandEvent(
     session.backgroundWork = false;
     session.currentToolUseId = null;
     session.toolDetailUntil = null;
-    // Codex ask_user / plan_review can outlive a successful turn, and an input
-    // handoff never blocks it (the agent usually ends the turn right after
-    // asking). Permission cards belong to the dead turn and must not keep the
-    // island waiting.
     for (const [requestId, kind] of [...session.pendingInteractionKinds.entries()]) {
       if (kind === 'ask_user_question' || kind === 'plan_review' || kind === 'input_handoff') continue;
       dismissPendingInteraction(state, session, requestId, now, {
@@ -938,8 +844,6 @@ export function applyAgentIslandEvent(
     session.interactionRevealDismissed = false;
     session.currentToolUseId = null;
     session.toolDetailUntil = null;
-    // Known terminal reasons use Agent Island's localized string bundle; the
-    // producer message remains diagnostic context. Unknown errors keep their detail.
     const isToolLoopError = data?.reason === 'tool_use_loop_detected';
     session.detail = data?.reason === 'output-limit'
       ? state.strings.outputLimit
@@ -953,12 +857,8 @@ export function applyAgentIslandEvent(
     session.errorUntil = now + AGENT_ISLAND_ERROR_DWELL_MS;
     session.completionAllowedAfterTerminalError = options.allowCompletionAfterTerminalError === true;
     session.completedUntil = null;
-    // 报错必须挂未读:smart suppress(用户正停在该会话)只抑制自动展开,不代表
-    // 用户真的看到了报错内容。unread 只能由显式已读 ack(renderer 确认报错 UI
-    // 真实展示给用户)清除,否则条目会在 errorUntil 过期后被 prune 静默删除。
     requestAttentionReveal(state, session, now, AGENT_ISLAND_ERROR_REVEAL_DWELL_MS, { forceUnread: true });
     syncRemoteUnreadTerminal(state, session);
-    // 新失败真正换卡:被点击的旧卡随之失效。
     replaceAgentIslandCard(session, now);
     return true;
   }
@@ -1023,10 +923,6 @@ export function applyAgentIslandInteractionDismissed(
 ): void {
   const session = state.sessions.get(sessionId);
   if (!session) return;
-  // Dismissal broadcasts can arrive after the turn has already completed
-  // (plugin setup intentionally keeps terminal UI visible for a short grace).
-  // A request that is no longer pending must not clear newer completion/error
-  // attention.
   dismissPendingInteraction(state, session, requestId, now, { requirePending: true });
 }
 
@@ -1053,9 +949,6 @@ function dismissPendingInteraction(
   session.interactionKind = undefined;
   session.visibleInteractionSuppressedUntil = null;
   session.interactionRevealDismissed = false;
-  // 未读归属 error 本身而非交互请求:错误善后时 maker 侧会撤销 pending 权限/提问,
-  // 这里若无条件清 unread,刚挂上的 error 未读会被吞掉、条目随后被静默删除;
-  // 同理,error 的自动展开(12s reveal)也不该被交互撤销打断。
   const preserveErrorUnread = session.phase === 'error' && session.unread;
   if (!preserveErrorUnread) {
     session.revealUntil = null;
@@ -1082,35 +975,14 @@ function dismissPendingInteraction(
     session.phase = 'error';
     return;
   }
-  // errorUntil 已过期但未读的 error 账本仍在,不能删 —— 岛面 TTL 只影响展示。
   if (preserveErrorUnread) return;
-  // done 会先清死 turn 的 permission，再记 completed。这里若立刻 prune，
-  // 后续 complete 只能改到已脱离 state.sessions 的孤儿对象，岛面丢完成态。
   if (options.pruneIfIdle === false) return;
-  // 插件引擎的后台工作信号还开着:留着条目,发布后由 resumeAgentIslandBackgroundWork 接管。
   if (session.backgroundWorkSignal) return;
   state.sessions.delete(session.sessionId);
 }
 
-/**
- * 已读 ack 的处理结果。原 boolean 返回把「state 有变化」与「为什么没变化」压成一个值,
- * 调用方无法区分「会话不存在(可以给远端发收尾包)」和「error 免疫(绝不能发收尾包,
- * 否则手机端红点被 passive 清掉)」——已读回执的确定性收敛(service 层
- * forceClearSession)依赖这个区分。
- *   - 'cleared'      有未读 / dwell / reveal 状态被清掉,调用方应 publish。
- *   - 'noop'         会话在但本来就没有可清的状态(重复 ack 等),无需 publish。
- *   - 'not-found'    state 里没有该会话(重启丢失 / 条目已过期删除)。
- *   - 'error-immune' 未读 error 对 passive ack 免疫,state 未动。
- */
 export type AgentIslandSessionReadAckResult = 'cleared' | 'noop' | 'not-found' | 'error-immune';
 
-/**
- * 灵动岛上一张未读完成 / 报错卡的身份。点击时记下,导航落地后再比对:新一轮、新的失败
- * 或新的完成(真正换卡)都会改变它,旧点击因此不会处置后来的提醒;失败 turn 的收尾记账
- * 事件保留同一张卡、不改身份。身份用无碰撞的活动代数而非毫秒时间戳,同毫秒内的新终态
- * 也拉得开。
- * 只认本机会话当前展示的未读终态;运行中、等待交互或只剩远程账本时返回 null。
- */
 export function readAgentIslandUnreadTerminalStamp(
   state: AgentIslandState,
   sessionId: string,
@@ -1128,9 +1000,6 @@ export function acknowledgeAgentIslandSessionRead(
 ): AgentIslandSessionReadAckResult {
   const session = state.sessions.get(sessionId);
   const unread = state.remoteUnreadTerminals.get(sessionId);
-  // 未读 error 订账本,不订当前 live phase。新一轮 running 时 session.phase 已不是
-  // error,但用户仍可能没看过那次报错;passive 必须先看账本,否则聚焦/路由可见会把
-  // 旧红点清掉。
   if (options.source === 'passive' && (
     unread?.phase === 'error' || (session?.phase === 'error' && session.unread)
   )) {
@@ -1157,7 +1026,6 @@ export function acknowledgeAgentIslandSessionRead(
   if (session.phase === 'completed') session.completedUntil = null;
   if (session.phase === 'error') session.errorUntil = null;
 
-  // 其它设备的任务只随同步输入增删;这里删掉的话,下一次同步会把它当作新条目重新挂回未读。
   if (session.sourceDeviceId === null && canDropIdleSession(session, now)) {
     state.sessions.delete(sessionId);
     return 'cleared';
@@ -1168,17 +1036,6 @@ export function acknowledgeAgentIslandSessionRead(
     : 'noop';
 }
 
-/**
- * A plugin engine keeps working after answering its prompt. While that lasts the session
- * is shown running (sidebar, other devices, phone) with no new reminder; when it ends the
- * session returns to completed silently, keeping whatever unread state the turn's own
- * completion left. A turn starting meanwhile takes the run over through its own status.
- *
- * The signal arrives only when it changes. If a turn or an interaction still holds the
- * session then, the signal is kept and the work takes over once that ends
- * (resumeAgentIslandBackgroundWork); otherwise a turn end processed later would leave the
- * session completed for as long as the engine keeps working.
- */
 export function setAgentIslandSessionBackgroundWork(
   state: AgentIslandState,
   meta: AgentIslandSessionMeta,
@@ -1204,7 +1061,6 @@ export function setAgentIslandSessionBackgroundWork(
   session.backgroundWork = false;
   if (!session.running) return false;
   if (options.turnStarting) {
-    // The turn's running status follows and opens a fresh run.
     session.running = false;
     return true;
   }
@@ -1217,11 +1073,6 @@ export function setAgentIslandSessionBackgroundWork(
   });
 }
 
-/**
- * Background work whose signal is still on takes over sessions that a turn or an
- * interaction no longer holds. The caller runs this after publishing, so the turn's own
- * completion and its reminder go out first, the same as when the signal follows the turn end.
- */
 export function resumeAgentIslandBackgroundWork(state: AgentIslandState, now: number): boolean {
   let changed = false;
   for (const session of state.sessions.values()) {
@@ -1327,9 +1178,7 @@ export interface AgentIslandDeviceSessionEvent {
 
 export interface AgentIslandDeviceSessionSyncResult {
   changed: boolean;
-  /** 本次首次出现的条目(连接时补发 / 范围刚扩大):只进列表,不弹出、不响铃。 */
   baselineSessionIds: string[];
-  /** 本次观察到的真实状态跃迁,供关闭灵动岛时的桌面通知使用。 */
   events: AgentIslandDeviceSessionEvent[];
 }
 
@@ -1339,18 +1188,10 @@ export function isAgentIslandDeviceSession(state: AgentIslandState, sessionId: s
   return (state.sessions.get(sessionId)?.sourceDeviceId ?? null) !== null;
 }
 
-/**
- * 用其它设备任务的完整镜像覆盖岛上的设备条目(输入已按侧栏「任务范围」裁剪)。
- *
- * 只有观察到的跃迁(running / needs-interaction → completed / error,或进入
- * needs-interaction)才弹出并产出通知事件;首次出现的条目按当前状态静默挂上,
- * 避免连接设备或切换范围时把对方已有的未读一次性弹出来。
- */
 export function syncAgentIslandDeviceSessions(
   state: AgentIslandState,
   inputs: readonly AgentIslandRemoteSessionInput[],
   now: number,
-  /** Display identity of a remote companion chat; must return a stable object per identity. */
   resolveCompanion: (input: AgentIslandRemoteSessionInput) => AgentIslandCompanionSnapshot | null = () => null,
 ): AgentIslandDeviceSessionSyncResult {
   const result: AgentIslandDeviceSessionSyncResult = { changed: false, baselineSessionIds: [], events: [] };
@@ -1363,7 +1204,6 @@ export function syncAgentIslandDeviceSessions(
   }
   for (const input of inputs) {
     const existing = state.sessions.get(input.sessionId);
-    // 同一 id 已是本机任务时以本机事件流为准。
     if (existing && existing.sourceDeviceId === null) continue;
     const previous = existing ? existing.phase : null;
     const wasSidebarHidden = existing?.sidebarHidden === true;
@@ -1385,7 +1225,6 @@ export function syncAgentIslandDeviceSessions(
       && !isSessionDisplaySuppressed(state, session)
       && previous === input.phase
     ) {
-      // Un-hiding in the sidebar brings back an existing unread/waiting task silently.
       result.baselineSessionIds.push(input.sessionId);
     }
     if (input.phase === 'completed') {
@@ -1415,7 +1254,6 @@ function applyDeviceSessionMeta(
   input: AgentIslandRemoteSessionInput,
   companion: AgentIslandCompanionSnapshot | null,
 ): boolean {
-  // A companion's home folder on that computer is not a project; its group is the context.
   const project = companion
     ? companion.groupName ?? null
     : projectNameForSession(input);
@@ -1480,7 +1318,6 @@ function applyDeviceSessionPhase(
           }
           requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
         } else {
-          // 首次出现时已在等待:按「已收起」挂进列表,不自动展开交互卡。
           session.interactionRevealDismissed = true;
         }
       }
@@ -1512,10 +1349,8 @@ function applyDeviceSessionPhase(
       clearDeviceSessionInteraction(session);
       session.running = false;
       touchSessionActivity(session, now);
-      // 先换掉上一轮的摘要,且必须先于 complete:有摘要可显示时就不再补「完成」占位。
       session.activityLines = [];
       mirrorDeviceSessionSummary(session, input, state.strings.done);
-      // 对方设备已经仲裁过终态,这里不再套本机「报错后的配对 done」保护。
       session.completionAllowedAfterTerminalError = true;
       completeAgentIslandSession(state, session, now, observed && !silent
         ? { suppressAttention: false, preserveAttention: false }
@@ -1542,10 +1377,6 @@ function applyDeviceSessionPhase(
   }
 }
 
-/**
- * 设备任务不同步对话,只带对方岛上算好的一行摘要,不带消息角色。记成状态行(不冒充
- * 回复):完成卡片取它当文案,连续更新原地替换;没有摘要时才退回「完成」。
- */
 function mirrorDeviceSessionSummary(session: AgentIslandSessionState, input: AgentIslandRemoteSessionInput, fallback: string): boolean {
   const text = normalizeRemoteActivityText(input.detail, input.summaryFormat) || fallback;
   const last = session.activityLines.at(-1);
@@ -1555,7 +1386,6 @@ function mirrorDeviceSessionSummary(session: AgentIslandSessionState, input: Age
 }
 
 function clearDeviceSessionInteraction(session: AgentIslandSessionState): void {
-  // 与本机交互撤销同口径:等待交互的注意力随交互结束一起放下。
   if (session.pendingInteractionIds.size > 0) session.unread = false;
   session.pendingInteractionIds.clear();
   clearPendingInteractionMetadata(session);
@@ -1568,23 +1398,6 @@ function clearDeviceSessionInteraction(session: AgentIslandSessionState): void {
   }
 }
 
-/**
- * 会话**进程**关闭:落下运行态,但保留仍需展示的通知条目。
- *
- * 为什么不能直接删:临时会话调度(非 heartbeat、非 persistentSession)在 run 终态之后
- * 立刻 closeSession(`scheduler-host/runner.ts` 的 fire finally),而完成卡片本该在岛上
- * 停留数秒。直接删条目会让刚弹出的卡片当场消失 —— 而且不是被别的内容顶掉,是整条记录
- * 没了,用户看到的就是「弹了一下就收起」。通知是**已发生事件的记录**,生命周期不该绑在
- * agent session 句柄上。
- *
- * 判据复用 `isSessionVisible`:仍需在岛上展示(TTL 内的未读终态 / dwell 未走完 /
- * 有 pending 交互)就留着。过了岛面 TTL 的未读终态会先写入独立账本再删岛 state;
- * 若岛条目已经不在(TTL 已 prune / 仅剩账本),close 不得再清账本 —— 远程绿/红点
- * 要等到真正已读。
- *
- * 会话被归档 / 删除、或 Orca worker 被策略清除时**不走这里** —— 那些语义是「这条记录
- * 不该再存在」,继续用 `removeAgentIslandSession` 硬删。
- */
 export function closeAgentIslandSessionPreservingUnread(
   state: AgentIslandState,
   sessionId: string,
@@ -1592,19 +1405,13 @@ export function closeAgentIslandSessionPreservingUnread(
 ): void {
   const session = state.sessions.get(sessionId);
   if (!session) {
-    // 岛面已 prune,独立账本仍可能挂着未读。进程关闭不等于已读。
     return;
   }
-  // 进程已经没了,运行态必须落下来,否则 pill 会一直转着 working 动画。
-  // 插件引擎的后台工作也随进程结束,不能在下一帧被 resumeAgentIslandBackgroundWork 点亮回来。
   session.running = false;
   session.backgroundWork = false;
   session.backgroundWorkSignal = false;
   session.currentToolUseId = null;
   session.toolDetailUntil = null;
-  // pending 交互随进程一起失效(service 侧同时会 deletePermissionRequestsForSession)。
-  // 留着会让用户对着一张永远不会被响应的审批卡片点按钮。岛条目可以丢,但旧的
-  // completed/error 账本不是这次审批,进程关闭不等于已读。
   if (session.pendingInteractionIds.size > 0) {
     if (state.remoteUnreadTerminals.has(sessionId)) {
       forgetAgentIslandSession(state, sessionId);
@@ -1633,12 +1440,9 @@ export function requestAgentIslandSessionFocus(
 ): boolean {
   const nextSessionId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null;
   if (!nextSessionId) return false;
-  // Closing a completion notification is immediate feedback, not a read ack.
-  // Keep navigation tracking below so a loading window can still open the task.
   let completionDismissed = false;
   const isCompletion = state.sessions.get(nextSessionId)?.phase === 'completed';
   if (isCompletion) {
-    // The manual list exposes the whole queue; a single card only disposes itself.
     completionDismissed = dismissTransientReveals(
       state,
       state.lastDisplayPolicy === 'manualExpanded' ? undefined : nextSessionId,
@@ -1671,7 +1475,6 @@ export function isAgentIslandPendingFocusAck(
 }
 
 export function dismissAgentIslandActiveReveal(state: AgentIslandState, now: number): boolean {
-  // Explicit outside clicks have a shorter guard than automatic mouse-leave collapse.
   const clickProtectedUntil = state.expandedProtectUntil === null ? null
     : state.expandedProtectUntil - AGENT_ISLAND_EXPANDED_MIN_DWELL_MS + AGENT_ISLAND_OUTSIDE_CLICK_PROTECTION_MS;
   if (clickProtectedUntil !== null && clickProtectedUntil > now
@@ -1730,12 +1533,8 @@ export function pruneAgentIslandSessions(state: AgentIslandState, now: number): 
   updateFocusVerificationLifecycle(state, now);
   const preserveExpiredTransient = isPointerInsideIsland(state) || state.hoverExpanded || isCollapsePending(state, now);
   for (const [sessionId, session] of state.sessions.entries()) {
-    // 其它设备的任务不按岛面 TTL 删除:展示面已按 isSessionVisible 隐藏,删掉反而会在
-    // 下一次同步时被当作新条目重新出现。
     if (session.sourceDeviceId !== null) continue;
     if (!canDropIdleSession(session, now, preserveExpiredTransient)) continue;
-    // 过了岛面 TTL 的未读终态先写入独立账本,再删岛 state。远程绿/红点订账本,
-    // 不再跟完整 AgentIslandSessionState(含活动文本)绑在一起。
     if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
     state.sessions.delete(sessionId);
     removeQueuedTransientReveal(state, sessionId);
@@ -1776,9 +1575,6 @@ export function buildAgentIslandDisplayState(
   const pointerInside = isPointerInsideIsland(state);
   const shadowVisible = shouldShowShadow(current, manualExpanded, pointerInside);
   const pillSnapshot = buildPillSnapshot(surfaceOrderedSessions, current);
-  // List priority must not consume a newer hint's dwell behind an older waiting
-  // task. Compare reveal starts (card durations can predate enabling subtle mode),
-  // then card generations for events arriving in the same clock tick.
   const reminder = state.subtleReminders && mode === 'compact'
     ? orderedSessions.filter((session) => session.revealUntil !== null && session.revealUntil > now
       && !shouldSmartSuppressSession(state, session)
@@ -1794,8 +1590,6 @@ export function buildAgentIslandDisplayState(
     displaySurface,
     layoutMode,
     appFocused: state.appFocused,
-    // A visible reminder can belong to a different task than the compact current.
-    // Its sound must not inherit that task's dismissed/suppressed presentation.
     smartSuppressed: decision.smartSuppressed && !reminder,
     shadowVisible,
     currentSessionId: current?.sessionId ?? null,
@@ -1825,7 +1619,6 @@ export interface AgentIslandCompanionChatProjection {
   token: string;
 }
 
-/** The same candidates counted by the pill, before its current-card/list clipping. */
 export function buildAgentIslandTaskOverview(
   state: AgentIslandState,
   now: number,
@@ -1834,17 +1627,11 @@ export function buildAgentIslandTaskOverview(
   return visibleOverviewSessions(state, now, companionChats).map(toSnapshot);
 }
 
-/**
- * 本机在灵动岛计数里的那一份，供手机灵动岛按电脑累加：与本机岛面同口径（免打扰、
- * Orca Worker、过了岛面 TTL 的旧未读都不算），只是去掉其它设备的镜像和群聊，
- * 那些由各自的电脑或手机自己的群聊入口上报，避免重复计数。
- */
 export function buildLocalAgentIslandTaskOverview(
   state: AgentIslandState,
   now: number,
   companionChats: readonly AgentIslandCompanionChatProjection[] = [],
 ): AgentIslandSessionSnapshot[] {
-  // Desktop 侧栏筛选/隐藏是本机视图偏好，不能影响手机灵动岛收到的本机任务计数。
   return visibleOverviewSessions(state, now, companionChats, { applySidebarVisibility: false })
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
     .map(toSnapshot);
@@ -1865,7 +1652,6 @@ function visibleOverviewSessions(
     .sort((a, b) => compareSessionsForDisplay(state, a, b, now));
 }
 
-/** Group cards use the existing transient queue, but server read state alone retires them. */
 export function syncAgentIslandGroupChat(
   state: AgentIslandState, groupId: string, input: AgentIslandGroupChatInput | null,
   avatars: AgentIslandCompanionSnapshot[], mentionLabel: string, now: number,
@@ -1889,20 +1675,14 @@ export function revealAgentIslandGroupChat(state: AgentIslandState, groupId: str
   const session = state.sessions.get(groupChatIslandId(groupId));
   const chat = session?.groupChat;
   if (!session || !chat) return;
-  // Same-group bursts replace content in place. A new mention may break the quiet window.
   if (chat.lastAlertAt !== null && now - chat.lastAlertAt < 30_000
     && (!chat.input.mentioned || chat.lastAlertMention)) return;
   chat.lastAlertAt = now;
   chat.lastAlertMention = chat.input.mentioned;
-  // An @ replaces the content of a visible group card without restarting its dwell.
   if (state.activeTransientSessionId === session.sessionId && session.revealUntil !== null && session.revealUntil > now) return;
-  // A pointer already on the island must not receive a surprise automatic reveal later.
   if (!isPointerInsideIsland(state) && !state.hoverExpanded) enqueueTransientReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
 }
 
-/** Chat read positions own reply attention; the runtime still owns errors and interactions.
- * Reconstruct only the display, so old replies never become new completions, sounds or relay events.
- */
 function projectCompanionChats(
   state: AgentIslandState,
   chats: readonly AgentIslandCompanionChatProjection[],
@@ -1911,7 +1691,6 @@ function projectCompanionChats(
   for (const chat of chats) {
     const live = sessions.get(chat.sessionId);
     if (!chat.visible) {
-      // Visibility hides restored replies, not a live run, interaction or error.
       if (live?.phase === 'completed') sessions.delete(chat.sessionId);
       continue;
     }
@@ -1929,7 +1708,6 @@ function projectCompanionChats(
     session.companionChat = { unread: chat.unread, token: chat.token };
     if (session.phase === 'completed') {
       session.unread = chat.unread;
-      // A read chat leaves the island immediately, including the old completion dwell.
       if (!chat.unread) {
         sessions.delete(chat.sessionId);
         continue;
@@ -1940,24 +1718,9 @@ function projectCompanionChats(
   return [...sessions.values()];
 }
 
-/**
- * 侧栏活动广播专用:对**全部**已跟踪 session 生成 per-session 活动快照,不经灵动岛
- * 展示面(getDisplaySessionsForSurface)过滤。
- *
- * 为什么不用 buildAgentIslandDisplayState 的 displaySessions:展示面在岛显示
- * transient 完成/错误卡时只保留本次提醒的会话,会过滤掉其它未读/运行中/等待中的
- * 会话;而 renderer 的 agentIslandActivity store 把每次 payload 当**整体替换**,用过滤
- * 后的子集会把这些会话从活动 map 里丢掉、卡片回退陈旧 summary,直到岛面切换
- * (PR #246 review)。侧栏卡片按 sessionId 各取所需,故这里取 state.sessions 全集。
- *
- * 仅做读取映射;session 的增删与过期裁剪由 buildAgentIslandDisplayState 负责,调用方
- * 应在其后调用本函数(此时 state.sessions 已裁剪)。过了岛面 TTL 的未读终态已迁到
- * remoteUnreadTerminals,这里把账本补进快照,远程侧栏才能继续看到绿/红点。
- */
 export function buildAllSessionActivitySnapshots(
   state: AgentIslandState,
 ): AgentIslandSessionSnapshot[] {
-  // 其它设备的任务不进入本机活动快照:否则会被 relay 当作本机任务再推给控制端。
   const snapshots = Array.from(state.sessions.values())
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
     .map((session) => toSnapshot(session));
@@ -1977,7 +1740,6 @@ export function buildAllSessionActivitySnapshots(
   });
 }
 
-/** Same local activity and unread ledger as the sidebar, without projecting chat previews or activity lines. */
 export function readSessionActivityFlags(state: AgentIslandState, ids: Iterable<string>) {
   const flags = new Map<string, Pick<AgentIslandSessionSnapshot, 'phase' | 'attention'>>();
   for (const id of ids) {
@@ -1992,10 +1754,6 @@ export function readSessionActivityFlags(state: AgentIslandState, ids: Iterable<
   return flags;
 }
 
-/**
- * 其它设备任务在岛上的镜像，按与本机任务相同的快照口径读出。只供本进程内的消费方
- * (如键盘状态灯)使用，绝不能并入 {@link buildAllSessionActivitySnapshots} 的 relay 载荷。
- */
 export function buildDeviceSessionActivitySnapshots(
   state: AgentIslandState,
 ): AgentIslandSessionSnapshot[] {
@@ -2062,7 +1820,6 @@ function updateHoverLifecycle(state: AgentIslandState, now: number): void {
 }
 
 function isHoverExpansionSuppressedByReminder(state: AgentIslandState, now: number): boolean {
-  // Subtle reminders have no expanded card whose hover would replace its content.
   if (state.hoverExpanded || state.subtleReminders) return false;
   if (hasBlockingSession(state, now)) return true;
   const activeTransient = getActiveTransientSession(state, now);
@@ -2148,8 +1905,6 @@ function pendingFocusNavigationExpiresAt(state: AgentIslandState): number | null
 function updateFocusVerificationLifecycle(state: AgentIslandState, now: number): void {
   const expiresAt = pendingFocusNavigationExpiresAt(state);
   if (expiresAt === null || expiresAt > now) return;
-  // Allow slow renderer loading, but do not let an abandoned navigation turn a
-  // much later ordinary visit into an acknowledgement of the old island click.
   state.pendingFocusSessionId = null;
   state.pendingFocusDismissOnAck = false;
   state.pendingFocusUntil = null;
@@ -2161,7 +1916,6 @@ function markSessionRunning(
   now: number,
 ): void {
   if (!session.running) {
-    // 新一轮真正换卡:被点击的旧卡随之失效(记账 / 样式事件不走这条路)。
     replaceAgentIslandCard(session, now);
     session.startedAt = now;
   }
@@ -2178,9 +1932,6 @@ function markSessionRunning(
   session.deferredReveal = false;
   session.deferredRevealReason = null;
   session.queuedRevealDwellMs = null;
-  // Keep prior unread attention through a new running turn. The flag only
-  // surfaces for completed/error sessions, and scheduler silence may arrive
-  // after the running transition needs to snapshot that prior attention.
   removeQueuedTransientReveal(state, session.sessionId);
 }
 
@@ -2190,14 +1941,8 @@ function completeAgentIslandSession(
   now: number,
   options: { suppressAttention: boolean; preserveAttention: boolean },
 ): void {
-  // Failed turns deliberately keep their trailing status Done + done so usage
-  // and cost accounting can close. Those bookkeeping events must not replace
-  // the user-visible terminal error. The caller snapshots whether this specific
-  // terminal error belongs to a verified flow that intentionally pairs a done.
   if (session.phase === 'error' && !session.completionAllowedAfterTerminalError) return;
 
-  // 旧卡被真正的完成替换才换身份;失败 turn 的收尾记账 done / 重复 done 保留同一张
-  // 卡,不得驱逐被点击的那张(review P1)。
   if (session.phase !== 'completed') replaceAgentIslandCard(session, now);
   if (session.phase !== 'completed') session.completedAt = now;
   session.phase = 'completed';
@@ -2262,8 +2007,6 @@ function enqueueTransientReveal(
 ): void {
   if (state.subtleReminders) dwellMs = AGENT_ISLAND_SUBTLE_REMINDER_MS;
   session.queuedRevealDwellMs = dwellMs;
-  // 静音或受侧栏规则抑制的完成 / 错误卡不揭示：它不该在岛面上出现，也不该带提示音。
-  // 活动快照与未读账本另路，不影响事件摄取。
   if (isSessionDisplaySuppressed(state, session)) {
     session.revealUntil = null;
     session.deferredReveal = false;
@@ -2345,8 +2088,6 @@ function getActiveTransientSession(state: AgentIslandState, now: number): AgentI
   if (!activeSessionId) return null;
   const active = state.sessions.get(activeSessionId);
   if (!active?.revealUntil || active.revealUntil <= now) return null;
-  // 静音或受侧栏规则抑制的任务即使被排成 active transient 也不上展示面：否则它会绕开
-  // shouldDisplaySession 的过滤被 prepend 回列表（完成/错误卡 + 提示音）。
   if (isSessionDisplaySuppressed(state, active)) return null;
   return active;
 }
@@ -2355,8 +2096,6 @@ function deferActiveTransientReveal(
   state: AgentIslandState,
   reason: AgentIslandSessionState['deferredRevealReason'],
 ): void {
-  // Compact hints coexist with waiting tasks. Restarting the old hint on the
-  // next render would give it a newer start time than the incoming interaction.
   if (state.subtleReminders) return;
   const activeSessionId = state.activeTransientSessionId;
   if (!activeSessionId) return;
@@ -2444,9 +2183,6 @@ function hasActiveBlockingReveal(state: AgentIslandState, now: number): boolean 
 function getActiveBlockingReveal(state: AgentIslandState, now: number): AgentIslandSessionState | null {
   return Array.from(state.sessions.values())
     .filter((session) => isBlockingSession(session) && !isBlockingRevealSuppressed(state, session))
-    // 静音或受侧栏规则抑制的任务不上岛面，也不能占着「当前阻塞卡」的位：否则这里会选中它，随后
-    // dismissPublishedBlockingReveal 发现 id 与真实展示卡不一致而拒绝 dismiss，
-    // 用户点岛外只收起 hover，确认卡一直展开。和 hasBlockingSession 同一集合。
     .filter((session) => !isSessionDisplaySuppressed(state, session))
     .sort((a, b) => compareSessionsForDisplay(state, a, b, now))[0] ?? null;
 }
@@ -2505,8 +2241,6 @@ function shouldSmartSuppressSession(state: AgentIslandState, session: AgentIslan
 function hasBlockingSession(state: AgentIslandState, now: number): boolean {
   for (const session of state.sessions.values()) {
     if (!isBlockingSession(session)) continue;
-    // 静音或受侧栏规则抑制的任务不占阻塞态仲裁:它本来就不上岛面,也不该挡住其它任务的卡片提升
-    // 与悬停展开。和 shouldDisplaySession 用同一个抑制判定。
     if (isSessionDisplaySuppressed(state, session)) continue;
     if (isBlockingRevealInactive(state, session, now)) continue;
     return true;
@@ -2569,8 +2303,6 @@ function orderSessionsForCurrentSurface(
   const rank = new Map(state.expandedSessionOrder.map((sessionId, index) => [sessionId, index]));
   const hasGroupRows = sortedSessions.some(session => session.groupChat);
   const ordered = sortedSessions.slice().sort((a, b) => {
-    // With chat rows present, only an actionable task may jump ahead under the pointer.
-    // Compare one consistent rank for all pairs, including newly arrived rows.
     const priorityDelta = hasGroupRows
       ? Number(isWaitingSession(b, now)) - Number(isWaitingSession(a, now))
       : islandDisplayPriorityRank(state, a, now) - islandDisplayPriorityRank(state, b, now);
@@ -2738,12 +2470,9 @@ function getDisplaySessionsForSurface(
   orderedSessions: AgentIslandSessionState[],
 ): AgentIslandSessionState[] {
   if (decision.surface.kind !== 'transient') return orderedSessions;
-  // Automatic notifications show only the active reveal; unread history stays
-  // available in the manual list and queued notifications get their own turn.
   return [decision.surface.current];
 }
 
-// 徽标里「运行中」与「需要关注」互斥:等用户回答的任务只算需要关注,不重复计入运行中。
 function isBadgeRunningSession(session: AgentIslandSessionState): boolean {
   return session.phase === 'running' && !isAttentionSession(session);
 }
@@ -2756,7 +2485,6 @@ function applyVerifiedFocusIfMatched(
   state: AgentIslandState,
   now: number,
 ): boolean {
-  // A route report can arrive before the expiry timer gets a chance to run.
   updateFocusVerificationLifecycle(state, now);
   const focusedSessionId = state.pendingFocusSessionId;
   if (!focusedSessionId || !state.visibleSessionIds.has(focusedSessionId)) return false;
@@ -2764,8 +2492,6 @@ function applyVerifiedFocusIfMatched(
   state.pendingFocusSessionId = null;
   state.pendingFocusDismissOnAck = false;
   state.pendingFocusUntil = null;
-  // Completion clicks already closed their notification. A delayed navigation
-  // must not close a newer reveal or a list the user has since reopened.
   if (!dismissOnAck) return false;
   const dismissed = dismissFocusedSessionReveal(state, focusedSessionId, now);
   const collapsed = collapseAgentIslandToCompact(state, now);
@@ -2878,7 +2604,6 @@ function buildPillSnapshot(
 }
 
 function pillTitle(session: AgentIslandSessionState, mode: 'micro' | 'compact'): string {
-  // A companion is named by its owner; never filter it like a generic agent title.
   const title = normalizeInlineText(session.companion?.name ?? '')
     || meaningfulSessionTitle(session)
     || session.projectName
@@ -2914,11 +2639,6 @@ function compactDetailForSession(session: AgentIslandSessionState): string {
   return detail ? truncateInlineText(detail, AGENT_ISLAND_COMPACT_DETAIL_MAX_LENGTH) : '';
 }
 
-/**
- * 同步给其它设备的完成摘要:只取本轮(最后一条用户消息之后)的最后一条回复。驻留中的
- * 用户提问、「完成」占位、工具状态和上一轮的回复都不算结果;没有回复时给空串,由接收端
- * 用自己的语言显示「完成」。
- */
 export function completedReplySummary(
   snapshot: Pick<AgentIslandSessionSnapshot, 'activityLines'>,
 ): string {
@@ -3093,7 +2813,6 @@ function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMet
   if (title) session.title = title;
   if (meta.companion !== undefined) session.companion = meta.companion;
   if (session.companion) {
-    // A companion's working directory is its private home, not a project the user chose.
     session.projectName = session.companion.groupName ?? null;
   } else if (meta.workingDir !== undefined || meta.projectDir !== undefined || meta.workspaceKind !== undefined) {
     session.projectName = projectNameForSession(meta);
@@ -3158,7 +2877,6 @@ function isQuestionInteractionSession(session: AgentIslandSessionState): boolean
 }
 
 function isSidebarHiddenAllowedOnIsland(session: AgentIslandSessionState): boolean {
-  // 左侧栏隐藏/筛选排除的任务：运行中与提问允许上岛，等待查看（completed）与等待处理（error / 非提问交互）不上岛。
   if (session.phase === 'running' && session.pendingInteractionIds.size === 0) return true;
   return isQuestionInteractionSession(session);
 }
@@ -3187,17 +2905,11 @@ function shouldDisplaySession(
   preserveExpiredTransient = false,
   options: { applySidebarVisibility?: boolean } = {},
 ): boolean {
-  // 「消息免打扰」与侧栏显示规则只从展示面排除:任务仍在岛面以外的所有面(侧栏实时活动、
-  // 等待交互态、远端活动镜像)照常可见,所以这里是过滤而不是把条目从 state 里删掉。
   if (isSessionDisplaySuppressed(state, session, options)) return false;
   return isSessionVisible(session, now, preserveExpiredTransient)
     && !isVisibleInteractionSuppressed(state, session, now);
 }
 
-/**
- * 标记某个任务的岛面展示是否被抑制(当前只用于「消息免打扰」/ Worker 策略)。返回是否有变化。
- * 抑制只影响 displayState 与提示音,不动 state.sessions。
- */
 export function setAgentIslandSessionDisplaySuppressed(
   state: AgentIslandState,
   sessionId: string,
@@ -3210,10 +2922,6 @@ export function setAgentIslandSessionDisplaySuppressed(
   return true;
 }
 
-/**
- * 标记某个本机任务是否被左侧任务栏显示规则隐藏。只影响展示面（运行中与提问仍可上岛），
- * 不动 `state.sessions` 与活动快照。
- */
 export function setAgentIslandSessionSidebarHidden(
   state: AgentIslandState,
   sessionId: string,
@@ -3226,7 +2934,6 @@ export function setAgentIslandSessionSidebarHidden(
   return true;
 }
 
-/** 供 service 在切换免打扰 / 侧栏隐藏时判断某个会话在展示面上是否处于被抑制态。 */
 export function isAgentIslandSessionDisplaySuppressed(
   state: AgentIslandState,
   sessionId: string,
@@ -3243,7 +2950,6 @@ function isUnreadTerminalLedger(
 }
 
 function syncRemoteUnreadTerminal(state: AgentIslandState, session: AgentIslandSessionState): void {
-  // 账本只服务本机任务的对外 relay;其它设备的任务由它自己的设备负责未读。
   if (session.sourceDeviceId !== null) return;
   if (isUnreadTerminalLedger(session)) {
     state.remoteUnreadTerminals.set(session.sessionId, {
@@ -3254,9 +2960,6 @@ function syncRemoteUnreadTerminal(state: AgentIslandState, session: AgentIslandS
     });
     return;
   }
-  // 新一轮 running / 等待交互不是已读。App badge 镜像会给 live session 打 unread,
-  // 但不能据此把还没被看到的旧 completed/error 账本清掉。真正变成新的终态时,
-  // 再按当前 unread 覆盖或清除。
   if (session.running || session.phase === 'needs-interaction' || session.pendingInteractionIds.size > 0) {
     return;
   }
@@ -3272,22 +2975,16 @@ function unreadIslandTtlAt(session: AgentIslandSessionState): number | null {
   return terminalRetentionAt(session);
 }
 
-/** 终态条目在岛面的保留截止时刻。完成按首次完成时间算一天,报错沿用短 TTL。 */
 function terminalRetentionAt(session: AgentIslandSessionState): number {
   const completedDeadline = completedRetentionDeadlineAt(session);
   if (completedDeadline !== null) return completedDeadline;
   return session.lastActivityAt + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
 }
 
-/** 群聊 / 伙伴对话卡片不是任务完成态,不受「完成保留一天」规则约束。 */
 function isRetentionScopedCompletedSession(session: AgentIslandSessionState): boolean {
   return !session.groupChat && !session.companionChat && session.phase === 'completed';
 }
 
-/**
- * 完成条目的保留截止时刻。已读卡片也要走这个截止刷新:否则用户停在岛内时
- * preserveExpiredTransient 会一直留着卡片,却没有事件触发第二天的 prune。
- */
 function completedRetentionDeadlineAt(session: AgentIslandSessionState): number | null {
   if (!isRetentionScopedCompletedSession(session)) return null;
   return (session.completedAt ?? session.lastActivityAt) + AGENT_ISLAND_COMPLETED_RETENTION_MS;
@@ -3322,11 +3019,6 @@ function isUnreadTerminalWithinIslandTtl(session: AgentIslandSessionState, now: 
   return isUnreadTerminalLedger(session) && now < terminalRetentionAt(session);
 }
 
-/**
- * 不再展示的条目可以从 state 删掉 —— 除非插件引擎的后台工作信号还开着。信号只在变化时发一次,
- * 删掉条目就丢了它;留到发布后由 resumeAgentIslandBackgroundWork 接管为运行中。只管删,不管展示:
- * 静默完成等不可见条目照旧不上岛面。
- */
 function canDropIdleSession(
   session: AgentIslandSessionState,
   now: number,
@@ -3336,20 +3028,14 @@ function canDropIdleSession(
 }
 
 function isSessionVisible(session: AgentIslandSessionState, now: number, preserveExpiredTransient = false): boolean {
-  // 完成超过一天的条目不再展示;这一条压过悬停展开与 preserveExpiredTransient,
-  // 避免旧完成卡片被用户一悬停就重新捞回岛面。
   if (isCompletedSessionExpired(session, now)) return false;
   if (session.groupChat) return true;
   if (session.companionChat?.unread) return true;
   if (session.pendingInteractionIds.size > 0) return true;
   if (session.running) return true;
-  // 岛面只在 TTL 内展示未读终态;过了 TTL prune 会把岛 state 删掉,未读迁到
-  // remoteUnreadTerminals 给远程侧栏 / 已读回执。
   if (isUnreadTerminalWithinIslandTtl(session, now)) return true;
   if (session.completedUntil && session.completedUntil > now) return true;
   if (session.errorUntil && session.errorUntil > now) return true;
-  // 不复活已过 TTL 的 unread 条目：preserveExpiredTransient 仅用于短 dwell 窗口内到期的
-  // 非 unread 项（用户悬停时平滑体验），不应让 4h 前就应清理的陈旧 unread 重新出现。
   if (
     preserveExpiredTransient &&
     (session.phase === 'completed' || session.phase === 'error') &&
@@ -3414,10 +3100,6 @@ function isTransientlyPinnedSession(
   );
 }
 
-/**
- * 岛上展示序 = 与侧栏共用的活任务档位,再叠一层「刚完成短暂置顶」。
- * 数字越小越靠前。短暂置顶只压过完成未读 / 运行中,压不过等你处理(含出错)。
- */
 function islandDisplayPriorityRank(
   state: AgentIslandState,
   session: AgentIslandSessionState,
@@ -3441,7 +3123,6 @@ function detailForInteraction(
 ): string {
   if (request.kind === 'plugin_setup' || request.kind === 'input_handoff') return request.detail;
   if (request.kind === 'permission') {
-    // 权限确认:requireCommandVisible 保证用户批准的真实命令始终可见。
     return formatIslandToolDetail(request.toolName, request.input, { wording, requireCommandVisible: true }, {
       description: request.description,
       displayName: request.displayName,
@@ -3485,7 +3166,6 @@ function appendActivityLine(
   return appendNormalizedActivityLine(session, kind, normalizeActivityText(rawText));
 }
 
-/** Activity lines are already display text; do not parse literal code a second time. */
 function appendNormalizedActivityLine(
   session: AgentIslandSessionState,
   kind: AgentIslandActivityLineKind,
@@ -3613,8 +3293,6 @@ function formatReconnectStatus(template: string, attempt: number, maxAttempts: n
 
 function formatIslandRetryStatus(state: AgentIslandState, data: ReturnType<typeof asRecord>): string | null {
   const message = typeof data?.message === 'string' ? data.message : '';
-  // The active-turn guard already admitted this non-terminal event. Keep
-  // the explicit transport marker even if its last diagnostic was a 401.
   const reconnect = parseReconnectAttemptMessage(message);
   if (reconnect) {
     return formatReconnectStatus(state.strings.networkReconnecting, reconnect.attempt, reconnect.maxAttempts);

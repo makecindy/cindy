@@ -20,8 +20,6 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-// The real local CLI and Host HTTP admission write the Desktop-compatible
-// owner secret store. FeishuIM is replaced by a test double.
 test('Feishu CLI stores owner secrets, survives restart, and removes both brands without leaking a canary', async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-'));
   const logDir = path.join(profile, 'logs');

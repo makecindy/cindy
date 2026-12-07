@@ -1,16 +1,3 @@
-/**
- * 手动更新重启的阻断判定 —— 六个活动来源的聚合与 fail-closed。
- *
- * 这个判定服务的是不可撤销的破坏性动作(forceQuit → process.exit(0)),所以两条不变量:
- *  1. **任一来源报忙就是忙**（六源等价，没有主次）;
- *  2. **任一来源读不出来也算忙**（「无法确认」不等于「确认没有」）。
- * 每个来源各有一条独立用例 —— 少一条就意味着少覆盖一个真实的静默中断入口。
- *
- * 有两个来源特别容易被漏，各自都有独立证据：scheduler 的 script 模式 / pre-run hook 阶段不
- * 创建 session；run_in_background 的 Bash 不调模型（点不亮 loopback 信号）也不折算 running。
- * 两者都只能单独查。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { evaluateRelaunchBusyActivity } from '../relaunchBusyActivity.js';
@@ -85,7 +72,6 @@ describe('evaluateRelaunchBusyActivity', () => {
       [key]: () => { throw new Error('probe exploded'); },
     });
     expect(r.busy).toBe(true);
-    // 标签区分「真的有活动」与「探针坏了」—— 两者都拦，但排查方向完全不同。
     expect(r.reasons).toEqual([`${label}-probe-failed`]);
   });
 
@@ -99,8 +85,6 @@ describe('evaluateRelaunchBusyActivity', () => {
     expect(r.reasons).toEqual(['session-in-turn-probe-failed', 'ghost-background-activity']);
   });
 
-  // 后台 Bash(run_in_background):不调模型 → 点不亮 Claude 后台活动信号;不折算 running →
-  // 逻辑 turn 也看不到。重启会直接杀掉 dev server / 长跑脚本这类子进程。
   it('后台 Bash 任务在跑时阻断(其它内存源全空闲也要拦)', async () => {
     const r = await evaluateRelaunchBusyActivity({
       ...idle,
@@ -110,8 +94,6 @@ describe('evaluateRelaunchBusyActivity', () => {
     expect(r.reasons).toEqual(['background-bash']);
   });
 
-  // Cindy slot 异步代办(mode:'submit' 的图片 / 视频生成):void runExec() 脱链执行,只记在
-  // GhostCindySlot 私有 jobs Map,发起 turn 结束后其它来源全看不到。
   it('Cindy slot 异步代办在途时阻断', async () => {
     const r = await evaluateRelaunchBusyActivity({
       ...idle,
@@ -121,8 +103,6 @@ describe('evaluateRelaunchBusyActivity', () => {
     expect(r.reasons).toEqual(['cindy-slot-async-job']);
   });
 
-  // scheduler:script 模式与 pre-run hook 阶段的 run 都不创建 session,内存探针看不到 ——
-  // 漏掉它意味着重启会让 run 来不及落终态、脚本子进程变成失联进程。
   it('scheduler 有 run 在跑时阻断(内存源全空闲也要拦)', async () => {
     const r = await evaluateRelaunchBusyActivity({
       ...idle,
@@ -156,7 +136,6 @@ describe('evaluateRelaunchBusyActivity', () => {
     let turnRunning = false;
     const r = await evaluateRelaunchBusyActivity({
       ...idle,
-      // 第一次读为空闲;scheduler 查询期间 turn 起来,复采时才为 true。
       anySessionInTurn: () => turnRunning,
       anySchedulerRunRunning: async () => { turnRunning = true; return false; },
     });

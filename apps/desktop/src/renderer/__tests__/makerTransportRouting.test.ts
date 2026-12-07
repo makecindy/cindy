@@ -1,9 +1,3 @@
-/**
- * makerTransport 路由单测:验证「完整对等」补齐的会话级操作按 sessionId 来源正确路由 ——
- *   - device-link 远程会话 → window.electronAPI.deviceLink.invoke(deviceId, '<channel>', args)
- *   - 本机会话           → window.electronAPI.maker.<method>(args)
- * 这是手机版(纯控制端)将要复用的同一套 channel/args 契约的回归保护。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -68,7 +62,6 @@ function stubElectron() {
 const sess = (id: string): Session => ({ id }) as unknown as Session;
 
 describe('makerApiFor 路由(完整对等会话级操作)', () => {
-  // Unit #12500: gate-only mocks missed sticky reads made while a link was pending.
   it('keeps a pending device hint out of ID-only transport and preserves a newer remote owner', async () => {
     const { invoke, localSessions } = stubElectron();
     Object.assign(window, { addEventListener: vi.fn() });
@@ -98,7 +91,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenLastCalledWith('owner', 'local-db:sessions:get', [id]);
     expect(localSessions.get).toHaveBeenCalledTimes(2);
   });
-  // Unit #12500: a detail lookup must leave the archive browser's full-list fetch eligible.
   it('opens an archived remote reference without marking its device archive list complete', async () => {
     const { invoke } = stubElectron();
     Object.assign(window, { addEventListener: vi.fn() });
@@ -113,7 +105,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     await getSessionFor('archive');
     expect(invoke).toHaveBeenLastCalledWith('host', 'local-db:sessions:get', ['archive']);
   });
-  // Unit #12500: a later device snapshot must not redirect ID-only transport.
   it.each(['cold', 'mirrored', 'pushed'])('keeps the verified %s owner across a conflicting snapshot', async mode => {
     const { invoke } = stubElectron();
     Object.assign(window, { addEventListener: vi.fn() });
@@ -337,7 +328,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
 
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
-    await getSessionFor('rs'); // seed sticky origin before the simulated clear
+    await getSessionFor('rs');
     invoke.mockClear();
     remoteProjectsStore.clear();
 
@@ -407,21 +398,17 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     const sessionService = await import('@/lib/sessionService');
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
 
-    // setStatus 是 patchMeta 的便捷封装:delete → { status: 'deleted' }
     await sessionService.setStatus('rs', 'deleted');
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', [
       'rs',
       { status: 'deleted' },
     ]);
-    // 改名 / 置顶走同一窄口径通道
     await sessionService.patchMeta('rs', { title: 'New' });
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', [
       'rs',
       { title: 'New' },
     ]);
 
-    // Relay reconnect may temporarily clear the live mirror. The sticky
-    // origin must keep the archived-session auto-unarchive on the remote host.
     remoteProjectsStore.clear();
     await sessionService.setStatus('rs', 'active');
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', [
@@ -487,7 +474,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
   it('本机会话:走本地 maker,不经隧道', async () => {
     const { makerSpies, invoke } = stubElectron();
     const { makerApiFor } = await import('@/lib/makerTransport');
-    // 未注册进 remoteProjectsStore → getSessionDeviceId 返回 undefined → 本地
     const api = makerApiFor('local-sess');
     api.fork('local-sess', 'm');
     api.closeSession('local-sess');
@@ -520,12 +506,10 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     invoke.mockResolvedValue(true);
     const { getSessionTurnActiveOn } = await import('@/lib/makerTransport');
 
-    // 远程:控制端本机 main 没有这个 turn,必须问被控端,不能拿本机的 false 当真值。
     await expect(getSessionTurnActiveOn('rs', 'dev-1')).resolves.toBe(true);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:session-in-turn', ['rs']);
     expect(makerSpies.getSessionTurnActive).not.toHaveBeenCalled();
 
-    // 隧道失败原样抛出,由调用方按「未确认」处理(不显示中断横幅)。
     invoke.mockRejectedValueOnce(new Error('[DEVICE_OFFLINE]'));
     await expect(getSessionTurnActiveOn('rs', 'dev-1')).rejects.toThrow('DEVICE_OFFLINE');
 
@@ -543,7 +527,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
 
-    // 远程会话:查本机是空库恒 0,必须隧道到被控端
     await expect(estimatedSessionValueFor('rs')).resolves.toEqual({
       totalValueUsd: 1.5,
       entries: [{ clientId: 'a', costUsd: 1.5 }],
@@ -563,8 +546,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenLastCalledWith('dev-1', 'local-db:messages:estimatedSessionValue', ['rs', options]);
   });
 
-  // issue #1170 codex P2:协同 mutation 在 relay 瞬时重连清空注册表的窗口内若退回本机,
-  // 会在**控制端**建出或销毁一个 team —— 与「入口按粘滞归属渲染」直接矛盾。
   it('makerApiForSticky:注册表被清空后仍走隧道,不退回本机', async () => {
     const { makerSpies, invoke } = stubElectron();
     const { makerApiFor, makerApiForSticky } = await import('@/lib/makerTransport');
@@ -572,13 +553,11 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     const { getStickySessionDeviceId } = await import('@/features/device-link/stickySessionOrigin');
 
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('lead')]);
-    // 先解析一次,让粘滞归属记住 dev-1(与真实链路一致:视图渲染时已解析过)。
     expect(getStickySessionDeviceId('lead')).toBe('dev-1');
 
-    // relay 瞬时重连:注册表被清空,非粘滞判定这一刻会解析成「本机」。
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', []);
     await makerApiFor('lead').enableOrca('lead', { workerAgent: 'codex' });
-    expect(makerSpies.enableOrca).toHaveBeenCalled(); // 非粘滞:确实退回了本机(问题本体)
+    expect(makerSpies.enableOrca).toHaveBeenCalled();
 
     invoke.mockClear();
     makerSpies.enableOrca.mockClear();
@@ -589,8 +568,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
       { workerAgent: 'codex' },
     ]);
     expect(makerSpies.enableOrca).not.toHaveBeenCalled();
-    // 手动压缩同属「误判本机会静默失败」的 mutation(greptile P1):远程 pi 压缩必须
-    // 隧道到被控端,重连窗口内不退回控制端本机 maker(本机无该 live 会话 → null)。
     await makerApiForSticky('lead').compactSession('lead', 'focus on API design');
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:compact-session', [
       'lead',
@@ -610,8 +587,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(makerSpies.compactSession).toHaveBeenCalledWith('local-only');
   });
 
-  // greptile P1:冷启动时远程注册表尚未就绪,停止若退回本机会对不存在的会话幂等「成功」,
-  // 任务却在被控端继续跑 —— 只有本机库确有该会话才走本机。
   it('后台任务停止:远程走隧道;本机库有该会话才走本机;归属未解析时拒绝', async () => {
     const { makerSpies, localSessions, invoke } = stubElectron();
     const stopAgentTask = vi.fn().mockResolvedValue({ ok: true });
@@ -628,7 +603,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:session-background-tasks:stop', ['rs']);
     expect(localSessions.get).not.toHaveBeenCalled();
 
-    // 归属未解析:本机库查无此会话(stub 默认 NOT_FOUND)→ 拒绝,不调本机 IPC。
     await expect(stopAgentTaskFor('unknown', 't1')).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
     await expect(stopSessionBackgroundTasksFor('unknown')).rejects.toThrow(
       'DEVICE_LINK_NOT_CONNECTED',
@@ -636,7 +610,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(stopAgentTask).not.toHaveBeenCalled();
     expect(stopSessionBackgroundTasks).not.toHaveBeenCalled();
 
-    // 本机库确有该会话 → 本机 IPC。
     localSessions.get.mockResolvedValue({ id: 'local-sess' });
     invoke.mockClear();
     await stopAgentTaskFor('local-sess', 't2');
@@ -653,7 +626,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     invoke.mockResolvedValue({ ok: true });
     const { stopAgentTaskFor } = await import('@/lib/makerTransport');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
-    // 恢复 / 复制的本机库含同 id 会话;查询落地前远程注册表完成水合。
     localSessions.get.mockImplementation(async () => {
       remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('dup')]);
       return { id: 'dup' };
@@ -664,8 +636,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(stopAgentTask).not.toHaveBeenCalled();
   });
 
-  // issue #1170:协同入口的项目级 collab 开关此前一律查控制端本机 —— 拿被控端的路径查
-  // 自己的 fs,读到的是控制端自己的用户级开关,与被控端 main 的权威授权可能相反。
   it('pluginEnableStateFor:传了 deviceId 就隧道查被控端;没传才查本机', async () => {
     const { makerSpies, invoke } = stubElectron();
     invoke.mockResolvedValue({ effectiveEnabled: false });
@@ -688,7 +658,6 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(makerSpies.plugins.getState).toHaveBeenCalledWith('collab', '/local/proj', 'project');
     expect(invoke).not.toHaveBeenCalled();
 
-    // skipQuery 档(SSH 远端):不传 workingDir → 落用户级/全局级,两条路由都要保持原样透传。
     invoke.mockClear();
     makerSpies.plugins.getState.mockClear();
     await pluginEnableStateFor('dev-1', 'collab', undefined);
@@ -704,12 +673,10 @@ describe('drift 守卫:makerTransport 隧道的每个 channel 都在 REMOTE_INVO
     const { resolve } = await import('node:path');
     const { REMOTE_INVOKE_ALLOWLIST } = await import('@cindy/device-link');
     const src = readFileSync(resolve(__dirname, '..', 'lib', 'makerTransport.ts'), 'utf8');
-    // 抓两种隧道写法的字面量 channel:通用 t('<ch>') 与手动打包的 invokeRemote(deviceId, '<ch>', ...)。
     const channels = new Set<string>();
     for (const m of src.matchAll(/\bt\('([^']+)'\)/g)) channels.add(m[1]);
     for (const m of src.matchAll(/invokeRemote\(deviceId,\s*'([^']+)'/g)) channels.add(m[1]);
-    expect(channels.size).toBeGreaterThan(10); // 正则没失效(当前 ~41 个)
-    // 任一 channel 不在 allowlist → 远程调用会 CHANNEL_NOT_ALLOWED,这里提前在 CI 红。
+    expect(channels.size).toBeGreaterThan(10);
     const offenders = [...channels].filter((c) => !REMOTE_INVOKE_ALLOWLIST.has(c));
     expect(offenders).toEqual([]);
   });

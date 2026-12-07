@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { sanitizeModelGroupSelection, type ModelGroupDeferredChoice, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { sanitizeModelGroupDeferredChoice, sanitizeTaskEffortLevel, type AppliedModelGroupBinding } from '../model-groups/sessionBindings.js';
 import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
@@ -66,16 +66,19 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
   }
 }
 
-export function sessionChoicePredicate(sessionId: string, expected?: string | null) {
-  return and(
-    eq(sessions.id, sessionId),
-    eq(sessions.status, 'active'),
-    expected === null ? isNull(sessions.pendingModelChoice)
-      : expected === undefined ? undefined : eq(sessions.pendingModelChoice, expected),
-  );
+function expectedChoiceClause(expected?: string | null) {
+  return expected === null ? isNull(sessions.pendingModelChoice)
+    : expected === undefined ? undefined : eq(sessions.pendingModelChoice, expected);
 }
 
-// This value and its matching predicate go into the same UPDATE as the runtime route.
+export function sessionChoicePredicate(sessionId: string, expected?: string | null) {
+  return and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), expectedChoiceClause(expected));
+}
+
+function stagedSessionChoicePredicate(sessionId: string, expected?: string | null) {
+  return and(eq(sessions.id, sessionId), inArray(sessions.status, ['active', 'archived']), expectedChoiceClause(expected));
+}
+
 export function landedModelChoice(commit: SessionModelChoiceCommit): string {
   const current = parseSessionModelChoice(commit.expected);
   assertModelChoiceCurrent(current !== null && current.choice.kind !== 'applied');
@@ -104,21 +107,32 @@ export async function finalizeAppliedSessionModelChoice(
   store: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'clear'>,
   sessionId: string,
   applyBinding: (binding: SessionModelChoiceCommit['binding']) => void,
+  knownChoice?: StoredSessionModelChoice,
 ): Promise<void> {
-  const record = await store.read(sessionId);
+  const record = knownChoice ?? await store.read(sessionId);
   if (record?.choice.kind !== 'applied') return;
   applyBinding(record.choice.binding);
-  await store.clear(sessionId, record.raw);
+  assertModelChoiceCurrent(await store.clear(sessionId, record.raw));
 }
 
 export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'>) {
+  const assertUpdated = async (sessionId: string, updated: boolean, landing: boolean) => {
+    if (updated) return;
+    const [row] = await db().drizzle.select({ status: sessions.status }).from(sessions)
+      .where(eq(sessions.id, sessionId)).limit(1);
+    if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', 'Task not found');
+    if (landing && row.status === 'archived') {
+      throwIpcError('PRECONDITION_FAILED', 'Restore the archived task before applying its model choice');
+    }
+    assertModelChoiceCurrent(false);
+  };
   return {
     async read(sessionId: string): Promise<StoredSessionModelChoice | null> {
       const [row] = await db().drizzle.select({ raw: sessions.pendingModelChoice }).from(sessions)
-        .where(sessionChoicePredicate(sessionId)).limit(1);
+        .where(stagedSessionChoicePredicate(sessionId)).limit(1);
       return parseSessionModelChoice(row?.raw ?? null);
     },
-    async write(sessionId: string, choice: SessionModelChoice, expected?: string) {
+    async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
       const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const raw = encode(intent ? { kind: 'manual', intent } : choice);
@@ -126,11 +140,11 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       let result: { changes: number };
       try {
         result = await db().drizzle.update(sessions).set({ pendingModelChoice: raw })
-          .where(sessionChoicePredicate(sessionId, expected)).run();
+          .where(stagedSessionChoicePredicate(sessionId, expected)).run();
       } finally {
         invalidateSessionGetFlight(sessionId);
       }
-      assertModelChoiceCurrent(result.changes === 1);
+      await assertUpdated(sessionId, result.changes === 1, false);
       return raw;
     },
     async commit(sessionId: string, commit: SessionModelChoiceCommit) {
@@ -142,14 +156,14 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       } finally {
         invalidateSessionGetFlight(sessionId);
       }
-      assertModelChoiceCurrent(result.changes === 1);
+      await assertUpdated(sessionId, result.changes === 1, true);
     },
     async clear(sessionId: string, expected: string): Promise<boolean> {
       invalidateSessionGetFlight(sessionId);
       let result: { changes: number };
       try {
         result = await db().drizzle.update(sessions).set({ pendingModelChoice: null })
-          .where(sessionChoicePredicate(sessionId, expected)).run();
+          .where(stagedSessionChoicePredicate(sessionId, expected)).run();
       } finally {
         invalidateSessionGetFlight(sessionId);
       }

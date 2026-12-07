@@ -1,20 +1,3 @@
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry and observable result: createHostDeviceLink + registerHostUsageAndPluginChannels
- *   over the loopback classic relay and real owner SQLite database; real DeviceLinkClient invokes
- *   usage, subscription-accounts, model-catalog, model-favorites, composer-list, plugins:list,
- *   and answer-plugin-call channels and observes wire payloads, pushes, validation errors, and
- *   coexistence plan A profile-hold refusals.
- * - Bug / rule basis: PR D (feat/host-usage-and-plugins), architecture-invariants §5,
- *   coexistence plan A (profileHold refuses writes while keeping read-only operations allowed),
- *   lifting Phase 1 usage push filtering, and PR #15677 (Desktop parity: restore quota only for a verified identity).
- * - Coverage gap: device-link.test.mjs previously verified only core session/worktree/pricing
- *   channels and asserted subscription-accounts/api-key:present returned CHANNEL_NOT_ALLOWED;
- *   the held-read regression tests matching, missing, and rotated pool identities.
- * - Minimal failing input: invoking any PR D channel without registration returns CHANNEL_NOT_ALLOWED;
- *   omitting refuseWhileHeld lets a write succeed while held; an unsigned quota row must not be restored.
- * - Tier: Host unit (node:test), file-level loopback relay and temp profile; 2.8s run in PR #15677.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -77,7 +60,7 @@ import {
   recordTurnSpend,
   recordXaiSubscriptionUsageSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.ts';
-import { activeOwnerScopeKey } from '../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, beginAppSessionBoundary } from '../../desktop/src/main/appSessionState.ts';
 import { bindUsageBroadcastPorts } from '../../desktop/src/main/usageBroadcastPorts.ts';
 import { setActiveLedgerCurrency } from '../../desktop/src/main/usage/ledgerCurrency.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
@@ -165,6 +148,7 @@ const enterpriseQuota = createHostEnterpriseQuotaReader({
 const answerCalls = [];
 const consumedResets = [];
 const catalogInvokes = [];
+let modelSourceRevoked = false;
 let relay;
 let host;
 let controller;
@@ -290,6 +274,7 @@ before(async () => {
     modelCatalog: {
       invoke: async (deviceId, channel, invokeArgs) => {
         catalogInvokes.push({ deviceId, channel, invokeArgs });
+        if (modelSourceRevoked) return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
         return { ok: true, result: [{ id: 'xd', name: 'Cindy AI', models: {} }] };
       },
     },
@@ -406,7 +391,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   assert.equal(claudeSub.ok, true, JSON.stringify(claudeSub));
   assert.equal(claudeSub.result.fiveHour.utilization, 31);
 
-  // Without a live reader, fresh: true (wire args[1] === true) must not pretend a stale cache is fresh.
   const claudeSubFresh = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
     args: ['anthropic', true],
@@ -418,7 +402,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   assert.equal(xaiSub.ok, true, JSON.stringify(xaiSub));
   assert.equal(xaiSub.result.planLabel, 'SuperGrok');
 
-  // Enterprise period quota (claude-code): finite snapshot, unlimited clear, invalidated clear.
   const orgFinite = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_ACCOUNT,
     args: ['claude-code', CLAUDE_QUOTA_STATE_READ],
@@ -437,7 +420,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   });
   assert.equal(orgInvalidated.ok, true, JSON.stringify(orgInvalidated));
   assert.deepEqual(orgInvalidated.result, { quotaState: 'unlimited' });
-  // Without capability flag, legacy callers receive null (never the quotaState object).
   const orgLegacyUnlimited = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_ACCOUNT,
     args: ['claude-code'],
@@ -449,7 +431,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   assert.equal(limits.ok, true, JSON.stringify(limits));
   assert.equal(limits.result.account.email, 'ow***@example.com');
   assert.ok(limits.result.resetOffer?.idempotencyKey);
-  // Host without CodexResetAutoUse executor omits autoUse rather than falsely claiming it is active.
   assert.equal(limits.result.autoUse, undefined);
 
   const badReset = await controller.invoke('host', {
@@ -474,7 +455,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   assert.equal(badAutoUse.ok, false);
   assert.match(badAutoUse.error.message, /\[INVALID_PARAMS\]/);
 
-  // Without an active CodexResetAutoUse executor on Host, auto-use writes must fail with UNSUPPORTED_CAPABILITY.
   const autoUse = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CODEX_RESET_AUTO_USE,
     args: [{ enabled: true }, 'acct-key'],
@@ -482,7 +462,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   assert.equal(autoUse.ok, false);
   assert.match(autoUse.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
 
-  // Pooled openai-account:<accountId> resolves against owner's OpenAI pool (never fails legacy validator).
   const pooledAccountId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
   await updatePool('openai', pool => ({
     ...pool,
@@ -507,7 +486,6 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   assert.equal(missingPooledLimits.ok, false);
   assert.match(missingPooledLimits.error.message, /\[PRECONDITION_FAILED\]/);
 
-  // Claude session route read + change push
   pushes.length = 0;
   recordClaudeSessionRoute('sess-route', 'gateway');
   const route = await controller.invoke('host', {
@@ -556,8 +534,24 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(sessionRead.result.state, 'bound');
   assert.equal(sessionRead.result.account.isDefault, true);
 
-  // Host does not dispatch native Claude/Codex tasks through multi-account pools yet, so
-  // pool-scheduling & login mutations must reject truthfully with UNSUPPORTED_CAPABILITY.
+  for (const request of [
+    { action: 'read', providerId: 'anthropic' },
+    { action: 'usage', providerId: 'anthropic' },
+    { action: 'session', providerId: 'anthropic', sessionId: 'sess-sub-1' },
+  ]) {
+    let release;
+    onBeforeAccountUsageQueryOneReturn = () => { release ??= beginAppSessionBoundary(); };
+    try {
+      const denied = await controller.invoke('host', { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [request] });
+      assert.ok(release, request.action);
+      assert.equal(denied.ok, false, request.action);
+      assert.match(denied.error.message, /\[PERMISSION_DENIED\]/, request.action);
+    } finally {
+      onBeforeAccountUsageQueryOneReturn = null;
+      release?.();
+    }
+  }
+
   const configureUnsupported = await controller.invoke('host', {
     channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
     args: [{ action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true }],
@@ -566,7 +560,6 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.match(configureUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
   assert.equal(readPool('anthropic')?.accounts.find(a => a.id === 'default')?.paused, false);
 
-  // Remote plugin engine login secrets are forbidden over device-link.
   const secretRejected = await controller.invoke('host', {
     channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
     args: [{
@@ -579,8 +572,6 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(secretRejected.ok, false);
   assert.match(secretRejected.error.message, /\[PERMISSION_DENIED\]/);
 
-  // Pool quota projects { claudeUsage } / { codexUsage } for the requested provider's own members,
-  // and omits schedulingVersion / returns null for scheduling & availability without runtime ports.
   const poolQuota = await controller.invoke('host', {
     channel: 'maker:subscription-pool:quota',
     args: ['anthropic'],
@@ -590,7 +581,6 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(poolQuota.result.schedulingVersion, undefined);
   assert.equal(poolQuota.result.usage?.claudeUsage?.fiveHour?.utilization, 31);
 
-  // Created provider pool projects its own member's codexUsage rather than default account's snapshot.
   const pooledAccountId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
   const createdOpenAi = await createSubscriptionProvider(
     'openai',
@@ -654,6 +644,17 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
   assert.equal(catalog.ok, true, JSON.stringify(catalog));
   assert.equal(catalog.result[0].id, 'xd');
   assert.equal(catalogInvokes.length, 1);
+  modelSourceRevoked = true;
+  try {
+    const denied = await controller.invoke('host', {
+      channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
+      args: [{ op: 'read', agentDeviceId: 'peer-mac', channel: 'maker:provider:list', args: [] }],
+    });
+    assert.equal(denied.ok, false);
+    assert.match(denied.error.message, /DEVICE_LINK_ACCESS_REVOKED.*model computer.*task computer/i);
+  } finally {
+    modelSourceRevoked = false;
+  }
 
   const badCatalog = await controller.invoke('host', {
     channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
@@ -662,7 +663,6 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
   assert.equal(badCatalog.ok, false);
   assert.match(badCatalog.error.message, /\[INVALID_PARAMS\]/);
 
-  // Model favorites CRUD + CAS + push
   const initialFavs = await controller.invoke('host', { channel: MODEL_FAVORITES_GET, args: [] });
   assert.deepEqual(initialFavs, { ok: true, result: [] });
 
@@ -688,7 +688,6 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
   assert.equal(updated.result[0].effort, 'low');
   assert.equal(updated.result[0].fast, true);
 
-  // Stale expected must fail CAS with PRECONDITION_FAILED.
   const stale = await controller.invoke('host', {
     channel: MODEL_FAVORITES_APPLY,
     args: [{ kind: 'remove', expected: added.result[0] }],
@@ -705,9 +704,6 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
 
 test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 work and validate inputs', async () => {
   const iconTag = composerIconRef(sampleGhost.iconDataUrl);
-  // Existing approved plugin parity (#11084): Desktop projection and Host remote composer list
-  // expose the same approved plugin; legacy callers receive inline iconDataUrl (no iconRef),
-  // cold modern callers receive iconRef + iconDataUrl, and warm modern callers omit known icons.
   const desktopEntries = projectGhostComposerEntries([sampleGhost], []);
   assert.equal(desktopEntries.length, 1);
   assert.equal(desktopEntries[0].manifest.id, 'art');
@@ -742,6 +738,15 @@ test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 
   assert.equal(composerList.result[0].iconRef, iconTag);
   assert.equal(composerList.result[0].iconDataUrl, undefined, 'known icon must be omitted');
   assert.equal(JSON.stringify(composerList.result).includes('private-plugin-dir'), false);
+
+  const omitIconsComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1, omitIcons: true }],
+  });
+  assert.equal(omitIconsComposerList.ok, true, JSON.stringify(omitIconsComposerList));
+  assert.equal(omitIconsComposerList.result[0].iconRef, iconTag);
+  assert.equal(omitIconsComposerList.result[0].iconDataUrl, undefined, 'omitIcons must skip inline icon');
+  assert.equal(omitIconsComposerList.result[0].manifest.tools?.length, 1);
 
   const badComposer = await controller.invoke('host', {
     channel: GHOST_COMPOSER_LIST_CHANNEL,
@@ -796,7 +801,6 @@ test('coexistence plan A: read-only channels stay allowed while held, codex-rate
 
   held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
   try {
-    // Read-only channels stay allowed while held.
     for (const request of [
       { channel: MAKER_INVOKE.USAGE_TODAY, args: ['claude-code'] },
       { channel: MAKER_INVOKE.USAGE_ACCOUNT, args: ['codex'] },
@@ -819,13 +823,10 @@ test('coexistence plan A: read-only channels stay allowed while held, codex-rate
       assert.equal(reply.ok, true, `${request.channel} must remain allowed while held: ${JSON.stringify(reply)}`);
     }
 
-    // P1 regression: maker:usage:codex-rate-limits while held must not issue RPCs or write SQLite,
-    // and enterprise quota must not trigger network fetches while held.
     assert.equal(codexRateLimitReads.length, readsBeforeHold, 'held codex-rate-limits must not issue app-server RPC');
     assert.equal(enterpriseQuotaFetches, fetchesBeforeHold, 'held enterprise quota must not trigger network fetch');
     assert.deepEqual(snapshotRows(), rowsBeforeHold, 'held codex-rate-limits must not write account_usage_snapshots');
 
-    // Write channels must be refused while held.
     for (const request of [
       { channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET, args: ['00000000-0000-4000-8000-000000000001'] },
       { channel: MAKER_INVOKE.USAGE_CODEX_RESET_AUTO_USE, args: [{ enabled: false }, 'key'] },
@@ -841,8 +842,6 @@ test('coexistence plan A: read-only channels stay allowed while held, codex-rate
     held = null;
   }
 
-  // Mid-flight hold regression: if Desktop acquires the profile hold during readRateLimits RPC,
-  // recordRateLimitSnapshot must recheck profileHold and write nothing to account_usage_snapshots.
   opened.db.prepare(`DELETE FROM account_usage_snapshots WHERE agent_kind IN ('codex', 'sub:openai:default')`).run();
   assert.deepEqual(snapshotRows(), []);
   onBeforeCodexRateLimitReturn = () => {
@@ -902,7 +901,6 @@ test('round-2 & round-5 regressions: disconnected scopes to built-in only, pool 
     updatedAt: Date.now(),
   });
 
-  // 1. P2: openai-account:<id> auth state & env both resolve the same pool member directory.
   const pooledState = await resolveHostPooledCodexAuthState(`openai-account:${pooledId}`);
   assert.equal(pooledState.authenticated, true, JSON.stringify(pooledState));
   assert.equal(pooledState.authSource, 'oauth');
@@ -911,7 +909,6 @@ test('round-2 & round-5 regressions: disconnected scopes to built-in only, pool 
   assert.equal(missingState.authenticated, false);
   assert.equal(missingState.errorReason, 'not_connected');
 
-  // 2. P2: pool.disconnected on built-in 'openai' must NOT hide independent created provider members.
   const createdRead = await controller.invoke('host', {
     channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
     args: [{ action: 'read', providerId: createdId }],
@@ -944,8 +941,6 @@ test('round-2 & round-5 regressions: disconnected scopes to built-in only, pool 
   assert.equal(createdQuota.result.pooled, true);
   assert.equal(createdQuota.result.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent, 19);
 
-  // 3. Round-5 P1: every pool-scheduling / login mutation rejects truthfully with UNSUPPORTED_CAPABILITY
-  //    and leaves the pool untouched until Host dispatches native tasks via account pools.
   for (const mutation of [
     { action: 'configure', providerId: createdId, accountId: pooledId, paused: true },
     { action: 'place', providerId: createdId, accountId: pooledId, target: 'openai' },
@@ -966,7 +961,6 @@ test('round-2 & round-5 regressions: disconnected scopes to built-in only, pool 
   assert.equal(readPool('openai')?.accounts.find(a => a.id === pooledId)?.paused, false);
   assert.equal(fs.existsSync(path.join(linkedDir, 'auth.json')), true, 'native login directory must be preserved');
 
-  // 4. P2: enterprise quota throttles repeated refreshes for 10s even after a failed initial fetch.
   let clock = 1_000_000;
   let failingAttempts = 0;
   const failingQuota = createHostEnterpriseQuotaReader({
@@ -1027,7 +1021,6 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
   });
   await writeAccountBindings(['native:sdk-secondary-1'], 'openai', secondaryId);
 
-  // 1. [P1] Legacy controller without scope sees pool-available quota (14%, not exhausted default 100%).
   const legacyPoolCodex = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_ACCOUNT,
     args: ['codex'],
@@ -1035,7 +1028,6 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
   assert.equal(legacyPoolCodex.ok, true, JSON.stringify(legacyPoolCodex));
   assert.equal(legacyPoolCodex.result.primary?.usedPercent, 14);
 
-  // Explicit default-subscription-account scope preserves single default-account read (95%).
   const explicitDefault = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_ACCOUNT,
     args: ['codex', 'openai', DEFAULT_ACCOUNT_USAGE_SCOPE],
@@ -1043,7 +1035,6 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
   assert.equal(explicitDefault.ok, true, JSON.stringify(explicitDefault));
   assert.equal(explicitDefault.result.primary?.usedPercent, 95);
 
-  // subscriptionSessionId resolves the bound secondary pooled account with nativeAccountPool: true.
   const sessionScoped = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_ACCOUNT,
     args: ['codex', 'openai', { subscriptionSessionId: 'sdk-secondary-1' }],
@@ -1065,7 +1056,6 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
     held = null;
   }
 
-  // 2. [P2] Pooled Codex reset redemption refreshes & persists buckets and emits resetAccountId.
   const pooledLimits = await readPooledLimits();
   assert.equal(pooledLimits.ok, true, JSON.stringify(pooledLimits));
   assert.ok(pooledLimits.result.resetOffer?.idempotencyKey);
@@ -1118,7 +1108,6 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
       && p.payload?.resetAccountId === secondaryId,
   ));
 
-  // Removing the bound secondary account from the pool makes subscriptionSessionId fail closed (null).
   await updatePool('openai', pool => ({
     ...pool,
     accounts: pool.accounts.filter(a => a.id !== secondaryId),
@@ -1132,9 +1121,6 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
 });
 
 test('issue #14821 profileHold regressions: held Claude account switch never leaks old snapshot, and mid-write hold aborts writeStoredAccountUsage', async () => {
-  // 1. Read under profileHold: Account A leaves cached snapshot -> Desktop takes hold & switches
-  // to Account B -> normal maker:usage:claude-subscription read returns null (never A's snapshot);
-  // after hold release, syncForCredentialChange runs and Account B's fresh snapshot is returned.
   let claudeLoggedIn = true;
   let claudeFp = 'fp-claude-a';
   let syncCalls = 0;
@@ -1171,7 +1157,6 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
   claudeSubscriptionReaderOverride = (providerId, options) => claudePort.readSnapshot(providerId, options);
   try {
     held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
-    // Same account while held still serves verified snapshot A.
     const sameAccountHeld = await controller.invoke('host', {
       channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
       args: [],
@@ -1179,7 +1164,6 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     assert.equal(sameAccountHeld.ok, true, JSON.stringify(sameAccountHeld));
     assert.equal(sameAccountHeld.result?.fiveHour?.utilization, 31);
 
-    // Desktop switches Claude account from A -> B while profile is held; SQLite still holds A.
     claudeFp = 'fp-claude-b';
     const switchedHeld = await controller.invoke('host', {
       channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
@@ -1189,7 +1173,6 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     assert.equal(switchedHeld.result, null, 'must never return Account A snapshot after switching to B while held');
     assert.equal(syncCalls, 0, 'must not sync/write while held');
 
-    // Desktop releases hold: next read flushes deferred invalidation and returns Account B.
     held = null;
     const afterRelease = await controller.invoke('host', {
       channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
@@ -1200,7 +1183,6 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     assert.equal(afterRelease.result?.fiveHour?.utilization, 77);
     assert.equal(afterRelease.result?.accountFingerprint, 'fp-claude-b');
 
-    // Disconnecting Claude during hold also fails closed (null).
     held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
     claudeLoggedIn = false;
     const loggedOutHeld = await controller.invoke('host', {
@@ -1214,9 +1196,6 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     held = null;
   }
 
-  // 2. Write under profileHold: during pooled Codex reset post-redemption persistence, Desktop
-  // acquires profileHold AFTER writeStoredAccountUsage's SELECT and BEFORE its DB write.
-  // The snapshot row must stay unchanged and no SUBSCRIPTION_ACCOUNTS_CHANGED push may fire.
   const midWriteAcctId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000033`;
   await updatePool('openai', pool => ({
     ...pool,
@@ -1295,7 +1274,6 @@ test('round-4 regressions: codexResetProviderId preserves legacy connection IDs,
   const legacyAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000020`;
   const nativeAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000021`;
 
-  // 1. [P2] codexResetProviderId maps migrated legacy members to their original legacy provider ID.
   await updatePool('openai', () => ({
     strategy: 'order',
     disconnected: false,
@@ -1316,7 +1294,6 @@ test('round-4 regressions: codexResetProviderId preserves legacy connection IDs,
   assert.equal(resetIds[legacyAcctId], 'openai-legacy-1');
   assert.equal(resetIds[nativeAcctId], `openai-account:${nativeAcctId}`);
 
-  // 2. [P1] Mid-flight profileHold during async readAccountIdentity aborts BEFORE consumeResetCredit.
   const offerForHold = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
     args: ['openai-legacy-1'],
@@ -1327,7 +1304,6 @@ test('round-4 regressions: codexResetProviderId preserves legacy connection IDs,
   let identityCalls = 0;
   onReadCodexAccountIdentity = async () => {
     identityCalls += 1;
-    // Trigger profileHold during the service.consume internal identity read (2nd readAccountIdentity).
     if (identityCalls === 2) {
       held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
     }
@@ -1345,7 +1321,6 @@ test('round-4 regressions: codexResetProviderId preserves legacy connection IDs,
     held = null;
   }
 
-  // 3. [P1] Mid-flight controller revocation during async readAccountIdentity aborts BEFORE consumeResetCredit.
   const offerForRevoke = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
     args: ['openai-legacy-1'],

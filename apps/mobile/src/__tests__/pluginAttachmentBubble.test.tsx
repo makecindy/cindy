@@ -6,8 +6,10 @@ import { describe, expect, it, vi } from 'vitest';
 const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
-// Keep site-video's native surface out of this Node message-rendering test.
-// Window geometry is a native boundary; preview placement has its own production-hook suite.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
@@ -17,20 +19,15 @@ vi.mock('@/platform/gestureHandler', () => {
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
 });
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
-// Card previews are covered separately; retain this suite's attachment/message rendering assertions.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
-// Model selection has its own card regression; keep native catalogs out of this message test.
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
-// Explanation sheet behavior is covered separately; this suite checks message warnings.
 vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null, NoticeExplainSheet: () => null }));
 
-// Keep the production list, bubble gate, invocation header, and message model.
-// Only native surfaces and unrelated heavy viewers are replaced for Node rendering.
 vi.mock('react-native', async () => {
   const React = await import('react');
   const window = { width: 402, height: 874, scale: 3, fontScale: 1 };
@@ -114,9 +111,6 @@ import { companionConversationItems, companionProcessItems } from '@/session/com
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
 
-// #14908, unit: run the production normalizer/model/renderer with a root-only
-// history anchor. Previous content tests already knew each card ID and missed
-// the child mount. Discovery/data lifecycle are covered by usePluginResultCard.
 it.each([false, true])('renders discovered action results once (child already anchored=%s)', anchored => {
   cardHarness.read.mockImplementation((...args: unknown[]) => args[2] === 'card-root'
     ? { blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'Parent card' }], spawnCallIds: ['card-root::sp1'] }
@@ -143,9 +137,6 @@ function render(companion = false, settled = false, withCall = true, kind: 'file
   return renderToStaticMarkup(<MessageRenderer items={items} isSessionStreaming companion={companion} />);
 }
 
-// Unit regression, 2026-11-07: real normalizer/model/renderer; a plugin call
-// must not create a header or an empty user bubble around attachment-only input.
-// Existing expectations incorrectly required the whole-turn calling label.
 describe('attachment-only user plugin bubble', () => {
   it.each(['file', 'image'] as const)('does not turn a %s-only user message into a plugin execution bubble', (kind) => {
     for (const settled of [false, true]) {
@@ -164,8 +155,6 @@ describe('attachment-only user plugin bubble', () => {
 });
 
 describe('partner work feedback', () => {
-  // unit regression: run the real normalizer, message model, and renderer. The existing
-  // failed-reply test checked the notice text but not the stray copy/reply/more bar.
   it.each([false, true])('keeps error notices action-free without hiding ordinary messages (companion=%s)', (companion) => {
     const host = document.createElement('div');
     const errorItems = buildMobileMessageRenderItems([
@@ -224,9 +213,6 @@ describe('partner work feedback', () => {
     expect(completed).toContain('message.workGroupToggle');
   });
 
-  // Row-storm regression (Android: each teammate step re-rendered every visible row). LegendList
-  // re-runs renderItem for all visible rows when extraData changes, so a new progress label must
-  // update the running row without a new extraData. Minimal failure: label A -> B. Tier: unit/jsdom.
   it('updates the live work title without invalidating every row', () => {
     const messages = [msg('u', 'user', 'Remember this'), msg('c', 'tool_use', {
       toolName: 'bot_memory', toolUseId: 'c', input: { action: 'write' },
@@ -251,9 +237,6 @@ describe('partner work feedback', () => {
 });
 
 describe('settled Markdown body reuse', () => {
-  // Reopen/scroll regression (Android: ~108 full parses per 30 s for 371 messages). Production rows
-  // remount on every task reopen; a settled body must reuse its parse, a streaming one must not be
-  // kept. Minimal failure: mount the same settled reply twice. Tier: unit/jsdom.
   it('parses a settled reply once across remounts and does not keep streaming text', async () => {
     const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
     const metrics = await import('@/session/mobileMarkdownRenderMetrics');
@@ -279,8 +262,6 @@ describe('settled Markdown body reuse', () => {
 });
 
 describe('running work group expansion', () => {
-  // Missing preview regression: actual MessageRenderer must expose raw/old-Host
-  // activity while folded, not just Host-projected lines. Native views are adapters.
   it('shows the latest thinking without Host lines in ordinary and companion tasks', () => {
     const messages = [msg('u', 'user', 'Check this'), ...Array.from({ length: 6 }, (_, n) =>
       msg(`thought-${n}`, 'thinking', { text: `Thinking step ${n}`, durationMs: 1 }))];
@@ -300,7 +281,6 @@ describe('running work group expansion', () => {
       .map(item => ({ ...item, deferred: { owner: {}, key: item.key, expanded: false,
         loading: false, failed: false, lines, setVisible, toggle() {}, retry() {} } }));
     const html = renderClient(<MessageRenderer items={companionConversationItems(items)} companion isSessionStreaming />);
-    // The controller, not this regrouped row, decides from the Host lines whether a tail is read.
     expect(setVisible).toHaveBeenCalledWith(false, true);
     expect(html.includes('Cached thinking')).toBe(lines === undefined);
   });
@@ -334,12 +314,6 @@ describe('running work group expansion', () => {
     expect(loaded).toContain('pnpm test');
   });
 
-  // P4-2, unit: production normalizer/model/renderer. Before, a running turn listed every
-  // finished group and its narration, and the current group drew a second Working header.
-  // Minimal failing input: finished group -> narration -> running group.
-  // The opened fold starts with the step counts that name the ticks (rhythm redesign): before,
-  // nothing on the phone said what a tick height stood for. Same minimal input: the failed
-  // build and the running test are two "acting" steps, one of them failed.
   it('folds finished phases under one header with a rhythm bar and a headless current group', async () => {
     const { i18n } = await import('@/i18n');
     const messages = [msg('u', 'user', 'Fix the build'),
@@ -358,7 +332,6 @@ describe('running work group expansion', () => {
     expect(folded).not.toContain('message.workOverview');
     viewportHarness.expanded = true;
     try {
-      // Opened: both inner groups keep their own headers inside the summary.
       const opened = renderClient(<MessageRenderer items={items} isSessionStreaming />);
       expect(toggles(opened)).toBe(3);
       const overview = opened.slice(opened.indexOf('message.workOverview'));
@@ -459,9 +432,6 @@ describe('partner conversation presentation', () => {
     for (const element of cases) expect(renderClient(element)).not.toContain('companion.taskResult');
   });
 
-  // #8864 regression: one user -> process -> final reply looked like two replies.
-  // Production projection + renderer, unit tier: the entire turn owns one portrait,
-  // including expanded details. The old test explicitly required the duplicate.
   it('shares one portrait between the process and final reply, including expanded details', () => {
     const items = companionConversationItems(buildMobileMessageRenderItems([
       msg('u', 'user', 'Check it'),
@@ -482,8 +452,6 @@ describe('partner conversation presentation', () => {
     }
   });
 
-  // Same production entry as above: seals must reset the portrait even when a
-  // proactive turn has no new user message; a reply-only turn still has a face.
   it.each([true, false])('retains one portrait for each subsequent turn (user boundary=%s)', userBoundary => {
     const items = companionConversationItems(buildMobileMessageRenderItems([
       msg('u', 'user', 'First request'),
@@ -502,10 +470,6 @@ describe('partner conversation presentation', () => {
       row.querySelectorAll('[data-testid="partner-portrait"]').length)).toEqual([0, 0, 1]);
   });
 
-  // PR #8864: an Agent's nested tool work must not inherit the main partner's
-  // portrait. Existing process expansion coverage did not cross SubagentCard.
-  // Production projection + renderer, unit tier; Agent -> tool -> child answer
-  // is the smallest input that exposes the extra process portrait.
   it('keeps the main partner portrait out of expanded subagent work', () => {
     const items = companionConversationItems(buildMobileMessageRenderItems([
       msg('u', 'user', 'Research it'),
@@ -564,7 +528,6 @@ describe('partner conversation presentation', () => {
     const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: false });
     const portrait = <i data-testid="partner-portrait" />;
     const html = renderClient(<MessageRenderer items={items} companion companionAvatar={portrait} />);
-    // 09:00 opens a group, 09:01 joins it, 09:10 opens the next one.
     expect(html.match(/companion\.timeGroup/g)).toHaveLength(2);
     expect(html.match(/companion\.replyRow/g)).toHaveLength(1);
     expect(html.match(/partner-portrait/g)).toHaveLength(1);
@@ -574,9 +537,6 @@ describe('partner conversation presentation', () => {
   });
 });
 
-// Regression (#8379 review): LegendList redraws a kept row only when its item or `extraData` changes.
-// Cross-row companion state (which reply is the last for its message, five-minute stamps) must
-// therefore reach `extraData`, now that the plugin-work map no longer changes on every flush.
 it.each([
   ['a later reply to the same message moves the reply target', (messages: RemoteMessage[]) => [...messages,
     msg('a2', 'assistant', 'Also', { createdAt: '2026-01-01T09:02:00Z', agentMeta: { replyToClientId: 'u1' } })]],
@@ -600,8 +560,6 @@ it.each([
   act(() => root.unmount());
 });
 
-// Regression (#8379 review): copy text is memoized per row, but its attachment prefix is localized.
-// A kept row must copy in the language the UI shows now, not the one it first rendered in.
 it('copies a kept row with the attachment prefix of the current UI language', async () => {
   const [{ createRoot }, { i18n }, { copyMessageText }] = await Promise.all([
     import('react-dom/client'), import('@/i18n'), import('@/session/messageActions')]);
@@ -613,7 +571,6 @@ it('copies a kept row with the attachment prefix of the current UI language', as
   const items = buildMobileMessageRenderItems([msg('u', 'user', JSON.stringify({
     text: 'Look', files: [{ name: 'sample.txt', path: '/tmp/sample.txt' }] }))], { isSessionStreaming: false });
   const copy = async () => {
-    // The copy control is labelled by its state (Copy / Copied / Failed) in the current language.
     const labels = ['copyStateCopy', 'copyStateCopied', 'copyStateFailed'].map((key) => i18n.t(`message.renderer.${key}`));
     const button = [...host.querySelectorAll('[aria-label]')].find((node) => labels.includes(node.getAttribute('aria-label') ?? ''));
     expect(button).toBeTruthy();
@@ -761,8 +718,6 @@ it.each([
   }
 });
 
-// Unit regression #14561: mount once, deactivate and reactivate the same
-// LegendList. Remount-based tests cannot exercise this native viewport path.
 it.each([
   'newer', 'unchanged', 'focused', 'before leaving', 'switch task', 'switch device', 'cached entry', 'user took over',
   'native scroll', 'layout scroll', 'initial seek', 'raw refocus',
@@ -812,7 +767,6 @@ it.each([
       nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
     }));
     if (nativeScroll) {
-      // A controller changes the native offset without any touch or drag callbacks.
       const scroll = (y: number, height = 1600) => viewportHarness.list.onScroll({
         nativeEvent: { contentSize: { height }, layoutMeasurement: { height: 400 }, contentOffset: { y } },
       });
@@ -827,7 +781,6 @@ it.each([
       expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
     }
     if (rawRefocus) {
-      // On refocus the retained list can still see the first route's props.
       detailGeneration += 1;
       await render(true, items, undefined, firstVisitFresh);
       expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
@@ -886,7 +839,6 @@ describe('companion native read position', () => {
       expect(acknowledge).not.toHaveBeenCalled();
       await act(async () => { visible(); scroll(0); });
       expect(acknowledge).not.toHaveBeenCalled();
-      // Even the native opacity fallback completing is not proof of reaching the tail.
       await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
       await act(async () => { await vi.advanceTimersByTimeAsync(32); });
       expect(acknowledge).not.toHaveBeenCalled();
@@ -902,7 +854,6 @@ describe('companion native read position', () => {
       const rendersBeforeVisibility = viewportHarness.renders;
       await act(async () => visible());
       expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
-      // A receipt must not broadcast visible keys and rerender the mounted message window.
       expect(viewportHarness.renders).toBe(rendersBeforeVisibility);
       acknowledge.mockClear();
       await act(async () => root.render(<MessageRenderer items={items} companion scrollResetKey="another-chat"
@@ -927,5 +878,4 @@ describe('companion native read position', () => {
 
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
-// Native blur rendering is outside the attachment layout contract.
 vi.mock('expo-blur', () => ({ BlurView: () => null }));

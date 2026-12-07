@@ -1,16 +1,3 @@
-/**
- * ACP Form Elicitation (`elicitation/create`) ↔ Cindy `ask_user_question`.
- *
- * Translates an ACP agent's JSON Schema form into Cindy's native question card
- * (`AskUserQuestionItem[]`) and encodes the user's answer back into an ACP
- * `ElicitationResult` (`accept` / `decline` / `cancel`).
- *
- * When a choice field `k` is accompanied by an optional plain-string write-in
- * field `${k}_other` (as Antigravity's `ask_question` bridge emits), the pair
- * is collapsed into a single Cindy question with choices plus Cindy's built-in
- * custom-answer box, instead of splitting one question into two wizard steps.
- */
-
 import type { AskUserQuestionItem, InteractionDecision } from '../../types/events.js';
 import {
   asNonEmptyString,
@@ -21,9 +8,7 @@ import {
 } from './protocol.js';
 
 export interface AcpElicitationChoice {
-  /** Wire value returned in `content[field.id]` (schema `const` or `enum` value). */
   value: string;
-  /** Human-readable option label shown in Cindy's question card. */
   label: string;
   description?: string;
 }
@@ -35,7 +20,6 @@ export type AcpElicitationField =
       questionText: string;
       required: boolean;
       options: AcpElicitationChoice[];
-      /** Companion optional free-form string key (e.g. `q1_other`) folded into this question. */
       writeInKey?: string;
     }
   | {
@@ -124,7 +108,6 @@ function normalizeEnumChoices(rawEnum: readonly unknown[], rawNames?: unknown): 
   return deduplicateLabels(raw);
 }
 
-/** Ensures option labels within a question are unique so label → wire value stays unambiguous. */
 function deduplicateLabels(choices: AcpElicitationChoice[]): AcpElicitationChoice[] {
   const counts = new Map<string, number>();
   for (const choice of choices) counts.set(choice.label, (counts.get(choice.label) ?? 0) + 1);
@@ -177,12 +160,6 @@ function formatQuestionText(
   };
 }
 
-/**
- * Parses an ACP `elicitation/create` params object into Cindy's question-card form.
- * Returns `null` when the request is not a supported form elicitation (e.g. `mode: 'url'`,
- * secret/password fields, or unsupported nested schemas), allowing the caller to reject cleanly
- * so the agent can fall back.
- */
 export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm | null {
   const mode = asNonEmptyString(params.mode);
   if (mode !== undefined && mode !== 'form') return null;
@@ -199,10 +176,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
   );
   const message = asNonEmptyString(params.message)?.trim();
 
-  // First pass: detect companion `*_other` write-in fields paired with optional choice fields.
-  // Never fold a required choice field with an optional `*_other`: custom-only text would omit
-  // the required choice key and violate the schema.
-  const writeInOwners = new Map<string, string>(); // selectKey -> writeInKey
+  const writeInOwners = new Map<string, string>();
   const absorbedWriteIns = new Set<string>();
   for (const key of keys) {
     if (required.has(key)) continue;
@@ -271,8 +245,6 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
         ...(maxItems !== undefined ? { maxItems } : {}),
         ...(writeInKey ? { writeInKey } : {}),
       });
-      // Do not attach `answerConstraints.choices` on multiSelect: Cindy validates
-      // `choices.includes(answer)` against the JSON-encoded array string.
       questions.push({
         id,
         ...(header ? { header } : {}),
@@ -309,7 +281,6 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
             ...(choice.description ? { description: choice.description } : {}),
           })),
           multiSelect: false,
-          // Keep Cindy's custom-answer box open when a companion write-in key exists.
           ...(writeInKey
             ? (isRequired ? { answerConstraints: { required: true } } : {})
             : { answerConstraints: { required: isRequired, choices: choices.map((c) => c.label) } }),
@@ -384,13 +355,11 @@ function parseMultiAnswerParts(answer: string): string[] {
         return parsed.map((item) => item.trim()).filter(Boolean);
       }
     } catch {
-      // Fall through and treat as a single free-form answer.
     }
   }
   return [trimmed];
 }
 
-/** Maps Cindy's `InteractionDecision` back to an ACP `ElicitationResult`. */
 export function encodeAcpElicitationResponse(
   form: AcpElicitationForm,
   decision: InteractionDecision,

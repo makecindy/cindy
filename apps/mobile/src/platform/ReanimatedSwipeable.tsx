@@ -1,9 +1,3 @@
-// Local ReanimatedSwipeable built on public RNGH v3 hooks (`usePanGesture` /
-// `useTapGesture` / `GestureDetector`). Adapted from react-native-gesture-handler
-// 3.3.0 (Software Mansion, MIT license) so full-swipe thresholds and release
-// exits (`hold` / `slideOut` / `close`) execute synchronously on the UI thread
-// inside `handleRelease`, before any snap-back spring can shrink
-// `appliedTranslation` or reverse row motion.
 import React, {
   type ForwardedRef,
   useCallback,
@@ -82,10 +76,6 @@ export type SwipeableProps = Omit<
   onSwipeableClose?: (
     direction: SwipeDirection.LEFT | SwipeDirection.RIGHT
   ) => void;
-  /**
-   * Called when an action panel starts animating open. `releaseTranslation` is
-   * the exact UI-thread offset at release before the snap spring runs.
-   */
   onSwipeableWillOpen?: (
     direction: SwipeDirection.LEFT | SwipeDirection.RIGHT,
     releaseTranslation?: number
@@ -99,40 +89,14 @@ export type SwipeableProps = Omit<
   onSwipeableCloseStartDrag?: (
     direction: SwipeDirection.LEFT | SwipeDirection.RIGHT
   ) => void;
-  /**
-   * Positive travel distance (in pt) at which releasing a left swipe commits a
-   * full swipe synchronously on the UI thread.
-   */
   fullSwipeLeftThreshold?: number;
-  /**
-   * Positive travel distance (in pt) at which releasing a right swipe commits a
-   * full swipe synchronously on the UI thread.
-   */
   fullSwipeRightThreshold?: number;
-  /** How the row animates immediately on the UI thread after a full left swipe. */
   fullSwipeLeftExit?: FullSwipeExitMode;
-  /** How the row animates immediately on the UI thread after a full right swipe. */
   fullSwipeRightExit?: FullSwipeExitMode;
-  /** Duration (ms) for the `slideOut` off-screen exit animation. Defaults to 180. */
   fullSwipeExitDuration?: number;
-  /** Extra overhang (pt) past the row width for `slideOut`. Defaults to 12. */
   fullSwipeExitOverhang?: number;
-  /**
-   * Pullback distance (pt) below the full-swipe threshold required to disarm
-   * once armed. Defaults to 12 so minor fingertip roll-off on lift never
-   * cancels an armed release while pulling back past the band disarms cleanly.
-   */
   fullSwipeDisarmHysteresis?: number;
-  /**
-   * Optional shared value flipped to `true` synchronously on the UI thread when
-   * a `hold` or `slideOut` full swipe commits, and cleared on `close` /
-   * `openLeft` / `openRight` / `reset`.
-   */
   fullSwipeCommitted?: SharedValue<boolean>;
-  /**
-   * Called on JS once the UI thread commits a full swipe (no snap-back spring
-   * runs, and `onSwipeableWillOpen` is not fired for that release).
-   */
   onSwipeableFullSwipe?: (
     direction: SwipeDirection.LEFT | SwipeDirection.RIGHT
   ) => void;
@@ -194,8 +158,6 @@ function useEventCallback<Args extends unknown[]>(
     callbackRef.current?.(...args);
   }, []);
 
-  // Keep a stable wrapper only while a user callback exists so truthiness
-  // checks can still skip `scheduleOnRN` when the prop is absent.
   return callback ? stableCallback : undefined;
 }
 
@@ -275,8 +237,6 @@ const ReanimatedSwipeable = (props: SwipeableProps) => {
   const hasRightActions = useSharedValue<boolean>(hasRight);
   const hasLeftActions = useSharedValue<boolean>(hasLeft);
 
-  // Mirror dynamic full-swipe config into SharedValues so layout/rotation never
-  // rebuilds the pan gesture config or triggers render-phase writes.
   const fullSwipeLeftThresholdSV = useSharedValue<number>(leftThresholdTarget);
   const fullSwipeRightThresholdSV = useSharedValue<number>(rightThresholdTarget);
   const fullSwipeLeftExitModeSV = useSharedValue<number>(leftExitModeTarget);
@@ -798,9 +758,6 @@ const ReanimatedSwipeable = (props: SwipeableProps) => {
 
   const handleActivate = useCallback(() => {
     'worklet';
-    // Ignore subsequent pan nudges while a committed `hold`/`slideOut` row is
-    // settling so touching the held row can never clear `fullSwipeCommitted` or
-    // fire `onSwipeableFullSwipe` a second time.
     if (fullSwipeLocked.value || fullSwipeCommitted?.value) {
       panIgnoredWhileCommitted.value = true;
       return;
@@ -850,7 +807,6 @@ const ReanimatedSwipeable = (props: SwipeableProps) => {
       }
       const { velocityX, canceled } = event;
       userDrag.value = event.translationX;
-      // Include final finger-lift travel that may not have arrived in onUpdate.
       updateAnimatedEvent();
       const releaseOffset = appliedTranslation.value;
       const leftArmed = leftFullSwipeArmed.value;

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Reproducible resize of the original artwork; only these previews enter the renderer bundle.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";

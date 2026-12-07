@@ -1,4 +1,45 @@
+import { extractIpcError } from '@/utils/ipcError';
+
 const key = (name: string) => `bots.groupChat.server.${name}`;
+
+const NON_RETRYABLE_CHAT_AUTH_ERROR_CODES = new Set([
+  'AUTH_REQUIRED',
+  'ACCOUNT_REAUTH_REQUIRED',
+  'PERMISSION_DENIED',
+  'FORBIDDEN',
+  'INVALID_TOKEN',
+  'TOKEN_EXPIRED',
+]);
+
+export function isNonRetryableChatAuthErrorCode(code: string | undefined | null): boolean {
+  return typeof code === 'string' && NON_RETRYABLE_CHAT_AUTH_ERROR_CODES.has(code);
+}
+
+export function isRecoverableOnAuthStateChange(code: string | undefined | null): boolean {
+  return code === 'AUTH_REQUIRED' || code === 'ACCOUNT_REAUTH_REQUIRED' || code === 'INVALID_TOKEN' || code === 'TOKEN_EXPIRED';
+}
+
+export function nonRetryableChatAuthErrorCode(error: unknown): string | undefined {
+  const ipcCode = extractIpcError(error)?.code;
+  if (isNonRetryableChatAuthErrorCode(ipcCode)) return ipcCode;
+  const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  if (typeof rawCode === 'string' && isNonRetryableChatAuthErrorCode(rawCode)) return rawCode;
+  if (error instanceof Error && isNonRetryableChatAuthErrorCode(error.message)) return error.message;
+  return undefined;
+}
+
+export function isSameOwnerAuthenticatedState(
+  state: { isAuthenticated?: unknown; dataOwnerId?: unknown; ownerGeneration?: unknown } | null | undefined,
+  owner: { readonly dataOwnerId: string | null; readonly generation: number },
+): boolean {
+  if (!state || state.isAuthenticated !== true || state.dataOwnerId === null) return false;
+  if (owner && typeof owner === 'object') {
+    if (owner.dataOwnerId === null) return false;
+    if (state.dataOwnerId !== undefined && state.dataOwnerId !== owner.dataOwnerId) return false;
+    if (state.ownerGeneration !== undefined && state.ownerGeneration !== owner.generation) return false;
+  }
+  return true;
+}
 
 export function chatErrorKey(code: string) {
   if (code === 'INVITE_REVOKE_UNSUPPORTED') return key('revokeUnsupported');

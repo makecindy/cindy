@@ -7,14 +7,12 @@ import {
 } from '../shared/pngClipboard.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 
-/** Native clipboard dependencies keep validation testable without Electron. */
 interface PngClipboardDependencies {
   assertTrustedSender: (event: IpcMainInvokeEvent) => void;
   decode: (bytes: Buffer) => NativeImage;
   write: (data: { image: NativeImage; text?: string }) => void;
 }
 
-/** Validate before decoding; a small PNG must not allocate an unbounded bitmap. */
 export function copyPngToClipboard(
   event: IpcMainInvokeEvent,
   input: unknown,
@@ -45,7 +43,6 @@ export function copyPngToClipboard(
   }
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
-  // Export uses a 4096² pixel budget; leave room for integer canvas rounding.
   if (
     !width ||
     !height ||
@@ -67,7 +64,6 @@ export function copyPngToClipboard(
     throwIpcError('INVALID_PARAMS', 'Unexpected clipboard PNG dimensions');
   }
   try {
-    // One write preserves image + source text together, without a focus check.
     deps.write({ image, ...(plainText ? { text: plainText } : {}) });
   } catch {
     throwIpcError('INTERNAL', 'Unable to write PNG to clipboard');
