@@ -19279,6 +19279,14 @@
       "closeFailed": "Gagal menutup obrolan samping. Coba lagi nanti."
     },
     "botStartedTasks": {
+      "route": {
+        "request": "Hanya untuk tugas ini",
+        "localDefault": "Default tugas lokal",
+        "companionChat": "Model obrolan buddy",
+        "existingTask": "Model tugas yang sudah ada",
+        "defaultUnavailable": "Tugas tidak dimulai. Model default lokal tidak tersedia. Pilih model lain di Pengaturan → Model buddy.",
+        "requestUnavailable": "Tugas tidak dimulai. Model atau rute yang diminta tidak tersedia. Periksa pilihan atau pilih yang lain."
+      },
       "started": "Tugas yang dimulai",
       "handedTo": "Tugas yang diserahkan",
       "open": "Buka tugas “{{title}}”",
@@ -26582,6 +26590,13 @@
     "kinds": {
       "byModel": "Model cerdas",
       "byProvider": "Penyedia cerdas"
+    },
+    "companionTaskModel": {
+      "title": "Model default untuk tugas baru",
+      "description": "Digunakan saat buddy membuka tugas terpisah di komputer ini tanpa menentukan model. Obrolan buddy dan tugas yang sudah ada tidak berubah.",
+      "followChat": "Gunakan model obrolan masing-masing buddy",
+      "loadFailed": "Model tugas lokal tidak dapat dimuat. Buka kembali pengaturan.",
+      "saveFailed": "Model default tugas lokal tidak tersimpan. Coba lagi."
     },
     "buddies": {
       "title": "Model buddy",

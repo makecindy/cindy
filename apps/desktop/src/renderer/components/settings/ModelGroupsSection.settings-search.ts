@@ -60,6 +60,17 @@ export const modelGroupsSettings = defineSettings({
     keywordKeys: ['modelGroups.buddies.defaultLabel', 'modelGroups.buddies.ownTitle', 'modelGroups.buddies.otherComputers'],
     aliases: ['伙伴模型', '伙伴默认模型', '伙伴的模型', 'buddy model', 'buddies', 'companion model', 'default buddy model'],
   },
+  companionTaskModel: {
+    id: 'modelGroups.companionTaskModel',
+    tab: 'model-groups',
+    targetId: 'settings-companion-task-model',
+    fallbackTargetId: 'settings-model-groups-buddies',
+    titleKey: 'modelGroups.companionTaskModel.title',
+    descriptionKey: 'modelGroups.companionTaskModel.description',
+    sectionKey: 'modelGroups.buddies.title',
+    isVisible: ({ hostClientMode }) => !hostClientMode,
+    aliases: ['任务模型', '伙伴派单', 'task model', 'companion dispatch'],
+  },
 });
 
 export default {

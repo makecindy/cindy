@@ -1,5 +1,6 @@
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
-import { BotStartedTasksFooter, type BotStartedTask } from './BotStartedTasks';
+import { BotStartedTasksFooter } from './BotStartedTasks';
+import type { BotStartedTask } from '../../../shared/companionTaskDispatch';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';

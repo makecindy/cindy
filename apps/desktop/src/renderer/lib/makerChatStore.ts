@@ -1,4 +1,5 @@
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
+import type { BotStartedTask } from '../../shared/companionTaskDispatch';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -547,7 +548,7 @@ export interface ChatMessage {
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
   botTaskResults?: import('@cindy/maker-shared/botCollaboration').BotCollaborationMeta[];
   /** Teammate chat, display only: the tasks this reply's turn started or handed work to (BotStartedTasks). */
-  botStartedTasks?: { sessionId: string; title: string | null; created: boolean }[];
+  botStartedTasks?: BotStartedTask[];
   clientId: string;
   /** Server message id when this row came from history; used as a pagination cursor. */
   id?: string;

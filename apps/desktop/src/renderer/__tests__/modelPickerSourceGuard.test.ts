@@ -14,6 +14,7 @@ const LOCAL_ONLY_ENTRIES: Record<string, string[]> = {
   // 只有快问快答、不能建任务的插件仍只限本机；能建任务的插件与普通任务一样列远程来源。
   'cindy-brain/PluginTaskPrefs.tsx': ['one-shot-local-request'],
   'components/settings/SubagentModelSection.tsx': ['subagent-in-parent-task'],
+  'components/settings/CompanionTaskModelSetting.tsx': ['companion-task-on-this-computer'],
 };
 
 function sourceFiles(dir: string): string[] {
@@ -34,7 +35,7 @@ describe('模型选择器的来源声明', () => {
     const found: Record<string, string[]> = {};
     for (const { file, text } of sources) {
       if (file === 'components/new-chat/ModelSelector.tsx') continue;
-      const reasons = [...text.matchAll(/['"](subagent-in-parent-task|one-shot-local-request)['"]/g)]
+      const reasons = [...text.matchAll(/['"](subagent-in-parent-task|one-shot-local-request|companion-task-on-this-computer)['"]/g)]
         .map((match) => match[1]);
       if (/localOnlyReason/.test(text)) found[file] = [...new Set(reasons)];
     }
@@ -59,6 +60,7 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   'components/chat/ForkTargetPicker.tsx': ['task-config'],
   'components/chat/GhostCardModelSelect.tsx': ['one-shot'],
   'components/new-chat/ChatInput.tsx': ['chat'],
+  'components/settings/CompanionTaskModelSetting.tsx': ['task-config'],
   'components/settings/HookWorkspacePrefsEditor.tsx': ['im-config'],
   'components/settings/ImChatSettingsSection.tsx': ['im-config'],
   'components/settings/ImDefaultSettingsSection.tsx': ['im-config'],

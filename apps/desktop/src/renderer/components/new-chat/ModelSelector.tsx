@@ -829,6 +829,7 @@ export type ModelSelectorPurpose =
  */
 export type ModelSelectorLocalOnlyReason =
   | 'subagent-in-parent-task'
+  | 'companion-task-on-this-computer'
   | 'one-shot-local-request';
 
 /**

@@ -277,6 +277,7 @@ import type {
   SubagentModelSettingsState,
   SubagentModelSettingsWriteResult,
 } from '../shared/subagentModelSettings';
+import type { CompanionTaskModel } from '../shared/companionTaskModelSettings';
 import type {
   AuxiliaryModelSettingsPatch,
   AuxiliaryModelSettingsState,
@@ -9194,6 +9195,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:subagent-model-settings:set', patch),
     subagentModelSettingsReset: (): Promise<SubagentModelSettingsWriteResult> =>
       ipcRenderer.invoke('maker:subagent-model-settings:reset'),
+
+    companionTaskModelGet: (): Promise<CompanionTaskModel | null> =>
+      ipcRenderer.invoke('maker:companion-task-model:get'),
+    companionTaskModelSet: (route: CompanionTaskModel | null, owner: { dataOwnerId: string | null; ownerGeneration: number }): Promise<CompanionTaskModel | null> =>
+      ipcRenderer.invoke('maker:companion-task-model:set', route, owner),
 
     /** Global exact-model choices for task naming and composer recommendations. */
     auxiliaryModelSettingsGet: (): Promise<AuxiliaryModelSettingsState> =>

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsSearchNavigationContext } from '../components/settings/SettingsSearchNavigation';
 import { providersSettings } from '../components/settings/ProvidersSection.settings-search';
+import { BuddyModelSettings } from '../components/settings/BuddyModelSettings';
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -2045,6 +2046,22 @@ describe('opening the providers page on Smart routing', () => {
     const view = render(<MemoryRouter initialEntries={[`/settings${search}`]}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     return { onRoutingChange, view };
   }
+
+  it.each([false, true])('offers the companion task model only with embedded execution (hostClientMode=%s)', async (hostClientMode) => {
+    const readPreference = vi.fn(async () => null);
+    Object.assign(window.electronAPI, { hostClientMode });
+    Object.assign(window.electronAPI.maker, { companionTaskModelGet: readPreference });
+    render(<MemoryRouter><BuddyModelSettings /></MemoryRouter>);
+    const buddies = within(screen.getByTestId('model-settings-buddies'));
+    const selector = { name: /^modelGroups\.companionTaskModel\.title:/ };
+    if (hostClientMode) {
+      expect(buddies.queryByRole('button', selector)).toBeNull();
+      expect(readPreference).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(buddies.getByRole('button', selector)).toHaveProperty('disabled', false));
+      expect(readPreference).toHaveBeenCalledOnce();
+    }
+  });
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
     // Keep cold module transforms out of the assertion timeout while still rendering the real lazy panels.

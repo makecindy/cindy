@@ -19296,6 +19296,14 @@
       }
     },
     "botStartedTasks": {
+      "route": {
+        "request": "Nur für diese Aufgabe",
+        "localDefault": "Lokaler Aufgabenstandard",
+        "companionChat": "Chatmodell des Buddys",
+        "existingTask": "Modell der bestehenden Aufgabe",
+        "defaultUnavailable": "Aufgabe nicht gestartet. Das lokale Standardmodell ist nicht verfügbar. Wähle ein anderes unter Einstellungen → Buddy-Modelle.",
+        "requestUnavailable": "Aufgabe nicht gestartet. Das angeforderte Modell oder Routing ist nicht verfügbar. Prüfe die Auswahl oder wähle eine andere."
+      },
       "started": "Gestartete Aufgaben",
       "handedTo": "Übergebene Aufgaben",
       "open": "Aufgabe „{{title}}“ öffnen",
@@ -26619,6 +26627,13 @@
     "kinds": {
       "byModel": "Smarte Modelle",
       "byProvider": "Smarte Anbieter"
+    },
+    "companionTaskModel": {
+      "title": "Standardmodell für neue Aufgaben",
+      "description": "Gilt, wenn ein Buddy auf diesem Computer eine separate Aufgabe ohne Modellvorgabe startet. Chats und bestehende Aufgaben bleiben unverändert.",
+      "followChat": "Chatmodell des jeweiligen Buddys verwenden",
+      "loadFailed": "Der lokale Aufgabenstandard konnte nicht geladen werden. Öffne die Einstellungen erneut.",
+      "saveFailed": "Der lokale Aufgabenstandard wurde nicht gespeichert. Versuche es erneut."
     },
     "buddies": {
       "title": "Buddy-Modelle",

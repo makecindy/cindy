@@ -19193,6 +19193,14 @@
       "closeFailed": "关闭侧边追问失败，请稍后重试。"
     },
     "botStartedTasks": {
+      "route": {
+        "request": "本次指定",
+        "localDefault": "本机任务默认",
+        "companionChat": "伙伴对话模型",
+        "existingTask": "已有任务的模型",
+        "defaultUnavailable": "任务未启动：本机默认模型不可用。请在设置的「伙伴的模型」中更换。",
+        "requestUnavailable": "任务未启动：本次指定的模型或路由不可用。请检查选择或重新指定。"
+      },
       "started": "开出的任务",
       "handedTo": "交出的任务",
       "open": "打开任务「{{title}}」",
@@ -26466,6 +26474,13 @@
     "kinds": {
       "byModel": "智能模型",
       "byProvider": "智能供应商"
+    },
+    "companionTaskModel": {
+      "title": "新建任务的默认模型",
+      "description": "所有伙伴在这台电脑上新开独立任务且未指定模型时使用。不改伙伴的对话模型和已有任务。",
+      "followChat": "沿用各伙伴的对话模型",
+      "loadFailed": "无法读取本机任务的默认模型。请重新打开设置再试。",
+      "saveFailed": "本机任务的默认模型未保存，请重试。"
     },
     "buddies": {
       "title": "伙伴的模型",

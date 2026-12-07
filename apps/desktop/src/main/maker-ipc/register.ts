@@ -1402,8 +1402,11 @@ import {
 } from './orcaWorkerCreationService.js';
 import {
   resolveSendToSessionCreateRoute,
+  selectCompanionTaskModel,
   type SendToSessionExecutionOverrides,
 } from './sendToSessionExecutionConfig.js';
+import { readCompanionTaskModel } from '../maker-host/companion-task-model-settings-store.js';
+import type { CompanionTaskModelSource, CompanionTaskRouteFailure } from '../../shared/companionTaskDispatch.js';
 import { registerOrcaWorkerControlHandlers } from './orcaWorkerControlHandlers.js';
 import {
   clearOrcaMcpHydrated,
@@ -4260,8 +4263,10 @@ type SendToSessionInternalResult =
       providerId?: string | null;
       /** create:新任务绑定并由该模型组持续托管。 */
       modelGroup?: string;
+      modelRouteSource?: CompanionTaskModelSource;
     }
   | {
+      modelRouteFailure?: CompanionTaskRouteFailure;
       ok: false;
       errorCode:
         | 'INVALID_ARGS'
@@ -15551,6 +15556,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pluginReply?: MessageSourcePluginReply;
     /** Host-only hook to record a new local task before its first input is dispatched. */
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
+    /** Set on the local send_to_session tool path, not on remote or host-script creation. */
+    localTaskCreate?: boolean;
     /** True = dispatch this turn silently (skip notifications, unread dot, list bump, and inbox promotion). */
     silent?: boolean;
     /** Host-only policy to auto-archive a newly created silent task on quiet completion. */
@@ -15584,6 +15591,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
     });
+    const companionSessionTool = (params.localTaskCreate || localSessionTool)
+      && queuedOrigin?.kind === 'session' && !!queuedOrigin.senderBotId;
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
           ...(queuedOrigin ? { origin: queuedOrigin } : {}),
@@ -15732,6 +15741,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 显式 agentDeviceId 覆盖继承值。
       let inheritedAgentDeviceId: string | undefined;
       let createdBySession: SessionCreatedBy | undefined;
+      let modelRouteSource: CompanionTaskModelSource | undefined;
       let preparedModelGroup: {
         token: string;
         groupId: string;
@@ -15819,8 +15829,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               message: 'model_group 不能与 agent_kind / model / provider_id / provider_device_id 同时提供。',
             };
           }
+          const companionModel = companionSessionTool && row?.source === 'bot' && !meta.remoteHostId
+            && (requestedAgentDeviceId == null || requestedAgentDeviceId === getSelfDeviceId())
+            && !isSessionSharedTaskActive(dispatcherSessionId)
+            ? selectCompanionTaskModel(explicitModelGroup, executionOverrides, readCompanionTaskModel)
+            : undefined;
+          modelRouteSource = companionModel?.source;
+          const modelRouteFailure = modelRouteSource === 'task-request' || modelRouteSource === 'local-task-default'
+            ? modelRouteSource : undefined;
           let selectedModelGroupId = explicitModelGroup;
-          if (!selectedModelGroupId && !hasExplicitRouteOverride && row && typeof activeModelGroupBinding === 'function') {
+          if (!selectedModelGroupId && !hasExplicitRouteOverride && !companionModel?.defaultModel && row && typeof activeModelGroupBinding === 'function') {
             const parentBinding = await activeModelGroupBinding(dispatcherSessionId, row).catch(() => null);
             if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
               selectedModelGroupId = parentBinding.selection.id;
@@ -15836,6 +15854,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ok: false,
                 errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
                 message: `模型组 "${explicitModelGroup}" 当前没有可用来源。`,
+                ...(modelRouteFailure ? { modelRouteFailure } : {}),
               };
             }
             if (prepared?.route) {
@@ -15867,8 +15886,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               source: { ...inherited, fastMode: inherited.fastMode ?? false },
               sourceAgentDeviceId: preparedModelGroup ? inheritedAgentDeviceId ?? null : sourceAgentDeviceId,
               sourceIsSsh: Boolean(meta.remoteHostId),
-              ...(requestedAgentDeviceId !== undefined ? { requestedAgentDeviceId } : {}),
               ...(executionOverrides ? { overrides: executionOverrides } : {}),
+              ...(companionModel?.defaultModel
+                ? { companionDefault: companionModel.defaultModel, requestedAgentDeviceId: null }
+                : requestedAgentDeviceId !== undefined ? { requestedAgentDeviceId } : {}),
             }, {
               isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
               readLocalRouting: async (agentKind) => ({
@@ -15891,7 +15912,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
             if (!route.ok) {
-              return { ok: false, errorCode: route.errorCode, message: route.message };
+              return { ok: false, errorCode: route.errorCode, message: route.message,
+                ...(modelRouteFailure ? { modelRouteFailure } : {}) };
             }
             inheritedAgentDeviceId = route.agentDeviceId ?? undefined;
             inherited = { ...inherited, ...route.config };
@@ -16075,6 +16097,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   fastMode: openedRow.fastMode,
                   providerId: openedRow.providerId ?? null,
                   ...(preparedModelGroup ? { modelGroup: preparedModelGroup.groupId } : {}),
+                  ...(modelRouteSource && !openedRow.agentDeviceId ? { modelRouteSource } : {}),
                 };
               }
               // Fast path (<3s): worktree is already created, bound in DB, and unlocked.
@@ -16138,6 +16161,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 fastMode: openedRow.fastMode,
                 providerId: openedRow.providerId ?? null,
                 ...(preparedModelGroup ? { modelGroup: preparedModelGroup.groupId } : {}),
+                ...(modelRouteSource && !openedRow.agentDeviceId ? { modelRouteSource } : {}),
               };
             } catch (provErr) {
               if (provOutcome.state === 'provisioning') {
@@ -16382,6 +16406,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           fastMode: openedRow.fastMode,
           providerId: openedRow.providerId ?? null,
           ...(preparedModelGroup ? { modelGroup: preparedModelGroup.groupId } : {}),
+          ...(modelRouteSource && !openedRow.agentDeviceId && !session.remoteHostId ? { modelRouteSource } : {}),
         };
       } catch (err) {
         if (createdPreviewStarted && createdPreviewSessionId && createdPreviewClientId) {
@@ -16468,6 +16493,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Plugin-engine targets (docs/plans/acp-plugin-bridge.md) take messages from other tasks like any
       // task (2026-11-25): delivery is the same send path the user's own message and Orca dispatch use.
       const targetAgentKind: EngineKind = meta.agentKind;
+      const existingRouteReceipt = () => companionSessionTool && !meta.remoteHostId && !meta.agentDeviceId && dbRow?.model
+        ? { modelRouteSource: 'existing-task' as const, model: dbRow.model,
+            providerId: dbRow.providerId, effort: (dbRow.effort || null) as SendToSessionCreateDefaults['effort'] | null }
+        : undefined;
       if (dbRow.status === 'archived') {
         return {
           ok: false as const,
@@ -16511,7 +16540,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (persisted.has(qClientId) || inputCoordinator.hasKnownClientId(targetSessionId, qClientId)) {
             await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
             return { ok: true as const, targetSessionId, agentKind: targetAgentKind,
-              wakeKind: 'queued' as const, queuedMessageId: qClientId, targetTitle: dbRow.title,
+              wakeKind: 'queued' as const, queuedMessageId: qClientId, targetTitle: dbRow.title, ...existingRouteReceipt(),
               targetLastUserSendAt: dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null };
           }
         }
@@ -16553,6 +16582,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           wakeKind: 'queued' as const,
           queuedMessageId: qClientId,
           targetTitle: dbRow.title,
+          ...existingRouteReceipt(),
           targetLastUserSendAt:
             dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
         };
@@ -16638,6 +16668,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             wakeKind: 'queued' as const,
             queuedMessageId: clientId,
             targetTitle: dbRow.title,
+            ...existingRouteReceipt(),
             targetLastUserSendAt:
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
@@ -16740,6 +16771,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: targetAgentKind,
             wakeKind: 'already-active' as const,
             targetTitle: dbRow.title,
+            ...existingRouteReceipt(),
             targetLastUserSendAt:
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
@@ -16774,6 +16806,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               wakeKind: 'queued' as const,
               queuedMessageId: clientId,
               targetTitle: dbRow.title,
+              ...existingRouteReceipt(),
               targetLastUserSendAt:
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
             };
@@ -16877,6 +16910,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentKind: targetAgentKind,
           wakeKind: 'resumed' as const,
           targetTitle: dbRow.title,
+          ...existingRouteReceipt(),
           targetLastUserSendAt:
             dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
         };
@@ -16911,6 +16945,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             wakeKind: 'queued' as const,
             queuedMessageId: clientId,
             targetTitle: dbRow.title,
+            ...existingRouteReceipt(),
             targetLastUserSendAt:
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
@@ -23058,8 +23093,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // read the opener's inputs now, before any await can let the turn move on.
       const openerId = fromSessionTool && !params.targetSessionId && !isDeviceLinkInvoke() ? params.dispatcherSessionId : undefined;
       const opener = openerId ? maker.getSession(openerId) : undefined;
-      const openerInputs = openerId && opener?.getStatus() === 'active' && !opener.remoteHostId
-        ? getSessionActiveInputClientIds(openerId) : [];
+      const localOpener = opener?.getStatus() === 'active' && !opener.remoteHostId;
+      const openerInputs = openerId && localOpener ? getSessionActiveInputClientIds(openerId) : [];
       let projectFromWorkingDir = false;
       if (!params.targetSessionId && !params.createDefaults) {
         if (!params.dispatcherSessionId) {
@@ -23098,6 +23133,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...params,
           ...(pluginSource ? { sourcePlugin: pluginSource, inheritTargetPlanMode: true, resumeWithStoredPermissionMode: true } : {}),
           ...(params.deliveryClientId ? { clientId: params.deliveryClientId } : {}),
+          ...(localOpener ? { localTaskCreate: true } : {}),
           autoReviewUserText: pluginSource ? params.message : request.autoReviewUserText,
           ...(openerId && openerInputs.length ? {
             beforeLocalTaskDispatch: async (openedTaskId: string) => {

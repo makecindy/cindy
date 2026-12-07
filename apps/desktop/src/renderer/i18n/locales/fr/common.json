@@ -19496,6 +19496,14 @@
       "failed_many": "{{count}} appels ont échoué"
     },
     "botStartedTasks": {
+      "route": {
+        "request": "Pour cette tâche uniquement",
+        "localDefault": "Modèle local par défaut",
+        "companionChat": "Modèle de dialogue du compagnon",
+        "existingTask": "Modèle de la tâche existante",
+        "defaultUnavailable": "La tâche n’a pas démarré. Le modèle local par défaut est indisponible. Choisissez-en un autre dans Paramètres → Modèles des compagnons.",
+        "requestUnavailable": "La tâche n’a pas démarré. Le modèle ou le routage demandé est indisponible. Vérifiez la sélection ou faites un autre choix."
+      },
       "started": "Tâches lancées",
       "handedTo": "Tâches confiées",
       "open": "Ouvrir la tâche « {{title}} »",
@@ -26928,6 +26936,13 @@
     "kinds": {
       "byModel": "Modèles intelligents",
       "byProvider": "Fournisseurs intelligents"
+    },
+    "companionTaskModel": {
+      "title": "Modèle par défaut des nouvelles tâches",
+      "description": "Utilisé quand un compagnon ouvre une tâche indépendante sur cet ordinateur sans préciser de modèle. Les conversations et les tâches existantes ne changent pas.",
+      "followChat": "Utiliser le modèle de dialogue de chaque compagnon",
+      "loadFailed": "Impossible de charger le modèle local des tâches. Rouvrez les paramètres.",
+      "saveFailed": "Le modèle local des tâches n’a pas été enregistré. Réessayez."
     },
     "buddies": {
       "title": "Modèles des compagnons",

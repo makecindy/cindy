@@ -27,6 +27,7 @@ import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { toast } from '@/lib/toast';
 import { BuddyModelPanel } from './BuddyModelPanel';
+import { CompanionTaskModelSetting } from './CompanionTaskModelSetting';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
 const GROUP_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
@@ -88,6 +89,7 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}
         />
+        {!window.electronAPI?.hostClientMode && <CompanionTaskModelSetting />}
         {devices.length > 0 ? (
           <div className="mt-3 flex min-w-0 flex-col gap-2">
             <div className={GROUP_LABEL}>{t('modelGroups.buddies.otherComputers')}</div>

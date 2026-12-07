@@ -19193,6 +19193,14 @@
       "routed": "为此差事择用"
     },
     "botStartedTasks": {
+      "route": {
+        "request": "此番所指",
+        "localDefault": "本机差事预设",
+        "companionChat": "伙伴所用对话模型",
+        "existingTask": "旧差事所用模型",
+        "defaultUnavailable": "差事未启：本机预设模型不可用。请至设定中「伙伴之模型」更换。",
+        "requestUnavailable": "差事未启：所指模型或路由不可用。请查验所择，或另择之。"
+      },
       "started": "所启之差事",
       "handedTo": "所付之差事",
       "open": "启差事「{{title}}」",
@@ -26471,6 +26479,13 @@
     "kinds": {
       "byModel": "智能模型",
       "byProvider": "智能供方"
+    },
+    "companionTaskModel": {
+      "title": "新启差事之预设模型",
+      "description": "凡伙伴于本机另启差事而未指模型，皆用此设。不改对话之模型，亦不改既有差事。",
+      "followChat": "各随其对话模型",
+      "loadFailed": "本机差事之预设模型未能读出。请重开设定再试。",
+      "saveFailed": "本机差事之预设模型未存，请再试。"
     },
     "buddies": {
       "title": "伙伴之模型",
