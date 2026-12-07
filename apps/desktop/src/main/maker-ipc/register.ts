@@ -262,10 +262,10 @@ import {
   type ProviderGroupRemoteSessionRow,
   type ProviderGroupRoute,
   type ProviderGroupService,
-  type ProviderGroupSessionRow,
   type ProviderGroupStartContext,
   type ProviderGroupTurnErrorHooks,
 } from '../provider-group/service.js';
+import { providerGroupSessionRowReader } from '../provider-group/sessionGroupCore.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
@@ -11271,31 +11271,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 供应商组(docs/product-rules/provider-groups.md)：在 agentSwitchDeps 就绪后装配。
   let providerGroupService: ProviderGroupService | null = null;
 
-  async function readProviderGroupSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null> {
-    const [row] = await getDbClient()
-      .drizzle.select({
-        agentKind: sessions.agentKind,
-        model: sessions.model,
-        providerId: sessions.providerId,
-        agentDeviceId: sessions.agentDeviceId,
-        remoteHostId: sessions.remoteHostId,
-        sdkSessionId: sessions.sdkSessionId,
-        source: sessions.source,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-    // 审查任务的设置固定跟随源任务，不归供应商组分配；插件引擎任务不归内置供应商组管理。协同的 Lead 与 Worker 与普通任务一样归组(2026-10-10)。
-    if (!row || row.source === 'review' || isPluginEngineKind(row.agentKind)) return null;
-    return {
-      agentKind: dbToMakerAgentKind(row.agentKind),
-      model: row.model ?? null,
-      providerId: row.providerId ?? null,
-      agentDeviceId: row.agentDeviceId ?? null,
-      remoteHostId: row.remoteHostId ?? null,
-      sdkSessionId: row.sdkSessionId ?? null,
-    };
-  }
+  const readProviderGroupSessionRow = providerGroupSessionRowReader(() => getDbClient().drizzle);
 
   /**
    * Like `readProviderGroupSessionRow`, but includes remote plugin-engine (`acp`)
