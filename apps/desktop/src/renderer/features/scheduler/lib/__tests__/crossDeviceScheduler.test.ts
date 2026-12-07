@@ -14,6 +14,7 @@ import {
   type ScheduleFormState,
 } from '../scheduleFormLogic';
 import { flattenVisualScheduleKeys } from '../../components/TaskListPane';
+import { reconcileRemoteFullScheduleCache } from '../../hooks/useMultiDeviceSchedules';
 import { markScopedSchedulesRead } from '../../hooks/useScheduleUnreadRunCounts';
 import {
   ALL_SCHEDULE_DEVICES,
@@ -405,5 +406,45 @@ describe('markScopedSchedulesRead failure accounting', () => {
       processed: 0,
       failed: 1,
     });
+  });
+});
+
+describe('reconcileRemoteFullScheduleCache', () => {
+  const makeSchedule = (id: string, updatedAt: number, extra: Record<string, unknown> = {}): Schedule =>
+    ({
+      id,
+      name: id,
+      prompt: `prompt-${id}`,
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      status: 'active',
+      createdAt: 1,
+      updatedAt,
+      ...extra,
+    }) as Schedule;
+
+  it('evicts disappeared schedules for the refreshed device while preserving other devices', () => {
+    const cache = new Map<string, Map<string, Schedule>>();
+    reconcileRemoteFullScheduleCache(cache, 'studio', [
+      makeSchedule('s1', 10),
+      makeSchedule('s2', 10),
+    ]);
+    reconcileRemoteFullScheduleCache(cache, 'mini', [makeSchedule('m1', 10)]);
+    expect([...(cache.get('studio')?.keys() ?? [])]).toEqual(['s1', 's2']);
+
+    // Refresh studio: s2 was deleted, s1 summary changed updatedAt → s2 evicted, s1 invalidated, mini untouched.
+    reconcileRemoteFullScheduleCache(cache, 'studio', [
+      makeSchedule('s1', 20, { summaryOnly: true }),
+    ]);
+    expect(cache.has('studio')).toBe(false);
+    expect([...(cache.get('mini')?.keys() ?? [])]).toEqual(['m1']);
   });
 });

@@ -78,6 +78,46 @@ function isSummarySchedule(schedule: Schedule): boolean {
   return (schedule as Schedule & { summaryOnly?: boolean }).summaryOnly === true;
 }
 
+/**
+ * 与某台远程设备的最新列表对齐完整定义缓存：
+ * - 非摘要条目直接写入完整缓存，避免编辑时多打一次 get；
+ * - 摘要条目若 updatedAt 变化则失效旧缓存；
+ * - 从列表消失（已删除/不可见）的条目立即淘汰，防止长期会话内存无界增长。
+ */
+export function reconcileRemoteFullScheduleCache(
+  cache: Map<string, Map<string, Schedule>>,
+  deviceId: string,
+  schedules: readonly Schedule[],
+): void {
+  let deviceCache = cache.get(deviceId);
+  const liveIds = new Set<string>();
+  for (const item of schedules) {
+    liveIds.add(item.id);
+    if (!isSummarySchedule(item)) {
+      if (!deviceCache) {
+        deviceCache = new Map<string, Schedule>();
+        cache.set(deviceId, deviceCache);
+      }
+      deviceCache.set(item.id, item);
+    } else if (deviceCache) {
+      const cached = deviceCache.get(item.id);
+      if (cached && cached.updatedAt !== item.updatedAt) {
+        deviceCache.delete(item.id);
+      }
+    }
+  }
+  if (deviceCache) {
+    for (const cachedId of [...deviceCache.keys()]) {
+      if (!liveIds.has(cachedId)) {
+        deviceCache.delete(cachedId);
+      }
+    }
+    if (deviceCache.size === 0) {
+      cache.delete(deviceId);
+    }
+  }
+}
+
 export interface UseMultiDeviceSchedulesResult {
   /** 归一化后的实际生效设备范围（已移除/被拒设备在加载完成后自动回落到 'local'）。 */
   effectiveScope: SchedulerDeviceScope;
@@ -173,8 +213,19 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
 
   const [buckets, setBuckets] = useState<Record<string, RemoteDeviceBucket>>({});
   const seqByDeviceRef = useRef<Map<string, number>>(new Map());
-  const fullCacheRef = useRef<Map<string, Schedule>>(new Map());
+  const fullCacheRef = useRef<Map<string, Map<string, Schedule>>>(new Map());
   const mountedRef = useRef(true);
+
+  // 对端设备解绑或移除时同步清理该设备的完整缓存，避免残留历史定义。
+  useEffect(() => {
+    if (!deviceList) return;
+    const knownPeerIds = new Set(peerDescriptors.map((p) => p.deviceId));
+    for (const cachedDeviceId of [...fullCacheRef.current.keys()]) {
+      if (!knownPeerIds.has(cachedDeviceId)) {
+        fullCacheRef.current.delete(cachedDeviceId);
+      }
+    }
+  }, [deviceList, peerDescriptors]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -209,18 +260,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       if (!mountedRef.current || seqByDeviceRef.current.get(deviceId) !== nextSeq) return;
       const filtered = rawList.filter((item) => item && item.source !== 'bot');
       const summaryOnly = filtered.some(isSummarySchedule);
-      // 非摘要结果直接写入完整缓存，避免编辑时多打一次 get。
-      for (const item of filtered) {
-        const key = scheduleItemKey(deviceId, item.id);
-        if (!isSummarySchedule(item)) {
-          fullCacheRef.current.set(key, item);
-        } else {
-          const cached = fullCacheRef.current.get(key);
-          if (cached && cached.updatedAt !== item.updatedAt) {
-            fullCacheRef.current.delete(key);
-          }
-        }
-      }
+      reconcileRemoteFullScheduleCache(fullCacheRef.current, deviceId, filtered);
       setBuckets((prev) => ({
         ...prev,
         [deviceId]: {
@@ -435,14 +475,18 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
   const hydrateSchedule = useCallback(
     async (deviceId: string | null, schedule: Schedule): Promise<Schedule> => {
       if (!deviceId || !isSummarySchedule(schedule)) return schedule;
-      const key = scheduleItemKey(deviceId, schedule.id);
-      const cached = fullCacheRef.current.get(key);
+      const cached = fullCacheRef.current.get(deviceId)?.get(schedule.id);
       if (cached && cached.updatedAt === schedule.updatedAt) {
         return cached;
       }
       const full = await getScheduleOnDevice(deviceId, schedule.id);
       if (full) {
-        fullCacheRef.current.set(key, full);
+        let deviceCache = fullCacheRef.current.get(deviceId);
+        if (!deviceCache) {
+          deviceCache = new Map<string, Schedule>();
+          fullCacheRef.current.set(deviceId, deviceCache);
+        }
+        deviceCache.set(schedule.id, full);
         return full;
       }
       return schedule;
