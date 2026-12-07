@@ -401,7 +401,11 @@ export async function refreshRemoteDeviceSessions(
     tolerateIndexFailure: true,
     includeBindings: true,
   });
-  return scheduleOutcome.result;
+  if (scheduleOutcome.result === 'revoked' || scheduleOutcome.result === 'superseded') {
+    return scheduleOutcome.result;
+  }
+  if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
+  return scheduleOutcome.result === 'gave-up' && scheduleOutcome.error === undefined ? 'gave-up' : 'ok';
 }
 
 async function refreshRemoteDeviceSessionsOnly(

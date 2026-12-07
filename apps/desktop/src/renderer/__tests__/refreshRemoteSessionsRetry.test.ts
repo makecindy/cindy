@@ -1321,6 +1321,49 @@ describe('remote schedule mirror', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(remoteProjectsStore.getDeviceSessions(device).map((row) => row.id)).toEqual(['second-read']);
   });
+
+  it.each(['strong', 'weak'] as const)('keeps session refresh successful when a shared %s schedule read fails', async (coalescingMode) => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      const pendingIndex = deferred<unknown>();
+      const indexError = new Error('Invalid remote schedule index');
+      const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
+      invoke.mockImplementation((_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') return Promise.resolve([session('schedule-session')]);
+        if (channel === 'maker:schedule:list') return Promise.resolve([binding]);
+        return Promise.reject(indexError);
+      }).mockReturnValueOnce(pendingIndex.promise);
+
+      const strict = refreshRemoteDeviceSessions(device, 'Remote', { scope: 'schedule', maxAttempts: 1 });
+      const both = refreshRemoteDeviceSessions(device, 'Remote', { scope: 'both', coalescingMode, maxAttempts: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remoteProjectsStore.getDeviceSessions(device).map((row) => row.id)).toEqual(['schedule-session']);
+      pendingIndex.reject(indexError);
+
+      await expect(strict).resolves.toBe('gave-up');
+      await expect(both).resolves.toBe('ok');
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list')).toHaveLength(1);
+      expect(remoteProjectsStore.getSessionScheduleBindings(device, 'schedule-session')).toEqual([
+        expect.objectContaining(binding),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not turn an open circuit during the schedule phase into session refresh success', async () => {
+    const device = did();
+    invoke.mockResolvedValueOnce([session('schedule-session')]).mockImplementationOnce(async () => {
+      unresponsiveDevicesStore.apply(device, true);
+      throw new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open');
+    });
+
+    await expect(refreshRemoteDeviceSessions(device, 'Remote', { scope: 'both' })).resolves.toBe('gave-up');
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+      'local-db:sessions:list', 'maker:schedule:list-sidebar-index-runs',
+    ]);
+  });
 });
 
 it('does not publish unchanged schedule snapshots or swallow revocation', async () => {
