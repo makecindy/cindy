@@ -4570,7 +4570,8 @@
           "updated": "Anbieter aktualisiert",
           "saveFailed": "Speichern fehlgeschlagen",
           "deleted": "Anbieter gelöscht",
-          "deleteFailed": "Löschen fehlgeschlagen"
+          "deleteFailed": "Löschen fehlgeschlagen",
+          "credentialsNotWritten": "Die Cindy-Desktop-App verwendet gerade die Einstellungen. Diese Verbindung wurde daher nicht vollständig gespeichert, möglicherweise fehlt ihr Schlüssel. Öffne sie gleich noch einmal, prüfe sie und gib den Schlüssel erneut ein."
         },
         "deleteConfirm": {
           "title": "Anbieter löschen?",
@@ -19609,6 +19610,11 @@
       "markedAsRead_one": "{{count}} Ausführung als gelesen markiert",
       "markedAsRead_other": "{{count}} Ausführungen als gelesen markiert",
       "markAllReadFailed": "Ausführungen konnten nicht als gelesen markiert werden: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "Status der Fernverbindung hat sich geändert; erneut versuchen",
+        "gaveUp": "Remote-Computer ist vorübergehend nicht erreichbar; Verbindung prüfen und erneut versuchen",
+        "revoked": "Der Zugriff auf diesen Computer wurde widerrufen"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI erforderlich",
         "description": "Verbinde Cindy AI unter Modellanbieter, bevor du Nachrichten sendest — klicke unten, um die Einstellungen zu öffnen",

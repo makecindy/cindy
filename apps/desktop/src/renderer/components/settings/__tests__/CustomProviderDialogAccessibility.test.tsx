@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
 import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
+import { toast } from '@/lib/toast';
 
 import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
@@ -1077,6 +1078,23 @@ describe('ProviderConnectionDialog accessibility', () => {
     ).toBeTruthy();
     expect(onSaved).not.toHaveBeenCalled();
     expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledTimes(2);
+  });
+
+  // 4G-3b-2: the Host stopped the save after it wrote (the desktop took the settings over); the
+  // connection may lack its key, and the dialog says so instead of a generic failure.
+  it('says the key may be missing when the Host stopped the save part way', async () => {
+    const onSaved = vi.fn();
+    const shown = vi.spyOn(toast, 'error');
+    const { confirmation, user } = await renderImageGenerationReloadConfirmation(onSaved);
+    customProviderMocks.updateCustomProvider.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'maker:provider:custom:update': Error: [PRECONDITION_FAILED] credentials-not-written",
+    ));
+
+    await user.click(within(confirmation).getByRole('button', { name: '保存并停止' }));
+
+    await waitFor(() => expect(shown).toHaveBeenCalledWith('settings.providers.custom.toast.credentialsNotWritten'));
+    expect(onSaved).not.toHaveBeenCalled();
+    shown.mockRestore();
   });
 
   it('ignores consumed and IME Escape events, then restores focus after closing', async () => {

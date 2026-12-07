@@ -4508,7 +4508,8 @@
           "updated": "已更供方",
           "saveFailed": "存之未成",
           "deleted": "已删供方",
-          "deleteFailed": "删之未成"
+          "deleteFailed": "删之未成",
+          "credentialsNotWritten": "Cindy 桌面方用其设，此连未尽存，或阙其钥。少顷启而察之，复填其钥。"
         },
         "deleteConfirm": {
           "title": "删供方乎？",
@@ -19506,6 +19507,11 @@
       "markedAsRead_one": "已标 {{count}} 次运行为已读",
       "markedAsRead_other": "已标 {{count}} 次运行为已读",
       "markAllReadFailed": "尽标已读未成：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "远端连系有变，请再试之",
+        "gaveUp": "远机暂不可达，请核连系后再试",
+        "revoked": "此机之访问权柄已撤"
+      },
       "apiKeyDialog": {
         "title": "须连 Cindy AI",
         "description": "遣讯之前，须先于「模型供方」连 Cindy AI，点下方往设之",
