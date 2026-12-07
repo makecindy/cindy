@@ -126,8 +126,20 @@ export function createCachedRemoteMediaQueue(
       const resolved = await resolveMobileRemoteMedia(media, {
         fetchRemoteMedia: deps.fetchRemoteMedia,
         ...(diskCache ? { retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
+          // 防线：原图查看/保存路径绝不把预览版字节写进原图裸键。
+          if (image.preview) throw new Error('IMAGE_PREVIEW_REJECTED_AS_ORIGINAL');
           const stored = await diskCache.store(bareDiskSource, image.url, image.mimeType, image.size);
           const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
+          if (!copy) throw new Error('IMAGE_CACHE_FAILED');
+          retainedImage = true;
+          return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
+        } } : {}),
+        ...(diskCache ? { retainLocalPreview: async (image: MobileResolvedRemoteMedia) => {
+          // filePeer 返回的 WebP 预览版必须写入 thumb\0 分离键，避免污染原图裸键；
+          // 仅当旧端或不可缩图（GIF/SVG/小图）回退返回原图时，才复用裸键。
+          const targetSource = image.preview ? diskSource : bareDiskSource;
+          const stored = await diskCache.store(targetSource, image.url, image.mimeType, image.size);
+          const copy = stored ? await diskCache.lookup(targetSource) : null;
           if (!copy) throw new Error('IMAGE_CACHE_FAILED');
           retainedImage = true;
           return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
@@ -150,11 +162,14 @@ export function createCachedRemoteMediaQueue(
       if (media.kind === 'image' && resolved.previewable && diskCache && !retainedImage) {
         // 登记落盘 promise(按 ossKey):退屏 DELETE 会先等它结束再删对象。
         // 传 size:超出缓存预算的对象直接跳过落盘,不白下载整个对象。
-        // 走到这里的都是完整原图字节(inline 缩略图已在上面 return):即便请求方
-        // 要的是缩略图(被控端缩不了回落原图),也落**裸键**——查看器后续按裸键
-        // 取原图直接磁盘命中,不再对同一张原图二次下载、双份落盘。
-        const store = diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)
-          .catch(() => false);
+        // 完整原图字节落**裸键**(查看器后续按裸键取原图直接命中);若结果为预览版,
+        // 严格落进 thumb\0 分离键,防止污染原图缓存。
+        const targetDiskSource = resolved.preview ? diskSource : bareDiskSource;
+        const store = (
+          resolved.preview
+            ? diskCache.store(diskSource, resolved.url, resolved.mimeType, resolved.size)
+            : diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)
+        ).catch(() => false);
         if (resolved.ossKey) {
           const key = resolved.ossKey;
           pendingDiskStores.set(key, store.finally(() => {
@@ -174,7 +189,7 @@ export function createCachedRemoteMediaQueue(
         void store
           .then(async (stored) => {
             if (!stored) return;
-            const hit = await diskCache.lookup(bareDiskSource).catch(() => null);
+            const hit = await diskCache.lookup(targetDiskSource).catch(() => null);
             const local = localCopyResolvedMedia(resolved, hit);
             if (local) hooks?.onLocalCopy(local);
           })

@@ -1614,6 +1614,7 @@ interface ElectronAPI {
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
     uiPrompts: () => Promise<Array<{id: string; name: string; version: string}>>;
     deferUiPrompt: (id: string, version: string) => Promise<void>;
+    onUiPromptsChanged: (callback: () => void) => () => void;
     requestUiApproval: (id: string) => Promise<{ granted: boolean }>;
     requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks') => Promise<{ granted: boolean }>;
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
@@ -1954,6 +1955,9 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    taskRecommendations: (taskId: string) => Promise<import('../shared/pluginMarket').TaskPluginRecommendationBatch | null>;
+    muteTaskRecommendation: (taskId: string, pluginId: string) => Promise<void>;
+    onTaskRecommendationsChanged: (callback: (taskId: unknown, ownerStamp: unknown) => void) => () => void;
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
@@ -1975,6 +1979,12 @@ interface ElectronAPI {
     localIcons: (
       requests: import('../shared/pluginMarket').PluginMarketLocalIconRequest[],
     ) => Promise<import('../shared/pluginMarket').PluginMarketLocalIconResult[]>;
+    cachedServerIcon?: (request: {
+      sha256: string;
+      variant: 'thumb' | 'full';
+      url?: string | null;
+      fetch?: boolean;
+    }) => Promise<string | null>;
     install: (
       pluginId: string,
       options: import('../shared/pluginMarket').PluginMarketInstallOptions,
@@ -3039,14 +3049,14 @@ interface ElectronAPI {
     fast?: boolean | 'ultrafast';
   }) => void;
 
-  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast」pref(调本地 setter)。 */
+  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast/自定义路由」pref(调本地 setter)。 */
   onMakerDraftPrefApply: (
     cb: (payload: {
       selectDraftAgent?: true;
       appDefaultSelection?: import('../shared/appDefaultModelSelection').AppDefaultModelSelection;
-      agent: 'claude-code' | 'codex' | 'pi' | 'acp';
-      providerId: string;
-      modelId: string;
+      agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
+      providerId?: string;
+      modelId?: string;
       active: boolean;
       markModelChoice?: boolean;
       /** 已有任务里只换模型时,任务沿用的来源(见 patchVendorPrefsFromTaskModelSwitch)。 */
@@ -3054,6 +3064,8 @@ interface ElectronAPI {
       effort?: string;
       fast?: boolean | 'ultrafast';
       thinking?: boolean;
+      /** 本机自定义路由新建默认同步；null = 清除当前自定义路由。 */
+      modelGroup?: { type: 'route'; id: string } | null;
     }) => void,
   ) => () => void;
 
@@ -4570,6 +4582,7 @@ interface ElectronAPI {
       error?: string;
       orphanCount: number;
       orphanBytes: number;
+      orphanScanIncomplete?: boolean;
       missingCount: number;
       strayCount: number;
       tmpFileCount: number;
@@ -4947,6 +4960,12 @@ interface ElectronAPI {
       ) => Promise<{ ok: true }>;
       /** 清掉一台设备的缓存;deviceId 必填(登出的整体清理由 main 在账号边界自己做) */
       clear: (deviceId: string) => Promise<{ ok: true }>;
+      getPluginIcons?: (deviceId: string) => Promise<{ refs: string[]; icons: Record<string, string> }>;
+      putPluginIcons?: (
+        deviceId: string,
+        refs: readonly string[],
+        icons: Readonly<Record<string, string>>,
+      ) => Promise<{ ok: true }>;
     };
     offlineInboxIntents: {
       list: () => Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]>;
@@ -5992,6 +6011,8 @@ interface ElectronAPI {
     projectAliases: {
       autoIcon: (input: { projectKey: string }) => Promise<unknown>;
       iconImage: (input: { projectKey: string }) => Promise<string | null>;
+      cachedAutoIcon?: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }) => Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null>;
+      cachedIconImage?: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }) => Promise<string | null>;
       snapshot: (input?: { previewName: string }) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
       updateInfo: (input: {projectKey: string; create?: boolean; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
       list: () => Promise<import('../shared/projectAliases').ProjectAlias[]>;

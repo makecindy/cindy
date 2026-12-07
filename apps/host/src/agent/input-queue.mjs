@@ -1,3 +1,4 @@
+import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
@@ -266,12 +267,12 @@ export function createInputQueue(deps) {
       // The rebuilt queue has not served a send yet. Bind its history writer to
       // the current owner before delivering a cancellation from the old hold.
       assertCurrent();
-      const goalTurn = executor.pendingGoalSettlement(id);
+      const exclusiveTurn = executor.pendingExclusiveSettlement(id);
       let settled = false;
       try {
         settled = (await deps.onSessionSettled?.(id)) !== false;
         if (settled && !closing && !profileHold && isCurrent()) {
-          if (goalTurn) executor.confirmGoalSettlement(id, goalTurn);
+          if (exclusiveTurn) executor.confirmExclusiveSettlement(id, exclusiveTurn);
           else if (terminal) deps.goalInputIdle?.(id);
         }
       } finally {
@@ -769,7 +770,7 @@ export function createInputQueue(deps) {
         },
       });
     }
-    function goalInputBlocked(id) {
+    function exclusiveTurnBlocked(id) {
       return coordinator.shouldQueueNewTurn(id) || executor.isRunning(id)
         || deps.getMaker().getSession(id)?.isTurnRunning?.() === true
         || (deps.interactions?.pending(id)?.length ?? 0) > 0;
@@ -777,76 +778,62 @@ export function createInputQueue(deps) {
     function setInteractionLock(id, lock, locked, options) {
       const projection = coordinator.setInteractionLock(id, lock, locked, options);
       if (!locked && isCurrent() && mayStartQueuedDispatch(id)
-          && !executor.pendingGoalSettlement(id) && !goalInputBlocked(id)) {
+          && !executor.pendingExclusiveSettlement(id) && !exclusiveTurnBlocked(id)) {
         deps.goalInputIdle?.(id);
       }
       return projection;
     }
+    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind) {
+      return commandWithRouteLock(id, async (state, admission, routeSignal) => {
+        const check = () => {
+          routeSignal.throwIfAborted();
+          refuseWhileHeld();
+          assertCurrent();
+          assertAuthority();
+          assertTaskNotBeingRemoved(id);
+          if (closing || state.closed || state.admission !== admission) {
+            throwIpcError('PRECONDITION_FAILED', `${kind} input was cancelled`);
+          }
+        };
+        check();
+        if (exclusiveTurnBlocked(id)) return;
+        const row = await deps.readSession(id);
+        check();
+        if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
+            || !mayStartQueuedDispatch(id)) {
+          throwIpcError('PRECONDITION_FAILED', `${kind} requires an active local task`);
+        }
+        await deps.applyPendingAgentSwitch?.(id, {
+          routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
+        });
+        check();
+        const next = await deps.readSession(id);
+        check();
+        const session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        check();
+        if (exclusiveTurnBlocked(id)) return;
+        const assertMarkerCurrent = () => {
+          if (ownerStopping || closing || state.closed) {
+            throwIpcError('PRECONDITION_FAILED', `${kind} input runtime is stopping`);
+          }
+          assertCurrent();
+          assertAuthority();
+        };
+        return dispatchExclusiveTurn({
+          session, signal: routeSignal, check, dispatch,
+          begin: () => executor.beginHostTurn(id, check, assertMarkerCurrent, kind),
+          startBaseline: () => executor.startGitBaseline(id, routeSignal),
+          reserve: (generation, observe) => executor.reserveExclusiveTurn(id, session, generation, observe, kind),
+          abort: reservation => executor.abort(id, reservation),
+          onAbortError: error => log.warn(`Failed to stop ${kind} turn after persistence error`,
+            { sessionId: id, error: errorText(error) }),
+        });
+      }, signal);
+    }
     const api = {
-      goalInputBlocked,
+      goalInputBlocked: exclusiveTurnBlocked,
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
-        commandWithRouteLock(id, async (state, admission, routeSignal) => {
-          const check = () => {
-            routeSignal.throwIfAborted();
-            refuseWhileHeld();
-            assertCurrent();
-            assertAuthority();
-            assertTaskNotBeingRemoved(id);
-            if (closing || state.closed || state.admission !== admission) {
-              throwIpcError('PRECONDITION_FAILED', 'Goal input was cancelled');
-            }
-          };
-          check();
-          if (goalInputBlocked(id)) return;
-          const row = await deps.readSession(id);
-          check();
-          if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
-              || !mayStartQueuedDispatch(id)) {
-            throwIpcError('PRECONDITION_FAILED', 'Goal requires an active local task');
-          }
-          await deps.applyPendingAgentSwitch?.(id, {
-            routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
-          });
-          check();
-          const next = await deps.readSession(id);
-          check();
-          const session = await executor.restoreSession(id, storedSessionOptions(next), check);
-          check();
-          if (goalInputBlocked(id)) return;
-          const assertMarkerCurrent = () => {
-            if (ownerStopping || closing || state.closed) {
-              throwIpcError('PRECONDITION_FAILED', 'Goal input runtime is stopping');
-            }
-            assertCurrent();
-            assertAuthority();
-          };
-          const abandon = await executor.beginHostTurn(id, check, assertMarkerCurrent);
-          let accepted = false;
-          let reservation;
-          try {
-            check();
-            await executor.startGitBaseline(id, routeSignal);
-            check();
-            return await dispatch(
-              session, routeSignal, check, () => { accepted = true; },
-              (generation, observe) => {
-                check();
-                reservation = executor.reserveGoalTurn(id, session, generation, observe);
-                return reservation;
-              },
-            );
-          } catch (error) {
-            if (accepted && reservation) {
-              try { await executor.abort(id, reservation); }
-              catch (abortError) {
-                log.warn('Failed to stop Goal turn after persistence error', { sessionId: id, error: errorText(abortError) });
-              }
-            }
-            throw error;
-          } finally {
-            if (!accepted) await abandon?.();
-          }
-        }, signal),
+        withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
@@ -1491,10 +1478,11 @@ export function createInputQueue(deps) {
           refuseWhileHeld();
           await state.aborting?.catch(error => { if (executor.isRunning(id)) throw error; });
           await executor.retryPersistence(id);
-          if (executor.pendingGoalSettlement(id)) {
+          if (executor.pendingExclusiveSettlement(id)) {
             await settleAndWake(id);
-            if (executor.pendingGoalSettlement(id)) {
-              throwIpcError('PRECONDITION_FAILED', 'The previous Goal turn has not settled');
+            const pending = executor.pendingExclusiveSettlement(id);
+            if (pending) {
+              throwIpcError('PRECONDITION_FAILED', `The previous ${pending.exclusiveKind} turn has not settled`);
             }
           }
           if (state.persistenceError) await persist(id, state.snapshot, state.orcaReportsStopped);

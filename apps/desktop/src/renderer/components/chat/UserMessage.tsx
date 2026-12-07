@@ -1476,15 +1476,11 @@ export function UserMessage({
             ? 'w-full min-w-0 items-start'
             : orcaCommunication || hookSource
             ? 'w-full max-w-[560px] items-start'
-            : // 编辑态铺满可用宽度(上限 720px,Codex 同款"气泡展开成编辑器"观感);
-              // 附件 chips 行保持右对齐不动。
-              editing
-              ? 'w-full max-w-[720px] items-end'
-              : // 伙伴私聊与群聊同一气泡上限（bot-group-chat.md §5）。
-                // 左侧留出贴边操作栏的位置。
-                simplifiedBotConversation
-                ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'items-end')
-                : 'max-w-[488px] items-end',
+            : simplifiedBotConversation
+            ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'items-end', editing && 'w-full')
+            : editing
+            ? 'w-full max-w-[720px] items-end'
+            : 'max-w-[488px] items-end',
         )}
       >
         {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected && (

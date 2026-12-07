@@ -1332,6 +1332,8 @@ import {
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
 import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
+import { publishTaskPluginRecommendations } from '../plugin-market/registerIpc.js';
+import { readDirectPluginSceneSubmission, readPluginSceneSignals, type PluginSceneSignals } from '../plugin-market/sceneRecommendations.js';
 import {
   containsManagedAttachment,
   createMakerSendTransaction,
@@ -1713,7 +1715,13 @@ import {
   setSessionEffort,
   setSessionFastMode,
 } from '../maker-host/session-effort-store.js';
-import { findModelGroupRoute, modelGroupAutoSwitchFor, modelGroupCandidateKey, type ModelGroupSelection } from '../../shared/modelGroups.js';
+import {
+  findModelGroupRoute,
+  modelGroupAutoSwitchFor,
+  modelGroupCandidateKey,
+  sanitizeLocalCustomModelGroupSelection,
+  type ModelGroupSelection,
+} from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
@@ -9467,7 +9475,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       markModelChoice?: unknown;
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
+      modelGroup?: unknown;
     };
+    const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
+    let modelGroup: { type: 'route'; id: string } | null | undefined;
+    if (hasModelGroup) {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'modelGroup requires active draft without taskProviderId');
+      }
+      if (p.modelGroup === null) {
+        modelGroup = null;
+      } else {
+        const valid = sanitizeLocalCustomModelGroupSelection(p.modelGroup);
+        if (!valid) {
+          throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+        }
+        modelGroup = valid;
+      }
+    }
+    if (p.agent === undefined && p.modelId === undefined && hasModelGroup) {
+      broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
+        active: true,
+        modelGroup,
+      });
+      return;
+    }
     if (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') {
       throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi');
     }
@@ -9514,6 +9546,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(p.effort !== undefined ? { effort: p.effort } : {}),
       ...(p.fast !== undefined ? { fast: p.fast } : {}),
       ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
+      ...(hasModelGroup ? { modelGroup } : {}),
     });
   });
 
@@ -14191,8 +14224,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resolveBuiltinPermissionMode,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     closeSession: (sessionId) => maker.closeSession(sessionId, 'agent-switch'),
-    listMessagesForHandoff: (sessionId, after) =>
-      listMessagesForAgentHandoff(sessionId, 2000, after, 'replay'),
+    listMessagesForHandoff: (sessionId, after, visibleProgressOnly) =>
+      listMessagesForAgentHandoff(sessionId, 2000, after, visibleProgressOnly ? 'visible-progress' : 'replay'),
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(applyAgentSwitchToSessionRow, resolveConfiguredContextWindow),
@@ -20357,6 +20390,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               'SEND_FAILED',
               error instanceof Error ? error.message : String(error),
             ),
+            ...(params.initialTaskClientId ? { rejectedBeforeDispatch: true as const } : {}),
             source: params.meta.source,
             context: params.meta.context,
           },
@@ -20763,6 +20797,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       getAgentIslandService()?.notifyQueueEmptied(leadSessionId);
     },
     dispatchWorkerMessage: async ({
+      initialTaskClientId,
       targetSessionId,
       message,
       workerId,
@@ -20777,6 +20812,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const result = await dispatchOrEnqueueOrcaInterAgentMessage({
         targetSessionId,
         rawContent: message,
+        ...(initialTaskClientId ? { initialTaskClientId } : {}),
         source: 'lead',
         senderLabel: 'Lead',
         workerId,
@@ -24757,6 +24793,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
   }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win));
+  const observeAcceptedPluginSceneInput = (sessionId: string, clientId: string, signals: PluginSceneSignals) => {
+    const session = maker.getSession(sessionId);
+    const owner = getCurrentDbClientSnapshot();
+    if (!session || !owner || session.agentDeviceId || session.remoteHostId) return;
+    const generation = inputCoordinator.getGeneration(sessionId);
+    const assertCurrent = () => {
+      if (owner !== getCurrentDbClientSnapshot() || maker.getSession(sessionId) !== session ||
+          session.agentDeviceId || session.remoteHostId || !inputCoordinator.isGenerationCurrent(sessionId, generation)) {
+        throwIpcError('PRECONDITION_FAILED', 'Task changed before plugin recommendations');
+      }
+    };
+    // Discovery never delays the accepted input or makes it retryable.
+    void publishTaskPluginRecommendations(sessionId, clientId, signals, assertCurrent).catch(() => undefined);
+  };
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {
@@ -24776,16 +24826,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const owner = getCurrentDbClientSnapshot();
         await withSessionPermissionChange(sessionId, async () => undefined);
         if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
-        return sendToAgentAccepted(
+        const remote = isDeviceLinkInvoke();
+        const sent = await sendToAgentAccepted(
           sessionId,
           message,
           createOpts,
           // 直连 maker:send 的设备来源只由 main 按 invoke context 盖章(wire 值已在
           // sessionSendHandler 边界剥掉);本机 renderer 不盖。
-          isDeviceLinkInvoke()
+          remote
             ? stampDirectSendSourceDevice(sendOpts, readDeviceLinkInvokeSourceDevice())
             : attachTrustedDesktopSendContext(message, sendOpts),
         );
+        if (!remote && sent?.accepted && owner === getCurrentDbClientSnapshot()) {
+          const submitted = readDirectPluginSceneSubmission(sendOpts);
+          if (submitted) observeAcceptedPluginSceneInput(sessionId, submitted.clientId, submitted.signals);
+        }
+        return sent;
       },
       assertRemoteInputControlBoundary: (sessionId, opts) =>
         assertRemoteInputControlBoundary(sessionId, isDeviceLinkInvoke(), opts),
@@ -25805,6 +25861,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+    },
+    onFreshManualInputDispatched: (sessionId, item) => {
+      if (item.sharedTaskAuthor || item.sourcePlugin || item.botTaskCoordination) return;
+      const signals = readPluginSceneSignals({
+        ...item, text: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : item.text,
+      }, true);
+      if (signals) observeAcceptedPluginSceneInput(sessionId, item.clientId, signals);
     },
     getSchedulerRunSignal: (sessionId, item) => schedulerQueueBridgeHolder?.runSignalFor(sessionId, item),
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
@@ -27110,6 +27173,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // 读取自动投递意图，只用于收紧恢复暂停，不授予来源身份或权限；本机仍按显式输入处理。
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
+            freshManualInput: !isPluginInput && !pluginLink?.sharedTask &&
+              !isAutomaticInputOriginKind(parsed.origin?.kind),
             onDuplicate: () => {
               duplicate = true;
             },
@@ -27438,7 +27503,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             attachmentOwnerId,
           );
         }
-        const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
+        const runSteer = () => inputCoordinator.steer(sid, queued, {
+          ...steerOpts,
+          freshManualInput: !steeringStoredQueueItem && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
+            !getDeviceLinkInvokeContext()?.sharedTask && !(deviceLinkInvoke && parsed.createOpts.agentKind === 'acp'),
+        });
         const accepted = await (deviceLinkInvoke
           ? runSteer()
           : trustedDesktopSteerText.run(queued.text, runSteer));

@@ -6,7 +6,7 @@ import { newSessionAttachment, newSessionDraft } from './fixtures/newSession';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import type { MobileMakerTransport, MobileWorktreeCreateResult } from '../device-link/mobileMakerTransport';
-import { needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
+import { isDurableCreationDraft, isInterruptedCreationDraft, needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 import type { MobileLocalAttachmentUploadCandidate } from '../session/mobileLocalAttachmentUpload';
 import { retainOutboxFile, durableOutboxUploadUri, removeRetainedOutboxFiles } from '../session/durableOutboxFiles';
 import { cancelledCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
@@ -160,6 +160,31 @@ it('persists the validated dialogue and its original IDs before the live creatio
       item: expect.objectContaining({ sessionId: prepared!.sessionId, clientId: prepared!.firstMessageClientId, text: draft.firstMessage }),
     })]);
     expect(getCurrentMobileOutboxRecords()[0]?.clearBoundaryMs).toBeUndefined();
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it.each([true, false])('reserves deferred route input as a draft (custom route: %s)', async explicit => {
+  const { bindings } = harness();
+  const draft = { ...bindings.effectiveDraft, workspaceKind: 'dialogue' as const,
+    ...(explicit ? { modelGroup: { id: 'daily' } } : {}) };
+  const releases: Array<() => void> = [];
+  try {
+    const prepared = await reserveNewSessionCreation({
+      ...bindings, effectiveDraft: draft, requiresModelRouteResolution: !explicit,
+      creatingWorktree: false, allowDialogueRecovery: true, sendAttachments: [],
+      onHoldDurableCreation: done => releases.push(done), onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    expect(prepared?.sessionId).toBe('session-1');
+    expect(prepared?.persistSubmittedDialogue).toBeUndefined();
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+    const [saved] = getCurrentMobileOutboxRecords();
+    expect(isDurableCreationDraft(saved)).toBe(true);
+    expect(needsHostCreation(saved)).toBe(false);
+    expect(isInterruptedCreationDraft(saved)).toBe(false);
+    expect(saved.creation?.draft).toEqual(draft);
   } finally {
     for (const release of releases) release();
   }

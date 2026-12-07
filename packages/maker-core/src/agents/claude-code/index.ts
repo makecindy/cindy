@@ -53,6 +53,10 @@ import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli
 import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
 import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
+import {
   reportSubagentModelDiagnostics,
   resolveSubagentModelDefault,
   type ResolveSubagentModelDefaultResult,
@@ -4180,7 +4184,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             ? { toolGuards: remoteToolGuards }
             : {}),
           systemPrompt: (() => {
-            const appendText = buildClaudeSystemPromptAppend({
+            const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
@@ -4192,6 +4196,31 @@ export class ClaudeCodeAgent extends BaseAgent {
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
               userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+            };
+            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            this.deps.logger.info('session startup context footprint', {
+              ...buildStartupContextFootprint({
+                engine: 'claude-code',
+                sessionMode: deriveContextSessionMode({
+                  reviewMode,
+                  remoteHostId: opts.remoteHostId,
+                  isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+                  hostedGuest: hosted?.guest === true,
+                }),
+                systemBlocks: {
+                  answerDelivery: appendParts.answerDeliveryPrompt,
+                  botProfile: appendParts.botProfilePrompt,
+                  botProfileContext: appendParts.botProfileContextPrompt,
+                  botUserProfile: appendParts.botUserProfilePrompt,
+                  deviceHostedNote: appendParts.deviceHostedNote,
+                  ghostRoster: appendParts.ghostRosterPrompt,
+                  hostSystem: appendParts.hostSystemPrompt,
+                  makerMemoryIndex: appendParts.makerMemoryIndex,
+                  makerMemoryRules: appendParts.makerMemoryRules,
+                  userPrompt: appendParts.userPrompt,
+                },
+                mcpServerNames: Object.keys(remoteMcpServers ?? {}),
+              }),
             });
             return {
               type: 'preset' as const,
@@ -4800,7 +4829,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           //                                    每次 startSession 透传, 优先级最高)
           // 空段被 .filter 跳过 (.md 文件为空 / userPrompt 为空 = 不 append).
           systemPrompt: (() => {
-            const appendText = buildClaudeSystemPromptAppend({
+            const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
@@ -4812,6 +4841,31 @@ export class ClaudeCodeAgent extends BaseAgent {
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
               userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+            };
+            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            this.deps.logger.info('session startup context footprint', {
+              ...buildStartupContextFootprint({
+                engine: 'claude-code',
+                sessionMode: deriveContextSessionMode({
+                  reviewMode,
+                  remoteHostId: opts.remoteHostId,
+                  isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+                  hostedGuest: hosted?.guest === true,
+                }),
+                systemBlocks: {
+                  answerDelivery: appendParts.answerDeliveryPrompt,
+                  botProfile: appendParts.botProfilePrompt,
+                  botProfileContext: appendParts.botProfileContextPrompt,
+                  botUserProfile: appendParts.botUserProfilePrompt,
+                  deviceHostedNote: appendParts.deviceHostedNote,
+                  ghostRoster: appendParts.ghostRosterPrompt,
+                  hostSystem: appendParts.hostSystemPrompt,
+                  makerMemoryIndex: appendParts.makerMemoryIndex,
+                  makerMemoryRules: appendParts.makerMemoryRules,
+                  userPrompt: appendParts.userPrompt,
+                },
+                mcpServerNames: Object.keys(mcpServers ?? {}),
+              }),
             });
             return {
               type: 'preset' as const,

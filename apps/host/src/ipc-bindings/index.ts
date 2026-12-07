@@ -13,8 +13,10 @@ import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } fr
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
+import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
 import { PROVIDER_CATALOG_RESULT_FIELDS, providerCatalogIpcBindings, type ProviderCatalogIpcDeps } from './provider-catalog.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
@@ -24,6 +26,7 @@ import {
   botImSettingsIpcBindings,
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
+import { builtinApiKeyIpcBindings, builtinApiKeyWriteBindings, type BuiltinApiKeyDeps, type BuiltinApiKeyWriteDeps } from './builtin-api-key.js';
 import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import {
   MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
@@ -35,6 +38,11 @@ import {
   databaseSizeWarningIpcBindings,
   type DatabaseSizeWarningDeps,
 } from './database-size-warning.js';
+import {
+  GHOSTS_RESULT_FIELDS,
+  ghostsIpcBindings,
+  type GhostsIpcDeps,
+} from './ghosts.js';
 import {
   MAKER_BROWSER_RESULT_FIELDS,
   makerBrowserIpcBindings,
@@ -132,9 +140,11 @@ import {
 import { OWNER_LOCATION_RESULT_FIELDS, ownerLocationIpcBindings, type OwnerLocationReadsDeps } from './owner-location-reads.js';
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
 import { SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS, subscriptionPoolQuotaIpcBindings, type SubscriptionPoolQuotaIpcDeps } from './subscription-pool-quota.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
 
 export type { HostIpcHandlerContext };
-export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext & { readonly uiLocale?: SupportedLocale }) => unknown;
 
 /**
  * Every property of `T`, marked the way the registry schema marks it. Used with
@@ -152,14 +162,16 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
  */
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
-export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...AGENT_RESOURCE_SETTINGS_RESULT_FIELDS,
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
+  ...CINDY_MEDIA_RESULT_FIELDS,
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...GHOSTS_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
@@ -191,13 +203,27 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
 };
 
+/** Result-field tables of the inline families plus those of `manifest`; a channel described twice is a startup error. */
+export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): HostIpcResultFields {
+  const assembled = assembledResultFields(manifest);
+  const twice = Object.keys(assembled).filter(channel => Object.prototype.hasOwnProperty.call(INLINE_HOST_IPC_RESULT_FIELDS, channel));
+  if (twice.length) throw new Error(`Host IPC result fields for ${twice.join(', ')} are declared twice (again in the assembly manifest)`);
+  return { ...INLINE_HOST_IPC_RESULT_FIELDS, ...assembled };
+}
+
+export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = hostIpcResultFields(HOST_FAMILY_ASSEMBLY);
+
 export type HostIpcBindingsDeps =
   & AgentResourceSettingsIpcDeps
   & BotDirectoryDeps
   & BotImSettingsDeps
   & BotProfilesDeps
+  & BuiltinApiKeyDeps
+  & { builtinApiKeyWrites: BuiltinApiKeyWriteDeps }
+  & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
+  & GhostsIpcDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
   & Partial<MakerBotGroupOutboxDeps>
@@ -233,8 +259,11 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'bot-profiles': botProfilesIpcBindings(deps),
+    'builtin-api-key': { ...builtinApiKeyIpcBindings(deps), ...builtinApiKeyWriteBindings(deps.builtinApiKeyWrites) },
+    'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
@@ -283,6 +312,15 @@ export function mergeHostIpcBindings(families: Record<string, Record<string, Hos
   return merged;
 }
 
-export function createHostIpcBindings(deps: HostIpcBindingsDeps): Record<string, HostIpcBinding> {
-  return mergeHostIpcBindings(createHostIpcFamilyBindings(deps));
+/**
+ * The production table: families wired inline from `deps` plus those in the assembly manifest.
+ * main.ts passes no `manifest`; tests pass one to exercise a non-empty manifest.
+ */
+export function createHostIpcBindings(
+  deps: HostIpcBindingsDeps,
+  assembly: HostAssemblyContext,
+  manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
+): Record<string, HostIpcBinding> {
+  if (!assembly) throw new Error('createHostIpcBindings needs the Host assembly context');
+  return mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps)));
 }

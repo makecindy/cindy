@@ -2254,4 +2254,57 @@ describe('AgentNetSessionLinks', () => {
       hostTarget.stop();
     }
   });
+
+  // 测试价值（弱网优化 PR-5：同账号 openAttested 主动唤醒 Agent-Net 拨号并严守统一超时预算）
+  // - 生产入口与可观察结果：`AgentNetSessionLinks.openAttested` 在同账号对端于 Legacy V1 签名声明开着 Agent-Net、
+  //   但本机尚未连上该对端时，主动触发一次 `options.connect(dst)` 唤醒退避中的中转重连/拨号，并严格共享 3s deadline。
+  // - Bug／规则依据：2026-12-07 航班弱网下同账号 `openAttested` 仅被动轮询 `awaitSession` 而不调用 `connect`，
+  //   处于退避期的手机或高 deviceId 控制端永远等不到会话落地。
+  // - 现有覆盖缺口：已有同账号 `openAttested` 测试只靠外部 `setTimeout(connect, 20)` 被动送达，未验证主动 `connect` 触发。
+  // - 最小失败输入：1) 同账号 `connectedAt = null` 时 `openAttested` 触发 `connect` 后在会话建链；2) `connect` 永不完成时在 3s deadline 内回落 `primary`。
+  // - tier：unit（假时钟）。
+  it('triggers options.connect once for unconnected same-account peers in openAttested while keeping the shared deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const connectedAt = new Map<string, number>();
+      const connectCalls: string[] = [];
+      const { links, connect } = pair({
+        connected: false,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        connect: async (id) => {
+          connectCalls.push(id);
+          if (id === 'a-host') {
+            connectedAt.set(id, performance.now());
+            queueMicrotask(connect);
+            return true;
+          }
+          // Hang forever for unreachable peer to verify openAttested never exceeds the shared 3s deadline.
+          await new Promise<void>(() => {});
+          return false;
+        },
+      });
+      answerOnSession(links.host);
+      let primaryOpens = 0;
+      const primary = async () => { primaryOpens += 1; return { appVersion: 'dl-fallback', allowlistHash: 'dl' }; };
+
+      // 1. Same-account peer connects because openAttested actively triggered options.connect -> opens on Session v2.
+      const opening = links.controller.openAttested('a-host', openPayload, undefined, primary);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(opening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(connectCalls).toEqual(['a-host']);
+      expect(primaryOpens).toBe(0);
+      expect(links.controller.ownsOutbound('a-host')).toBe(true);
+
+      // 2. Hanging connect must still respect the single 3s ATTESTED_SESSION_WAIT_MS budget and fall back to primary().
+      const startedAt = performance.now();
+      const hanging = links.controller.openAttested('b-unreachable', openPayload, undefined, primary);
+      await vi.advanceTimersByTimeAsync(3_100);
+      await expect(hanging).resolves.toMatchObject({ appVersion: 'dl-fallback' });
+      expect(connectCalls).toEqual(['a-host', 'b-unreachable']);
+      expect(primaryOpens).toBe(1);
+      expect(performance.now() - startedAt).toBeLessThanOrEqual(3_100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

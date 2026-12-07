@@ -4117,6 +4117,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Hanya gambar",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} berjalan",
@@ -5010,6 +5011,13 @@
         "deviceOAuthDesc": "Otorisasi di halaman verifikasi penyedia dengan kode perangkat sekali pakai",
         "authorizeInBrowser": "Otorisasi di browser",
         "authorizeWithDeviceCode": "Gunakan kode perangkat",
+        "copilot": {
+          "hostLabel": "Jenis akun GitHub",
+          "enterpriseDomain": "Domain GitHub Enterprise perusahaan",
+          "enterpriseDomainHint": "Alamat GitHub perusahaan Anda, misalnya company.ghe.com.",
+          "enterpriseDomainInvalid": "Masukkan domain GitHub Enterprise, misalnya company.ghe.com.",
+          "notEntitled": "Akun GitHub ini tidak memiliki Copilot. Berlangganan Copilot, atau minta organisasi Anda menetapkan kursi untuk Anda."
+        },
         "preparingDeviceCode": "Menyiapkan kode perangkat…",
         "deviceCodePrompt": "Masukkan kode perangkat sekali pakai ini di halaman verifikasi:",
         "deviceCodeWaiting": "Biarkan jendela ini tetap terbuka selama otorisasi.",
@@ -6077,6 +6085,7 @@
       },
       "emptySlot": "Belum dipilih",
       "customHint": "Model dicoba sesuai urutan pilihanmu dan juga dipakai sebagai cadangan tinjauan otomatis ketika model tinjauan bawaannya tidak tersedia. Penyedia yang dipilih akan menerima konteks tinjauan, termasuk pesan dan kutipan, teks publik Agent (hanya sebagai rujukan), detail tugas dan tindakan beserta catatan pemblokiran, identitas dan izin, path berkas, serta sistem operasi.",
+      "compatibilityHint": "Hanya model teks yang kompatibel ditampilkan. Sumber khusus gambar dan protokol yang belum didukung, termasuk Google native, tidak ditampilkan. Untuk teks Gemini, tambahkan koneksi Google Gemini API dengan OpenAI Chat.",
       "claudeSubscriptionHint": "Langganan Claude dapat digunakan di engine bawaan Claude Code. Untuk memakai model Claude di sini, pilih penyedia yang kompatibel dengan kunci API yang sudah dikonfigurasi. Penggunaan API ditagih terpisah dari langganan.",
       "signInHint": "Masuk ke Cindy untuk memakai rekomendasi otomatis; jika belum masuk, pilih model penyedia lain yang sudah dikonfigurasi di Kustom.",
       "chooseAgent": "Pilih Agent",
@@ -9563,6 +9572,18 @@
         "recommendedSection": "Disarankan",
         "allPlugins": "Semua plugin",
         "searchResults": "Hasil pencarian",
+        "categories": {
+          "label": "Filter plugin menurut kategori",
+          "all": "Semua kategori",
+          "productivity": "Produktivitas",
+          "communication": "Komunikasi",
+          "creative": "Kreasi",
+          "knowledge": "Pencarian & pengetahuan",
+          "development": "Pengembangan",
+          "assistant": "Asisten AI",
+          "lifestyle": "Gaya hidup",
+          "other": "Lainnya"
+        },
         "marketSort": {
           "label": "Urutkan"
         },
@@ -18799,6 +18820,13 @@
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
     },
+    "pluginRecommendation": {
+      "title": "Plugin yang disarankan",
+      "install": "Pasang {{name}}",
+      "mute": "Jangan sarankan lagi",
+      "muteNamed": "Jangan sarankan {{name}} lagi",
+      "installed": "Terpasang"
+    },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
       "legend": "Disorot = disuntikkan dari manifes Plugin · sisanya template sistem tetap",
@@ -23270,6 +23298,7 @@
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
+      "leadComputer": "Komputer Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Perlu pembaruan",
       "executionDeviceHint": "Hanya menampilkan komputer dengan akun sama yang online dan mengaktifkan kontrol jarak jauh.",
