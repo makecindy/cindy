@@ -158,16 +158,6 @@ export function appendOptimisticUserMessage(
   }];
 }
 
-function placeEchoBeforeAdjacentLiveRows(messages: RemoteMessage[], echoIndex: number, lowerBound: number): number {
-  let insertAt = echoIndex;
-  while (insertAt > lowerBound && readOutboxTimelineOrder(messages[insertAt - 1]) === 'live') insertAt--;
-  if (insertAt !== echoIndex) {
-    const [echo] = messages.splice(echoIndex, 1);
-    messages.splice(insertAt, 0, echo);
-  }
-  return insertAt;
-}
-
 /** Preserve observation order; device clocks are not ordering evidence. */
 export function projectOptimisticUserMessages(
   messages: readonly RemoteMessage[],
@@ -186,8 +176,7 @@ export function projectOptimisticUserMessages(
       ? echoRow?.createdAt === entry.historyAnchor.createdAt && echoRow?.rowid === entry.historyAnchor.rowid
       : entry.usesTimelineAnchor === true;
     if (echoRow?.role === 'user' && echoHasHostOrder) {
-      const insertAt = placeEchoBeforeAdjacentLiveRows(result, echo, minAnchoredIndex);
-      minAnchoredIndex = Math.max(minAnchoredIndex, insertAt + 1);
+      minAnchoredIndex = Math.max(minAnchoredIndex, echo + 1);
       continue;
     }
     const message = echo < 0 ? entry.message : result.splice(echo, 1)[0];

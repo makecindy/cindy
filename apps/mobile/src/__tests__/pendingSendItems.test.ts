@@ -489,31 +489,43 @@ describe('reply before user echo', () => {
     expect(mergePendingSendItems([...beforeLive, ...liveItems], pending, NO_IDS)).toEqual([...beforeLive, ...pending, ...liveItems]);
   });
 
-  it.each(['cached echo', 'exact host anchor'])('keeps the %s after host history but before adjacent provisional replies', (mode) => {
-    const olderReply = { ...row('older-reply', 'assistant', 1), rowid: 1 };
-    const previousLive = { ...row('previous-live', 'assistant', 2), agentMeta: { isStreaming: true } };
-    const desktopSend = { ...row('desktop-send', 'user', 3), rowid: 2 };
-    const desktopReply = { ...row('desktop-reply', 'assistant', 4), rowid: 3 };
-    const liveThinking = { ...row('live-thinking', 'thinking', 4), agentMeta: { isStreaming: true }, content: { text: 'Thinking' } };
-    const liveReply = { ...row('live-reply', 'assistant', 4), agentMeta: { isStreaming: true } };
-    const echo = { ...row('mobile-send', 'user', 5), rowid: 4 };
+  it.each(['cached echo', 'exact host anchor'])('keeps the %s between the store’s previous and current reply cohorts', (mode) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-01'));
+    const previousUser = { ...row('previous-user', 'user', 1), rowid: 1 };
+    const echo = { ...row('mobile-send', 'user', 5), rowid: 2 };
+    const stream = (clientId: string) => {
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', {
+        sessionId, persistId: clientId, event: { type: 'text', data: { text: clientId, isFinal: false } },
+      });
+      vi.runOnlyPendingTimers();
+    };
+    stream('previous-live');
+    remoteSessionStore.markDeviceOffline('dev');
+    remoteSessionStore.upsertDeviceSession('dev', 'Mac', {
+      id: sessionId, userId: 'alice', title: 'Reply order', workingDir: '/repo', workspaceKind: 'project',
+      model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc',
+      createdAt: previousUser.createdAt, userSendAt: echo.createdAt, updatedAt: echo.createdAt,
+    });
+    stream('current-live');
+    push(previousUser);
+    push(echo);
+
     const record: DurableOutboxRecord = {
       version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [],
-      timelineAnchor: { afterCreatedAt: olderReply.createdAt, precedingClientIds: [olderReply.clientId] },
+      timelineAnchor: { afterCreatedAt: previousUser.createdAt, precedingClientIds: [previousUser.clientId] },
       ...(mode === 'exact host anchor' ? { historyAnchor: { createdAt: echo.createdAt, rowid: echo.rowid } } : {}),
       item: buildOutboxItem({ clientId: echo.clientId, sessionId, text: 'sent offline', permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
     };
     const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
-    const prefix = [olderReply, previousLive, desktopSend, desktopReply];
-    const source = [...prefix, liveThinking, liveReply, echo];
-    const projected = projectOptimisticUserMessages(source, slots);
-    expect(projected).toEqual([...prefix, echo, liveThinking, liveReply]);
-    expect(projected[prefix.length]).toBe(echo);
-    expect(projectOptimisticUserMessages(projected, slots)).toEqual(projected);
-
-    const persistedReply = { ...liveReply, rowid: 5, createdAt: echo.createdAt, agentMeta: null };
-    const settled = [...prefix, echo, persistedReply];
-    expect(projectOptimisticUserMessages(settled, slots)).toEqual(settled);
+    const source = remoteSessionStore.getMessages(sessionId);
+    expect(source.map((message) => message.clientId)).toEqual(['previous-user', 'previous-live', 'mobile-send', 'current-live']);
+    expect(projectOptimisticUserMessages(source, slots)).toEqual(source);
+    const reconnectWindow = source.map((message) => message.clientId === 'previous-live'
+      ? { ...message, agentMeta: { ...message.agentMeta, isStreaming: true } }
+      : message);
+    expect(reconnectWindow[1].rowid).toBeUndefined();
+    expect(projectOptimisticUserMessages(reconnectWindow, slots)).toEqual(reconnectWindow);
   });
 
   it('moves the host anchor cursor back when the next send removes an echo ahead of it', () => {
