@@ -6,13 +6,20 @@ import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
+import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { pluginAuthorFamily } from './plugin-author.js';
+import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
-  gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily, providerCustomFamily,
+  gitGithubFamily, imBindingsAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
+  makerGoalAssembly, makerProviderAuthFamily, makerSubscriptionPoolFamily, pluginAuthorFamily, providerCatalogFamily,
+  providerCustomFamily,
 ];
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
