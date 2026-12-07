@@ -1181,6 +1181,12 @@ const pendingResumeNotifyDeviceIds = new Set<string>();
 const pendingResumeNotifyHostIds = new Set<string>();
 const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /**
+ * 一条「回答失效」的读取瞬时失败后，退避窗口内不会再有新的失效来触发它：目录/位置清单停在
+ * 「读取中」。按失效代次排有限次补读（在退避到期时发，不绕过退避本身的限流）。
+ */
+const controlledRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const controlledRetryAttempts = new Map<string, { generation: number; attempt: number }>();
+/**
  * A read that answers an invalidation can still fail before Device Link finishes its 1.5s
  * reconnect budget (`maker:list-plugin-engines` rejects while the link is offline). That
  * failure leaves the catalogue stale with no further invalidation coming, so the
@@ -1312,15 +1318,20 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
     controlledBackoffResetEpoch += 1;
     controlledFailureBackoff.clear();
     controlledLocationsFailureBackoff.clear();
+    for (const retryKey of new Set([...controlledRetryTimers.keys(), ...controlledRetryAttempts.keys()])) {
+      clearControlledRetry(retryKey);
+    }
     return;
   }
   bumpEpochMap(controlledDeviceBackoffEpoch, deviceId);
   controlledLocationsFailureBackoff.delete(deviceId);
+  clearControlledRetry(`locations:${deviceId}`);
   for (const key of [...controlledFailureBackoff.keys()]) {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && pair.length === 2 && (pair[0] === deviceId || pair[1] === deviceId)) {
         controlledFailureBackoff.delete(key);
+        clearControlledRetry(`catalog:${key}`);
       }
     } catch {
       // ignore malformed key
@@ -1378,6 +1389,40 @@ function clearStaleReadRetry(deviceId: string): void {
     staleReadRetryTimers.delete(deviceId);
   }
   staleReadRetryAttempts.delete(deviceId);
+}
+
+/**
+ * 瞬时失败后按退避到期时间排一次补读，同一个失效代次最多排到退避步数用完；
+ * 新的失效会带来新的代次，预算随之重新武装。两条受控读取（引擎目录 / 位置清单）共用。
+ */
+function scheduleControlledRetryAfterBackoff(
+  retryKey: string,
+  generation: number,
+  delayMs: number,
+  work: () => void,
+): void {
+  if (controlledRetryTimers.has(retryKey)) return;
+  const recorded = controlledRetryAttempts.get(retryKey);
+  const attempt = recorded?.generation === generation ? recorded.attempt : 0;
+  if (attempt >= CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.length) return;
+  controlledRetryAttempts.delete(retryKey);
+  controlledRetryAttempts.set(retryKey, { generation, attempt: attempt + 1 });
+  while (controlledRetryAttempts.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
+    controlledRetryAttempts.delete(controlledRetryAttempts.keys().next().value!);
+  }
+  const timer = setTimeout(() => {
+    if (controlledRetryTimers.get(retryKey) === timer) controlledRetryTimers.delete(retryKey);
+    work();
+  }, Math.max(0, delayMs));
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  controlledRetryTimers.set(retryKey, timer);
+}
+
+function clearControlledRetry(retryKey: string): void {
+  const timer = controlledRetryTimers.get(retryKey);
+  if (timer) clearTimeout(timer);
+  controlledRetryTimers.delete(retryKey);
+  controlledRetryAttempts.delete(retryKey);
 }
 
 function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
@@ -1643,6 +1688,7 @@ export function loadControlledPluginEngines(
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
       controlledFailureBackoff.delete(key);
+      clearControlledRetry(`catalog:${key}`);
       const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
       controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
       if (currentGen === startGen) controlledLastReadAt.set(key, Date.now());
@@ -1658,6 +1704,7 @@ export function loadControlledPluginEngines(
       if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
       if (shouldEvictControlledCatalogError(error)) {
         controlledFailureBackoff.delete(key);
+        clearControlledRetry(`catalog:${key}`);
         // 权威的「这个来源已经没了」也是答案：与成功路径一样推进代次，否则这条回答
         // 永远算「没落地」，恢复草稿会一直停在读取中（审查 P1）。
         const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
@@ -1676,6 +1723,23 @@ export function loadControlledPluginEngines(
           && controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key) === startBackoffEpoch
         ) {
           recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
+          // 回答失效的这条读失败了，退避窗口内不会再有新的失效来触发它，选中来源会一直停在
+          // 「读取中」；按退避到期时间排有限次补读，有活跃消费者才补（#14511 审查 P2）。
+          if (answersInvalidation) {
+            const retryAfter = controlledFailureBackoff.get(key)?.retryAfter ?? 0;
+            scheduleControlledRetryAfterBackoff(
+              `catalog:${key}`,
+              startGen,
+              retryAfter - Date.now(),
+              () => {
+                if (!isMobileAuthOwnerCurrent(owner)) return;
+                const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+                if (!checkActive()) return;
+                if (!isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)) return;
+                void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+              },
+            );
+          }
         }
       }
     })
@@ -1759,6 +1823,7 @@ export function loadControlledPluginEngineLocations(
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
       controlledLocationsFailureBackoff.delete(controlledDeviceId);
+      clearControlledRetry(`locations:${controlledDeviceId}`);
       const parsed = parseControlledModelLocations(controlledDeviceId, raw);
       const complete = !(
         raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -1780,6 +1845,7 @@ export function loadControlledPluginEngineLocations(
       if (!isMobileAuthOwnerCurrent(owner)) return [];
       if (shouldEvictControlledCatalogError(error)) {
         controlledLocationsFailureBackoff.delete(controlledDeviceId);
+        clearControlledRetry(`locations:${controlledDeviceId}`);
         if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
           controlledLocationsReadAt.set(controlledDeviceId, Date.now());
         }
@@ -1798,6 +1864,30 @@ export function loadControlledPluginEngineLocations(
         && controlledLocationsBackoffEpochOf(controlledDeviceId) === startBackoffEpoch
       ) {
         recordTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, Date.now());
+        // 回前台后新发起的那条位置读取自己失败时，排队的那次调用会直接撞在冷却上返回，
+        // 冷却到期也没人再发；按退避到期时间排有限次补读（#14511 审查 P2）。
+        if (isControlledLocationsCacheStale(controlledDeviceId)) {
+          const retryAfter = controlledLocationsFailureBackoff.get(controlledDeviceId)?.retryAfter ?? 0;
+          scheduleControlledRetryAfterBackoff(
+            `locations:${controlledDeviceId}`,
+            startGen,
+            retryAfter - Date.now(),
+            () => {
+              if (!isMobileAuthOwnerCurrent(owner)) return;
+              const checkActive = isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+              if (!checkActive()) return;
+              if (!isControlledLocationsCacheStale(controlledDeviceId)) return;
+              void loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive).then((nextLocs) => {
+                if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
+                controlledNotifyVersion.set(
+                  controlledDeviceId,
+                  (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
+                );
+                for (const listener of invalidationListeners) listener();
+              });
+            },
+          );
+        }
       }
       return controlledLocationsCache.get(controlledDeviceId) ?? [];
     })
@@ -2047,6 +2137,9 @@ export function clearPluginEngineCache(): void {
   controlledBackoffResetEpoch += 1;
   controlledFailureBackoff.clear();
   controlledLocationsFailureBackoff.clear();
+  for (const retryKey of new Set([...controlledRetryTimers.keys(), ...controlledRetryAttempts.keys()])) {
+    clearControlledRetry(retryKey);
+  }
   controlledDeviceBackoffEpoch.clear();
   controlledLocationsBackoffEpoch.clear();
   controlledSourceBackoffEpoch.clear();
@@ -2085,6 +2178,7 @@ export function invalidatePluginEnginesCache(deviceId: string, options?: { defer
         controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
         controlledLastReadAt.delete(key);
         controlledFailureBackoff.delete(key);
+        clearControlledRetry(`catalog:${key}`);
         bumpEpochMap(controlledSourceBackoffEpoch, key);
         pendingHosts.add(pair[0]);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
@@ -2121,6 +2215,7 @@ function invalidateControlledLocationsForResume(controlledDeviceId: string): voi
   // 读缓存返回，代次虽然前进了却没人再触发，后台期间新加的分享要等到用户重开选择器
   // （#14511 审查 P2）。代次一并对齐，在飞的那条失败也不再按旧代次记冷却。
   controlledLocationsFailureBackoff.delete(controlledDeviceId);
+  clearControlledRetry(`locations:${controlledDeviceId}`);
   bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
@@ -2139,6 +2234,7 @@ export function invalidateControlledPluginEnginesCache(
     controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
     controlledLastReadAt.delete(key);
     controlledFailureBackoff.delete(key);
+    clearControlledRetry(`catalog:${key}`);
     bumpEpochMap(controlledSourceBackoffEpoch, key);
     if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
     const knownLocations = controlledLocationsCache.get(controlledDeviceId);
@@ -2149,6 +2245,7 @@ export function invalidateControlledPluginEnginesCache(
       );
       controlledLocationsReadAt.delete(controlledDeviceId);
       controlledLocationsFailureBackoff.delete(controlledDeviceId);
+      clearControlledRetry(`locations:${controlledDeviceId}`);
       bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
       if (controlledLocationsInFlight.has(controlledDeviceId)) {
         controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
@@ -2167,6 +2264,7 @@ export function invalidateControlledPluginEnginesCache(
   );
   controlledLocationsReadAt.delete(controlledDeviceId);
   controlledLocationsFailureBackoff.delete(controlledDeviceId);
+  clearControlledRetry(`locations:${controlledDeviceId}`);
   bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
@@ -2183,6 +2281,7 @@ export function invalidateControlledPluginEnginesCache(
       if (Array.isArray(pair) && pair.length === 2 && pair[0] === controlledDeviceId) {
         controlledLastReadAt.delete(key);
         controlledFailureBackoff.delete(key);
+        clearControlledRetry(`catalog:${key}`);
         bumpEpochMap(controlledSourceBackoffEpoch, key);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }

@@ -53,6 +53,7 @@ import {
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
   resetControlledPluginEnginesBackoff,
+  retainActiveControlledPluginEngineReader,
   resolveMobilePluginEngineFavorite,
   resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
@@ -1224,6 +1225,82 @@ it('queues a trailing read when a join lands on an in-flight controlled read tha
     expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(true);
     expect(getCachedControlledPluginEngines('host-join', 'studio-join')).toHaveLength(1);
   } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+// #14511 审查 P2：回答失效的那条读取自己瞬时失败后，退避窗口内没有新的失效会再触发它，
+// 选中来源就永远停在「读取中」。退避到期时要自己补一次（有活跃消费者时）。
+it('retries a controlled catalogue read that failed after answering an invalidation', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-post-backoff-retry');
+  const release = retainActiveControlledPluginEngineReader('host-retry');
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seed = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('host-retry', 'studio-retry', seed, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('host-retry', 'studio-retry')).toBe(true);
+
+    invalidateControlledPluginEnginesCache('host-retry', 'studio-retry');
+    expect(hasSettledControlledPluginEngineCatalogue('host-retry', 'studio-retry')).toBe(false);
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => { throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }); })
+      .mockImplementationOnce(async () => offered) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('host-retry', 'studio-retry', invoke);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // 退避到期前不补读（不绕过限流）。
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-retry', 'studio-retry')).toBe(true);
+    expect(getCachedControlledPluginEngines('host-retry', 'studio-retry')).toHaveLength(1);
+
+    // 落定后不再补读。
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+// #14511 审查 P2：回前台后新发起的位置读取自己瞬时失败时，排队的那次调用直接撞在冷却上返回，
+// 冷却到期也没人再发。退避到期时要自己补一次。
+it('retries a controlled locations read that failed after resuming', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-locations-backoff-retry');
+  const release = retainActiveControlledPluginEngineReader('host-loc-retry');
+  try {
+    const locReply = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
+    const seed = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+    expect(await loadControlledPluginEngineLocations('host-loc-retry', seed, true)).toEqual([
+      { agentDeviceId: 'studio', name: 'Studio Mac' },
+    ]);
+
+    // 回前台补读：整台电脑的位置代次前进。
+    invalidateControlledPluginEnginesCache('host-loc-retry');
+    const invoke = vi.fn()
+      .mockImplementationOnce(async () => { throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }); })
+      .mockImplementationOnce(async () => locReply) as unknown as RemoteInvoke;
+    expect(await loadControlledPluginEngineLocations('host-loc-retry', invoke)).toEqual([
+      { agentDeviceId: 'studio', name: 'Studio Mac' },
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(await loadControlledPluginEngineLocations('host-loc-retry', invoke)).toEqual([
+      { agentDeviceId: 'studio', name: 'Studio Mac' },
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
     setMobileAuthOwner(null);
     vi.useRealTimers();
   }
