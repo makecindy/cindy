@@ -29,7 +29,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCu
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
 import { patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
-import { refreshBotGroups } from './botGroupStore';
+import { applyOptimisticBotGroupThreadRead, refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
@@ -367,6 +367,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND');
         setError(t(chatErrorKey(result.errorCode))); return;
       }
+      if (markRead) applyOptimisticBotGroupThreadRead?.(group.id, rootId, group);
       const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;
       const nextReplies = applyBufferedAttachments(result.replies, readAttachmentSeq);
       const nextMessageUpdates = result.messageUpdates

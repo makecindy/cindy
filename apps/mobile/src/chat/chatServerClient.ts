@@ -2002,9 +2002,27 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const newest = page.messages.reduce((latest, message) => seen.has(message.id) && (message.threadRootId ?? undefined) === page.threadRootId
         && BigInt(chatCursor(message.seq)) > BigInt(latest) ? message.seq : latest, before);
       if (BigInt(newest) <= BigInt(before)) return;
-      const saved = await request<{ readSeq: string }>(`/conversations/${chatId(roomId)}/read`, 'POST', {
-        operationId: `read-${key}:${newest}`, readSeq: newest, ...(page.threadRootId ? { threadRootId: page.threadRootId } : {}),
-      });
+      // Advance the in-memory snapshot optimistically before the network round-trip settles,
+      // and roll back on failure so retries with the same page never silently no-op.
+      const existing = page.snapshot.reads.find(read => read.thread_key === key);
+      const prevSeq = existing?.read_seq;
+      const inserted = !existing ? { thread_key: key, read_seq: newest } : null;
+      if (existing) { if (BigInt(newest) > BigInt(existing.read_seq)) existing.read_seq = newest; }
+      else if (inserted) page.snapshot.reads.push(inserted);
+      let saved: { readSeq: string };
+      try {
+        saved = await request<{ readSeq: string }>(`/conversations/${chatId(roomId)}/read`, 'POST', {
+          operationId: `read-${key}:${newest}`, readSeq: newest, ...(page.threadRootId ? { threadRootId: page.threadRootId } : {}),
+        });
+      } catch (error) {
+        if (existing && prevSeq !== undefined && existing.read_seq === newest) {
+          existing.read_seq = prevSeq;
+        } else if (inserted && inserted.read_seq === newest) {
+          const idx = page.snapshot.reads.indexOf(inserted);
+          if (idx >= 0) page.snapshot.reads.splice(idx, 1);
+        }
+        throw error;
+      }
       const readSeq = chatCursor(saved.readSeq);
       const current = page.snapshot.reads.find(read => read.thread_key === key);
       if (current) { if (BigInt(readSeq) > BigInt(current.read_seq)) current.read_seq = readSeq; }

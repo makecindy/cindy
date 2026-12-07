@@ -16,7 +16,7 @@ vi.mock('@/chat/useChatServer', () => {
   const api = { owner: 'owner', current: () => true, client: h.client };
   return { useChatClient: () => api };
 });
-import { useGroupPersonalMask } from '@/session/useGroupPersonalMask';
+import { resetMobileMentionReadStoreForTests, useGroupPersonalMask } from '@/session/useGroupPersonalMask';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined, result: ReturnType<typeof useGroupPersonalMask>, server: ChatMaskState;
@@ -30,12 +30,13 @@ beforeEach(() => {
   const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
   onTestFinished(() => enabled.mockRestore());
   vi.clearAllMocks(); h.online = true;
+  resetMobileMentionReadStoreForTests();
   server = { revision: 1, status: 'enabled', manualRunning: false, homeDeviceId: 'mac', self: { id: 'human', name: 'Alex', avatarUrl: null }, companions: [],
     settings: { companionId: 'bot', enabled: true, access: 'chat', trigger: 'always', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 15, collectTodos: true, digest: 'manual' } };
   h.client.mask.mockImplementation(async () => server);
   h.client.maskMentions.mockResolvedValue({ mentions: [{ messageId: 'question', sequence: '1', authorName: 'Jamie', text: '@Alex please confirm' }], hasMore: false });
 });
-afterEach(() => { act(() => root?.unmount()); root = undefined; });
+afterEach(() => { act(() => root?.unmount()); root = undefined; resetMobileMentionReadStoreForTests(); });
 
 // Unit, group-open latency: opening the screen started the same read from two effects, so
 // the mask and its mentions were requested twice before anything had changed.
@@ -75,7 +76,7 @@ it.each(['queued', 'failed'] as const)('drops %s participation after switching t
   server.settings.trigger = 'scheduled';
   let failRead = true;
   h.client.maskMentions.mockImplementation(async (_room, _before, readIds) => {
-    if (readIds && failRead) throw new Error('NETWORK_ERROR');
+    if (readIds && failRead) throw new Error('SERVER_ERROR');
     return { mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false };
   });
   h.client.mask.mockImplementation(async (_room, action) => {
@@ -181,4 +182,36 @@ it('loads and acknowledges mentions without fetching personal settings while pau
   await act(async () => result.markRead(['question']));
   expect(h.client.maskMentions.mock.calls.some(call => call[2]?.includes('question'))).toBe(true);
   expect(h.client.mask).not.toHaveBeenCalled();
+});
+
+it('optimistically hides mentions on transient NETWORK_ERROR and replays with the same operationId on recovery', async () => {
+  let offline = true;
+  let unread = true;
+  h.client.maskMentions.mockImplementation(async (_room, _before, readIds) => {
+    if (readIds) {
+      if (offline) throw new Error('NETWORK_ERROR');
+      unread = false;
+    }
+    return {
+      mentions: unread ? [{ messageId: 'offline-q', sequence: '1', authorName: 'Jamie', text: '@Alex offline' }] : [],
+      hasMore: false,
+    };
+  });
+  await render();
+  expect(result.mentions.map(m => m.messageId)).toEqual(['offline-q']);
+
+  await act(async () => result.markRead(['offline-q']));
+  // Optimistically hidden at 0ms and stays hidden without setting error on transient failure.
+  expect(result.mentions).toEqual([]);
+  expect(result.error).toBe(false);
+
+  // Network recovers -> reload() succeeds and automatically replays the exact same operationId.
+  offline = false;
+  await act(async () => { await result.reload(); });
+  const writes = h.client.maskMentions.mock.calls.filter(call => call[2]);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]![2]).toEqual(['offline-q']);
+  expect(writes[1]![3]).toBe(writes[0]![3]);
+  expect(result.mentions).toEqual([]);
+  expect(result.error).toBe(false);
 });

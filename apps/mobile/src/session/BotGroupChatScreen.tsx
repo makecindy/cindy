@@ -526,7 +526,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     });
     return () => { active = false; };
   }, [visit, restoringLocalRead, user?.id, deviceId, groupId]);
-  const waitingForRead = mainGroupTimeline && (serverGroup && chat.verified === false
+  const waitingForRead = mainGroupTimeline && (serverGroup && chat.online && chat.verified === false
     || restoringLocalRead);
   if (mainGroupTimeline && group && visit.boundary === undefined) {
     // Freeze the entry page even if restoring the local read position takes longer.

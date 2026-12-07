@@ -100,6 +100,12 @@ import {
   type OfflineInboxIntent,
 } from '@cindy/maker-shared/offline-inbox-intent';
 import {
+  createRemoteAttentionSuppression,
+  isRemoteActivitySuppressed,
+  type OptimisticRemoteAttentionSuppression,
+  type RemoteAttentionReadIntent,
+} from '@cindy/maker-shared/optimistic-read-state';
+import {
   getMobileOfflineInboxIntent,
   subscribeMobileOfflineInboxIntents,
 } from '@/session/offlineInboxIntents';
@@ -767,6 +773,31 @@ let inputProjectionRemoteEpochFloor = 0;
 const inputProjectionRemoteQueuedEvidence = new Map<string, Map<string, number>>();
 const INPUT_PROJECTION_REMOTE_EVIDENCE_LIMIT = 256;
 const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
+/** Optimistic local terminal-attention suppressions so stale host replays cannot resurrect dots. */
+type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
+  confirmed: boolean;
+  sessionMarker?: string;
+};
+const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
+function readSessionActivityMarker(sessionId: string): string | undefined {
+  const deviceId = sessionDeviceIndex.get(sessionId);
+  const shard = deviceId ? shards.get(deviceId) : undefined;
+  const session = shard?.sessions.find((item) => item.id === sessionId);
+  if (!session || !session.updatedAt) return undefined;
+  return `${session.updatedAt}\u0000${session._count?.messages ?? ''}`;
+}
+/** Monotonic per-session epoch bumped ONLY on genuinely new incoming remote activity (never on local optimistic clear). */
+const sessionActivityIncomingEpochs = new Map<string, number>();
+let nextSessionActivityIncomingEpoch = 0;
+const sessionActivitySupersedeListeners = new Set<(deviceId: string | undefined, sessionId: string) => void>();
+
+function bumpSessionActivityIncomingEpoch(deviceId: string | undefined, sessionId: string): void {
+  sessionActivityIncomingEpochs.set(sessionId, ++nextSessionActivityIncomingEpoch);
+  for (const listener of [...sessionActivitySupersedeListeners]) {
+    listener(deviceId, sessionId);
+  }
+}
+
 const sessionRunning = new Map<string, boolean>();
 const sessionRunStatus = new Map<string, RemoteSessionRunStatus>();
 // Pushes can precede the first task list. Keep their provenance until list
@@ -1498,6 +1529,8 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
   } else {
+    suppressedSessionActivity.delete(sessionId);
+    sessionActivityIncomingEpochs.delete(sessionId);
     deleteSessionLiveActivity(sessionId);
     writeSessionRunStatus(sessionId, EMPTY_SESSION_RUN_STATUS);
     writeMakerTurnRunning(sessionId, false);
@@ -1592,6 +1625,8 @@ function removeSessionRuntimeState(sessionId: string): void {
   inputProjectionRemoteEpochs.delete(sessionId);
   inputProjectionRemoteQueuedEvidence.delete(sessionId);
   bumpInputProjectionAuthorityEpoch(sessionId);
+  suppressedSessionActivity.delete(sessionId);
+  sessionActivityIncomingEpochs.delete(sessionId);
   deleteSessionLiveActivity(sessionId);
   if (sessionRunning.delete(sessionId)) bumpHomeStatusVersion();
   sessionRunStatus.delete(sessionId);
@@ -4310,6 +4345,89 @@ export const remoteSessionStore = {
     return changed;
   },
 
+  /**
+   * Immediately clears unread terminal attention (`completed` / `error` respecting intent)
+   * and records a suppression fingerprint so stale host replays do not resurrect the dot.
+   * Never bumps `sessionActivityIncomingEpochs`, allowing callers to detect genuinely new
+   * turns/errors arriving while the remote clear RPC is in flight or queued offline.
+   */
+  acknowledgeSessionAttentionOptimistically(
+    sessionId: string,
+    intent: RemoteAttentionReadIntent,
+  ): { cleared: boolean; previous: RemoteSessionLiveActivity | null; incomingEpoch: number } {
+    const incomingEpoch = sessionActivityIncomingEpochs.get(sessionId) ?? 0;
+    const previous = sessionLiveActivity.get(sessionId) ?? null;
+    const suppression = createRemoteAttentionSuppression(
+      previous ? { ...previous, attention: previous.attention === true } : null,
+      intent,
+    );
+    if (!suppression || !previous) {
+      return { cleared: false, previous, incomingEpoch };
+    }
+    // Fence any in-flight `maker:list-active` snapshot started before this local clear.
+    markSessionMakerActivity(sessionId);
+    suppressedSessionActivity.set(sessionId, {
+      ...suppression,
+      confirmed: false,
+      sessionMarker: readSessionActivityMarker(sessionId),
+    });
+    const changed = previous.turnInboxPolicy !== undefined
+      ? writeSessionLiveActivity(sessionId, { ...previous, attention: false })
+      : deleteSessionLiveActivity(sessionId);
+    if (changed) emit();
+    return { cleared: true, previous, incomingEpoch };
+  },
+
+  /** Reverts a prior optimistic attention clear on permanent failure if no newer incoming activity arrived. */
+  revertOptimisticSessionAttention(
+    sessionId: string,
+    expectedIncomingEpoch: number,
+    previous: RemoteSessionLiveActivity | null,
+  ): void {
+    if ((sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch) return;
+    suppressedSessionActivity.delete(sessionId);
+    if (!previous) return;
+    if (writeSessionLiveActivity(sessionId, previous)) emit();
+  },
+
+  /**
+   * Releases legacy tokenless suppression once the host confirms `notification:clear-session-attention`
+   * so a subsequent turn with identical summary text is never suppressed; token-based suppressions
+   * stay active for matching `session:activity` replays while marking `confirmed: true` so bare-phase
+   * `maker:list-active` snapshots after backgrounding can never swallow a newer turn.
+   */
+  confirmOptimisticSessionAttentionCleared(
+    sessionId: string,
+    expectedIncomingEpoch?: number,
+  ): void {
+    if (
+      expectedIncomingEpoch !== undefined
+      && (sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch
+    ) {
+      return;
+    }
+    const existing = suppressedSessionActivity.get(sessionId);
+    if (!existing) return;
+    if (!existing.completionToken) {
+      suppressedSessionActivity.delete(sessionId);
+    } else {
+      existing.confirmed = true;
+    }
+  },
+
+  getSessionActivityIncomingEpoch(sessionId: string): number {
+    return sessionActivityIncomingEpochs.get(sessionId) ?? 0;
+  },
+
+  subscribeSessionActivitySuperseded(
+    listener: (deviceId: string | undefined, sessionId: string) => void,
+  ): () => void {
+    sessionActivitySupersedeListeners.add(listener);
+    return () => {
+      sessionActivitySupersedeListeners.delete(listener);
+    };
+  },
+
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
     // Local optimistic removals must fence a late startup cache just like remote pushes,
     // even when the removed row has not reached this shard yet.
@@ -5237,6 +5355,7 @@ export const remoteSessionStore = {
       running: boolean;
       activityPhase: string | null;
       activityAttention: unknown;
+      activityCompletionToken: string | null;
     }>();
     for (const item of list) {
       if (!isRecord(item)) continue;
@@ -5247,11 +5366,12 @@ export const remoteSessionStore = {
           running: item.isTurnRunning,
           activityPhase: readString(item, 'activityPhase'),
           activityAttention: item.activityAttention,
+          activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -5271,18 +5391,56 @@ export const remoteSessionStore = {
       // backgrounded. Old hosts omit these optional fields, so keep their push-only path.
       if (!hasNewerMakerActivity && typeof activityAttention === 'boolean'
         && (isRemoteSessionLiveActivityPhase(activityPhase) || activityPhase === 'idle')) {
-        if (activityPhase === 'running' || activityPhase === 'needs-interaction'
-          || (activityAttention && activityPhase !== 'idle')) {
+        if (activityPhase === 'running' || activityPhase === 'needs-interaction') {
+          suppressedSessionActivity.delete(sessionId);
           const previous = sessionLiveActivity.get(sessionId);
-          changed = writeSessionLiveActivity(sessionId, {
+          const activityChanged = writeSessionLiveActivity(sessionId, {
             sessionId,
             phase: activityPhase,
             compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
             workingPhase: previous?.phase === activityPhase ? previous.workingPhase : undefined,
             interactionKind: previous?.phase === activityPhase ? previous.interactionKind : undefined,
             attention: activityAttention,
-          }) || changed;
+          });
+          if (activityChanged) bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+          changed = activityChanged || changed;
+        } else if (activityAttention && activityPhase !== 'idle') {
+          const suppression = suppressedSessionActivity.get(sessionId);
+          // Only suppress a `maker:list-active` terminal snapshot when either:
+          //  1. It carries a `completionToken` matching the suppressed turn, OR
+          //  2. The clear is still awaiting offline reconnect replay (`!suppression.confirmed`)
+          //     AND the session's `updatedAt`/message count has not advanced past the cleared turn.
+          // Never suppress bare-phase snapshots after confirmation or after a newer turn landed,
+          // so a new turn completed while backgrounded/offline always surfaces and cancels stale replay.
+          let shouldSuppress = false;
+          if (suppression) {
+            if (activityCompletionToken) {
+              shouldSuppress = isRemoteActivitySuppressed(
+                { phase: activityPhase, attention: true, compactDetail: '', completionToken: activityCompletionToken },
+                suppression,
+              );
+            } else if (!suppression.confirmed && suppression.phase === activityPhase && suppression.sessionMarker) {
+              const liveMarker = readSessionActivityMarker(sessionId);
+              shouldSuppress = liveMarker !== undefined && liveMarker === suppression.sessionMarker;
+            }
+          }
+          if (!shouldSuppress) {
+            suppressedSessionActivity.delete(sessionId);
+            const previous = sessionLiveActivity.get(sessionId);
+            const activityChanged = writeSessionLiveActivity(sessionId, {
+              ...(activityCompletionToken ? { completionToken: activityCompletionToken } : {}),
+              sessionId,
+              phase: activityPhase,
+              compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
+              workingPhase: previous?.phase === activityPhase ? previous.workingPhase : undefined,
+              interactionKind: previous?.phase === activityPhase ? previous.interactionKind : undefined,
+              attention: activityAttention,
+            });
+            if (activityChanged) bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+            changed = activityChanged || changed;
+          }
         } else {
+          suppressedSessionActivity.delete(sessionId);
           changed = deleteSessionLiveActivity(sessionId) || changed;
         }
       }
@@ -5306,6 +5464,7 @@ export const remoteSessionStore = {
         // discard a newer live push that arrived while this read was in flight.
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
+        suppressedSessionActivity.delete(sessionId);
         changed = deleteSessionLiveActivity(sessionId) || changed;
         const current = readSessionRunStatus(sessionId);
         changed = writeSessionRunStatus(sessionId, {
@@ -5811,9 +5970,13 @@ export const remoteSessionStore = {
       || !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
     markSessionMakerActivity(sessionId);
     const compactDetail = typeof payload.compactDetail === 'string' ? payload.compactDetail : '';
+    const rawCompletionToken = readString(payload, 'completionToken');
+    const completionToken = rawCompletionToken && rawCompletionToken.length <= 128 ? rawCompletionToken : undefined;
     let changed = false;
     if (phase === 'running' || phase === 'needs-interaction') {
+      suppressedSessionActivity.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
+        ...(completionToken ? { completionToken } : {}),
         sessionId,
         phase,
         compactDetail,
@@ -5822,6 +5985,7 @@ export const remoteSessionStore = {
         attention: payload.attention === true,
       };
       changed = writeSessionLiveActivity(sessionId, next) || changed;
+      bumpSessionActivityIncomingEpoch(deviceId, sessionId);
       const current = readSessionRunStatus(sessionId);
       changed = writeSessionRunStatus(sessionId, clearLiveGenerationOnWideRunStart(current, {
         ...current,
@@ -5839,17 +6003,34 @@ export const remoteSessionStore = {
       // isRunning 等运行态照常收敛,不受保留影响。
       const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
         ? payload.turnInboxPolicy : undefined;
-      if (payload.attention === true || turnInboxPolicy !== undefined) {
-        changed = writeSessionLiveActivity(sessionId, {
-          sessionId,
-          phase,
-          compactDetail,
-          interactionKind: readString(payload, 'interactionKind') ?? undefined,
-          attention: payload.attention === true,
-          turnInboxPolicy,
-        }) || changed;
+      const suppression = suppressedSessionActivity.get(sessionId);
+      const candidate: RemoteSessionLiveActivity = {
+        ...(completionToken ? { completionToken } : {}),
+        sessionId,
+        phase,
+        compactDetail,
+        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        attention: payload.attention === true,
+        turnInboxPolicy,
+      };
+      if (payload.attention === true) {
+        if (suppression && isRemoteActivitySuppressed({ ...candidate, attention: true }, suppression)) {
+          // Stale host replay of the same terminal unread state already cleared optimistically.
+          changed = (turnInboxPolicy !== undefined
+            ? writeSessionLiveActivity(sessionId, { ...candidate, attention: false })
+            : deleteSessionLiveActivity(sessionId)) || changed;
+        } else {
+          suppressedSessionActivity.delete(sessionId);
+          changed = writeSessionLiveActivity(sessionId, candidate) || changed;
+          bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+        }
       } else {
-        changed = deleteSessionLiveActivity(sessionId) || changed;
+        suppressedSessionActivity.delete(sessionId);
+        if (turnInboxPolicy !== undefined) {
+          changed = writeSessionLiveActivity(sessionId, candidate) || changed;
+        } else {
+          changed = deleteSessionLiveActivity(sessionId) || changed;
+        }
       }
       // 权威 idle 恢复路径(completed / error 活动推送)同步关闭 maker turn 边界(只关不开):
       // 后台/断连错过终态 maker 事件后,边界会卡在 true、孤儿渲染 gate 常开,stale 得以重放。
@@ -6356,6 +6537,8 @@ export const remoteSessionStore = {
       sessionRunning.clear();
       bumpHomeStatusVersion();
     }
+    suppressedSessionActivity.clear();
+    sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
     sessionRuntimeSources.clear();
     sessionInteractionSources.clear();

@@ -12,6 +12,7 @@ import {
   clearSessionAttention,
   clearSessionAttentionMany,
   clearSystemSessionAttention,
+  flushPendingRemoteReceiptsForDevice,
   getSessionAttentionKind,
   hasSessionAttention,
   noteRemoteSessionSyncCompleted,
@@ -484,6 +485,55 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       ['rs1', 'passive'],
     );
     setRemoteReceiptDisplayReady('rs1', false);
+  });
+
+  it('clears remote terminal dots optimistically at 0ms, suppresses stale replays, and flushes offline failures on device reconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed',
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-1',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      expect(getRemoteSessionActivity('rs1', 'dev1')?.attention).toBe(true);
+
+      // Simulate offline device during explicit mark-read.
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      // Dot clears optimistically at 0ms before any RPC resolves.
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      // A stale relay replay of the same completionToken must not resurrect the dot while offline.
+      applyRemoteSessionActivity('dev1', completed);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined as never);
+
+      // Reconnecting the device flushes the queued receipt even though the session is not open.
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev1',
+        'notification:clear-session-attention',
+        ['rs1', 'explicit'],
+      );
+
+      // A genuinely new completionToken immediately breaks suppression and lights the dot again.
+      applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'tok-2', compactDetail: 'Turn 2 done' });
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toMatchObject({
+        phase: 'completed',
+        attention: true,
+        completionToken: 'tok-2',
+      });
+    } finally {
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+      vi.useRealTimers();
+    }
   });
 });
 

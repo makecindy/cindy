@@ -9,7 +9,12 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
-import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
+import {
+  clearMobileRemoteAttentionReplay,
+  enqueueMobileRemoteAttentionReplay,
+} from './remoteReadReplay';
 import { SimpleStackHeader, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
 import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -83,19 +88,52 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
     void subscribe(owner, deviceId, [topic]).catch(() => undefined);
     return () => { void unsubscribe(owner, deviceId, [topic]).catch(() => undefined); };
   }, [connectionEpoch, deviceId, focused, foreground, online, session.id, subscribe, unsubscribe]);
+  const pageStateRef = useRef({ mounted: true, focused, foreground, sessionId: session.id, deviceId });
+  pageStateRef.current = { mounted: pageStateRef.current.mounted, focused, foreground, sessionId: session.id, deviceId };
+  useEffect(() => {
+    pageStateRef.current.mounted = true;
+    return () => { pageStateRef.current.mounted = false; };
+  }, []);
   useEffect(() => {
     if (!focused || !foreground || !online || !ready || shared || attention?.attention !== true) return;
     const owner = getMobileAuthOwner();
-    let current = true;
+    const targetSessionId = session.id;
+    const targetDeviceId = deviceId;
     const timer = setTimeout(() => {
+      // Do not tie retry lifetime to this effect's cleanup: our own optimistic clear changes
+      // `attention` and re-runs this effect, which must not self-cancel transient retries.
+      const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(targetSessionId, 'passive');
+      const hasEpochApi = typeof remoteSessionStore.getSessionActivityIncomingEpoch === 'function';
+      const incomingEpoch = optimistic?.incomingEpoch;
       void withTransientRemoteRetry(() => {
-        if (!current || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active' ||
-            remoteSessionStore.getSessionLiveActivity(session.id, deviceId) !== attention)
+        const live = pageStateRef.current;
+        const stillViewing = live.mounted && live.focused && live.foreground
+          && live.sessionId === targetSessionId && live.deviceId === targetDeviceId;
+        const activityUnchanged = hasEpochApi && incomingEpoch !== undefined
+          ? remoteSessionStore.getSessionActivityIncomingEpoch(targetSessionId) === incomingEpoch
+          : remoteSessionStore.getSessionLiveActivity(targetSessionId, targetDeviceId) === attention;
+        if (!stillViewing || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active' || !activityUnchanged)
           throw new Error('RECEIPT_SUPERSEDED');
-        return maker.clearSessionAttention(session.id, 'passive');
-      }).catch(() => undefined);
+        return maker.clearSessionAttention(targetSessionId, 'passive');
+      })
+        .then(() => {
+          if (!isMobileAuthOwnerCurrent(owner)) return;
+          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId);
+          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch);
+        })
+        .catch((err) => {
+          if (!isMobileAuthOwnerCurrent(owner)) return;
+          if (String(err).includes('RECEIPT_SUPERSEDED')) return;
+          if (isTransientRemoteError(err)) {
+            enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch);
+            return;
+          }
+          if (optimistic?.cleared && incomingEpoch !== undefined && !isWorktreeChannelNotAllowedError(err)) {
+            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch, optimistic.previous);
+          }
+        });
     }, 200);
-    return () => { current = false; clearTimeout(timer); };
+    return () => { clearTimeout(timer); };
   }, [attention, connectionEpoch, deviceId, focused, foreground, maker, online, ready, session.id, shared]);
 
   const detailsLabel = t('session.menu.details');

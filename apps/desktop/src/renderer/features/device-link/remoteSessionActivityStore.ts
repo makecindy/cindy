@@ -22,6 +22,12 @@
 
 import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import {
+  createRemoteAttentionSuppression,
+  isRemoteActivitySuppressed,
+  type OptimisticRemoteAttentionSuppression,
+  type RemoteAttentionReadIntent,
+} from '@cindy/maker-shared/optimistic-read-state';
 
 export type RemoteSessionActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
@@ -49,8 +55,16 @@ export function isRemoteSessionActivityActive(
 const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
 /** deviceId → sessionId → 活动条目；本地任务没有 deviceId，不读取远程缓存。 */
 const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
+/** deviceId → sessionId → 本地已乐观消除的终态指纹，防止宿主机重放旧未读导致红绿点回弹。 */
+const suppressedByDevice = new Map<string, Map<string, OptimisticRemoteAttentionSuppression>>();
 /** 整表变更版本号(聚合消费方作依赖用;activityMap 本体是可变引用,不能当快照)。 */
 let revision = 0;
+
+function clearSuppressionEntry(deviceId: string, sessionId: string): void {
+  const map = suppressedByDevice.get(deviceId);
+  if (!map?.delete(sessionId)) return;
+  if (map.size === 0) suppressedByDevice.delete(deviceId);
+}
 
 function emit(deviceId?: string, sessionId?: string): void {
   revision++;
@@ -94,13 +108,55 @@ export function getRemoteSessionActivity(
   deviceId: string | null | undefined,
 ): RemoteSessionActivity | undefined {
   const activity = deviceId ? activityByDevice.get(deviceId)?.get(sessionId) : undefined;
-  // Terminal activity is visible only while unread. The retained guest replay
-  // tombstone must not revive aggregate lamps, fold exemptions or island cards.
-  return activity?.phase === 'completed' && !activity.attention ? undefined : activity;
+  // Terminal activity is visible only while unread. The retained read tombstone
+  // must not revive aggregate lamps, fold exemptions or island cards.
+  return (activity?.phase === 'completed' || activity?.phase === 'error') && !activity.attention
+    ? undefined
+    : activity;
 }
 
 export function getRemoteTurnInboxPolicy(sessionId: string, deviceId: string): RemoteSessionActivity['turnInboxPolicy'] {
   return activityByDevice.get(deviceId)?.get(sessionId)?.turnInboxPolicy;
+}
+
+/**
+ * Optimistically clears a remote session's unread terminal dot locally at 0ms while
+ * recording its terminal fingerprint so stale host replays cannot resurrect the dot
+ * before the host confirms `notification:clear-session-attention`.
+ * Active turns (`running` / `needs-interaction`) are never cleared; `error` requires `explicit`.
+ */
+export function acknowledgeRemoteSessionActivity(
+  sessionId: string,
+  deviceId: string,
+  intent: RemoteAttentionReadIntent,
+): boolean {
+  if (!deviceId || !sessionId) return false;
+  const current = getRemoteSessionActivity(sessionId, deviceId);
+  const suppression = createRemoteAttentionSuppression(current, intent);
+  if (!suppression || !current) return false;
+  let suppressedMap = suppressedByDevice.get(deviceId);
+  if (!suppressedMap) {
+    suppressedMap = new Map();
+    suppressedByDevice.set(deviceId, suppressedMap);
+  }
+  suppressedMap.set(sessionId, suppression);
+  activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
+  emit(deviceId, sessionId);
+  return true;
+}
+
+/**
+ * Called once the host confirms `notification:clear-session-attention`.
+ * Token-based suppressions stay active (the token uniquely identifies the acknowledged turn
+ * against out-of-order replays), whereas legacy tokenless suppressions are released so a
+ * subsequent turn with identical summary text is never mistakenly suppressed.
+ */
+export function confirmRemoteSessionActivityCleared(sessionId: string, deviceId: string): void {
+  if (!deviceId || !sessionId) return;
+  const existing = suppressedByDevice.get(deviceId)?.get(sessionId);
+  if (existing && !existing.completionToken) {
+    clearSuppressionEntry(deviceId, sessionId);
+  }
 }
 
 /** Guests consume their own completion, never the host's notification. Keep the
@@ -108,10 +164,7 @@ export function getRemoteTurnInboxPolicy(sessionId: string, deviceId: string): R
  * Running, interaction and error states still come from the host unchanged. */
 export function acknowledgeSharedTaskCompletion(sessionId: string, deviceId: string): void {
   if (!isSharedTaskPeer(deviceId)) return;
-  const current = getRemoteSessionActivity(sessionId, deviceId);
-  if (current?.phase !== 'completed' || !current.attention) return;
-  activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
-  emit(deviceId, sessionId);
+  acknowledgeRemoteSessionActivity(sessionId, deviceId, 'passive');
 }
 
 /** A connection gap may hide an entire turn. Without a host-issued token,
@@ -213,9 +266,17 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     activityByDevice.set(deviceId, activityMap);
   }
   const current = activityMap.get(sessionId);
-  // Prefer turn identity: delayed notification-policy updates are still the
-  // same completion. Older hosts use snapshot equality only until a peer reset.
-  if (isSharedTaskPeer(deviceId) && current?.phase === 'completed' && !current.attention &&
+  const suppression = suppressedByDevice.get(deviceId)?.get(sessionId);
+  if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
+    // Active turn or host-confirmed clear always supersedes any prior optimistic suppression.
+    clearSuppressionEntry(deviceId, sessionId);
+  } else if (suppression) {
+    if (isRemoteActivitySuppressed(next, suppression)) {
+      next.attention = false;
+    } else {
+      clearSuppressionEntry(deviceId, sessionId);
+    }
+  } else if (isSharedTaskPeer(deviceId) && current?.phase === 'completed' && !current.attention &&
       next.phase === 'completed' && (current.completionToken
         ? current.completionToken === next.completionToken
         : sameActivity(current, { ...next, attention: false, completionNotification: current.completionNotification }))) {
@@ -244,6 +305,7 @@ export function removeRemoteSessionActivityEntry(
   deviceId: string | null | undefined,
 ): void {
   if (!deviceId) return;
+  clearSuppressionEntry(deviceId, sessionId);
   const activityMap = activityByDevice.get(deviceId);
   if (!activityMap?.delete(sessionId)) return;
   if (activityMap.size === 0) activityByDevice.delete(deviceId);
@@ -252,18 +314,20 @@ export function removeRemoteSessionActivityEntry(
 
 /** 设备移除时只清理该设备；瞬时断线仍保留快照。 */
 export function removeRemoteSessionActivityForDevice(deviceId: string): void {
+  suppressedByDevice.delete(deviceId);
   if (activityByDevice.delete(deviceId)) emit(deviceId);
 }
 
 /** 全清(登出 / device-link stopped)。 */
 export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {
-  if (activityByDevice.size === 0) return;
+  if (activityByDevice.size === 0 && suppressedByDevice.size === 0) return;
   if (matchesDevice) {
-    for (const deviceId of activityByDevice.keys()) {
+    for (const deviceId of new Set([...activityByDevice.keys(), ...suppressedByDevice.keys()])) {
       if (matchesDevice(deviceId)) removeRemoteSessionActivityForDevice(deviceId);
     }
     return;
   }
+  suppressedByDevice.clear();
   activityByDevice.clear();
   emit();
 }

@@ -7777,6 +7777,59 @@ describe('Chat Server result delivery and refresh', () => {
       expect(detail.ok && detail.group.readSequence).toBe('2');
     });
 
+    it('applies optimistic main read immediately on transient failure and replays with same operationId on recovery', async () => {
+      let serverReadSeq = '2';
+      let readFailing = true;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members,
+              messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)),
+              cursor: '8',
+              reads: [{ thread_key: 'main', read_seq: serverReadSeq }],
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/read` && method === 'POST') {
+          if (readFailing) return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+          serverReadSeq = String((body as { readSeq: string }).readSeq);
+          return { body: { readSeq: serverReadSeq } };
+        }
+        return threadResponse(route, method, body);
+      });
+      // Seed snapshot cache first.
+      const before = await service.getGroup(roomId);
+      expect(before.ok && before.group.readSequence).toBe('2');
+
+      // Mark read while POST /read fails transiently (503): succeeds optimistically and immediately advances readSequence.
+      const marked = await service.chatServer!.manage({
+        groupId: roomId,
+        action: { type: 'read', messageId: shares[0]!.id, readSeq: shares[0]!.seq },
+      });
+      expect(marked.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const writes = () => fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}/read` && method === 'POST');
+      expect(writes()).toHaveLength(1);
+      expect(serverReadSeq).toBe('2');
+
+      // Subsequent detail read STILL reflects the optimistic read cursor locally while pending.
+      const optimisticDetail = await service.getGroup(roomId);
+      expect(optimisticDetail.ok && optimisticDetail.group.readSequence).toBe(shares[0]!.seq);
+
+      // Network recovers -> next sync / detail replays the exact same operationId and converges serverReadSeq.
+      readFailing = false;
+      await service.getGroup(roomId);
+      await vi.waitFor(() => expect(serverReadSeq).toBe(shares[0]!.seq));
+      expect(writes().length).toBeGreaterThanOrEqual(2);
+      expect(writes().at(-1)![2]).toMatchObject({
+        operationId: (writes()[0]![2] as { operationId: string }).operationId,
+        readSeq: shares[0]!.seq,
+      });
+    });
+
     // bot-group-chat.md §10「话题未读与提示」: following is the reader's own switch, kept by the server.
     it('follows a Thread only when the reader switches it on, restating its read position', async () => {
       let following = false;

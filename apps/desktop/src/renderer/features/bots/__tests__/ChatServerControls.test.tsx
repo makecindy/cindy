@@ -10,7 +10,7 @@ import { GroupReactionFixture } from './GroupReactionFixture';
 import { ChatInviteDialog } from '../ChatInviteDialog';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { BotGroupThreadHint } from '../BotGroupThreadHint';
-import { GroupMaskProvider } from '../GroupMaskProvider';
+import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../GroupMaskProvider';
 import { GroupMaskIndicator } from '../GroupMaskControls';
 import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -51,7 +51,7 @@ vi.mock('react-i18next', async (original) => ({
 }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div> }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: ({ bot }: { bot: { avatar?: string } }) => <span>{bot.avatar}</span> }));
-vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
+vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh, applyOptimisticBotGroupThreadRead: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>(),
@@ -66,6 +66,7 @@ beforeEach(() => {
   mocks.owner = { dataOwnerId: 'account-a', generation: 1 };
   mocks.reply.mockReset();
   window.localStorage.clear();
+  resetDesktopMentionReadStoreForTests();
   shareSelectionStore.reset();
   // The thread reply keeps a draft per thread; one test's unsent text must not start the next.
   discardDraft(botGroupThreadDraftKey(group.id, 'root'));
@@ -84,7 +85,7 @@ beforeEach(() => {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
-afterEach(() => { cleanup(); discardDraft(botGroupThreadDraftKey(group.id, 'root')); shareSelectionStore.reset(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetDesktopMentionReadStoreForTests(); discardDraft(botGroupThreadDraftKey(group.id, 'root')); shareSelectionStore.reset(); vi.unstubAllGlobals(); });
 
 describe('chat interaction controls', () => {
   // Review regressions: a delayed personal config must preserve chat-local state;
@@ -193,7 +194,7 @@ describe('chat interaction controls', () => {
     let state = maskState(), failRead = true;
     state.settings.trigger = 'scheduled';
     mocks.mentions.mockImplementation(async ({ readIds }) => readIds && failRead
-      ? { ok: false, errorCode: 'NETWORK_ERROR' }
+      ? { ok: false, errorCode: 'SERVER_ERROR' }
       : { ok: true, mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false });
     mocks.mask.mockImplementation(async ({ action }) => {
       if (action?.type === 'participate') return { ok: false, errorCode: 'NETWORK_ERROR' };
@@ -440,7 +441,7 @@ describe('chat interaction controls', () => {
     let unread = true, rejected = false;
     mocks.mentions.mockImplementation(async ({ readIds }) => {
       if (readIds) {
-        if (!rejected) { rejected = true; return { ok: false, errorCode: 'NETWORK_ERROR' }; }
+        if (!rejected) { rejected = true; return { ok: false, errorCode: 'SERVER_ERROR' }; }
         unread = false;
       }
       return { ok: true, mentions: unread ? [mention] : [], hasMore: false };
@@ -467,6 +468,40 @@ describe('chat interaction controls', () => {
     expect(writes).toHaveLength(2);
     expect(writes[1]![0]).toMatchObject({ readIds: ['question'], operationId: writes[0]![0].operationId });
     expect(mocks.mask).not.toHaveBeenCalled();
+  });
+  it('optimistically hides mentions on transient NETWORK_ERROR and replays with the same operationId when network recovers', async () => {
+    const mention = { messageId: 'offline-mention', sequence: '1', authorName: 'Peer', text: 'Check offline' };
+    let unread = true;
+    let offline = true;
+    mocks.mentions.mockImplementation(async ({ readIds }) => {
+      if (readIds) {
+        if (offline) return { ok: false, errorCode: 'NETWORK_ERROR' };
+        unread = false;
+      }
+      return { ok: true, mentions: unread ? [mention] : [], hasMore: false };
+    });
+    function Inbox() {
+      const history = useGroupMentionHistory('room');
+      return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
+        mentions={history?.unreadMentions} saving={history?.saving}
+        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
+    }
+    render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
+    fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
+    // Mention disappears optimistically right away and stays hidden without an error banner.
+    await waitFor(() => expect(screen.queryByText('Check offline')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
+
+    // Network recovers -> window 'online' replays the exact same operationId automatically.
+    offline = false;
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(mocks.mentions.mock.calls.filter(([input]) => input.readIds)).toHaveLength(2));
+    const writes = mocks.mentions.mock.calls.filter(([input]) => input.readIds);
+    expect(writes[1]![0]).toMatchObject({ readIds: ['offline-mention'], operationId: writes[0]![0].operationId });
+    expect(screen.queryByText('Check offline')).toBeNull();
   });
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });

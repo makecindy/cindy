@@ -11,7 +11,9 @@ import { isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-s
 
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import {
+  acknowledgeRemoteSessionActivity,
   acknowledgeSharedTaskCompletion,
+  confirmRemoteSessionActivityCleared,
   getRemoteSessionActivity,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -178,6 +180,8 @@ interface PendingRemoteReceipt {
    * 重复入队取 max(越晚的请求要求越新的数据)。
    */
   releaseGen: number;
+  /** True when the receipt already passed display/sync gates and is only awaiting reconnect replay. */
+  transportRetry?: boolean;
 }
 interface RemoteReceiptSyncGen {
   startedGen: number;
@@ -222,7 +226,7 @@ function attentionEraOf(sessionId: string): number {
 function remoteActivitySigOf(sessionId: string, deviceId = getSessionDeviceId(sessionId)): string {
   const activity = getRemoteSessionActivity(sessionId, deviceId);
   if (!activity) return 'none';
-  return `${activity.phase}\u0000${activity.attention ? 1 : 0}\u0000${activity.compactDetail}`;
+  return `${activity.phase}\u0000${activity.attention ? 1 : 0}\u0000${activity.completionToken ?? ''}\u0000${activity.compactDetail}`;
 }
 
 function rebasePendingReceiptsOnNewAttention(
@@ -241,7 +245,7 @@ function rebasePendingReceiptsOnNewAttention(
     if (attention && sig !== prevSig) {
       attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
       const pending = pendingRemoteReceipts.get(sessionId);
-      if (pending && pending.receiptClass !== 'passive') {
+      if (pending && (pending.receiptClass !== 'passive' || pending.transportRetry)) {
         pendingRemoteReceipts.set(sessionId, {
           receiptClass: 'passive',
           releaseGen: syncGenOf(sessionId).startedGen + 1,
@@ -307,7 +311,8 @@ function flushPendingRemoteReceipt(sessionId: string): void {
   const gen = syncGenOf(sessionId);
   if (pending.receiptClass === 'passive') {
     // passive 三道门槛:display-ready、放行代(入队后才启动且完成的 sync)、error 免疫。
-    if (!remoteReceiptReadySessionIds.has(sessionId)) return;
+    // 已经通过前置门槛、仅因断线失败进入重连补发队列的回执不再要求会话仍停留在当前视图。
+    if (!pending.transportRetry && !remoteReceiptReadySessionIds.has(sessionId)) return;
     if (gen.completedGen < pending.releaseGen) return;
     // error 免疫:被控端处于 error 未读时 passive 回执按下不发(被控端 badge set 无
     // kind 概念,passive 打过去会先清 Dock 角标)——挂起等 explicit 升级,或 error
@@ -344,27 +349,38 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   }
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
+  const owner = getDataOwnerGeneration();
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
+  // Optimistically clear the remote terminal dot locally right away (0ms) so the sidebar
+  // does not wait for the tunnel round-trip; stale host replays are suppressed by fingerprint
+  // while genuine new turns/errors immediately break suppression and supersede retries.
+  acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
   // 在飞登记 + era 快照:退避重试期间若被控端产生新未读(era 变化),下一次尝试前
   // 中止本回执(旧回执不得清掉重试窗口内新产生的未读),按降级语义重新入队。
   const eraAtSend = attentionEraOf(sessionId);
   inflightReceiptSessions.set(sessionId, (inflightReceiptSessions.get(sessionId) ?? 0) + 1);
-  if (!pendingActivitySigSeen.has(sessionId)) {
-    pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId));
-  }
+  pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId, deviceId));
   const releaseInflight = (): void => {
     const count = inflightReceiptSessions.get(sessionId) ?? 0;
     if (count <= 1) inflightReceiptSessions.delete(sessionId);
     else inflightReceiptSessions.set(sessionId, count - 1);
   };
   void withTransientRemoteRetry(() => {
+    if (!isDataOwnerGenerationCurrent(owner)) {
+      throw new Error('OWNER_CHANGED');
+    }
     if (attentionEraOf(sessionId) !== eraAtSend) {
       throw new Error(RECEIPT_SUPERSEDED);
     }
     return invoke(deviceId, 'notification:clear-session-attention', [sessionId, wireIntent]);
   }).then(
-    () => releaseInflight(),
+    () => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      releaseInflight();
+      confirmRemoteSessionActivityCleared(sessionId, deviceId);
+    },
     (err) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       releaseInflight();
       if (String(err).includes(RECEIPT_SUPERSEDED)) {
         // 新未读中止:降级为 passive 重新入队(与挂起期上升沿同规则),不覆盖期间
@@ -377,7 +393,11 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
         }
         return;
       }
-      if (!isTransientRemoteError(err)) return;
+      if (!isTransientRemoteError(err)) {
+        // Release tokenless suppression on non-transient/unsupported host errors (e.g. CHANNEL_NOT_ALLOWED).
+        confirmRemoteSessionActivityCleared(sessionId, deviceId);
+        return;
+      }
       // 恢复入队:不降级期间新入队的更强等级;releaseGen 保留已有值或 0(该回执出队
       // 前已通过全部门槛,失败只是传输层,不应因恢复而重新抬高新鲜度门槛)。
       const prev = pendingRemoteReceipts.get(sessionId);
@@ -387,10 +407,21 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
             ? prev.receiptClass
             : receiptClass,
         releaseGen: prev?.releaseGen ?? 0,
+        transportRetry: prev ? prev.transportRetry : true,
       });
-      // 不立即 flush:失败刚发生,等下一个触发点(重连 sync 完成 / 新清点)再试。
+      // 不立即 flush:失败刚发生,等下一个触发点(重连 / sync 完成 / 新清点)再试。
     },
   );
+}
+
+/** Replays pending remote attention clear receipts for `deviceId` once it reconnects. */
+export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
+  if (!deviceId) return;
+  for (const sessionId of [...pendingRemoteReceipts.keys()]) {
+    if (getSessionDeviceId(sessionId) === deviceId) {
+      flushPendingRemoteReceipt(sessionId);
+    }
+  }
 }
 
 /**
@@ -526,7 +557,15 @@ const groupReplyAttention = new Map<string, GroupReply>();
 // The reducer owns this result object for one completed turn. A group read
 // during the completion debounce must also cover its not-yet-published badge.
 const readGroupReplies = new WeakSet<GroupReply>();
-subscribeDataOwnerGeneration(() => groupReplyAttention.clear());
+subscribeDataOwnerGeneration(() => {
+  groupReplyAttention.clear();
+  pendingRemoteReceipts.clear();
+  remoteReceiptReadySessionIds.clear();
+  remoteReceiptSyncGens.clear();
+  attentionEraBySession.clear();
+  inflightReceiptSessions.clear();
+  pendingActivitySigSeen.clear();
+});
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
   readGroupReplies.add(source);

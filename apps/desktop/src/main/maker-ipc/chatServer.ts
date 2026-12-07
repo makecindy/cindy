@@ -12,6 +12,7 @@ import { extractPlainText } from './agentHandoff.js';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
+import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult } from '@cindy/maker-shared/optimistic-read-state';
 /** Production chat transport. The server owns messages and execution leases;
  * local group rows only supply Agent lane metadata and the upgrade source. */
 import { app, net, nativeImage } from 'electron';
@@ -313,6 +314,81 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsListRemoval = false;
   /** Receipts that arrived after the snapshot in use; see `createOthersReadOverlay`. */
   const othersRead = createOthersReadOverlay();
+  /** Account-scoped monotonic optimistic read cursors + reconnect replay for main & threads. */
+  const optimisticReads = createChatOptimisticReadStore({
+    current: () => scope,
+    isCurrent: owner => owner === scope && current(),
+  });
+  function withOptimisticReads<T extends Snapshot>(roomId: string, s: T): T {
+    const reads = optimisticReads.overlayReads(roomId, s.reads);
+    return reads === s.reads ? s : { ...s, reads };
+  }
+  function cachedRoomSnapshot(roomId: string): Snapshot | undefined {
+    const committed = history()?.committedSnapshot<Snapshot>(roomId);
+    if (committed) return withOptimisticReads(roomId, committed);
+    const known = snapshots.get(roomId)?.value;
+    return known ? withOptimisticReads(roomId, known) : undefined;
+  }
+  function cachedMainMessageSeq(roomId: string, messageId: string): string | undefined {
+    if (!displayHistory.canDisplay(roomId)) return undefined;
+    const saved = displayHistory.read(roomId);
+    const found = saved?.messages.find(message => message.id === messageId && !message.threadRootId);
+    return found?.serverSequence && /^\d{1,30}$/.test(found.serverSequence) ? found.serverSequence : undefined;
+  }
+  function classifyOptimisticReadError(roomId: string, error: unknown): ChatOptimisticReadSendResult {
+    if (error instanceof ChatResponseError) {
+      if ([403, 404, 410].includes(error.status)) {
+        optimisticReads.forgetRoom(roomId);
+        return { status: 'drop' };
+      }
+      if ([400, 422, 501].includes(error.status)) return { status: 'drop' };
+      if (error.status === 429) {
+        const deadline = rateLimitDeadline(error, 5_000);
+        return { status: 'retry', retryAfterMs: deadline ? Math.max(1_000, deadline - Date.now()) : 5_000 };
+      }
+    }
+    return { status: 'retry' };
+  }
+  function flushOptimisticReads(roomId?: string, ignoreBackoff = false): Promise<void> {
+    if (!current()) return Promise.resolve();
+    const droppedRooms = new Set<string>();
+    return optimisticReads.flush(async item => {
+      if (!current()) return { status: 'retry' };
+      try {
+        const body = {
+          operationId: item.operationId,
+          readSeq: item.readSeq,
+          ...(item.threadRootId ? { threadRootId: item.threadRootId } : {}),
+        };
+        const value = await api<{ readSeq?: string }>(`/conversations/${item.roomId}/read`, 'POST', body);
+        if (!current()) return { status: 'retry' };
+        const cache = history();
+        const applied = await cache?.readState(
+          item.roomId,
+          value && typeof value === 'object' ? { ...value, threadRootId: item.threadRootId } : value,
+          true,
+        );
+        if (!applied) cache?.invalidate(item.roomId, true);
+        return { status: 'ok', confirmedSeq: typeof value?.readSeq === 'string' ? value.readSeq : item.readSeq };
+      } catch (error) {
+        deps.log?.warn('Chat optimistic read deferred for reconnect replay', {
+          groupId: item.roomId,
+          threadRootId: item.threadRootId,
+          ...chatErrorDiagnostic(error),
+        });
+        const decision = classifyOptimisticReadError(item.roomId, error);
+        if (decision.status === 'drop') droppedRooms.add(item.roomId);
+        return decision;
+      }
+    }, { roomId, ignoreBackoff }).finally(() => {
+      if (!current() || droppedRooms.size === 0) return;
+      for (const droppedRoomId of droppedRooms) {
+        const cached = cachedRoomSnapshot(droppedRoomId);
+        if (cached) publishGroupAttention(cached);
+        changed(droppedRoomId, true);
+      }
+    });
+  }
   const messageReaders = new Map<string, { at: number; value: BotGroupMessageReaders }>();
   // Bumped whenever lists are dropped, so a read that began before a receipt never caches its older answer.
   let messageReadersEpoch = 0;
@@ -1386,6 +1462,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           for (const [roomId, cursor] of rooms) ws.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: cursor }));
           // A throttled HTTP list read does not invalidate the authenticated socket.
           syncReadyList();
+          void flushOptimisticReads(undefined, true);
         } else if (event.type === 'changes') {
           // Durable UI projections commit before ACK. Serial frames preserve the cursor order.
           if (event.scope.startsWith('conversation:')) {
@@ -1577,7 +1654,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             clearTimeout(resetRetries.get(roomId)?.timer);
             resetRetries.delete(roomId);
             rooms.delete(roomId);
-            othersRead.forget(roomId); forgetMessageReaders(roomId);
+            othersRead.forget(roomId); forgetMessageReaders(roomId); optimisticReads.forgetRoom(roomId);
             clearGroupAttention(roomId);
             clearRoomAttachmentTimers(roomId);
             displayHistory.forget(roomId); forgetRoomThreadIndex(roomId); groupSend.forgetRoom(roomId);
@@ -1610,6 +1687,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const read = generation(roomId);
     const connection = snapshotConnection;
     const value = await readChatSnapshot(api, roomId);
+    optimisticReads.reconcileReads(roomId, value.reads);
     if (value.room.dissolved_at) retirePlanning(roomId);
     // A prior connection or room change makes this answer ineligible for reuse.
     if (current() && snapshotConnection === connection && generation(roomId) === read) {
@@ -1624,7 +1702,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!notificationBaselines.has(s.room.id)) notificationBaselines.set(s.room.id,
       s.messages.reduce((max, message) => BigInt(message.seq) > max ? BigInt(message.seq) : max, 0n));
     if (!deps.onChatGroupAttention) return;
-    s = shownSnapshot(s);
+    s = shownSnapshot(withOptimisticReads(s.room.id, s));
     const unavailable = personalList.hidden(s.room.id) || isInactiveRoom(s.room) || s.members.some(m => m.id === selfId && m.state !== 'joined');
     const selected = unavailable ? null : selectChatAttentionMessage(s, selfId);
     if (!selected) { clearGroupAttention(s.room.id); return; }
@@ -1652,6 +1730,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     try {
       backgroundGate.check();
       const value = await (history()?.snapshot<Snapshot>(roomId) ?? recentSnapshot(roomId));
+      optimisticReads.reconcileReads(roomId, value.reads);
       if (current() && generation(roomId) === version && snapshotConnection === connection) {
         if (isInactiveRoom(value.room)) stopFollowingInactiveRoom(roomId, Boolean(value.room.dissolved_at));
         else publishGroupAttention(value);
@@ -1716,13 +1795,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return profiles.find(p => p.id === actor?.externalId);
   }
   const groupManagement = createChatGroupManagement({
-    request: (...args) => api(...args), snapshot: groupSnapshot, recentSnapshot, writeReadState,
+    request: (...args) => api(...args), snapshot: groupSnapshot, recentSnapshot, cachedSnapshot: cachedRoomSnapshot, cachedMainMessageSeq, writeReadState,
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
     actors: () => actors, localStatus: actor => localBot(actor.id)?.status, capabilities: groupCapabilities,
   });
   /** This reader's read position per Thread, or null when the server keeps no read state. */
   function threadReads(s: Snapshot): Map<string, bigint> | null {
-    return s.reads ? new Map(s.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
+    const overlaid = withOptimisticReads(s.room.id, s);
+    return overlaid.reads ? new Map(overlaid.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
   }
   /**
    * Replies from others in one Thread after this reader's read position, among the snapshot's
@@ -2211,14 +2291,22 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     deps.onChanged?.({ groupId: roomId, change: 'messages', messages: views, historyRevision: snapshot.cacheGeneration }, scope);
   }
   async function writeReadState<T = unknown>(roomId: string, data: Record<string, unknown>): Promise<T> {
+    const ordinaryRead = data.following === undefined && data.muted === undefined && data.markedUnread === undefined
+      && data.notificationMode === undefined && typeof data.readSeq === 'string' && /^\d{1,30}$/.test(data.readSeq);
+    if (ordinaryRead) {
+      const threadRootId = typeof data.threadRootId === 'string' && data.threadRootId ? data.threadRootId : null;
+      const readSeq = data.readSeq as string;
+      const advanced = optimisticReads.advance(roomId, threadRootId, readSeq);
+      const cached = cachedRoomSnapshot(roomId);
+      if (cached) publishGroupAttention(cached);
+      if (advanced) changed(roomId, true);
+      // Dispatch immediately in the background without blocking UI; transient failures replay on reconnect.
+      void flushOptimisticReads(roomId);
+      return { readSeq } as T;
+    }
     const value = await api<T>(`/conversations/${roomId}/read`, 'POST', data);
     const cache = history();
-    const ordinaryRead = data.following === undefined && data.muted === undefined && data.markedUnread === undefined
-      && data.notificationMode === undefined;
-    const applied = ordinaryRead && await cache?.readState(roomId,
-      value && typeof value === 'object' ? { ...value, threadRootId: data.threadRootId ?? null } : value, true);
-    // Legacy/malformed receipts and preference changes retain authoritative metadata refresh.
-    if (!applied) cache?.invalidate(roomId, true);
+    cache?.invalidate(roomId, true);
     changed(roomId, true);
     return value;
   }
@@ -2274,6 +2362,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const cache = history();
     try {
       const s = cache ? await cache.snapshot<Snapshot>(i.groupId) : await groupSnapshot(i.groupId);
+      if (cache) optimisticReads.reconcileReads(i.groupId, s.reads);
       fenceReceipts(s);
       if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
       verifiedGroups.add(i.groupId);
@@ -2320,6 +2409,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         // also revokes the warm projection. A missing root only invalidates that topic,
         // not this room's membership or other cached messages. Preserve the original error.
         await cache?.clear(i.groupId).catch(() => undefined);
+        optimisticReads.forgetRoom(i.groupId);
         displayHistory.forget(i.groupId);
         forgetRoomThreadIndex(i.groupId);
         threads.reset();
@@ -2333,7 +2423,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!live || !isGroupRoom(live.room)) return saved;
     if ((live.room.state && live.room.state !== 'joined')
       || live.members.some(member => member.id === selfId && member.state !== 'joined')) return null;
-    const snapshot = shownSnapshot(live);
+    const snapshot = shownSnapshot(withOptimisticReads(roomId, live));
     const previous = saved?.historyRevision === live.cacheGeneration ? saved : null;
     const deviceId = snapshot.room.assistant_device_id ?? null;
     const projected = messageViews(roomId, snapshot.messages, snapshot.members, snapshot.members, deviceId,
@@ -2384,6 +2474,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const snapshotRead = deps.chatHistoryStore ? (async () => {
       await ensureRegistered();
       const value = await history()!.snapshot<Snapshot>(roomId);
+      optimisticReads.reconcileReads(roomId, value.reads);
       cacheGeneration = value.cacheGeneration;
       if (direct ? value.room.kind !== 'direct' : !isGroupRoom(value.room)) throw new Error('NOT_A_GROUP');
       if (!direct) verifiedGroups.add(roomId);
@@ -2404,7 +2495,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const readExecutions = () => request<Execution[]>(`/conversations/${roomId}/executions`);
     const executionsRead = direct || previous || knownInactive ? undefined : readExecutions();
     for (const read of [messagesRead, executionsRead]) read?.catch(() => undefined);
-    const s = shownSnapshot(initialSnapshot ?? await snapshotRead);
+    const s = shownSnapshot(withOptimisticReads(roomId, initialSnapshot ?? await snapshotRead));
+    if (optimisticReads.hasPending(roomId)) void flushOptimisticReads(roomId);
     const inactive = isInactiveRoom(s.room);
     if (!direct && s.room.archived === false && !s.room.dissolved_at
       && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) {
@@ -2843,8 +2935,26 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     manage: input => result(async () => {
       const requested = id.parse(input.groupId);
       const action = groupActionInput.parse(input.action);
+      if (action.type === 'read' && action.conversationKind !== 'direct' && !cachedRoomSnapshot(requested)) {
+        const offlineSeq = cachedMainMessageSeq(requested, action.messageId);
+        const saved = offlineSeq ? displayHistory.read(requested) : null;
+        if (offlineSeq && saved?.serverBacked && saved.readSequence !== undefined && /^\d{1,30}$/.test(saved.readSequence)) {
+          const roomId = resolvedGroups.get(requested) ?? requested;
+          if (!personalList.hidden(roomId)) {
+            const currentSeq = optimisticReads.effectiveReadSeq(roomId, null, saved.readSequence);
+            if (BigInt(offlineSeq) > BigInt(currentSeq)) {
+              await writeReadState(roomId, { operationId: `read-main:${roomId}:${offlineSeq}`, readSeq: offlineSeq });
+            }
+            return {};
+          }
+        }
+      }
+      const cachedForRead = action.type === 'read' ? cachedRoomSnapshot(requested) : undefined;
       const target = action.type === 'read' && action.conversationKind === 'direct'
-        ? (await directSnapshot(requested)).room.id : await resolveGroup(requested);
+        ? (cachedForRead?.room.kind === 'direct' ? requested : (await directSnapshot(requested)).room.id)
+        : action.type === 'read' && cachedForRead && isGroupRoom(cachedForRead.room)
+          ? (resolvedGroups.get(requested) ?? requested)
+          : await resolveGroup(requested);
       if (action.type === 'retryAttachment') {
         if (personalList.hidden(target)) throw new Error('CONVERSATION_NOT_FOUND');
         const next = ensureAttachmentDownload(target, action.mediaId, action.name ?? '', true);
@@ -2899,6 +3009,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
         // Deliberately no snapshot read: historical members can remove after leaving.
         await personalList.setHidden(api, target, true, randomUUID());
+        optimisticReads.forgetRoom(target);
         changed(target); return { listState: personalList.get(target) };
       }
       await groupManagement.manage(target, action);
@@ -2906,6 +3017,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (action.type === 'read' || action.type === 'notifications') return {};
       if (action.type === 'dissolve') {
         // Server settles executions and plans. Fence local planning and stop following without another write.
+        optimisticReads.forgetRoom(target);
         stopFollowingInactiveRoom(target, true);
         executionCore.checkRoomLeases(target);
       }
@@ -3305,6 +3417,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (!selfId) await register('foreground', backgroundApi);
       else await ensureRegistered();
       await syncPersonalList(false, backgroundApi); beginUpgrade();
+      if (optimisticReads.hasPending()) void flushOptimisticReads();
       const groups: BotGroupDetail[] = [];
       const joinedIds = new Set<string>();
       let after: string | undefined;
@@ -3505,7 +3618,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       for (const pending of pendingChanges.values()) clearTimeout(pending);
       pendingChanges.clear();
       for (const pending of pendingReceiptRefresh.values()) clearTimeout(pending);
-      pendingReceiptRefresh.clear(); othersRead.clear(); messageReaders.clear();
+      pendingReceiptRefresh.clear(); othersRead.clear(); messageReaders.clear(); optimisticReads.reset();
       executionCore.dispose();
       groupSend.dispose();
     },

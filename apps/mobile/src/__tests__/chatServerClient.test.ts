@@ -1317,6 +1317,25 @@ it('changes explicit following without advancing the existing read cursor', asyn
   });
 });
 
+it('optimistically advances page.snapshot.reads in markRead before POST /read resolves', async () => {
+  let resolvePost!: (value: { readSeq: string }) => void;
+  const request = vi.fn(() => new Promise<{ readSeq: string }>((resolve) => { resolvePost = resolve; }));
+  const client = createChatServerClient(request as any);
+  const m1 = message(1);
+  const m2 = message(2);
+  const page = {
+    snapshot: { ...snapshot(), messages: [m2, m1], reads: [{ thread_key: 'main', read_seq: '1' }] },
+    messages: [m2, m1],
+    before: null,
+  };
+  const promise = client.markRead(id(1), page, [m2.id]);
+  // Optimistically updated at 0ms before the network promise settles.
+  expect(page.snapshot.reads).toEqual([{ thread_key: 'main', read_seq: m2.seq }]);
+  resolvePost({ readSeq: m2.seq });
+  await promise;
+  expect(page.snapshot.reads).toEqual([{ thread_key: 'main', read_seq: m2.seq }]);
+});
+
 it('persists a self-directed share body before posting and retries identical bytes after source edits', async () => {
   let stored: any;
   let edited = false;

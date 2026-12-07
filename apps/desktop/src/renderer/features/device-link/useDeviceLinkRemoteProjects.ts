@@ -116,6 +116,8 @@ import {
   subscribeOfflineInboxIntents,
 } from './offlineInboxIntentsStore';
 import { replayOfflineInboxIntentsForDevice } from './offlineInboxReplay';
+import { flushPendingRemoteReceiptsForDevice } from '@/lib/sessionAttentionStore';
+import { flushPendingRemoteScheduleRunReads } from '../scheduler/lib/scheduleRunReadSync';
 
 const log = createLogger('device-link-remote-projects');
 
@@ -795,6 +797,8 @@ export function useDeviceLinkRemoteProjects(
         }
         // Bootstrap follows a gap in live pushes (start, reconnect). Read changed tasks ahead
         // so opening them shows what the list already shows; one window does it for all.
+        flushPendingRemoteReceiptsForDevice(deviceId);
+        void flushPendingRemoteScheduleRunReads(deviceId);
         if (windowRole === 'main') {
           void makerChatStore.prefetchRemoteHistories(deviceId);
           void replayOfflineInboxIntentsForDevice(deviceId);

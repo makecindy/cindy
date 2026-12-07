@@ -1,4 +1,5 @@
-import { clearBotGroupDetails, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import { clearBotGroupDetails, forgetBotGroupDetail, patchBotGroupDetailRead, preloadBotGroupDetail } from './botGroupDetailCache';
+import { isBotGroupThreadActionable } from '@cindy/maker-shared/botGroupPresentation';
 /**
  * 伙伴群聊列表的 renderer 镜像，以及分工（安排）操作的调用入口。
  *
@@ -70,6 +71,16 @@ let unsubscribePush: (() => void) | null = null;
 let unsubscribeAuth: (() => void) | null = null;
 const listeners = new Set<() => void>();
 const removalListeners = new Set<(groupId: string) => void>();
+const optimisticThreadReadListeners = new Set<(groupId: string, rootId: string) => void>();
+interface OptimisticGroupReadGuard {
+  serverUnread: { count: number; mentioned: boolean };
+  previousUnread: { count: number; mentioned: boolean };
+  lastMessageId: string | null;
+  appliedEpoch: number;
+  pending: boolean;
+}
+let optimisticReadEpoch = 0;
+const optimisticReadGuards = new Map<string, OptimisticGroupReadGuard>();
 
 /**
  * The group IPC surface, or null while the preload in this window has not
@@ -101,6 +112,8 @@ function ensureOwner(): void {
   restoredGroups = [];
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();
+  optimisticReadGuards.clear();
+  optimisticReadEpoch += 1;
 }
 
 function cancelPushRefresh(): void {
@@ -277,6 +290,7 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   const requestOwner = owner;
   const requestGeneration = generation;
   const requestAuthRecovery = authRecoveryEpoch;
+  const requestOptimisticEpoch = optimisticReadEpoch;
   const isCurrent = () =>
     requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner);
   const handleReadFailure = (nonRetryableAuthCode: string | undefined, retryAt?: number) => {
@@ -312,6 +326,35 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
           nextGroups,
           snapshot.groups.length > 0 ? [...restoredGroups, ...snapshot.groups] : restoredGroups,
         );
+        // Protect in-flight list reads that started before a synchronous optimistic local read.
+        if (optimisticReadGuards.size > 0) {
+          let needsFollowUp = false;
+          nextGroups = nextGroups.map(group => {
+            const guard = optimisticReadGuards.get(group.id);
+            if (!guard) return group;
+            const newerMessage = group.lastMessage?.messageId !== undefined
+              && group.lastMessage.messageId !== guard.lastMessageId;
+            if (newerMessage) {
+              optimisticReadGuards.delete(group.id);
+              return group;
+            }
+            if (guard.pending || requestOptimisticEpoch < guard.appliedEpoch) {
+              needsFollowUp = true;
+              const staleUnread = group.serverUnread && (
+                group.serverUnread.count > guard.serverUnread.count
+                || (group.serverUnread.count === guard.serverUnread.count && group.serverUnread.mentioned && !guard.serverUnread.mentioned)
+              );
+              if (staleUnread) {
+                return { ...group, serverUnread: guard.serverUnread };
+              }
+              return group;
+            }
+            // A list read started after the optimistic read has settled; main's optimistic overlay is now authoritative.
+            optimisticReadGuards.delete(group.id);
+            return group;
+          });
+          if (needsFollowUp && pendingRefresh === 'none') pendingRefresh = 'explicit';
+        }
         seedBotGroupReadState(nextGroups);
       }
       if (result.ok && snapshot.loaded) {
@@ -432,6 +475,136 @@ export function subscribeBotGroupRemoval(listener: (groupId: string) => void): (
   return () => removalListeners.delete(listener);
 }
 
+export function subscribeOptimisticBotGroupThreadRead(
+  listener: (groupId: string, rootId: string) => void,
+): () => void {
+  optimisticThreadReadListeners.add(listener);
+  return () => optimisticThreadReadListeners.delete(listener);
+}
+
+function commitOptimisticGroupUnread(
+  groupId: string,
+  serverUnread: { count: number; mentioned: boolean },
+  detailPatch: { readSeq?: string; clearedThreadRootId?: string },
+  pending = false,
+): (ok: boolean) => void {
+  ensureOwner();
+  const capturedOwner = owner;
+  patchBotGroupDetailRead(groupId, { ...detailPatch, serverUnread });
+  const index = snapshot.groups.findIndex(group => group.id === groupId);
+  if (index < 0) return () => {};
+  const current = snapshot.groups[index]!;
+  if (!current.serverUnread) return () => {};
+  const previousUnread = current.serverUnread;
+  optimisticReadEpoch += 1;
+  const guard: OptimisticGroupReadGuard = {
+    serverUnread,
+    previousUnread,
+    lastMessageId: current.lastMessage?.messageId ?? null,
+    appliedEpoch: optimisticReadEpoch,
+    pending,
+  };
+  optimisticReadGuards.set(groupId, guard);
+  if (
+    current.serverUnread.count !== serverUnread.count
+    || current.serverUnread.mentioned !== serverUnread.mentioned
+  ) {
+    const groups = snapshot.groups.slice();
+    groups[index] = { ...current, serverUnread };
+    applySnapshot({ ...snapshot, groups });
+    persistList();
+  }
+  return (ok: boolean) => {
+    if (!isDataOwnerGenerationCurrent(capturedOwner) || optimisticReadGuards.get(groupId) !== guard) return;
+    if (ok) {
+      guard.pending = false;
+      guard.appliedEpoch = ++optimisticReadEpoch;
+      return;
+    }
+    optimisticReadGuards.delete(groupId);
+    const idx = snapshot.groups.findIndex(group => group.id === groupId);
+    if (idx >= 0) {
+      const live = snapshot.groups[idx]!;
+      if (
+        live.serverUnread
+        && live.serverUnread.count === serverUnread.count
+        && live.serverUnread.mentioned === serverUnread.mentioned
+        && (live.lastMessage?.messageId ?? null) === guard.lastMessageId
+      ) {
+        const groups = snapshot.groups.slice();
+        groups[idx] = { ...live, serverUnread: previousUnread };
+        applySnapshot({ ...snapshot, groups });
+        persistList();
+      }
+    }
+    void refreshBotGroups();
+  };
+}
+
+/**
+ * Synchronously clear main-timeline unread state for a server-backed group on Desktop
+ * before the `POST /read` network call returns, preserving any remaining unread threads.
+ * Returns a settle callback to mark the `manage('read')` IPC complete or revert on failure.
+ */
+export function applyOptimisticBotGroupMainRead(
+  groupId: string,
+  detail: Pick<BotGroupDetail, 'serverUnread' | 'threads' | 'conversationKind'>,
+  readSeq: string,
+): (ok: boolean) => void {
+  if (!groupId) return () => {};
+  // Cold `cacheOnly` group pages can omit `threads`; avoid zeroing unknown unread thread counts.
+  if (detail.threads === undefined && detail.conversationKind !== 'direct') {
+    patchBotGroupDetailRead(groupId, { readSeq });
+    return () => {};
+  }
+  let threadCount = 0;
+  let threadMentioned = false;
+  for (const thread of detail.threads ?? []) {
+    if (!isBotGroupThreadActionable(thread)) continue;
+    threadCount += thread.unread.count;
+    if (thread.unread.mentioned) threadMentioned = true;
+  }
+  const nextUnread = { count: Math.min(99, threadCount), mentioned: threadMentioned };
+  return commitOptimisticGroupUnread(groupId, nextUnread, { readSeq }, true);
+}
+
+/**
+ * Synchronously clear one thread's unread badge in the sidebar, detail cache, and open
+ * group view before the `POST /read` network call returns.
+ */
+export function applyOptimisticBotGroupThreadRead(
+  groupId: string,
+  rootId: string,
+  group: Pick<BotGroupDetail, 'serverUnread' | 'threads'>,
+): void {
+  if (!groupId || !rootId) return;
+  ensureOwner();
+  const target = group.threads?.find(thread => thread.rootId === rootId);
+  const dropped = target && isBotGroupThreadActionable(target) ? target.unread.count : 0;
+  const currentSummary = snapshot.groups.find(item => item.id === groupId);
+  const baseUnread = currentSummary?.serverUnread ?? group.serverUnread;
+  if (baseUnread && dropped > 0) {
+    const nextCount = Math.max(0, baseUnread.count - dropped);
+    let otherThreadCount = 0;
+    let otherThreadMentioned = false;
+    for (const thread of group.threads ?? []) {
+      if (thread.rootId === rootId || !isBotGroupThreadActionable(thread)) continue;
+      otherThreadCount += thread.unread.count;
+      if (thread.unread.mentioned) otherThreadMentioned = true;
+    }
+    // If main still has unread messages (nextCount > otherThreadCount), preserve mentioned until server confirms.
+    const nextMentioned = nextCount === 0
+      ? false
+      : nextCount <= otherThreadCount
+        ? otherThreadMentioned
+        : baseUnread.mentioned;
+    commitOptimisticGroupUnread(groupId, { count: nextCount, mentioned: nextMentioned }, { clearedThreadRootId: rootId });
+  } else {
+    patchBotGroupDetailRead(groupId, { clearedThreadRootId: rootId });
+  }
+  for (const listener of [...optimisticThreadReadListeners]) listener(groupId, rootId);
+}
+
 export function useBotGroupList(): BotGroupListSnapshot {
   return useSyncExternalStore(subscribeBotGroups, getBotGroupListSnapshot, getBotGroupListSnapshot);
 }
@@ -517,6 +690,9 @@ export function resetBotGroupStoreForTests(): void {
   owner = getDataOwnerGeneration();
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();
+  optimisticReadGuards.clear();
+  optimisticReadEpoch = 0;
   listeners.clear();
   removalListeners.clear();
+  optimisticThreadReadListeners.clear();
 }

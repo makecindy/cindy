@@ -145,6 +145,7 @@
     "./botGroupChat": "./src/botGroupChat.ts",
     "./recent-group-reactions": "./src/recentGroupReactions.ts",
     "./optimistic-reactions": "./src/optimisticReactions.ts",
+    "./optimistic-read-state": "./src/optimisticReadState.ts",
     "./botGroupMentions": "./src/botGroupMentions.ts",
     "./botGroupMemberSearch": "./src/botGroupMemberSearch.ts",
     "./botGroupPresentation": "./src/botGroupPresentation.ts",

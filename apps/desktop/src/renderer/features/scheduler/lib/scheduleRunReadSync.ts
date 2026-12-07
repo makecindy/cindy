@@ -16,7 +16,10 @@
  * main 侧广播语义保持不变(仍只在真实更新时发,其他窗口/消费方照旧)。
  */
 
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { refreshRemoteDeviceSessions } from '../../device-link/refreshRemoteSessions';
+import { remoteProjectsStore } from '../../device-link/remoteProjectsStore';
 
 type Listener = () => void;
 
@@ -51,21 +54,36 @@ export async function markScheduleRunsReadAndSync(
   runIds: readonly string[],
   deviceId?: string,
 ): Promise<MarkScheduleRunsReadResult> {
+  const owner = getDataOwnerGeneration();
   const processed: string[] = [];
   const failed: string[] = [];
   let firstError: string | undefined;
   if (runIds.length > 0) {
+    if (deviceId) {
+      // Optimistically hide the remote run's unread dot immediately before the tunnel round-trip.
+      remoteProjectsStore.markScheduleRunsReadOptimistically(deviceId, runIds);
+    }
     const results = await Promise.allSettled(
       runIds.map((runId) => deviceId
         ? window.electronAPI.deviceLink.invoke(deviceId, 'maker:schedule:mark-run-read', [runId])
         : window.electronAPI.maker.schedule.markRunRead(runId)),
     );
+    const sameOwner = isDataOwnerGenerationCurrent(owner);
     results.forEach((result, index) => {
       const runId = runIds[index];
       if (runId === undefined) return;
       if (result.status === 'fulfilled') {
         processed.push(runId);
+        if (deviceId && sameOwner) remoteProjectsStore.confirmScheduleRunRead(deviceId, runId);
         return;
+      }
+      if (deviceId && sameOwner) {
+        if (isTransientRemoteError(result.reason)) {
+          // Keep locally read while offline/transient and replay once the device reconnects.
+          remoteProjectsStore.markScheduleRunsReadOptimistically(deviceId, [runId], { pendingReplay: true });
+        } else {
+          remoteProjectsStore.revertScheduleRunRead(deviceId, runId);
+        }
       }
       failed.push(runId);
       if (firstError === undefined) {
@@ -74,6 +92,9 @@ export async function markScheduleRunsReadAndSync(
     });
   }
   if (deviceId) {
+    if (!isDataOwnerGenerationCurrent(owner)) {
+      return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
+    }
     // A successful write (including no-op) is not enough: Done needs a current mirror.
     // Keep the write counts truthful and report refresh failure through the same error result.
     try {
@@ -84,6 +105,46 @@ export async function markScheduleRunsReadAndSync(
     }
   } else emit();
   return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
+}
+
+const inFlightRemoteScheduleReadFlushes = new Map<string, Promise<void>>();
+
+/** Replays pending offline/transient remote `markRunRead` writes once `deviceId` reconnects. */
+export function flushPendingRemoteScheduleRunReads(deviceId: string): Promise<void> {
+  if (!deviceId) return Promise.resolve();
+  const existing = inFlightRemoteScheduleReadFlushes.get(deviceId);
+  if (existing) return existing;
+  const invoke = window.electronAPI?.deviceLink?.invoke;
+  if (!invoke) return Promise.resolve();
+  const owner = getDataOwnerGeneration();
+  const pendingRunIds = remoteProjectsStore.getPendingScheduleRunReads(deviceId);
+  if (pendingRunIds.length === 0) return Promise.resolve();
+  const run = (async () => {
+    const results = await Promise.allSettled(
+      pendingRunIds.map((runId) => invoke(deviceId, 'maker:schedule:mark-run-read', [runId])),
+    );
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    let progressed = false;
+    results.forEach((result, index) => {
+      const runId = pendingRunIds[index];
+      if (runId === undefined) return;
+      if (result.status === 'fulfilled') {
+        remoteProjectsStore.confirmScheduleRunRead(deviceId, runId);
+        progressed = true;
+      } else if (!isTransientRemoteError(result.reason)) {
+        remoteProjectsStore.revertScheduleRunRead(deviceId, runId);
+      }
+    });
+    if (progressed && isDataOwnerGenerationCurrent(owner)) {
+      await refreshRemoteDeviceSessions(deviceId, undefined, { scope: 'schedule' }).catch(() => undefined);
+    }
+  })().finally(() => {
+    if (inFlightRemoteScheduleReadFlushes.get(deviceId) === run) {
+      inFlightRemoteScheduleReadFlushes.delete(deviceId);
+    }
+  });
+  inFlightRemoteScheduleReadFlushes.set(deviceId, run);
+  return run;
 }
 
 /** 单条版本(run 历史卡片用)。 */

@@ -32,6 +32,64 @@ export function forgetBotGroupDetail(groupId: string) {
   }
 }
 
+/** Synchronously apply an optimistic local read update to any cached detail of this room. */
+export function patchBotGroupDetailRead(
+  groupId: string,
+  patch: {
+    readSeq?: string;
+    serverUnread?: { count: number; mentioned: boolean };
+    clearedThreadRootId?: string;
+  },
+): void {
+  const owner = getDataOwnerGeneration();
+  const ownerPrefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
+  for (const [key, entry] of entries) {
+    if (!key.startsWith(ownerPrefix)) continue;
+    if (entry.groupId !== groupId && entry.group?.id !== groupId) continue;
+    const group = entry.group;
+    if (!group) continue;
+    let next = group;
+    if (patch.readSeq && /^\d+$/.test(patch.readSeq)) {
+      const prevSeq = group.readSequence && /^\d+$/.test(group.readSequence) ? group.readSequence : '0';
+      if (BigInt(patch.readSeq) > BigInt(prevSeq)) {
+        next = { ...next, readSequence: patch.readSeq };
+      }
+    }
+    if (patch.serverUnread && next.serverUnread) {
+      if (
+        patch.serverUnread.count !== next.serverUnread.count
+        || patch.serverUnread.mentioned !== next.serverUnread.mentioned
+      ) {
+        next = { ...next, serverUnread: patch.serverUnread };
+      }
+    }
+    if (patch.clearedThreadRootId) {
+      const rootId = patch.clearedThreadRootId;
+      if (next.threads?.some(thread => thread.rootId === rootId && (thread.unread.count > 0 || thread.unread.mentioned))) {
+        next = {
+          ...next,
+          threads: next.threads.map(thread =>
+            thread.rootId === rootId
+              ? { ...thread, unread: { count: 0, mentioned: false } }
+              : thread,
+          ),
+        };
+      }
+      if (next.messages.some(message => message.id === rootId && message.threadUnread && (message.threadUnread.count > 0 || message.threadUnread.mentioned))) {
+        next = {
+          ...next,
+          messages: next.messages.map(message =>
+            message.id === rootId && message.threadUnread
+              ? { ...message, threadUnread: { count: 0, mentioned: false } }
+              : message,
+          ),
+        };
+      }
+    }
+    if (next !== group) entry.group = next;
+  }
+}
+
 function applyChange(payload: BotGroupChangedPayload) {
   for (const [key, entry] of entries) {
     const group = entry.group;

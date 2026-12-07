@@ -12,6 +12,11 @@ import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } 
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import {
+  getOptimisticallyReadMobileRunIds,
+  replayMobilePendingRemoteReadsForDevice,
+  resetMobileRemoteReadReplayForTests,
+} from '@/session/remoteReadReplay';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
@@ -72,6 +77,7 @@ beforeEach(() => {
   mocks.online = true;
   mocks.presenceEpochs.clear();
   resetScheduleIndexThrottleForTesting();
+  resetMobileRemoteReadReplayForTests();
   remoteSessionStore.clear();
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') return [];
@@ -492,6 +498,99 @@ describe('task list mark-read', () => {
     await markRead({ ...task, source: 'scheduler' });
     expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function), onRequestWritten: expect.any(Function) });
     expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.list.alert.actionFailed', 'schedule unavailable');
+  });
+
+  it('clears attention & cached schedule runs optimistically at 0ms while offline and replays when the computer reconnects', async () => {
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1',
+      completionToken: 'tok-offline-1',
+    });
+    let offline = true;
+    function Probe() {
+      actions = useSessionListActions({
+        isDeviceOffline: () => offline,
+        getCachedUnreadRunIds: (id) => (id === 'task' ? ['run-offline-1'] : []),
+      });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+
+    await markRead({ ...task, source: 'scheduler' });
+    // 0ms local optimistic clear without sending RPCs or alerting while offline.
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+    expect(getOptimisticallyReadMobileRunIds('host').has('run-offline-1')).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+
+    // Stale host replay of the same completionToken must not resurrect the dot while offline.
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1',
+      completionToken: 'tok-offline-1',
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+
+    // Reconnect replays both the schedule run read and the attention clear.
+    offline = false;
+    mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      return [];
+    });
+    const onScheduleReadProgressed = vi.fn();
+    await replayMobilePendingRemoteReadsForDevice({
+      deviceId: 'host',
+      invoke: mocks.invoke as RemoteInvoke,
+      isStillCurrent: () => true,
+      loadScheduleIndex: (deviceId, maker, isActive) => loadSharedSessionScheduleIndex(deviceId, maker, isActive),
+      onScheduleReadProgressed,
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-offline-1']);
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+    expect(onScheduleReadProgressed).toHaveBeenCalledWith('host');
+  });
+
+  it('cancels queued offline attention replay when a genuinely new completion arrives before reconnect', async () => {
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1',
+      completionToken: 'tok-1',
+    });
+    function Probe() {
+      actions = useSessionListActions({ isDeviceOffline: () => true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+
+    await markRead();
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+
+    // New turn completes before reconnect -> breaks suppression and cancels stale queued clear.
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 2',
+      completionToken: 'tok-2',
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toMatchObject({
+      phase: 'completed',
+      attention: true,
+      completionToken: 'tok-2',
+    });
+
+    await replayMobilePendingRemoteReadsForDevice({
+      deviceId: 'host',
+      invoke: mocks.invoke as RemoteInvoke,
+      isStillCurrent: () => true,
+    });
+    expect(mocks.invoke).not.toHaveBeenCalled();
   });
 });
 

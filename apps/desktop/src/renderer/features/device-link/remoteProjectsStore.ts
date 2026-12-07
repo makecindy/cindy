@@ -1,6 +1,12 @@
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
+import { createPendingRemoteReadQueue } from '@cindy/maker-shared/optimistic-read-state';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   getOfflineInboxIntent,
   subscribeOfflineInboxIntents,
@@ -87,15 +93,45 @@ const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
 // A read only needs timing pushes that arrive before it settles.
 const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
+const remoteScheduleReadQueue = createPendingRemoteReadQueue({
+  current: () => getDataOwnerGeneration(),
+  isCurrent: owner => isDataOwnerGenerationCurrent(owner),
+});
+const SCHEDULE_READ_DEVICE_KEY = '__device__';
 let mergedScheduleIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
 let unreadScheduleRows: ReadonlySet<string> = new Set();
 let failedScheduleRows: ReadonlySet<string> = new Set();
+
+function filterScheduleSessionInfoWithOptimisticReads(
+  info: AutomationScheduleSessionInfo,
+  optimisticallyReadRunIds: ReadonlySet<string>,
+): AutomationScheduleSessionInfo {
+  if (optimisticallyReadRunIds.size === 0 || info.unreadRunIds.length === 0) return info;
+  const unreadRunIds = info.unreadRunIds.filter((id) => !optimisticallyReadRunIds.has(id));
+  if (unreadRunIds.length === info.unreadRunIds.length) return info;
+  const unreadFailedRunIds = info.unreadFailedRunIds.filter((id) => !optimisticallyReadRunIds.has(id));
+  const latestUnreadFailedRunId =
+    info.latestUnreadFailedRunId && !optimisticallyReadRunIds.has(info.latestUnreadFailedRunId)
+      ? info.latestUnreadFailedRunId
+      : unreadFailedRunIds[0];
+  return {
+    ...info,
+    unreadRunIds,
+    hasUnreadRun: unreadRunIds.length > 0,
+    unreadFailedRunIds,
+    hasUnreadFailedRun: unreadFailedRunIds.length > 0,
+    ...(latestUnreadFailedRunId !== undefined ? { latestUnreadFailedRunId } : { latestUnreadFailedRunId: undefined }),
+  };
+}
+
 function recomputeScheduleIndex(): void {
   const next = new Map<string, AutomationScheduleSessionInfo>();
   const nextUnreadRows = new Set<string>();
   const nextFailedRows = new Set<string>();
   for (const shard of shards.values()) {
-    for (const [id, info] of shard.scheduleIndex ?? []) {
+    const optimisticReadRunIds = remoteScheduleReadQueue.getOptimisticallyReadRunIds(shard.deviceId);
+    for (const [id, rawInfo] of shard.scheduleIndex ?? []) {
+      const info = filterScheduleSessionInfoWithOptimisticReads(rawInfo, optimisticReadRunIds);
       next.set(id, info);
       const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
       if (info.hasUnreadRun) nextUnreadRows.add(row);
@@ -109,6 +145,11 @@ function recomputeScheduleIndex(): void {
   if (nextFailedRows.size !== failedScheduleRows.size || [...nextFailedRows].some(key => !failedScheduleRows.has(key)))
     failedScheduleRows = nextFailedRows;
 }
+subscribeDataOwnerGeneration(() => {
+  remoteScheduleReadQueue.reset();
+  recomputeScheduleIndex();
+  subs.forEach((fn) => fn());
+});
 function applyScheduleTimings(
   index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
   timings: ReadonlyMap<string, number>,
@@ -827,6 +868,7 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
     removedPreview = true;
   }
   invalidateDeviceSnapshotEpochs(deviceId);
+  remoteScheduleReadQueue.clearDevice(deviceId);
   // 标题叠加层随分片一起丢弃:撤销授权 / 关闭控制后该设备的会话已不在视图里,
   // 留着会在下次重新接入时把边界前的旧预览顶回一个仍是系统占位的会话上。
   for (const session of shards.get(deviceId)?.sessions ?? []) {
@@ -898,9 +940,16 @@ const actions = {
     return {
       commit(index: ReadonlyMap<string, AutomationScheduleSessionInfo>) {
         if (pendingScheduleIndexTimings.get(deviceId) !== timings) return false;
+        const authoritativeUnread = new Set<string>();
+        for (const info of index.values()) {
+          for (const runId of info.unreadRunIds) authoritativeUnread.add(runId);
+        }
+        const beforeQueueVersion = remoteScheduleReadQueue.getVersion();
+        remoteScheduleReadQueue.reconcileDeviceUnreadRuns(deviceId, authoritativeUnread);
+        const queueChanged = remoteScheduleReadQueue.getVersion() !== beforeQueueVersion;
         const shard = shards.get(deviceId);
         const next = applyScheduleTimings(index, timings);
-        if (shard && JSON.stringify([...(shard.scheduleIndex ?? [])]) !== JSON.stringify([...next])) {
+        if (shard && (queueChanged || JSON.stringify([...(shard.scheduleIndex ?? [])]) !== JSON.stringify([...next]))) {
           shard.scheduleIndex = next;
           recomputeScheduleIndex();
           subs.forEach((fn) => fn());
@@ -940,7 +989,43 @@ const actions = {
   },
   getSessionScheduleInfo(sessionId: string, origin?: string | null): AutomationScheduleSessionInfo | undefined {
     const deviceId = origin === undefined ? sessionDeviceIndex.get(sessionId) : origin;
-    return deviceId ? shards.get(deviceId)?.scheduleIndex?.get(sessionId) : undefined;
+    if (!deviceId) return undefined;
+    const raw = shards.get(deviceId)?.scheduleIndex?.get(sessionId);
+    if (!raw) return undefined;
+    return filterScheduleSessionInfoWithOptimisticReads(
+      raw,
+      remoteScheduleReadQueue.getOptimisticallyReadRunIds(deviceId),
+    );
+  },
+  markScheduleRunsReadOptimistically(
+    deviceId: string,
+    runIds: readonly string[],
+    options?: { pendingReplay?: boolean },
+  ): void {
+    if (!deviceId || runIds.length === 0) return;
+    if (!remoteScheduleReadQueue.markScheduleRunsRead(deviceId, SCHEDULE_READ_DEVICE_KEY, runIds, options)) return;
+    recomputeScheduleIndex();
+    subs.forEach((fn) => fn());
+  },
+  confirmScheduleRunRead(deviceId: string, runId: string): void {
+    remoteScheduleReadQueue.confirmScheduleRunRead(deviceId, runId);
+  },
+  revertScheduleRunRead(deviceId: string, runId: string): void {
+    const beforeVersion = remoteScheduleReadQueue.getVersion();
+    remoteScheduleReadQueue.revertScheduleRunRead(deviceId, runId);
+    if (remoteScheduleReadQueue.getVersion() === beforeVersion) return;
+    recomputeScheduleIndex();
+    subs.forEach((fn) => fn());
+  },
+  getPendingScheduleRunReads(deviceId: string): string[] {
+    return remoteScheduleReadQueue
+      .getPendingScheduleReads(deviceId)
+      .flatMap((entry) => entry.runIds);
+  },
+  resetScheduleRunReadQueueForTests(): void {
+    remoteScheduleReadQueue.reset();
+    recomputeScheduleIndex();
+    subs.forEach((fn) => fn());
   },
   /**
    * 写入 / 覆盖某台设备的整份会话列表(bootstrap 订阅后拉一次 / reconnect 重拉 / reseed)。
@@ -1346,6 +1431,7 @@ const actions = {
     // 所有设备 epoch 无条件**自增**(不 clear-to-0,见 snapshotEpoch 注释的 ABA):清空时在途
     // 首拉立即失效;下一轮 bootstrap 拿到更高 epoch,不会与清空前的 epoch 撞值把陈旧 snapshot 盖回。
     pendingScheduleIndexTimings.clear();
+    remoteScheduleReadQueue.reset();
     const explicitRemovalCleared = explicitlyRemovedDevices.size > 0;
     explicitlyRemovedDevices.clear();
     for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);

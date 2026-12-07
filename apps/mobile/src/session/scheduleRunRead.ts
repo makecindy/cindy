@@ -1,9 +1,15 @@
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import type { ScheduleEventProjection } from '@cindy/maker-shared/schedule-events';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { loadSharedSessionScheduleIndex } from '@/session/scheduleIndex';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
+import {
+  confirmMobileScheduleRunRead,
+  markMobileScheduleRunsReadOptimistically,
+  revertMobileScheduleRunRead,
+} from '@/session/remoteReadReplay';
 
 /**
  * 会话维度的自动化 run「已读」编排(对齐桌面端 CCAgentSidebarUpper 的「激活即已读」语义)。
@@ -27,20 +33,42 @@ export async function markSessionScheduleRunsRead(
   sessionId: string,
   deviceId: string,
   isActive: () => boolean = () => true,
-  options: { onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void } = {},
+  options: {
+    onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void;
+    queueTransientReplay?: boolean;
+  } = {},
 ): Promise<string[]> {
   if (!sessionId || !deviceId || !isActive()) return [];
+  const owner = getMobileAuthOwner();
+  const queueTransientReplay = options.queueTransientReplay ?? true;
   const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive);
-  if (!isActive()) return [];
+  if (!isActive() || !isMobileAuthOwnerCurrent(owner)) return [];
   options.onIndex?.(index);
   const info = index.get(sessionId);
   const unreadRunIds = info?.unreadRunIds ?? [];
   if (unreadRunIds.length === 0) return [];
+  // Optimistically clear the unread schedule badges immediately before the tunnel round-trip settles.
+  markMobileScheduleRunsReadOptimistically(deviceId, sessionId, unreadRunIds);
   // 单个永久失败不阻塞其它 run;瞬态失败需要抛出,让外层 retry 重新探测并补标。
   // allSettled 后按原 unreadRunIds 顺序收集成功项,返回值保序。
   const results = await Promise.allSettled(
-    unreadRunIds.map((runId) => !isActive() ? Promise.reject(new Error('READ_INACTIVE')) : maker.schedule.markRunRead(runId)),
+    unreadRunIds.map((runId) => !isActive() || !isMobileAuthOwnerCurrent(owner)
+      ? Promise.reject(new Error('READ_INACTIVE'))
+      : maker.schedule.markRunRead(runId)),
   );
+  if (isMobileAuthOwnerCurrent(owner)) {
+    results.forEach((result, i) => {
+      const runId = unreadRunIds[i];
+      if (!runId) return;
+      if (result.status === 'fulfilled') {
+        confirmMobileScheduleRunRead(deviceId, runId);
+      } else if (queueTransientReplay && isTransientRemoteError(result.reason)) {
+        markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [runId], { pendingReplay: true });
+      } else {
+        revertMobileScheduleRunRead(deviceId, runId);
+      }
+    });
+  }
   const transientError = results.find(
     (result): result is PromiseRejectedResult => result.status === 'rejected' && isTransientRemoteError(result.reason),
   )?.reason;
@@ -49,7 +77,9 @@ export async function markSessionScheduleRunsRead(
   // The host does not broadcast `read` when the run was already read elsewhere (no-op). Apply
   // the same event locally so the shared index cache drops its stale unread runs and Home
   // refreshes (or, while covered, records) this device's badges either way.
-  if (marked.length > 0 && info) remoteScheduleEventStore.apply(deviceId, { type: 'read', scheduleId: info.scheduleId });
+  if (marked.length > 0 && info && isMobileAuthOwnerCurrent(owner)) {
+    remoteScheduleEventStore.apply(deviceId, { type: 'read', scheduleId: info.scheduleId });
+  }
   return marked;
 }
 

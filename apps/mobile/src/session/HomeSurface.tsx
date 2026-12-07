@@ -50,7 +50,7 @@ import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-li
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
-import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -408,7 +408,16 @@ import {
 import { normalizeScheduleList } from '@/scheduler/scheduleModel';
 import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
-import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import { loadSharedSessionScheduleIndex, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import {
+  clearMobilePendingRemoteReadsForDevice,
+  filterMobileScheduleIndexWithOptimisticReads,
+  getAllOptimisticallyReadMobileRunIds,
+  getMobileRemoteReadReplayVersion,
+  reconcileMobileScheduleUnreadRuns,
+  replayMobilePendingRemoteReadsForDevice,
+  subscribeMobileRemoteReadReplay,
+} from '@/session/remoteReadReplay';
 import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { useModalFadeLifecycle } from '@/session/useModalFadeLifecycle';
@@ -947,6 +956,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onMarkedRead: (sessionId, runIds) => {
       setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
     },
+    getCachedUnreadRunIds: (sessionId) => scheduleIndexRef.current.get(sessionId)?.unreadRunIds ?? [],
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -1251,6 +1261,28 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     expectedAccountGeneration: number,
     expectedHomeSyncGeneration: number,
   ) => {
+    void replayMobilePendingRemoteReadsForDevice({
+      deviceId,
+      invoke,
+      isStillCurrent: () =>
+        homeAccountGenerationRef.current === expectedAccountGeneration &&
+        isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration),
+      loadScheduleIndex: (targetDeviceId, maker, isActive) =>
+        loadSharedSessionScheduleIndex(targetDeviceId, maker, isActive),
+      onScheduleRunConfirmed: (targetDeviceId, scheduleId) => {
+        remoteScheduleEventStore.apply(targetDeviceId, { type: 'read', scheduleId });
+      },
+      onScheduleReadProgressed: (targetDeviceId) => {
+        const deviceSessionIds = remoteSessionStore
+          .getSessions()
+          .filter((session) => session.deviceLinkDeviceId === targetDeviceId || session.canonicalDeviceId === targetDeviceId)
+          .map((session) => session.id);
+        refreshDeviceScheduleIndexRef.current?.(targetDeviceId, deviceSessionIds, {
+          accountGeneration: expectedAccountGeneration,
+          homeSyncGeneration: expectedHomeSyncGeneration,
+        });
+      },
+    });
     if (getMobileOfflineInboxIntentsForDevice(deviceId).length === 0) return;
     let scheduleLookupPromise:
       | Promise<{ ok: true; activeSessionIds: Set<string> } | { ok: false; transient: boolean }>
@@ -1387,6 +1419,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [homeCacheUserId, invoke, isCurrentHomeSyncTarget, t]);
 
+  const refreshDeviceScheduleIndexRef = useRef<((
+    deviceId: string,
+    sessionIds: readonly string[],
+    options?: { accountGeneration?: number; homeSyncGeneration?: number },
+  ) => void) | null>(null);
   const refreshDeviceScheduleIndex = useCallback((
     deviceId: string,
     sessionIds: readonly string[],
@@ -1427,6 +1464,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         // A patchable skipped event does not invalidate this read. Keep its
         // newer timing even if the host read the index before the skip.
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
+        reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
           current,
           sessionIds,
@@ -1440,6 +1478,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         // 网络失败时保留旧数据,不清零已有徽标——数据清零只应由明确的"已读"事件触发。
       });
   }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty]);
+  refreshDeviceScheduleIndexRef.current = refreshDeviceScheduleIndex;
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,
@@ -1847,6 +1886,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteScheduleEventStore.clearDevice(item.device.deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(item.device.deviceId);
           remoteSessionStore.removeDevice(item.device.deviceId);
+          clearMobilePendingRemoteReadsForDevice(item.device.deviceId);
           void clearMobileOfflineInboxIntentsForDevice(homeCacheUserId, item.device.deviceId);
         }
       }
@@ -1866,6 +1906,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteScheduleEventStore.clearDevice(deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
           remoteSessionStore.removeDevice(deviceId);
+          clearMobilePendingRemoteReadsForDevice(deviceId);
           void clearMobileOfflineInboxIntentsForDevice(homeCacheUserId, deviceId);
         }
       }
@@ -2971,6 +3012,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // unrelated empty/legacy catalogues are not polled on every peer update.
     return runHomePluginIconPrefetch(true);
   }, [homeIconsVisible, runHomePluginIconPrefetch, pluginInvalidationSignature]);
+  const remoteReadReplayVersion = useSyncExternalStore(
+    subscribeMobileRemoteReadReplay,
+    getMobileRemoteReadReplayVersion,
+  );
+  const effectiveScheduleIndex = useMemo(() => {
+    void remoteReadReplayVersion;
+    return filterMobileScheduleIndexWithOptimisticReads(
+      scheduleIndex,
+      getAllOptimisticallyReadMobileRunIds(),
+    );
+  }, [scheduleIndex, remoteReadReplayVersion]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
@@ -2978,7 +3030,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       liveActivityIndex,
       messagePreviewIndex,
       pendingInteractionIndex,
-      scheduleIndex,
+      scheduleIndex: effectiveScheduleIndex,
       searchQuery,
       selectedDeviceId,
       sessions: homeSessions,
@@ -2986,7 +3038,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 未起名会话的显示文案:共享层不兜中文串,由这里给已解析的 i18n 值。
       unnamedLabel: t('session.menu.unnamedTitle'),
     }),
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
+    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
   );
   // The inbox projection is only displayed in inbox mode; every activity push rebuilds both
   // projections otherwise. `home` stays: filters, empty states and device actions read it.
@@ -2994,10 +3046,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => taskListMode === 'inbox' ? buildMobileHomePresentation({
       inboxMode: true,
       projectAliases, devices: deviceModels, liveActivityIndex, messagePreviewIndex,
-      pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId,
+      pendingInteractionIndex, scheduleIndex: effectiveScheduleIndex, searchQuery, selectedDeviceId,
       sessions: homeSessions, statusFilter: 'all', unnamedLabel: t('session.menu.unnamedTitle'),
     }) : null,
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex,
+    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex,
       searchQuery, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   // 「筛选 › 项目」的候选:设备范围内的项目全集,不受搜索与任务状态影响——否则已选中的项目

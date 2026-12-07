@@ -7806,3 +7806,69 @@ describe('jank metrics store size', () => {
     }
   });
 });
+
+describe('optimistic session attention suppression & maker:list-active Turn 2 safety', () => {
+  beforeEach(() => remoteSessionStore.clear());
+
+  it('keeps offline Turn 1 suppressed while session marker is unchanged, surfaces Turn 2 on marker advance or post-confirm bare-phase snapshot', () => {
+    const t1Session = { ...session('s1'), updatedAt: '2026-01-01T00:01:00.000Z', _count: { messages: 2 } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host', [t1Session]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1 done',
+      completionToken: 'tok-1',
+    });
+    const cleared = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
+    expect(cleared.cleared).toBe(true);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+
+    // Unconfirmed offline clear + unchanged session updatedAt: bare-phase maker:list-active stays suppressed.
+    const reconnectEpoch1 = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', {
+      format: 'active-sessions-v2',
+      sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    }, reconnectEpoch1);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    expect(remoteSessionStore.getSessionActivityIncomingEpoch('s1')).toBe(cleared.incomingEpoch);
+
+    // Offline Turn 2 landed on host (updatedAt advanced): bare-phase maker:list-active breaks suppression and bumps incomingEpoch.
+    const t2Session = { ...session('s1'), updatedAt: '2026-01-01T00:02:00.000Z', _count: { messages: 4 } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host', [t2Session]);
+    const reconnectEpoch2 = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', {
+      format: 'active-sessions-v2',
+      sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    }, reconnectEpoch2);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'completed', attention: true });
+    expect(remoteSessionStore.getSessionActivityIncomingEpoch('s1')).toBeGreaterThan(cleared.incomingEpoch);
+
+    // Online confirmed clear with completionToken: bare-phase post-background maker:list-active for Turn 3 must NOT be swallowed.
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 2 done',
+      completionToken: 'tok-2',
+    });
+    const cleared2 = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', cleared2.incomingEpoch);
+    // Matching tok-2 session:activity push is still suppressed...
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 2 done',
+      completionToken: 'tok-2',
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    // ...but a fresh bare-phase maker:list-active snapshot after backgrounding surfaces Turn 3 immediately.
+    const resumeEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', {
+      format: 'active-sessions-v2',
+      sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    }, resumeEpoch);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'completed', attention: true });
+  });
+});

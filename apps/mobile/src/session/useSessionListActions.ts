@@ -11,7 +11,7 @@ import { isHostManagedSession } from './hostManagedSession';
 import { forkLatestSessionReply, sessionAllowsListFork } from './sessionListFork';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
-import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { removeMissingHomeSession } from '@/session/mobileHomeListCache';
@@ -49,7 +49,14 @@ import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { playHaptic, type HapticKind } from '@/platform/haptics';
-import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import {
+  clearMobileRemoteAttentionReplay,
+  confirmMobileScheduleRunRead,
+  enqueueMobileRemoteAttentionReplay,
+  markMobileScheduleRunsReadOptimistically,
+  revertMobileScheduleRunRead,
+} from '@/session/remoteReadReplay';
 import type {
   SessionRemovalAdvanceHandle,
   SessionRemovalAdvanceOptions,
@@ -89,6 +96,8 @@ export function useSessionListActions(options?: {
   ) => SessionRemovalAdvanceHandle | null;
   /** Called when explicit mark-read settles while unchanged so caller can drop local unread schedule badges without flicker. */
   onMarkedRead?: (sessionId: string, runIds: readonly string[]) => void;
+  /** Optional getter for cached unread schedule run IDs so explicit mark-read clears badges at 0ms. */
+  getCachedUnreadRunIds?: (sessionId: string) => readonly string[];
 }) {
   const animateListChange = options?.animateListChange;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
@@ -103,6 +112,8 @@ export function useSessionListActions(options?: {
   prepareSessionRemovalAdvanceRef.current = options?.prepareSessionRemovalAdvance;
   const onMarkedReadRef = useRef(options?.onMarkedRead);
   onMarkedReadRef.current = options?.onMarkedRead;
+  const getCachedUnreadRunIdsRef = useRef(options?.getCachedUnreadRunIds);
+  getCachedUnreadRunIdsRef.current = options?.getCachedUnreadRunIds;
   const preferredRpcDeviceId = options?.preferredRpcDeviceId;
   const forkView = useMemo(() => ({}), [options?.forkNavigation?.scope, preferredRpcDeviceId]);
   const forkViewRef = useRef<object | null>(forkView);
@@ -765,19 +776,47 @@ export function useSessionListActions(options?: {
   const executeMarkSessionRead = useCallback((
     session: RemoteSession,
     onDispatched?: () => void,
-    options?: { clearAttentionLocally?: boolean },
+    options?: {
+      clearAttentionLocally?: boolean;
+      allowOfflineQueue?: boolean;
+      onConfirmed?: () => void;
+      cachedUnreadRunIds?: readonly string[];
+    },
   ): Promise<boolean> => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) {
       Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
       return Promise.resolve(false);
     }
+    const owner = getMobileAuthOwner();
     const activityAtSwipe = remoteSessionStore.getSessionLiveActivity(session.id);
     const runAtSwipe = remoteSessionStore.getSessionRunStatus(session.id);
+    const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(session.id, 'explicit')
+      ?? { cleared: false, previous: activityAtSwipe, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0 };
+    const incomingEpochAtSwipe = optimistic.incomingEpoch;
+    const cachedRunIds = options?.cachedUnreadRunIds ?? [];
+    const mayHaveSchedules = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source);
     const superseded = new Error('RECEIPT_SUPERSEDED');
-    const isCurrent = () => remoteSessionStore.getSessionLiveActivity(session.id) === activityAtSwipe
+    const isCurrent = () => isMobileAuthOwnerCurrent(owner)
+      && (remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? incomingEpochAtSwipe) === incomingEpochAtSwipe
       && remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe;
+    if (options?.allowOfflineQueue && isSessionHostOffline(session)) {
+      enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
+      if (mayHaveSchedules || cachedRunIds.length > 0) {
+        markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds, {
+          pendingReplay: true,
+          needsIndexScan: cachedRunIds.length === 0 && mayHaveSchedules,
+          incomingEpoch: incomingEpochAtSwipe,
+        });
+      }
+      return Promise.resolve(true);
+    }
+    if (cachedRunIds.length > 0) {
+      markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds);
+    }
     let scheduleReadFailed = false;
+    let scheduleSucceeded = !mayHaveSchedules;
+    let attentionSucceeded = false;
     const maker = createMobileMakerTransport({
       deviceId: devices.rpcDeviceId,
       invoke: (deviceId, channel, args) => channel !== 'notification:clear-session-attention'
@@ -805,51 +844,97 @@ export function useSessionListActions(options?: {
               },
         ),
     });
-    const scheduleRead = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source)
-      ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent).catch((err: unknown) => {
+    const scheduleRead = mayHaveSchedules
+      ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent, {
+        queueTransientReplay: options?.allowOfflineQueue === true,
+      }).then((markedRunIds) => {
+        scheduleSucceeded = true;
+        return markedRunIds;
+      }).catch((err: unknown) => {
         scheduleReadFailed = true;
         if (!isCurrent()) throw superseded;
         throw err;
-      }) : Promise.resolve();
+      }) : Promise.resolve(undefined);
     // Clear attention last: its normal relay echo must not invalidate this gesture's schedule reads.
     // A schedule lookup failure still permits the independent attention write, and remains reportable.
     const attentionRead = scheduleRead.catch(() => undefined)
-      .then(() => maker.clearSessionAttention(session.id, 'explicit')).catch((err: unknown) => {
+      .then(() => maker.clearSessionAttention(session.id, 'explicit')).then(() => {
+        attentionSucceeded = true;
+      }).catch((err: unknown) => {
         // Older Hosts lack this channel; schedule-read has already been attempted.
         // Rethrow superseded so callers (haptics / inbox clear) see a cancelled receipt without alerting.
         if (err === superseded || !isWorktreeChannelNotAllowedError(err)) throw err;
+        attentionSucceeded = true;
       });
     return Promise.all([scheduleRead, attentionRead]).then(
       ([markedRunIds]) => {
+        if (!isMobileAuthOwnerCurrent(owner)) return false;
+        clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id);
+        remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe);
+        for (const runId of markedRunIds ?? []) {
+          confirmMobileScheduleRunRead(devices.rpcDeviceId, runId);
+        }
         if (options?.clearAttentionLocally) {
-          const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
-          if (remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe) {
+          if (isCurrent()) {
+            const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
             if (currentActivity === activityAtSwipe) {
               remoteSessionStore.clearSessionAttentionIfUnchanged?.(session.id, activityAtSwipe);
             }
             // The normal `attention=false` relay echo often deletes liveActivity before the RPC
             // resolves; still clear local schedule unread state as long as no newer run/activity started.
-            if (markedRunIds?.length && (currentActivity === activityAtSwipe || currentActivity === null)) {
+            if (markedRunIds?.length) {
               onMarkedReadRef.current?.(session.id, markedRunIds);
             }
           }
         }
+        options?.onConfirmed?.();
         return true;
       },
       (err: unknown) => {
-        if (err !== superseded) {
-          Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
+        if (!isMobileAuthOwnerCurrent(owner)) return false;
+        if (err === superseded) {
+          return false;
         }
+        if (attentionSucceeded) {
+          clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id);
+          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe);
+        }
+        if (options?.allowOfflineQueue && (isTransientRemoteError(err) || isOfflineInboxTransientError(err))) {
+          // Keep the optimistic local clear and replay only the parts that actually failed transiently.
+          if (isCurrent()) {
+            if (!attentionSucceeded) {
+              enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
+            }
+            if (!scheduleSucceeded && (scheduleReadFailed || cachedRunIds.length > 0)) {
+              markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds, {
+                pendingReplay: true,
+                needsIndexScan: cachedRunIds.length === 0 && scheduleReadFailed && mayHaveSchedules,
+                incomingEpoch: incomingEpochAtSwipe,
+              });
+            }
+          }
+          return true;
+        }
+        if (optimistic.cleared && !attentionSucceeded) {
+          remoteSessionStore.revertOptimisticSessionAttention?.(session.id, incomingEpochAtSwipe, optimistic.previous);
+        }
+        if (!scheduleSucceeded) {
+          for (const runId of cachedRunIds) {
+            revertMobileScheduleRunRead(devices.rpcDeviceId, runId);
+          }
+        }
+        Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
         return false;
       },
     );
-  }, [invoke, preferredRpcDeviceId, t]);
+  }, [invoke, isSessionHostOffline, preferredRpcDeviceId, t]);
 
   const markSessionRead = useCallback((session: RemoteSession): Promise<boolean> => {
     const haptic = createSwipeHapticReceipt('read');
-    return executeMarkSessionRead(session, () => haptic.fireOnce()).then((succeeded) => {
-      if (succeeded) haptic.fireOnce();
-      return succeeded;
+    return executeMarkSessionRead(session, () => haptic.fireOnce(), {
+      allowOfflineQueue: true,
+      onConfirmed: () => haptic.fireOnce(),
+      cachedUnreadRunIds: getCachedUnreadRunIdsRef.current?.(session.id),
     });
   }, [createSwipeHapticReceipt, executeMarkSessionRead]);
 

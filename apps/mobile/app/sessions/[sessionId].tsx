@@ -216,7 +216,7 @@ import {
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
 import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
@@ -808,6 +808,13 @@ import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
 import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
+import {
+  clearMobileRemoteAttentionReplay,
+  confirmMobileScheduleRunRead,
+  enqueueMobileRemoteAttentionReplay,
+  markMobileScheduleRunsReadOptimistically,
+  revertMobileScheduleRunRead,
+} from '@/session/remoteReadReplay';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
@@ -2767,45 +2774,94 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
   useFocusEffect(useCallback(() => {
     if (!appStateActive || !deviceId || !sessionId || !remoteHistoryAvailable) return;
+    const owner = getMobileAuthOwner();
     let active = true;
-    const isActive = () => active && messageScreenFocusedRef.current && messageAppActiveRef.current;
+    const isActive = () => active && isMobileAuthOwnerCurrent(owner) && messageScreenFocusedRef.current && messageAppActiveRef.current;
     const cancel = deferScheduleIndexHydration(() => {
       // An ordinary task has no automation runs to mark read or failures to show. Skip the
       // device-wide index scan when the current index already says this task is unbound.
       if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule)) return;
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
-      })).catch(() => undefined);
+      })).catch((err) => {
+        if (isActive() && isTransientRemoteError(err)) {
+          const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
+          markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [], {
+            pendingReplay: true,
+            needsIndexScan: true,
+            incomingEpoch,
+          });
+        }
+      });
     });
     return () => { active = false; cancel(); };
   }, [appStateActive, connectionEpoch, deviceId, invoke, maker, remoteHistoryAvailable, scheduleEventSnapshot.sessionIndexVersion, scheduleNoticeSource, sessionId, sessionSourceForSchedule]));
   useFocusEffect(useCallback(() => {
-    if (!appStateActive || !remoteHistoryAvailable || !completedRunId) return;
-    void maker.schedule.markRunRead(completedRunId).catch(() => undefined);
-  }, [appStateActive, completedRunId, maker, remoteHistoryAvailable]));
+    if (!appStateActive || !remoteHistoryAvailable || !completedRunId || !deviceId || !sessionId) return;
+    const owner = getMobileAuthOwner();
+    markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId]);
+    void maker.schedule.markRunRead(completedRunId)
+      .then(() => {
+        if (isMobileAuthOwnerCurrent(owner)) confirmMobileScheduleRunRead(deviceId, completedRunId);
+      })
+      .catch((err) => {
+        if (!isMobileAuthOwnerCurrent(owner)) return;
+        if (isTransientRemoteError(err)) {
+          markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId], { pendingReplay: true });
+        } else {
+          revertMobileScheduleRunRead(deviceId, completedRunId);
+        }
+      });
+  }, [appStateActive, completedRunId, deviceId, maker, remoteHistoryAvailable, sessionId]));
   useFocusEffect(
     useCallback(() => {
       if (!appStateActive || !deviceId || !sessionId || !hasRenderedMessages) return undefined;
       if (readAckSyncedKey !== `${sessionId}:${connectionEpoch}`) return undefined;
       const ackKey = `${deviceId}:${sessionId}:${connectionEpoch}`;
       if (!liveAttention && lastAckKeyRef.current === ackKey) return undefined;
+      const owner = getMobileAuthOwner();
       const timer = setTimeout(() => {
+        if (!isMobileAuthOwnerCurrent(owner)) return;
         // 门槛代号快照:退避重试期间 liveAttention 上升沿会递增代号——旧回执不得在
         // 重试成功时清掉重试窗口内新完成 turn 的未读,每次尝试前核对,不一致即中止
         // (抛非瞬态标记终止退避);中止后不落 ack key,等新一轮门槛 + dwell 重新回执。
         const gateGenAtFire = readAckGateGenRef.current;
+        // Record ackKey before optimistic clear flips liveAttention (true→false),
+        // preventing useFocusEffect from scheduling a duplicate timer while this RPC is in flight.
+        lastAckKeyRef.current = ackKey;
+        const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(sessionId, 'explicit')
+          ?? { cleared: false, previous: null, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0 };
         void withTransientRemoteRetry(() => {
+          if (!isMobileAuthOwnerCurrent(owner)) {
+            throw new Error('OWNER_CHANGED');
+          }
           if (readAckGateGenRef.current !== gateGenAtFire) {
             throw new Error('RECEIPT_SUPERSEDED');
           }
           return maker.clearSessionAttention(sessionId, 'explicit');
         })
           .then(() => {
+            if (!isMobileAuthOwnerCurrent(owner)) return;
+            clearMobileRemoteAttentionReplay(deviceId, sessionId);
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, optimistic.incomingEpoch);
             if (readAckGateGenRef.current === gateGenAtFire) lastAckKeyRef.current = ackKey;
           })
           .catch((err) => {
-            if (String(err).includes('RECEIPT_SUPERSEDED')) return;
-            if (!isTransientRemoteError(err)) lastAckKeyRef.current = ackKey;
+            if (!isMobileAuthOwnerCurrent(owner)) return;
+            if (String(err).includes('RECEIPT_SUPERSEDED')) {
+              if (lastAckKeyRef.current === ackKey) lastAckKeyRef.current = null;
+              return;
+            }
+            if (isTransientRemoteError(err)) {
+              if (readAckGateGenRef.current === gateGenAtFire) {
+                enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', optimistic.incomingEpoch);
+              }
+              return;
+            }
+            if (optimistic.cleared && !isWorktreeChannelNotAllowedError(err)) {
+              remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, optimistic.incomingEpoch, optimistic.previous);
+            }
+            lastAckKeyRef.current = ackKey;
           });
       }, SESSION_READ_ACK_DWELL_MS);
       return () => clearTimeout(timer);
