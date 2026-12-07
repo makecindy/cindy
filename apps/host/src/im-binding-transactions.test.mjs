@@ -238,8 +238,14 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup, ol
   if (provider === 'discord') {
     assert.equal(observedCommits.length, accepted || fault === 'storage' ? 1 : 0);
     for (const visible of observedCommits) assert.deepEqual(visible, [saved.token, saved.ownerUserId]);
-  }
-  else assert.equal(storageFailure, false, 'the selected write must fail once');
+    if (accepted) {
+      const tokenFile = path.join(profileDir, 'safe-storage', 'im_owner_' + dataOwnerStorageKey(ownerId) + '_discord-bot-token.enc');
+      const record = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+      assert.equal(record.version, 2, 'the parent must be able to read the revision envelope');
+      assert.match(record.revision, /^[0-9a-f-]{36}$/);
+      assert.throws(() => credentials.decrypt(record.encrypted), /safeStorage payload prefix/);
+    }
+  } else assert.equal(storageFailure, false, 'the selected write must fail once');
   assertBackupUntouched();
   if (!accepted && before && (provider === 'telegram' || fault !== 'storage')) assert.deepEqual(keys.map(revision), before);
   const published = connectedPairs.slice(seenBefore);

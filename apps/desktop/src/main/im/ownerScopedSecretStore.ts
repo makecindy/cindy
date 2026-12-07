@@ -13,6 +13,9 @@ const SECRET_REVISION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}
 const DISCORD_TOKEN = 'discord-bot-token';
 const DISCORD_OWNER = 'discord-owner-user-id';
 const DISCORD_KEY = /^(.*)discord-(?:bot-token|owner-user-id)$/;
+// The old reader can hash the v2 envelope. This non-base64 marker cannot
+// decrypt to a usable token, so a downgraded app starts unbound.
+const DISCORD_LEGACY_TOKEN_MARKER = '!';
 
 interface ImSecretStorePorts {
   userDataDir(): string;
@@ -119,18 +122,20 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     return true;
   }
 
-  // Replace the old token file so a downgraded reader cannot reconnect using a
-  // superseded token and receiver. The separate legacy receiver is shadowed.
+  // The old writer replaces this same file on rebind, so upgrading again
+  // reads that legacy pair after the combined ciphertext has been replaced.
   function discordRecord(name: string) {
     const match = DISCORD_KEY.exec(name);
     const target = match && scopedSecretPath(match[1] + DISCORD_TOKEN);
     if (!target) return null;
     const raw = readAtomicFileSync(target, { repair: false });
     if (!raw?.startsWith('{')) return null;
-    const envelope: { version?: unknown; encrypted?: unknown } | null = JSON.parse(raw);
-    if (envelope?.version !== 3) return null;
-    if (typeof envelope.encrypted !== 'string' || !envelope.encrypted) throw new Error('IM_BINDING_FILE_INVALID');
-    const value: { token?: unknown; ownerUserId?: unknown } | null = JSON.parse(ports.decrypt(envelope.encrypted));
+    const envelope: (Partial<SecretFile> & { discordBinding?: unknown }) | null = JSON.parse(raw);
+    if (!envelope || !Object.hasOwn(envelope, 'discordBinding')) return null;
+    const { encrypted: legacyToken } = readSecretFile(raw);
+    if (legacyToken !== DISCORD_LEGACY_TOKEN_MARKER || typeof envelope.discordBinding !== 'string'
+      || !envelope.discordBinding) throw new Error('IM_BINDING_FILE_INVALID');
+    const value: { token?: unknown; ownerUserId?: unknown } | null = JSON.parse(ports.decrypt(envelope.discordBinding));
     if (typeof value?.token !== 'string' || !value.token || typeof value.ownerUserId !== 'string')
       throw new Error('IM_BINDING_FILE_INVALID');
     return { target, raw, token: value.token, ownerUserId: value.ownerUserId };
@@ -227,8 +232,10 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
         const target = scopedSecretPath(name);
         if (!target || !ports.isAvailable() || !token) return null;
         const previous = readAtomicFileSync(target, { repair: false });
-        const encrypted = ports.encrypt(JSON.stringify({ token, ownerUserId }));
-        const data = JSON.stringify({ version: 3, encrypted });
+        const discordBinding = ports.encrypt(JSON.stringify({ token, ownerUserId }));
+        const data = JSON.stringify({
+          version: 2, revision: randomUUID(), encrypted: DISCORD_LEGACY_TOKEN_MARKER, discordBinding,
+        });
         return assertCommit => {
           try {
             commitBinding(target, data, () => {
