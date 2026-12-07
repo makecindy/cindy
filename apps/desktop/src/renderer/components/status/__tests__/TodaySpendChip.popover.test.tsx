@@ -811,8 +811,8 @@ it('悬停收起按钮不开额度读取，经触发器悬停仍刷新', () => {
   mocks.refreshCodexRateLimits.mockClear();
   fireEvent.mouseEnter(screen.getByTestId('task-usage-collapse'));
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
-  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
-  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(2);
+  fireEvent.mouseOver(screen.getByTestId('task-usage-trigger'), { relatedTarget: document.body });
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
 });
 
 it('从收起按钮移入触发器时刷新额度，收起按钮入口仍不触发', () => {

@@ -1329,10 +1329,12 @@ export function TodaySpendChip({
     quotaPopoverPointerInsideRef.current = false;
     scheduleQuotaPopoverCloseIfOutside();
   }, [scheduleQuotaPopoverCloseIfOutside]);
-  const handleQuotaPopoverTriggerMouseEnter = React.useCallback(() => {
+  const handleQuotaPopoverTriggerMouseEnter = React.useCallback((event: React.MouseEvent) => {
     quotaPopoverPointerInsideRef.current = true;
     scheduleQuotaPopoverOpen();
-    refreshCodexRateLimits();
+    if (event.relatedTarget instanceof Node && collapseControlRef.current?.contains(event.relatedTarget)) {
+      refreshCodexRateLimits();
+    }
   }, [scheduleQuotaPopoverOpen, refreshCodexRateLimits]);
 
   React.useEffect(() => {
