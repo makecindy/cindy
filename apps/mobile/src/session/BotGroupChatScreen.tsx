@@ -1112,7 +1112,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       title={threadRootId ? t('groupChat.thread.title') : title} titleBadge={externalBadge} subtitle={threadRootId ? title : memberLine}
       identityLabel={[title, externalLabel, memberLine].filter(Boolean).join(', ')} onBack={leave}
       controlsReady={!!group} onOpenIdentity={direct || threadRootId ? undefined : () => setSettings(true)} />
-  </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" nativeHeader={nativeHeader}
+  </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" routeOwnsBackdrop nativeHeader={nativeHeader}
     mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={chat.online} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={chat.online} variant="header"
       working={group?.round.status === 'running'} />}
     title={threadRootId ? t('groupChat.thread.title') : title}

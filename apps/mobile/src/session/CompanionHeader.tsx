@@ -64,7 +64,7 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   // contact); a message that cannot get through is what asks to switch computers.
   const connection = online || homed ? '' : t('devices.resources.hostOffline');
   return <>
-    <ChatIdentityHeader testIDPrefix="companion" nativeHeader={nativeHeader}
+    <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader}
       mark={<>
         <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={online} size={CHAT_HEADER_MARK_SIZE} framed />
         <CompanionPresenceRing active={working} width={1.5} />

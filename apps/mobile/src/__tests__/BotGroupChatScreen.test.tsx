@@ -1091,8 +1091,13 @@ describe('group timeline', () => {
     const window = (width: number) => ({ width, height: 800, insets: { top: 59, right: 0, bottom: 34, left: 0 },
       regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false });
     h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: group() } };
-    const screen = (width: number) => act(async () => root.render(el(GeometryContext.Provider, { value: window(width) },
-      el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }))));
+    function GroupWithWallpaper() {
+      const wallpaper = useWallpaper();
+      return <WallpaperContext.Provider value={{ ...wallpaper, selected: 'custom', appearance: { visibility: 100, blur: 0 } }}>
+        <BotGroupChatScreen deviceId="mac" deviceName="Mac" groupId="g1" />
+      </WallpaperContext.Provider>;
+    }
+    const screen = (width: number) => act(async () => root.render(el(GeometryContext.Provider, { value: window(width) }, el(GroupWithWallpaper))));
     await screen(1000);
     expect(h.headerBlur.at(-1)).toBe(59 + CHAT_HEADER_MIN_HEIGHT);
     let header = byId('botGroup.header') as HTMLElement & { nativeLayout?: (event: unknown) => void };
@@ -1100,6 +1105,9 @@ describe('group timeline', () => {
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height: 59 + CHAT_HEADER_MIN_HEIGHT } } }));
     await screen(430);
     expect(h.headerBlur.at(-1)).toBe(72);
+    const native = h.screenOptions.findLast(options => options.headerShown && options.headerTransparent);
+    expect(native?.headerStyle.backgroundColor).toBe('transparent');
+    expect(native.headerBlurEffect).toBeUndefined();
   });
 
   // #8303, component/unit: Duo's side rail adds no horizontal navigation bar.
