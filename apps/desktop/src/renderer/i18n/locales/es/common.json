@@ -14327,6 +14327,9 @@
           "indexEmptySearch": "No hay hilos que coincidan",
           "viewAllThreads": "Ver todos los hilos",
           "syncingHistory": "Cargando hilos anteriores…",
+          "loadMore": "Cargar más hilos",
+          "loadingMore": "Cargando más hilos…",
+          "loadFailed": "Error al cargar, reintentar",
           "rootKind": {
             "task": "Tarea",
             "image": "Imagen",

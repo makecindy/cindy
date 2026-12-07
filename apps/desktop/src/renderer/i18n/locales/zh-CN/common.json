@@ -14128,6 +14128,9 @@
           "indexEmptySearch": "没有匹配的话题",
           "viewAllThreads": "查看全部话题",
           "syncingHistory": "正在追溯更早话题…",
+          "loadMore": "加载更多话题",
+          "loadingMore": "正在加载更多话题…",
+          "loadFailed": "加载失败，重试",
           "rootKind": {
             "task": "任务",
             "image": "图片",

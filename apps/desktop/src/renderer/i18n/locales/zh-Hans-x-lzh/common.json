@@ -14128,6 +14128,9 @@
           "indexEmptySearch": "无相合之话题",
           "viewAllThreads": "览全部话题",
           "syncingHistory": "方溯旧话…",
+          "loadMore": "载更多旧话",
+          "loadingMore": "方载旧话…",
+          "loadFailed": "载入未成，重试",
           "rootKind": {
             "task": "差事",
             "image": "图画",

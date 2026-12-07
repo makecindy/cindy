@@ -491,6 +491,9 @@
     "hintMany_one": "New replies in {{count}} thread",
     "hintMany_other": "New replies in {{count}} threads",
     "syncingHistory": "Loading earlier threads…",
+    "loadMore": "Load more threads",
+    "loadingMore": "Loading more threads…",
+    "loadFailed": "Failed to load, retry",
     "rootKind": {
       "task": "Task",
       "image": "Image",

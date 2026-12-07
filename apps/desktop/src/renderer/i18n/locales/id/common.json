@@ -14181,6 +14181,9 @@
           "indexEmptySearch": "Tidak ada thread yang cocok",
           "viewAllThreads": "Lihat semua thread",
           "syncingHistory": "Memuat thread sebelumnya…",
+          "loadMore": "Muat lebih banyak thread",
+          "loadingMore": "Memuat lebih banyak thread…",
+          "loadFailed": "Gagal memuat, coba lagi",
           "rootKind": {
             "task": "Tugas",
             "image": "Gambar",
