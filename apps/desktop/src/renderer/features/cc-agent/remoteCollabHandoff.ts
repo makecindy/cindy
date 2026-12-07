@@ -31,10 +31,11 @@ function assertWorkerModelGroupCapability(raw: unknown): void {
   }
 }
 
-type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree' | 'workerDialogue'>;
 
-function assertWorkerProjectCapability(raw: unknown): void {
-  if ((raw as { supportsOrcaWorkerProject?: boolean } | null)?.supportsOrcaWorkerProject !== true)
+function assertWorkerProjectCapability(raw: unknown, dialogueRequested: boolean): void {
+  const caps = raw as { supportsOrcaWorkerProject?: boolean; supportsOrcaWorkerDialogue?: boolean } | null;
+  if (caps?.supportsOrcaWorkerProject !== true || (dialogueRequested && caps.supportsOrcaWorkerDialogue !== true))
     throw new RemoteWorkerProjectCapabilityError();
 }
 
@@ -55,10 +56,10 @@ export async function assertRemoteWorkerCreationSupported(
   deviceId: string,
   options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup'>,
 ): Promise<void> {
-  const projectRequested = hasWorkerProjectFields(options);
+  const projectRequested = hasWorkerProjectFields(options) || options.workerDialogue === true;
   if (!projectRequested && !options.modelGroup) return;
   const raw = await readWorkerCreationCapabilities(deviceId, 'claude-code', projectRequested);
-  if (projectRequested) assertWorkerProjectCapability(raw);
+  if (projectRequested) assertWorkerProjectCapability(raw, options.workerDialogue === true);
   if (options.modelGroup) assertWorkerModelGroupCapability(raw);
 }
 
@@ -69,12 +70,12 @@ async function readRemoteCollabCapabilities(
   supportsOrcaWorkerPermissionMode?: boolean;
   supportsDeferredOrcaUiAssignment?: boolean;
 }> {
-  const projectRequested = hasWorkerProjectFields(options);
+  const projectRequested = hasWorkerProjectFields(options) || options.workerDialogue === true;
   const probeAgent = projectRequested || options.modelGroup || typeof options.agentDeviceId === 'string' || options.workerAgent === 'acp'
     ? 'claude-code'
     : options.workerAgent;
   const raw = await readWorkerCreationCapabilities(deviceId, probeAgent, projectRequested);
-  if (projectRequested) assertWorkerProjectCapability(raw);
+  if (projectRequested) assertWorkerProjectCapability(raw, options.workerDialogue === true);
   if (
     !raw
     || typeof raw !== 'object'

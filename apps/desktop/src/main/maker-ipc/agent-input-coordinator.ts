@@ -33,7 +33,7 @@ import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 
-import { parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -52,6 +52,7 @@ import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
+import { HOST_STARTUP_ERROR_REASON } from '../maker-host/send-outcome.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
   codexReconnectRecoveryNote,
@@ -1258,6 +1259,7 @@ export class AgentInputCoordinator {
   private readonly pendingAutoResumeRecoveries = new Map<string, PendingAutoResumeRecovery>();
   private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
+  private readonly byokManualRetryRecoveries = new WeakMap<AgentInputQueuedMessage, Extract<AgentInputRecovery, { kind: 'active-turn' }>>();
   private readonly autoResumeDispatchAttempts = new Map<string, number>();
 
   constructor(private readonly deps: AgentInputCoordinatorDeps) {}
@@ -3728,6 +3730,7 @@ export class AgentInputCoordinator {
         );
       }
     }
+    const retryingByokRevocation = !automatic && state.errorReason === ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
@@ -3840,6 +3843,7 @@ export class AgentInputCoordinator {
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
+      if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       this.deps.onUiRetry?.(
@@ -6646,6 +6650,41 @@ export class AgentInputCoordinator {
       else this.deps.onDiscardedQueuedMessage?.(sessionId, item);
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'runtime-plugin-skipped');
+      this.deps.onQueueEmptied?.(sessionId);
+      return;
+    }
+    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_BYOK_MODEL_RELAY_REVOKED_REASON) {
+      const originalRecovery = this.byokManualRetryRecoveries.get(item);
+      this.byokManualRetryRecoveries.delete(item);
+      latest.activeTurn = null;
+      this.clearCredentialSwitchWait(latest);
+      if (latest.remoteStartupLease?.clientId === item.clientId) {
+        this.cancelRemoteStartupLease(latest, { clearProjection: true });
+      }
+      if (item.autoResume) {
+        this.discardAutoResumeBeforeDispatch(sessionId, item);
+      } else if (!active.persisted) {
+        latest.pendingQueue = latest.pendingQueue.filter(q => q.clientId !== item.clientId);
+        this.removePendingCompactWaitClientId(latest, item.clientId);
+        if (canKeepUnsentInput(item)) {
+          this.keepUnsentInput(sessionId, latest, { generation: crypto.randomUUID(), item });
+        } else {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+          this.discardReplayFollowers(sessionId, item);
+        }
+      }
+      this.notifyRejectedUserTurn(sessionId, item);
+      if (active.persisted) {
+        this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
+        this.persistTerminalSendError(sessionId, result.message);
+        this.notifyPersistedSendRejected(sessionId, result.message, item);
+      }
+      latest.error = result.message;
+      latest.stickyError = null;
+      clearErrorProjectionSignals(latest);
+      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+      latest.recovery = originalRecovery ? { ...originalRecovery } : null;
+      this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }

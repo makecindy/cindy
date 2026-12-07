@@ -1,5 +1,3 @@
-import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } from './remote-ssh.js';
-
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
@@ -165,7 +163,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_USAGE_RESULT_FIELDS,
   ...OWNER_LOCATION_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
-  ...REMOTE_SSH_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
 };
 
@@ -210,7 +207,6 @@ export type HostIpcBindingsDeps =
   & MakerUsageDeps
   & OwnerLocationReadsDeps
   & PluginMarketIpcDeps
-  & RemoteSshDeps
   & SkillhubIpcDeps;
 
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
@@ -247,7 +243,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-usage': makerUsageIpcBindings(deps),
     'owner-location-reads': ownerLocationIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
-    'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }
