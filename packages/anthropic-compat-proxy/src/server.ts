@@ -15,8 +15,8 @@
 
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
-import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
-import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
+import { countInlineRequestImages, DEFAULT_REQUEST_SIZE_TRIGGER, isRequestTextTooLargeError, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
+import { classifyRequestSizeError, formatRequestTooLargeMessage, type RequestSizeError } from './request-size-errors.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
@@ -764,6 +764,33 @@ function respondRequestTooLarge(opts: {
     req.once('close', finish);
     req.resume();
   }
+}
+
+/** Local text-only size rejection: no upstream dispatch, and the body is never altered. */
+function respondRequestTextTooLarge(opts: {
+  res: ServerResponse;
+  logger: ProxyLogger;
+  reqId: number;
+  bytes: number;
+  limitBytes: number;
+}): void {
+  const { res, logger } = opts;
+  const message = formatRequestTooLargeMessage(opts.bytes, opts.limitBytes);
+  logger.warn?.('request text exceeds local size budget', {
+    reqId: opts.reqId,
+    bytes: opts.bytes,
+    limitBytes: opts.limitBytes,
+  });
+  res.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+  res.end(JSON.stringify({
+    error: {
+      type: 'request_too_large',
+      code: 'cindy_request_body_limit',
+      message,
+      actualBytes: opts.bytes,
+      limitBytes: opts.limitBytes,
+    },
+  }));
 }
 
 /**
@@ -2768,7 +2795,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     };
     let sizeControlledAtIngress = false;
     let ingressParsedBody: unknown;
-    // Request-size control owns the pre-dispatch 32 MiB budget. Above that threshold use the
+    // Request-size control owns the pre-dispatch byte budget (16 MiB by default). Above that threshold use the
     // existing disk-backed collector; only the bounded controller result returns to memory.
     const ingressRecovery = sizeControlEnabled && requestSizeController
       ? async (body: import('./oversized-attachments.js').OversizedBody): Promise<Buffer | null> => {
@@ -2793,6 +2820,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           });
           return controlled.body;
         } catch (error) {
+          if (isRequestTextTooLargeError(error)) throw error;
           if (raw) logRequestSizeSkip('error', raw, error);
           else logger.info?.('request size control skipped', { reqId, reason: 'error', originalBytes: body.bytes, imageCount: 0, errorType: 'Error' });
           return null;
@@ -2938,6 +2966,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               });
               return recovered;
             } catch (error) {
+              if (isRequestTextTooLargeError(error)) throw error;
               if (error instanceof Error && error.message === 'RECOVERY_STORAGE_EXHAUSTED') throw error;
               // Do not leak paths, payloads or credentials in recovery errors.
               logger.warn?.('oversized attachment recovery failed', { reqId });
@@ -2946,6 +2975,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           }, recoveryAbort.signal)
         : await collectRequestBody(req, requestIngressBytes);
     } catch (err) {
+      if (isRequestTextTooLargeError(err)) {
+        respondRequestTextTooLarge({
+          res, logger, reqId,
+          bytes: typeof err.bytes === 'number' && Number.isFinite(err.bytes) ? err.bytes : requestIngressBytes,
+          limitBytes: typeof err.limitBytes === 'number' && Number.isFinite(err.limitBytes)
+            ? err.limitBytes : DEFAULT_REQUEST_SIZE_TRIGGER,
+        });
+        return null;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'REQUEST_TOO_LARGE' || msg === 'RECOVERY_STORAGE_EXHAUSTED') {
         const recoveryReason = (err as { recoveryReason?: string }).recoveryReason;
@@ -3046,11 +3084,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             });
           }
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          if (message === 'REQUEST_TEXT_TOO_LARGE') {
-            logger.warn?.('request text exceeds local size budget', { reqId, bytes: rawBody.length });
-            res.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
-            res.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } }));
+          if (isRequestTextTooLargeError(error)) {
+            const bytes = typeof error.bytes === 'number' && Number.isFinite(error.bytes) ? error.bytes : rawBody.length;
+            const limitBytes = typeof error.limitBytes === 'number' && Number.isFinite(error.limitBytes)
+              ? error.limitBytes : DEFAULT_REQUEST_SIZE_TRIGGER;
+            respondRequestTextTooLarge({ res, logger, reqId, bytes, limitBytes });
             return null;
           }
           logRequestSizeSkip('error', rawBody, error);

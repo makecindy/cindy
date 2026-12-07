@@ -16,6 +16,93 @@ const recoverInlineAttachments = (body: Parameters<typeof recover>[0], limit: nu
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); await closeTestConnections(); });
 
+// 测试价值
+// - 生产入口与可观察结果：createAnthropicCompatProxy → 413 且 upstream 零请求。
+// - Bug／规则依据：2026-11-29 的 28.8 MB 请求从 32 MiB 闸下穿过并 300 s 零输出；
+//   docs/dev-rules/media-storage-and-protocols.md「发送前的预算与历史重放」。
+// - 现有覆盖缺口：已有 413 用例只覆盖 maxRequestBodyBytes／ingress，未覆盖 text-only controller。
+// - 最小失败输入：约 6 KB 文本 + 4096 字节 trigger；tier unit（真实 loopback proxy）。
+// Regression: a text-only request above the single-request ceiling must be
+// stopped before upstream dispatch with the actual bytes and the limit, not
+// forwarded and left to burn the request timeout. Unit tier, loopback fake.
+it('stops an oversized text request before dispatch and reports its actual size', async () => {
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    for await (const chunk of req) received.push(Buffer.from(chunk));
+    res.end('ok');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`,
+    transformRequest: [],
+    requestSizeController: {
+      format: () => 'responses',
+      control: (body, format, policy) => controlRequestSize(
+        body, format, { ...policy, triggerBytes: 4096 }, async () => '/tmp/kept.png'),
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+  const body = JSON.stringify({ model: 'test-model', input: [{ role: 'user', content: [{ type: 'input_text', text: 'x'.repeat(6000) }] }] });
+  const response = await fetch(`${proxy.url}/v1/responses`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body,
+  });
+  expect(response.status).toBe(413);
+  const json = await response.json() as { error: {
+    code: string; message: string; actualBytes: number; limitBytes: number;
+  } };
+  expect(json.error).toMatchObject({
+    code: 'cindy_request_body_limit',
+    actualBytes: Buffer.byteLength(body),
+    limitBytes: 4096,
+  });
+  expect(json.error.message).toContain(`${Buffer.byteLength(body).toLocaleString('en-US')} bytes`);
+  expect(json.error.message).toContain('4,096 bytes');
+  expect(json.error.message).toContain('Start a new task or restart the buddy');
+  expect(received).toHaveLength(0);
+});
+
+// Test value
+// - Production entry: spooled ingress recovery still returns the local size 413.
+// - Bug/rule: the spool branch used to swallow the controller error and fall
+//   through to the generic oversized-recovery path.
+// - Coverage gap: the first new test stays below maxRequestBodyBytes.
+// - Minimal failing input: 5 KB text body, 4 KB ingress, 2 KB controller limit; unit.
+it('keeps the sized 413 when a spooled text body exceeds the controller limit', async () => {
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    for await (const chunk of req) received.push(Buffer.from(chunk));
+    res.end('ok');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`,
+    transformRequest: [],
+    maxRequestBodyBytes: 4096,
+    requestSizeController: {
+      format: () => 'responses',
+      control: (body, format, policy) => controlRequestSize(
+        body, format, { ...policy, triggerBytes: 2048 }, async () => '/tmp/kept.png'),
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+  const body = JSON.stringify({ model: 'test-model', input: [{ role: 'user', content: [{ type: 'input_text', text: 'x'.repeat(5000) }] }] });
+  const response = await fetch(`${proxy.url}/v1/responses`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body,
+  });
+  expect(response.status).toBe(413);
+  const json = await response.json() as { error: {
+    code: string; actualBytes: number; limitBytes: number;
+  } };
+  expect(json.error).toMatchObject({
+    code: 'cindy_request_body_limit',
+    actualBytes: Buffer.byteLength(body),
+    limitBytes: 2048,
+  });
+  expect(received).toHaveLength(0);
+});
+
 // PR #10663: ingress recovery caches a parsed body before the text-only guard.
 // Existing ingress tests did not combine a guard with a local parsed-body bridge.
 // Unit tier; one image crossing an 8 KiB window must not reintroduce tools upstream.

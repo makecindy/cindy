@@ -67,7 +67,8 @@ import {
   UNSUPPORTED_REQUEST_OPTION_REASON,
   isUnsupportedRequestOptionErrorMessage,
 } from '../shared/unsupported-request-option-error.js';
-import { isNetworkishErrorMessage, PI_GATEWAY_DROP_REASON } from '../shared/network-error.js';
+import { isNetworkishErrorMessage, isTimeoutErrorMessage, PI_GATEWAY_DROP_REASON, PI_REQUEST_TIMEOUT_REASON } from '../shared/network-error.js';
+import { parseRequestTooLargeMessage, REQUEST_TOO_LARGE_REASON } from '../shared/request-size-error.js';
 import { isContextModeDoctorToolName } from './context-mode-doctor-path.js';
 import type { PiRpcEvent } from './rpc-client.js';
 import {
@@ -122,8 +123,10 @@ interface PiPendingAssistantError {
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
     | typeof PI_GATEWAY_DROP_REASON
+    | typeof PI_REQUEST_TIMEOUT_REASON
     | typeof TLS_CERTIFICATE_ERROR_REASON
     | typeof UNSUPPORTED_REQUEST_OPTION_REASON
+    | typeof REQUEST_TOO_LARGE_REASON
     | typeof PROVIDER_SAFETY_REFUSAL_REASON;
 }
 
@@ -237,6 +240,16 @@ export interface PiTranslateContext {
    * 暂存到 agent_settled 再终态上报，避免一次可恢复错误提前收口整个 turn。
    */
   pendingAssistantError: PiPendingAssistantError | null;
+  /** Whether the current model request received any streamed output (reset at message_start). */
+  attemptHadStreamContent: boolean;
+  /**
+   * A deterministic failure for which replaying the identical request cannot
+   * add information. The Host cancels Pi's scheduled native retry and turns
+   * the turn terminal instead of sending the same body six more times.
+   */
+  retryStopReason: 'timeout-zero-output' | 'request-too-large' | null;
+  /** Host RPC bridge for Pi's native `abort_retry`; absent on runtimes that do not support it. */
+  abortAutoRetry?: (reason: 'timeout-zero-output' | 'request-too-large') => void;
   /**
    * A terminal provider error already emitted (currently exhausted native
    * auto-retry). It must not become a silent stop or a second RPC-loss error.
@@ -380,6 +393,8 @@ export function createPiTranslateContext(
     pendingWorkerDispatches: new Set(),
     workerDispatched: false,
     pendingAssistantError: null,
+    attemptHadStreamContent: false,
+    retryStopReason: null,
     terminalAssistantErrorEmitted: false,
     activeCompaction: null,
   };
@@ -480,6 +495,9 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.pendingHostTurnStartToken = null;
   clearPiHostAbortRequests(ctx);
   ctx.pendingAssistantError = null;
+  ctx.attemptHadStreamContent = false;
+  ctx.retryStopReason = null;
+  ctx.abortAutoRetry = undefined;
   ctx.terminalAssistantErrorEmitted = false;
   ctx.activeCompaction = null;
   ctx.subagentToolCalls.clear();
@@ -836,9 +854,10 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
+  const requestTooLarge = parseRequestTooLargeMessage(redactedError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   return {
-    message: redactedError,
+    message: requestTooLarge?.message ?? redactedError,
     sdkError: redactedError,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
@@ -851,9 +870,11 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isUnsupportedRequestOptionErrorMessage(redactedError)
           ? { reason: UNSUPPORTED_REQUEST_OPTION_REASON }
-          : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
-            ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : {}),
+          : requestTooLarge
+            ? { reason: REQUEST_TOO_LARGE_REASON }
+            : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
+              ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
+              : {}),
   };
 }
 
@@ -977,6 +998,8 @@ function translatePiEventInternal(
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
         ctx.pendingPriceVariants = [];
+        ctx.attemptHadStreamContent = false;
+        ctx.retryStopReason = null;
         return;
       }
       ctx.turnGeneration += 1;
@@ -1009,6 +1032,8 @@ function translatePiEventInternal(
       ctx.finalAssistantText = '';
       ctx.finalAssistantStopReason = null;
       ctx.pendingAssistantError = null;
+      ctx.attemptHadStreamContent = false;
+      ctx.retryStopReason = null;
       ctx.terminalAssistantErrorEmitted = false;
       ctx.turnWallClockStartedAt = Date.now();
       ctx.tokenSpeed.reset();
@@ -1041,6 +1066,7 @@ function translatePiEventInternal(
       if (role && role !== 'assistant') return;
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
+      ctx.attemptHadStreamContent = false;
       const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string } | undefined;
       if (
         (typeof message?.model === 'string' && message.model.trim().length > 0) ||
@@ -1061,7 +1087,10 @@ function translatePiEventInternal(
     case 'message_update': {
       const delta = event.assistantMessageEvent as Record<string, unknown> | undefined;
       if (!delta || typeof delta.type !== 'string') return;
-      if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
+      if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) {
+        ctx.cacheRecoveryHasOutput = true;
+        ctx.attemptHadStreamContent = true;
+      }
       observePiTokenSpeed(delta, queue, ctx);
       handleAssistantDelta(delta, queue, ctx);
       return;
@@ -1069,7 +1098,13 @@ function translatePiEventInternal(
 
     case 'message_end': {
       const message = event.message as PiAssistantMessage | undefined;
-      if (!message || message.role !== 'assistant') return;
+      if (!message || message.role !== 'assistant') {
+        // Tool-result/user messages end the previous request window. Reset the
+        // stream latch here too: a retry may start without a message_start, and
+        // a stale "content seen" bit would hide a zero-output timeout.
+        ctx.attemptHadStreamContent = false;
+        return;
+      }
       if (message.cindyCacheRecoveryHandled === true) ctx.cacheRecoveryHandled = true;
       const pendingPriceVariant = ctx.pendingPriceVariants.shift();
       const reportedPriceVariant = priceVariantFromServiceTier(message.usage?.service_tier);
@@ -1118,13 +1153,41 @@ function translatePiEventInternal(
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
-        ctx.pendingAssistantError = piAssistantErrorOf(rawError);
+        const error = piAssistantErrorOf(rawError);
+        const signals = extractNonSecretErrorSignals(rawError);
+        const hasAttemptContent = ctx.attemptHadStreamContent
+          || fullText.length > 0
+          || message.content?.some((block) => block.type === 'thinking' || block.type === 'toolCall') === true;
+        const usage = message.usage;
+        const usageAllZero = usage === undefined || (
+          (usage.input ?? 0) === 0
+          && (usage.output ?? 0) === 0
+          && (usage.cacheRead ?? 0) === 0
+          && (usage.cacheWrite ?? 0) === 0
+          && (usage.reasoning ?? 0) === 0
+        );
+        // A timeout with no streamed output cannot be improved by resending the
+        // identical body. Keep this structured (usage + stream events), not a
+        // text-only guess; 502/503/reset and timeouts with partial output stay
+        // ordinary retryable network failures.
+        const timeoutZeroOutput = error.reason === undefined
+          && isTimeoutErrorMessage(rawError, signals.errorStatus)
+          && !hasAttemptContent
+          && usageAllZero;
+        if (timeoutZeroOutput) {
+          error.reason = PI_REQUEST_TIMEOUT_REASON;
+          error.message = 'Request timed out before the model produced any output.';
+        }
         // Responses SSE failures lose their HTTP status. Pi settles this shape
         // without a native retry. Let the Host's bounded overload recovery own it.
-        if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
+        if (message.api === 'openai-responses' && !error.reason
           && isPiConcurrencyLimit(message.errorMessage ?? '')) {
-          ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
+          error.reason = UPSTREAM_OVERLOAD_REASON;
         }
+        ctx.retryStopReason = error.reason === REQUEST_TOO_LARGE_REASON
+          ? 'request-too-large'
+          : timeoutZeroOutput ? 'timeout-zero-output' : null;
+        ctx.pendingAssistantError = error;
         if (ctx.pendingAssistantError.reason === UNSUPPORTED_REQUEST_OPTION_REASON) {
           const receipt = ctx.getCacheCompatibility?.();
           if (receipt) ctx.pendingAssistantError.piCacheCompatibility = { ...receipt };
@@ -1132,6 +1195,7 @@ function translatePiEventInternal(
       } else {
         // A normal assistant message proves an earlier provider failure recovered.
         ctx.pendingAssistantError = null;
+        ctx.retryStopReason = null;
       }
       // A successful but empty final request must not inherit progress from an
       // earlier tool round; settlement needs to see it for bounded silent-stop recovery.
@@ -1484,6 +1548,15 @@ function translatePiEventInternal(
       // own tariff at message_start.
       ctx.pendingPriceVariants = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
+      // A timeout with zero output (or a locally rejected oversized body) makes
+      // an identical retry useless. Ask Pi to cancel the scheduled retry instead
+      // of replaying the same request up to six times. No "Reconnecting" note:
+      // the immediately following terminal error is the user-visible outcome.
+      const retryStopReason = ctx.retryStopReason;
+      if (retryStopReason && ctx.abortAutoRetry) {
+        ctx.abortAutoRetry(retryStopReason);
+        return;
+      }
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
       const rawMessage = sdkError?.trim() || ctx.pendingAssistantError?.message || '';
@@ -1517,6 +1590,7 @@ function translatePiEventInternal(
       if (ctx.turnSettled) return;
       if (event.success === true) {
         ctx.pendingAssistantError = null;
+        ctx.retryStopReason = null;
         return;
       }
       // Failed/aborted runs may omit agent_settled. Close this run now, without
@@ -1543,6 +1617,15 @@ function translatePiEventInternal(
       const finalError = rawFinalError
         ? piAssistantErrorOf(rawFinalError)
         : ctx.pendingAssistantError ?? piAssistantErrorOf('pi auto-retry failed');
+      if (!finalError.reason && (ctx.retryStopReason === 'timeout-zero-output'
+          || ctx.pendingAssistantError?.reason === PI_REQUEST_TIMEOUT_REASON)) {
+        finalError.reason = PI_REQUEST_TIMEOUT_REASON;
+        finalError.message = 'Request timed out before the model produced any output.';
+      } else if (!finalError.reason && (ctx.retryStopReason === 'request-too-large'
+          || ctx.pendingAssistantError?.reason === REQUEST_TOO_LARGE_REASON)) {
+        finalError.reason = REQUEST_TOO_LARGE_REASON;
+        if (ctx.pendingAssistantError?.message) finalError.message = ctx.pendingAssistantError.message;
+      }
       ctx.pendingAssistantError = null;
       ctx.terminalAssistantErrorEmitted = true;
       // 只有 Pi 自己的 retry budget 用尽，才挡住 Host 续跑。首次 aborted 半截流

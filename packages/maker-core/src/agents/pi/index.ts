@@ -6663,6 +6663,26 @@ export class PiAgent extends BaseAgent {
           queue.end();
         },
       });
+      // Host-side retry stop: a timeout with zero output, or a locally rejected
+      // oversized body, cannot be improved by replaying the identical request.
+      // Pi exposes `abort_retry` for exactly this; an older runtime that does
+      // not support it rejects the RPC and keeps its normal retry budget.
+      ctx.abortAutoRetry = (reason) => {
+        if (closed || piProcessExited || proc.isClosed) return;
+        void proc.request({ type: 'abort_retry' }, { timeoutMs: 10_000 }).then((response) => {
+          if (!response.success) {
+            this.deps.logger.warn('pi abort_retry was rejected', {
+              reason,
+              error: response.error ?? 'unknown',
+            });
+          }
+        }).catch((error) => {
+          this.deps.logger.warn('pi abort_retry failed', {
+            reason,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        });
+      };
       logPiStartupStage(this.deps.logger, startupTraceId, 'pi-spawn', piSpawnStartedAt, 'ok');
       piSpawnLogged = true;
     } catch (err) {
