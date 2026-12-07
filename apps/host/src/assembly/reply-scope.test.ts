@@ -51,7 +51,8 @@ test('the registry answers each claimed channel with its own captured scope and 
     for (const channel of inline.replyChannels) assert.equal(typeof scopes(channel), 'function', channel);
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
-    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store']);
+    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
+      'skillhub:delete-published', 'skillhub:set-published-visibility']);
 });
 
 test('every git-github channel is registered with the GitHub family scope', () => {

@@ -208,8 +208,31 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       chat, this.receipts.activatedAtFor(chat)])).digest('hex');
   }
   isGroupInvocation(text: string, aliases = this.config?.groupAliases ?? []): boolean {
-    const current = text.split('\n').filter(line => !line.trimStart().startsWith('>')).join('\n')
-      .replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|`[^`\n]*`/g, '');
+    const closers: Record<string, string> = { '"': '"', '“': '”', '「': '」', '`': '`' };
+    const stripQuotedLine = (line: string): string => {
+      let out = '';
+      let i = 0;
+      const missing = new Set<string>();
+      while (i < line.length) {
+        const ch = line[i]!;
+        const closer = closers[ch];
+        if (closer && !missing.has(closer)) {
+          const end = line.indexOf(closer, i + 1);
+          if (end >= 0) {
+            i = end + 1;
+            continue;
+          }
+          missing.add(closer);
+        }
+        out += ch;
+        i += 1;
+      }
+      return out;
+    };
+    const current = text.split('\n')
+      .filter(line => !line.trimStart().startsWith('>'))
+      .map(stripQuotedLine)
+      .join('\n');
     return aliases.some(alias => {
       const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`(^|[^\\p{L}\\p{N}_@])@${escaped}(?![\\p{L}\\p{N}_])`, 'u').test(current);

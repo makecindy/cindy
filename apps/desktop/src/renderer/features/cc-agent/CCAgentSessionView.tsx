@@ -2249,6 +2249,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
     disposedErrorPersistId,
@@ -7895,6 +7896,7 @@ function CCAgentSessionContent({
                 deviceId={rightSidebarDeviceLinkDeviceId}
                 online={rightSidebarDeviceLinkDeviceId === null || remoteConn === 'connected'}
                 sessionId={sessionId}
+                recheckKey={worktreeRestoreRecheckKey}
                 style={{ width: inputWidth }}
               />
             )}

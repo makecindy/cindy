@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { botGroupStopRunEpoch, canStopBotGroupPlan, canStopBotGroupWork } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupManagementActor } from '@cindy/maker-shared/botGroupPresentation';
 import { readBotGroupThreadShareCard } from '../../shared/botGroupChat.js';
-import type { ChatExecutionCorePorts, Execution, ServerPlan } from './chatExecutionCore.js';
+import type { ChatExecutionCorePorts, RoomExecution, ServerPlan } from './chatExecutionCore.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from './chatServerErrors.js';
 import { chatId as id, type ChatRequest, type Member, type Message } from './chatServerGroupCore.js';
@@ -146,7 +146,7 @@ export function createChatExecutionPlans(
           refusedPlans.set(plan.id, error);
         }
       }
-      const executions = await api<Execution[]>(`/conversations/${room}/executions`);
+      const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
       for (const e of executions.filter(e => ['queued', 'running', 'needs_input'].includes(e.status) && !(e.plan_id && stoppedPlans.has(e.plan_id)))) {
         if (!mayStopWork(s.members, e.bot_id, e.requester_id)) {
           const member = s.members.find(m => m.id === e.bot_id);
@@ -176,7 +176,7 @@ export function createChatExecutionPlans(
         }
       }
       if (refusedExecutions.size) {
-        const latest = await api<Execution[]>(`/conversations/${room}/executions`);
+        const latest = await api<RoomExecution[]>(`/conversations/${room}/executions`);
         for (const [executionId, error] of refusedExecutions) {
           if (!latest.some(e => e.id === executionId && ['succeeded', 'failed', 'cancelled', 'stopping'].includes(e.status))) {
             if (error instanceof ChatResponseError && error.status === 409) throw new Error('REVISION_CONFLICT');
@@ -196,7 +196,7 @@ export function createChatExecutionPlans(
   async function continueRound(groupId: unknown) {
     const room = await ports.groupRoom(id.parse(groupId));
     const history = await api<Message[]>(`/conversations/${room}/messages?limit=100`);
-    const executions = await api<Execution[]>(`/conversations/${room}/executions`);
+    const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
     const sourceId = executions.find(e => !e.plan_id && ordinaryExecution(e))?.source_message_id ?? history.find(discussionSource)?.id;
     if (!sourceId) throw new Error('MESSAGE_NOT_FOUND');
     await api(`/conversations/${room}/messages/${sourceId}/continue`, 'POST', { operationId: randomUUID() });

@@ -283,6 +283,7 @@ export interface DesktopControllerDeps {
     action: 'copy' | 'paste',
     text: string | undefined,
     isCurrent: () => boolean,
+    options?: { transient?: boolean },
   ): Promise<string | void>;
   clipboardContent?(
     action: 'copy' | 'paste',
@@ -1658,6 +1659,7 @@ export class RemoteDesktopController {
             request.action,
             request.action === 'paste' ? request.text : undefined,
             isCurrent,
+            { transient: Boolean(active.handoff) },
           );
           this.require(peer, request.lease);
           if (!isCurrent()) throw new Error('DESKTOP_VIEW_ONLY');

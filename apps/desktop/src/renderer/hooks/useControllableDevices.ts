@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { isCindyApp, isControllableDevice as isControllableCindyDevice, isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   useDeviceLinkDeviceList,
+  useDeviceLinkDeviceListAuthoritative,
   useDeviceLinkDeviceListRequestState,
   type DeviceLinkDeviceListStatus,
 } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -126,8 +127,12 @@ export function sameSelectableList(
 export function useSelectableDevices(): SelectableDevicesSnapshot {
   const list = useDeviceLinkDeviceList();
   const { status } = useDeviceLinkDeviceListRequestState();
+  const authoritative = useDeviceLinkDeviceListAuthoritative();
   const previous = useRef(EMPTY_SELECTABLE_DEVICES);
-  const next = useMemo(() => nextSelectableDevices(previous.current, list, status), [list, status]);
+  const next = useMemo(
+    () => nextSelectableDevices(previous.current, list, status, authoritative),
+    [list, status, authoritative],
+  );
   previous.current = next;
   return next;
 }
@@ -151,12 +156,20 @@ export function nextSelectableDevices(
   previous: SelectableDevicesSnapshot,
   list: readonly DeviceLinkDeviceView[] | null,
   status: DeviceLinkDeviceListStatus,
+  authoritative = true,
 ): SelectableDevicesSnapshot {
   let devices = list ? toSelectableDevices(list)
     : status === 'ready' ? []
     : previous.devices.map((d) => (d.online ? { ...d, online: false } : d));
   if (sameSelectableList(previous.devices, devices)) devices = previous.devices;
-  const loaded = status === 'ready' || (status === 'loading' && list !== null && previous.loaded);
+  // A partial or stale hybrid directory (list !== null && !authoritative) still renders
+  // its known rows in the switcher, but proves no absence — keep `loaded: false` so draft
+  // fallbacks cannot wipe a restored remote device, agent computer, or plugin engine.
+  // Only a complete read (`authoritative`) or explicit Device Link stop (`list === null`)
+  // settles `loaded: true`.
+  const loaded =
+    (status === 'ready' && (list === null || authoritative)) ||
+    (status === 'loading' && list !== null && previous.loaded);
   return devices === previous.devices && loaded === previous.loaded ? previous : { devices, loaded };
 }
 

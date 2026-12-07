@@ -1003,7 +1003,9 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'plugin') {
-        navigate(`/plugins?market=${encodeURIComponent(payload.pluginId)}`);
+        navigate(`/plugins?market=${encodeURIComponent(payload.pluginId)}`, {
+          state: { pluginInstallEntry: { pluginId: payload.pluginId, source: 'market_share', dataOwnerId, dataOwnerGeneration } },
+        });
         return;
       }
       if (payload.type === 'gift-card') {

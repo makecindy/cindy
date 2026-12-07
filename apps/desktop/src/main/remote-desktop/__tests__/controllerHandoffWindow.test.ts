@@ -116,7 +116,9 @@ describe('代输入 live view leases', () => {
     h.deps.clipboardVersion = vi.fn(async () => '1');
     const { lease } = await h.open({ control: true });
     expect(await h.controller.request('phone', { op: 'clipboard', lease, action: 'paste', text: 'secret' })).toEqual({ ok: true });
-    expect(h.deps.clipboard).toHaveBeenCalledWith('paste', 'secret', expect.any(Function));
+    expect(h.deps.clipboard).toHaveBeenCalledWith('paste', 'secret', expect.any(Function), {
+      transient: true,
+    });
     for (const request of [
       { op: 'clipboardContent', lease, action: 'copy' },
       { op: 'clipboardContent', lease, action: 'begin', length: 20 },

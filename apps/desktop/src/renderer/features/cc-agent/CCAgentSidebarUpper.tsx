@@ -3523,7 +3523,7 @@ function ExpandedView({
         const key = pickSessionIdAfterRemoval(queue, removed, anchor) ?? remaining[0];
         const next = key ? available.get(key) : undefined;
         if (next) void handleSessionClick(next.sessionId);
-        else navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+        else navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
       };
       if (action === 'complete' && canHandleOfflineInbox && offlineDeviceId && session) {
         const rawHostSession =

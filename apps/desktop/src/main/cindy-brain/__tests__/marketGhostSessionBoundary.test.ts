@@ -95,10 +95,12 @@ describe('market Ghost session boundary', () => {
     expect(firstAfterCommit).toBeGreaterThan(-1);
     expect(updateAfterCommit).toBeGreaterThan(firstAfterCommit);
     expect(release).toBeGreaterThan(updateAfterCommit);
-    const serverCommitStart = marketServiceSource.indexOf(
-      'afterCommitInLock: async (_committed, evidence) => {',
-    );
+    const downloadedPackageStart = marketServiceSource.indexOf('  private async commitDownloadedPackage(');
+    expect(downloadedPackageStart).toBeGreaterThan(-1);
+    const serverCommitStart = marketServiceSource.indexOf('afterCommitInLock: async (', downloadedPackageStart);
     const serverCommitEnd = marketServiceSource.indexOf('\n        },\n      }).catch', serverCommitStart);
+    expect(serverCommitStart).toBeGreaterThan(downloadedPackageStart);
+    expect(serverCommitEnd).toBeGreaterThan(serverCommitStart);
     const serverCommitBody = marketServiceSource.slice(serverCommitStart, serverCommitEnd);
     expect(serverCommitBody).toContain('this.withCapturedLedgerMutation(ledger, () => {');
     expect(serverCommitBody).not.toContain('requireSameMarketOwner(');

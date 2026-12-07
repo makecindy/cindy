@@ -185,6 +185,22 @@ describe('filterFileNameMatches', () => {
     expect(filterFileNameMatches(files, 'primitives', 1)).toHaveLength(1);
   });
 
+  it.each([
+    { form: 'NFD', onDisk: 'cafe\u0301', query: 'CAF\u00c9' },
+    { form: 'NFC', onDisk: 'caf\u00e9', query: 'CAFE\u0301' },
+  ])('跨 Unicode 规范形式匹配 $form 路径，保留原路径和排名', ({ onDisk, query }) => {
+    const prefix = `${onDisk}.txt`;
+    const substring = `my-${onDisk}.txt`;
+    const paths = [`${onDisk}/a`, substring, `docs/${prefix}`];
+
+    expect(filterFileNameMatches(paths, query)).toEqual([
+      { name: prefix, dirRelPath: 'docs', relPath: `docs/${prefix}` },
+      { name: substring, dirRelPath: '', relPath: substring },
+      { name: 'a', dirRelPath: onDisk, relPath: `${onDisk}/a` },
+    ]);
+    expect(filterFileNameMatches(paths, 'cafe')).toEqual([]);
+  });
+
   it('路径段命中排在最后;空查询返回空', () => {
     const matches = filterFileNameMatches(files, 'desktop');
     expect(matches.map((m) => m.name)).toEqual(['other.ts']);

@@ -44,7 +44,7 @@ import {
   type BotProfile,
 } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
-import { displayedModelChain, followsDefaultModel } from './botModelChainPatch';
+import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel } from './botModelChainPatch';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
 import { BotBasicProfileFields } from './BotBasicProfileFields';
@@ -1070,6 +1070,26 @@ export function BotsHomeView() {
     selectedBotRef.current = selectedBot;
   });
   const selectedBotId = selectedBot?.id;
+  const recoveryModelSaves = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
+  useEffect(() => {
+    if (!selectedBotId) return;
+    // A merged picker choice emits the concrete model and route in one click.
+    // Save the combined choice before an optimistic profile update leaves recovery.
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const bot = selectedBotRef.current;
+        if (bot?.id !== id || !chain) return;
+        const capabilities = capabilitiesWithModelChain(bot.capabilities, chain);
+        if (capabilities) await updateBotProfile(id, { capabilities });
+      },
+      onError: () => setCreateSessionError(true),
+    });
+    recoveryModelSaves.current = queue;
+    return () => {
+      queue.dispose();
+      recoveryModelSaves.current = null;
+    };
+  }, [selectedBotId]);
   const selectedBotStatus = selectedBot?.status;
   // A profile save (version bump) still re-runs it, so creation that lost its
   // version check to a concurrent save retries with the new version.
@@ -1229,14 +1249,7 @@ export function BotsHomeView() {
           onChange={(modelChain) => {
             if (!modelChain[0]?.model) return;
             setCreateSessionError(null);
-            void updateBotProfile(selectedBot.id, {
-              capabilities: {
-                ...selectedBot.capabilities,
-                ...modelChain[0],
-                modelChain,
-                modelChainOverride: modelChain,
-              },
-            }).catch(setCreateSessionError);
+            recoveryModelSaves.current?.enqueue(selectedBot.id, modelChain);
           }}
         />
         {createSessionError ? (
