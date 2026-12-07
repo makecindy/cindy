@@ -50,7 +50,7 @@ export default {
     'src/renderer/features/remote-desktop/useTaskLiveScreens': 'export const useTaskLiveScreens = () => [];',
     'src/renderer/features/remote-desktop/TaskLiveScreenButtons': 'export const useAutoOpenTaskLiveScreens = () => []; export const TaskLiveScreenButtons = () => null; export const TASK_LIVE_SCREEN_LIMIT = 4;',
     'src/renderer/features/bots/botStore': { partial: 'const empty = []; export const useBotProfiles = () => empty; export const getBotProfiles = () => empty; export const ensureBotProfilesLoaded = async () => {};' },
-    'src/renderer/cindy-brain/PluginUiContributions': 'const empty = []; export const usePluginUiWindowCandidates = () => ({ settings: empty, sidebarSections: empty, titlebarEntries: empty }); export const PluginUiSlotControls = () => null;',
+    'src/renderer/cindy-brain/PluginUiContributions': 'const empty = []; export const usePluginUiWindowCandidates = () => ({ settings: empty, sidebarSections: empty, titlebarEntries: empty }); export const visibleTitlebarEntries = () => empty; export const PluginUiSlotControls = () => null;',
     'src/renderer/cindy-brain/ghostPanels': 'export const ensureGhostPanelsRegistered = () => {}; export const useGhostPanelsSync = () => {};',
     'src/renderer/features/right-sidebar/RightSidebarShell': `
       import React from 'react';
