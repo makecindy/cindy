@@ -140,6 +140,42 @@ object WidgetRenderer {
           }
         }
         val liquid = if (fraction > 0) max(3f, fraction * well.height()) else 0f
+        val cycleFraction = (s.cycleFill ?: 0.0).coerceIn(0.0, 1.0).toFloat()
+        val cycleHeight = if (!s.reserve && cycleFraction > fraction + 0.01f) max(liquid + 2f, cycleFraction * well.height()) else 0f
+        if (cycleHeight > 0f) {
+          val partialCap = cycleFraction < 0.985f
+          p.clipped(well, max(0f, radius - inset)) {
+            val cycleRect = RectF(well.left, well.bottom - cycleHeight, well.right, well.bottom)
+            val surface = if (partialCap) min(4f, cycleHeight / 2) else 0f
+            val cycleShape = Path().apply {
+              addRoundRect(
+                cycleRect,
+                floatArrayOf(surface, surface, surface, surface, 0f, 0f, 0f, 0f),
+                Path.Direction.CW,
+              )
+            }
+            p.fillPath(cycleShape, withAlpha(pal.ink4, 0.30f))
+            val hatch = Path()
+            var hx = -cycleHeight
+            while (hx < well.width()) {
+              hatch.moveTo(well.left + hx, well.bottom)
+              hatch.lineTo(well.left + hx + cycleHeight, well.bottom - cycleHeight)
+              hx += 6f
+            }
+            p.clipped(cycleRect, 0f) { p.strokePath(hatch, 1.0f, withAlpha(pal.ink3, 0.45f)) }
+            if (partialCap) {
+              val cap = Path()
+              var dx = well.left
+              val y = cycleRect.top + 0.5f
+              while (dx < well.right) {
+                cap.moveTo(dx, y)
+                cap.lineTo(min(well.right, dx + 3f), y)
+                dx += 5.5f
+              }
+              p.strokePath(cap, 1.0f, withAlpha(pal.ink3, 0.72f))
+            }
+          }
+        }
         if (liquid > 0) {
           p.clipped(well, max(0f, radius - inset)) {
             // The surface's corners are softly rounded (4dp, less for a very low level) rather
@@ -189,9 +225,9 @@ object WidgetRenderer {
       if (unit != null) p.textAt(unit, left + p.textWidth(value, numStyle) + 1f, baseline, unitStyle)
     }
 
-    /** Reset time under a tube; it colors only when quota will go unused at the reset. */
+    /** Reset time under a tube; it turns the "use freely" teal only when quota will still be left at the reset. */
     fun sourceWhen(text: String, level: String, size: Float, x: Float, y: Float, width: Float) {
-      val style = sys(size, pal.level(level) ?: pal.ink2, Weight.Medium)
+      val style = sys(size, pal.resetTint(level) ?: pal.ink2, Weight.Medium)
       p.fitText(text, x, y, style, width, Align.Center)
     }
 
@@ -311,7 +347,7 @@ object WidgetRenderer {
         y += p.lineHeight(valueStyle) + extra
         p.fitText(s.name, tx, y, nameStyle, textWidth)
         y += p.lineHeight(nameStyle)
-        p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.level(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
+        p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
         p.canvas.restore()
       }
     }
@@ -471,7 +507,7 @@ object WidgetRenderer {
           detailHeader(s, d, 14f, 16f, w - 28f - updatedWidth - 8f)
           p.fitText(updated, w - 14f - updatedWidth, 16f, update, updatedWidth, Align.End)
           val card = monthCardHeight()
-          val whenStyle = sys(11f, pal.level(f.resetLevel(s)) ?: pal.ink2, Weight.Medium)
+          val whenStyle = sys(11f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium)
           val bottomBlock = card + 8f
           val legendHeight = if (d.legend.isNotEmpty()) 10f + p.lineHeight(sys(11f, pal.ink2)) else 0f
           val whenHeight = 4f + p.lineHeight(whenStyle)
@@ -506,7 +542,7 @@ object WidgetRenderer {
     }
 
     private fun sourceWhenStart(text: String, level: String, size: Float, x: Float, y: Float, width: Float) {
-      p.fitText(text, x, y, sys(size, pal.level(level) ?: pal.ink2, Weight.Medium), width)
+      p.fitText(text, x, y, sys(size, pal.resetTint(level) ?: pal.ink2, Weight.Medium), width)
     }
 
     // ---------------------------------------------------------------- daily usage widget

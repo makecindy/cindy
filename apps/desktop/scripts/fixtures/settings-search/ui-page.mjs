@@ -42,6 +42,9 @@ export default {
     'pi-return': { about: 'Returning from Pi extensions restores the location in General', data: { tab: 'general' } },
     'tab-switch': { about: 'Committed settings tabs paint at full opacity with normal motion enabled', data: { tab: 'personalization', tabSwitch: true } },
     'remote-signed-in': { about: 'Signed-in device controls and relay section with searchable targets', data: { tab: 'remote-control', cloud: true } },
+    'voice-input-narrow': { about: 'Speech model and refresh controls fit in a narrow settings window', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input' } },
+    'voice-realtime-recommended': { about: 'Recommended realtime model and refresh controls fit in settings', data: { tab: 'voice-input', voiceMode: 'recommended' } },
+    'voice-realtime-custom': { about: 'Custom realtime model and refresh controls fit in settings', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input', voiceMode: 'custom' } },
     ...Object.fromEntries([
     'general', 'appearance', 'personalization', 'voice-input', 'shortcuts',
     'remote-control', 'import', 'builtin-tools', 'storage', 'help', 'about', 'agent-island', 'usage', 'billing', 'shared-tasks', 'ghosts',
@@ -51,6 +54,23 @@ export default {
     const panel = page.getByRole('tabpanel');
     await panel.waitFor();
     assert.equal(await panel.getAttribute('id'), `settings-panel-${ui.data.tab}`);
+    if (ui.data.tab === 'voice-input') {
+      const row = panel.locator(ui.data.voiceMode ? '#settings-search-voice-conversation-realtime-model' : '#settings-search-voice-conversation-speech-model');
+      const select = row.getByRole('combobox');
+      const refresh = row.locator(ui.data.voiceMode ? '[data-settings-search-action="Refresh available voice models"]' : '[data-settings-search-action="Refresh available speech synthesis models"]');
+      await select.waitFor();
+      await page.waitForFunction((element) => !element.disabled, await select.elementHandle());
+      if (!ui.data.voiceMode) assert.match(await select.innerText(), /Example speech model/);
+      if (ui.data.voiceMode === 'custom') assert.match(await select.innerText(), /Example realtime model/);
+      if (ui.data.voiceMode === 'recommended') assert.ok((await select.innerText()).includes(await ui.t('settings.voiceInput.conversation.realtimeModel.tiers.standard')));
+      const rowBounds = await row.boundingBox();
+      const selectBounds = await select.boundingBox();
+      const refreshBounds = await refresh.boundingBox();
+      assert.ok(refreshBounds.width >= 35 && refreshBounds.x + refreshBounds.width <= rowBounds.x + rowBounds.width,
+        'Refresh button stays fully inside the settings row');
+      assert.ok(selectBounds.x + selectBounds.width <= refreshBounds.x, 'Model selector does not overlap refresh');
+      await ui.capture('speech-model');
+    }
     if (ui.data.chatLayout) {
       const row = panel.locator('#settings-chat-layout');
       const widthRow = panel.locator('#settings-chat-width');

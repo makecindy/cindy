@@ -46,11 +46,16 @@ import {
   isHookSchedulerOrigin,
   readMessageSourceDevice,
   readMessageSourceGroup,
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  sanitizeSourceMessageClientId,
   sanitizeSourceName,
   splitPluginMessage,
   type MessageSourceDevice,
   type MessageSourceGroup,
+  type MessageSourceGroupRequest,
+  type MessageSourceGroupThread,
   type MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
 import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
@@ -228,9 +233,15 @@ export interface NormalizedRemoteMessage {
 export interface NormalizedSessionOrigin {
   /** 共享任务访客收到的来源已由主机脱敏、不带 id:只显示通用文案,不可点按。 */
   senderSessionId?: string;
+  /** 发送方任务里触发这条消息所在对话段的锚点消息 clientId。 */
+  senderMessageClientId?: string;
   senderSessionTitle?: string;
   /** 来源任务属于伙伴时的伙伴名快照;有则标签显示伙伴名。 */
   senderBotName?: string;
+  /** 本机用户在群里交给群里 Cindy 的请求：点击跳到原群聊及对应消息。 */
+  groupRequest?: MessageSourceGroupRequest;
+  /** 群成员在任务卡话题里的话：点击跳到原群聊话题及对应消息。 */
+  groupThread?: MessageSourceGroupThread;
 }
 
 /**
@@ -566,6 +577,22 @@ export function normalizeRemoteMessages(
       const goalCard = normalizeGoalCard(message);
       if (goalCard) {
         result.push(goalCard);
+        continue;
+      }
+      const taskMove = readRecord(message.agentMeta?.taskMove);
+      if (taskMove) {
+        result.push({
+          key: messageNormalizeKey(message),
+          source: message,
+          kind: 'system',
+          role: message.role,
+          label: 'system:task-move',
+          body: '',
+          systemCardType: 'task-move',
+          systemCardData: taskMove,
+          align: 'agent',
+          createdAt: message.createdAt,
+        });
         continue;
       }
       const routeNote = readRecord(message.agentMeta?.pluginModelRoute);
@@ -1242,8 +1269,15 @@ function readModelMismatch(message: RemoteMessage): Pick<NormalizedRemoteMessage
 function readSessionOrigin(message: RemoteMessage): Pick<NormalizedRemoteMessage, 'sessionOrigin'> {
   const origin = readRecord(message.agentMeta?.origin);
   if (!origin || (origin.kind !== 'session' && origin.kind !== 'orca')) return {};
+  if (origin.kind === 'session') {
+    const groupRequest = readMessageSourceGroupRequest(origin);
+    if (groupRequest) return { sessionOrigin: { groupRequest } };
+    const groupThread = readMessageSourceGroupThread(origin);
+    if (groupThread) return { sessionOrigin: { groupThread } };
+  }
   const senderSessionId = readString(origin.senderSessionId)?.trim();
   if (!senderSessionId) return origin.kind === 'session' ? { sessionOrigin: {} } : {};
+  const senderMessageClientId = sanitizeSourceMessageClientId(origin.senderMessageClientId);
   const senderSessionTitle = origin.kind === 'session' ? readString(origin.senderSessionTitle)?.trim() : undefined;
   const senderBotName = origin.kind === 'session' && readString(origin.senderBotId)
     ? (readString(origin.senderBotName)?.trim() || readString(origin.senderBotId)?.trim())
@@ -1251,6 +1285,7 @@ function readSessionOrigin(message: RemoteMessage): Pick<NormalizedRemoteMessage
   return {
     sessionOrigin: {
       senderSessionId,
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
       ...(senderSessionTitle ? { senderSessionTitle } : {}),
       ...(senderBotName ? { senderBotName } : {}),
     },

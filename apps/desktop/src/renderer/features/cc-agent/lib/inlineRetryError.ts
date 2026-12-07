@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
-import { isOverloadErrorMessage, parseOverloadRetryProgress } from '@/utils/overloadError';
+import { matchesOverloadRetryError } from '@/utils/overloadError';
 
 /** Only suppress duplicate overload progress, never actionable auth/quota errors. */
 export function hasInlineOverloadRetry({
@@ -15,14 +15,7 @@ export function hasInlineOverloadRetry({
   messages: readonly ChatMessage[];
   continuationTurnClientId: string | null;
 }): boolean {
-  if (
-    !isRecoverable ||
-    !error ||
-    !isOverloadErrorMessage(error, undefined, errorReason) ||
-    !parseOverloadRetryProgress(error)
-  ) return false;
-
-  const originalError = error.replace(/\s*\(auto-retry\s+\d+\s*\/\s*\d+\)\s*$/, '').trim();
+  if (!isRecoverable || !error) return false;
   return messages.some((message) => {
     const pending = message.systemCardType === 'auto-resume-pending';
     const ownedContinuation =
@@ -31,8 +24,7 @@ export function hasInlineOverloadRetry({
     return (
       (pending || ownedContinuation) &&
       message.systemCardData?.outcome === undefined &&
-      typeof message.systemCardData?.error === 'string' &&
-      message.systemCardData.error.trim() === originalError
+      matchesOverloadRetryError(error, errorReason, message.systemCardData?.error)
     );
   });
 }

@@ -14,8 +14,6 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import type { DbClient } from '../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
-import { tx } from '../localDb/worker/opHandlers/tx';
-import { broadcastSessionPatched } from '../localDb/ipc/sessions';
 import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
 
 // Keep the real local rewind SQL and history helpers without starting the
@@ -27,10 +25,6 @@ vi.mock('../device-link/index.js', () => ({
 // Local SQL rewind reuses fork helpers without initializing the device-link host.
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
-}));
-
-vi.mock('../localDb/ipc/sessions.js', () => ({
-  broadcastSessionPatched: vi.fn(),
 }));
 
 const commitRewindFilesMock = vi.fn();
@@ -224,28 +218,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       tailTurnsToDrop: 1,
       rewindsToNativeThreadStart: true,
     });
-  });
-
-  // Unit: run the real SQLite rewind transaction and observe the list push,
-  // including edit-latest rewind, which skips the history-deleted push.
-  it.each([false, true])('publishes the origin of the surviving user turn after rewind (edit: %s)', async (requireLatestUser) => {
-    insertSession();
-    insertMessage({ id: 'scheduler', role: 'user', createdAt: 1000,
-      agentMeta: JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'check-pr' } }) });
-    insertMessage({ id: 'answer', role: 'assistant', createdAt: 2000,
-      agentMeta: JSON.stringify({ turnCompleted: true, nativeForkAnchor: {
-        agentKind: 'codex', kind: 'turn', sdkSessionId: 'codex-thread-live', id: 'turn-1',
-      } }) });
-    insertMessage({ id: 'human', role: 'user', createdAt: 3000 });
-    txMock.mockImplementationOnce(async (_name, args) => tx(sqlite, { name: 'rewind.commit', args }) as string[]);
-    vi.mocked(broadcastSessionPatched).mockClear();
-
-    const result = await commitRewindAtMessage('sess-1', 'human', { requireLatestUser, allowFileRestore: false });
-
-    expect(result.lastUserTurnFromAutomation).toBe(true);
-    expect(broadcastSessionPatched).toHaveBeenCalledWith('sess-1', {
-      lastUserTurnFromAutomation: true,
-    }, expect.anything());
   });
 
   it('keeps a hidden context_rebuild marker as the native-thread cutoff', async () => {

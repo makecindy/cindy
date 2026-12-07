@@ -242,6 +242,8 @@ describe('mobile Orca collaboration mutations', () => {
   });
 
   it('explains an unreachable Agent computer or share with the remote Agent wording', () => {
+    expect(describeOrcaError(new Error('IPC_ERROR [DEVICE_LINK_ACCESS_REVOKED] denied'), null))
+      .toBe('远程设备已取消你的访问权限');
     expect(describeOrcaError(new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] offline'), null))
       .toBe(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
     expect(describeOrcaError(new Error('IPC_ERROR [REMOTE_AGENT_SHARE_PAUSED] paused'), null))
@@ -814,6 +816,21 @@ describe('mobile Orca collaboration mutations', () => {
     }));
     expect(describeOrcaError(new Error('[PLUGIN_ENGINE_CANNOT_LEAD] old host'), 'session.collab.errors.startFailed'))
       .toBe(i18n.t('session.collab.errors.PLUGIN_ENGINE_CANNOT_LEAD'));
+  });
+
+  it('sends explicit route effort without a concrete model override for a local Worker', () => {
+    const routedWorker = {
+      ...form,
+      model: { id: 'gpt-5.5', providerId: 'openai', effort: 'medium', fast: true },
+      modelGroup: { id: 'route-daily', name: 'Daily Mix', effort: 'high' },
+    };
+    expect(buildOrcaEnableOptions(routedWorker)).toMatchObject({
+      modelGroup: 'route-daily',
+      effort: 'high',
+    });
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('model');
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('providerId');
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('fast');
   });
 });
 

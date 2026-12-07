@@ -27,7 +27,7 @@ vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 const assertTrustedAppRendererEvent = vi.fn();
 const isTrustedAppRendererWindow = vi.fn();
 const publishServiceOptions = vi.hoisted(() => ({ onProgress: null as null | ((event: unknown) => void) }));
-vi.mock('../publishService', () => ({
+vi.mock('../publishService.desktop', () => ({
   SkillPublishService: class {
     constructor(options: { onProgress: (event: unknown) => void }) {
       publishServiceOptions.onProgress = options.onProgress;
@@ -171,8 +171,8 @@ vi.mock('../usageIndexer', () => ({
   requestLocalSkillUsageAnalyticsRefresh,
 }));
 
-vi.mock('../installService', () => installServiceMocks);
-vi.mock('../importLocalSkill', () => importLocalSkillMocks);
+vi.mock('../installService.desktop', () => installServiceMocks);
+vi.mock('../importLocalSkill.desktop', () => importLocalSkillMocks);
 
 const publish = vi.fn();
 const cancel = vi.fn();
@@ -181,6 +181,8 @@ const getAllowedProjectRoots = vi.fn();
 const marketService = {
   deletePublished: vi.fn(),
   getPublishedFiles: vi.fn(),
+  getPublishedVisibility: vi.fn(),
+  readPublishedFile: vi.fn(),
   info: vi.fn(),
   listMarket: vi.fn(),
   listPublishedVersions: vi.fn(),
@@ -401,7 +403,7 @@ describe('registerSkillhubIpc usage handlers', () => {
 
     expect(result).toMatchObject({ success: true });
     expect(scanAllSkills).toHaveBeenCalledWith(
-      expect.anything(), expect.anything(), expect.anything(), fails ? [] : [descriptor],
+      expect.anything(), expect.anything(), expect.anything(), fails ? [] : [descriptor], expect.any(Function),
     );
   });
 
@@ -454,6 +456,18 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['info', 'info', ['demo', undefined]],
+    ['get-published-files', 'getPublishedFiles', [{ name: 'demo' }]],
+    ['read-published-file', 'readPublishedFile', [{ name: 'demo', path: 'SKILL.md' }]],
+    ['get-published-visibility', 'getPublishedVisibility', ['demo']],
+  ] as const)('uses the default catalog for an unknown scope in %s', async (channel, method, args) => {
+    const base = { name: 'demo', ...(channel === 'read-published-file' ? { path: 'SKILL.md' } : {}) };
+    const browse = marketService[method].mockResolvedValueOnce({ success: true });
+    await expect(handlers.get('skillhub:' + channel)!({}, { ...base, catalogScope: { future: true } })).resolves.toEqual({ success: true });
+    expect(browse).toHaveBeenLastCalledWith(...args);
+  });
+
   describe.each([
     { channel: 'skillhub:get-scan-status', field: 'slug', method: 'getScanStatus' },
     { channel: 'skillhub:list-published-versions', field: 'name', method: 'listPublishedVersions' },
@@ -465,7 +479,7 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
 
     it.each([null, [], {}, { value: 3 }, { value: '' }, { value: 'a'.repeat(129) },
-      { value: 'valid', version: 3 }, { value: 'valid', version: 'v'.repeat(129) },
+      { value: 'valid', version: 3 }, { value: 'valid', version: '   ' }, { value: 'valid', version: 'v\n1' }, { value: 'valid', version: 'v'.repeat(129) },
       { value: 'valid', catalogScope: 'invalid' }, { value: 'bad\0name' },
     ])('rejects malformed parameters %j without a service request', async (input) => {
       const params = input && !Array.isArray(input) ? { ...input, [field]: input.value } : input;

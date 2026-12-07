@@ -8,6 +8,8 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/mobile/src/auth/**"
+  - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/session/HomeSurface.tsx"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---
@@ -18,3 +20,5 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
 
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
+
+在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。

@@ -1,5 +1,5 @@
 /**
- * 设置页「群聊」总表的读写(2026-11-23 用户需求: 内置飞书按群设置项目、模型、权限; 2026-11-24 主人裁决:
+ * 设置页「群聊」总表的读写(2026-11-23 用户需求: 内置飞书按群设置项目、模型、权限; 2026-11-24 产品裁决:
  * 推广到各平台, 加「群成员也能提问」, Telegram / 钉钉升级前用过的群保持回答群成员)。
  *
  * 生产入口: listImChatSettingsForUi / saveImChatSettings / resumeImChatMembers, 存储是真实文件(临时目录),
@@ -46,7 +46,7 @@ bindImRuntimeFixture({ readDefaults: readImDefaultSettings });
 let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));
 
-const { encodeFeishuLaneUserId } = await import('@cindy/im');
+const { encodeFeishuLaneUserId, encodeWecomGroupLane } = await import('@cindy/im');
 const { sessions } = await import('../../../localDb/schema');
 const { parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
 const { imChatRouteOverride, withImChatOverrides } = await import('../chatOverrides');
@@ -136,6 +136,20 @@ describe('im chat settings service', () => {
     expect(groupsOf(list)[1]!.project).toMatchObject({ available: false, name: 'gone' });
     // 界面拿到的是项目标记与名字, 不是本机路径。
     expect(JSON.stringify(list)).not.toContain(h.root);
+  });
+
+  // 企微回调只给 chatid。任务改名或旧版本保存过任务标题，都不能改变群身份。
+  it('企微列表保留群和设置，仅展示群来源提供的名称', async () => {
+    const chatId = 'wrk-group-1';
+    await db.insert(sessions).values({
+      id: 'wecom_task', title: '向机器人打招呼', source: 'wecom',
+      imBotContextId: 'bot', imUserId: encodeWecomGroupLane(chatId), createdAt: 1, updatedAt: 1,
+    } as typeof sessions.$inferInsert);
+    writeImChatSettings('wecom', 'bot', chatId, { members: true }, '旧任务标题');
+    registerImChatSource('wecom', { botId: () => 'bot', connected: () => true });
+    expect(groupsOf(await listImChatSettingsForUi('wecom'))).toMatchObject([
+      { chatId, name: null, members: true },
+    ]);
   });
 
   it('飞书名单带回群头像(只收 https); 30 秒内复用名单, 点刷新才重新读', async () => {
@@ -250,8 +264,8 @@ describe('im chat settings service', () => {
     expect(im.callApi).toHaveBeenCalledTimes(1);
   });
 
-  // 2026-11-24 主人裁决: 钉钉升级前就回答群成员, 保持现状——第一次整理时把机器人用过的群记为
-  // 「群成员也能提问」, 之后新加进的群默认不勾; 飞书等原本只认主人的平台默认不勾。
+  // 2026-11-24 产品裁决: 钉钉升级前就回答群成员, 保持现状——第一次整理时把机器人用过的群记为
+  // 「群成员也能提问」, 之后新加进的群默认不勾; 飞书等原本只认绑定用户的平台默认不勾。
   // 最小失败输入: 一个有任务记录的钉钉群, 整理后再出现一个新群。
   it('钉钉: 升级前用过的群保持群成员可提问, 整理后新群默认不勾; 飞书默认不勾', async () => {
     await db.insert(sessions).values({
@@ -341,9 +355,9 @@ describe('im chat settings service', () => {
   // 测试价值
   // - 生产入口与可观察结果: listImChatSettingsForUi / saveImChatSettings 列出并保存「私聊」一行;
   //   imChatRouteOverride / withImChatOverrides 是建任务时读到的模型与权限。
-  // - 依据: 2026-11-30 主人裁决「群和私聊都能单独改模型」, 不设置时跟随项目(运行规则不变)。
+  // - 依据: 2026-11-30 产品裁决「群和私聊都能单独改模型」, 不设置时跟随项目(运行规则不变)。
   // - 缺口: 上面的用例只覆盖群; 私聊原来一律返回 null。
-  // - 最小失败输入: 给私聊存一条模型后, 用主人 open_id 建任务读不到它(修复前返回 null)。
+  // - 最小失败输入: 给私聊存一条模型后, 用绑定用户 open_id 建任务读不到它(修复前返回 null)。
   // - tier: unit。
   it('私聊固定在第一行, 可单独设模型与权限; 不影响群, 不能勾群成员, 访客档位不被放宽', async () => {
     fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));

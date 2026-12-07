@@ -19,9 +19,6 @@ export interface AutomationScheduleSessionInfo {
   scheduleId: string;
   scheduleName: string;
   scheduleStatus?: Schedule['status'];
-  latestRunAt?: number;
-  /** Current remote binding, joined with the run index for older hosts. */
-  hasActiveFollowUp?: boolean;
   scheduleSource?: Schedule['source'];
   nextFireAt?: number;
   workingDir?: string;

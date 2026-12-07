@@ -21,6 +21,110 @@ function msg(role: string, content: unknown, createdAt = 0): HandoffSourceMessag
   return { role, content, createdAt };
 }
 
+// PR #16191: exercise the actual visible replay and its parked-window input.
+describe('visible handoff decisions and inputs', () => {
+  const opts = { fromLabel: 'Claude Code', toLabel: 'Codex', visibleProgressOnly: true };
+  const card = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ id: 'sort', question: 'Sort order?' }],
+    answers: { sort: 'Ascending', secret: 'private field' } });
+  const reply = { ...msg('user', 'private receipt copy'), clientId: 'question-reply:answered:q1:digest' };
+  it.each(['full', 'delta', 'card-only'] as const)('retains the displayed decision once (%s)', mode => {
+    const full = [card, msg('assistant', 'Collected names.'), reply];
+    const text = buildHandoffText(mode === 'delta' ? [reply] : mode === 'card-only' ? [card] : full,
+      { ...opts, mode: mode === 'delta' ? 'delta' : 'full', workStateMessages: full });
+    expect(text).toContain('Sort order?');
+    expect(text.match(/Ascending/g)).toHaveLength(1);
+    expect(text).not.toContain('private');
+  });
+  // PR #16191: the card owns the displayed image; the hidden delivery row
+  // carries neither the authoritative text nor an additional attachment.
+  it.each(['', 'Use this layout'])('retains a managed answer image with optional text (%s)', answer => {
+    const pictured = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ question: 'Which layout?' }],
+      answers: answer ? { 'Which layout?': answer } : {}, images: [{ mimeType: 'image/png', name: 'layout.png',
+        url: 'cindy-media://blobs/layout.png', path: '/private/layout.png', base64: 'private-bytes' }] });
+    const full = [pictured, reply];
+    for (const result of [buildHandoffText(full, opts), buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full })]) {
+      expect(result).toContain('Which layout?');
+      if (answer) expect(result).toContain(answer);
+      expect(result.match(/cindy-media:\/\/blobs\/layout.png/g)).toHaveLength(1);
+      expect(result).not.toContain('private');
+    }
+    const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
+    expect(closed).toContain('provider refused');
+    expect(closed).not.toContain('layout.png');
+  });
+  it('budgets the human answer ahead of earlier assistant progress', () => {
+    const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));
+    const text = buildHandoffText([...history, card, reply], opts);
+    expect(text).toContain('Some records omitted');
+    expect(text).toContain('Ascending');
+    expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+  // #16191: a plan decision updates the original card in place. A parked
+  // engine may know the proposal but still need the later restriction.
+  it.each(['full', 'delta', 'condensed'] as const)('retains only the revised plan feedback (%s)', mode => {
+    const review = { ...msg('plan_review', { status: 'revised', feedback: 'Keep the CSV read-only.',
+      plan: 'private plan', planFilePath: '/private/plan' }, 1), clientId: 'plan-card',
+      agentMeta: { autoReviewUserText: { acceptedAt: 30, text: 'private receipt' } } };
+    const earlier = mode === 'condensed' ? Array.from({ length: 102 }, () => msg('assistant', 'Checking a sample '.repeat(12), 10)) : [];
+    const history = [review, ...earlier, msg('assistant', 'Proposed editing the CSV.', 20)];
+    const text = buildHandoffText(mode === 'delta' ? history.slice(1) : history, { ...opts, mode: mode === 'delta' ? 'delta' : 'full',
+      workStateMessages: history, deltaWatermarkCreatedAt: 15 });
+    expect(text).toContain('Keep the CSV read-only.');
+    expect(text).not.toContain('private');
+    if (mode !== 'condensed') expect(text.indexOf('Keep the CSV read-only.')).toBeGreaterThan(text.indexOf('Proposed editing the CSV.'));
+    else expect(text).toContain('Some records omitted');
+    const refused = [...history, msg('error', { reason: 'provider-safety-refusal' }, 25)];
+    expect(buildHandoffText(refused, opts)).not.toContain('Keep the CSV read-only.');
+    expect(buildHandoffText([], { ...opts, mode: 'delta', workStateMessages: refused, deltaWatermarkCreatedAt: 26 })).not.toContain('CSV');
+  });
+  it('preserves settled review status without transmitting approvals or expired feedback as instructions', () => {
+    const rows = ['approved', 'cancelled', 'expired', 'pending', 'unknown'].map(status =>
+      msg('plan_review', { status, plan: 'private plan', feedback: 'private feedback' }));
+    const text = buildHandoffText(rows, opts);
+    expect(text).toContain('Plan review: approved');
+    expect(text).toContain('Plan review: cancelled');
+    expect(text).toContain('historical decision only');
+    expect(text).not.toContain('private');
+  });
+  it('does not resurrect an earlier decision via a late reply after a refusal', () => {
+    const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
+    const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });
+    expect(text).not.toMatch(/Sort order|Ascending|private/);
+  });
+  it('places an answer without a delivery at its persisted acceptance time', () => {
+    const resolved = { ...card, clientId: 'card', createdAt: 3,
+      agentMeta: { autoReviewUserText: { acceptedAt: 20, text: 'private receipt' } } };
+    const deltaAt = (time: number) => buildHandoffText([], { ...opts, mode: 'delta',
+      workStateMessages: [resolved], deltaWatermarkCreatedAt: time });
+    expect(deltaAt(10).match(/Ascending/g)).toHaveLength(1);
+    expect(deltaAt(30)).not.toContain('Ascending');
+    expect(deltaAt(10)).not.toContain('private');
+  });
+  it('cannot bind an orphan delivery to a later card after a refusal', () => {
+    const stop = msg('error', { reason: 'provider-safety-refusal' }, 2);
+    const lateCard = { ...card, createdAt: 4 };
+    const orphan = { ...reply, createdAt: 3 };
+    const history = [stop, orphan, lateCard];
+    const text = buildHandoffText([orphan], { ...opts, mode: 'delta', workStateMessages: history });
+    expect(text).not.toMatch(/Sort order|Ascending|private/);
+    expect(buildHandoffText(history, opts).match(/Ascending/g)).toHaveLength(1);
+  });
+  it('preserves exact JSON receipts including SDK-looking text', () => {
+    for (const literal of ['[{"type":"fruit","name":"pear"}]', '[{"type":"text","text":"pear"}]']) {
+      const text = buildHandoffText([{ ...msg('user', literal), agentMeta: { autoReviewUserText: literal } }], opts);
+      expect(text).toContain(literal);
+    }
+  });
+  it('transfers only the displayed label of a validated message chip', () => {
+    const href = 'cindy://session/session-a?message=message-a';
+    const text = buildHandoffText([msg('user', { text: 'Read ' + href, agentReferences: [{
+      kind: 'message', href, start: 5, end: 5 + href.length, text: 'Fruit ' + 'p'.repeat(240) + 'private tail',
+    }] })], opts);
+    expect(text).toContain('Read Fruit ' + 'p'.repeat(233) + '…');
+    expect(text).not.toMatch(/private tail|cindy:\/\/session/);
+  });
+});
+
 describe('IM context handoff', () => {
   it.each(['imSource', 'hookSource'])('restores filtered quoted background for empty %s turns', (key) => {
     const text = buildHandoffText([{

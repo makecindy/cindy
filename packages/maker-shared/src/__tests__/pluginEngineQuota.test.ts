@@ -77,6 +77,37 @@ describe('pluginEngineQuota', () => {
     });
     expect(effectivePluginWindowMinutes({ label: 'Custom · 24h' })).toBe(1440);
     expect(effectivePluginWindowMinutes({ label: 'Custom', windowMinutes: 300 })).toBe(300);
+    expect(parsePluginQuotaWindowLabel('Gemini Models · 5 小时')).toEqual({
+      groupName: 'Gemini Models',
+      periodText: '5 小时',
+      inferredMinutes: 300,
+    });
+    expect(parsePluginQuotaWindowLabel('Gemini Models · 周限')).toEqual({
+      groupName: 'Gemini Models',
+      periodText: '周限',
+      inferredMinutes: 10080,
+    });
+    expect(parsePluginQuotaWindowLabel('Claude and GPT models · 周限')).toEqual({
+      groupName: 'Claude and GPT models',
+      periodText: '周限',
+      inferredMinutes: 10080,
+    });
+    const zhSelected = selectPluginWindowsForModel(
+      [
+        { label: 'Gemini Models · 5 小时', remainingPercent: 98, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300 },
+        { label: 'Gemini Models · 周限', remainingPercent: 95, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080 },
+        { label: 'Claude and GPT models · 5 小时', remainingPercent: 100, windowMinutes: 300 },
+        { label: 'Claude and GPT models · 周限', remainingPercent: 20, resetsAt: FIVE_HOURS_LATER + 24 * 3_600_000, windowMinutes: 10080 },
+      ],
+      { id: 'gemini', displayName: 'Gemini' },
+      NOW,
+      { strictModelMatch: true, includeExpired: false, knownMultiPool: true },
+    );
+    expect(zhSelected.matchedModel).toBe(true);
+    expect(zhSelected.windows.map((w) => w.label)).toEqual([
+      'Gemini Models · 5 小时',
+      'Gemini Models · 周限',
+    ]);
   });
 
   it('matches the active model group and sorts short windows before weekly windows', () => {

@@ -14,9 +14,11 @@
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
+import { isPluginEngineSwitchSourceAllowed } from '../../shared/pluginEngines.js';
 import { hasBuiltinAgentKind } from '../maker-host/engineKind.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { readProvidersForSessionModelRecovery } from '../maker-host/provider-service.js';
 import { getSessionEffort, getSessionFastMode } from '../maker-host/session-effort-store.js';
@@ -31,6 +33,7 @@ import {
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
 import { pendingHarnessRuntimeMutation } from './sessionRuntimeHarnessSelection.js';
+import { projectAcpRuntimeProfiles } from './localSessionRuntimeReader.js';
 import type { ApplySessionRuntimeSelection, createHandleSetModel } from './sessionRuntimeSelectionApply.js';
 
 /** register.ts's selectSameAgentModel of the agent switch deps. */
@@ -150,6 +153,13 @@ export function createReadSessionRuntimeProfiles(ports: {
     return { baseline, effective, control, pendingMutation };
   };
   return readSessionRuntimeProfiles;
+}
+
+export async function readAcpSessionRuntimeProfiles(sessionId: string, getLive: Pick<Maker, 'getSession'>['getSession']) {
+  const row = await getSessionRowSnapshotStrict(sessionId);
+  if (!row?.model || !isPluginEngineKind(row.agentKind) || !isPluginEngineSwitchSourceAllowed(row.source) || row.status === 'deleted' || row.remoteHostId) return null;
+  const control = getSessionRuntimeControlSnapshot(sessionId);
+  return { ...projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId)), control, pendingMutation: control.pending };
 }
 
 /** register.ts's recoverRenamedSessionModelOnSend. */

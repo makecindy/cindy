@@ -1,7 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ files: new Map<string, string>(), failMove: false, failWrite: false }));
+const state = vi.hoisted(() => ({
+  files: new Map<string, string>(),
+  failMove: false,
+  failWrite: false,
+  nativeExclude: vi.fn(async (_uri: string) => true) as null | ReturnType<typeof vi.fn>,
+}));
 const createDirectory = vi.hoisted(() => vi.fn());
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) =>
+    name === 'CindyHistoryStorage' && state.nativeExclude
+      ? { excludeFromBackup: state.nativeExclude }
+      : null,
+}));
 vi.mock('expo-file-system', () => {
   class Directory {
     uri: string;
@@ -27,7 +38,7 @@ vi.mock('expo-file-system', () => {
       this.uri = destination.uri;
     }
   }
-  return { Directory, File, Paths: { cache: 'file:///cache' } };
+  return { Directory, File, Paths: { cache: 'file:///cache', document: 'file:///documents' } };
 });
 vi.mock('expo-file-system/legacy', () => ({
   writeAsStringAsync: async (uri: string, text: string) => {
@@ -36,15 +47,62 @@ vi.mock('expo-file-system/legacy', () => ({
   },
 }));
 import { createHistoryDiskIO } from '../session/historyDiskStoreExpo';
+import { HistoryDiskStore } from '../session/historyDiskStore';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 
-beforeEach(() => { state.files.clear(); state.failMove = false; state.failWrite = false; createDirectory.mockClear(); });
+beforeEach(() => {
+  state.files.clear();
+  state.failMove = false;
+  state.failWrite = false;
+  state.nativeExclude = vi.fn(async () => true);
+  createDirectory.mockClear();
+});
 describe('Expo history disk IO', () => {
-  it('enumerates missing and existing cache directories without creating anything', async () => {
+  it('enumerates missing and existing primary/legacy directories without creating anything', async () => {
     const io = createHistoryDiskIO('session-messages-v1');
     expect(await io.files()).toEqual([]);
     state.files.set('file:///cache/session-messages-v1/a.json', 'old');
     expect(await io.files()).toEqual(['a.json']);
+    expect(await io.read('a.json')).toBe('old');
     expect(createDirectory).not.toHaveBeenCalled();
+  });
+  it('writes snapshots to persistent document storage and cleans superseded legacy cache files', async () => {
+    const io = createHistoryDiskIO();
+    state.files.set('file:///cache/history-views-v1/view-a.json', 'legacy');
+    expect(await io.read('view-a.json')).toBe('legacy');
+    await io.write('view-a.json', 'updated');
+    expect(state.files.get('file:///documents/history-views-v1/view-a.json')).toBe('updated');
+    expect(state.files.has('file:///cache/history-views-v1/view-a.json')).toBe(false);
+    expect(await io.read('view-a.json')).toBe('updated');
+  });
+  it('reads a legacy hit before the backup probe finishes, then promotes unchanged history and its index', async () => {
+    const cached = 'file:///cache/history-views-v1/';
+    const persistent = 'file:///documents/history-views-v1/';
+    const body = '{"cached":true}';
+    state.files.set(cached + 'view-a.json', body);
+    state.files.set(cached + 'index.json', JSON.stringify({ task: {
+      file: 'view-a.json', bytes: body.length, accessed: Date.now(),
+    } }));
+    let allowBackupExclusion!: (excluded: boolean) => void;
+    const exclusion = new Promise<boolean>(resolve => { allowBackupExclusion = resolve; });
+    const io = createHistoryDiskIO('history-views-v1', { excludeFromBackup: () => exclusion });
+    const store = new HistoryDiskStore(io);
+    expect(await store.read('task', () => true)).toBe(body);
+    expect(state.files.has(persistent + 'view-a.json')).toBe(false);
+    allowBackupExclusion(true);
+    expect(await store.write('task', body, () => true)).toBe(true);
+    expect(state.files.get(persistent + 'view-a.json')).toBe(body);
+    expect(state.files.has(cached + 'view-a.json')).toBe(false);
+    const reopened = new HistoryDiskStore(io);
+    expect(await reopened.read('task', () => true)).toBe(body);
+  });
+  it('removes files from both document and legacy cache directories', async () => {
+    const io = createHistoryDiskIO('chat-history-v1');
+    state.files.set('file:///documents/chat-history-v1/room.json', 'doc');
+    state.files.set('file:///cache/chat-history-v1/room.json', 'legacy');
+    await io.remove('room.json');
+    expect(state.files.size).toBe(0);
+    expect(await io.read('room.json')).toBeNull();
   });
   it('keeps committed snapshots and the index after moving the staging file', async () => {
     const io = createHistoryDiskIO();
@@ -54,6 +112,7 @@ describe('Expo history disk IO', () => {
     expect(await io.read('view-a.json')).toBe('updated');
     expect(await io.read('index.json')).toBe('{}');
     expect(state.files.size).toBe(2);
+    expect([...state.files.keys()].every(key => key.startsWith('file:///documents/'))).toBe(true);
     expect([...state.files.keys()].some(key => key.endsWith('.tmp'))).toBe(false);
   });
   it.each(['failMove', 'failWrite'] as const)('cleans staging files after %s without deleting the previous snapshot', async failure => {
@@ -63,5 +122,97 @@ describe('Expo history disk IO', () => {
     await expect(io.write('view-a.json', 'replacement')).rejects.toThrow();
     expect(await io.read('view-a.json')).toBe('original');
     expect(state.files.size).toBe(1);
+  });
+  it('writes strictly to Paths.cache when storage is cache so unbounded stores stay out of Documents', async () => {
+    const io = createHistoryDiskIO('session-messages-v1', { storage: 'cache' });
+    await io.write('entry.json', 'cached');
+    expect(state.files.get('file:///cache/session-messages-v1/entry.json')).toBe('cached');
+    expect([...state.files.keys()].some(key => key.startsWith('file:///documents/'))).toBe(false);
+    expect(state.nativeExclude).not.toHaveBeenCalled();
+    expect(await io.read('entry.json')).toBe('cached');
+    expect(await io.files()).toEqual(['entry.json']);
+    await io.remove('entry.json');
+    expect(state.files.size).toBe(0);
+  });
+  it('stays on Paths.cache when native backup exclusion is absent (old binary OTA) or fails, guaranteeing zero backup exposure', async () => {
+    // Old native binary without CindyHistoryStorage module: never writes into Documents/.
+    state.nativeExclude = null;
+    const oldBinaryIo = createHistoryDiskIO('history-views-v1', { storage: 'document' });
+    await oldBinaryIo.write('view-old.json', 'cached-only');
+    expect(state.files.get('file:///cache/history-views-v1/view-old.json')).toBe('cached-only');
+    expect([...state.files.keys()].some(key => key.startsWith('file:///documents/'))).toBe(false);
+    expect(await oldBinaryIo.read('view-old.json')).toBe('cached-only');
+
+    // Native exclusion returning false or throwing also falls back to Paths.cache safely.
+    const refusingIo = createHistoryDiskIO('history-views-v1', {
+      storage: 'document',
+      excludeFromBackup: async () => false,
+    });
+    await refusingIo.write('view-refused.json', 'still-cache');
+    expect(state.files.get('file:///cache/history-views-v1/view-refused.json')).toBe('still-cache');
+    expect([...state.files.keys()].some(key => key.startsWith('file:///documents/'))).toBe(false);
+
+    const throwingIo = createHistoryDiskIO('history-views-v1', {
+      storage: 'document',
+      excludeFromBackup: async () => { throw new Error('fs busy'); },
+    });
+    await throwingIo.write('view-err.json', 'err-cache');
+    expect(state.files.get('file:///cache/history-views-v1/view-err.json')).toBe('err-cache');
+    expect([...state.files.keys()].some(key => key.startsWith('file:///documents/'))).toBe(false);
+  });
+  it('clears stale Documents shadow files on cache fallback writes and logs storage layer selection once', async () => {
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+    try {
+      // Simulate a stale index.json left in Documents/ when exclusion later fails and writes fall back to cache.
+      state.files.set('file:///documents/history-views-v1/index.json', '{"old":"stale"}');
+      const excludeSpy = vi.fn(async () => false);
+      const fallbackIo = createHistoryDiskIO('history-views-v1', {
+        storage: 'document',
+        excludeFromBackup: excludeSpy,
+      });
+      await fallbackIo.write('index.json', '{"new":"fresh"}');
+      await fallbackIo.write('view-1.json', 'payload');
+      // Deterministic refusal is memoized instead of re-probing native manifest rules on every write.
+      expect(excludeSpy).toHaveBeenCalledTimes(1);
+      expect(state.files.has('file:///documents/history-views-v1/index.json')).toBe(false);
+      expect(state.files.get('file:///cache/history-views-v1/index.json')).toBe('{"new":"fresh"}');
+      expect(await fallbackIo.read('index.json')).toBe('{"new":"fresh"}');
+
+      const layerLogs = logs.filter(l => l.args[0] === 'history disk storage layer');
+      expect(layerLogs).toHaveLength(1);
+      expect(layerLogs[0].args[1]).toEqual({
+        dir: 'history-views-v1',
+        layer: 'cache',
+        reason: 'exclude-refused',
+      });
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+  it('checks both document and legacy cache layers in exists() and supports HistoryDiskStore peek()/has() across both layers', async () => {
+    const { HistoryDiskStore } = await import('../session/historyDiskStore');
+    const io = createHistoryDiskIO('history-views-v1', { storage: 'document' });
+    // Legacy entry still sitting in Paths.cache and indexed in index.json.
+    state.files.set('file:///cache/history-views-v1/view-legacy.json', 'legacy-body');
+    state.files.set('file:///documents/history-views-v1/view-doc.json', 'doc-body');
+    state.files.set('file:///documents/history-views-v1/index.json', JSON.stringify({
+      legacyKey: { file: 'view-legacy.json', bytes: 11, accessed: 1 },
+      docKey: { file: 'view-doc.json', bytes: 8, accessed: 2 },
+    }));
+
+    expect(await io.exists('view-doc.json')).toBe(true);
+    expect(await io.exists('view-legacy.json')).toBe(true);
+    expect(await io.exists('view-missing.json')).toBe(false);
+
+    const store = new HistoryDiskStore(io);
+    expect(store.peek('docKey')).toBeNull();
+    await store.warm();
+    expect(store.peek('docKey')).toBe(true);
+    expect(store.peek('legacyKey')).toBe(true);
+    expect(store.peek('missingKey')).toBe(false);
+    expect(await store.has('docKey', () => true)).toBe(true);
+    expect(await store.has('legacyKey', () => true)).toBe(true);
+    expect(await store.has('missingKey', () => true)).toBe(false);
   });
 });

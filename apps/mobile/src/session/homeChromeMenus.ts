@@ -78,8 +78,6 @@ function checkable(
   };
 }
 
-export const HOME_SCOPE_COLLECTION_PREFIX = "scope.collection:";
-
 /**
  * Collections the home scope menus offer. Teammates are the section at the top of the home, as on
  * desktop, so their collection is never a scope to switch to.
@@ -100,43 +98,6 @@ export function openHomeRemoteCollection(
       targets: serializeRemoteResourceTargets(collection.targets),
     },
   });
-}
-
-export function parseHomeScopePullDownAction(
-  id: string,
-): { kind: "select"; filterId: string } | { kind: "collection"; collectionId: string } {
-  if (id.startsWith(HOME_SCOPE_COLLECTION_PREFIX)) {
-    return { kind: "collection", collectionId: id.slice(HOME_SCOPE_COLLECTION_PREFIX.length) };
-  }
-  return { kind: "select", filterId: id };
-}
-
-export function buildHomeScopePullDownActions(
-  filters: readonly MobileHomeDeviceFilterItem[],
-  allConversationsLabel: string,
-  collections: readonly { id: string; title: string }[] = [],
-): NativePullDownAction[] {
-  const allFilter = filters.find((item) => item.deviceId === null) ?? null;
-  const deviceFilters = filters.filter(
-    (item) => item.deviceId !== null && canBrowseMobileHomeDevice(item),
-  );
-  const items: NativePullDownAction[] = [];
-  if (allFilter) {
-    items.push(
-      checkable(allFilter.id, allConversationsLabel, allFilter.selected),
-    );
-  }
-  for (const collection of collections) {
-    items.push({
-      id: `${HOME_SCOPE_COLLECTION_PREFIX}${collection.id}`,
-      title: collection.title,
-    });
-  }
-  for (const item of deviceFilters) {
-    if (!item.deviceId) continue;
-    items.push(checkable(item.id, item.label, item.selected));
-  }
-  return items;
 }
 
 /* ============================== 显示菜单 ============================== */
@@ -502,8 +463,16 @@ export function buildHomeDisplayPullDownActions(input: {
         VIEW_OPTIONS.map((mode) =>
           checkable(`view.${mode}`, t(`${MENU}.view.${mode}`), state.viewMode === mode)),
       ),
-      // 字段较多且默认勾 4 项,一级行不堆叠文本副标题,点入子菜单查看和勾选。
-      submenu("taskInfo", t(`${MENU}.taskInfoHeading`), "", "info.circle", [
+      // v3 默认仅勾 2 项(项目图标、时间),在一级行展示精简摘要,与桌面拉齐。
+      submenu(
+        "taskInfo",
+        t(`${MENU}.taskInfoHeading`),
+        HOME_TASK_INFO_FIELDS
+          .filter((field) => state.taskInfoFields.includes(field))
+          .map((field) => t(`${MENU}.taskInfo.${field}`))
+          .join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`),
+        "info.circle",
+        [
         section(
           "taskInfo.identity",
           HOME_IDENTITY_FIELDS.map((field) =>

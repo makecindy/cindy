@@ -12,7 +12,7 @@ import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPast
  *   时刻（text-11），下面是一个卡片底、细边框的气泡。引用、任务卡、分工表、附件与贴回的话题
  *   回复都收在气泡里。同一作者五分钟内的连续消息合并：后续行不再带头像和名字，时刻只在悬停
  *   时出现在左侧槽位。
- * - 气泡按内容收窄，基础上限 720px；群聊主栏按可用空间扩展并调整操作栏，自己贴回的话题保持 560px。
+ * - 气泡按内容收窄，长消息随所在消息行扩展；自己贴回的话题卡片保持 560px 上限。
  * - 表情回应贴在气泡外上角；消息操作栏（引用回复、话题、表情、更多）悬停时出现在气泡外侧，键盘
  *   聚焦与触屏时常显；话题入口是气泡下方一行。
  * - @ 点名在所有消息里都高亮：正文仍交给 MarkdownRenderer，高亮走 CSS Custom Highlight
@@ -43,7 +43,8 @@ import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-re
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, botGroupThreadShareLabel } from './BotGroupThreadViews';
 import { toast } from '@/lib/toast';
-import { editBotGroupSend, retryBotGroupSend, type BotGroupOutboxEntry } from './botGroupOutbox';
+import { discardFailedBotGroupSend, editBotGroupSend, retryBotGroupSend, type BotGroupOutboxEntry } from './botGroupOutbox';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import { formatBotTimelineClock, formatBotTimelineDate, formatBotTimelineInlineTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -53,6 +54,7 @@ import { ShareMessageCheckbox } from '@/components/chat/ShareMessageCheckbox';
 import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   SHARE_CONTINUED_ATTR,
   SHARE_EXCLUDE_ATTR,
@@ -308,7 +310,7 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
 
 // ---- Pieces ----------------------------------------------------------------------------
 
-/** Quiet pill after an author name (负责人, 第 k 步, 某某的主人, 部门). */
+/** Quiet pill after an author name (负责人, 第 k 步, 带了某某, 部门). */
 export function BotGroupNameTag({ children, title }: { children: ReactNode; title?: string }) {
   return (
     <Badge title={title} className="max-w-[12rem] truncate">
@@ -362,11 +364,11 @@ export interface BotGroupTimelineItemProps {
   /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
   inlineDate?: boolean;
   timelineDay?: number;
-  /** Author name as this reader sees it (`伙伴名 (主人昵称)` where it applies). */
+  /** Author name as this reader sees it (`伙伴名 (所属用户昵称)` where it applies). */
   authorName: string;
   /** Avatar identity of the author (the organizer on a 安排卡). */
   avatar?: { name: string; avatar: string | null; avatarUrl?: string | null; avatarColor: string | null };
-  /** Bots a human author brought into the group: 「某某的主人」. */
+  /** Bots a human author brought into the group: 「带了某某」. */
   ownerOf?: string;
   /** Same-organization colleague leaf department (strictly same-org viewers only). */
   department?: string;
@@ -985,6 +987,7 @@ export const BotGroupTimelineItem = memo(BotGroupTimelineItemImpl);
 /** Queue feedback shares the same message row, so receipts do not remount its content. */
 function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGroupOutboxEntry; readOnly?: boolean; align?: 'start' | 'end' }) {
   const { t } = useTranslation();
+  const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
   const [slow, setSlow] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -1009,7 +1012,8 @@ function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGr
         <div role="alert" className={cn('flex flex-wrap items-center gap-2', align === 'start' ? 'justify-start' : 'justify-end')}>
           <span className="flex select-none items-center gap-1 text-12 leading-[1.33] text-[var(--text-danger)]">
             <CircleAlert size={13} aria-hidden className="shrink-0" />
-            {t('bots.groupChat.outbox.failed')}
+            {entry.errorKey === 'newChat.remoteOutbox.deliveryUnconfirmed'
+              ? t('newChat.remoteOutbox.deliveryUnconfirmed') : t('bots.groupChat.outbox.failed')}
           </span>
           <Button
             variant="secondary"
@@ -1031,6 +1035,26 @@ function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGr
             <Button variant="secondary" size="sm" compact type="button" disabled={readOnly || editing} onClick={() => retryBotGroupSend(entry.input.groupId, entry.input.clientId)}>
               <RefreshCcw size={13} />
               {t('bots.retry')}
+            </Button>
+          ) : null}
+          {entry.entryRevision !== undefined && confirmation ? (
+            <Button
+              variant="secondary" size="sm" compact type="button" disabled={readOnly || editing}
+              onClick={async () => {
+                const owner = getDataOwnerGeneration();
+                setEditing(true);
+                try {
+                  if (await confirmation.confirm({
+                    title: t('newChat.remoteOutbox.deleteConfirmTitle'),
+                    confirmText: t('newChat.remoteOutbox.delete'),
+                    cancelText: t('newChat.remoteOutbox.cancel'),
+                    confirmVariant: 'destructive',
+                  })) await discardFailedBotGroupSend(entry, owner);
+                } catch { toast.error(t('newChat.remoteOutbox.other')); }
+                finally { setEditing(false); }
+              }}
+            >
+              {t('newChat.remoteOutbox.delete')}
             </Button>
           ) : null}
         </div>

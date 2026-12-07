@@ -235,6 +235,30 @@ describe('fetchWithSsrFGuard thin shell', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('runs the dispatch gate after the beforeDispatch await, so a boundary queued there refuses the hop', async () => {
+    const events: string[] = [];
+    const close = vi.fn(async () => undefined);
+    let admitted = true;
+    await expect(
+      fetchSingleHopWithSsrFGuard({
+        url: 'https://public.example/data',
+        lookupFn: lookupAddresses([{ address: '93.184.216.34', family: 4 }]),
+        dispatcherFactory: () => ({ close }) as never,
+        beforeDispatch: () => {
+          events.push('revalidate');
+          queueMicrotask(() => { events.push('boundary'); admitted = false; });
+        },
+        dispatchGate: () => {
+          events.push('gate');
+          if (!admitted) throw new Error('admission lost');
+        },
+      }),
+    ).rejects.toThrow('admission lost');
+
+    expect(events).toEqual(['revalidate', 'boundary', 'gate']);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels a pending DNS lookup without dispatching after its late result", async () => {
     let finishDns!: (value: Array<{ address: string; family: number }>) => void;
     const dns = new Promise<Array<{ address: string; family: number }>>(

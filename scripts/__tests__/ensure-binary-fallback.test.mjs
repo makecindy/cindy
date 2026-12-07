@@ -10,10 +10,12 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 import { ensureBinary } from '../ensure-agent-binaries.mjs';
-import { fetchReleaseAsset } from '../../tools/ripgrep/update.mjs';
+import { fetchReleaseAsset, installPinnedPlatform } from '../../tools/ripgrep/update.mjs';
 
 const PLATFORM = 'test-fallback-platform'; // 假平台：上游立即抛 unknown，不打网络、不碰真实二进制
 const CLAUDE_PIN = JSON.parse(fs.readFileSync('tools/claude/latest.json', 'utf8')).version;
@@ -84,6 +86,41 @@ test('ensureBinary(ripgrep): 上游失败 → 回退 CDN，落地正确二进制
   assert.ok(fs.readFileSync(binPath).equals(BIN), 'binary content == mock CDN binary');
   const ver = fs.readFileSync(path.join(path.dirname(binPath), '.version'), 'utf8').trim();
   assert.equal(ver, RIPGREP_PIN);
+});
+
+// 发版 pinned:进包的 rg 必须来自按 pin 校验的归档，带正确 .version 的篡改缓存不能被放行。
+test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 .version 的篡改缓存', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-pinned-test-'));
+  try {
+    const inner = `ripgrep-${RIPGREP_PIN}-test`;
+    fs.mkdirSync(path.join(work, inner));
+    fs.writeFileSync(path.join(work, inner, 'rg'), BIN);
+    execFileSync('tar', ['-czf', path.join(work, 'rg.tar.gz'), '-C', work, inner]);
+    const archive = fs.readFileSync(path.join(work, 'rg.tar.gz'));
+    const url = `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_PIN}/${inner}.tar.gz`;
+    const pinWith = (archiveSha, assetUrl = url) => ({
+      version: RIPGREP_PIN,
+      runtimeAssets: { [PLATFORM]: { url: assetUrl, sha256: archiveSha, size: archive.length } },
+    });
+    const platforms = [{ key: PLATFORM, triple: 'test', archiveExt: 'tar.gz', binFile: 'rg' }];
+    const fetchImpl = async (requestedUrl) => { assert.equal(requestedUrl, url); return new Response(archive); };
+
+    const binDir = path.join('apps', 'ripgrep-bin', PLATFORM);
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'rg'), Buffer.alloc(4096, 9));
+    fs.writeFileSync(path.join(binDir, '.version'), `${RIPGREP_PIN}\n`);
+
+    await assert.rejects(installPinnedPlatform(PLATFORM, { pin: pinWith(sha(BIN)), fetchImpl, platforms }), /SHA256 mismatch/);
+    await assert.rejects(
+      installPinnedPlatform(PLATFORM, { pin: pinWith(sha(archive), 'https://example.invalid/rg.tar.gz'), fetchImpl, platforms }),
+      /is not https:\/\/github\.com\/BurntSushi\/ripgrep\//,
+    );
+    const staged = await installPinnedPlatform(PLATFORM, { pin: pinWith(sha(archive)), fetchImpl, platforms });
+    assert.equal(staged, path.resolve(binDir, 'rg'));
+    assert.ok(fs.readFileSync(staged).equals(BIN), 'staged rg == rg inside the verified archive');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });
 
 // Official release asset retries, without network access or real timers.

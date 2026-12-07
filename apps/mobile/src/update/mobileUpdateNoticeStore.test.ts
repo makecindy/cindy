@@ -206,6 +206,135 @@ describe('MobileUpdateNoticeStore', () => {
     await vi.waitFor(() => expect(okStore.getSnapshot().notice?.version).toBe('0.1.159'));
     expect(okStore.getSnapshot().notice?.intro).toBe('159 mobile polish.');
   });
+
+  it('records previewed version only when structured notice is loaded and user confirms primary update CTA', async () => {
+    const okFake = makeFakeClient({
+      indexResult: { status: 'ok', data: ['0.1.160'] },
+      notices: { '0.1.160': NOTICE_160 },
+    });
+    const onPreviewUpdateConfirmed = vi.fn();
+    const store = new MobileUpdateNoticeStore({
+      client: okFake.client,
+      onPreviewUpdateConfirmed,
+    });
+
+    // 1. Loaded structured notice + tap "Later" (close) -> MUST NOT record previewed version (口径 A)
+    store.showBundleUpdate({
+      version: '0.1.48',
+      currentVersion: '0.1.47',
+      preferredUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate: vi.fn(),
+    });
+    await vi.waitFor(() => expect(store.getSnapshot().noticeStatus).toBe('loaded'));
+    store.close();
+    expect(onPreviewUpdateConfirmed).not.toHaveBeenCalled();
+
+    // 2. Loaded structured notice + tap primary update button -> records previewed version
+    const onUpdate = vi.fn();
+    store.showTestFlightUpdate({
+      tfVersion: '0.999.0',
+      buildNumber: '2026120501',
+      formalVersion: '0.1.48',
+      testflightUrl: 'https://testflight.apple.com/join/abc',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate,
+    });
+    await vi.waitFor(() => expect(store.getSnapshot().noticeStatus).toBe('loaded'));
+    store.confirmPrimary();
+    expect(onPreviewUpdateConfirmed).toHaveBeenCalledExactlyOnceWith('0.1.160');
+    expect(onUpdate).toHaveBeenCalledOnce();
+
+    // 3. Fallback-only (no structured notice loaded, e.g. timeout/404) + tap primary -> MUST NOT record
+    onPreviewUpdateConfirmed.mockClear();
+    const emptyFake = makeFakeClient({ indexResult: { status: 'not-found' } });
+    const fallbackStore = new MobileUpdateNoticeStore({
+      client: emptyFake.client,
+      onPreviewUpdateConfirmed,
+    });
+    fallbackStore.showBundleUpdate({
+      version: '0.1.48',
+      currentVersion: '0.1.47',
+      preferredUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+      fallbackNotes: 'plain fallback notes',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate: vi.fn(),
+    });
+    await vi.waitFor(() => expect(fallbackStore.getSnapshot().noticeStatus).toBe('empty'));
+    fallbackStore.confirmPrimary();
+    expect(onPreviewUpdateConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('awaits async preview persistence before invoking external update action, and never blocks on persistence error', async () => {
+    const okFake = makeFakeClient({
+      indexResult: { status: 'ok', data: ['0.1.160'] },
+      notices: { '0.1.160': NOTICE_160 },
+    });
+    let resolvePersist!: () => void;
+    const persistPromise = new Promise<void>((resolve) => {
+      resolvePersist = resolve;
+    });
+    const events: string[] = [];
+    const store = new MobileUpdateNoticeStore({
+      client: okFake.client,
+      onPreviewUpdateConfirmed: (ver) => {
+        events.push(`persist-start:${ver}`);
+        return persistPromise.then(() => {
+          events.push(`persist-done:${ver}`);
+        });
+      },
+    });
+
+    store.showBundleUpdate({
+      version: '0.1.48',
+      currentVersion: '0.1.47',
+      preferredUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate: () => events.push('open-store'),
+    });
+    await vi.waitFor(() => expect(store.getSnapshot().noticeStatus).toBe('loaded'));
+
+    store.confirmPrimary();
+    expect(store.getSnapshot().entry).toBeNull();
+    // Must not launch external store before persistence finishes
+    expect(events).toEqual(['persist-start:0.1.160']);
+
+    resolvePersist();
+    await vi.waitFor(() => expect(events).toEqual([
+      'persist-start:0.1.160',
+      'persist-done:0.1.160',
+      'open-store',
+    ]));
+
+    // Persistence rejection must still invoke onUpdate (fail-safe)
+    const onUpdateAfterErr = vi.fn();
+    const failStore = new MobileUpdateNoticeStore({
+      client: okFake.client,
+      onPreviewUpdateConfirmed: async () => {
+        throw new Error('storage write failed');
+      },
+    });
+    failStore.showBundleUpdate({
+      version: '0.1.48',
+      currentVersion: '0.1.47',
+      preferredUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate: onUpdateAfterErr,
+    });
+    await vi.waitFor(() => expect(failStore.getSnapshot().noticeStatus).toBe('loaded'));
+    failStore.confirmPrimary();
+    await vi.waitFor(() => expect(onUpdateAfterErr).toHaveBeenCalledOnce());
+  });
 });
 
 describe('runAutoMobileReleaseNoticeCheck', () => {
@@ -268,6 +397,7 @@ describe('runAutoMobileReleaseNoticeCheck', () => {
       client,
       store,
       readLastSeen: async () => ({ ok: true, version: '0.1.158' }),
+      readPreviewed: async () => ({ ok: true, version: null }),
       writeLastSeen,
     });
 
@@ -296,6 +426,7 @@ describe('runAutoMobileReleaseNoticeCheck', () => {
       client,
       store,
       readLastSeen: async () => ({ ok: true, version: '0.1.159' }),
+      readPreviewed: async () => ({ ok: true, version: null }),
       writeLastSeen,
     });
 
@@ -317,11 +448,90 @@ describe('runAutoMobileReleaseNoticeCheck', () => {
       client,
       store,
       readLastSeen: async () => ({ ok: true, version: '0.1.159' }),
+      readPreviewed: async () => ({ ok: true, version: null }),
       writeLastSeen,
     });
 
     expect(outcome).toBe('network-error');
     expect(writeLastSeen).not.toHaveBeenCalled();
     expect(store.getSnapshot().entry).toBeNull();
+  });
+
+  it('skips post-update popup with zero network requests when user already previewed and confirmed >= current version', async () => {
+    const { client, fetchImpl } = makeFakeClient({
+      indexResult: { status: 'ok', data: ['0.1.160', '0.1.159'] },
+      notices: { '0.1.160': NOTICE_160, '0.1.159': NOTICE_159 },
+    });
+    const store = new MobileUpdateNoticeStore({ client });
+    const writeLastSeen = vi.fn(async () => true);
+
+    const outcome = await runAutoMobileReleaseNoticeCheck({
+      enabled: true,
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.160',
+      locale: 'zh-CN',
+      client,
+      store,
+      readLastSeen: async () => ({ ok: true, version: '0.1.159' }),
+      readPreviewed: async () => ({ ok: true, version: '0.1.160' }),
+      writeLastSeen,
+    });
+
+    expect(outcome).toBe('already-previewed-advanced');
+    expect(writeLastSeen).toHaveBeenCalledWith('0.1.160');
+    expect(store.getSnapshot().entry).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('shows only unseen newer notices when upgrading past an earlier previewed version', async () => {
+    // User previewed 0.1.159 before updating, later jumped from 0.1.158 directly to 0.1.160
+    const { client } = makeFakeClient({
+      indexResult: { status: 'ok', data: ['0.1.160', '0.1.159'] },
+      notices: { '0.1.160': NOTICE_160, '0.1.159': NOTICE_159 },
+    });
+    const store = new MobileUpdateNoticeStore({ client });
+    const writeLastSeen = vi.fn(async () => true);
+
+    const outcome = await runAutoMobileReleaseNoticeCheck({
+      enabled: true,
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.160',
+      locale: 'zh-CN',
+      client,
+      store,
+      readLastSeen: async () => ({ ok: true, version: '0.1.158' }),
+      readPreviewed: async () => ({ ok: true, version: '0.1.159' }),
+      writeLastSeen,
+    });
+
+    expect(outcome).toBe('shown');
+    const entry = store.getSnapshot().entry;
+    expect(entry?.mode).toBe('post-update-notice');
+    expect(entry?.mode === 'post-update-notice' ? entry.versions : []).toEqual(['0.1.160']);
+    expect(store.getSnapshot().notice?.version).toBe('0.1.160');
+  });
+
+  it('falls back to showing notice when previewed storage read fails (never swallows unread notice)', async () => {
+    const { client } = makeFakeClient({
+      indexResult: { status: 'ok', data: ['0.1.160'] },
+      notices: { '0.1.160': NOTICE_160 },
+    });
+    const store = new MobileUpdateNoticeStore({ client });
+    const writeLastSeen = vi.fn(async () => true);
+
+    const outcome = await runAutoMobileReleaseNoticeCheck({
+      enabled: true,
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.160',
+      locale: 'zh-CN',
+      client,
+      store,
+      readLastSeen: async () => ({ ok: true, version: '0.1.159' }),
+      readPreviewed: async () => ({ ok: false }),
+      writeLastSeen,
+    });
+
+    expect(outcome).toBe('shown');
+    expect(store.getSnapshot().notice?.version).toBe('0.1.160');
   });
 });

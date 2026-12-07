@@ -22,7 +22,7 @@ afterEach(() => vi.useRealTimers());
 // when the target's foreground admission slots remain full.
 it('removes only the cancelled guarded retry while waiting for admission', async () => {
   const scheduler = new InvokeScheduler();
-  const gate = Promise.withResolvers<void>();
+  const gate = deferred();
   const active = Array.from({ length: 12 }, () => scheduler.run('peer', 'foreground', 30_000, () => gate.promise));
   const cancelled = new AbortController();
   const retry = vi.fn(async () => 'stale');
@@ -357,7 +357,7 @@ describe("invoke admission", () => {
   });
 
   it("classifies sends and interaction answers as interactive, never demoted by a background hint", () => {
-    for (const channel of ["maker:input:enqueue", "maker:input:steer", "maker:input:stop", "maker:send", "maker:resolve-interaction", "maker:agent-task:stop"]) {
+    for (const channel of ["maker:create-session", "maker:input:enqueue", "maker:input:steer", "maker:input:stop", "maker:send", "maker:resolve-interaction", "maker:agent-task:stop"]) {
       expect(isInteractiveInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel, true)).toBe("interactive");
     }

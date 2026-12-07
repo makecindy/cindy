@@ -182,6 +182,18 @@ beforeEach(() => {
 afterEach(cleanup);
 afterEach(() => vi.unstubAllGlobals());
 
+it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
+  const targets = vi.fn(async () => []);
+  window.electronAPI.maker.schedule.groupDeliveryTargets = targets;
+  mount(schedule({
+    groupDelivery: { groupId: '6883471d-130a-4908-a3de-c94466fc51a1', groupName: 'Legacy group', sender: 'assistant' },
+  }));
+  await waitFor(() => expect(targets).toHaveBeenCalledOnce());
+  const sender = screen.getByRole<HTMLButtonElement>('button', { name: 'scheduler.editor.fields.groupSenderAssistant' });
+  expect(sender.disabled).toBe(true);
+  expect(screen.getByRole('button', { name: 'Legacy group' })).toBeTruthy();
+});
+
 // User-reported: a plugin engine received through a provider share (`share:<id>`) could be used
 // for new tasks but never appeared in the automation model picker, because the dialog only read
 // sources from useModelRouteDevices (built-in provider shares). Main already admits such routes.

@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -38,6 +39,16 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
+import { createHostGroupChatRequest } from './group-chat-request.ts';
+import { createHostServerApi } from '../server-api.ts';
+import { createHostServer } from '../server.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostBotGroupOutboxRuntime } from '../ipc-bindings/maker-bot-group-outbox-runtime.ts';
+import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-outbox.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
 import { installTaskTitleWriter } from '../../../desktop/src/main/maker-ipc/createdTaskTitles.ts';
 import { createHostAutoTitle } from './auto-title.ts';
@@ -72,7 +83,8 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0 } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
+  loopback = false, roomKind = 'group', upload } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -85,7 +97,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
-  const scope = { id: randomUUID(), kind: 'group', name: 'Design review', state: 'joined', response_mode: 'mentioned',
+  const scope = { id: randomUUID(), kind: roomKind, name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
   const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
@@ -147,7 +159,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     notice([value]);
     return value;
   }
-  async function request(route, _signal, method = 'GET', body, actorId, beforeHop) {
+  async function request(route, _signal, method = 'GET', body, actorId, beforeHop, _readOnly, prepareHop) {
+    if (prepareHop) await prepareHop();
     beforeHop?.();
     requests.push({ route, method, body, actorId, at: Date.now() });
     if (route === '/me') {
@@ -284,8 +297,62 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     }
     throw new Error(`Unexpected fixture route ${method} ${route}`);
   }
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: t0 });
-  const advance = async (ms = 250) => { t.mock.timers.tick(ms); await tick(); };
+  let endpoint = 'https://chat.test';
+  let chatServer;
+  let networkRequest = request;
+  let nextMessageFence;
+  let dropReceipt;
+  let afterMessagePost;
+  const messagePost = (route, method) => method === 'POST' && route.endsWith('/messages');
+  if (loopback) {
+    chatServer = createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+        const route = req.url.slice(3);
+        const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
+        if (messagePost(route, req.method)) {
+          await afterMessagePost?.(result.id);
+          if (dropReceipt) {
+            dropReceipt();
+            req.socket.destroy();
+            return;
+          }
+        }
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.writeHead(error instanceof ChatResponseError ? error.status : 500);
+        res.end('{"code":"FIXTURE_REQUEST_FAILED"}');
+      }
+    });
+    await new Promise(resolve => chatServer.listen(0, '127.0.0.1', resolve));
+    endpoint = `http://127.0.0.1:${chatServer.address().port}`;
+    let beforeNetwork;
+    const serverApi = createHostServerApi({
+      token() {
+        if (beforeNetwork) queueMicrotask(beforeNetwork);
+        beforeNetwork = undefined;
+        return 'test-account-token';
+      },
+      refresh: async () => false, invalidate: async () => {}, locale: () => 'en',
+    });
+    const chatRequest = createHostGroupChatRequest({ endpoint: () => endpoint, serverApi });
+    networkRequest = (route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) => chatRequest(
+      endpoint, route, signal, method, body, actorId,
+      () => {
+        beforeHop?.();
+        if (messagePost(route, method)) {
+          beforeNetwork = nextMessageFence;
+          nextMessageFence = undefined;
+        }
+      }, readOnly, prepareHop, beforeDispatch,
+    );
+  }
+  if (!loopback) t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: t0 });
+  const advance = async (ms = 250) => { if (!loopback) t.mock.timers.tick(ms); await tick(); };
   let bound;
   let queue;
   let maker;
@@ -294,6 +361,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   let pausedCardActivity;
   let failCardRegistration = false;
   let profileGeneration = 0;
+  let profileHeld = false;
   let profileGenerationReads = 0;
   function launch() {
     maker = createFakeMaker();
@@ -338,13 +406,13 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
-      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHeld: () => false,
+      endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
         profileGenerationReads++;
         lose('profile-generation');
         return profileGeneration;
       },
-      request, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
+      request: networkRequest, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
       openSocket: async () => {
         const socket = Object.assign(new EventEmitter(), {
           OPEN: 1, readyState: 1, sent: [],
@@ -378,6 +446,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
               ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
             ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
           });
+          if (upload) bindings.local.media.upload = upload;
           if (failCardRegistration) {
             failCardRegistration = false;
             lostReceipts.set('profile-generation', 1);
@@ -398,6 +467,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   }
   t.after(async () => {
     await closeRuntime();
+    if (chatServer) {
+      chatServer.closeAllConnections();
+      await new Promise(resolve => chatServer.close(resolve));
+    }
     try { assert.deepEqual(failures.filter(f => f instanceof Error), []); }
     finally { clearCurrentDbClient(); await database.dispose(); rmSync(profile, { recursive: true, force: true }); }
   });
@@ -414,8 +487,23 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
+  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
+    listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
+    listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
+    groupEntry: () => bound,
+    sqlite: db.db,
+    profileHoldGeneration: () => profileGeneration,
+    isProfileHeld: () => profileHeld,
+    assertWritable() { if (profileHeld) throwIpcError('PRECONDITION_FAILED', 'Fixture profile is held'); },
+    hold(value) { if (value && !profileHeld) profileGeneration++; profileHeld = value; },
+    switchOwner(next = 'outbox-next-owner') {
+      configureHostOwner({ userDataDir: profile, ownerId: next });
+      setCurrentDbClient(database, next);
+    },
+    beforeMessageDispatch(action) { nextMessageFence = action; },
+    afterMessagePost(action) { afterMessagePost = action; },
+    dropMessageReceipt(afterPost = () => {}) { dropReceipt = afterPost; },
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
       const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
@@ -446,6 +534,340 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     revoke: () => { authority = false; },
   };
 }
+
+for (const legacy of [false, true]) {
+  test(`Host schedule picker projects advertised assistant capability (legacy=${legacy})`, async t => {
+    const f = await fixture(t, { legacy, extraRooms: 1 });
+    f.rooms[1].assistant = false;
+    const expected = legacy ? undefined : true;
+    const rooms = await f.listScheduleGroupRooms();
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.assistantEnabled, expected);
+    assert.equal(rooms.find(group => group.id === f.rooms[1].id)?.assistantEnabled, legacy ? undefined : false);
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.supportsGroupAssistant, expected);
+    const snapshots = f.requests.filter(({ route }) => route.endsWith('/snapshot')).length;
+    const listed = await f.listReadOnlyGroups();
+    assert.equal(listed.items.length, 2);
+    assert.equal(f.requests.filter(({ route }) => route.endsWith('/snapshot')).length, snapshots);
+    const detail = (await f.get(false)).blocks[0].data;
+    assert.notEqual(detail.supportsGroupAssistant, true);
+  });
+}
+
+async function outboxFixture(t, afterService, options = {}) {
+  const f = await fixture(t, { ...options, loopback: true });
+  const owner = () => {
+    const stamp = getActiveDataOwnerPushStamp();
+    return { dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+  };
+  const createRuntime = () => createHostBotGroupOutboxRuntime({
+    currentOwner: owner, boundaryPending: () => false,
+    holdGeneration: f.profileHoldGeneration, isProfileHeld: f.isProfileHeld, assertWritable: f.assertWritable,
+    ownerRoot: () => ownerScopedUserDataPath('bot-group-outbox'), db: () => f.database, parseBlobUrl: () => null,
+    groupEntry: () => {
+      const group = f.groupEntry();
+      if (!afterService) return group;
+      return { ...group, async sendOutboxMessage(...args) {
+        const result = await group.sendOutboxMessage(...args);
+        afterService(result);
+        return result;
+      } };
+    },
+    publish() {},
+  });
+  let runtime = createRuntime();
+  const command = findHostIpcEntry('maker:bot-group:outbox-command');
+  const send = findHostIpcEntry('maker:bot-group:send');
+  const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
+  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const route = createHostIpcRoute({ instanceId: 'outbox-live', entries,
+    bindings: Object.fromEntries(entries.map(({ channel }) => [channel, (args, ctx) =>
+      makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])),
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: f.assertWritable,
+  });
+  const server = createHostServer({
+    token: 'fixture', instanceId: 'outbox-live', ipcRoute: route, getAuthState,
+    probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
+    serverLog: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    runtime.dispose();
+  });
+  const proxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
+    instanceId: 'outbox-live', readOwner: getAuthState, applyAuthState() {} });
+  const windowAbort = new AbortController();
+  let document = { id: 'window-1', signal: windowAbort.signal };
+  const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
+    ...(options.division ? { division: true } : {}) };
+  async function submit(input, enqueueOperationId, createdAt, files = []) {
+    const { entry } = await cmd('enqueue', { enqueueOperationId, entry: {
+      input, status: 'sending', createdAt, after: 0, draft: input.text, tracked: [], attachments: [],
+      files, attachmentScope: input.groupId, signature: 'fixture',
+    } });
+    const claim = () => cmd('claim', { groupId: input.groupId, clientId: input.clientId, entryRevision: entry.entryRevision });
+    const { execution } = await claim();
+    const attachments = files.map(file => ({ ...file, originalName: file.name }));
+    if (files.length) await cmd('prepared', { execution, prepared: files, attachments });
+    return {
+      claim,
+      send: () => proxy.invoke(send, [files.length ? { ...input, attachments } : input, execution], document),
+      posts: () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === input.clientId).length,
+    };
+  }
+  const { claim, send: sendFirst, posts } = await submit(input, 'submitted', 1);
+  const root = ownerScopedUserDataPath();
+  const files = name => {
+    const dir = path.join(root, name);
+    return existsSync(dir) ? readdirSync(dir, { recursive: true }).sort()
+      .filter(file => file.endsWith('.json') || file.endsWith('.bak'))
+      .map(file => path.join(dir, file)) : [];
+  };
+  return {
+    f, claim, root, cmd,
+    send: sendFirst, posts,
+    async closeDocument() {
+      const closing = document;
+      windowAbort.abort();
+      document = { id: 'window-2', signal: new AbortController().signal };
+      await cmd('release', {}, { ...closing, signal: document.signal });
+    },
+    submitWithFiles: files => submit({ ...input, clientId: 'outbox-with-files' }, 'submitted-with-files', 2, files),
+    submitSuccessor: () => submit({ ...input, clientId: 'outbox-successor-message', text: 'Next message' }, 'submitted-successor', 2),
+    restart() { runtime.dispose(); runtime = createRuntime(); },
+    recover: () => runtime.recoverReceipts(),
+    files,
+    facts: () => ({
+      files: ['bot-group-outbox', 'chat-send-journal'].flatMap(name => files(name)
+        .map(file => [file, readFileSync(file, 'utf8'), statSync(file).mtimeMs])),
+      dbWrites: f.sqlite.prepare('SELECT total_changes() AS count').get().count,
+    }),
+  };
+}
+
+// In-process integration with two loopback HTTP servers. The Host IPC route, group
+// authorizer, message service and actual fetch are production code. Each boundary
+// changes after token acquisition, while the outbound adapter awaits the dispatcher.
+test('outbox dispatch uses the real group service and fences the last hop', async t => {
+  for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
+    await t.test(scenario, async t => {
+      const h = await outboxFixture(t);
+      const { f, claim, cmd, posts } = h;
+      if (scenario === 'owner switch') f.beforeMessageDispatch(f.switchOwner);
+      if (scenario === 'hold') f.beforeMessageDispatch(() => f.hold(true));
+      if (scenario === 'hold cycle') f.beforeMessageDispatch(() => { f.hold(true); f.hold(false); });
+      if (scenario === 'lost receipt') f.dropMessageReceipt();
+      if (scenario === 'lost receipt while held') f.dropMessageReceipt(() => f.hold(true));
+
+      const delivery = h.send();
+      if (scenario === 'normal') {
+        assert.equal((await delivery).ok, true);
+        assert.equal(posts(), 1);
+      } else {
+        const lost = scenario.startsWith('lost receipt');
+        const code = scenario === 'owner switch' ? 'OWNER_CHANGED' : lost ? 'RESULT_UNKNOWN' : 'PRECONDITION_FAILED';
+        await assert.rejects(delivery, { code });
+        assert.equal(posts(), lost ? 1 : 0);
+        if (scenario === 'lost receipt while held') {
+          h.restart();
+          f.hold(false);
+        }
+        if (lost) {
+          const { entries: [failed] } = await cmd('snapshot');
+          assert.equal(failed.status, 'failed');
+          await assert.rejects(claim(), /OUTBOX_NOT_CLAIMABLE/);
+          assert.equal(posts(), 1);
+        }
+      }
+    });
+  }
+});
+
+test('outbox Chat Server fixture returns a fixed JSON error for unknown routes', async t => {
+  const { f } = await outboxFixture(t);
+  const response = await fetch(new URL('/api/unknown-fixture-route', f.chatEndpoint));
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await response.json(), { code: 'FIXTURE_REQUEST_FAILED' });
+});
+
+test('outbox sends to a direct room only with the direct conversation kind', async t => {
+  for (const conversationKind of ['direct', 'group']) await t.test(conversationKind, async t => {
+    const h = await outboxFixture(t, undefined, { roomKind: 'direct',
+      conversationKind: conversationKind === 'direct' ? 'direct' : undefined });
+    const result = await h.send();
+    assert.equal(result.ok, conversationKind === 'direct');
+    assert.equal(h.posts(), conversationKind === 'direct' ? 1 : 0);
+  });
+});
+
+test('outbox commits its receipt after the submitting window closes', { timeout: 10_000 }, async t => {
+  const receipt = Promise.withResolvers();
+  const posted = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  const h = await outboxFixture(t, settled.resolve);
+  h.f.afterMessagePost(async messageId => { posted.resolve(messageId); await receipt.promise; });
+  const delivery = assert.rejects(h.send());
+  try {
+    const messageId = await posted.promise;
+    await h.closeDocument();
+    await delivery;
+    receipt.resolve();
+    assert.deepEqual(await settled.promise, { ok: true, messageId });
+    const { entries: [sent] } = await h.cmd('snapshot');
+    assert.equal(sent.status, 'sent');
+    assert.equal(sent.messageId, messageId);
+    assert.equal(h.posts(), 1);
+  } finally { receipt.resolve(); }
+});
+
+test('outbox prepares a local file before passing it to the media uploader', async t => {
+  const uploads = [];
+  const h = await outboxFixture(t, undefined, { upload: async (roomId, source, attachments) => {
+    if (!attachments.length) return [];
+    uploads.push({ roomId, source, attachment: attachments[0], text: readFileSync(attachments[0].path, 'utf8') });
+    return [{ type: 'media', mediaId: 'fixture-media', caption: attachments[0].name }];
+  } });
+  assert.equal((await h.send()).ok, true);
+  const file = path.join(h.root, 'picked.txt');
+  writeFileSync(file, 'picked file');
+  const send = await h.submitWithFiles([{ id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain' }]);
+  assert.equal((await send.send()).ok, true);
+  assert.equal(send.posts(), 1);
+  assert.deepEqual(uploads, [{ roomId: h.f.scope.id, source: 'outbox-with-files', text: 'picked file',
+    attachment: { id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain', size: 11, url: null } }]);
+});
+
+test('outbox arranges an acknowledged request only under its original profile lease', async t => {
+  for (const scenario of ['unchanged lease', 'hold and release']) await t.test(scenario, async t => {
+    const h = await outboxFixture(t, undefined, { division: true });
+    const { f } = h;
+    const queue = { id: randomUUID(), kind: 'talk', status: 'waiting', creator_id: f.human.id, revision: 1 };
+    f.plans.push(queue);
+    if (scenario === 'hold and release') f.afterMessagePost(() => {
+      f.hold(true);
+      f.hold(false);
+    });
+    const result = await h.send();
+    assert.equal(result.ok, true);
+    assert.equal(h.posts(), 1);
+    assert.equal(f.requests.find(({ body }) => body?.operationId === 'outbox-live-message').body.deferExecution, true);
+    if (scenario === 'unchanged lease') {
+      await until(() => f.plans.some(plan => plan.source_message_id === result.messageId), 'the acknowledged request arrangement');
+      assert.equal(queue.status, 'stopped');
+    } else {
+      await h.recover();
+      const { entries: [pending] } = await h.cmd('snapshot');
+      assert.equal(pending.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+      await assert.rejects(h.claim(), /OUTBOX_NOT_CLAIMABLE/);
+      assert.equal(queue.status, 'waiting');
+      assert.equal(f.plans.length, 1);
+      assert.deepEqual(f.failures.filter(item => item.message === 'Waiting queue could not be ended'), []);
+      assert.equal(h.posts(), 1);
+    }
+  });
+});
+
+// Regression: an accepted POST returning while held used to fail the window, and a
+// committed journal receipt was lost when a new outbox loaded the pending row.
+test('outbox recovers only durable group receipts across hold boundaries', async t => {
+  for (const scenario of ['200 during hold', 'journal committed before release', 'journal committed before restart', 'owner switch',
+    'process memory lost', 'outbox row replaced', 'journal intent replaced']) {
+    await t.test(scenario, async t => {
+      let upstreamId;
+      let beforeHold;
+      const onDisk = scenario === 'journal committed before release' || scenario === 'journal committed before restart';
+      const enterHold = () => {
+        beforeHold = h.facts();
+        h.f.hold(true);
+        h.f.stopExecution();
+      };
+      const h = await outboxFixture(t, result => {
+        if (onDisk && result.ok) enterHold();
+      });
+      const { f, cmd, posts } = h;
+      f.afterMessagePost(id => {
+        upstreamId = id;
+        if (!onDisk) enterHold();
+      });
+      assert.deepEqual(await h.send(), { ok: true, messageId: upstreamId });
+      assert.equal(posts(), 1);
+      const [journal] = h.files('chat-send-journal');
+      const [outbox] = h.files('bot-group-outbox');
+      const savedJournal = () => JSON.parse(readFileSync(journal, 'utf8'));
+      const savedOutbox = () => JSON.parse(readFileSync(outbox, 'utf8'));
+      assert.equal(savedJournal().receipt, onDisk ? upstreamId : undefined);
+      assert.equal(savedOutbox().deliveryPending, true);
+
+      if (scenario === 'journal committed before restart') h.restart();
+      const read = async () => (await cmd('snapshot')).entries[0];
+      const duringHold = await read();
+      if (onDisk) assert.equal(duringHold.messageId, upstreamId);
+      else assert.equal(duringHold.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+      await h.recover();
+      assert.deepEqual(h.facts(), beforeHold, 'hold permits no receipt file or SQLite writes');
+
+      if (scenario === 'owner switch') {
+        f.switchOwner();
+        assert.deepEqual((await cmd('snapshot')).entries, []);
+        f.hold(false);
+        await h.recover();
+        assert.deepEqual((await cmd('snapshot')).entries, []);
+        f.switchOwner(ownerId);
+        assert.deepEqual(h.facts(), beforeHold, 'the other owner cannot settle the original files');
+      }
+      if (scenario === 'process memory lost') {
+        h.restart();
+        f.hold(false);
+        await f.restart();
+      }
+      if (scenario === 'outbox row replaced') {
+        writeFileSync(outbox, JSON.stringify({ ...savedOutbox(), entryRevision: 2, status: 'failed', deliveryPending: undefined }));
+      }
+      if (scenario === 'journal intent replaced') {
+        const row = savedJournal();
+        writeFileSync(journal, JSON.stringify({ ...row, intent: { ...row.intent, body: { replacement: true } } }));
+      }
+      const beforeResume = h.facts();
+      f.hold(false);
+      await h.recover();
+      const recovered = await read();
+      if (scenario === 'owner switch' || scenario === 'process memory lost' || scenario === '200 during hold'
+        || scenario === 'journal intent replaced') {
+        assert.equal(recovered.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+        await assert.rejects(h.claim(), /OUTBOX_NOT_CLAIMABLE/);
+        assert.deepEqual(h.facts(), beforeResume);
+      } else if (scenario === 'outbox row replaced') {
+        assert.equal(recovered.entryRevision, 2);
+        assert.equal(recovered.status, 'failed');
+        assert.deepEqual(h.facts(), beforeResume);
+      } else {
+        assert.equal(recovered.status, 'sent');
+        assert.equal(savedOutbox().messageId, upstreamId);
+        assert.equal(savedOutbox().status, 'sent');
+        assert.equal(savedOutbox().deliveryPending, undefined);
+        assert.equal(savedJournal().receipt, upstreamId);
+      }
+      if (scenario === 'journal intent replaced' || scenario === '200 during hold') {
+        const replacement = readFileSync(journal, 'utf8');
+        const pending = readFileSync(outbox, 'utf8');
+        f.afterMessagePost(undefined);
+        await f.restart();
+        const successor = await h.submitSuccessor();
+        assert.equal((await successor.send()).ok, true);
+        assert.equal(successor.posts(), 1);
+        assert.equal(readFileSync(journal, 'utf8'), replacement);
+        assert.equal(readFileSync(outbox, 'utf8'), pending);
+      }
+      assert.equal(posts(), 1);
+    });
+  }
+});
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
   const f = await fixture(t);

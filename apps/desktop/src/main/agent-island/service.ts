@@ -952,7 +952,12 @@ export class AgentIslandService {
     const strings = buildAgentIslandStrings();
     this.cachedStrings = strings;
     this.cachedStringsLocale = locale;
-    setAgentIslandStrings(this.state, strings);
+    setAgentIslandStrings(this.state, strings, {
+      retrying: t('chat.routeRecovery.retrying'),
+      overload: t('chat.errorBanner.overloadRetrying'),
+      overloadWithoutCount: t('chat.errorBanner.overloadRetryingNoCount'),
+      rateLimit: t('chat.errorBanner.rateLimitRetrying'),
+    });
     return strings;
   }
 
@@ -1686,7 +1691,9 @@ export class AgentIslandService {
       this.deletePermissionRequestsForSession(sessionId);
       return;
     }
-    if (event.type !== 'tool_use' && event.type !== 'tool_result') return;
+    // tool_use may arrive while the SDK still awaits the permission decision.
+    // Keep action routing and mobile notifications until actual settlement.
+    if (event.type !== 'tool_result') return;
     for (const requestId of permissionRequestIdsFromAgentEvent(event)) {
       const entry = this.permissionRequests.get(requestId);
       if (entry?.sessionId === sessionId) {

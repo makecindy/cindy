@@ -21,10 +21,11 @@ import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, RE
 import {
   isPluginEngineModelTurnedOff,
   isPluginEngineOfferedRemotely,
+  supportsPluginEngineHostToolsOnly,
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import type { Maker } from '@cindy/maker-core';
-import { hostedStartOptions } from './hostedStartOptions.js';
+import { hostedStartOptions, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
 import { getDeviceId } from '../../authManager.js';
@@ -253,6 +254,8 @@ export function installRemoteAgentHost(options: {
   userDataDir: string;
   /** 这台自己启用中的 Cindy 托管 Skill(与本机任务同一来源)。 */
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
+  /** 控制端带来的任务预算按本机线路收敛(与本机任务启动同一口径，model-context-settings.ts)。 */
+  settleContextWindowBudget: HostedContextWindowBudgetResolver;
   /** Optional bounded overrides for direct-route capacity governance (clamped to production ceilings). */
   directRouteLimits?: {
     maxRoutes?: number;
@@ -290,7 +293,7 @@ export function installRemoteAgentHost(options: {
     },
     // 组内电脑的报错用那台机器的本地时间：不带时区的钟点不按本机时区理解。
     readResetAt: (failure) => readTurnUsageResetAt(failure, Date.now(), { localTimeZoneTrusted: false }),
-    // 转分享(provider-sharing.md §4.3)：分享来的电脑只给它的主人同意过的人。
+    // 转分享(provider-sharing.md §4.3)：分享来的电脑只给其拥有者同意过的人。
     reshareAllows: providerGroupReshare.allows,
     noteReshareDenied: providerGroupReshare.noteDenied,
     reshareNeedsUpdate: providerGroupReshare.needsUpdate,
@@ -1095,6 +1098,7 @@ export function installRemoteAgentHost(options: {
     },
     // 插件提供的引擎：给同账号电脑和声明了 guestWorkspace 的直连分享受邀者使用，用引擎自己的登录直连厂商。
     pluginEngines: {
+      supportsHostToolsOnly: supportsPluginEngineHostToolsOnly,
       canUse: (controller) => {
         if (!isProviderSharePeer(controller)) return isControllerAuthorized(controller);
         const access = ownedProviderShareGuestAccess(controller);
@@ -1122,10 +1126,13 @@ export function installRemoteAgentHost(options: {
       if (input.groupProviderId) await bindLocalHostedGroupFastPolicy(input.groupProviderId, input.hostSessionId);
       return options.getMaker().startHostedAgentSession(input.kind, {
         ...hostedStartOptions(input),
+        ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
         fastModePolicy: createSubscriptionFastPolicy(input.hostSessionId,
           () => getSessionProvider(input.hostSessionId) ?? input.options.providerId, input.requireGroupFastPolicy),
       });
     },
+    settleContextWindowBudget: options.settleContextWindowBudget,
+    readHostedSessionProvider: (hostSessionId) => getSessionProvider(hostSessionId),
     forkHosted: (kind, opts) => options.getMaker().forkSdkSession(kind, opts),
     bindOwnerProviderRoute: bindHostedSessionProvider,
     ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)
@@ -2145,7 +2152,7 @@ export function installRemoteAgentHost(options: {
       delegate(controller, request) { return applyProviderShareDelegation(controller, request); },
       forget: revokeDelegatedProviderShareGuest,
     },
-    // 转分享(本机是分享者)：受邀者的组替它分享的人转来的任务，只在本机主人同意过那个人时运行。
+    // 转分享(本机是分享者)：受邀者的组替它分享的人转来的任务，只在本机用户同意过那个人时运行。
     reshare: { canUse: (controller) => ownedProviderShareGuestAccess(controller) !== null,
       sync: handleProviderShareReshare, allows: providerShareReshareAllows },
     captureOwner: captureDataOwnerBroadcastScope,

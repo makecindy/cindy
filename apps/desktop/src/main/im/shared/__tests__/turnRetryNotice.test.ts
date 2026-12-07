@@ -13,7 +13,9 @@ import {
   openAiSubscriptionReconnectNotice,
   overloadFailureNotice,
   overloadRetryNotice,
+  countsAsInTurnOverloadRetry,
   quotaFailureNoticePrefix,
+  subscriptionAccountErrorNotice,
   terminalErrorText,
   turnRetryNotice,
 } from '../turnRetryNotice';
@@ -57,6 +59,24 @@ describe('turnRetryNotice', () => {
     expect(text).toContain('辅助模型');
     expect(text).not.toMatch(/PRIVATE_EXCEPTION|完全访问/);
   });
+  // Unit, model-groups §4.6: a confirmed retry can have no recognizable error
+  // text. Publishing its first update must not shorten the channel's retry budget.
+  it('localizes confirmed retries and preserves the outer overload budget', () => {
+    const retry = { message: 'Private provider detail', willRetry: true, isTerminal: false };
+    expect(turnRetryNotice(retry)).toBe('正在自动重试');
+    expect(turnRetryNotice({ ...retry, retryAttempt: 1, maxRetries: 4 })).toBe('正在自动重试 · 1/4');
+    expect(turnRetryNotice({ ...retry, isTerminal: true })).toBeNull();
+    expect(turnRetryNotice({ ...retry, willRetry: false })).toBeNull();
+    const capacity = { ...retry, message: 'Selected model is at capacity.' };
+    expect(turnRetryNotice({ ...capacity, retryAttempt: 2, maxRetries: 4 }))
+      .toBe('模型服务繁忙，正在自动重试（2/4）…');
+    expect(turnRetryNotice({ ...retry, reason: 'terminal-rate-limit-retry', retryAttempt: 2, maxRetries: 4 }))
+      .toBe('请求受到限流，正在自动重试（2/4）…');
+    expect(turnRetryNotice({ ...capacity, retryProgressOnly: true })).toBe(turnRetryNotice(capacity));
+    expect(countsAsInTurnOverloadRetry({ ...capacity, retryProgressOnly: true })).toBe(false);
+    expect(countsAsInTurnOverloadRetry(capacity)).toBe(true);
+  });
+
   it('终态 429 外层重投 → 渠道侧限流进度', () => {
     expect(
       turnRetryNotice({
@@ -517,6 +537,33 @@ it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fall
     metadata: { autoReviewUnavailable: true, autoReviewUnavailableReason: 'quota_exhausted' } };
   expect(autoReviewUnavailablePromptLine(request)).toBe(text);
   expect(permissionPromptDescription(request)).toBe('Source');
+});
+
+// #16251 invariant: structured subscription quota errors localize with reset time for IM surfaces,
+// never leak secrets, and keep raw structured messages untouched when terminalErrorText runs without
+// IM options (scheduler run persistence needs the machine-readable code & resetAtMs).
+describe('subscriptionAccountErrorNotice (#16251)', () => {
+  it('localizes SUBSCRIPTION_ACCOUNT_LIMITED with future resetAtMs and redacts arbitrary trailing text', () => {
+    const resetAtMs = Date.now() + 7_200_000;
+    const err = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${resetAtMs}\nsecret=tok-12345`,
+    );
+    const localized = subscriptionAccountErrorNotice(err);
+    expect(localized).toContain('订阅账号用量已达上限');
+    expect(localized).toContain('重置');
+    expect(localized).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+    expect(localized).not.toContain('tok-12345');
+    expect(localized).not.toContain(String(resetAtMs));
+
+    // IM terminalErrorText with options returns localized guidance; scheduler persistence without options preserves raw code.
+    expect(terminalErrorText({ message: err.message }, { surface: 'personal' })).toBe(localized);
+    expect(terminalErrorText({ message: err.message })).toBe(err.message);
+  });
+
+  it('returns null for ordinary internal errors', () => {
+    expect(subscriptionAccountErrorNotice(new Error('ordinary internal error'))).toBeNull();
+    expect(subscriptionAccountErrorNotice(null)).toBeNull();
+  });
 });
 
 it('keeps unrelated providers, status codes and generic 401s out of subscription recovery', () => {

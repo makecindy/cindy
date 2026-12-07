@@ -120,6 +120,7 @@ function notifyProviderGroupChanged(providerId: string): void {
   providerId: string,
   config: unknown,
   expectedConfig?: ProviderGroupConfig | null,
+  assertCaller?: () => void,
 ): Promise<ProviderGroupConfig | null> {
   const assertCurrent = captureProviderManagementScope();
   if (!isProviderGroupProviderId(providerId)) throw new Error('Invalid provider id');
@@ -127,6 +128,7 @@ function notifyProviderGroupChanged(providerId: string): void {
   const expected = expectedConfig === undefined ? undefined : normalizeProviderGroupConfig(expectedConfig, providerId);
   const next = await withAvailabilityPolicyMutation(providerId, () => withProviderGroupMutation(() => store.updateAtomic(({ value }) => {
     assertCurrent();
+    assertCaller?.();
     // 必须在已有跨进程写锁内重读并比较，不能在等待目录或写锁前检查后再无条件覆盖。
     if (expected !== undefined && !isDeepStrictEqual(value.groups[providerId] ?? null, expected)) {
       throwIpcError('PROVIDER_GROUP_CHANGED', 'The provider group changed while it was being edited');
@@ -161,15 +163,16 @@ function notifyProviderGroupChanged(providerId: string): void {
 } function listProviderGroupBindingCleanups(): Readonly<Record<string, ProviderGroupBindingCleanup>> {
   store.invalidateIfChanged();
   return store.read().bindingCleanups ?? {};
-} async function completeProviderGroupBindingCleanup(providerId: string, token: string): Promise<void> {
+} async function completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
   await store.updateAtomic(({ value }) => {
     assertCurrent();
+    assertCaller?.();
     if (value.bindingCleanups?.[providerId]?.token !== token) return {};
     const bindingCleanups = { ...value.bindingCleanups };
     delete bindingCleanups[providerId];
     return { bindingCleanups };
-  });
+  }, assertCaller ? { assertWritable: assertCaller } : undefined);
   assertCurrent();
 } async function updateProviderGroup(
   providerId: string,

@@ -109,6 +109,8 @@ export interface MobilePendingSendItem {
   attachmentCount: number;
   uploadedCount: number;
   errorText: string | null;
+  /** Suppress duplicate inline failure status/actions when an outer ErrorNotice owns recovery. */
+  hideFailureNotice?: boolean;
   /** Local outbox may defer cancellation while the first-message creation task owns recovery. */
   canCancel?: boolean;
   /** 可否轻点展开操作行:只有还在队列里的条目能取消 / 编辑 / 插队。 */
@@ -153,9 +155,10 @@ export function isPendingSendItemSelected(
 
 /** Local outbox rows can be cancelled before desktop accepts them; settled rows cannot. */
 export function isPendingSendItemInteractive(
-  item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'phase' | 'queueIndex'>,
+  item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'hideFailureNotice' | 'phase' | 'queueIndex'>,
 ): boolean {
   if (item.phase === 'accepted') return false;
+  if (item.phase === 'failed' && item.hideFailureNotice) return false;
   return item.actions !== null
     || (item.canCancel !== false && (item.phase === 'uploading'
       || item.phase === 'failed'
@@ -408,8 +411,8 @@ export interface BuildPendingSendItemsInput {
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   /**
-   * 本地待发条目为什么暂时发不出去:手机没网,或电脑离线 / 无响应。只在真正断开时给,
-   * 同步中、自动恢复中这类几秒内就过去的状态不算,避免一闪而过的「等待」。
+   * 本地待发条目为什么暂时发不出去:手机没网、中转持续断开(经防闪延迟确认)或电脑离线 / 无响应。
+   * 同步中、短时重连这类几秒内就过去的状态不算,避免一闪而过的「等待」。
    */
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
 }
@@ -473,28 +476,13 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     });
   };
 
-  for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
-  // 落定中在前:它们已经离开队列、最先被派发。
-  for (const item of input.settling) {
-    if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
-    pushQueued(item, 'settling', null);
-  }
-  let visibleQueueIndex = 0;
-  input.queue.forEach((item) => {
-    if (isHiddenPendingQueueClientId(item.clientId)) return;
-    visibleQueueIndex += 1;
-    const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
-      ? 'editing'
-      : input.steeringClientIds.has(item.clientId)
-        || input.sendingClientIds.has(item.clientId)
-        ? 'sending'
-        : 'queued';
-    pushQueued(item, phase, visibleQueueIndex);
-  });
-  // 本地 outbox 恒在最后:它们是最晚发出的消息。
-  for (const item of input.outbox) {
+  const queueClientIds = new Set(input.queue.map((item) => item.clientId));
+  const settlingClientIds = new Set(input.settling.map((item) => item.clientId));
+  const unsentClientIds = new Set((input.unsent ?? []).map(({ item }) => item.clientId));
+
+  const pushOutbox = (item: MobileOutboxDisplayItem) => {
     if (isHiddenPendingQueueClientId(item.clientId) || seen.has(item.clientId)
-      || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) continue;
+      || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) return;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
     // 断开时整条投递(含附件上传)都停着:附件没传完也写「等连上」,图片不再转圈。
@@ -520,6 +508,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       attachmentCount: item.attachmentCount,
       uploadedCount: item.uploadedCount,
       errorText: item.errorText,
+      ...(item.hideFailureNotice ? { hideFailureNotice: true } : {}),
       canCancel: item.historyConfirmation ? false : item.canCancel,
       pendingDelivery: item.pendingDelivery,
       actions: null,
@@ -527,7 +516,60 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       source: null,
       ...(item.replyQuote ? { replyQuote: item.replyQuote } : {}),
     });
+  };
+
+  for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
+  // Already host-accepted sends that have drained from pendingQueue (awaiting history echo)
+  // were sent BEFORE messages still waiting in pendingQueue; emit them first so laggy history
+  // never reverses an earlier send behind a later queued message. Guard against the opposite
+  // race where a newer message's durable ACK arrives before projection includes it: never
+  // promote an outbox item that follows an already-projected outbox item, or whose sentAt
+  // is not strictly earlier than the earliest projected queue/settling item.
+  const firstProjectedOutboxIndex = input.outbox.findIndex(
+    (item) => queueClientIds.has(item.clientId) || settlingClientIds.has(item.clientId),
+  );
+  const earliestProjectedMs = [...input.settling, ...input.queue].reduce((earliest, item) => {
+    const ms = Date.parse(item.chatMessage?.createdAt ?? '');
+    return Number.isFinite(ms) && ms < earliest ? ms : earliest;
+  }, Number.POSITIVE_INFINITY);
+  input.outbox.forEach((item, index) => {
+    if (
+      !item.deliveryAccepted
+      || item.failed
+      || item.historyConfirmation
+      || queueClientIds.has(item.clientId)
+      || settlingClientIds.has(item.clientId)
+      || unsentClientIds.has(item.clientId)
+    ) {
+      return;
+    }
+    const confirmedEarlier = firstProjectedOutboxIndex !== -1
+      ? index < firstProjectedOutboxIndex
+      : (input.settling.length === 0 && input.queue.length === 0)
+        || (item.sentAt !== undefined
+          && Number.isFinite(earliestProjectedMs)
+          && item.sentAt < earliestProjectedMs);
+    if (confirmedEarlier) pushOutbox(item);
+  });
+  // 落定中在前:它们已经离开队列、最先被派发。
+  for (const item of input.settling) {
+    if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
+    pushQueued(item, 'settling', null);
   }
+  let visibleQueueIndex = 0;
+  input.queue.forEach((item) => {
+    if (isHiddenPendingQueueClientId(item.clientId)) return;
+    visibleQueueIndex += 1;
+    const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
+      ? 'editing'
+      : input.steeringClientIds.has(item.clientId)
+        || input.sendingClientIds.has(item.clientId)
+        ? 'sending'
+        : 'queued';
+    pushQueued(item, phase, visibleQueueIndex);
+  });
+  // 本地尚未交给主机的 outbox 条目恒在最后:它们是最晚发出的消息。
+  for (const item of input.outbox) pushOutbox(item);
   return items;
 }
 

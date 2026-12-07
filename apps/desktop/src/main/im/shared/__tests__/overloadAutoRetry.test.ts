@@ -20,9 +20,12 @@ import {
   decideChannelOverloadRecovery,
   extractChannelTurnErrorSignals,
   formatChannelOverloadSwitchNotice,
+  formatChannelRecoveryNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
@@ -201,7 +204,7 @@ describe('overloadAutoRetry decision matrix', () => {
     ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
   });
 
-  it('formats Smart Routing overload switch notice with shared 12-locale key', () => {
+  it('shows same-source retries, pending switches and confirmed destinations', () => {
     setMainLocale('zh-CN');
     expect(
       formatChannelOverloadSwitchNotice({
@@ -209,6 +212,14 @@ describe('overloadAutoRetry decision matrix', () => {
         to: 'claude-opus-5-5 · Claude',
       }),
     ).toBe('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续');
+    expect(formatChannelOverloadSwitchNotice({ from: 'Model A', to: 'Model A' })).toBe('已切换到其他来源');
+    const err = { errorStatus: 503, message: 'gateway error' };
+    const input = { errorData: err, modelGroupAutoSwitch: true, hasOutput: false,
+      hadInTurnOverloadRetry: false, canSwitchAccount: false };
+    const retry = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 0 });
+    const switching = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 2 });
+    expect(retry.action !== 'stop' && formatChannelRecoveryNotice(retry, err)).toBe('正在重试当前来源 · 1/2');
+    expect(switching.action !== 'stop' && formatChannelRecoveryNotice(switching, err)).toBe('正在尝试其他来源…');
   });
 });
 
@@ -230,6 +241,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: rebuilds,
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -270,6 +283,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => true,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn },
       settleTimeoutMs: 10,
       settlePollMs: 2,
@@ -292,6 +307,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -427,6 +444,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => false,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
     });
     expect(await runFallback('bot-sess', {
@@ -543,5 +562,22 @@ describe('createChannelModelGroupOverloadFallback', () => {
       canSwitchAccount: true,
       modelGroupAutoSwitch: false,
     })).toEqual({ action: 'stop' });
+  });
+
+  // #16251 invariant: pre-dispatch recovery predicates must accept structured subscription/provider
+  // unavailability while strictly rejecting local IPC/control/busy/closed/unknown errors.
+  it.each([
+    ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
+    ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
+    ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
+    ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
+    ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
+    ['BotRouteWaitingForIdleError', Object.assign(new Error('waiting for idle'), { name: 'BotRouteWaitingForIdleError' }), false, false],
+    ['ScheduledModelSelectionBusyError', Object.assign(new Error('busy'), { name: 'ScheduledModelSelectionBusyError' }), false, false],
+    ['HARNESS_SWITCH_NOT_READY', Object.assign(new Error('pending'), { code: 'HARNESS_SWITCH_NOT_READY' }), false, false],
+  ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
+    expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
+    expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
   });
 });

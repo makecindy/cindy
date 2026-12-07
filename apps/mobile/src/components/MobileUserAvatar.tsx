@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import { Text } from '@/components/AppText';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -116,6 +116,13 @@ function mobileUserAvatarInitial(name: string | null | undefined): string {
   return (Array.from(name?.trim() ?? '')[0] ?? '?').toUpperCase();
 }
 
+/** `mixBlendMode: 'saturation'` requires Android 10+ (API 29); iOS CoreAnimation and Web support it natively. */
+function supportsSaturationBlend(): boolean {
+  if (Platform?.OS !== 'android') return true;
+  const apiLevel = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version);
+  return Number.isFinite(apiLevel) && apiLevel >= 29;
+}
+
 export function MobileUserAvatar({
   imageUrl,
   name,
@@ -123,7 +130,7 @@ export function MobileUserAvatar({
   inset = 0,
   bordered = true,
   transparentSurface = false,
-  dimImage = false,
+  monochrome = false,
   retryOnline = false,
   onPhotoVisibleChange,
   testID,
@@ -134,7 +141,8 @@ export function MobileUserAvatar({
   inset?: number;
   bordered?: boolean;
   transparentSurface?: boolean;
-  dimImage?: boolean;
+  /** Render the avatar in frameless monochrome (grayscale photo / muted monogram) for disconnected states. */
+  monochrome?: boolean;
   /** Rising edge (`false -> true`) triggers a bounded reload after a transient image error. */
   retryOnline?: boolean;
   onPhotoVisibleChange?: (visible: boolean) => void;
@@ -212,34 +220,72 @@ export function MobileUserAvatar({
     setLoadState((state) => reduceAvatarLoadEvent(state, { type: 'error', uri: normalizedImageUrl, mountKey }));
   }, [mountKey, normalizedImageUrl]);
 
+  const useSaturationBlend = monochrome && showImage && supportsSaturationBlend();
+
   return (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
+      shouldRasterizeIOS={useSaturationBlend}
       style={[
         styles.avatar,
         bordered && styles.avatarBorder,
         transparentSurface && !showImage && styles.transparentSurface,
+        useSaturationBlend && styles.isolatedLayer,
         { height: dimension, width: dimension },
       ]}
       testID={testID}
     >
       {showImage && source ? (
-        <ExpoImage
-          key={`${normalizedImageUrl}#${mountKey}`}
-          cachePolicy="memory-disk"
-          contentFit="cover"
-          onError={handleError}
-          onLoad={handleLoad}
-          recyclingKey={normalizedImageUrl}
-          source={source}
-          style={[styles.image, { height: dimension, width: dimension }, dimImage && styles.dimImage]}
-          transition={0}
-        />
+        <>
+          <ExpoImage
+            key={`${normalizedImageUrl}#${mountKey}`}
+            cachePolicy="memory-disk"
+            contentFit="cover"
+            onError={handleError}
+            onLoad={handleLoad}
+            recyclingKey={normalizedImageUrl}
+            source={source}
+            style={[
+              styles.image,
+              { height: dimension, width: dimension },
+              monochrome && !useSaturationBlend && styles.monochromeFallbackImage,
+            ]}
+            transition={0}
+          />
+          {useSaturationBlend && (
+            <View
+              pointerEvents="none"
+              style={styles.monochromeDesaturate}
+              testID={testID ? `${testID}.monochromeDesaturate` : undefined}
+            />
+          )}
+          {monochrome && (
+            <View
+              pointerEvents="none"
+              style={styles.monochromePhotoVeil}
+              testID={testID ? `${testID}.monochromeVeil` : undefined}
+            />
+          )}
+        </>
       ) : (
-        <Text style={{ large: styles.initialLarge, regular: styles.initialRegular, compact: styles.initialCompact }[size]}>
-          {mobileUserAvatarInitial(name)}
-        </Text>
+        <>
+          {monochrome && (
+            <View
+              pointerEvents="none"
+              style={styles.monochromeMonogramVeil}
+              testID={testID ? `${testID}.monochromeVeil` : undefined}
+            />
+          )}
+          <Text
+            style={[
+              { large: styles.initialLarge, regular: styles.initialRegular, compact: styles.initialCompact }[size],
+              monochrome && styles.monochromeInitial,
+            ]}
+          >
+            {mobileUserAvatarInitial(name)}
+          </Text>
+        </>
       )}
     </View>
   );
@@ -262,11 +308,42 @@ const makeStyles = (colors: ThemeColors) =>
     image: {
       borderRadius: radius.pill,
     },
+    isolatedLayer: {
+      isolation: 'isolate',
+    },
     transparentSurface: {
       backgroundColor: 'transparent',
     },
-    dimImage: {
-      opacity: 0.72,
+    monochromeDesaturate: {
+      backgroundColor: colors.avatarMonochromeDesaturate,
+      bottom: 0,
+      left: 0,
+      mixBlendMode: 'saturation',
+      position: 'absolute',
+      right: 0,
+      top: 0,
+    },
+    monochromePhotoVeil: {
+      backgroundColor: colors.avatarMonochromePhotoVeil,
+      bottom: 0,
+      left: 0,
+      position: 'absolute',
+      right: 0,
+      top: 0,
+    },
+    monochromeMonogramVeil: {
+      backgroundColor: colors.avatarMonochromeMonogramVeil,
+      bottom: 0,
+      left: 0,
+      position: 'absolute',
+      right: 0,
+      top: 0,
+    },
+    monochromeFallbackImage: {
+      opacity: 0.48,
+    },
+    monochromeInitial: {
+      color: colors.textPlaceholder,
     },
     initialLarge: {
       color: colors.textPrimary,

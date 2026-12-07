@@ -71,7 +71,7 @@ export interface InputHandoffTargetProblem {
  * their phone, so it names the way they have from there.
  */
 const SCREEN_LOCKED_NEXT = 'This computer\'s screen is locked (a display going to sleep locks it too), so nothing was read or typed. '
-  + 'Ask the owner to wake and unlock it. If they are away from it, they can try to unlock it through Cindy\'s remote desktop '
+  + 'Ask the user to wake and unlock it. If they are away from it, they can try to unlock it through Cindy\'s remote desktop '
   + 'from an iPhone or another Mac that has automatic unlock turned on for this Mac (not from the single-window view on the input handoff card); '
   + 'if that is not available, ask them to unlock it at the computer. '
   + 'Request a window input handoff again only after they confirm it is unlocked. '
@@ -176,24 +176,44 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     ...(result.finalWindow ? [`window=${JSON.stringify(result.finalWindow)}`] : []),
     ...(result.finalOrigin ? [`origin=${result.finalOrigin}`] : []),
     ...(result.answeredOn ? [`answered_on=${answeredOnFact(result.answeredOn)}`] : []),
+    // Where an unfinished request stood: what the user was offered, and whether the named fields matched.
+    ...(result.status !== 'succeeded' && result.shown ? [`shown=${result.shown}`] : []),
+    ...(result.fieldPlanUnmatched ? ['fields=unmatched'] : []),
+    ...(result.status !== 'succeeded' && result.liveViewOpened ? ['live_view=opened'] : []),
   ].join(' ');
   const next = result.ambiguousTitles?.length
-    ? `The program has several windows (${result.ambiguousTitles.map((title) => JSON.stringify(title)).join(', ')}) and the request named none, so nothing was shown to the owner. Request input handoff again with target.window_title naming the one that shows the step.`
+    ? `The program has several windows (${result.ambiguousTitles.map((title) => JSON.stringify(title)).join(', ')}) and the request named none, so nothing was shown to the user. Request input handoff again with target.window_title naming the one that shows the step.`
     : result.scanned && result.status === 'succeeded'
-    ? 'The owner says they scanned the code. Check yourself whether the sign-in finished; if the code had expired, take a fresh screenshot and ask again.'
+    ? 'The user says they scanned the code. Check yourself whether the sign-in finished; if the code had expired, take a fresh screenshot and ask again.'
     : result.failure === 'nothing_to_fill'
-    ? 'The screen has no field for the owner to type into. Press its buttons or pick its options yourself; request input handoff again only when a field appears that needs the owner. If it waits for a passkey, Touch ID, a security key or an approval on a phone, ask the owner in the conversation to finish it on this computer.'
+    ? 'The screen has no field for the user to type into. Press its buttons or pick its options yourself; request input handoff again only when a field appears that needs the user. If it waits for a passkey, Touch ID, a security key or an approval on a phone, ask the user in the conversation to finish it on this computer.'
     : result.status === 'succeeded' && result.steps === 0 && result.reason === 'detected'
-    ? 'The owner finished on the window itself: the fields you asked about are gone. Check the current screen yourself and continue; ask again only if something still needs them.'
+    ? 'The user finished on the window itself: the fields you asked about are gone. Check the current screen yourself and continue; ask again only if something still needs them.'
     : result.status === 'succeeded'
-    ? 'The owner\'s fields were typed in and confirmed. Check the current screen yourself and handle any buttons or options left; values they entered were not shared with you.'
+    ? 'The user\'s fields were typed in and confirmed. Check the current screen yourself and handle any buttons or options left; values they entered were not shared with you.'
     : result.failure === 'permission'
-      ? 'Cindy lacks macOS Accessibility permission for input handoff, or (macOS 27.3 and later) may control only apps the owner chose and this app is not one of them. Ask the owner to allow it on this computer, or continue another way.'
+      ? 'Cindy lacks macOS Accessibility permission for input handoff, or (macOS 27.3 and later) may control only apps the user chose and this app is not one of them. Ask the user to allow it on this computer, or continue another way.'
     : result.failure === 'screen_locked'
       ? SCREEN_LOCKED_NEXT
-      : 'The handoff did not complete. Do not retry it automatically; tell the owner what is still needed or continue another way.';
+    : result.fieldPlanUnmatched
+      ? 'The fields you named did not match the window one to one (a label fit none or two fields, or a field of the '
+        + 'same form was left out), so the user was shown the window\'s own fields instead. The handoff did not complete. '
+        + 'Do not retry it automatically; check the screen yourself and tell the user what is still needed. If you ask '
+        + 'again, fields are optional: leave them out to show the window\'s own fields.'
+    : result.failure === 'timeout'
+      ? `The user did not finish before the request timed out${result.shown ? ` (the card offered: ${shownWords[result.shown]})` : ''}. `
+        + 'Check the screen yourself before relying on it. Do not retry automatically; tell the user what is still needed.'
+      : 'The handoff did not complete. Do not retry it automatically; tell the user what is still needed or continue another way.';
   return `${INPUT_HANDOFF_ENDED_PREFIX} ${facts}. ${next}`;
 }
+
+const shownWords: Record<NonNullable<HandoffResult['shown']>, string> = {
+  form: 'a form of the fields to fill',
+  picture: 'a screenshot of the window to tap and type on',
+  qr: 'a QR code to scan',
+  code: 'a sign-in code to use on their own device',
+  nothing: 'nothing left to type',
+};
 
 function answeredOnFact(holder: InputHandoffHolder): string {
   if (holder.local) return 'this_computer';
@@ -255,9 +275,9 @@ export class InputHandoffService {
     if (resolved === 'permission') {
       return {
         errorCode: 'TARGET_PERMISSION_DENIED',
-        message: 'macOS did not allow Cindy to read windows in the target app. Ask the owner to allow the app in '
+        message: 'macOS did not allow Cindy to read windows in the target app. Ask the user to allow the app in '
           + 'System Settings > Privacy & Security > System & App Protection Override > Cindy. '
-          + 'If macOS is asking for temporary access, have the owner respond on that Mac before trying again.',
+          + 'If macOS is asking for temporary access, have the user respond on that Mac before trying again.',
       };
     }
     if (resolved) {
@@ -302,7 +322,7 @@ export class InputHandoffService {
         message: (frontIsHost ? 'Cindy itself is in front, and ' : '')
           + 'Cindy\'s own window cannot be handed off. A screen shown inside Cindy (such as the device simulator) is not a '
           + 'window here: for a sign-in QR code on it, call request_input_handoff with `image` set to a fresh screenshot; '
-          + 'for other fields there, tell the owner what is needed.',
+          + 'for other fields there, tell the user what is needed.',
       };
     }
     const visible = [...new Set(list.apps
@@ -340,7 +360,7 @@ export class InputHandoffService {
     if (found && 'error' in found) {
       return found.error === 'not_image'
         ? { ok: false, errorCode: 'NOT_AN_IMAGE', message: 'That file is not a picture Cindy can read (use PNG, JPEG or WebP).' }
-        : { ok: false, errorCode: 'QR_UNREADABLE', message: 'Cindy could not read that picture right now. Tell the owner what is needed instead.' };
+        : { ok: false, errorCode: 'QR_UNREADABLE', message: 'Cindy could not read that picture right now. Tell the user what is needed instead.' };
     }
     const qr = found ? qrContent(found.text) : null;
     if (!found || !qr) {
@@ -639,6 +659,9 @@ export class InputHandoffService {
       reason: result.reason,
       steps: result.steps,
       ...(result.failure ? { failure: result.failure } : {}),
+      ...(result.shown ? { shown: result.shown } : {}),
+      ...(result.fieldPlanUnmatched ? { fieldPlanUnmatched: true } : {}),
+      ...(result.liveViewOpened ? { liveViewOpened: true } : {}),
     });
     const retention = setTimeout(() => {
       this.entries.delete(requestId);

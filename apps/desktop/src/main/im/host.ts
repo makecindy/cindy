@@ -1,5 +1,6 @@
 import { openManagementAuthorization } from '../host-settings/managementAuthorization.js';
 import { registerCloudImCall } from '../host-settings/managementCalls.js';
+import { routePersonalImCall } from './clientImControl.js';
 /**
  * main/im/host.ts
  * ---------------------------------------------------------------------------
@@ -98,7 +99,7 @@ const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
 
 /**
  * 设置页那份个人机器人的「群成员也能提问」(由 Cindy 自己回复时)。交给伙伴回复期间「群聊」总表
- * 收起, 这几个原本只认主人的平台照旧只认主人。
+ * 收起, 这几个原本只认绑定用户的平台照旧只认绑定用户。
  */
 function personalChatMembersAllowed(channel: 'feishu' | 'discord' | 'wecom', botId: string, chatId: string): boolean {
   if (readPersonalChannelChoice(channel).companionBotId) return false;
@@ -181,13 +182,14 @@ const host: IMHost = {
             return result;
           }
         : handler;
-      registerCloudImCall(channel, wrapped);
+      const routed = routePersonalImCall(channel, wrapped);
+      registerCloudImCall(channel, routed);
       // IM 凭证/配置通道(set-config/get-status/disconnect 等)全部是敏感面:
       // 统一在适配器入口验可信 app renderer, 包侧 handler 拿不到 event 也
       // 不会漏鉴权(review P1 — 不受信 WebContents 不得读 owner id/换 token)。
       ipcMain.handle(channel, (e, payload) => {
         assertTrustedAppRendererEvent(e);
-        return wrapped(payload);
+        return routed(payload);
       });
     },
     broadcast(channel, payload) {
@@ -207,8 +209,8 @@ export const feishuIm: FeishuIM = createFeishuIM(host, {
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
 });
 /**
- * 伙伴自有飞书 / Lark 连接的传输层实例: 凭证与 TOFU 主人按连接前缀隔离、不注册设置卡
- * IPC。非主人仅可通过群 @ 进业务层，私聊只认已绑定主人。
+ * 伙伴自有飞书 / Lark 连接的传输层实例: 凭证与 TOFU 用户按连接前缀隔离、不注册设置卡
+ * IPC。非本人仅可通过群 @ 进业务层，私聊只认已绑定用户。
  */
 export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
   return createFeishuIM(host, {
@@ -262,7 +264,7 @@ export const telegramIm = createPersonalTelegramTransport(host, {
 });
 /**
  * 伙伴自有 Telegram 连接的传输层实例: 与设置页那份同一套宿主能力, 但凭证按连接
- * 前缀隔离、不注册设置卡 IPC；私聊只认已绑定主人，群参与方式沿用原配置。
+ * 前缀隔离、不注册设置卡 IPC；私聊只认已绑定用户，群参与方式沿用原配置。
  * 行为配置由连接记录给(群参与模式按连接各一份, 表情 / 引用档位用默认值 —— 伙伴的
  * 身份与分寸来自它的 SOUL, 不读设置页的人格); 命令菜单去掉交给伙伴后不在渠道里改的
  * 模型 / 权限 / 工作目录三条。
@@ -291,8 +293,8 @@ export const wecomIm: WecomIM = createWecomIM(host, {
 });
 /**
  * 伙伴自有企业微信 / 钉钉 / Discord 连接的传输层实例: 与设置页那份同一套宿主能力,
- * 凭证按连接前缀隔离、不注册设置卡 IPC。三者的主人认定沿用各自传输层(企业微信 / 钉钉
- * TOFU 首个私聊者, Discord 填主人 id), 群消息只有企业微信与钉钉有(钉钉 @ 触发)。
+ * 凭证按连接前缀隔离、不注册设置卡 IPC。三者的用户认定沿用各自传输层(企业微信 / 钉钉
+ * TOFU 首个私聊者, Discord 填绑定用户 ID), 群消息只有企业微信与钉钉有(钉钉 @ 触发)。
  */
 export function createBotWecomIM(secretKeyPrefix: string): WecomIM {
   return createWecomIM(host, { secretKeyPrefix, ipc: false });
@@ -330,7 +332,7 @@ export function createBotDiscordIM(
  * payload 在 store 内白名单校验, 未知字段/非法值一律丢弃。
  */
 export function registerTelegramBotConfigIpc(): void {
-  registerCloudImCall('feishuBot:reconnect', () => feishuIm.reconnect());
+  registerCloudImCall('feishuBot:reconnect', routePersonalImCall('feishuBot:reconnect', () => feishuIm.reconnect()));
   // 每个 handler 先验事件来自可信 app renderer(与 bootstrap 内敏感通道同口径):
   // 共享的 host.ipc.handle 适配器会丢弃 event, 所以这组通道直接走 ipcMain。
   // The same domain functions back the owner's cloud settings page (cloud:im-settings:v1).
@@ -373,10 +375,11 @@ export function registerTelegramBotConfigIpc(): void {
     },
   };
   for (const [channel, handler] of Object.entries(handlers)) {
-    registerCloudImCall(channel, handler);
+    const routed = routePersonalImCall(channel, handler);
+    registerCloudImCall(channel, routed);
     ipcMain.handle(channel, (e, payload) => {
       assertTrustedAppRendererEvent(e);
-      return handler(payload);
+      return routed(payload);
     });
   }
 }
@@ -424,6 +427,7 @@ wechatCompatibilityPolicy.subscribe((decision) => {
     log.warn('failed to apply personal WeChat compatibility policy');
   });
 });
+export const clientModeIm = createIM([wechatIm, dingtalkIm, wecomIm]);
 export const im = createIM([
   feishuIm,
   discordIm,

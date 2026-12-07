@@ -19,8 +19,9 @@ const binding = createOverrideSettingsFile<{ providerId: string | null }>({
   label: 'Gemini image connection',
 });
 
-export function bindGeminiImageConnection(providerId: string): Promise<void> {
-  return binding.writePatchAtomic({ providerId });
+/** `assertWritable` runs before each lock attempt and again under the lock right before the write. */
+export function bindGeminiImageConnection(providerId: string, options?: { assertWritable?: () => void }): Promise<void> {
+  return binding.writePatchAtomic({ providerId }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
 }
 
 export function geminiImageConnectionId(): string | null {

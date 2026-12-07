@@ -102,7 +102,7 @@ function readPoll(wire: WirePoll, payload: Uint8Array | null): Poll {
   if (payload && cursor !== payload.length) throw new Error('INVALID_NATIVE_IO');
   return { ...wire, packets, connections };
 }
-const SUSPENSION_REASONS = new Set(['data-silence', 'request-timeouts', 'unacked-sends']);
+const SUSPENSION_REASONS = new Set(['data-silence', 'request-timeouts', 'unacked-sends', 'probe-failed']);
 const REBIND_REASONS: ReadonlySet<UdpRebindReason> = new Set(['network-changed', 'send-errors', 'udp-blackhole']);
 function readRebindReason(value: unknown): UdpRebindReason | null {
   return typeof value === 'string' && REBIND_REASONS.has(value as UdpRebindReason) ? (value as UdpRebindReason) : null;
@@ -625,7 +625,9 @@ export class NativeTransport implements Transport {
     if ('link' in address) await this.relayUdpSettled();
     const key = toBase64Url(Uint8Array.from(entry.id.match(/../g)!, part => parseInt(part, 16)));
     const id = await this.call<number>({ op: 'connect', key, address });
-    const budgetMs = typeof dial.timeoutMs === 'number' && dial.timeoutMs > 0 ? dial.timeoutMs : 3_000;
+    const budgetMs = typeof dial.timeoutMs === 'number' && Number.isFinite(dial.timeoutMs) && dial.timeoutMs > 0
+      ? Math.min(12_000, Math.max(100, Math.round(dial.timeoutMs)))
+      : 3_000;
     return new Promise((resolve, reject) => {
       if (this.closed) { reject(new Error('NATIVE_TRANSPORT_CLOSED')); return; }
       this.waiting.set(id, { resolve, reject, deadline: now() + budgetMs });

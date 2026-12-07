@@ -92,6 +92,7 @@ import {
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
+import { createProviderSettingsQueues, type ProviderSettingsQueues } from './provider-custom.js';
 
 const log = createLogger('host-ipc-model-settings');
 
@@ -110,6 +111,8 @@ export interface MakerModelSettingsDeps {
   isProfileHeld(): boolean;
   getSelectableCatalog(): Catalog;
   listProviderViews(): Promise<ProviderView[]>;
+  /** The settings queues shared with the custom provider family. */
+  providerSettingsQueues?: ProviderSettingsQueues;
   listProviderIds(): string[];
   listRemoteProviders?(deviceId: string): Promise<ProviderView[]>;
   listRemotePluginEngines?(deviceId: string): Promise<Array<{ providerId: string }>>;
@@ -424,14 +427,11 @@ function subagentSettingsWire(passive: boolean): SubagentModelSettingsState {
 export function makerModelSettingsIpcBindings(
   deps: MakerModelSettingsDeps,
 ): Record<string, HostIpcBinding> {
+  // Shared with the custom provider family (main.ts hostProviderSettings): a deletion holds the
+  // disable queue until its catalog refresh. Bindings built without it keep a queue of their own.
+  const { enqueueDisableWrite } = deps.providerSettingsQueues ?? createProviderSettingsQueues();
   // Serial queues matching Desktop providerHandlers.ts so concurrent disable/order/price/image
   // writes never overtake each other across async catalog checks.
-  let disableMutationTail: Promise<unknown> = Promise.resolve();
-  const enqueueDisableWrite = <T>(run: () => T | Promise<T>): Promise<T> => {
-    const result = disableMutationTail.catch(() => undefined).then(run);
-    disableMutationTail = result.then(() => undefined, () => undefined);
-    return result;
-  };
 
   let priceMutationTail: Promise<unknown> = Promise.resolve();
   const enqueuePriceMutation = <T>(run: () => T | Promise<T>): Promise<T> => {

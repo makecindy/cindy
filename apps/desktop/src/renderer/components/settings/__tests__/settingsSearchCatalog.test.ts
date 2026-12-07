@@ -47,6 +47,14 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('finds the Google auxiliary compatibility explanation before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.auxiliaryModels.compatibilityHint', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.auxiliaryModels.title')?.entry)
+        .toMatchObject({ tab: 'model-groups', targetId: 'settings-search-target-personalization-auxiliary-models' });
+    }
+  });
   // PR #14952: the key-sync title was missing from the searchable catalog and
   // failed CI. Unit tier: real translations + production search, no host reads.
   it('finds connection key replacement by its localized sync title before opening settings', () => {

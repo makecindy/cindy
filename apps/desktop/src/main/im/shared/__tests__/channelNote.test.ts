@@ -74,11 +74,11 @@ describe('guest direct messages', () => {
   it('names the sender and says they are not the owner, so the model does not mistake a stranger for the owner', () => {
     expect(
       buildImChannelNote('telegram', { chatKind: 'direct', chatId: '77', senderId: '77', senderName: 'Bob', senderIsOwner: false }),
-    ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自 Telegram 私聊 (chat_id: 77)，发言人「Bob」(user_id: 77)，不是主人。');
+    ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自 Telegram 私聊 (chat_id: 77)，发言人「Bob」(user_id: 77)，不是用户本人。');
     expect(buildImChannelNote('feishu', { chatKind: 'direct', senderIsOwner: false })).toBe(
-      '[渠道说明] 系统追加，不是用户消息。本条来自飞书私聊，发言人不是主人。',
+      '[渠道说明] 系统追加，不是用户消息。本条来自飞书私聊，发言人不是用户本人。',
     );
-    // 主人私聊与原来一字不差。
+    // 本人私聊与原来一字不差。
     expect(buildImChannelNote('telegram', { chatKind: 'direct', chatId: '42', senderIsOwner: true })).toBe(
       '[渠道说明] 系统追加，不是用户消息。本条来自 Telegram 私聊 (chat_id: 42)。',
     );
@@ -96,15 +96,15 @@ describe('guest direct messages', () => {
 });
 
 describe('group owner speaker', () => {
-  // #7519: 群里只有 open_id, 不写「是主人」时伙伴只能把主人当普通成员。
+  // #7519: 群里只有 open_id, 不写「是用户」时伙伴只能把用户当普通成员。
   it('says the Main-verified group speaker is the owner, and stays silent otherwise', () => {
     expect(
       buildImChannelNote('feishu', { chatKind: 'group', chatId: 'oc_x', senderId: 'ou_o', senderIsOwner: true }),
-    ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自飞书群 (chat_id: oc_x)，发言人 (user_id: ou_o)，是主人。');
+    ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自飞书群 (chat_id: oc_x)，发言人 (user_id: ou_o)，是用户本人。');
     expect(
       buildImChannelNote('feishu', { chatKind: 'group', chatId: 'oc_x', senderId: 'ou_m', senderIsOwner: false }),
-    // 2026-11-24「群成员也能提问」: 群里非主人的发言同样写明不是主人, 不让模型把成员的请求当成主人的授权。
-    ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自飞书群 (chat_id: oc_x)，发言人 (user_id: ou_m)，不是主人。');
+    // 2026-11-24「群成员也能提问」: 群里非本人的发言同样写明不是用户, 不让模型把成员的请求当成用户的授权。
+    ).toBe('[渠道说明] 系统追加，不是用户消息。本条来自飞书群 (chat_id: oc_x)，发言人 (user_id: ou_m)，不是用户本人。');
     expect(
       imChannelNoteSourceFromEvent({ chatId: 'c1', speaker: { id: 'u2', name: 'Ann', isOwner: false } }),
     ).toEqual({ chatKind: 'group', chatId: 'c1', senderId: 'u2', senderName: 'Ann' });

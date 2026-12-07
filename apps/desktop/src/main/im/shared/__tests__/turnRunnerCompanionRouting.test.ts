@@ -2,7 +2,7 @@
  * turnRunner: 连接交给伙伴后的路由(整合方案 §7.2)。
  *
  *  - 未交出 → 原有渠道行(不碰伙伴路由);
- *  - 主人私聊 → 伙伴主任务(不注入渠道 vendorOptions, 按共享任务给投递说明);
+ *  - 本人私聊 → 伙伴主任务(不注入渠道 vendorOptions, 按共享任务给投递说明);
  *  - 群 / 话题 → 伙伴 channel 专线(route key 按 chat / topic, 照常挂渠道工具);
  *  - 伙伴任务不跟随渠道默认、不对齐渠道默认路由;
  *  - 伙伴解析不出 → 拒绝并回「伙伴暂时不可用」, 不回落渠道路由(瞬时态先重试), 每个连接只告警一次;
@@ -13,9 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import { acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch, clearSessionRuntimeControlState,
   getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider } from '../../../maker-ipc/sessionRuntimeControl';
+import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
+import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 afterEach(() => clearSessionRuntimeControlState('mimi-main'));
 
 import type { AgentEvent, MakerEvent, Session, SessionSendResult, TurnPermissionPolicy } from '@cindy/maker-core';
+import { formatSubscriptionResetTime } from '@cindy/maker-shared/error-redaction';
 import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1160,5 +1163,604 @@ describe('turnRunner: connection handed to a companion bot', () => {
     await runTurn(OWNER);
     expect(companion.resolveSession).not.toHaveBeenCalled();
     expect(harnesses.get('desktop-sess-1')!.send).toHaveBeenCalledTimes(1);
+  });
+
+  // #16251 (unit, production createTurnRunner): cold companion prepareSend quota errors must
+  // surface sanitized localized guidance with reset time instead of generic sendInternalError('Error'),
+  // and must respect existing fallback authorization boundaries without expanding switching permissions.
+  describe('cold companion pre-dispatch subscription quota handling (#16251)', () => {
+    const FUTURE_RESET_MS = Date.now() + 3_600_000;
+    const quotaError = () =>
+      new Error(
+        `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${FUTURE_RESET_MS}\nsecret=sk-ant-do-not-leak`,
+      );
+
+    beforeEach(() => setMainLocale('zh-CN'));
+    afterEach(() => setMainLocale('en'));
+
+    it('surfaces sanitized localized quota copy with reset time and does not switch without authorization', async () => {
+      const canUseModelGroupOverloadFallback = vi.fn(async () => false);
+      const canUseBotRuntimeFallback = vi.fn(async () => false);
+      const canSwitchAccount = vi.fn(async () => false);
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+      const onEarlyReject = vi.fn(async () => false);
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        canUseModelGroupOverloadFallback,
+        canUseBotRuntimeFallback,
+        canSwitchAccount,
+        prepareUnhealthySession,
+        tryModelGroupOverloadFallback,
+      });
+      companion.prepareSend.mockRejectedValueOnce(quotaError());
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-unauth',
+        text: 'hello',
+        attachments: [],
+        requesterIsOwner: true,
+        onEarlyReject,
+      });
+
+      expect(onEarlyReject).toHaveBeenCalledWith('SUBSCRIPTION_ACCOUNT_LIMITED', expect.any(String));
+      expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+      expect(prepareUnhealthySession).not.toHaveBeenCalled();
+      expect(harnesses.has('mimi-main')).toBe(false);
+      expect(mocks.im.sendText).toHaveBeenCalledTimes(1);
+      const sentText = String(mocks.im.sendText.mock.calls[0]?.[1] ?? '');
+      expect(sentText).not.toContain('内部出 bug 了');
+      expect(sentText).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+      expect(sentText).not.toContain('sk-ant-do-not-leak');
+      expect(sentText).not.toContain('resetAtMs=');
+      expect(sentText).toContain('此任务使用的订阅账号用量已达上限');
+      expect(sentText).toContain(formatSubscriptionResetTime(FUTURE_RESET_MS, 'zh-CN'));
+    });
+
+    it('switches once through authorized Smart Routing when a candidate exists and delivers only once', async () => {
+      const canUseModelGroupOverloadFallback = vi.fn(async () => true);
+      const canUseBotRuntimeFallback = vi.fn(async () => false);
+      const canSwitchAccount = vi.fn(async () => true);
+      const prepareUnhealthySession = vi.fn(async () => true);
+      const tryModelGroupOverloadFallback = vi.fn(async () => {
+        botRows.set('mimi-main', rowFor('mimi-main', { model: 'bot-model', permissionMode: 'ask' }));
+        return { outcome: 'switched' as const, sourceSwitch: { from: 'Claude · A', to: 'Claude · B' } };
+      });
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        canUseModelGroupOverloadFallback,
+        canUseBotRuntimeFallback,
+        canSwitchAccount,
+        prepareUnhealthySession,
+        tryModelGroupOverloadFallback,
+      });
+      companion.prepareSend.mockRejectedValueOnce(quotaError()).mockResolvedValue(null);
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-mg-ok',
+        text: 'continue work',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(
+        'mimi-main',
+        expect.objectContaining({
+          hasImages: false,
+          accountUnavailable: true,
+          providerGroupExhausted: false,
+          fallbackReason: 'usage-limit',
+          allowBotFallback: false,
+        }),
+      );
+      // Smart Routing switched before any pre-send unhealthy check; message is delivered once.
+      expect(tryModelGroupOverloadFallback.mock.invocationCallOrder[0]!)
+        .toBeLessThan(prepareUnhealthySession.mock.invocationCallOrder[0]!);
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    });
+
+    it('stops with localized quota notice and does not loop when authorized Smart Routing has no candidates left', async () => {
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
+      const onEarlyReject = vi.fn(async () => false);
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        tryModelGroupOverloadFallback,
+      });
+      companion.prepareSend.mockRejectedValueOnce(quotaError());
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-mg-exhausted',
+        text: 'hello',
+        attachments: [],
+        requesterIsOwner: true,
+        onEarlyReject,
+      });
+
+      expect(onEarlyReject).toHaveBeenCalledWith('SUBSCRIPTION_ACCOUNT_LIMITED', expect.any(String));
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(harnesses.has('mimi-main')).toBe(false);
+      expect(mocks.im.sendText).toHaveBeenCalledTimes(1);
+      const sentText = String(mocks.im.sendText.mock.calls[0]?.[1] ?? '');
+      expect(sentText).not.toContain('内部出 bug 了');
+      expect(sentText).toContain('此任务使用的订阅账号用量已达上限');
+      expect(sentText).toContain(formatSubscriptionResetTime(FUTURE_RESET_MS, 'zh-CN'));
+    });
+
+    it('fails over through authorized same-pool subscription account switch and delivers once', async () => {
+      const prepareUnhealthySession = vi.fn(async () => true);
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        canUseModelGroupOverloadFallback: vi.fn(async () => false),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        canSwitchAccount: vi.fn(async () => true),
+        prepareUnhealthySession,
+        tryModelGroupOverloadFallback,
+      });
+      companion.prepareSend.mockRejectedValueOnce(quotaError()).mockResolvedValue(null);
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-pool-ok',
+        text: 'hello pool',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      expect(prepareUnhealthySession).toHaveBeenCalled();
+      expect(prepareUnhealthySession.mock.invocationCallOrder[0]!)
+        .toBeLessThan(companion.prepareSend.mock.invocationCallOrder[1]!);
+      expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    });
+
+    it('switches once via authorized companion static fallback when not owned by a model group', async () => {
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({
+        outcome: 'switched' as const,
+        sourceSwitch: { from: 'Claude', to: 'Codex' },
+      }));
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        canUseModelGroupOverloadFallback: vi.fn(async () => false),
+        canUseBotRuntimeFallback: vi.fn(async () => true),
+        canSwitchAccount: vi.fn(async () => false),
+        tryModelGroupOverloadFallback,
+      });
+      companion.prepareSend.mockRejectedValueOnce(quotaError()).mockResolvedValue(null);
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-bot-fallback',
+        text: 'hello backup',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(
+        'mimi-main',
+        expect.objectContaining({
+          fallbackReason: 'usage-limit',
+          allowBotFallback: true,
+        }),
+      );
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    });
+
+    it('keeps generic sendInternalError and never switches on local/IPC/unknown errors even when fallback gates are enabled', async () => {
+      const canUseModelGroupOverloadFallback = vi.fn(async () => true);
+      const canUseBotRuntimeFallback = vi.fn(async () => true);
+      const canSwitchAccount = vi.fn(async () => true);
+      const prepareUnhealthySession = vi.fn(async () => true);
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'switched' as const }));
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        canUseModelGroupOverloadFallback,
+        canUseBotRuntimeFallback,
+        canSwitchAccount,
+        prepareUnhealthySession,
+        tryModelGroupOverloadFallback,
+      });
+
+      const localErrors = [
+        new Error('raw internal failure /Users/secret token=xyz'),
+        Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }),
+        Object.assign(new Error('session closed while preparing'), { code: 'SESSION_CLOSED' }),
+        Object.assign(new Error('waiting for idle'), { name: 'BotRouteWaitingForIdleError' }),
+      ];
+      for (const [idx, localErr] of localErrors.entries()) {
+        mocks.im.sendText.mockClear();
+        const onEarlyReject = vi.fn(async () => false);
+        companion.prepareSend.mockRejectedValueOnce(localErr);
+        await runner.runAgentTurn({
+          botContextId: BOT_CONTEXT,
+          userId: OWNER,
+          userMessageId: `msg-16251-local-${idx}`,
+          text: 'hello',
+          attachments: [],
+          requesterIsOwner: true,
+          onEarlyReject,
+        });
+        expect(onEarlyReject).toHaveBeenCalledTimes(1);
+        expect(mocks.im.sendText).toHaveBeenCalledTimes(1);
+        const sentText = String(mocks.im.sendText.mock.calls[0]?.[1] ?? '');
+        expect(sentText).not.toContain('/Users/secret');
+        expect(sentText).not.toContain('token=xyz');
+      }
+      expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+      expect(prepareUnhealthySession).not.toHaveBeenCalled();
+      expect(harnesses.has('mimi-main')).toBe(false);
+    });
+
+    it('preserves a cold Smart Routing fallback across real reconcileBotModelRoute re-entry after a profile edit', async () => {
+      mocks.dbSelect.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              const row = botRows.get('mimi-main');
+              return row ? [{ ...row, status: 'active' }] : [];
+            },
+          }),
+        }),
+      }));
+      let currentRoute = {
+        agentKind: 'claude-code' as const,
+        model: 'claude-opus-4-7',
+        providerId: 'xd' as string | null,
+        effort: null as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null,
+        fastMode: false as boolean | 'ultrafast',
+      };
+      const configuredChain = [{
+        harness: 'claude' as const,
+        model: 'bot-model',
+        providerId: 'xd',
+        effort: '',
+        fastMode: false,
+      }];
+      const apply = vi.fn(async (_id: string, route: { agentKind: string; model: string; providerId: string | null; effort: string | null; fastMode: boolean | 'ultrafast' }) => {
+        if (route.model === 'bot-model') {
+          throw quotaError();
+        }
+        currentRoute = {
+          agentKind: 'claude-code',
+          model: route.model,
+          providerId: route.providerId,
+          effort: null,
+          fastMode: route.fastMode,
+        };
+      });
+      const reconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => captureSessionRuntimeControlOwnerEpoch(),
+        read: async () => {
+          const control = getSessionRuntimeControlSnapshot('mimi-main');
+          return {
+            chain: configuredChain,
+            current: currentRoute,
+            hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null,
+          };
+        },
+        apply,
+      });
+      // Simulate an unapplied profile/model-group edit (`previous === ''`).
+      reconcile.invalidate('mimi-main');
+
+      const runFallback = createChannelModelGroupOverloadFallback({
+        canUseModelGroupOverloadFallback: async () => true,
+        canUseBotFallback: async () => false,
+        isSessionBusy: () => false,
+        maybeApplySessionRuntimeFallback: async () => {
+          const replacement = {
+            agentKind: 'claude-code' as const,
+            model: 'claude-opus-4-7',
+            providerId: 'xd',
+            effort: null,
+            fastMode: false,
+          };
+          acceptSessionRuntimeMutation({
+            sessionId: 'mimi-main',
+            source: 'fallback',
+            profile: replacement,
+            previousProfile: currentRoute,
+            deferred: false,
+          });
+          currentRoute = replacement;
+          botRows.set('mimi-main', rowFor('mimi-main', { model: 'claude-opus-4-7', permissionMode: 'ask' }));
+          return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
+        },
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        readPreSwitchToken: async () => null,
+        onSwitched: async (sid) => {
+          await reconcile.acceptTaskChoice(sid);
+        },
+        log: { warn: vi.fn() },
+      });
+
+      companion.prepareSend.mockImplementation(async (sid: string) => {
+        await reconcile(sid);
+        return null;
+      });
+      acquirePendingAgentSwitch.mockImplementation(async (sid: string) => {
+        await reconcile(sid, true);
+        return () => undefined;
+      });
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        acquirePendingAgentSwitch: (...args: unknown[]) => acquirePendingAgentSwitch(...args),
+        prepareUnhealthySession: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        tryModelGroupOverloadFallback: (sid, opts) => runFallback(sid, opts),
+      });
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-real-reconcile',
+        text: 'keep fallback alive',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      // Reconcile failed once on primary; fallback switched and acknowledged the configured key;
+      // subsequent acquirePendingAgentSwitch + warm companion.prepareSend did NOT revert to primary.
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(currentRoute.model).toBe('claude-opus-4-7');
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    });
+
+    it('CAS-clears pendingBotProfileVersion on fallback switch so follow-up reconcile does not bounce back, while preserving a newer concurrent profile save', async () => {
+      mocks.dbSelect.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              const row = botRows.get('mimi-main');
+              return row ? [{ ...row, status: 'active' }] : [];
+            },
+          }),
+        }),
+      }));
+      let currentRoute = {
+        agentKind: 'claude-code' as const,
+        model: 'claude-opus-4-7',
+        providerId: 'xd' as string | null,
+        effort: null as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null,
+        fastMode: false as boolean | 'ultrafast',
+      };
+      const configuredChain = [{
+        harness: 'claude' as const,
+        model: 'bot-model',
+        providerId: 'xd',
+        effort: '',
+        fastMode: false,
+      }];
+      const savedV2 = JSON.stringify({
+        scopeId: 'mimi-main:profile:2',
+        pendingBotProfileVersion: 2,
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-7',
+        providerId: 'xd',
+        effort: null,
+        fastMode: false,
+      });
+      let persistedBaseline: string | null = savedV2;
+      const updateScheduledPreference = vi.fn(async (_sid: string, patch: null, expected?: string | null) => {
+        if (expected !== undefined && persistedBaseline !== expected) return false;
+        persistedBaseline = patch;
+        return true;
+      });
+      const apply = vi.fn(async (_id: string, route: { agentKind: string; model: string; providerId: string | null; effort: string | null; fastMode: boolean | 'ultrafast' }) => {
+        if (route.model === 'bot-model') throw quotaError();
+        currentRoute = {
+          agentKind: 'claude-code',
+          model: route.model,
+          providerId: route.providerId,
+          effort: null,
+          fastMode: route.fastMode,
+        };
+      });
+      const reconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => captureSessionRuntimeControlOwnerEpoch(),
+        read: async () => {
+          const control = getSessionRuntimeControlSnapshot('mimi-main');
+          return {
+            chain: configuredChain,
+            current: currentRoute,
+            hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null,
+            scheduledModelBaseline: persistedBaseline,
+          };
+        },
+        apply,
+      });
+
+      const runFallback = createChannelModelGroupOverloadFallback({
+        canUseModelGroupOverloadFallback: async () => true,
+        canUseBotFallback: async () => false,
+        isSessionBusy: () => false,
+        readPreSwitchToken: async () => {
+          if (!persistedBaseline) return null;
+          return JSON.parse(persistedBaseline).pendingBotProfileVersion ? persistedBaseline : null;
+        },
+        maybeApplySessionRuntimeFallback: async () => {
+          const replacement = {
+            agentKind: 'claude-code' as const,
+            model: 'claude-opus-4-7',
+            providerId: 'xd',
+            effort: null,
+            fastMode: false,
+          };
+          acceptSessionRuntimeMutation({
+            sessionId: 'mimi-main',
+            source: 'fallback',
+            profile: replacement,
+            previousProfile: currentRoute,
+            deferred: false,
+          });
+          currentRoute = replacement;
+          botRows.set('mimi-main', rowFor('mimi-main', { model: 'claude-opus-4-7', permissionMode: 'ask' }));
+          return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
+        },
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        onSwitched: async (sid, expectedPendingBaseline) => {
+          if (expectedPendingBaseline) {
+            const cleared = await updateScheduledPreference(sid, null, expectedPendingBaseline);
+            if (cleared === false) return;
+          }
+          await reconcile.acceptTaskChoice(sid);
+        },
+        log: { warn: vi.fn() },
+      });
+
+      companion.prepareSend.mockImplementation(async (sid: string) => {
+        await reconcile(sid);
+        return null;
+      });
+      acquirePendingAgentSwitch.mockImplementation(async (sid: string) => {
+        await reconcile(sid, true);
+        return () => undefined;
+      });
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        acquirePendingAgentSwitch: (...args: unknown[]) => acquirePendingAgentSwitch(...args),
+        prepareUnhealthySession: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        tryModelGroupOverloadFallback: (sid, opts) => runFallback(sid, opts),
+      });
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-pending-profile-cas',
+        text: 'keep fallback after profile save',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('mimi-main', null, savedV2);
+      expect(persistedBaseline).toBeNull();
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
+
+      // Concurrent newer profile save (v3) during fallback must NOT be clobbered by CAS.
+      const savedV3 = JSON.stringify({
+        scopeId: 'mimi-main:profile:3',
+        pendingBotProfileVersion: 3,
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-7',
+        providerId: 'xd',
+        effort: null,
+        fastMode: false,
+      });
+      persistedBaseline = savedV2;
+      const acceptSpy = vi.spyOn(reconcile, 'acceptTaskChoice');
+      const runConcurrentFallback = createChannelModelGroupOverloadFallback({
+        canUseModelGroupOverloadFallback: async () => true,
+        canUseBotFallback: async () => false,
+        isSessionBusy: () => false,
+        readPreSwitchToken: async () => persistedBaseline,
+        maybeApplySessionRuntimeFallback: async () => {
+          // Newer profile save lands while fallback is switching.
+          persistedBaseline = savedV3;
+          return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
+        },
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        onSwitched: async (sid, expectedPendingBaseline) => {
+          if (expectedPendingBaseline) {
+            const cleared = await updateScheduledPreference(sid, null, expectedPendingBaseline);
+            if (cleared === false) return;
+          }
+          await reconcile.acceptTaskChoice(sid);
+        },
+        log: { warn: vi.fn() },
+      });
+      await expect(runConcurrentFallback('mimi-main', { hasImages: false })).resolves.toMatchObject({ outcome: 'switched' });
+      expect(persistedBaseline).toBe(savedV3);
+      expect(acceptSpy).not.toHaveBeenCalled();
+    });
+
+    it('fails over once on warm companion prepareSend subscription quota error via authorized same-pool switch', async () => {
+      mocks.dbSelect.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              const row = botRows.get('mimi-main');
+              return row ? [{ ...row, status: 'active' }] : [];
+            },
+          }),
+        }),
+      }));
+      const prepareUnhealthySession = vi.fn(async () => true);
+      const canSwitchAccount = vi.fn(async () => true);
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        acquirePendingAgentSwitch: (...args: unknown[]) => acquirePendingAgentSwitch(...args),
+        canUseModelGroupOverloadFallback: vi.fn(async () => false),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        canSwitchAccount,
+        prepareUnhealthySession,
+        tryModelGroupOverloadFallback,
+      });
+      // First turn warms the companion session.
+      await runTurn(OWNER, 'warm up');
+      harnesses.get('mimi-main')!.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1));
+
+      prepareUnhealthySession.mockClear();
+      companion.prepareSend.mockRejectedValueOnce(quotaError()).mockResolvedValue(null);
+      await runTurn(OWNER, 'second warm turn');
+
+      expect(canSwitchAccount).toHaveBeenCalledWith('mimi-main');
+      expect(prepareUnhealthySession).toHaveBeenCalled();
+      expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(2);
+      expect(mocks.im.sendText).not.toHaveBeenCalled();
+    });
+
+    it('localizes cold acquirePendingAgentSwitch subscription quota errors without leaking raw text', async () => {
+      const onEarlyReject = vi.fn(async () => false);
+      acquirePendingAgentSwitch.mockRejectedValueOnce(quotaError());
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        acquirePendingAgentSwitch: (...args: unknown[]) => acquirePendingAgentSwitch(...args),
+        prepareUnhealthySession: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => false),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        canSwitchAccount: vi.fn(async () => false),
+      });
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-cold-switch',
+        text: 'hello',
+        attachments: [],
+        requesterIsOwner: true,
+        onEarlyReject,
+      });
+
+      expect(onEarlyReject).toHaveBeenCalledWith('SUBSCRIPTION_ACCOUNT_LIMITED', expect.any(String));
+      expect(mocks.im.sendText).toHaveBeenCalledTimes(1);
+      const sentText = String(mocks.im.sendText.mock.calls[0]?.[1] ?? '');
+      expect(sentText).not.toContain('内部出 bug 了');
+      expect(sentText).not.toContain('sk-ant-do-not-leak');
+      expect(sentText).toContain('此任务使用的订阅账号用量已达上限');
+      expect(sentText).toContain(formatSubscriptionResetTime(FUTURE_RESET_MS, 'zh-CN'));
+    });
   });
 });
