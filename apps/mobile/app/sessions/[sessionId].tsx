@@ -12451,6 +12451,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}
                     onOpenOriginSession={isSharedTaskPeer(deviceId) ? undefined : openOriginSession}
+                    orcaWorkers={collab.team.workers}
                     onOpenSourceGroup={isSharedTaskPeer(deviceId) ? undefined : openSourceGroup}
                     viewerDeviceId={auth.deviceId}
                     onOpenSourceDevice={openSourceDevice}

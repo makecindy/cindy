@@ -35,6 +35,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const { workerProjection } = vi.hoisted(() => ({
+  workerProjection: { workers: [] as { workerId: string; sessionId: string; role: string; label: string | null }[] },
+}));
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (original) => ({
+  ...await original<object>(),
+  useWorkerProjection: () => workerProjection,
+}));
+
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
   return { ...actual, useNavigate: () => mocks.navigate };
@@ -73,7 +81,8 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 vi.mock('@/lib/sessionMessageText', () => ({
   resolveSessionMessageText: mocks.resolveSessionMessageText,
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({
+vi.mock('@/lib/orcaSessionIdentity', async (original) => ({
+  ...await original<object>(),
   resolveSessionRoute: mocks.resolveSessionRoute,
   getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
 }));
@@ -196,6 +205,51 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
+  // Unit: the production footer collapses by message, opens the Lead's Worker route,
+  // and does not read historical identifiers out as names.
+  it('renders a compact Orca sentence and expands to the remaining names', () => {
+    workerProjection.workers = [{ workerId: 'worker-id', sessionId: 'worker-session', role: 'test', label: 'tester' }];
+    const long = 'a-very-long-developer-name-that-should-be-shortened';
+    const named = [
+      { sessionId: 'worker-id', title: 'old name', created: false, orcaDispatch: true, orcaWorkerRef: true },
+      { sessionId: 'developer-session', title: long, created: true, orcaDispatch: true },
+      { sessionId: 'unresolved', title: 'reviewer', created: false, orcaDispatch: true, orcaWorkerRef: true },
+    ] as const;
+    const extra = [
+      { sessionId: 'design-session', title: 'designer', created: true, orcaDispatch: true },
+      { sessionId: 'private-unresolved-id', title: null, created: false, orcaDispatch: true, orcaWorkerRef: true },
+    ] as const;
+    try {
+      const footer = (many: boolean) => <BotStartedTasksFooter tasks={many ? [...named, ...extra] : named}
+        hostSessionId="receipt-lead" messageClientId="receipt-message" />;
+      const view = render(footer(false));
+      const line = screen.getByTestId('orca-dispatch-line');
+      expect(line.querySelectorAll('button')).toHaveLength(2);
+      expect(screen.getByText('reviewer').closest('button')).toBeNull();
+      expect(screen.getByTitle(long).textContent).toBe(long.slice(0, 24) + '…');
+      fireEvent.click(screen.getByText('tester'));
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/receipt-lead?worker=worker-session');
+      expect(screen.queryByTestId('bot-started-task-status')).toBeNull();
+
+      view.rerender(footer(true));
+      expect(line.textContent).not.toContain('private-unresolved-id');
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      const toggle = line.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('designer')).toBeNull();
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('designer')).toBeTruthy();
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('designer')).toBeNull();
+    } finally {
+      workerProjection.workers = [];
+    }
+  });
+
+  // Review of d7d084eac8: the standalone chip is one button whose aria-label names the action,
+  // which hides the state inside it from screen readers. The state must describe the button.
   it('describes a started-task chip button with its live state for screen readers', () => {
     const sessionId = `chip-status-${Math.random().toString(36).slice(2, 8)}`;
     try {

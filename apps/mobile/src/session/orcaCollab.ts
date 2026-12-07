@@ -34,9 +34,7 @@ export function buildOrcaDispatchCard(toolName: string, input: unknown): OrcaCol
     });
     return {
       variant: 'dispatch',
-      title: workers.length > 0
-        ? i18n.t('interaction.collab.batchTitle', { count: workers.length })
-        : i18n.t('interaction.collab.batchTitleGeneric'),
+      title: i18n.t('interaction.collab.batchBodyFallback'),
       body: summaries.length > 0 ? summaries.join('\n') : i18n.t('interaction.collab.batchBodyFallback'),
     };
   }
@@ -50,7 +48,7 @@ export function buildOrcaDispatchCard(toolName: string, input: unknown): OrcaCol
     const meta = [role, agent].filter(Boolean).join(' · ');
     return {
       variant: 'dispatch',
-      title: i18n.t('interaction.collab.dispatchTitle', { who }),
+      title: i18n.t('interaction.collab.dispatchSummaryItem', { label: i18n.t('interaction.collab.dispatchBodyFallback'), task: who }),
       body: task ?? (meta ? i18n.t('interaction.collab.dispatchRole', { meta }) : i18n.t('interaction.collab.dispatchBodyFallback')),
     };
   }
