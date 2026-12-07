@@ -41,6 +41,12 @@ export function isNativeForegroundActive(
   return snapshot.appState === 'active';
 }
 
+function isNativeBackground(snapshot: NativeForegroundState): boolean {
+  return snapshot.windowSceneState === 'background'
+    || ((snapshot.windowSceneState === 'none' || snapshot.windowSceneState === 'unattached')
+      && snapshot.appState === 'background');
+}
+
 export function createAppForegroundStateController(deps: AppForegroundStateDeps) {
   const now = deps.now ?? (() => Date.now());
   const log = deps.log ?? ((event, data) => mobileDebugLog('info', 'lifecycle', event, data));
@@ -52,6 +58,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   let lastInteractionAt = -Infinity;
   let lastWatchdogTickAt = -Infinity;
   let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  let verifyingGeneration: number | null = null;
   let probeInFlight: Promise<boolean> | null = null;
   let lastPassiveProbeAt = -Infinity;
   const subscribers = new Set<AppForegroundListener>();
@@ -100,6 +107,44 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     }
   };
 
+  const verifyReconciliation = async (trigger: 'touch' | 'watchdog', gapMs = 0) => {
+    const capturedGeneration = reconciledGeneration;
+    if (!reconciledActive || verifyingGeneration === capturedGeneration) return;
+    verifyingGeneration = capturedGeneration;
+    const snapshot = await deps.readNativeForegroundState().catch(() => null);
+    if (verifyingGeneration === capturedGeneration) verifyingGeneration = null;
+    if (!reconciledActive || capturedGeneration !== reconciledGeneration) return;
+    const raw = deps.getRawState();
+    if (raw !== 'background') {
+      syncRawState(raw);
+      return;
+    }
+
+    if (snapshot && trigger === 'touch') {
+      log('app state native snapshot', {
+        trigger,
+        appState: snapshot.appState,
+        windowSceneState: snapshot.windowSceneState,
+        hasVisibleWindow: snapshot.hasVisibleWindow,
+        hasKeyWindow: snapshot.hasKeyWindow,
+      });
+    }
+    const nativeBackground = snapshot !== null && isNativeBackground(snapshot);
+    const suspended = gapMs > RECONCILED_SUSPENSION_GAP_MS
+      && now() - lastInteractionAt > RECONCILED_SUSPENSION_GAP_MS
+      && !isNativeForegroundActive(snapshot);
+    if (!nativeBackground && !suspended) return;
+
+    if (nativeBackground) backgroundEnteredFromForegroundAt = now();
+    clearReconciliation();
+    log('app state reconciliation expired', {
+      reason: nativeBackground ? 'native-background' : 'suspended',
+      gapMs,
+      ...(snapshot ? { nativeAppState: snapshot.appState, windowSceneState: snapshot.windowSceneState } : {}),
+    });
+    emitSyntheticState('background');
+  };
+
   const startWatchdog = () => {
     if (watchdogTimer !== null) return;
     lastWatchdogTickAt = now();
@@ -116,40 +161,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
         syncRawState(raw);
         return;
       }
-      if (
-        gapMs <= RECONCILED_SUSPENSION_GAP_MS
-        || current - lastInteractionAt <= RECONCILED_SUSPENSION_GAP_MS
-      ) {
-        return;
-      }
-      const capturedGeneration = reconciledGeneration;
-      void deps.readNativeForegroundState().catch(() => null).then((snapshot) => {
-        if (!reconciledActive || capturedGeneration !== reconciledGeneration) return;
-        const latestRaw = deps.getRawState();
-        if (latestRaw !== 'background') {
-          syncRawState(latestRaw);
-          return;
-        }
-        if (now() - lastInteractionAt <= RECONCILED_SUSPENSION_GAP_MS) {
-          return;
-        }
-        if (isNativeForegroundActive(snapshot)) {
-          lastInteractionAt = now();
-          return;
-        }
-        clearReconciliation();
-        log('app state reconciliation expired', {
-          reason: 'suspended',
-          gapMs,
-          ...(snapshot
-            ? {
-                nativeAppState: snapshot.appState,
-                windowSceneState: snapshot.windowSceneState,
-              }
-            : {}),
-        });
-        emitSyntheticState('background');
-      });
+      void verifyReconciliation('watchdog', gapMs);
     }, RECONCILED_WATCHDOG_INTERVAL_MS);
   };
 
@@ -212,17 +224,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     }
     const promoted = promoteToActive(source);
     if (promoted) {
-      const capturedGeneration = reconciledGeneration;
-      void deps.readNativeForegroundState().then((snapshot) => {
-        if (!snapshot || capturedGeneration !== reconciledGeneration) return;
-        log('app state native snapshot', {
-          trigger: source,
-          appState: snapshot.appState,
-          windowSceneState: snapshot.windowSceneState,
-          hasVisibleWindow: snapshot.hasVisibleWindow,
-          hasKeyWindow: snapshot.hasKeyWindow,
-        });
-      }).catch(() => undefined);
+      void verifyReconciliation(source);
     }
     return promoted;
   };
