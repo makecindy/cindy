@@ -5197,6 +5197,10 @@ function sendInvokeResultSafe(
     ? encodeMessageBodies(channel, args, proactive.result) : undefined;
   const reused = proactive.ok && encoded !== undefined && encoded !== proactive.result
     ? { ...proactive, result: encoded } : proactive;
+  // 已在 outbox 的回包再次发送（授权复核后的定时重试、控制端重传同一 requestId）与 outbox
+  // 直发重试同口径：首次失败、入队、发出、过期各记一条，重试中的发送失败（含超限降级重发
+  // 失败）不逐次记录，否则背压期间每 500ms 每条排队回包各刷一条。
+  const retryingQueued = remoteInvokeResultOutbox.has(key);
   const attempt = trySendInvokeResult(
     client,
     src,
@@ -5204,7 +5208,7 @@ function sendInvokeResultSafe(
     reused,
     channel,
     args,
-    true,
+    !retryingQueued,
     remoteTerminalAuthAtCapture,
   );
   // 以真正能上 wire 的结果作为去重真相：超限原结果若被 compact/改成结构化错误，

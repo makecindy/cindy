@@ -23,6 +23,7 @@ import { PluginTaskApprovalGate } from '../taskCapability.js';
 import type { GhostInstallConsentPrompt } from '../ghostInstallConsent.js';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 
 const installAndDock = createDesktopGhostPackageInstaller({
   reject: rejection => { throw new Error(rejection.reason); },
@@ -260,8 +261,51 @@ it.each([null, 'legacy', { ui: { resources: [{ uri: 'ui://run', file: '../page.h
 const shareUiCallbacks = createGhostProductionCallbacks<{
   installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
   requestPluginUiApproval: (id: string, sender: undefined, explicit: boolean,
-    remote: { prompt: GhostInstallConsentPrompt; assertCurrent(): void }) => Promise<{ granted: boolean }>;
+    remote: { prompt: GhostInstallConsentPrompt; assertCurrent(): void }) => Promise<{ granted: boolean; state: string }>;
 }>({ functions: ['installLocalPluginSharePackage', 'requestPluginUiApproval'] });
+
+// Unit: exercise the production approval callback with a gated preference write.
+// A refusal cannot broadcast before persistence or commit after its owner/revision expires.
+it.each(['saved', 'owner-changed', 'revision-changed', 'write-failed'])('reports the UI refusal after the guarded write: %s', async outcome => {
+  const ghost: InstalledGhost = {
+    dir: '/fixture/example', enabled: true, approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, id: 'example', name: 'Example', version: '1.0.0', kind: 'chip', entry: 'main.js' },
+  };
+  let ownerGeneration = 1;
+  const writeStarted = Promise.withResolvers<void>(), finishWrite = Promise.withResolvers<void>();
+  const persist = vi.fn(), broadcastGhostsChanged = vi.fn();
+  const callbacks = shareUiCallbacks({
+    getGhostManager: () => ({ list: () => [ghost] }), findGhostForInstanceId: () => ghost,
+    pluginHasToolUi: () => true, ghostPermissionItems, getDeepLinkMainWindow: () => null,
+    getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration }),
+    isGhostBoundaryPending: () => false, taskApprovalGate: new PluginTaskApprovalGate(), throwIpcError,
+    broadcastGhostsChanged,
+    async declinePluginUiPrompt(id: string, version: string, assertCurrent: () => void) {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      assertCurrent();
+      if (outcome === 'write-failed') throw new Error('fixture disk failure');
+      persist(id, version);
+    },
+  });
+  const approval = callbacks.requestPluginUiApproval('example', undefined, true, {
+    prompt: async () => false, assertCurrent() {},
+  });
+  await writeStarted.promise;
+  expect(broadcastGhostsChanged).not.toHaveBeenCalled();
+  if (outcome === 'owner-changed') ownerGeneration++;
+  if (outcome === 'revision-changed') ghost.approval = { state: 'approved', revision: 'two' };
+  finishWrite.resolve();
+  if (outcome === 'saved') {
+    await expect(approval).resolves.toEqual({ granted: false, state: 'declined' });
+    expect(persist).toHaveBeenCalledExactlyOnceWith('example', '1.0.0');
+    expect(broadcastGhostsChanged).toHaveBeenCalledExactlyOnceWith([ghost], false, { projectionOnly: true });
+  } else {
+    await expect(approval).rejects.toThrow(outcome === 'write-failed' ? 'fixture disk failure' : 'Plugin UI approval expired');
+    expect(persist).not.toHaveBeenCalled();
+    expect(broadcastGhostsChanged).not.toHaveBeenCalled();
+  }
+});
 
 // F01, unit with isolated archive I/O: RemotePluginManagement -> share installer/consent -> real
 // archive/receipt, then the separate UI approval entry. Existing share tests stubbed

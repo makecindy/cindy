@@ -234,6 +234,7 @@ import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runt
 import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -286,6 +287,8 @@ import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromi
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
+import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
+import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.js';
 import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
@@ -2858,6 +2861,44 @@ const ghostsIpcService = createHostGhostsIpcService({
     : null),
   getBuiltinGhostsDir: () => layout.builtinGhostsDir,
   getAuxiliaryModelLabel: () => hostAuxiliaryModelChain.chain.getEffectiveAuxiliaryModelLabel(),
+  assertWritable: assertHostIpcWritable,
+  isOwnerCurrent: ingress => {
+    const now = getActiveDataOwnerPushStamp();
+    return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+  },
+  isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  validateTaskConfig: async (config, previous) => {
+    if (isPluginTaskAgentDeviceId(config.agentDeviceId)) {
+      assertSavedRemotePluginTaskRouteUnchanged(previous, config);
+      return;
+    }
+    if (!config.agentKind) return;
+    if (config.agentKind === 'acp') {
+      if (!config.providerId) return;
+      admitPluginEngineSession(
+        config,
+        getPluginHarnessRegistry().list(),
+        pluginEngineModelsOf,
+        pluginEngineSettingsOf,
+        undefined,
+        readModelDisableOverrides(),
+      );
+      return;
+    }
+    if (!config.model) return;
+    const kind = config.agentKind === 'cc' ? 'claude-code' : config.agentKind;
+    const snapshot = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+    resolveSessionExecutionSelection({
+      selection: config,
+      availableAgents: agentGraph?.agents ?? [],
+      availableModels: snapshot.providers.flatMap(provider => provider.models[kind] ?? []),
+      providerRouting: buildLocalProviderRoutingContext(snapshot.providers),
+      hasCindyAiApiKey: currentGateway() !== null,
+    });
+  },
+  publishPush: (channel, payload, ownerStamp) => {
+    eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
+  },
 });
 
 const taskWriteAdmission = {
@@ -2930,6 +2971,8 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
     ownerStamp: getActiveDataOwnerPushStamp() }),
 });
 
+/** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2989,6 +3032,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
     goal: hostGoal,
+    getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
@@ -3233,7 +3277,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
-  }),
+  }, hostAssemblyContext),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
   allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,
@@ -4042,6 +4086,7 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
+  ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = undefined;

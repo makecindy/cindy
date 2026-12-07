@@ -45,6 +45,7 @@ import {
   parseHostModelGroupSwitchOffer,
   pendingMergedRouteEffort,
   readHostModelGroups,
+  watchMissingHostModelGroup,
   resetHostModelGroupsCacheForTests,
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
@@ -103,6 +104,38 @@ describe('the host computer\'s model groups over device-link', () => {
       expect(cachedHostModelGroups('desk')?.map((group) => group.id)).toEqual(['daily']);
     } finally {
       vi.useRealTimers();
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  it.each([true, false])('continues to watch for a valid catalog after failed refreshes (route present: %s)', async (present) => {
+    setMobileAuthOwner('account-a');
+    const listModelGroups = vi.fn()
+      .mockResolvedValueOnce({ routes: [] })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockResolvedValue({ routes: present ? [{ id: 'new-route', name: 'New Route' }] : [] });
+    const maker = { listModelGroups };
+    const deviceId = 'desk';
+    const read = () => readHostModelGroups(deviceId, maker);
+    const onMissing = vi.fn();
+    try {
+      expect(await read()).toBe(true);
+      const stop = watchMissingHostModelGroup(deviceId, maker, 'new-route', () => true, onMissing);
+      expect(await read()).toBe(false);
+      expect(await read()).toBe(false);
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+      expect(onMissing).not.toHaveBeenCalled();
+      markHostModelGroupsStale(deviceId);
+      expect(await read()).toBe(true);
+      expect(onMissing).toHaveBeenCalledTimes(present ? 0 : 1);
+      stop();
+      markHostModelGroupsStale(deviceId);
+      await read();
+      expect(onMissing).toHaveBeenCalledTimes(present ? 0 : 1);
+      expect(listModelGroups).toHaveBeenCalledTimes(5);
+    } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
     }

@@ -32,9 +32,10 @@ export type InvokeResultPatch =
   | { a: Array<number | [unknown]> }
   | { o: Record<string, InvokeResultPatch> };
 
-/** 只用于已确认结构适用（顶层数组或顶层对象含大数组）的只读列表；其它只读列表须逐个确认后再加入。 */
+/** 只对确认返回结构适合行级增量的只读列表启用；新增通道须逐个核对返回形状与参数缓存键。 */
 export const INVOKE_DELTA_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
+  'maker:remote-resources:list',
   'maker:schedule:list-sidebar-index-runs',
 ]);
 
@@ -187,10 +188,8 @@ export function computeInvokeResultPatch(baseText: string, nextText: string, max
   return patch;
 }
 
-const MAX_BASE_ENTRIES = 48;
-/** 同一控制端最多占几份（sessions:list 多参数 + schedule sidebar index 各一份），不能挤掉其它控制端。 */
-const MAX_BASE_ENTRIES_PER_PEER = 6;
-/** JS 字符串按 UTF-16 计，约 16MB 内存上限；容纳同一控制端同时持有多条列表基准，不互相驱逐。 */
+const MAX_BASE_ENTRIES = 64;
+const MAX_BASE_ENTRIES_PER_PEER = 10;
 const MAX_BASE_CHARS = 8 * 1024 * 1024;
 /** 同一控制端最多占总预算的一半。 */
 const MAX_BASE_CHARS_PER_PEER = MAX_BASE_CHARS / 2;

@@ -477,4 +477,170 @@ describe('invoke result delta', () => {
     const nonCompactSecond = roundTrip({ channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: false }] }, fullSnapshot);
     expect(nonCompactSecond.sent).toMatchObject({ ok: true, result: null, transfer: { notModified: true } });
   });
+
+  // - 生产入口与可观察结果：InvokeResultCache.prepare/decode + InboundInvokeTransferOptions + encodeInvokeResultTransfer + InvokeDeltaBases，
+  //   针对 maker:remote-resources:list 的真实 RemoteCollectionListResponse 形状验证增量补丁、notModified 短路、结构变化/大改回退全文、
+  //   新旧端双向兼容与同对端多集合基准共存。
+  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:remote-resources:list 单次回包 774 KB 且反复全量重传；protocol-compatibility.md 向前/向后兼容要求。
+  // - 现有覆盖缺口：此前仅对顶层数组 local-db:sessions:list 测过 delta，未覆盖顶层对象含 revision + items[] + 可选 nextCursor 的列表结构与多集合同 peer 槽位共存。
+  // - 最小失败输入：30 项 RemoteCollectionListResponse 单项变更、nextCursor 出现/消失、旧端不带 delta:1、单 peer 同时持有 6 个列表基准。
+  // - tier：unit（真实 zlib/sha256 编解码，<30ms）。
+  it('applies row-level delta, fallbacks, legacy compat and multi-collection bases for maker:remote-resources:list', () => {
+    const bases = new InvokeDeltaBases();
+    const inbound = new InboundInvokeTransferOptions();
+    const cache = new InvokeResultCache(codec);
+    const request = {
+      channel: 'maker:remote-resources:list',
+      args: [{ client: { protocolVersion: 1, primitives: ['status', 'session-link'], locale: 'zh-CN' }, collectionId: 'plugins', limit: 200 }],
+    };
+    const deterministicIcon = (index: number) => {
+      const buf = Buffer.alloc(1500);
+      let state = (0x9e3779b9 ^ (index + 1)) >>> 0;
+      for (let j = 0; j < buf.length; j++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        buf[j] = (state >>> 24) & 0xff;
+      }
+      return `data:image/webp;base64,${buf.toString('base64')}`;
+    };
+    const makeCollection = (updatedIdx: number, revisionSuffix: string, nextCursor?: string) => ({
+      collectionId: 'plugins',
+      revision: `rev-${revisionSuffix}`,
+      items: Array.from({ length: 30 }, (_, i) => ({
+        ref: { collectionId: 'plugins', kind: 'plugin', id: `plugin-${i}` },
+        display: {
+          title: `Plugin ${i}`,
+          subtitle: i === updatedIdx ? `Updated ${revisionSuffix}` : `Description ${i}`,
+          avatar: { kind: 'asset', value: deterministicIcon(i), fallbackText: 'P' },
+          status: { label: 'enabled', tone: 'neutral' },
+        },
+        links: [],
+        actions: [{ id: 'disable', label: 'Disable' }],
+        revision: i === updatedIdx ? `item-${i}-${revisionSuffix}` : `item-${i}-0`,
+      })),
+      ...(nextCursor ? { nextCursor } : {}),
+    });
+
+    let reqSeq = 0;
+    const roundTrip = (result: unknown, req = request) => {
+      const prepared = cache.prepare('desktop', req);
+      const id = `rr-${++reqSeq}`;
+      inbound.record('phone', id, prepared.payload);
+      const sent = encodeInvokeResultTransfer(inbound.get('phone', id)!, { ok: true, result }, codec, { src: 'phone', bases });
+      return { prepared, sent, decoded: prepared.decode(sent) };
+    };
+
+    // 1) First pull declares delta: 1 and receives full snapshot + tag.
+    const initial = makeCollection(-1, '0');
+    const first = roundTrip(initial);
+    expect(first.prepared.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    expect(first.sent.ok && first.sent.transfer?.tag).toEqual(expect.any(String));
+    expect(first.sent.ok && first.sent.transfer?.delta).toBeUndefined();
+    expect(first.decoded).toEqual({ ok: true, result: initial });
+    const fullWireBytes = Buffer.byteLength(JSON.stringify(first.sent));
+
+    // 2) Unchanged pull hits notModified.
+    const unchanged = roundTrip(initial);
+    expect(unchanged.sent).toEqual({ ok: true, result: null, transfer: { tag: first.sent.ok ? first.sent.transfer?.tag : undefined, notModified: true } });
+    expect(unchanged.decoded).toEqual({ ok: true, result: initial });
+
+    // 3) Single-item change produces a compact delta patch << full response and decodes identically.
+    const oneChanged = makeCollection(5, '1');
+    const second = roundTrip(oneChanged);
+    expect(second.sent.ok && second.sent.transfer?.delta).toBeDefined();
+    expect(second.sent.ok && second.sent.transfer?.gzipBase64).toBeUndefined();
+    expect(second.decoded).toEqual({ ok: true, result: oneChanged });
+    const deltaWireBytes = Buffer.byteLength(JSON.stringify(second.sent));
+    expect(deltaWireBytes).toBeLessThan(fullWireBytes * 0.25);
+
+    // 4) Key-shape change (nextCursor appears) safely falls back to full result instead of broken patch.
+    const paged = makeCollection(5, '2', 'cursor-2');
+    const third = roundTrip(paged);
+    expect(third.sent.ok && third.sent.transfer?.delta).toBeUndefined();
+    expect(third.decoded).toEqual({ ok: true, result: paged });
+
+    // 5) Over 50% items changed safely falls back to full result.
+    const mostlyChanged = {
+      ...paged,
+      revision: 'rev-3',
+      items: paged.items.map((item, idx) => ({ ...item, revision: `bulk-${idx}` })),
+    };
+    const fourth = roundTrip(mostlyChanged);
+    expect(fourth.sent.ok && fourth.sent.transfer?.delta).toBeUndefined();
+    expect(fourth.decoded).toEqual({ ok: true, result: mostlyChanged });
+
+    // 6) Corrupted delta triggers retryWithoutBase() and drops stale base for clean full re-fetch.
+    const corruptPrepared = cache.prepare('desktop', request);
+    const staleTag = corruptPrepared.payload.transfer?.ifNoneMatch;
+    expect(staleTag).toEqual(expect.any(String));
+    const corruptDecoded = corruptPrepared.decode({
+      ok: true,
+      result: null,
+      transfer: {
+        tag: 'bad-tag',
+        delta: { base: staleTag!, length: 12, sample: 0, patch: { o: { revision: { s: 'x' } } } },
+      },
+    });
+    expect(corruptDecoded).toMatchObject({ ok: false, error: { code: 'IPC_ERROR' } });
+    expect(corruptPrepared.retryWithoutBase()).toBe(true);
+    expect(cache.prepare('desktop', request).payload.transfer?.ifNoneMatch).toBeUndefined();
+
+    // 7) Forward/backward compatibility:
+    // Legacy controller omits delta: 1 -> new host never emits delta.
+    const legacyInbound = new InboundInvokeTransferOptions();
+    legacyInbound.record('old-phone', 'leg-1', { ...request, transfer: { gzip: 1 } });
+    const legFirst = encodeInvokeResultTransfer(legacyInbound.get('old-phone', 'leg-1')!, { ok: true, result: initial }, codec, { src: 'old-phone', bases });
+    expect(legFirst.ok && legFirst.transfer?.delta).toBeUndefined();
+    legacyInbound.record('old-phone', 'leg-2', { ...request, transfer: { gzip: 1, ifNoneMatch: legFirst.ok ? legFirst.transfer?.tag : undefined } });
+    const legSecond = encodeInvokeResultTransfer(legacyInbound.get('old-phone', 'leg-2')!, { ok: true, result: oneChanged }, codec, { src: 'old-phone', bases });
+    expect(legSecond.ok && legSecond.transfer?.delta).toBeUndefined();
+    // Legacy host ignores delta: 1 and sends full gzip -> new controller accepts seamlessly.
+    const compatCache = new InvokeResultCache(codec);
+    const compatReq = compatCache.prepare('old-host', request);
+    expect(compatReq.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    const oldHostWire = encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: initial }, codec);
+    expect(compatReq.decode(oldHostWire)).toEqual({ ok: true, result: initial });
+
+    // 8) Same peer holding session lists, remote resources, and both schedule projections.
+    const multiBases = new InvokeDeltaBases();
+    const multiCache = new InvokeResultCache(codec);
+    const multiInbound = new InboundInvokeTransferOptions();
+    const multiRequests = [
+      { channel: 'local-db:sessions:list', args: [20, 'active'] },
+      { channel: 'local-db:sessions:list', args: [20, 'archived'] },
+      { channel: 'local-db:sessions:list', args: [20, 'all'] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'teammates', limit: 200 }] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'bot-groups', limit: 200 }] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'plugins', limit: 200 }] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'skills', limit: 200 }] },
+      { channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: true }] },
+      { channel: 'maker:schedule:list-sidebar-index-runs', args: [] },
+    ];
+    const makeMultiResult = (requestIndex: number, changed: boolean) => {
+      const rows = Array.from({ length: 40 }, (_, row) => ({
+        id: `s-${requestIndex}-${row}`,
+        preview: changed && row === 0 ? 'changed' : 'p'.repeat(120),
+      }));
+      const channel = multiRequests[requestIndex]!.channel;
+      if (channel === 'local-db:sessions:list') return rows;
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: rows, inflightPolicies: [] };
+      return makeCollection(changed ? 0 : -1, `${changed ? 'upd' : 'init'}-${requestIndex}`);
+    };
+    for (let i = 0; i < multiRequests.length; i++) {
+      const req = multiRequests[i]!;
+      const prep = multiCache.prepare('desktop', req);
+      multiInbound.record('phone', `m-init-${i}`, prep.payload);
+      const payload = makeMultiResult(i, false);
+      const wire = encodeInvokeResultTransfer(multiInbound.get('phone', `m-init-${i}`)!, { ok: true, result: payload }, codec, { src: 'phone', bases: multiBases });
+      expect(prep.decode(wire)).toEqual({ ok: true, result: payload });
+    }
+    for (let i = 0; i < multiRequests.length; i++) {
+      const req = multiRequests[i]!;
+      const prep = multiCache.prepare('desktop', req);
+      multiInbound.record('phone', `m-upd-${i}`, prep.payload);
+      const updated = makeMultiResult(i, true);
+      const wire = encodeInvokeResultTransfer(multiInbound.get('phone', `m-upd-${i}`)!, { ok: true, result: updated }, codec, { src: 'phone', bases: multiBases });
+      expect(wire.ok && wire.transfer?.delta).toBeDefined();
+      expect(prep.decode(wire)).toEqual({ ok: true, result: updated });
+    }
+  });
 });
