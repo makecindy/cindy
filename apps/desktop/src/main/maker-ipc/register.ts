@@ -9304,11 +9304,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return snapshotSessionBackgroundTasks(maker.getSession(sessionId));
   });
 
-  // 后台命令输出尾部(只读)。任务卡展开区据此显示「最近输出」与最后写入时间。
-  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话仍在运行的后台任务登记
-  // (SDK task_started 的 output_file),调用方(renderer / device-link 控制端)无法
-  // 指定任意路径。任务已终态、会话不活跃 → unavailable。SSH 远程工作区会话的 CLI
-  // 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
+  // 后台命令输出尾部(只读)。任务卡展开区与后台任务面板据此显示「最近输出」与最后写入时间。
+  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话的后台任务登记(运行中,或本会话
+  // 最近结束的少量任务;SDK task_started 的 output_file),调用方(renderer / device-link
+  // 控制端)无法指定任意路径。任务不在登记里、会话不活跃 → unavailable。SSH 远程工作区
+  // 会话的 CLI 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
   ipcMain.handle(
     MAKER_INVOKE.READ_BACKGROUND_TASK_OUTPUT_TAIL,
     async (event, sessionId: unknown, taskId: unknown) => {
@@ -9414,6 +9414,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 与 Lead 相同的位置，所以缺省 false 时控制端不提供。
       supportsOrcaWorkerAgentDevice: true,
       supportsOrcaWorkerModelGroup: true,
+      // 旧端会忽略/拒绝 Worker 项目字段；只有声明支持的被控端才能接收。
+      supportsOrcaWorkerProject: true,
       supportsSideChatChildId: true,
       // 新控制端只有看到此位，才对本机上的协同 Lead / 本机 Worker 列出其他电脑与分享、允许换 Agent
       // 所在电脑。v0.1.104–v0.1.110 的 host 会以 UNSUPPORTED_CAPABILITY 拒绝这类换位置，缺省 false
@@ -9776,7 +9778,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     qianfanQuotaConnection: async (providerId, action) => {
       const scope = captureDataOwnerBroadcastScope();
       const result = await readQianfanPersonalUsage({ providerId }, action);
-      if (result.status !== 'unsupported') broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+      if (result.status !== 'unsupported') {
+        broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+        getQuotaOverviewService().rebuildLocalQuotaView();
+      }
       return result;
     },
     accountUsage: (input, allowLocalBailian) => readProviderAccountUsage(input, undefined, allowLocalBailian),
@@ -20435,7 +20440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return session;
     },
     getTeamByWorkerSession,
-    readContext: readWorkerProjectContext,
+    readContext: (lead, remote) => readWorkerProjectContext(lead, undefined, remote),
     probe: probeWorkerProject,
     remember: rememberWorkerProject,
     log,
@@ -20492,7 +20497,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: sessionId });
   });
 
-  // Local-only reads: intentionally absent from the device-link allowlist.
+  // Project context also serves same-account controllers; project-label remains local only.
   ipcMain.handle('maker:worker:project-context', workerProjectHandlers.context);
   ipcMain.handle('maker:worker:project-label', workerProjectHandlers.label);
 

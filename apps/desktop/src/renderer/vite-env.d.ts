@@ -3121,7 +3121,7 @@ interface ElectronAPI {
   binding: {
     resolveSession: (sessionId: string) => Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }>;
     revoke: (sessionId: string) => Promise<{
@@ -3130,12 +3130,12 @@ interface ElectronAPI {
     }>;
     listAttached: () => Promise<{ sessionIds: string[] }>;
     onChanged: (
-      callback: (payload: {
+      callback: (payload?: {
         sessionId: string | null;
         attached: boolean;
         channel: string | null;
         userId: string | null;
-      }) => void,
+      } | { unavailable: true }) => void,
     ) => () => void;
   };
 

@@ -3,12 +3,15 @@ import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 /**
  * BackgroundTasksBody —— 「后台任务」tab 的内容区。
  *
- * 两个视图:
+ * 三个视图:
  *  - 列表:Running / Completed 两分区(排序由 listSessionTasks 保证:running 按
  *    启动升序、completed 按完成倒序),行 = kind 图标 + 状态图标 + 标题 + meta
  *    (状态 · 时长 · tokens · 工具调用),running 的 claude-code 任务行尾给 Stop。
+ *    后台命令行另带已运行时长、多久前有输出(久无输出给提示)、最后一行输出与服务
+ *    地址;结束后带退出码与用时。
  *  - workflow 详情:返回按钮 + 头部(标题 + Stop)+ WorkflowProgressTree 逐 agent
  *    进度树。
+ *  - 后台命令详情(BashCommandDetail):命令原文、实时 / 最终输出、退出码等。
  *
  * 数据约束:
  *  - 事件源:makerChatStore 按 sessionId 订阅,快照 getter 只挑
@@ -31,7 +34,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -42,7 +44,9 @@ import {
   CheckCircle2,
   CircleDashed,
   CircleStop,
+  Clock,
   ListTodo,
+  Server,
   LoaderCircle,
   Square,
   SquareTerminal,
@@ -56,8 +60,22 @@ import { Tip } from '@/components/ui/tooltip';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { getSessionDeviceId, useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
-import { makerChatStore, EMPTY_TASK_UPDATES } from '@/lib/makerChatStore';
+import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
+import { useSessionTaskInputs } from '@/hooks/useSessionTaskInputs';
+import {
+  useBackgroundCommandOutputTails,
+  type BackgroundCommandOutputSnapshot,
+} from '@/hooks/useBackgroundCommandOutputTails';
+import { ServiceUrlChip } from '@/components/background-commands/BackgroundCommandParts';
+import { formatTaskElapsed, tailOutputLines, useNowTicker } from '@/components/chat/AgentTaskLiveDetails';
+import {
+  findServiceUrl,
+  findToolCallByToolUseId,
+  isBackgroundCommandStalled,
+  parseBackgroundCommandExitCode,
+  resolveBackgroundCommandStartedAtMs,
+} from '@/lib/backgroundCommands';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import {
@@ -79,71 +97,12 @@ import {
 } from './workflowProgressModel';
 import { WorkflowProgressTree } from './WorkflowProgressTree';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
+import { BashCommandDetail } from './BashCommandDetail';
+import { resolveSelectedTaskItem } from './selectedTask';
 
-// ---------------------------------------------------------------------------
-// store 订阅(轻量选择器)
-// ---------------------------------------------------------------------------
-
-interface SessionTaskInputs {
-  messages: ChatMessage[];
-  taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
-  isStreaming: boolean;
-}
-
-const EMPTY_MESSAGES: ChatMessage[] = [];
-/** 无 sessionId 时的稳定空快照(useSyncExternalStore 要求引用稳定)。 */
-const EMPTY_INPUTS: SessionTaskInputs = {
-  messages: EMPTY_MESSAGES,
-  taskUpdates: EMPTY_TASK_UPDATES,
-  isStreaming: false,
-};
-
-/**
- * 订阅当前会话的 (messages, taskUpdates, isStreaming) 三元组。
- * paused=true(面板不可见)时订阅挂空 —— 不再接收通知;恢复时 subscribe 引用
- * 变化触发 React 重订阅并重读快照,数据自动追平,无需额外刷新逻辑。
- */
-function useSessionTaskInputs(sessionId: string | null, paused: boolean): SessionTaskInputs {
-  const cacheRef = useRef<{
-    messages: ChatMessage[];
-    taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
-    isStreaming: boolean;
-    snapshot: SessionTaskInputs;
-  } | null>(null);
-
-  const subscribeStore = useCallback(
-    (cb: () => void) => {
-      if (!sessionId || paused) return () => {};
-      return makerChatStore.subscribe(sessionId, cb);
-    },
-    [sessionId, paused],
-  );
-
-  const getInputs = useCallback((): SessionTaskInputs => {
-    if (!sessionId) return EMPTY_INPUTS;
-    const s = makerChatStore.getSnapshot(sessionId);
-    const cached = cacheRef.current;
-    // 三个引用全等 → 返回缓存快照,React Object.is 短路,避免无关字段变更引发重渲。
-    if (
-      cached &&
-      cached.messages === s.messages &&
-      cached.taskUpdates === s.taskUpdates &&
-      cached.isStreaming === s.isStreaming
-    ) {
-      return cached.snapshot;
-    }
-    const snapshot: SessionTaskInputs = {
-      messages: s.messages,
-      // taskUpdates 类型上可缺省(历史快照形态),缺省回落稳定空 Map。
-      taskUpdates: s.taskUpdates ?? EMPTY_TASK_UPDATES,
-      isStreaming: s.isStreaming,
-    };
-    cacheRef.current = { ...snapshot, snapshot };
-    return snapshot;
-  }, [sessionId]);
-
-  return useSyncExternalStore(subscribeStore, getInputs);
-}
+/** 列表里运行中后台命令的输出刷新间隔(只取最后一行,比详情页慢)。 */
+const LIST_OUTPUT_POLL_LOCAL_MS = 3_000;
+const LIST_OUTPUT_POLL_REMOTE_MS = 10_000;
 
 // ---------------------------------------------------------------------------
 // 展示辅助
@@ -374,6 +333,140 @@ function TaskRow({
           )}
         </span>
       </button>
+      {canStopItem(item, sessionId) && sessionId && item.update?.taskId && (
+        <div className="pt-1.5">
+          <StopButton sessionId={sessionId} taskId={item.update.taskId} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function parseTime(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/**
+ * 后台命令行:运行中显示已运行时长、多久前有输出(久无输出给琥珀色提示)、最后一行输出,
+ * 长驻服务识别出地址时给地址胶囊;结束后显示退出码与用时。点击进入命令详情。
+ * 运行中用静态橙点,不再各转一个圈(同屏只保留状态栏的动画)。
+ */
+function BashTaskRow({
+  item,
+  sessionId,
+  messages,
+  remote,
+  snapshot,
+  now,
+  onOpen,
+}: {
+  item: SessionTaskItem;
+  sessionId: string | null;
+  messages: readonly ChatMessage[];
+  remote: boolean;
+  snapshot: BackgroundCommandOutputSnapshot | undefined;
+  now: number;
+  onOpen: (key: string) => void;
+}) {
+  const { t } = useTranslation();
+  const update = item.update;
+  const running = item.status === 'running';
+  const service = update?.backgroundCommandKind === 'service';
+  const toolCall = useMemo(
+    () => findToolCallByToolUseId(messages, item.toolUseId ?? update?.parentToolUseId),
+    [messages, item.toolUseId, update?.parentToolUseId],
+  );
+  const startedAtMs = resolveBackgroundCommandStartedAtMs(toolCall, update, remote);
+  const result = running ? snapshot?.result : undefined;
+  const lines = result?.ok ? tailOutputLines(result.text, 400) : [];
+  const lastLine = [...lines].reverse().find((line) => line.trim())?.trim();
+  const ageMs =
+    snapshot && result?.ok ? result.ageMs + Math.max(0, now - snapshot.receivedAtMs) : undefined;
+  const stalled = isBackgroundCommandStalled({ running, service, ageMs });
+  const serviceUrl = service && running ? findServiceUrl(lines) : undefined;
+
+  const metaParts: string[] = [];
+  if (running) {
+    metaParts.push(service ? t('chat.backgroundCommands.service') : t('chat.agentTask.status.running'));
+    if (startedAtMs !== undefined) metaParts.push(formatTaskElapsed(Math.max(0, now - startedAtMs), t));
+    if (!service && !stalled && ageMs !== undefined) {
+      metaParts.push(t('chat.backgroundCommands.outputAgo', { time: formatTaskElapsed(ageMs, t) }));
+    }
+  } else {
+    metaParts.push(t(`chat.agentTask.status.${item.status}`));
+    const exitCode = parseBackgroundCommandExitCode(update?.summary);
+    if (exitCode !== undefined) metaParts.push(t('rightSidebar.backgroundTasks.exitCode', { code: exitCode }));
+    const endedAtMs = parseTime(update?.updatedAt);
+    if (startedAtMs !== undefined && endedAtMs !== undefined && endedAtMs >= startedAtMs) {
+      metaParts.push(formatTaskElapsed(endedAtMs - startedAtMs, t));
+    }
+  }
+  const StatusIcon = statusIcon(item.status);
+  const KindIcon = service ? Server : SquareTerminal;
+
+  return (
+    <div className="flex items-start gap-1" data-background-task-row={item.key}>
+      <button
+        type="button"
+        onClick={() => onOpen(item.key)}
+        className="flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      >
+        <span className="mt-px inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+          <KindIcon size={12} aria-hidden="true" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {running ? (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'h-[7px] w-[7px] shrink-0 rounded-full',
+                  service ? 'bg-[var(--text-tertiary)]' : 'bg-[var(--status-bar-accent)]',
+                )}
+              />
+            ) : (
+              <StatusIcon
+                size={13}
+                aria-hidden="true"
+                className={cn(
+                  'shrink-0 text-[var(--text-secondary)]',
+                  item.status === 'failed' && 'text-[var(--error-fg)]',
+                )}
+              />
+            )}
+            <span className="truncate text-13 leading-[1.54] text-[var(--text-primary)]">
+              {item.title || t(fallbackTitleKey(item.kind))}
+            </span>
+          </span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1 whitespace-nowrap text-11 leading-[1.455] text-[var(--text-tertiary)]">
+            <span className="truncate tabular-nums">{metaParts.join(' · ')}</span>
+            {stalled && ageMs !== undefined && (
+              <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]">
+                <span aria-hidden="true">·</span>
+                <Clock size={11} className="text-[var(--warning-fg)]" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('chat.backgroundCommands.stalled', { time: formatTaskElapsed(ageMs, t) })}
+                </span>
+              </span>
+            )}
+          </span>
+          {lastLine && (
+            <span
+              title={lastLine}
+              className="mt-0.5 block truncate font-mono text-11 leading-[1.455] text-[var(--text-secondary)]"
+            >
+              {lastLine}
+            </span>
+          )}
+        </span>
+      </button>
+      {serviceUrl && sessionId && (
+        <div className="flex min-w-0 max-w-[45%] pt-1.5">
+          <ServiceUrlChip sessionId={sessionId} url={serviceUrl} onOtherComputer={remote} />
+        </div>
+      )}
       {canStopItem(item, sessionId) && sessionId && item.update?.taskId && (
         <div className="pt-1.5">
           <StopButton sessionId={sessionId} taskId={item.update.taskId} />
@@ -716,14 +809,19 @@ export function BackgroundTasksBody({
   // 的 toolCall 不在窗口内 → 列表产不出行,但 wf 文件读取只需 taskId)。key 与
   // 真行同为 taskId:列表稍后真的出现该行时 find 顺序自动切到真行。
   const [syntheticFocusItem, setSyntheticFocusItem] = useState<SessionTaskItem | null>(null);
-  const selectedItem = useMemo(() => {
-    if (!selectedKey) return null;
-    return (
-      runningResolved.find((it) => it.key === selectedKey) ??
-      completedResolved.find((it) => it.key === selectedKey) ??
-      (syntheticFocusItem?.key === selectedKey ? syntheticFocusItem : null)
-    );
-  }, [selectedKey, runningResolved, completedResolved, syntheticFocusItem]);
+  // 后台命令在列表里找不到时(会话空闲后已结束的孤儿命令不再列出)从最新任务更新取,
+  // 打开着的详情不随命令结束消失(见 selectedTask.ts)。
+  const selectedItem = useMemo(
+    () =>
+      resolveSelectedTaskItem({
+        selectedKey,
+        running: runningResolved,
+        completed: completedResolved,
+        synthetic: syntheticFocusItem,
+        taskUpdates: inputs.taskUpdates,
+      }),
+    [selectedKey, runningResolved, completedResolved, syntheticFocusItem, inputs.taskUpdates],
+  );
 
   // focusTaskId(tab state)消费:列表命中 → 进对应详情;未命中(消息窗口外的
   // 老 workflow)→ 合成 file-only 详情兜底,点开面板不落空。消费即清,避免跨
@@ -731,11 +829,16 @@ export function BackgroundTasksBody({
   const focusTaskId = state.focusTaskId ?? null;
   useEffect(() => {
     if (!focusTaskId) return;
-    const target =
-      runningResolved.find((it) => it.kind === 'workflow' && it.taskId === focusTaskId) ??
-      completedResolved.find((it) => it.kind === 'workflow' && it.taskId === focusTaskId);
+    const focusable = (it: SessionTaskItem) =>
+      (it.kind === 'workflow' || it.kind === 'bash') && it.taskId === focusTaskId;
+    const target = runningResolved.find(focusable) ?? completedResolved.find(focusable);
+    const focusUpdate = inputs.taskUpdates.get(focusTaskId);
     if (target) {
       setSelectedKey(target.key);
+    } else if (focusUpdate?.taskType === 'local_bash') {
+      // 后台命令(状态栏浮层点「在面板中查看」):列表还没排出这一行时,详情从任务更新取
+      // (resolveSelectedTaskItem);真行出现后按同一 key 自动切到真行。
+      setSelectedKey(focusTaskId);
     } else {
       setSyntheticFocusItem({
         key: focusTaskId,
@@ -751,7 +854,7 @@ export function BackgroundTasksBody({
       setSelectedKey(focusTaskId);
     }
     ctx.patchState({ focusTaskId: null });
-  }, [focusTaskId, runningResolved, completedResolved, ctx]);
+  }, [focusTaskId, runningResolved, completedResolved, inputs.taskUpdates, ctx]);
 
   const handleOpenWorkflow = useCallback((key: string) => {
     setSelectedKey(key);
@@ -759,6 +862,39 @@ export function BackgroundTasksBody({
   const handleBack = useCallback(() => {
     setSelectedKey(null);
   }, []);
+
+  // 后台命令行:运行中的行读输出最后一行(列表可见且未进详情时;详情页自己读)。
+  const remote = sessionId ? isRemoteSessionSticky(sessionId) : false;
+  const deviceName = sessionDeviceId
+    ? remoteDevices.find((d) => d.deviceId === sessionDeviceId)?.deviceName
+    : undefined;
+  const runningBashTaskIds = useMemo(
+    () =>
+      runningResolved
+        .filter((it) => it.kind === 'bash' && it.taskId)
+        .map((it) => it.taskId as string),
+    [runningResolved],
+  );
+  const listOutputs = useBackgroundCommandOutputTails(sessionId, runningBashTaskIds, {
+    enabled: visible && !selectedItem,
+    intervalMs: remote ? LIST_OUTPUT_POLL_REMOTE_MS : LIST_OUTPUT_POLL_LOCAL_MS,
+  });
+  const listNow = useNowTicker(visible && !selectedItem && runningBashTaskIds.length > 0);
+
+  if (selectedItem && selectedItem.kind === 'bash') {
+    return (
+      <BashCommandDetail
+        key={selectedItem.key}
+        item={selectedItem}
+        sessionId={sessionId}
+        messages={inputs.messages}
+        remote={remote}
+        deviceName={deviceName}
+        visible={visible}
+        onBack={handleBack}
+      />
+    );
+  }
 
   if (selectedItem && selectedItem.kind === 'workflow') {
     // key 强制换任务时重挂载:WorkflowDetail 内部持有 fileProgress state,原地复用
@@ -790,12 +926,25 @@ export function BackgroundTasksBody({
         <>
           <SectionHeader label={t('rightSidebar.backgroundTasks.running')} />
           {runningResolved.map((item) => (
-            <TaskRow
-              key={item.key}
-              item={item}
-              sessionId={sessionId}
-              onOpenWorkflow={handleOpenWorkflow}
-            />
+            item.kind === 'bash' ? (
+              <BashTaskRow
+                key={item.key}
+                item={item}
+                sessionId={sessionId}
+                messages={inputs.messages}
+                remote={remote}
+                snapshot={item.taskId ? listOutputs.get(item.taskId) : undefined}
+                now={listNow}
+                onOpen={handleOpenWorkflow}
+              />
+            ) : (
+              <TaskRow
+                key={item.key}
+                item={item}
+                sessionId={sessionId}
+                onOpenWorkflow={handleOpenWorkflow}
+              />
+            )
           ))}
         </>
       )}
@@ -803,12 +952,25 @@ export function BackgroundTasksBody({
         <>
           <SectionHeader label={t('rightSidebar.backgroundTasks.completed')} />
           {completedResolved.map((item) => (
-            <TaskRow
-              key={item.key}
-              item={item}
-              sessionId={sessionId}
-              onOpenWorkflow={handleOpenWorkflow}
-            />
+            item.kind === 'bash' ? (
+              <BashTaskRow
+                key={item.key}
+                item={item}
+                sessionId={sessionId}
+                messages={inputs.messages}
+                remote={remote}
+                snapshot={item.taskId ? listOutputs.get(item.taskId) : undefined}
+                now={listNow}
+                onOpen={handleOpenWorkflow}
+              />
+            ) : (
+              <TaskRow
+                key={item.key}
+                item={item}
+                sessionId={sessionId}
+                onOpenWorkflow={handleOpenWorkflow}
+              />
+            )
           ))}
         </>
       )}

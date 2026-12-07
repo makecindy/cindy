@@ -1,4 +1,13 @@
-/** Local Desktop worker project selection. Never sent through device-link. */
+/** Existing INVALID_PARAMS message reasons sent over device-link. Keep these exact
+ * strings compatible with older controllers; the renderer maps them to translated UI. */
+export const ORCA_WORKER_PROJECT_REJECTION_MESSAGES = {
+  workingDirUnavailable: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started',
+  workingDirInvalid: 'working_dir must be an existing absolute directory on the Worker host',
+  worktreeDirectoryMissing: 'Worker worktree directory does not exist',
+  sourceBranchMissing: 'Worktree source_branch must reference an existing commit',
+} as const;
+
+/** Worker project selection on the Desktop Lead computer. */
 export interface WorkerWorktreeRequest {
   sourceBranch: string;
 }

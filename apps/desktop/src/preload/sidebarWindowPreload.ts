@@ -821,6 +821,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:get-workflow-progress', sessionId, taskId),
     listSessionBackgroundTasks: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
+    // 后台任务面板的命令详情:输出尾部只读,路径由主进程按 (会话, 任务) 解析。
+    readBackgroundTaskOutputTail: (sessionId: string, taskId: string): Promise<unknown> =>
+      ipcRenderer.invoke('maker:background-task:output-tail', sessionId, taskId),
     stopAgentTask: (sessionId: string, taskId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-task:stop', sessionId, taskId),
     controlPiSubagent: (input: unknown): Promise<unknown> =>

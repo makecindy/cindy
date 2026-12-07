@@ -1843,6 +1843,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} créditos",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Cota restante",
       "apiKey": "Chave de API",
       "subscription": "Assinatura",
@@ -3469,7 +3471,13 @@
         "busy": "Outra atualização do Pi está em andamento.",
         "installFailed": "A instalação do Pi falhou. A versão anterior continua selecionada. Verifique sua conexão e o espaço disponível em disco e tente novamente.",
         "openFailed": "Não foi possível abrir as notas de versão.",
-        "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi."
+        "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi.",
+        "verifying": "Verificando o resultado…",
+        "selectedRestart": "{{version}} selecionada. Reinicie o Cindy para usar",
+        "notApplied": "O Pi {{version}} não foi instalado. A versão anterior continua selecionada. Você pode tentar novamente.",
+        "notNewer": "Esta versão do Pi ou uma mais recente já está em uso.",
+        "versionUnknown": "Não foi possível confirmar a versão atual do Pi agora. Tente de novo daqui a pouco.",
+        "selectionInvalid": "A versão selecionada não está disponível. Instale uma versão para recuperar."
       },
       "autoUpdateWindowLabel": "Janela de atualização automática",
       "autoUpdateWindowDescription": "Reinicia para aplicar atualizações apenas nesta janela quando o computador estiver ocioso e sem tarefas em execução.",
@@ -13100,7 +13108,32 @@
       "back": "Voltar",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "Ainda não há detalhes de progresso"
+      "noProgress": "Ainda não há detalhes de progresso",
+      "serviceRunning": "Serviço · em execução",
+      "exitCode": "Código de saída {{code}}",
+      "duration": "Duração {{duration}}",
+      "startedAt": "Início",
+      "endedAt": "Fim",
+      "lastOutput": "Última saída",
+      "ago": "há {{time}}",
+      "outputSize": "Tamanho da saída",
+      "runsOn": "Em execução em {{name}}",
+      "serviceUrlHint": "Endereço local encontrado na saída",
+      "openInSidebar": "Abrir na barra lateral",
+      "command": "Comando",
+      "output": "Saída",
+      "outputUpdated": "atualizada há {{time}}",
+      "finalOutput": "resultado final",
+      "wrap": "Quebrar linhas",
+      "revealOutput": "Mostrar saída completa na pasta",
+      "truncated": "Somente os últimos {{limit}} · saída completa {{size}}",
+      "jumpToLatest": "Ir para o mais recente",
+      "locateInChat": "Mostrar na conversa",
+      "viewInChat": "Ver na conversa",
+      "hintWork": "Ao terminar, o {{appName}} continua a tarefa automaticamente",
+      "hintService": "Serviços continuam rodando e não terminam sozinhos",
+      "hintEnded": "O {{appName}} recebeu este resultado",
+      "outputUnavailableTitle": "Saída indisponível"
     },
     "resourceUsage": {
       "sections": {
@@ -17161,6 +17194,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Não é possível retomar o controle nesta janela.",
+      "desktopOnly": "O controle de tarefas pode ser assumido e retomado no modo desktop.",
+      "bindingUnavailable": "O status do controle está temporariamente indisponível.",
       "remoteUser": "Usuário remoto",
       "channels": {
         "feishu": "FeiShu"
@@ -18402,6 +18438,37 @@
       "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde",
       "bashWorkStatus_many": "Trabalhando em segundo plano ({{count}} comandos)…",
       "bashServiceStatus_many": "{{count}} serviços em segundo plano em execução"
+    },
+    "backgroundCommands": {
+      "title": "Comandos em segundo plano",
+      "viewTooltip": "Ver comandos em segundo plano",
+      "workingCount_one": "{{count}} em andamento",
+      "workingCount_other": "{{count}} em andamento",
+      "workingCount_many": "{{count}} em andamento",
+      "serviceCount_one": "{{count}} serviço",
+      "serviceCount_other": "{{count}} serviços",
+      "serviceCount_many": "{{count}} serviços",
+      "openInPanel": "Ver no painel",
+      "groupWork": "Em andamento",
+      "groupService": "Serviços",
+      "service": "Serviço",
+      "outputAgo": "Saída há {{time}}",
+      "stalled": "Sem saída nova há {{time}}",
+      "expand": "Mostrar detalhes",
+      "collapse": "Ocultar detalhes",
+      "stop": "Parar este comando",
+      "copyCommand": "Copiar comando",
+      "copyOutput": "Copiar saída",
+      "copied": "Copiado",
+      "openService": "Abrir {{url}} no navegador lateral",
+      "serviceOnOtherComputer": "Este endereço está no computador que executa o comando e não pode ser aberto aqui",
+      "footerWork": "Quando o comando terminar, o {{appName}} vai retomar esta tarefa automaticamente",
+      "footerMixed": "O {{appName}} continua automaticamente quando os comandos de trabalho terminam; os serviços seguem rodando até você pará-los",
+      "footerService": "A tarefa terminou, mas o serviço ainda está rodando. Pare-o quando não precisar mais para liberar a porta e os recursos",
+      "outputUnavailable": "Não é possível ler a saída deste comando agora",
+      "outputUnavailableRemote": "A saída do outro computador não está disponível. O {{appName}} de lá pode estar desatualizado; atualize-o para ver aqui",
+      "outputUnavailableEnded": "O comando terminou e a saída não pode mais ser lida",
+      "outputCleaned": "O arquivo de saída já foi removido"
     },
     "interruptedBanner": {
       "text": "Esta tarefa foi interrompida porque o aplicativo foi fechado durante a execução.",
@@ -23720,7 +23787,10 @@
       "emptyRepo": "Este repositório ainda não tem commits, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
       "detachedHead": "HEAD desanexado · {{sha}}",
       "directDetached": "As alterações serão feitas diretamente em {{project}} em {{branch}}",
-      "loadFailed": "Não foi possível ler o diretório do projeto."
+      "loadFailed": "Não foi possível ler o diretório do projeto.",
+      "remoteUnsupported": "Não foi possível confirmar o suporte a projetos de Worker no computador remoto. Nenhum Worker foi criado.",
+      "fallbackDefault": "Ainda é possível criar o Worker na pasta padrão do Lead.",
+      "useDefault": "Usar a pasta padrão do Lead"
     },
     "editWorker": {
       "title": "Editar Worker",

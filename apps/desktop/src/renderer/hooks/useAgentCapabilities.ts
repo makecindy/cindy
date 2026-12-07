@@ -143,6 +143,8 @@ export interface AgentCapabilities {
    */
   supportsOrcaWorkerAgentDevice?: boolean;
   supportsOrcaWorkerModelGroup?: boolean;
+  /** Missing on older hosts: they may silently drop Worker project fields. */
+  supportsOrcaWorkerProject?: boolean;
   /**
    * 被控端接受给它上面的协同 Lead / 本机 Worker 换 Agent 所在电脑。
    * 老被控端无此字段 → undefined：控制端对这类任务不列其他电脑与分享(v0.1.104–v0.1.110 会拒绝)。
@@ -325,6 +327,7 @@ function parseAgentCapabilities(value: unknown): AgentCapabilities {
     !isOptionalBoolean(value.supportsDeferredOrcaUiAssignment) ||
     !isOptionalBoolean(value.supportsOrcaWorkerAgentDevice) ||
     !isOptionalBoolean(value.supportsOrcaWorkerModelGroup) ||
+    !isOptionalBoolean(value.supportsOrcaWorkerProject) ||
     !isOptionalBoolean(value.supportsOrcaAgentRelocation) ||
     !isOptionalBoolean(value.supportsOrcaRemoteWorkerAgentRelocation) ||
     !isOptionalCapabilityStatus(value.writableDirs) ||

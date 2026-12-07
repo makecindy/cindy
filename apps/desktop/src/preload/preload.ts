@@ -3625,7 +3625,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sessionId: string,
     ): Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }> => ipcRenderer.invoke('binding:resolve-session', sessionId),
     /** desktop UI 收回按钮: 触发 detach + 通知对应 IM 用户 */

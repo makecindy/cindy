@@ -61,6 +61,9 @@ import { WechatBotSettings, useWechatListStatus } from './WechatBotSection';
 import { WecomBotSettings, useWecomListStatus } from './WecomBotSection';
 import { showCindyGroup } from './imBotVisibility';
 
+const desktopOnlyTakeover = (id: string) => window.electronAPI?.hostClientMode === true &&
+  (id === 'dingtalk' || id === 'wecom' || id === 'wechat');
+
 /** 「IM 机器人」旧分区 id(?imGroup= 深链与设置跳转仍会带它); 新结构下都落在主页。 */
 export type ImBotSettingsGroup = 'cindy' | 'personal';
 
@@ -299,7 +302,10 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
     const renderRows = (items: typeof rows) => (
       <SettingsCard>
         {items.map(({ app, hint }) => (
-          <SettingsRow key={app.id} lead={<AppIcon icon={app.icon} />} title={appName(app.id)} hint={hint}
+          <SettingsRow key={app.id} lead={<AppIcon icon={app.icon} />} title={appName(app.id)}
+            hint={desktopOnlyTakeover(app.id) ? (
+              <>{hint}<span className="block">{t('newChat.takeoverMask.desktopOnly')}</span></>
+            ) : hint}
             chevron onClick={() => openApp(app.id)} data-im-bot-app={app.id} />
         ))}
       </SettingsCard>
@@ -487,6 +493,9 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
           {cindyGroupAvailable || officialShow === 'projects' ? (
             <HookConnectionsSection show={officialShow} onSummary={cindyGroupAvailable ? setOfficial : undefined} />
           ) : null}
+          {personalPart && nav && desktopOnlyTakeover(nav.app) && (
+            <p className="text-13 text-[var(--text-secondary)]">{t('newChat.takeoverMask.desktopOnly')}</p>
+          )}
           {personalPart}
         </div>
       </SettingsPageScope>

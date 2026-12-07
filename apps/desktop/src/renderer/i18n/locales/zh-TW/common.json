@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "餘額",
+      "allowanceCredits": "{{remaining}} / {{total}} 點數",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期剩餘配額",
       "apiKey": "API Key",
       "subscription": "訂閱",
@@ -3383,7 +3385,13 @@
         "busy": "已有 Pi 更新正在進行。",
         "installFailed": "Pi 安裝失敗，仍使用原版本。請檢查網路與磁碟空間後重試。",
         "openFailed": "無法開啟更新說明。",
-        "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。"
+        "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。",
+        "verifying": "正在核對安裝結果…",
+        "selectedRestart": "已選 {{version}}，重新啟動 Cindy 後生效",
+        "notApplied": "Pi {{version}} 未安裝，仍使用原版本，可以重試。",
+        "notNewer": "已在使用此版本或更新的 Pi，無需升級。",
+        "versionUnknown": "暫時無法確認目前的 Pi 版本，請稍後再試。",
+        "selectionInvalid": "選定的 Pi 版本不可用，請安裝一個版本來恢復。"
       },
       "autoUpdateWindowLabel": "自動更新時段",
       "autoUpdateWindowDescription": "僅在指定時段內且電腦閒置、沒有執行中任務時自動重啟更新。",
@@ -12918,7 +12926,32 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暫無進度詳情"
+      "noProgress": "暫無進度詳情",
+      "serviceRunning": "常駐服務 · 執行中",
+      "exitCode": "結束代碼 {{code}}",
+      "duration": "耗時 {{duration}}",
+      "startedAt": "開始於",
+      "endedAt": "結束於",
+      "lastOutput": "最近輸出",
+      "ago": "{{time}} 前",
+      "outputSize": "輸出大小",
+      "runsOn": "在 {{name}} 上執行",
+      "serviceUrlHint": "從輸出中辨識到的本機位址",
+      "openInSidebar": "在側欄開啟",
+      "command": "命令",
+      "output": "輸出",
+      "outputUpdated": "{{time}} 前更新",
+      "finalOutput": "最終結果",
+      "wrap": "自動換行",
+      "revealOutput": "在資料夾中顯示完整輸出",
+      "truncated": "僅顯示最後 {{limit}} · 完整輸出 {{size}}",
+      "jumpToLatest": "回到最新",
+      "locateInChat": "在對話中定位",
+      "viewInChat": "在對話中檢視",
+      "hintWork": "執行完後 {{appName}} 會自動接著完成任務",
+      "hintService": "服務會持續執行，不會自動結束",
+      "hintEnded": "{{appName}} 已收到這個結果",
+      "outputUnavailableTitle": "暫時看不到輸出"
     },
     "resourceUsage": {
       "sections": {
@@ -16933,6 +16966,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此視窗暫不支援收回接管。",
+      "desktopOnly": "任務接管與收回僅在桌面執行模式可用。",
+      "bindingUnavailable": "暫時無法取得接管狀態。",
       "remoteUser": "遠端使用者",
       "channels": {
         "feishu": "飛書"
@@ -18166,6 +18202,35 @@
       "stopping": "停止中…",
       "remoteStopUnsupported": "遠端電腦上的 {{appName}} 版本過舊，暫不支援在這裡停止背景任務，請更新後重試",
       "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
+    },
+    "backgroundCommands": {
+      "title": "背景命令",
+      "viewTooltip": "檢視背景命令",
+      "workingCount_one": "{{count}} 個正在工作",
+      "workingCount_other": "{{count}} 個正在工作",
+      "serviceCount_one": "{{count}} 個服務",
+      "serviceCount_other": "{{count}} 個服務",
+      "openInPanel": "在面板中檢視",
+      "groupWork": "正在工作",
+      "groupService": "常駐服務",
+      "service": "常駐服務",
+      "outputAgo": "{{time}} 前有輸出",
+      "stalled": "{{time}} 無新輸出",
+      "expand": "展開詳情",
+      "collapse": "收合詳情",
+      "stop": "停止這個命令",
+      "copyCommand": "複製命令",
+      "copyOutput": "複製輸出",
+      "copied": "已複製",
+      "openService": "在側欄瀏覽器中開啟 {{url}}",
+      "serviceOnOtherComputer": "這個位址在執行命令的那台電腦上，在這台電腦上無法開啟",
+      "footerWork": "命令執行完後，{{appName}} 會自動接著完成這個任務",
+      "footerMixed": "工作類命令執行完後 {{appName}} 會自動繼續；服務會持續執行，不用時可以停止",
+      "footerService": "任務已經完成，服務仍在執行。不用時可以停止，釋放連接埠和資源",
+      "outputUnavailable": "暫時讀不到這個命令的輸出",
+      "outputUnavailableRemote": "暫時看不到另一台電腦上的輸出，對方的 {{appName}} 版本可能較舊，更新後即可檢視",
+      "outputUnavailableEnded": "命令已經結束，這次的輸出已無法讀取",
+      "outputCleaned": "輸出檔案已被清除"
     },
     "interruptedBanner": {
       "text": "任務執行到一半時應用程式結束，已被中斷。",
@@ -23327,7 +23392,10 @@
       "emptyRepo": "儲存庫還沒有任何提交，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "detachedHead": "分離 HEAD · {{sha}}",
       "directDetached": "將直接在 {{project}} 的 {{branch}} 上修改",
-      "loadFailed": "無法讀取專案目錄。"
+      "loadFailed": "無法讀取專案目錄。",
+      "remoteUnsupported": "未能確認遠端電腦支援 Worker 專案設定，本次未建立 Worker。",
+      "fallbackDefault": "仍可使用 Lead 的預設目錄建立 Worker。",
+      "useDefault": "改用 Lead 預設目錄"
     },
     "editWorker": {
       "title": "編輯 Worker",
