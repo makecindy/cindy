@@ -553,6 +553,7 @@ export async function recoverPendingPrecreatedWorktrees(
       continue;
     }
     result.attempted += 1;
+    let deferred = false;
     try {
       await withTransientRemoteRetry(
         async () => {
@@ -566,6 +567,10 @@ export async function recoverPendingPrecreatedWorktrees(
             return;
           }
           if (!isRecoveryCurrent(deps)) return;
+          if (deps.shouldDefer?.(record)) {
+            deferred = true;
+            return;
+          }
           const discard = deps.cancelPrecreated;
           if (!discard) {
             throw new Error('Pre-created worktree session ownership is unresolved');
@@ -593,6 +598,10 @@ export async function recoverPendingPrecreatedWorktrees(
         },
       );
       if (!isRecoveryCurrent(deps)) break;
+      if (deferred) {
+        result.deferred += 1;
+        continue;
+      }
       await removeIfCurrent(accountId, record);
       result.recovered += 1;
       continue;

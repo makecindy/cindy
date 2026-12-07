@@ -3,7 +3,7 @@ import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
-import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreatedWorktreeRecovery';
+import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 import { recentTaskKey } from '@/session/recentTasks';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { readComposerEntry } from '@/session/composerMorph';
@@ -115,13 +115,8 @@ import type { UpdateChannel } from '@cindy/maker-shared/update-channel';
 import { useStartupEndpointGate } from '@/config/useStartupEndpointGate';
 import { IS_OTA_SELFHOST } from '@/config/env';
 import { hasLiveNewSessionCreation } from '@/session/newSessionCreation';
-import { shouldDeferPrecreatedWorktreeRecovery } from '@/session/durableOutbox';
-import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { isExactRemoteSessionClaimed } from '@/session/newSessionWorktree';
-import {
-  isPrecreatedWorktreeRegistrationInFlight,
-  recoverPendingPrecreatedWorktrees,
-} from '@/session/precreatedWorktreeRecovery';
+import { isPrecreatedWorktreeRegistrationInFlight } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
 // 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
 import '@/session/modelDisplayNameCache';
@@ -454,8 +449,7 @@ function PrecreatedWorktreeRecoveryBridge() {
         inFlightRef.current = null;
       }
     }
-    await mobileDurableOutbox.ready().catch(() => undefined);
-    const run = recoverPendingPrecreatedWorktrees(accountId, {
+    const run = recoverUnownedPrecreatedWorktrees(accountId, {
       openLink,
       discardPrecreated: (deviceId, input) => invoke(
         deviceId,
@@ -463,7 +457,6 @@ function PrecreatedWorktreeRecoveryBridge() {
         [input],
       ),
       cancelPrecreated: (deviceId, input) => invoke(deviceId, 'worktree:cancel-precreated', [input]),
-      onDiscarded: completePrecreatedWorktreeRecovery,
       isSessionClaimed: (deviceId, sessionId) => isExactRemoteSessionClaimed(
         sessionId,
         (id) => invoke(deviceId, 'local-db:sessions:get', [id]),
@@ -471,7 +464,6 @@ function PrecreatedWorktreeRecoveryBridge() {
       shouldDefer: (record) => (
         hasLiveNewSessionCreation(record.sessionId)
         || isPrecreatedWorktreeRegistrationInFlight(record.sessionId)
-        || shouldDeferPrecreatedWorktreeRecovery(getCurrentMobileOutboxRecords(), record)
       ),
       // Account selection updates user/token while the AuthProvider stays mounted.
       // Fence this run against that owner generation so stable Device Link callbacks

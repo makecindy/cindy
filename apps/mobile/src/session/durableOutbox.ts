@@ -245,6 +245,7 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   return creation?.needsHostCreation === true && !creation.hostCreated
+    && (!creation.draft?.modelGroup || creation.modelRoute?.routeId === creation.draft.modelGroup.id)
     && !record.chat && !record.resourceRef
     && record.state === 'queued'
     && !record.suspended && !creation.cancelled && !creation.editReady

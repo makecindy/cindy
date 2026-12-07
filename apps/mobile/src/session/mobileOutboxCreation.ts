@@ -118,7 +118,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       if (error instanceof OutboxCreationError) throw error;
       throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'), error);
     }
-    await forgetWorktreeLedger(record, worktree);
   };
 
   const createMissingSession = async (
@@ -250,8 +249,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         if (eligibility.status === 'ineligible') {
           // Match online behavior: non-git / inside-worktree / git-missing folders
           // silently fall back to the original project directory instead of failing.
-          if (wt.createStarted) {
-            await discardStartedWorktree(host, currentRecord, wt);
+          const previousWorktree = wt;
+          if (previousWorktree.createStarted) {
+            await discardStartedWorktree(host, currentRecord, previousWorktree);
           }
           effectiveDraft = { ...effectiveDraft, workingDir: wt.workingDir };
           wt = { ...wt, fallbackToBaseDir: true, createStarted: false, createdPath: undefined };
@@ -260,6 +260,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             originalWorkingDir: undefined,
             worktree: wt,
           });
+          if (previousWorktree.createStarted) await forgetWorktreeLedger(currentRecord, previousWorktree);
           sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
             workingDir: wt.workingDir,
             projectDir: undefined,
@@ -286,11 +287,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           let createdAt = wt.createdAt ?? now();
           // Discard any uncertain prior create attempt before rotating recoveryKey and retrying.
           if (wt.createStarted) {
-            await discardStartedWorktree(host, currentRecord, wt);
+            const previousWorktree = wt;
+            await discardStartedWorktree(host, currentRecord, previousWorktree);
             recoveryKey = createSessionId();
             createdAt = now();
             wt = { ...wt, baseRepo, sourceBranch, recoveryKey, createdAt, createStarted: false };
             await persistCreation({ worktree: wt });
+            await forgetWorktreeLedger(currentRecord, previousWorktree);
           }
           if (!wt.worktreeAccountId) {
             throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeRecoveryStateFailed'));
@@ -373,6 +376,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         originalWorkingDir: undefined,
         worktree: { ...wt, createStarted: false, createdPath: undefined },
       });
+      if (wt.createStarted || wt.createdPath) await forgetWorktreeLedger(currentRecord, wt);
     }
 
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;

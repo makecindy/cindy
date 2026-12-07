@@ -4,7 +4,7 @@ import type { useRouter } from 'expo-router';
 import type { TFunction } from 'i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { formatRemoteError } from '@/device-link/remoteStatus';
-import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
+import { getCurrentMobileOutboxRecords, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
 import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxUnsent } from './durableOutbox';
 import { remoteSessionStore } from './remoteSessionStore';
@@ -30,7 +30,7 @@ export function usePendingOutboxActions({
     r.deviceId === deviceId && r.item.sessionId === sessionId && r.item.clientId === clientId), [deviceId, sessionId]);
   const retryOutboxItem = useCallback((clientId: string) => {
     const record = findDurableOutboxRecord(clientId);
-    if (!record || record.historyConfirmation === 'requested') return;
+    if (!record || record.historyConfirmation === 'requested' || (record.creation && isDurableOutboxCreationHeld(sessionId))) return;
     if (record.historyConfirmation === 'unconfirmed') {
       void mobileDurableOutbox.update(record, { historyConfirmation: 'requested' }).catch((err) => {
         if (findDurableOutboxRecord(clientId) === record) setError(formatRemoteError(err));
@@ -66,7 +66,7 @@ export function usePendingOutboxActions({
       // prove absence on the original task before retrying the original ID.
       ...(isDurableOutboxUnsent(record) ? {} : { retryAfterConfirmedMiss: true }),
     }).catch((err) => setError(formatRemoteError(err)));
-  }, [findDurableOutboxRecord, setError, setQueueSelectedClientId]);
+  }, [findDurableOutboxRecord, sessionId, setError, setQueueSelectedClientId]);
   const removeOutboxItem = useCallback((clientId: string) => {
     const record = findDurableOutboxRecord(clientId);
     if (!record || record.historyConfirmation === 'requested') return;
@@ -80,6 +80,7 @@ export function usePendingOutboxActions({
     // 删除发送失败的消息不可撤销:先确认(破坏性按钮),确认后才真正移除。
     const confirmRemove = () => {
       if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId
+          || (uncreatedSession && isDurableOutboxCreationHeld(sessionId))
           || findDurableOutboxRecord(clientId) !== record) return;
       setQueueSelectedClientId(null);
       const remove = async () => {

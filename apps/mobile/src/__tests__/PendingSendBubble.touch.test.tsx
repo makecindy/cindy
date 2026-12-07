@@ -31,6 +31,7 @@ vi.mock('react-native-reanimated', async () => ({
 
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
+  isDurableOutboxCreationHeld: () => false,
   mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
 }));
 

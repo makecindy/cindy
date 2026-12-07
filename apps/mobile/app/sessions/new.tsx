@@ -66,7 +66,7 @@ import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { mergeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { modelNeedsReselection } from '@/session/modelReselection';
 
-import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreatedWorktreeRecovery';
+import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 
 import {
   mobileDurableOutbox,
@@ -332,7 +332,6 @@ import {
   holdPrecreatedWorktreeRegistration,
   isPrecreatedWorktreeRegistrationInFlight,
   parseDiscardPrecreatedAck,
-  recoverPendingPrecreatedWorktrees,
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
@@ -6002,14 +6001,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           // 本设备上一次未完成的 obligation 先恢复。其它设备记录、仍被正常创建
           // task 认领的记录不参与本次阻塞；只有无 owner 且无法回收/确认的旧目录
           // 会阻止继续创建第二份。
-          const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {
+          const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {
             openLink,
             discardPrecreated: async (_deviceId, input) =>
                 submissionMaker.worktree.discardPrecreated(input),
             cancelPrecreated: submissionMaker.worktree.cancelPrecreated
               ? async (_deviceId, input) => submissionMaker.worktree.cancelPrecreated!(input)
               : undefined,
-            onDiscarded: completePrecreatedWorktreeRecovery,
             isSessionClaimed: async (_deviceId, pendingSessionId) =>
                 isExactRemoteSessionClaimed(
                 pendingSessionId,
@@ -6695,14 +6693,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const sessionIsClaimed = (pendingSessionId: string) =>
             hasLiveNewSessionCreation(pendingSessionId)
           || isPrecreatedWorktreeRegistrationInFlight(pendingSessionId);
-        const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {
+        const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {
           openLink,
           discardPrecreated: async (_deviceId, recoveryInput) =>
                 maker.worktree.discardPrecreated(recoveryInput),
           cancelPrecreated: maker.worktree.cancelPrecreated
             ? async (_deviceId, input) => maker.worktree.cancelPrecreated!(input)
             : undefined,
-          onDiscarded: completePrecreatedWorktreeRecovery,
           isSessionClaimed: async (_deviceId, pendingSessionId) =>
                 isExactRemoteSessionClaimed(
               pendingSessionId,
