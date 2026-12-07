@@ -178,6 +178,33 @@ lock_domain() {
 }
 DOMAIN="$(lock_domain 9>&- 2>/dev/null)" || exit 75
 
+machine_identity() {
+  local ID
+  if [ "$PLATFORM" = Linux ]; then
+    IFS= read -r ID < /etc/machine-id || return 1
+    [[ "$ID" =~ ^[0-9a-f]{32}$ ]] || return 1
+  else
+    ID="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/"IOPlatformUUID"/ { print $4 }')" || return 1
+    [[ "$ID" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] || return 1
+  fi
+  printf '%s' "$ID"
+}
+MACHINE="$(machine_identity 9>&- 2>/dev/null)" || MACHINE=
+
+earlier_boot_of_this_host() {
+  local NODE="${'$'}{DOMAIN%%:*}" CURRENT_BOOT REST RECORDED_BOOT
+  REST="${'$'}{DOMAIN#*:}"
+  CURRENT_BOOT="${'$'}{REST%%:*}"
+  REST="${'$'}{1#"$NODE":}"
+  [ "$REST" != "$1" ] || return 1
+  RECORDED_BOOT="${'$'}{REST%%:*}"
+  [ "${'$'}{REST#*:}" = "${'$'}{DOMAIN#*:*:}" ] || return 1
+  [[ "$RECORDED_BOOT" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]] || return 1
+  [ "$RECORDED_BOOT" != "$CURRENT_BOOT" ] || return 1
+  [ -n "$MACHINE" ] && [ "$OWNER_MACHINE" = "$MACHINE" ] || return 1
+  [ "$PLATFORM" != Linux ] || [ "${'$'}{OWNER_START%:*}" = "$RECORDED_BOOT" ]
+}
+
 process_start() {
   if [ "$PLATFORM" = Linux ]; then
     IFS= read -r STAT < "/proc/$1/stat" || return 1
@@ -209,17 +236,21 @@ parse_process_start() {
 if [ -e "$LOCK/owner" ] || [ -L "$LOCK/owner" ]; then
   [ -f "$LOCK/owner" ] && [ ! -L "$LOCK/owner" ] || exit 73
   {
-    IFS= read -r OWNER_PID && IFS= read -r OWNER_START && IFS= read -r OWNER_DOMAIN
+    IFS= read -r OWNER_PID && IFS= read -r OWNER_START && IFS= read -r OWNER_DOMAIN &&
+      { IFS= read -r OWNER_MACHINE || OWNER_MACHINE=; }
   } < "$LOCK/owner" || exit 75
-  [ "$OWNER_DOMAIN" = "$DOMAIN" ] || exit 75
-  [[ "$OWNER_PID" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$OWNER_PID" -le 2147483647 ] || exit 73
-  OWNER_ID="$(parse_process_start "$OWNER_START" 9>&-)" || exit 73
-  if CURRENT_START="$(process_start "$OWNER_PID" 9>&- 2>/dev/null)"; then
-    CURRENT_ID="$(parse_process_start "$CURRENT_START" 9>&-)" || exit 73
-    [ "$CURRENT_ID" != "$OWNER_ID" ] || exit 73
+  if [ "$OWNER_DOMAIN" = "$DOMAIN" ]; then
+    [[ "$OWNER_PID" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$OWNER_PID" -le 2147483647 ] || exit 73
+    OWNER_ID="$(parse_process_start "$OWNER_START" 9>&-)" || exit 73
+    if CURRENT_START="$(process_start "$OWNER_PID" 9>&- 2>/dev/null)"; then
+      CURRENT_ID="$(parse_process_start "$CURRENT_START" 9>&-)" || exit 73
+      [ "$CURRENT_ID" != "$OWNER_ID" ] || exit 73
+    else
+      DIAGNOSTIC="$(LC_ALL=C kill -0 "$OWNER_PID" 2>&1)" && exit 73
+      case "$DIAGNOSTIC" in *'No such process'*) ;; *) exit 73 ;; esac
+    fi
   else
-    DIAGNOSTIC="$(LC_ALL=C kill -0 "$OWNER_PID" 2>&1)" && exit 73
-    case "$DIAGNOSTIC" in *'No such process'*) ;; *) exit 73 ;; esac
+    earlier_boot_of_this_host "$OWNER_DOMAIN" || exit 75
   fi
   rm -f "$LOCK/owner" || exit 73
 fi
@@ -253,7 +284,7 @@ START="$(process_start "$$" 9>&- 2>/dev/null)" || exit 73
 parse_process_start "$START" 9>&- >/dev/null || exit 73
 STAGED="$(mktemp "$LOCK/owner.XXXXXXXX")" || exit 73
 trap 'rm -f "$STAGED"' EXIT
-printf '%s\\n%s\\n%s\\n' "$$" "$START" "$DOMAIN" > "$STAGED" || exit 73
+printf '%s\\n%s\\n%s\\n%s\\n' "$$" "$START" "$DOMAIN" "$MACHINE" > "$STAGED" || exit 73
 if [ "$PLATFORM" = Linux ]; then LINK_OPTION=-T; else LINK_OPTION=-h; fi
 ln "$LINK_OPTION" "$STAGED" "$LOCK/owner" 2>/dev/null && [ "$STAGED" -ef "$LOCK/owner" ] || exit 73
 rm -f "$STAGED" || exit 73
