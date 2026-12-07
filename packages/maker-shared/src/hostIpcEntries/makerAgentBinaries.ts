@@ -7,7 +7,58 @@
 
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
-const PI_KERNEL_STATE: HostIpcSchema = { type: 'json' };
+const text = { type: 'string' } as const;
+const number = { type: 'number' } as const;
+const flag = { type: 'boolean' } as const;
+const source = { ...text, enum: ['official', 'upstream'] } as const;
+const releaseCheck: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    release: {
+      type: 'object', nullable: true,
+      properties: {
+        version: text,
+        size: { ...number, optional: true },
+        publishedAt: { ...text, optional: true },
+        releaseUrl: { ...text, optional: true },
+      },
+    },
+    checkedAt: { ...number, nullable: true },
+    error: flag,
+  },
+};
+const PI_KERNEL_STATE: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    currentVersion: { ...text, nullable: true },
+    selectedVersion: { ...text, optional: true },
+    nextVersion: { ...text, optional: true },
+    error: { ...text, enum: ['selection-invalid'], optional: true },
+    restartRequired: flag,
+    official: releaseCheck,
+    upstream: releaseCheck,
+    operation: {
+      type: 'object', nullable: true,
+      properties: {
+        source,
+        phase: { ...text, enum: ['lookup', 'download', 'verify', 'activate'] },
+        download: {
+          type: 'object', optional: true,
+          properties: {
+            phase: { ...text, enum: ['preparing', 'queued', 'downloading', 'retrying', 'verifying', 'installing', 'paused', 'completed', 'failed', 'cancelled'] },
+            loaded: number,
+            total: { ...number, nullable: true },
+            percent: { ...number, nullable: true },
+            speedBps: number,
+            etaSeconds: { ...number, nullable: true },
+            attempt: { ...number, optional: true },
+            retryReason: { ...text, enum: ['slow', 'network', 'timeout', 'server'], optional: true },
+          },
+        },
+      },
+    },
+  },
+};
 
 export const MAKER_AGENT_BINARIES_IPC: readonly HostIpcEntry[] = [
   {
@@ -20,7 +71,7 @@ export const MAKER_AGENT_BINARIES_IPC: readonly HostIpcEntry[] = [
       {
         type: 'object',
         properties: {
-          source: { type: 'string', enum: ['official', 'upstream'] },
+          source,
           version: { type: 'string', nonBlank: true, maxLength: 32 },
         },
       },

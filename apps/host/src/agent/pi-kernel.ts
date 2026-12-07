@@ -8,6 +8,7 @@ import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWrite
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { probeBinaryVersion } from '../../../desktop/src/main/agent-binaries/binary-version-probe.js';
 import { publishRenameRetryDelay } from '../../../desktop/src/main/agent-binaries/pi-publish-rename.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import { PiKernelError, VERSION } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
 import { PiKernelManagerCore, type PiKernelManagerDeps, type PiKernelRelease, type PiKernelStagedInstall } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager-core.js';
 import type { PiKernelSource, PiKernelState } from '../../../desktop/src/shared/piKernel.js';
@@ -21,6 +22,7 @@ import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-li
 
 type HostRelease = PiKernelRelease & { sha256: string; url: string; format: 'tar.gz' | 'zip'; executable: string };
 type HostPiKernelDeps = Omit<PiKernelManagerDeps, 'root' | 'activate'>;
+const log = createLogger('host-pi-kernel');
 
 /** Host uses the same Electron-free manager core as Desktop. */
 export { PiKernelManagerCore as HostPiKernelManager };
@@ -73,7 +75,26 @@ async function installHostPiBinaryRelease(
   const destination = path.join(root, `${release.version}-${randomUUID()}`);
   let published = false;
   const discard = async () => {
-    await fs.rm(stage, { recursive: true, force: true });
+    await fs.rm(stage, { recursive: true, force: true, maxRetries: platform === 'win32' ? 3 : 0 });
+  };
+  const rollBack = async (distribution: string) => {
+    const marker = path.join(destination, '.verified');
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fsSync.rmSync(marker, { force: true });
+        break;
+      } catch (error) {
+        try {
+          fsSync.renameSync(destination, distribution);
+          return;
+        } catch {
+          const delay = publishRenameRetryDelay(platform, attempt, error);
+          if (delay === null) throw error;
+          await timers.setTimeout(delay);
+        }
+      }
+    }
+    await fs.rm(destination, { recursive: true, force: true, maxRetries: platform === 'win32' ? 3 : 0 });
   };
   try {
     const archive = path.join(stage, `release.${release.format}`);
@@ -127,9 +148,7 @@ async function installHostPiBinaryRelease(
           } catch (error) {
             if (published) {
               // The selection write failed after the rename: hide the directory again at once.
-              fsSync.rmSync(path.join(destination, '.verified'), { force: true });
-              fsSync.rmSync(destination, { recursive: true, force: true });
-              published = false;
+              await rollBack(distribution).catch(() => log.warn('Could not finish rolling back a Pi install'));
               throw error;
             }
             const delay = publishRenameRetryDelay(platform, attempt, error);
@@ -142,7 +161,7 @@ async function installHostPiBinaryRelease(
       discard,
     } satisfies PiKernelStagedInstall;
   } catch (error) {
-    await discard();
+    await discard().catch(() => log.warn('Could not remove Pi install staging files'));
     throw error;
   }
 }

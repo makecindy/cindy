@@ -33,6 +33,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import timers from 'node:timers/promises';
 
 import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -48,12 +49,19 @@ import { agentBinariesIpcBindings } from './agent-binaries.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostPiKernelManager } from '../agent/pi-kernel.ts';
 import { findPreferredLocalBinary } from '../../../desktop/src/main/agent-binaries/local-version-selection.ts';
+import type { PiKernelState } from '../../../desktop/src/shared/piKernel.js';
 
 const JSZip = createRequire(new URL('../../../desktop/package.json', import.meta.url))('jszip');
 
 const INSTANCE = 'batch4g5b-fixture';
 const TOKEN = 'batch4g5b-loopback-token';
 const ENTRIES = HOST_IPC_FAMILIES['maker-agent-binaries'];
+const EXECUTABLE = process.platform === 'win32' ? 'pi.exe' : 'pi';
+const piState = (version = '1.2.3'): PiKernelState => ({
+  currentVersion: version, restartRequired: false, operation: null,
+  official: { release: null, checkedAt: null, error: false },
+  upstream: { release: null, checkedAt: null, error: false },
+});
 
 async function listen(t: TestContext, server: ReturnType<typeof createHostServer>) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -142,16 +150,16 @@ type RealInstall = Awaited<ReturnType<typeof realInstall>>;
 
 function fakeManager() {
   const calls: { state: number; check: number; install: unknown[]; published: number } = { state: 0, check: 0, install: [], published: 0 };
-  const state = { version: '1.2.3', installed: true };
+  const state = piState();
   return {
     calls,
     state: async () => { calls.state += 1; return state; },
-    check: async () => { calls.check += 1; return { ...state, checked: true }; },
+    check: async () => { calls.check += 1; return { ...state, upstream: { ...state.upstream, checkedAt: 123 } }; },
     install: async (input: { version: string }, beforePublish?: () => void) => {
       calls.install.push(input);
       beforePublish?.();
       calls.published += 1;
-      return { ...state, version: input.version };
+      return input.version;
     },
   };
 }
@@ -159,13 +167,13 @@ function fakeManager() {
 test('Pi kernel state reads through state or check and rejects bad inputs', { timeout: 10000 }, async t => {
   const manager = fakeManager();
   const h = await fixture(t, { manager });
-  assert.deepEqual(await h.invoke('maker:agent:pi-kernel-state'), { version: '1.2.3', installed: true });
+  assert.deepEqual(await h.invoke('maker:agent:pi-kernel-state'), piState());
   assert.equal(manager.calls.state, 1);
-  assert.deepEqual(await h.invoke('maker:agent:pi-kernel-state', [true]), { version: '1.2.3', installed: true, checked: true });
+  assert.deepEqual(await h.invoke('maker:agent:pi-kernel-state', [true]), { ...piState(), upstream: { ...piState().upstream, checkedAt: 123 } });
   assert.equal(manager.calls.check, 1);
   await assert.rejects(h.invoke('maker:agent:pi-kernel-state', ['yes']), { code: 'INVALID_PARAMS' });
   h.hold(true);
-  assert.deepEqual(await h.invoke('maker:agent:pi-kernel-state'), { version: '1.2.3', installed: true });
+  assert.deepEqual(await h.invoke('maker:agent:pi-kernel-state'), piState());
   h.assertNoMismatch();
 });
 
@@ -173,6 +181,16 @@ test('Pi kernel state refuses while no manager is ready', { timeout: 10000 }, as
   const h = await fixture(t, { manager: null });
   await assert.rejects(h.invoke('maker:agent:pi-kernel-state'), { code: 'PRECONDITION_FAILED' });
   h.assertNoMismatch();
+});
+
+test('Pi kernel route detects missing fields and unexpected paths in results', { timeout: 10000 }, async t => {
+  const { restartRequired, ...partial } = piState();
+  let state: unknown = partial;
+  const h = await fixture(t, { manager: { ...fakeManager(), state: async () => state } });
+  await h.invoke('maker:agent:pi-kernel-state');
+  state = { ...partial, restartRequired, binaryPath: '/fixture/pi' };
+  await assert.rejects(h.invoke('maker:agent:pi-kernel-install', [{ source: 'official', version: '1.2.3' }]), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(h.events.map(event => event.outcome), ['result_mismatch', 'result_mismatch']);
 });
 
 test('Pi kernel install validates the target and never starts during a hold', { timeout: 10000 }, async t => {
@@ -190,7 +208,7 @@ test('Pi kernel install validates the target and never starts during a hold', { 
   h.hold(false);
 
   assert.deepEqual(await h.invoke('maker:agent:pi-kernel-install', [{ source: 'official', version: '1.2.3' }]),
-    { version: '1.2.3', installed: true });
+    piState());
   assert.equal(manager.calls.published, 1);
   h.assertNoMismatch();
 });
@@ -201,15 +219,15 @@ test('Pi kernel install refuses to publish when a hold starts during the downloa
   const calls: unknown[] = [];
   let published = 0;
   const manager = {
-    state: async () => ({ installed: true }),
-    check: async () => ({ installed: true }),
+    state: async () => piState(),
+    check: async () => piState(),
     install: async (input: { version: string }, beforePublish?: () => void) => {
       calls.push(input);
       started.resolve();
       await release.promise;
       beforePublish?.();
       published += 1;
-      return { installed: true, version: input.version };
+      return input.version;
     },
   };
   const h = await fixture(t, { manager });
@@ -229,14 +247,14 @@ test('Pi kernel install refuses a publish that waited out a whole hold cycle', {
   const release = Promise.withResolvers<void>();
   let published = 0;
   const manager = {
-    state: async () => ({ installed: true }),
-    check: async () => ({ installed: true }),
+    state: async () => piState(),
+    check: async () => piState(),
     install: async (input: { version: string }, beforePublish?: () => void) => {
       started.resolve();
       await release.promise;
       beforePublish?.();
       published += 1;
-      return { installed: true, version: input.version };
+      return input.version;
     },
   };
   const h = await fixture(t, { manager });
@@ -258,15 +276,15 @@ test('Pi kernel install drops a mid-install owner switch with owner_scope_change
   const calls: unknown[] = [];
   let published = 0;
   const manager = {
-    state: async () => ({ installed: true }),
-    check: async () => ({ installed: true }),
+    state: async () => piState(),
+    check: async () => piState(),
     install: async (input: { version: string }, beforePublish?: () => void) => {
       calls.push(input);
       started.resolve();
       await release.promise;
       beforePublish?.();
       published += 1;
-      return { installed: true, version: input.version };
+      return input.version;
     },
   };
   const h = await fixture(t, { manager });
@@ -288,12 +306,12 @@ test('Pi kernel install drops a mid-install owner switch with owner_scope_change
 test('an owner switch after the publish guard still refuses the delivered state', { timeout: 10000 }, async t => {
   let h: Awaited<ReturnType<typeof fixture>>;
   const manager = {
-    state: async () => ({ installed: true }),
-    check: async () => ({ installed: true }),
+    state: async () => piState(),
+    check: async () => piState(),
     install: async (input: { version: string }, beforePublish?: () => void) => {
       beforePublish?.();
       h.setOwner('owner-b');
-      return { installed: true, version: input.version };
+      return input.version;
     },
   };
   h = await fixture(t, { manager });
@@ -322,15 +340,17 @@ test('a stale binding context is refused before any manager call', { timeout: 10
  * in-process), archive extraction, install lock, staging and publish. The version probe reads
  * the file, so nothing is executed.
  */
-async function realInstall(t: TestContext, { fetchHook = async () => {}, probeHook = async () => {}, current }: {
+async function realInstall(t: TestContext, { fetchHook = async () => {}, probeHook = async () => {}, current, writeSelection, platform }: {
   fetchHook?: () => Promise<void>;
   probeHook?: (binary: string, signal?: AbortSignal) => Promise<void>;
   current?: () => string | undefined;
+  writeSelection?: (file: string, data: string) => void;
+  platform?: NodeJS.Platform;
 } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4g5b-pi-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const zip = new JSZip();
-  zip.file('pi/pi', '1.2.3');
+  zip.file(`pi/${EXECUTABLE}`, '1.2.3');
   const bytes = await zip.generateAsync({ type: 'nodebuffer' });
   const probe = async (binary: string, signal?: AbortSignal) => { await probeHook(binary, signal); return fs.promises.readFile(binary, 'utf8'); };
   let requests = 0;
@@ -338,14 +358,14 @@ async function realInstall(t: TestContext, { fetchHook = async () => {}, probeHo
   t.mock.method(hostOutbound, 'outboundFetch', async () => { requests += 1; await fetchHook(); return new Response(bytes); });
   const manager = createHostPiKernelManager(base, {
     probe,
-    ...(current ? { current } : {}),
-    lookup: async () => (lookups += 1, { version: '1.2.3', url: 'https://127.0.0.1/pi.zip', format: 'zip', executable: 'pi',
+    current, writeSelection, platform,
+    lookup: async () => (lookups += 1, { version: '1.2.3', url: 'https://127.0.0.1/pi.zip', format: 'zip', executable: EXECUTABLE,
       sha256: createHash('sha256').update(bytes).digest('hex') }),
   });
   const root = path.join(base, 'pi');
   const h = await fixture(t, { manager });
   // What a starting runtime would pick without a selection (harness-binary.ts).
-  const selectable = async () => (await findPreferredLocalBinary(() => root, 'pi', undefined, probe))?.version ?? null;
+  const selectable = async () => (await findPreferredLocalBinary(() => root, EXECUTABLE, undefined, probe))?.version ?? null;
   const versionDirs = () => (fs.existsSync(root) ? fs.readdirSync(root) : []).filter(name => /^\d+\.\d+\.\d+-/.test(name));
   const staging = () => fs.readdirSync(base).filter(name => name.startsWith('.pi-update-'));
   return {
@@ -509,10 +529,85 @@ function selectInPlace(f: RealInstall, recorded: string, runs: string, { verifie
   const selection = { schema: 1, source: 'upstream', version: recorded, directory: `${recorded}-${randomUUID()}` };
   const directory = path.join(f.root, selection.directory);
   fs.mkdirSync(directory, { recursive: true });
-  fs.writeFileSync(path.join(directory, 'pi'), runs, { mode: 0o755 });
+  fs.writeFileSync(path.join(directory, EXECUTABLE), runs, { mode: 0o755 });
   if (verified) fs.writeFileSync(path.join(directory, '.verified'), '');
   fs.writeFileSync(path.join(f.root, 'selected.json'), JSON.stringify(selection));
 }
+
+test('a Host state read that overlaps a completed install reports the newly saved version', { timeout: 10000 }, async t => {
+  const probing = Promise.withResolvers<void>();
+  const finishProbe = Promise.withResolvers<void>();
+  const downloading = Promise.withResolvers<void>();
+  const finishDownload = Promise.withResolvers<void>();
+  const f = await realInstall(t, {
+    fetchHook: async () => { downloading.resolve(); await finishDownload.promise; },
+    probeHook: async binary => {
+      if (!path.basename(path.dirname(binary)).startsWith('1.2.1-')) return;
+      probing.resolve();
+      await finishProbe.promise;
+    },
+  });
+  selectInPlace(f, '1.2.1', '1.2.1');
+  const installation = f.h.invoke('maker:agent:pi-kernel-install', [{ source: 'official', version: '1.2.3' }]);
+  await downloading.promise;
+  const read = f.h.invoke('maker:agent:pi-kernel-state');
+  try {
+    await probing.promise;
+    finishDownload.resolve();
+    await installation;
+  } finally {
+    finishDownload.resolve();
+    finishProbe.resolve();
+  }
+  const state = await read;
+  assert.equal(state.operation, null);
+  assert.equal(state.selectedVersion, '1.2.3');
+  assert.equal(state.nextVersion, '1.2.3');
+  assert.equal(state.restartRequired, true);
+  f.h.assertNoMismatch();
+});
+
+test('a published Pi kernel stays successful when temporary files cannot be discarded', { timeout: 10000 }, async t => {
+  const f = await realInstall(t);
+  const rm = fs.promises.rm.bind(fs.promises);
+  let discardAttempts = 0;
+  t.mock.method(fs.promises, 'rm', async (file: fs.PathLike, options?: fs.RmOptions) => {
+    if (path.dirname(String(file)) === f.base && path.basename(String(file)).startsWith('.pi-update-')) {
+      discardAttempts += 1;
+      throw Object.assign(new Error('staging files busy'), { code: 'EBUSY' });
+    }
+    await rm(file, options);
+  });
+  const state = await f.install();
+  assert.equal(discardAttempts, 1);
+  assert.equal(state.selectedVersion, '1.2.3');
+  assert.equal(state.restartRequired, true);
+  assert.equal(state.operation, null);
+  f.h.assertNoMismatch();
+});
+
+test('a failed Pi selection rolls back even when Windows is holding the new install', { timeout: 10000 }, async t => {
+  const failure = new Error('selection write failed');
+  const f = await realInstall(t, { platform: 'win32', writeSelection: () => { throw failure; } });
+  const rm = fs.rmSync.bind(fs);
+  const rename = fs.renameSync.bind(fs);
+  let blocked = true;
+  t.mock.method(fs, 'rmSync', (file: fs.PathLike, options?: fs.RmOptions) => {
+    if (blocked && path.basename(String(file)) === '.verified') throw Object.assign(new Error('marker busy'), { code: 'EPERM' });
+    rm(file, options);
+  });
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (blocked && path.dirname(String(from)) === f.root) throw Object.assign(new Error('directory busy'), { code: 'EBUSY' });
+    rename(from, to);
+  });
+  const waits: number[] = [];
+  t.mock.method(timers, 'setTimeout', async (delay: number) => { waits.push(delay); blocked = false; });
+  await assert.rejects(f.manager.install({ source: 'official', version: '1.2.3' }), error => error === failure);
+  assert.deepEqual(waits, [250]);
+  assert.equal(await f.selectable(), null);
+  assert.deepEqual(f.versionDirs(), []);
+  assert.deepEqual(f.staging(), []);
+});
 
 for (const running of [false, true]) {
   test(`after a native in-place update, an upstream update to an older version is refused before any download${running ? ' while an older kernel keeps running' : ''}`, { timeout: 20000 }, async t => {

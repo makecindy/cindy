@@ -2,9 +2,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { PiKernelSource, PiKernelState, PiKernelRelease as PiKernelReleaseInfo, PiKernelInstallRequest } from '../../shared/piKernel.js';
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
+import { createLogger } from '../logger.js';
 import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { isBinaryVersionNotOlder } from './binary-version-probe.js';
 import { PiKernelError, readPiKernelSelection, resolveSelectedPiBinary, type Selection } from './pi-kernel-selection.js';
+
+const log = createLogger('pi-kernel-manager');
 
 export interface PiKernelRelease extends PiKernelReleaseInfo {
   sha256: string;
@@ -55,6 +58,7 @@ function project(release: PiKernelRelease): PiKernelReleaseInfo {
 /** Electron-free Pi kernel manager shared by Desktop and Node Host. */
 export class PiKernelManagerCore {
   private operation: PiKernelState['operation'] = null;
+  private completedInstalls = 0;
   private restartRequired = false;
   private checks: Pick<PiKernelState, 'official' | 'upstream'> = {
     official: { release: null, checkedAt: null, error: false },
@@ -72,6 +76,14 @@ export class PiKernelManagerCore {
   }
 
   async state(): Promise<PiKernelState> {
+    for (;;) {
+      const completedInstalls = this.completedInstalls;
+      const state = await this.readState();
+      if (completedInstalls === this.completedInstalls) return state;
+    }
+  }
+
+  private async readState(): Promise<PiKernelState> {
     // One probe per executable per read: the running kernel is usually the selected one.
     const probes = new Map<string, Promise<string | null>>();
     const probe = (binary: string, signal?: AbortSignal) => {
@@ -215,7 +227,7 @@ export class PiKernelManagerCore {
               this.deps.writeSelection(this.selectionFile(), JSON.stringify(selectionFor(installed.binaryPath)));
             });
           } finally {
-            await installed.discard();
+            await installed.discard().catch(() => log.warn('Could not remove Pi install staging files'));
           }
           this.restartRequired ||= this.deps.restartRequired?.(this.deps.current()) ?? true;
           this.deps.activate?.(installed.binaryPath);
@@ -243,6 +255,9 @@ export class PiKernelManagerCore {
           }
         }
       });
-    } finally { this.operation = null; }
+    } finally {
+      this.completedInstalls += 1;
+      this.operation = null;
+    }
   }
 }
