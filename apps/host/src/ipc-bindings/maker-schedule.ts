@@ -53,8 +53,9 @@ const SCHEDULE_FIELDS = {
   expireAt: 'optional', scheduleRevision: 'optional',
   scriptConfig: 'optional', prTrigger: 'optional', preRunHook: 'optional',
   webhookTrigger: 'optional', preRunPlugin: 'optional',
-  lifecycle: 'optional', residentConfig: 'optional',
+  lifecycle: 'optional', residentConfig: 'optional', residentExecutor: 'optional',
 } as const;
+const RESIDENT_EXECUTOR_FIELDS = { state: 'required', startedAt: 'optional', restartCount: 'optional' } as const;
 
 const NOTIFY_FIELDS = { desktop: 'required', feishu: 'required', wecomGroup: 'optional' } as const;
 
@@ -107,10 +108,10 @@ const GROUP_SCHEDULE_FIELDS = { ...SCHEDULE_FIELDS, groupDelivery: 'optional' } 
 const GROUP_RUN_FIELDS = { ...RUN_FIELDS, groupNeedsConfirmation: 'optional' } as const;
 
 export const MAKER_SCHEDULE_RESULT_FIELDS = {
-  'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:get-runtime-state': {
     result: RUNTIME_FIELDS,
     'result.inFlightRuns[]': INFLIGHT_RUN_FIELDS,
@@ -124,8 +125,8 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
     'result[]': { id: 'required', name: 'required', assistantEnabled: 'required', eligibleBuddies: 'required' },
     'result[].eligibleBuddies[]': { botId: 'required', name: 'required' },
   },
-  'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
-  'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
+  'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS, 'result[].residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS, 'result[].residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:list-runs': { 'result[]': RUN_FIELDS },
   'maker:schedule:list-runs:v2': { 'result[]': GROUP_RUN_FIELDS },
   'maker:schedule:list-sidebar-index-runs': {

@@ -32,6 +32,20 @@ export function residentStatusSnapshot(
     : { ...UNKNOWN_RESIDENT_EXECUTOR };
 }
 
+/** 远程资源只带状态、开始时间与重启次数；没有监督器时返回 null（字段省略）。 */
+export function residentExecutorForRemote(
+  scheduleId: string,
+  supervisor: ResidentSupervisor | null = current,
+): { state: ResidentExecutorStatus['state']; startedAt?: number; restartCount?: number } | null {
+  if (!supervisor) return null;
+  const status = projectResidentExecutorStatus(supervisor.statusFor(scheduleId));
+  return {
+    state: status.state,
+    ...(status.startedAt !== null ? { startedAt: status.startedAt } : {}),
+    restartCount: status.restartCount,
+  };
+}
+
 /** 日志尾部；没有执行体时给空列表，界面据此显示空态。 */
 export function residentLogSnapshot(
   scheduleId: string,

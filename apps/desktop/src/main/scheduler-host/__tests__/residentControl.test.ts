@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  residentExecutorForRemote,
   residentLogSnapshot,
   residentStatusSnapshot,
   setResidentSupervisorForIpc,
@@ -51,5 +52,19 @@ describe('resident IPC snapshots', () => {
       lines: ['boom'],
       restartMarkers: [],
     });
+  });
+
+  it('sends only state, uptime, and restart count to remote controllers', () => {
+    expect(residentExecutorForRemote('s1', null)).toBeNull();
+    expect(residentExecutorForRemote('s1', fakeSupervisor({
+      statusFor: () => ({
+        state: 'ready',
+        startedAt: 1_700_000_000_000,
+        restartCount: 3,
+        memoryMb: 42,
+        lastError: 'ignored',
+        pid: 1234,
+      }),
+    }))).toEqual({ state: 'running', startedAt: 1_700_000_000_000, restartCount: 3 });
   });
 });

@@ -423,6 +423,49 @@ export function createInitialAutomationFormState(schedule?: RemoteSchedule | nul
   };
 }
 
+export interface AutomationExecutorView {
+  /** false = 这条自动化来自不支持查看执行体的旧电脑；状态名显示「不支持查看」。 */
+  supported: boolean;
+  state: import('@cindy/maker-shared/resident-executor').ResidentExecutorState;
+  startedAt?: number;
+  restartCount: number;
+}
+
+/** 仅持续运行自动化有执行体；旧宿主省略字段时 supported=false，不猜测。 */
+export function deriveAutomationExecutor(
+  schedule: Pick<RemoteSchedule, 'lifecycle' | 'residentExecutor'>,
+): AutomationExecutorView | null {
+  if (schedule.lifecycle !== 'resident') return null;
+  const executor = schedule.residentExecutor;
+  if (!executor) {
+    return { supported: false, state: 'unknown', restartCount: 0 };
+  }
+  return {
+    supported: true,
+    state: executor.state,
+    ...(typeof executor.startedAt === 'number' ? { startedAt: executor.startedAt } : {}),
+    restartCount: typeof executor.restartCount === 'number' ? executor.restartCount : 0,
+  };
+}
+
+/** 执行体已运行时长；用手机的时长文案，未开始计时返回 null。 */
+export function formatExecutorUptime(
+  startedAt: number | undefined,
+  now: number,
+  t: (key: string, options?: { count?: number }) => string,
+): string | null {
+  if (typeof startedAt !== 'number' || startedAt <= 0) return null;
+  const minutes = Math.max(1, Math.floor((now - startedAt) / 60_000));
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours > 0) {
+    return rest > 0
+      ? `${t('automations.presentation.duration.hours', { count: hours })} ${t('automations.presentation.duration.minutes', { count: rest })}`
+      : t('automations.presentation.duration.hours', { count: hours });
+  }
+  return t('automations.presentation.duration.minutes', { count: minutes });
+}
+
 export function automationStatusTone(
   status: RemoteScheduleStatus,
   running: boolean,

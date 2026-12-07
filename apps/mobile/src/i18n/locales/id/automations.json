@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} jam"
   },
   "presentation": {
+    "executor": {
+      "title": "Eksekutor",
+      "unsupported": "Komputer ini tidak dapat menampilkan status eksekutor",
+      "restarts": "{{count}} kali mulai ulang",
+      "states": {
+        "starting": "Memulai",
+        "running": "Berjalan",
+        "restarting": "Memulai ulang",
+        "unresponsive": "Tidak merespons",
+        "circuit_open": "Berhenti setelah gagal",
+        "ended": "Selesai",
+        "stopping": "Menghentikan",
+        "stopped": "Berhenti",
+        "unknown": "Tidak diketahui"
+      }
+    },
     "delete": {
       "noSessions": "Tidak ada Tugas yang dibuat oleh Otomasi ini.",
       "sessions": "Otomasi ini membuat {{count}} Tugas. Tugas yang ada akan tetap disimpan.",

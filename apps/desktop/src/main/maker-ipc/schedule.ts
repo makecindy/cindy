@@ -93,6 +93,7 @@ import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
 import { projectResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
 import {
+  residentExecutorForRemote,
   residentLogSnapshot,
   residentStatusSnapshot,
   residentSupervisorForIpc,
@@ -471,7 +472,22 @@ export function registerScheduleHandlers(
           throw error;
         }
       }
-      return run();
+      const result = await run();
+      // 控制端（手机）在列表/详情里看到执行体状态；桌面窗口走专用查询，不改本地契约。
+      if (
+        isDeviceLinkInvoke() &&
+        (channel === MAKER_INVOKE.SCHEDULE_LIST || channel === MAKER_INVOKE.SCHEDULE_GET)
+      ) {
+        const attach = (row: unknown): unknown => {
+          if (!row || typeof row !== 'object') return row;
+          const record = row as { id?: unknown; lifecycle?: unknown };
+          if (record.lifecycle !== 'resident' || typeof record.id !== 'string') return row;
+          const residentExecutor = residentExecutorForRemote(record.id);
+          return residentExecutor ? { ...record, residentExecutor } : row;
+        };
+        return Array.isArray(result) ? result.map(attach) : attach(result);
+      }
+      return result;
     });
   }
 

@@ -23,6 +23,10 @@
 
 - `autoResumePending` 和 `autoResumeInfo` 可带 `recoveryAction`（`retry`、`retry-source`、`switch-source`）。旧控制端忽略该字段，新控制端在字段缺省或未知时沿用原提示。引擎继续用非终止 `maker:event` 错误的 `willRetry` 和可选的 `retryAttempt/maxRetries`。仅用于展示的 `retryProgressOnly` 不消耗渠道外层预算。自建中转经原通道透传。
 
+## 自动化执行体状态
+
+- `maker:schedule:list` 与 `maker:schedule:get` 追加可选的 `lifecycle` 与 `residentExecutor`，旧宿主省略字段、旧控制端忽略字段；新控制端对缺失字段显示不支持查看，不推断运行中。详见[自动化执行体状态](protocol-compatibility/resident-automation-executor.md)。
+
 ## 暂停队列恢复
 
 - `maker:input:resume` 沿用原通道，追加可选的 `options.resumeExecution`。Desktop 仅在显式传 `true` 且不属于共享任务协作者时解除任务暂停；Node Host 保留无参数的旧行为，传 `false` 时只恢复队列，不释放任务暂停或延迟交互。
