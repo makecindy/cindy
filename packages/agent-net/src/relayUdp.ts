@@ -80,6 +80,9 @@ export interface SendCounters {
   peers?: ReadonlyMap<number, { retransmitted: number; sent: number; acknowledgedBytes: number }>;
 }
 
+type RelayRttSample = { ms: number; ackedAt: number };
+type RelayRttMeasurement = { at: number; sampleAtSend: RelayRttSample | null };
+
 export interface RelayUdpOptions {
   sendUdp(to: Address, datagram: Uint8Array): void;
   /** 中继的 UDP 地址，`host:port`。 */
@@ -155,9 +158,9 @@ export class RelayUdpPath {
   /** 中继最近一次确认里给的地址凭证。 */
   private cookie: Uint8Array | null = null;
   /** 发出了、还没确认的登记：计数器 → 发出时刻与带的凭证。确认一个就删掉它和更早的，所以重放的确认找不到登记，不算数。 */
-  private readonly pending = new Map<bigint, { at: number; cookie: Uint8Array | null }>();
+  private readonly pending = new Map<bigint, RelayRttMeasurement & { cookie: Uint8Array | null }>();
   /** 发出了、还没确认的满尺寸探测：计数器 → 发出时刻。 */
-  private readonly pendingProbes = new Map<bigint, number>();
+  private readonly pendingProbes = new Map<bigint, RelayRttMeasurement>();
   private ackedAt = Number.NEGATIVE_INFINITY;
   /** 最近一次收到中继合法 UDP 回包（登记确认、探测确认或验签通过的下行包）的单调时刻，供传输层识别套接字黑洞。 */
   private lastVerifiedAt = Number.NEGATIVE_INFINITY;
@@ -168,8 +171,7 @@ export class RelayUdpPath {
   private probeAckedAt = Number.NEGATIVE_INFINITY;
   private probeTiming: { startedAt: number; retryMs: number; timeoutMs: number } | null = null;
   private probeLastSentAt = Number.NEGATIVE_INFINITY;
-  /** 最近一次被认下的登记或探测从发出到确认的毫秒数；换会话、换中继地址后清空。 */
-  private rtt: number | null = null;
+  private rttSample: RelayRttSample | null = null;
   /** 上次确认之后发出的第一次登记的时刻；全部确认了就是 null。 */
   private unackedSince: number | null = null;
   private registeredAt = Number.NEGATIVE_INFINITY;
@@ -261,7 +263,7 @@ export class RelayUdpPath {
     this.pendingProbes.clear();
     this.pending.clear();
     this.ackedAt = Number.NEGATIVE_INFINITY;
-    this.rtt = null;
+    this.rttSample = null;
     this.unackedSince = null;
     this.registeredAt = Number.NEGATIVE_INFINITY;
     this.cookie = null;
@@ -293,13 +295,20 @@ export class RelayUdpPath {
   }
 
   /**
-   * 经 UDP 到中继的往返毫秒数：最近一次登记或探测到它的确认。UDP 不通时为 null。
+   * 经 UDP 到中继的有效往返毫秒数，UDP 不通时为 null。
    * 远程连接页在中转走 UDP 时显示它，而不是 WebSocket 心跳的往返（2026-11-18 用户要求：走 UDP 就显示 UDP 的延迟）。
    */
-  get rttMs(): number | null { return this.up ? this.rtt : null; }
+  get rttMs(): number | null { return this.up ? this.recentRttMs : null; }
 
   get recentRttMs(): number | null {
-    return performance.now() - Math.max(this.ackedAt, this.probeAckedAt) < ACK_FRESH_MS ? this.rtt : null;
+    const sample = this.rttSample;
+    return sample && this.credentials === this.options.credentials() && performance.now() - sample.ackedAt < ACK_FRESH_MS ? sample.ms : null;
+  }
+
+  private recordRtt(sent: RelayRttMeasurement, now: number): void {
+    const ms = Math.round(now - sent.at);
+    if (this.rttSample && sent.sampleAtSend !== this.rttSample && ms > this.rttSample.ms) return;
+    this.rttSample = { ms, ackedAt: now };
   }
 
   /** 走 UDP 发出去了返回 true；否则调用方改走 WebSocket。 */
@@ -360,7 +369,7 @@ export class RelayUdpPath {
     }
     this.ackedAt = now;
     this.lastVerifiedAt = now;
-    this.rtt = Math.round(now - sent.at);
+    this.recordRtt(sent, now);
     this.unackedSince = oldest;
     this.cookie = cookie;
     this.provenAddress = proven;
@@ -383,14 +392,14 @@ export class RelayUdpPath {
   private acknowledgeProbe(counter: bigint): void {
     const now = performance.now();
     const timing = this.probeTiming;
-    const sentAt = this.pendingProbes.get(counter);
-    if (!timing || sentAt === undefined || now - timing.startedAt >= timing.timeoutMs) return;
+    const sent = this.pendingProbes.get(counter);
+    if (!timing || !sent || now - timing.startedAt >= timing.timeoutMs) return;
     const wasUp = this.up;
     this.pendingProbes.clear();
     this.probeTiming = null;
     this.probeAckedAt = now;
     this.lastVerifiedAt = now;
-    this.rtt = Math.round(now - sentAt);
+    this.recordRtt(sent, now);
     this.probeVerified = true;
     this.suspendedUntil = Number.NEGATIVE_INFINITY;
     // 单次探针通过只放行试跑，不立刻清零退避档位（参考 #16078 稳定窗口模式）：
@@ -417,7 +426,7 @@ export class RelayUdpPath {
     if (!this.server || !this.credentials) return;
     this.probeLastSentAt = now;
     this.probeCounter += 1n;
-    this.pendingProbes.set(this.probeCounter, now);
+    this.pendingProbes.set(this.probeCounter, { at: now, sampleAtSend: this.rttSample });
     if (this.pendingProbes.size > MAX_PENDING_REGISTRATIONS) this.pendingProbes.delete(this.pendingProbes.keys().next().value!);
     this.options.sendUdp(this.server, encodeUdpProbe(this.credentials, this.probeCounter));
   }
@@ -484,7 +493,7 @@ export class RelayUdpPath {
     this.pendingProbes.clear();
     this.pending.clear();
     this.ackedAt = Number.NEGATIVE_INFINITY;
-    this.rtt = null;
+    this.rttSample = null;
     this.unackedSince = null;
     this.registeredAt = Number.NEGATIVE_INFINITY;
   }
@@ -578,7 +587,7 @@ export class RelayUdpPath {
     if (highRetransmit && !anotherPeerHealthy) {
       // 任何高重传劣化窗口都必须立刻清零健康恢复累计，且不得落入下方健康推进分支误将退避重置回最小档。
       this.clearHealthyProgress();
-      const highRtt = this.rtt !== null && this.rtt >= HIGH_RTT_MS;
+      const highRtt = (this.recentRttMs ?? 0) >= HIGH_RTT_MS;
       if (acked === 0 && !highRtt) {
         this.reportAnomaly('unacked-sends', now);
         return;
@@ -670,7 +679,7 @@ export class RelayUdpPath {
     this.registeredAt = now;
     this.unackedSince ??= now;
     this.counter += 1n;
-    this.pending.set(this.counter, { at: now, cookie: this.cookie });
+    this.pending.set(this.counter, { at: now, cookie: this.cookie, sampleAtSend: this.rttSample });
     if (this.pending.size > MAX_PENDING_REGISTRATIONS) this.pending.delete(this.pending.keys().next().value!);
     this.options.sendUdp(this.server, encodeUdpRegister(this.credentials, this.counter, receiving, this.cookie));
   }

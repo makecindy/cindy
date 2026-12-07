@@ -1263,7 +1263,8 @@ it('keeps the probe retry and deadline fixed when a faster registration ACK arri
   expect(path.recentRttMs).toBeGreaterThanOrEqual(1_000);
 
   path.intercept(encodeUdpRegisterAck(credentials, fast.counter, true, COOKIE));
-  expect(path.recentRttMs).toBeLessThan(500);
+  const fastRtt = path.recentRttMs;
+  expect(fastRtt).toBeLessThan(500);
   vi.advanceTimersByTime(2_100);
   expect(probes()).toHaveLength(1);
   vi.advanceTimersByTime(1_100);
@@ -1273,8 +1274,40 @@ it('keeps the probe retry and deadline fixed when a faster registration ACK arri
   const probe = probes()[0]!;
   path.intercept(encodeUdpProbeAck(credentials, probe.counter, probe.size));
   expect(path.up).toBe(true);
+  expect(path.rttMs).toBe(fastRtt);
+  expect(path.recentRttMs).toBe(fastRtt);
   path.networkChanged();
   expect(path.recentRttMs).toBeNull();
+});
+
+it('keeps the newer probe RTT when an older registration ACK arrives after it', async () => {
+  fakeTimers();
+  const credentials: UdpRelayCredentials = { session: new Uint8Array(8).fill(41), key: new Uint8Array(32).fill(42), probe: true };
+  const { path, sent, registrations } = open(credentials);
+
+  await vi.waitFor(() => expect(registrations()).toHaveLength(1));
+  vi.advanceTimersByTime(2_100);
+  const first = registrations()[0]!;
+  const pending = registrations().at(-1)!;
+  expect(pending.counter).toBeGreaterThan(first.counter);
+  path.intercept(encodeUdpRegisterAck(credentials, first.counter, true, COOKIE));
+  const probe = verifyUdpProbe(sent.at(-1)!, credentials.key)!;
+  vi.advanceTimersByTime(100);
+  path.intercept(encodeUdpProbeAck(credentials, probe.counter, probe.size));
+  expect(path.rttMs).toBe(100);
+
+  vi.advanceTimersByTime(700);
+  expect(performance.now() - pending.at).toBeGreaterThan(500);
+  path.intercept(encodeUdpRegisterAck(credentials, pending.counter, true, COOKIE));
+  expect(path.verifiedAt).toBe(performance.now());
+  expect(path.rttMs).toBe(100);
+  expect(path.recentRttMs).toBe(100);
+
+  const fresh = registrations().at(-1)!;
+  expect(fresh.counter).toBeGreaterThan(pending.counter);
+  path.intercept(encodeUdpRegisterAck(credentials, fresh.counter, true, COOKIE));
+  expect(path.recentRttMs).toBe(Math.round(performance.now() - fresh.at));
+  expect(path.recentRttMs).toBeGreaterThan(500);
 });
 
 /** 测试价值（弱网优化 PR-5：高 RTT ~1000ms 机载/卫星链路探针超时与单窗零确认宽容）
