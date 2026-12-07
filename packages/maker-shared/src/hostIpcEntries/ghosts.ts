@@ -232,6 +232,49 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     },
   },
   {
+    channel: 'ghosts:file-opener:resolve-preview',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [
+      { type: 'string', nonBlank: true, maxLength: 4096 },
+      {
+        type: 'object',
+        optional: true,
+        properties: {
+          hasSessionId: { type: 'boolean', optional: true },
+        },
+      },
+    ],
+    result: {
+      type: 'object',
+      nullable: true,
+      properties: {
+        filePath: { type: 'string' },
+        ownerStamp: {
+          type: 'object',
+          properties: {
+            dataOwnerId: { type: 'string', nullable: true },
+            ownerGeneration: { type: 'number', integer: true },
+          },
+        },
+        candidates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              instanceId: { type: 'string' },
+              viewId: { type: 'string' },
+              scope: { type: 'string', enum: ['global', 'task'] },
+              approvalToken: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
     channel: 'ghosts:file-opener:set',
     contractVersion: 1,
     audience: ['local'],

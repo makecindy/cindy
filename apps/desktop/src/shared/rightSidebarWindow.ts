@@ -18,6 +18,13 @@ export interface RsbPluginPreview {
   ownerStamp: DataOwnerPushStamp;
 }
 
+/** Main-issued authorization envelope for delayed delivery of `fileOpener.view` sidebar opens. */
+export interface RsbPluginFileOpenerAuth {
+  filePath: string;
+  ownerStamp: DataOwnerPushStamp;
+  approvalToken: string;
+}
+
 /** 子窗口全局状态：均仅在当前进程有效；重启后 detached / lastOpen 重置。 */
 export interface RsbWindowState {
   /** 当前运行期是否在独立窗口中显示。 */
@@ -51,7 +58,14 @@ export interface RsbWindowContext {
 /** main → 子窗口的命令推送(如主窗终端快捷键转发 / detached RSB 内定位文件)。 */
 export type RsbWindowCommand =
   /** Global named pages have no task identity; activate them in the sidebar host. */
-  | { type: 'open-plugin-view'; instanceId: string; resourceViewId: string; resourceInput?: Record<string, unknown> }
+  | {
+      type: 'open-plugin-view';
+      instanceId: string;
+      resourceViewId: string;
+      resourceInput?: Record<string, unknown>;
+      /** Present when opened by `fileOpener.view`; forces delivery-time reauthorization and ephemeral input. */
+      fileOpenerAuth?: RsbPluginFileOpenerAuth;
+    }
   /** 打开 / 聚焦插件任务页(taskView):instanceId 是已装插件实例的存储键。 */
   | {
       type: 'open-plugin-task';
@@ -60,6 +74,8 @@ export type RsbWindowCommand =
       resourceViewId?: string;
       resourceInput?: Record<string, unknown>;
       resourceWorkingDir?: string;
+      /** Present when opened by `fileOpener.view`; forces delivery-time reauthorization and ephemeral input. */
+      fileOpenerAuth?: RsbPluginFileOpenerAuth;
       /** Verifiable Host event, consumed only by the renderer that accepts the tab. */
       usageActivation?: PluginViewUsageActivation;
       /** Main 从路由请求写入的来源；缺省为被动，仅用于保留选中与焦点语义。 */

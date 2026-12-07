@@ -93,6 +93,29 @@ describe('right-sidebar-window IPC', () => {
     await handler({ sender: mainWebContents }, { command, allowOpen: true });
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, resourceInput: [] }, allowOpen: true })).rejects.toThrow();
+
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/report.docx',
+      ownerStamp: getActiveDataOwnerPushStamp(),
+      approvalToken: 'approved:rev-1',
+    };
+    await handler({ sender: mainWebContents }, { command: { ...command, fileOpenerAuth }, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({
+      command: { ...command, fileOpenerAuth },
+      allowOpen: true,
+    });
+    await expect(
+      handler(
+        { sender: mainWebContents },
+        { command: { type: 'open-plugin-task', sessionId: 's1', instanceId: 'planner', fileOpenerAuth }, allowOpen: true },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      handler(
+        { sender: mainWebContents },
+        { command: { ...command, fileOpenerAuth: { ...fileOpenerAuth, filePath: '' } }, allowOpen: true },
+      ),
+    ).rejects.toThrow();
   });
   // D2: the existing resource test does not carry a Host acceptance event. A mismatched
   // event must not attach to another plugin, or prevent that plugin tab opening. tier: unit.

@@ -96,6 +96,28 @@ function parseContext(raw: unknown): RsbWindowContext {
   };
 }
 
+function parsePluginFileOpenerAuth(raw: unknown) {
+  if (raw === undefined) return undefined;
+  const auth = requireObject(raw, 'command.fileOpenerAuth');
+  if (
+    typeof auth.filePath !== 'string' ||
+    auth.filePath.length === 0 ||
+    auth.filePath.length > MAX_CONTEXT_PATH_LENGTH ||
+    !isDataOwnerPushStamp(auth.ownerStamp) ||
+    typeof auth.approvalToken !== 'string' ||
+    auth.approvalToken.length === 0 ||
+    auth.approvalToken.length > 256
+  ) {
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin file opener authorization context');
+  }
+  const { dataOwnerId, ownerGeneration } = auth.ownerStamp;
+  return {
+    filePath: auth.filePath,
+    ownerStamp: { dataOwnerId, ownerGeneration },
+    approvalToken: auth.approvalToken,
+  };
+}
+
 function parsePluginResource(r: Record<string, unknown>) {
   if (typeof r.instanceId !== 'string' || !r.instanceId || r.instanceId.length > 256)
     throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
@@ -103,9 +125,13 @@ function parsePluginResource(r: Record<string, unknown>) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin resource view');
   if (r.resourceInput !== undefined && (!r.resourceInput || typeof r.resourceInput !== 'object' || Array.isArray(r.resourceInput) ||
     Buffer.byteLength(JSON.stringify(r.resourceInput), 'utf8') > MAX_STATE_JSON_BYTES)) throwIpcError('INVALID_PARAMS', 'Invalid plugin resource input');
+  if (r.fileOpenerAuth !== undefined && r.resourceViewId === undefined)
+    throwIpcError('INVALID_PARAMS', 'Plugin file opener authorization requires a resource view');
+  const fileOpenerAuth = parsePluginFileOpenerAuth(r.fileOpenerAuth);
   return { instanceId: r.instanceId,
     ...(r.resourceViewId === undefined ? {} : { resourceViewId: r.resourceViewId as string }),
-    ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }) };
+    ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }),
+    ...(fileOpenerAuth === undefined ? {} : { fileOpenerAuth }) };
 }
 
 function parseCommand(raw: unknown): RsbWindowCommand {

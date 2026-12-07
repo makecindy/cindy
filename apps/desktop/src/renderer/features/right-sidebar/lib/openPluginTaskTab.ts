@@ -5,6 +5,12 @@ import { getTabGroup, setGroupActiveTabId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PluginViewUsageActivation } from '../../../../shared/pluginUsage';
+import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
+import {
+  clearEphemeralPluginResourceInput,
+  setEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from './ephemeralPluginResourceInput';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
@@ -21,18 +27,33 @@ export async function openPluginTaskTab(
     resourceViewId?: string;
     resourceInput?: Record<string, unknown>;
     resourceWorkingDir?: string;
+    fileOpenerAuth?: RsbPluginFileOpenerAuth;
     usageActivation?: PluginViewUsageActivation;
   } = {},
 ): Promise<boolean> {
   const userInitiated = options.userInitiated !== false;
-  const { usageActivation } = options;
+  const { usageActivation, fileOpenerAuth } = options;
+  const ephemeralFilePreview = Boolean(fileOpenerAuth && options.resourceViewId);
   const resource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
     ...(options.resourceInput ? { resourceInput: options.resourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
   };
+  // File-opener preview inputs stay ephemeral in memory and are never persisted to SQLite.
+  const persistedResource = {
+    ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
+    ...(!ephemeralFilePreview && options.resourceInput ? { resourceInput: options.resourceInput } : {}),
+    ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
+  };
   const route = await routeSidebarCommand(
-    { type: 'open-plugin-task', sessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}) },
+    {
+      type: 'open-plugin-task',
+      sessionId,
+      instanceId,
+      ...resource,
+      ...(fileOpenerAuth ? { fileOpenerAuth } : {}),
+      ...(usageActivation ? { usageActivation } : {}),
+    },
     { userInitiated },
   );
   if (route === 'attached') {
@@ -44,14 +65,38 @@ export async function openPluginTaskTab(
         (tab.state as PluginTaskTabState | null)?.instanceId === instanceId &&
         (tab.state as PluginTaskTabState | null)?.resourceViewId === options.resourceViewId,
     );
+    if (options.resourceViewId) {
+      const ephemeralKey = taskPluginResourceKey(sessionId, instanceId, options.resourceViewId);
+      if (ephemeralFilePreview && fileOpenerAuth) {
+        setEphemeralPluginResourceInput(
+          ephemeralKey,
+          instanceId,
+          options.resourceInput ?? {},
+          fileOpenerAuth.approvalToken,
+        );
+      } else {
+        clearEphemeralPluginResourceInput(ephemeralKey);
+      }
+    }
     let tabId = existing?.id;
     if (existing) {
       if (options.resourceViewId || options.resourceInput) {
-        await patchTabState(sessionId, existing.id, state => ({ ...(state as PluginTaskTabState), resourceInput: options.resourceInput ?? {}, resourceWorkingDir: options.resourceWorkingDir }));
+        await patchTabState(sessionId, existing.id, state => {
+          const prev = state as PluginTaskTabState;
+          if (ephemeralFilePreview) {
+            const { resourceInput: _dropped, ...rest } = prev;
+            return { ...rest, resourceWorkingDir: options.resourceWorkingDir };
+          }
+          return {
+            ...prev,
+            resourceInput: options.resourceInput ?? {},
+            resourceWorkingDir: options.resourceWorkingDir,
+          };
+        });
       }
       await setActiveTab(sessionId, existing.id, { userInitiated });
     } else {
-      tabId = (await addTab(sessionId, 'plugin-task', { instanceId, ...resource } satisfies PluginTaskTabState))
+      tabId = (await addTab(sessionId, 'plugin-task', { instanceId, ...persistedResource } satisfies PluginTaskTabState))
         .id;
     }
     if (tabId) {

@@ -8,6 +8,7 @@
  * - `ghosts:errand-prefs:set`
  * - `ghosts:event-sources`
  * - `ghosts:file-opener:get`
+ * - `ghosts:file-opener:resolve-preview`
  * - `ghosts:file-opener:set`
  * - `ghosts:mark-used`
  * - `ghosts:models:list`
@@ -30,6 +31,8 @@ import type {
   GhostPickerModel,
   GhostSetupStatus,
   GhostSetupStatusItem,
+  PluginFileOpenerPreviewCandidate,
+  PluginFileOpenerPreviewResolution,
 } from '../../../desktop/src/shared/ghost.js';
 import type { GhostUiPromptSummary } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import type { PluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
@@ -112,6 +115,19 @@ const PLUGIN_TASK_CONFIG_FIELDS = {
   workingDir: 'optional',
 } as const satisfies ResultFields<PluginTaskConfig>;
 
+const PLUGIN_FILE_OPENER_PREVIEW_CANDIDATE_FIELDS = {
+  instanceId: 'required',
+  viewId: 'required',
+  scope: 'required',
+  approvalToken: 'required',
+} as const satisfies ResultFields<PluginFileOpenerPreviewCandidate>;
+
+const PLUGIN_FILE_OPENER_PREVIEW_RESOLUTION_FIELDS = {
+  filePath: 'required',
+  ownerStamp: 'required',
+  candidates: 'required',
+} as const satisfies ResultFields<PluginFileOpenerPreviewResolution>;
+
 export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:activate-browser': {
     result: { ok: 'required' },
@@ -138,6 +154,11 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   },
   'ghosts:file-opener:get': {
     result: { declared: 'required', enabled: 'required' },
+  },
+  'ghosts:file-opener:resolve-preview': {
+    result: PLUGIN_FILE_OPENER_PREVIEW_RESOLUTION_FIELDS,
+    'result.ownerStamp': { dataOwnerId: 'required', ownerGeneration: 'required' },
+    'result.candidates[]': PLUGIN_FILE_OPENER_PREVIEW_CANDIDATE_FIELDS,
   },
   'ghosts:file-opener:set': {
     result: { declared: 'required', enabled: 'required' },
@@ -196,6 +217,12 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().listEventSources(ctx.uiLocale),
     'ghosts:file-opener:get': async ([ghostId]) =>
       service().getFileOpener(ghostId as string),
+    'ghosts:file-opener:resolve-preview': async ([filePathOrUrl, opts], ctx) =>
+      service().resolveFileOpenerPreview(
+        filePathOrUrl as string,
+        opts as { hasSessionId?: boolean } | undefined,
+        ctx.owner,
+      ),
     'ghosts:file-opener:set': async ([ghostId, enabled], ctx) =>
       service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner),
     'ghosts:mark-used': async ([id], ctx) =>

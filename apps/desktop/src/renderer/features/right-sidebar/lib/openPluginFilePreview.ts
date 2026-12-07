@@ -11,6 +11,7 @@ import {
   type PluginFileOpenerPreviewResolution,
 } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
+import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
 import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
 import { openPluginUiView } from './openPluginUiView';
 
@@ -21,6 +22,13 @@ export interface PluginFilePreviewRequest {
   origin: SessionFileOrigin;
   /** Must be positively confirmed local (`ChatSessionFileContextValue.localConfirmed === true`). */
   localConfirmed?: boolean;
+  /**
+   * Whether `sessionId`'s own right-sidebar bucket is reachable from this view
+   * (`useSidebarPanelReachable(sessionId)`). Defaults to `true` when omitted so
+   * direct callers with a reachable task session remain concise; embedded worker
+   * streams pass `false` so task-scoped `fileOpener.view` falls back to native preview.
+   */
+  taskSidebarReachable?: boolean;
 }
 
 export interface PluginFilePreviewCandidate {
@@ -50,6 +58,10 @@ function isSessionRegisteredRemote(sessionId?: string | null): boolean {
   }
 }
 
+function canUseTaskSidebar(request: Pick<PluginFilePreviewRequest, 'sessionId' | 'taskSidebarReachable'>): boolean {
+  return Boolean(request.sessionId) && request.taskSidebarReachable !== false;
+}
+
 /**
  * Find eligible enabled, approved plugins that declare `fileOpener.view`
  * matching `filePath` (positively confirmed local files only; preserves installed list order).
@@ -66,6 +78,7 @@ export function findPluginFilePreviewCandidates(
   ) {
     return [];
   }
+  const hasTaskSidebar = canUseTaskSidebar(request);
   const results: PluginFilePreviewCandidate[] = [];
   for (const ghost of ghosts) {
     if (!ghost.enabled || ghost.approval.state !== 'approved') continue;
@@ -77,7 +90,7 @@ export function findPluginFilePreviewCandidates(
     const view = getApprovedGhostHostUi(ghost)?.views?.find((v) => v.id === viewId);
     if (!view) continue;
     const scope = view.scope === 'task' ? 'task' : 'global';
-    if (scope === 'task' && !request.sessionId) continue;
+    if (scope === 'task' && !hasTaskSidebar) continue;
     results.push({
       ghost,
       instanceId: installedGhostStoragePart(ghost),
@@ -125,6 +138,52 @@ function isLiveCandidateStillAuthorized(
 }
 
 /**
+ * Revalidate a queued/routed `fileOpener.view` sidebar command immediately before
+ * delivery in the receiving renderer host (detached sidebar replay boundary).
+ * Re-runs Main/Host path + `fileOpener` toggle + owner + approval checks so any
+ * permission, toggle, owner, or symlink change while queued drops the stale open.
+ */
+export async function revalidateQueuedPluginFilePreviewCommand(params: {
+  instanceId: string;
+  resourceViewId: string;
+  scope: 'global' | 'task';
+  sessionId?: string | null;
+  fileOpenerAuth: RsbPluginFileOpenerAuth;
+}): Promise<boolean> {
+  const { instanceId, resourceViewId, scope, sessionId, fileOpenerAuth } = params;
+  if (!fileOpenerAuth.filePath || !resourceViewId) return false;
+  if (scope === 'task' && (!sessionId || isSessionRegisteredRemote(sessionId))) return false;
+  if (!dataOwnerGenerationModule.isDataOwnerPushStampCurrent(fileOpenerAuth.ownerStamp)) {
+    return false;
+  }
+  const ownerAtStart = dataOwnerGenerationModule.getDataOwnerGeneration();
+  const hasSessionId = scope === 'task';
+  const resolved = await resolveFileOpenerPreviewInMain(fileOpenerAuth.filePath, hasSessionId);
+  if (!resolved || resolved.filePath !== fileOpenerAuth.filePath) return false;
+  if (!dataOwnerGenerationModule.isDataOwnerGenerationCurrent(ownerAtStart)) return false;
+  if (!dataOwnerGenerationModule.isDataOwnerPushStampCurrent(resolved.ownerStamp)) return false;
+  if (
+    resolved.ownerStamp.dataOwnerId !== fileOpenerAuth.ownerStamp.dataOwnerId ||
+    resolved.ownerStamp.ownerGeneration !== fileOpenerAuth.ownerStamp.ownerGeneration
+  ) {
+    return false;
+  }
+  if (scope === 'task' && isSessionRegisteredRemote(sessionId)) return false;
+  const matched = resolved.candidates.find(
+    (candidate) =>
+      candidate.instanceId === instanceId &&
+      candidate.viewId === resourceViewId &&
+      candidate.scope === scope &&
+      candidate.approvalToken === fileOpenerAuth.approvalToken,
+  );
+  if (!matched) return false;
+  const liveGhost = safeReadInstalledGhosts().find(
+    (ghost) => installedGhostStoragePart(ghost) === instanceId,
+  );
+  return isLiveCandidateStillAuthorized(liveGhost, matched, resolved.filePath, hasSessionId);
+}
+
+/**
  * Attempt to open a clicked local file directly in an eligible plugin's
  * right-sidebar MCP App view. Validates the target path in Main (realpath,
  * allowlist, and cache-root exclusion) and revalidates the active owner,
@@ -138,8 +197,8 @@ export async function tryOpenLocalFileInPluginSidebar(
 ): Promise<boolean> {
   if (findPluginFilePreviewCandidates(request).length === 0) return false;
   const ownerAtStart = dataOwnerGenerationModule.getDataOwnerGeneration();
-  const hasSessionId = Boolean(request.sessionId);
-  const resolved = await resolveFileOpenerPreviewInMain(request.filePath, hasSessionId);
+  const hasTaskSidebar = canUseTaskSidebar(request);
+  const resolved = await resolveFileOpenerPreviewInMain(request.filePath, hasTaskSidebar);
   if (!resolved || !resolved.filePath || resolved.candidates.length === 0) return false;
 
   const isStillCurrent = (): boolean =>
@@ -162,7 +221,7 @@ export async function tryOpenLocalFileInPluginSidebar(
     const liveGhost = safeReadInstalledGhosts().find(
       (ghost) => installedGhostStoragePart(ghost) === candidate.instanceId,
     );
-    if (!isLiveCandidateStillAuthorized(liveGhost, candidate, resolved.filePath, hasSessionId)) {
+    if (!isLiveCandidateStillAuthorized(liveGhost, candidate, resolved.filePath, hasTaskSidebar)) {
       continue;
     }
     try {
@@ -172,6 +231,13 @@ export async function tryOpenLocalFileInPluginSidebar(
         candidate.scope === 'task' ? (request.sessionId ?? null) : null,
         input,
         workingDir || undefined,
+        {
+          fileOpenerAuth: {
+            filePath: resolved.filePath,
+            ownerStamp: resolved.ownerStamp,
+            approvalToken: candidate.approvalToken,
+          },
+        },
       );
       return true;
     } catch {

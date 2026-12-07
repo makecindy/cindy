@@ -24,6 +24,7 @@ import {
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import {
   findPluginFilePreviewCandidates,
+  revalidateQueuedPluginFilePreviewCommand,
   tryOpenLocalFileInPluginSidebar,
 } from '../openPluginFilePreview';
 
@@ -111,6 +112,13 @@ describe('openPluginFilePreview', () => {
       'sess-1',
       { path: 'real/report.docx', filePath: '/repo/real/report.docx' },
       '/repo',
+      {
+        fileOpenerAuth: {
+          filePath: '/repo/real/report.docx',
+          ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+          approvalToken: 'approved:rev-1',
+        },
+      },
     );
   });
 
@@ -314,5 +322,131 @@ describe('openPluginFilePreview', () => {
     );
     expect(handled).toBe(false);
     expect(mocks.openPluginUiView).not.toHaveBeenCalled();
+  });
+
+  it('skips task-scoped fileOpener.view when the session sidebar bucket is unreachable (e.g. embedded worker stream)', async () => {
+    mocks.ghosts = [makeGhost()];
+    const handled = await tryOpenLocalFileInPluginSidebar({
+      filePath: '/repo/docs/report.docx',
+      sessionId: 'worker-sess-1',
+      workingDir: '/repo',
+      origin: { kind: 'local' },
+      localConfirmed: true,
+      taskSidebarReachable: false,
+    });
+    expect(handled).toBe(false);
+    expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
+    expect(mocks.openPluginUiView).not.toHaveBeenCalled();
+  });
+
+  it('cancels superseded shouldOpenTextLightboxForOrigin requests so stale clicks never open a plugin view or native lightbox', async () => {
+    mocks.ghosts = [makeGhost()];
+    let resolveFirst!: (value: unknown) => void;
+    const firstPending = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    mocks.resolveFileOpenerPreview
+      .mockImplementationOnce(() => firstPending)
+      .mockResolvedValueOnce(makeMainResolution({ filePath: '/repo/docs/second.docx' }));
+
+    const ctx = {
+      origin: { kind: 'local' as const },
+      workingDir: '/repo',
+      sessionId: 'sess-1',
+      localConfirmed: true,
+    };
+    const firstCall = shouldOpenTextLightboxForOrigin(ctx, '/repo/docs/first.docx');
+    // Allow firstCall to advance past the initial check and enter the Main IPC call.
+    await Promise.resolve();
+    const secondCall = shouldOpenTextLightboxForOrigin(ctx, '/repo/docs/second.docx');
+
+    expect(await secondCall).toBe(false);
+    expect(mocks.openPluginUiView).toHaveBeenCalledTimes(1);
+    expect(mocks.openPluginUiView).toHaveBeenCalledWith(
+      '_ns__local__doc-editor',
+      'studio',
+      'sess-1',
+      { path: 'docs/second.docx', filePath: '/repo/docs/second.docx' },
+      '/repo',
+      expect.objectContaining({
+        fileOpenerAuth: expect.objectContaining({ filePath: '/repo/docs/second.docx' }),
+      }),
+    );
+
+    // First request resolves late: must NOT open plugin view AND must return false (no stale native lightbox).
+    resolveFirst(makeMainResolution({ filePath: '/repo/docs/first.docx' }));
+    expect(await firstCall).toBe(false);
+    expect(mocks.openPluginUiView).toHaveBeenCalledTimes(1);
+  });
+
+  it('revalidates queued file-opener commands at delivery and drops stale toggle, owner, approval, or path changes', async () => {
+    mocks.ghosts = [makeGhost()];
+    const auth = {
+      filePath: '/repo/docs/report.docx',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:rev-1',
+    };
+
+    // 1. Authorized while live state matches.
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+      }),
+    ).toBe(true);
+
+    // 2. Dropped when Main rejects (e.g. fileOpener toggled off while queued).
+    mocks.resolveFileOpenerPreview.mockResolvedValueOnce(null);
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+      }),
+    ).toBe(false);
+
+    // 3. Dropped when symlink/path resolves differently at delivery time.
+    mocks.resolveFileOpenerPreview.mockResolvedValueOnce(
+      makeMainResolution({ filePath: '/repo/docs/different.docx' }),
+    );
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+      }),
+    ).toBe(false);
+
+    // 4. Dropped when approval revision changed while queued.
+    mocks.ghosts = [makeGhost({ approval: { state: 'approved', revision: 'rev-2' } })];
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+      }),
+    ).toBe(false);
+
+    // 5. Dropped immediately when data owner switched while queued.
+    mocks.ghosts = [makeGhost()];
+    setDataOwnerGeneration('owner-2', 2);
+    expect(
+      await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+        scope: 'task',
+        sessionId: 'sess-1',
+        fileOpenerAuth: auth,
+      }),
+    ).toBe(false);
   });
 });

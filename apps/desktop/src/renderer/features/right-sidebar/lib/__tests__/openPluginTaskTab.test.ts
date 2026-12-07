@@ -13,6 +13,12 @@ import { openPluginTaskTab } from '../openPluginTaskTab';
 import { _resetSidebarCommandsForTests, onRequestRightSidebarVisibility } from '../sidebarCommands';
 import { __resetSidebarTabWindowsStateForTest, __setSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { openPluginUiView } from '../openPluginUiView';
+import {
+  __testing as ephemeralInputTesting,
+  globalPluginResourceKey,
+  readEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from '../ephemeralPluginResourceInput';
 import { type InstalledGhost } from '../../../../../shared/ghost';
 import type { PluginViewUsageActivation } from '../../../../../shared/pluginUsage';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -248,5 +254,67 @@ describe('openPluginTaskTab', () => {
     await expect(openPluginUiView('sim', 'global-board', null, { path: 'a.docx' })).resolves.toBeUndefined();
     expect(ipc.upsert).not.toHaveBeenCalled();
     expect(visibility).not.toHaveBeenCalled();
+  });
+
+  it('keeps fileOpener.view inputs ephemeral in memory without persisting local file paths to localStorage or SQLite', async () => {
+    ephemeralInputTesting.reset();
+    const ghost: InstalledGhost = {
+      enabled: true,
+      dir: '/fixture',
+      approval: { state: 'approved', revision: 'one' },
+      manifest: {
+        schemaVersion: 3,
+        id: 'sim',
+        name: 'Sim',
+        kind: 'chip',
+        entry: 'main.js',
+        version: '1',
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: {
+            views: [
+              { id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' },
+              { id: 'global-board', title: 'Global Board', resourceUri: 'ui://board', scope: 'global' },
+            ],
+          },
+        },
+      },
+    };
+    installed.ghosts = [ghost];
+    const fileOpenerAuth = {
+      filePath: '/repo/secret/report.docx',
+      ownerStamp: { dataOwnerId: 'tab-owner', ownerGeneration: 1 },
+      approvalToken: 'approved:one',
+    };
+    const fileInput = { path: 'secret/report.docx', filePath: '/repo/secret/report.docx' };
+
+    // 1. Global view: localStorage must NOT persist resourceInput; live ephemeral store serves it.
+    await openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth });
+    const globalTab = getGlobalTabs().find((tab) => (tab.state as { resourceViewId?: string }).resourceViewId === 'global-board')!;
+    expect((globalTab.state as { resourceInput?: unknown }).resourceInput).toBeUndefined();
+    expect(
+      readEphemeralPluginResourceInput(globalPluginResourceKey('sim', 'global-board'), ghost),
+    ).toEqual(fileInput);
+
+    // 2. Task view: SQLite row must NOT persist resourceInput; live ephemeral store serves it.
+    await openPluginUiView('sim', 'board', 'task-1', fileInput, '/repo', { fileOpenerAuth });
+    const persistedTaskRow = [...rows.values()].find((row) => row.sessionId === 'task-1' && row.kind === 'plugin-task')!;
+    expect((persistedTaskRow.state as { resourceInput?: unknown }).resourceInput).toBeUndefined();
+    expect(
+      readEphemeralPluginResourceInput(taskPluginResourceKey('task-1', 'sim', 'board'), ghost),
+    ).toEqual(fileInput);
+
+    // 3. Approval change invalidates live ephemeral input immediately.
+    const updatedGhost: InstalledGhost = { ...ghost, approval: { state: 'approved', revision: 'two' } };
+    expect(
+      readEphemeralPluginResourceInput(taskPluginResourceKey('task-1', 'sim', 'board'), updatedGhost),
+    ).toBeUndefined();
+
+    // 4. Account switch clears all in-memory ephemeral inputs.
+    setDataOwnerGeneration('other-owner', 2);
+    expect(
+      readEphemeralPluginResourceInput(globalPluginResourceKey('sim', 'global-board'), ghost),
+    ).toBeUndefined();
+    expect(ephemeralInputTesting.size()).toBe(0);
   });
 });

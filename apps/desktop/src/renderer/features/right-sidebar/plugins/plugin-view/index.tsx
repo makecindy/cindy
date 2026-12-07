@@ -31,6 +31,10 @@ import {
   globalTabTitleForGhost,
   type PluginViewTabState,
 } from '../../globalTabs';
+import {
+  globalPluginResourceKey,
+  useEphemeralPluginResourceInput,
+} from '../../lib/ephemeralPluginResourceInput';
 import { registerTabKind } from '../../registry';
 import type { TabKindBodyProps, TabKindPlugin } from '../../types';
 
@@ -63,9 +67,24 @@ function PluginViewTabPillIcon({ state }: { state: PluginViewTabState }) {
 function PluginViewBody({ state }: TabKindBodyProps<PluginViewTabState>) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   const runtimeState = useGhostRuntimeState(state.instanceId);
+  const ephemeralInput = useEphemeralPluginResourceInput(
+    state.resourceViewId ? globalPluginResourceKey(state.instanceId, state.resourceViewId) : null,
+    ghost,
+  );
   // 停用 / 卸载的瞬间投影层已把页签隐藏,这里只兜住收起前的一两帧。
   if (!ghost || ghost.enabled === false) return null;
-  if (state.resourceViewId) return <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={null} input={state.resourceInput} />;
+  if (state.resourceViewId) {
+    return (
+      <PluginUiView
+        chrome="panel"
+        sizing="fill"
+        ghost={ghost}
+        viewId={state.resourceViewId}
+        sessionId={null}
+        input={ephemeralInput ?? state.resourceInput}
+      />
+    );
+  }
   if (runtimeState === 'crashed' || runtimeState === 'fused') {
     return <GhostPanelError ghost={ghost} state={runtimeState} />;
   }

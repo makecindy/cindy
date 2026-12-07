@@ -20,6 +20,7 @@
  */
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 
+import { useSidebarPanelReachable } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   LOCAL_FILE_ORIGIN,
@@ -44,6 +45,12 @@ export interface ChatSessionFileContextValue {
    * 只有 useChatSessionFileValue 在归属确认后给 true;缺省、聊天流外与归属未解析都按未确认处理。
    */
   localConfirmed?: boolean;
+  /**
+   * 当前视图是否能打开 `sessionId` 自己的右侧栏任务桶（来自 `useSidebarPanelReachable(sessionId)`）。
+   * 路由主实例与可见 split pane 为 true；协同 worker 内嵌流、窄 rail 等为 false，
+   * 让 `fileOpener.view` 的 task 视图安全回退到原生预览，不写进不可见桶。
+   */
+  taskSidebarReachable?: boolean;
   disableFileSidebar?: boolean;
 }
 
@@ -86,6 +93,7 @@ export function useChatSessionFileValue(
   const deviceId = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     sessionId ? getSessionDeviceId(sessionId) : undefined,
   );
+  const taskSidebarReachable = useSidebarPanelReachable(sessionId);
   return useMemo<ChatSessionFileContextValue>(() => {
     const origin = resolveSessionFileOrigin(deviceId, remoteHostId, sessionId);
     return {
@@ -93,8 +101,9 @@ export function useChatSessionFileValue(
       workingDir,
       origin,
       localConfirmed: ownerDeviceId === null && origin.kind === 'local',
+      taskSidebarReachable,
     };
-  }, [sessionId, workingDir, remoteHostId, deviceId, ownerDeviceId]);
+  }, [sessionId, workingDir, remoteHostId, deviceId, ownerDeviceId, taskSidebarReachable]);
 }
 
 /** 瘦 Provider:value 由 useChatSessionFileValue 构造(引用已稳定,直接透传)。 */

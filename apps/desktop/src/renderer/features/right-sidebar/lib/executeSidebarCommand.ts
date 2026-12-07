@@ -1,5 +1,6 @@
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { openPluginUiView } from './openPluginUiView';
+import { revalidateQueuedPluginFilePreviewCommand } from './openPluginFilePreview';
 import { openMailPreview, openMailCard } from './mailPreview';
 /** 执行 main 已裁决并推给当前 renderer host 的 RSB command。 */
 
@@ -25,7 +26,23 @@ export async function executeSidebarCommand(
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
 ): Promise<void> {
   if (command.type === 'open-plugin-view') {
-    await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
+    if (command.fileOpenerAuth) {
+      const authorized = await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: command.instanceId,
+        resourceViewId: command.resourceViewId,
+        scope: 'global',
+        fileOpenerAuth: command.fileOpenerAuth,
+      });
+      if (!authorized) return;
+    }
+    await openPluginUiView(
+      command.instanceId,
+      command.resourceViewId,
+      null,
+      command.resourceInput,
+      undefined,
+      command.fileOpenerAuth ? { fileOpenerAuth: command.fileOpenerAuth } : undefined,
+    );
     return;
   }
   if (command.type === 'open-mail-card') {
@@ -37,11 +54,23 @@ export async function executeSidebarCommand(
     return;
   }
   if (command.type === 'open-plugin-task') {
+    if (command.fileOpenerAuth) {
+      if (!command.resourceViewId) return;
+      const authorized = await revalidateQueuedPluginFilePreviewCommand({
+        instanceId: command.instanceId,
+        resourceViewId: command.resourceViewId,
+        scope: 'task',
+        sessionId: command.sessionId,
+        fileOpenerAuth: command.fileOpenerAuth,
+      });
+      if (!authorized) return;
+    }
     await openPluginTaskTab(command.sessionId, command.instanceId, {
       userInitiated: command.userInitiated === true,
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
       ...(command.resourceInput ? { resourceInput: command.resourceInput } : {}),
+      ...(command.fileOpenerAuth ? { fileOpenerAuth: command.fileOpenerAuth } : {}),
       ...(command.usageActivation ? { usageActivation: command.usageActivation } : {}),
     });
     return;

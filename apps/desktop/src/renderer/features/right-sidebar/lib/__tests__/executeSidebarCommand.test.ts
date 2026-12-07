@@ -18,6 +18,9 @@ vi.mock('../openPluginTaskTab', () => ({
   openPluginTaskTab: vi.fn(async () => undefined),
 }));
 vi.mock('../openPluginUiView', () => ({ openPluginUiView: vi.fn(async () => undefined) }));
+vi.mock('../openPluginFilePreview', () => ({
+  revalidateQueuedPluginFilePreviewCommand: vi.fn(async () => true),
+}));
 vi.mock('../openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(async () => undefined),
   openExternalFileInSidebarFileBrowser: vi.fn(async () => undefined),
@@ -39,6 +42,7 @@ import {
 import { executeSidebarCommand } from '../executeSidebarCommand';
 import { openPluginTaskTab } from '../openPluginTaskTab';
 import { openPluginUiView } from '../openPluginUiView';
+import { revalidateQueuedPluginFilePreviewCommand } from '../openPluginFilePreview';
 import {
   openDirInSidebarFileBrowser,
   openExternalFileInSidebarFileBrowser,
@@ -58,8 +62,52 @@ describe('executeSidebarCommand', () => {
   // Global resource activation must be executed in the selected renderer. tier: unit.
   it('opens the global named resource in the actual sidebar renderer', async () => {
     await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } });
-    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
+    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' }, undefined, undefined);
     expect(ensureHydrated).not.toHaveBeenCalled();
+  });
+
+  it('revalidates queued file-opener commands at delivery and drops unauthorized opens', async () => {
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/report.docx',
+      ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      approvalToken: 'approved:rev-1',
+    };
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(false);
+    await executeSidebarCommand({
+      type: 'open-plugin-view',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth,
+    });
+    expect(openPluginUiView).not.toHaveBeenCalled();
+
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(false);
+    await executeSidebarCommand({
+      type: 'open-plugin-task',
+      sessionId: 's1',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth,
+    });
+    expect(openPluginTaskTab).not.toHaveBeenCalled();
+
+    vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(true);
+    await executeSidebarCommand({
+      type: 'open-plugin-task',
+      sessionId: 's1',
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth,
+    });
+    expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', {
+      userInitiated: false,
+      resourceViewId: 'board',
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth,
+    });
   });
 
   // PR #6939 discussion_r4357929340：分离宿主执行命令不能降级已验证的点击来源。

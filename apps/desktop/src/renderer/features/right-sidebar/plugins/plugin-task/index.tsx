@@ -28,6 +28,10 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import type { InstalledGhost } from '../../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
+import {
+  taskPluginResourceKey,
+  useEphemeralPluginResourceInput,
+} from '../../lib/ephemeralPluginResourceInput';
 import { registerTabKind } from '../../registry';
 import type { TabKindBodyProps, TabKindPlugin } from '../../types';
 
@@ -94,13 +98,17 @@ function RemotePluginTaskWebview({
 function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   const runtimeState = useGhostRuntimeState(state.instanceId);
+  const ephemeralInput = useEphemeralPluginResourceInput(
+    state.resourceViewId ? taskPluginResourceKey(ctx.sessionId, state.instanceId, state.resourceViewId) : null,
+    ghost,
+  );
   // 归属未知时只保留页签和选中位,不为可能属于远端的任务加载本机插件页。
   if (ctx.remoteHostId || ctx.deviceLinkDeviceId === undefined) return null;
   // 停用 / 卸载的瞬间可用性投影已把页签隐藏,这里只兜住收起前的一两帧。
   if (!ghost || ghost.enabled === false) return null;
   const remoteDevice = ctx.deviceLinkDeviceId;
   if (state.resourceViewId) return remoteDevice === null
-    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
+    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={ephemeralInput ?? state.resourceInput}
         context={state.resourceWorkingDir ? { workingDir: state.resourceWorkingDir } : undefined} />
     : null;
   if (!ghost.manifest.taskView) return null;

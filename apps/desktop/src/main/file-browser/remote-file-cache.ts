@@ -22,12 +22,15 @@ import path from 'node:path';
 import { app } from 'electron';
 
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../cindy-media/profileCachePaths.js';
+import {
+  chatAttachmentCacheRoot,
+  chatAttachmentOwnerCacheRoot,
+  remoteFileCacheRoot,
+} from '../cindy-media/profileCachePaths.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('file-browser/remote-cache');
 
-const CACHE_DIR_NAME = 'remote-file-cache';
 /** LRU 字节上限:4GB——够放两个 2GB 文件,超出按最旧访问逐出。 */
 const MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024;
 
@@ -123,7 +126,7 @@ export type FetchExecutor = (
 ) => Promise<void>;
 
 function cacheDir(): string {
-  return path.join(app.getPath('userData'), CACHE_DIR_NAME);
+  return remoteFileCacheRoot(app.getPath('userData'));
 }
 
 export function getRemoteFileCacheRoot(): string {

@@ -2899,6 +2899,7 @@ const ghostsIpcService = createHostGhostsIpcService({
     ? { userId: accountUser.id, email: accountUser.email }
     : null),
   getBuiltinGhostsDir: () => layout.builtinGhostsDir,
+  getProfileDir: () => profileDir,
   getAuxiliaryModelLabel: () => hostAuxiliaryModelChain.chain.getEffectiveAuxiliaryModelLabel(),
   assertWritable: assertHostIpcWritable,
   isOwnerCurrent: ingress => {

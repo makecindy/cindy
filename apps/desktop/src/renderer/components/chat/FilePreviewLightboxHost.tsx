@@ -44,6 +44,7 @@ import {
   findPluginFilePreviewCandidates,
   tryOpenLocalFileInPluginSidebar,
 } from '@/features/right-sidebar/lib/openPluginFilePreview';
+import * as filePreviewModule from '@/lib/filePreview';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 
 import { ImageLightbox } from './ImageLightbox';
@@ -117,7 +118,7 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
  * 工作目录都跟着会话走,浮层内容与右侧栏文件浏览器一致。
  */
 export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
-  const { workingDir, origin, localConfirmed } = useChatSessionFile();
+  const { workingDir, origin, localConfirmed, taskSidebarReachable, disableFileSidebar } = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -143,6 +144,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   }, []);
 
   const open = useCallback((request: FilePreviewRequest) => {
+    filePreviewModule.cancelPendingSharedFileOpen?.();
     const gen = ++openGen.current;
     if (request.kind === 'document' && origin.kind === 'local' && localConfirmed === true) {
       const previewReq = {
@@ -151,6 +153,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
         workingDir,
         origin,
         localConfirmed,
+        taskSidebarReachable: taskSidebarReachable !== false && !disableFileSidebar,
       };
       if (findPluginFilePreviewCandidates(previewReq).length > 0) {
         void tryOpenLocalFileInPluginSidebar(previewReq, {
@@ -169,9 +172,10 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
-  }, [localConfirmed, origin, workingDir]);
+  }, [disableFileSidebar, localConfirmed, origin, taskSidebarReachable, workingDir]);
 
   const close = useCallback(() => {
+    filePreviewModule.cancelPendingSharedFileOpen?.();
     openGen.current += 1;
     setPreview(null);
     setChanged(false);
