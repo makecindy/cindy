@@ -74,7 +74,7 @@
  *   Home 根部不进入 writableDirs。
  */
 
-import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -82,6 +82,8 @@ import {
   provisionDecoupledWorkspace,
 } from '../workspace-migration/service.js';
 import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { publishLegacyBotFile } from './legacyBotFilePublication.js';
 
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
@@ -539,7 +541,7 @@ export async function migrateLegacyBotProfileFolder(
   if (assertWritable) {
     if (!isRealLegacyDirectory(path.dirname(source))) return false;
     if (!await claimLegacyOwner(source, ownerRoot, assertWritable)) return false;
-    await mergeLegacyDirectory(source, target, assertWritable, isLegacySkillSlot);
+    await mergeLegacyDirectory(source, target, assertWritable, legacyPublicationRoot(ownerRoot), isLegacySkillSlot);
     await mergeLegacySkillSlots(source, target, assertWritable, projectMode);
     assertWritable();
     writeFileSync(receipt, '{"schemaVersion":1}\n', { flag: 'wx' });
@@ -597,6 +599,18 @@ function legacyOwnerClaimValue(ownerRoot: string): string {
   return createHash('sha256').update(path.resolve(ownerRoot), 'utf8').digest('hex');
 }
 
+async function legacyOwnerClaimStatus(source: string, ownerRoot: string): Promise<'current' | 'foreign' | 'unconfirmed'> {
+  try {
+    const bytes = await readBoundedFileNoFollow(path.join(source, LEGACY_OWNER_CLAIM), 1024,
+      { containWithin: await fs.realpath(source), nonBlocking: true });
+    const hash: unknown = bytes && JSON.parse(bytes.toString('utf8'))?.ownerRootSha256;
+    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return 'unconfirmed';
+    return hash === legacyOwnerClaimValue(ownerRoot) ? 'current' : 'foreign';
+  } catch {
+    return 'unconfirmed';
+  }
+}
+
 async function legacyOwnerClaimMatches(source: string, ownerRoot: string): Promise<boolean> {
   try {
     const parsed = JSON.parse(
@@ -637,6 +651,7 @@ async function claimLegacyOwner(source: string, ownerRoot: string, assertWritabl
 
 /** Publish one file at a time, preserving both the retained source and any newer target. */
 async function mergeLegacyDirectory(source: string, target: string, assertWritable: () => void,
+  intentRoot?: string,
   skip?: (name: string) => boolean,
 ): Promise<void> {
   const metadata = await fs.lstat(source).catch(missingLegacyPath);
@@ -649,20 +664,17 @@ async function mergeLegacyDirectory(source: string, target: string, assertWritab
     if (entry.name === LEGACY_OWNER_CLAIM || skip?.(entry.name)) continue;
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
-    if (entry.isDirectory()) await mergeLegacyDirectory(from, to, assertWritable,
+    if (entry.isDirectory()) await mergeLegacyDirectory(from, to, assertWritable, intentRoot,
       skip && (relative => skip(`${entry.name}/${relative}`)));
-    else if (entry.isFile()) {
-      if (await fs.lstat(to).catch(missingLegacyPath)) continue;
-      const stage = `${to}.migration-${process.pid}-${++writeSeq}`;
-      assertWritable();
-      try {
-        if (!lstatSync(from).isFile()) continue;
-        copyFileSync(from, stage, constants.COPYFILE_EXCL);
-        try { linkSync(stage, to); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      } finally { rmSync(stage, { force: true }); }
-    }
+    else if (entry.isFile()) publishLegacyBotFile(from, to, assertWritable, intentRoot);
   }
+}
+
+function legacyPublicationRoot(ownerRoot: string): string {
+  const root = path.join(ownerRoot, '.cindy-legacy-file-publication-v1');
+  const status = lstatSync(root, { throwIfNoEntry: false });
+  if (status && !status.isDirectory()) throw new Error('Invalid legacy file publication directory');
+  return root;
 }
 
 function missingLegacyPath(error: NodeJS.ErrnoException): undefined {
@@ -733,16 +745,19 @@ async function mergeLegacySkillSlots(
   return changed;
 }
 
-export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: string, botId: string): Promise<string[]> {
+export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: string, botId: string) {
   const home = botProfileDir(ownerRoot, botId);
-  if (await fs.lstat(path.join(home, BOT_SKILL_MIGRATION_RECEIPT)).catch(missingLegacyPath)) return [];
-  const result = [];
+  const homes: string[] = [];
+  if (await fs.lstat(path.join(home, BOT_SKILL_MIGRATION_RECEIPT)).catch(missingLegacyPath)) return { homes, pendingOwnerClaim: false };
   const scoped = path.join(ownerRoot, 'bot-skills', botDirName(botId));
-  if (isRealLegacyDirectory(path.dirname(scoped)) && isRealLegacyDirectory(scoped)) result.push(scoped);
+  if (isRealLegacyDirectory(path.dirname(scoped)) && isRealLegacyDirectory(scoped)) homes.push(scoped);
   const unscoped = path.join(profileRoot, 'bot-skills', botDirName(botId));
-  if (unscoped !== scoped && isRealLegacyDirectory(path.dirname(unscoped)) && isRealLegacyDirectory(unscoped)
-    && await legacyOwnerClaimMatches(unscoped, ownerRoot)) result.push(unscoped);
-  return result;
+  if (unscoped !== scoped && isRealLegacyDirectory(path.dirname(unscoped)) && isRealLegacyDirectory(unscoped)) {
+    const claim = await legacyOwnerClaimStatus(unscoped, ownerRoot);
+    if (claim === 'current') homes.push(unscoped);
+    return { homes, pendingOwnerClaim: claim === 'unconfirmed' };
+  }
+  return { homes, pendingOwnerClaim: false };
 }
 
 /** Only the owner lifecycle or an admitted write can claim and migrate old Skill directories. */
@@ -766,7 +781,7 @@ export async function migrateHostBotSkillHome(
     mkdirSync(home, { recursive: true });
     const imported = await mergeLegacySkillSlots(source, home, assertWritable, projectMode);
     changed ||= imported;
-    await mergeLegacyDirectory(path.join(source, '.claude-plugin'), path.join(home, '.claude-plugin'), assertWritable);
+    await mergeLegacyDirectory(path.join(source, '.claude-plugin'), path.join(home, '.claude-plugin'), assertWritable, legacyPublicationRoot(ownerRoot));
   }
   if (found) {
     assertWritable();

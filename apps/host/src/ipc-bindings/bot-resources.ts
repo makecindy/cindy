@@ -174,9 +174,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
   }
 
   async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>) {
+    const { homes, pendingOwnerClaim } = await readLegacyBotSkillHomes(root, ports.profileDir, bot.botId);
+    if (pendingOwnerClaim) throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
     const list = await listBotSkills(root, bot.botId, true, true, bot);
     const bySlug = new Map(list.map(item => [item.slug, item]));
-    for (const legacy of await readLegacyBotSkillHomes(root, ports.profileDir, bot.botId)) {
+    for (const legacy of homes) {
       for (const enabled of [true, false]) {
         const dir = path.join(legacy, enabled ? 'skills' : 'disabled-skills');
         assertBotSkillDirectory(ports.profileDir, dir);

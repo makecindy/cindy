@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,7 +69,8 @@ async function fixture(t: TestContext) {
   configureHostOwner({ userDataDir: profile, ownerId });
   cleanup.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
   const layout = hostRuntimeLayout();
-  const open = () => openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+  let dbOwnerId = ownerId;
+  const open = () => openOwnerDatabase({ userDataDir: profile, ownerId: dbOwnerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   let opened = await open();
   const makeClient = (db: typeof opened) => createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => { db.db.close(); } });
@@ -83,7 +85,7 @@ async function fixture(t: TestContext) {
   const refreshes: string[] = [];
   let onRefresh: ((id: string) => void) | undefined;
   const manager = () => createHostMemoryManager({
-    userDataDir: profile, ownerId, profileHold: () => held ? 'Fixture hold' : null, profileHoldGeneration: () => generation,
+    userDataDir: profile, ownerId: dbOwnerId, profileHold: () => held ? 'Fixture hold' : null, profileHoldGeneration: () => generation,
   });
   let memory = manager();
   cleanup.after(() => memory.dispose());
@@ -169,13 +171,17 @@ async function fixture(t: TestContext) {
     launchFrom(cwd: string, installRoot?: string) { legacyHostCwds = installRoot ? [cwd, installRoot] : [cwd]; },
     onRefresh(callback: (id: string) => void) { onRefresh = callback; },
     migrate: () => migrateAssembledBotResources(assembly),
-    async reopen() {
+    async reopen(nextOwnerId = dbOwnerId) {
       memory.dispose();
       clearCurrentDbClient(client);
       await client.dispose();
+      if (nextOwnerId !== dbOwnerId) {
+        dbOwnerId = nextOwnerId;
+        configureHostOwner({ userDataDir: profile, ownerId: dbOwnerId });
+      }
       opened = await open();
       client = makeClient(opened);
-      setCurrentDbClient(client, ownerId);
+      setCurrentDbClient(client, dbOwnerId);
       memory = manager();
     },
     hold(value: boolean) { if (value) generation++; held = value; },
@@ -268,6 +274,162 @@ async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, c
     return { directory, filename };
   } finally { old.dispose(); }
 }
+
+test('Host preserves a legacy workspace when its destination does not support hard links', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const source = teammateWorkspaceDir(h.profile, bot);
+  const target = teammateWorkspaceDir(h.root, bot);
+  const receipt = path.join(botProfileDir(h.root, bot), '.cindy-home-migration-v1.json');
+  await fsp.mkdir(source, { recursive: true });
+  await fsp.mkdir(target, { recursive: true });
+  await fsp.writeFile(path.join(source, 'retained.txt'), 'Legacy workspace file');
+  await fsp.writeFile(path.join(source, 'edited.txt'), 'Legacy version');
+  await fsp.writeFile(path.join(target, 'edited.txt'), 'Newer version');
+  const link = fs.linkSync;
+  let failure = 'EIO';
+  let attempts = 0;
+  const mock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+    if (to !== path.join(target, 'retained.txt')) return link(from, to);
+    attempts++;
+    throw Object.assign(new Error(failure), { code: failure });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(h.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
+    assert.equal(fs.existsSync(receipt), false);
+    assert.equal(fs.existsSync(path.join(target, 'retained.txt')), false);
+    failure = 'ENOTSUP';
+    await h.migrate();
+    assert.equal(attempts, 2);
+    assert.equal(await fsp.readFile(path.join(target, 'retained.txt'), 'utf8'), 'Legacy workspace file');
+    assert.equal(await fsp.readFile(path.join(target, 'edited.txt'), 'utf8'), 'Newer version');
+    assert.equal(await fsp.readFile(path.join(source, 'retained.txt'), 'utf8'), 'Legacy workspace file');
+    assert.ok(fs.existsSync(receipt));
+    await h.reopen();
+    const before = h.fingerprint();
+    await h.migrate();
+    assert.deepEqual(h.fingerprint(), before);
+    assert.equal(attempts, 2);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('Host resumes an interrupted exclusive workspace copy and preserves a late external file', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const source = teammateWorkspaceDir(h.profile, bot);
+  const target = teammateWorkspaceDir(h.root, bot);
+  const interrupted = path.join(target, 'interrupted.txt');
+  const collision = path.join(target, 'late.txt');
+  const receipt = path.join(botProfileDir(h.root, bot), '.cindy-home-migration-v1.json');
+  const intentRoot = path.join(h.root, '.cindy-legacy-file-publication-v1');
+  const legacy = 'A complete legacy file';
+  const partial = Buffer.alloc(Buffer.byteLength(legacy));
+  partial.write(legacy.slice(0, 7));
+  await fsp.mkdir(source, { recursive: true });
+  await fsp.writeFile(path.join(source, 'interrupted.txt'), legacy);
+  const link = fs.linkSync;
+  const copy = fs.copyFileSync;
+  const unlink = fs.unlinkSync;
+  let interruptedStage: string | undefined;
+  let interrupt = true;
+  let collisions = 0;
+  const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+    if (to !== interrupted && to !== collision) return link(from, to);
+    throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
+  });
+  const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
+    if (to === interrupted && interrupt) {
+      assert.equal(mode, fs.constants.COPYFILE_EXCL);
+      assert.equal(fs.readFileSync(from, 'utf8'), legacy);
+      const intents = fs.readdirSync(intentRoot);
+      assert.equal(intents.length, 1);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(intentRoot, intents[0]), 'utf8')), {
+        target: interrupted, stage: path.basename(from), size: Buffer.byteLength(legacy),
+        sha256: createHash('sha256').update(legacy).digest('hex'),
+      });
+      interruptedStage = from;
+      fs.writeFileSync(to, partial, { flag: 'wx' });
+      throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
+    }
+    if (to === collision) {
+      assert.equal(mode, fs.constants.COPYFILE_EXCL);
+      fs.writeFileSync(to, 'External file arrived at publication', { flag: 'wx' });
+      collisions++;
+    }
+    return copy(from, to, mode);
+  });
+  const unlinkMock = t.mock.method(fs, 'unlinkSync', (file: string) => {
+    if (!interrupt || file !== interruptedStage) unlink(file);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(h.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
+    assert.deepEqual(await fsp.readFile(interrupted), partial);
+    assert.equal(await fsp.readFile(path.join(source, 'interrupted.txt'), 'utf8'), legacy);
+    assert.ok(interruptedStage && fs.existsSync(interruptedStage));
+    assert.equal(fs.existsSync(receipt), false);
+    await fsp.writeFile(path.join(source, 'late.txt'), 'Legacy external-collision file');
+
+    interrupt = false;
+    await h.reopen();
+    await h.migrate();
+    assert.equal(await fsp.readFile(interrupted, 'utf8'), legacy);
+    assert.equal(await fsp.readFile(collision, 'utf8'), 'External file arrived at publication');
+    assert.equal(await fsp.readFile(path.join(source, 'late.txt'), 'utf8'), 'Legacy external-collision file');
+    assert.equal(fs.existsSync(interruptedStage), false);
+    assert.deepEqual(await fsp.readdir(intentRoot), []);
+    assert.ok(fs.existsSync(receipt));
+    await h.reopen();
+    const before = h.fingerprint();
+    await h.migrate();
+    assert.deepEqual(h.fingerprint(), before);
+    assert.equal(collisions, 1);
+  } finally {
+    unlinkMock.mock.restore();
+    copyMock.mock.restore();
+    linkMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('held cold skill reads distinguish an unclaimed shelf from an empty or foreign shelf', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const shelf = path.join(h.profile, 'bot-skills', bot);
+  const skills = path.join(shelf, 'skills', seedSkill.slug);
+  const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+  await fsp.mkdir(skills, { recursive: true });
+  await fsp.writeFile(path.join(skills, 'SKILL.md'), '---\nname: Existing skill\ndescription: Recorded before upgrade\n---\n\n## Old procedure\n');
+  h.hold(true);
+  await h.reopen();
+  const before = h.fingerprint();
+  const pending = { code: 'PRECONDITION_FAILED', message: /legacy skills.*awaiting.*migration/i };
+  await assert.rejects(h.invoke('skills:list', bot), pending);
+  await assert.rejects(h.invoke('skills:read', bot, seedSkill.slug), pending);
+  assert.equal(fs.existsSync(claim), false);
+  assert.deepEqual(h.fingerprint(), before);
+
+  h.hold(false);
+  await h.migrate();
+  assert.deepEqual((await h.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug), [seedSkill.slug]);
+  assert.equal((await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
+  const claimed = await fsp.readFile(claim, 'utf8');
+  await h.reopen('fixture-companion-b');
+  await h.addBot(bot);
+  h.hold(true);
+  const foreignBefore = h.fingerprint();
+  assert.deepEqual(await h.invoke('skills:list', bot), []);
+  assert.equal(await h.invoke('skills:read', bot, seedSkill.slug), null);
+  assert.deepEqual(h.fingerprint(), foreignBefore);
+  h.hold(false);
+  await h.migrate();
+  assert.deepEqual(await h.invoke('skills:list', bot), []);
+  assert.equal(await fsp.readFile(claim, 'utf8'), claimed);
+});
 
 test('previous Host memory at the misplaced path is imported once and is writable in the owner Home', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
