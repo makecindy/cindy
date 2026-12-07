@@ -245,7 +245,8 @@ import { TaskLiveScreenNotices } from '@/features/remote-desktop/TaskLiveScreenB
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
-import { countWorkingBashTasks, useBackgroundBashTasks } from '@/hooks/useBackgroundBashTasks';
+import { countWorkingBashTasks, useBackgroundBashTasks, type RunningBashTask } from '@/hooks/useBackgroundBashTasks';
+import { BackgroundCommandsPopover } from './BackgroundCommandsPopover';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
 import { useBackgroundCommandWorkSessionIds } from '@/lib/sessionBackgroundActivityStore';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
@@ -1358,7 +1359,6 @@ function CCAgentSessionContent({
   // 用户跟 IM 端 race; permission/ask/plan 三个 prompt 不替换 — 它们是 SDK 反向触
   // 发, 飞书那边的 setInteractionListener 会接管, 这里渲染保持兜底视觉一致
   // (实际接管期间 desktop renderer 收不到 INTERACTION_REQUEST 广播)。
-  const sessionBinding = useSessionBinding(sessionId);
 
   // ---------------------------------------------------------------------------
   // Session data: always fetch from server on sessionId change (requirement 1).
@@ -1506,6 +1506,7 @@ function CCAgentSessionContent({
   // 「视图这份热了、模块那份还是冷的」—— 用户在**首次开启协同之前**撞上 relay 瞬断,
   // makerApiForSticky 就会退回本机,在控制端建出 team。一份缓存,不会有两份各自预热的问题。
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
   // 右栏本地-only 能力需要区分三态：字符串=远端、null=已确认本机、undefined=归属尚未解析。
   // 冷启动 / bootstrap 竞态期间宁可暂时禁用系统文件打开，也不能把被控端 file:// 交给控制端。
   const rightSidebarDeviceLinkDeviceId =
@@ -6087,7 +6088,7 @@ function CCAgentSessionContent({
   const voiceModeAvailable = voiceSurfaceAvailable && !companionSettingsOpen;
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
-    || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached
+    || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached || sessionBinding.unavailable
     || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
   // The host reads these live through the composer slot, so a pause cannot be undone by Resume.
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
@@ -6997,7 +6998,7 @@ function CCAgentSessionContent({
   // 底部操作条会随之卸载 —— 那样用户就失去了退出选择模式的入口(Esc 监听在条上)。
   // 所以这些态一出现就主动退出:分享是轻量的一次性动作,重新点一次即可。
   const shareSelectionBlocked =
-    Boolean(sessionBinding.attached) ||
+    Boolean(sessionBinding.attached || sessionBinding.unavailable) ||
     worktreePreparing ||
     cindyMakeInputLocked ||
     Boolean(
@@ -7856,6 +7857,11 @@ function CCAgentSessionContent({
                   }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
+                  backgroundCommands={
+                    sessionId && !backgroundModelActive && backgroundBashTasks.length > 0
+                      ? { sessionId, tasks: backgroundBashTasks }
+                      : undefined
+                  }
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
                     // cindy_exec 后台命令没有逐个停止的本机任务:与插件引擎一样关闭任务进程,执行器随之
@@ -8074,12 +8080,13 @@ function CCAgentSessionContent({
               pendingPluginSetup ||
               (pendingIssueConfirm && !remoteDeviceId) ||
               pendingRenameSessionsConfirm ||
-              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : sessionBinding.attached && sessionId ? (
+              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) && sessionId ? (
                 <TakeoverMask
                   sessionId={sessionId}
                   channel={sessionBinding.identity?.channel ?? 'feishu'}
                   userId={sessionBinding.identity?.userId ?? null}
                   displayName={sessionBinding.displayName}
+                  unavailable={sessionBinding.unavailable}
                 />
               ) : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
@@ -8749,6 +8756,7 @@ export function RunningStatusBar({
   backgroundBashWorkCount = backgroundBashOnlyCount,
   backgroundStopping = false,
   onStopBackgroundTasks,
+  backgroundCommands,
   rightLeadingSlot = null,
   centeredSlot,
   composerHeaderRef,
@@ -8818,6 +8826,11 @@ export function RunningStatusBar({
   backgroundStopping?: boolean;
   /** 「全部停止」入口(关闭常驻 CC 子进程,会话可续)。 */
   onStopBackgroundTasks?: () => void;
+  /**
+   * 仍在运行的后台命令(只有后台命令在跑、没有模型调用时由调用方给出)。给出时状态文字可点,
+   * 弹出「后台命令」浮层查看每条命令的说明、输出与单独停止。
+   */
+  backgroundCommands?: { sessionId: string; tasks: readonly RunningBashTask[] };
   /** 独立于运行态淡出的右侧前置槽位；折叠后的被控呼吸灯固定在 token 统计左侧。 */
   rightLeadingSlot?: ReactNode;
   centeredSlot?: ReactNode;
@@ -9027,6 +9040,50 @@ export function RunningStatusBar({
         !sideTaskRunning &&
         !backgroundTasksRunning &&
         (elapsedText !== null || displayTokens > 0) && usageMeta.kind === 'rate'));
+  // 状态动画 + 状态文案。只剩后台命令在跑时整段包成浮层触发器,其余情况原样渲染。
+  const statusLabelContent = (
+    <>
+      {reconnecting ? (
+        <Spinner size={14} />
+      ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
+      // 一个在等,一个在干活(#11299)。等待时不放状态动画。
+      queuedWaiting && !isDone ? (
+        <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
+      ) : (
+        // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
+        // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
+        // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
+        <RunningIndicator
+          variant={indicatorStyle}
+          phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
+          reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
+        />
+      )}
+      <span
+        // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
+        // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
+        key={shimmerCycle}
+        onAnimationEnd={handleShimmerEnd}
+        data-running-status-text
+        className={cn(
+          'truncate text-13 font-medium',
+          statusActive && shimmerText && 'status-bar-shimmer',
+          textState && runningTextClass(indicatorStyle, textState),
+        )}
+      >
+        <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
+      </span>
+    </>
+  );
+  const backgroundCommandsTrigger =
+    backgroundCommands &&
+    backgroundCommands.tasks.length > 0 &&
+    backgroundTasksRunning &&
+    backgroundBashOnlyCount > 0 &&
+    !reconnecting &&
+    !isHidden
+      ? backgroundCommands
+      : null;
   // Keep the composer anchor and the plan mounted across turns, while an idle
   // row with no controls takes up no space. A pinned rate panel retains its anchor.
   const showRuntime = Boolean(rightLeadingSlot) || (!suppressContent && (!isHidden || ratePanelPinned));
@@ -9061,36 +9118,15 @@ export function RunningStatusBar({
         aria-hidden={isHidden}
         data-running-status-label
       >
-        {reconnecting ? (
-          <Spinner size={14} />
-        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
-        // 一个在等,一个在干活(#11299)。等待时不放状态动画。
-        queuedWaiting && !isDone ? (
-          <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
-        ) : (
-          // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
-          // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
-          // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
-          <RunningIndicator
-            variant={indicatorStyle}
-            phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
-            reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
-          />
-        )}
-        <span
-          // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
-          // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
-          key={shimmerCycle}
-          onAnimationEnd={handleShimmerEnd}
-          data-running-status-text
-          className={cn(
-            'truncate text-13 font-medium',
-            statusActive && shimmerText && 'status-bar-shimmer',
-            textState && runningTextClass(indicatorStyle, textState),
-          )}
-        >
-          <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
-        </span>
+        {backgroundCommandsTrigger ? (
+          // 只有后台命令在跑时,状态文字本身就是「查看后台命令」入口(浮层见 BackgroundCommandsPopover)。
+          <BackgroundCommandsPopover
+            sessionId={backgroundCommandsTrigger.sessionId}
+            tasks={backgroundCommandsTrigger.tasks}
+          >
+            {statusLabelContent}
+          </BackgroundCommandsPopover>
+        ) : statusLabelContent}
       </div>}
       {centeredSlot && <ComposerCenterGroup>{centeredSlot}</ComposerCenterGroup>}
       {composerHeaderRef && <div ref={composerHeaderRef}

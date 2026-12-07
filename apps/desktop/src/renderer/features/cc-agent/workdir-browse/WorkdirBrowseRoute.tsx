@@ -1,3 +1,4 @@
+import { readBindingActionState } from '../lib/sessionBindingAction';
 /**
  * WorkdirBrowseRoute — `/cc-agent/files/:sessionId`.
  *
@@ -345,14 +346,12 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         toast.warning(t('ccAgent.workdirBrowse.archiveSession.runningBlocked'));
         return;
       }
-      try {
-        const binding = await window.electronAPI.binding.resolveSession(closingId);
-        if (binding.attached) {
-          toast.warning(t('ccAgent.workdirBrowse.archiveSession.attachedBlocked'));
-          return;
-        }
-      } catch {
-        // resolveSession 失败不阻断后续 confirm —— 与 sidebar 单条 archive 行为一致。
+      const binding = await readBindingActionState(closingId, closing);
+      if (binding !== 'unbound') {
+        toast.warning(t(binding === 'attached'
+          ? 'ccAgent.workdirBrowse.archiveSession.attachedBlocked'
+          : 'newChat.takeoverMask.bindingUnavailable'));
+        return;
       }
 
       const boundSchedules =
