@@ -67,7 +67,6 @@ export function projectPiRequestDiagnostics(value: unknown): Record<string, numb
 
 export const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = 300;
 export const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = 1800;
-/** Appended to bash/powershell descriptions: route long waits to run_command_background instead of polling (the tool is discoverable but not on the hot path). */
 export const CINDY_BG_CMD_HINT = ' Long-running commands (tests, gates, builds, gh run watch) can run in the background: cindy_mcp_call_tool({server:"cindy_helper", tool:"call_tool", args:{name:"run_command_background", args:{command:"..."}}}). It returns immediately and the host injects the exit code and log tail when the command finishes, so ending the turn is enough - do not poll with sleep or repeated gh run view.';
 
 export function macPiOpenCommand(command: string, env: Record<string, string | undefined>, shellPath?: string): string {

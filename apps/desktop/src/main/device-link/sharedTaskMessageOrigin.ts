@@ -14,8 +14,6 @@ function redactOriginForSharedGuest(origin: Record<string, unknown>): Record<str
         ? null
         : { kind: 'scheduler', scheduleId: HOOK_SCHEDULE_ID_PREFIX };
     }
-    // 后台命令完成回注（`bgcmd:<runId>`）同理：只保留 `bgcmd:` 前缀，访客端的新判据
-    // 据此不显示自动化标签；runId 不下发。
     if (typeof origin.scheduleId === 'string' && origin.scheduleId.startsWith(BGCMD_SCHEDULE_ID_PREFIX)) {
       return { kind: 'scheduler', scheduleId: BGCMD_SCHEDULE_ID_PREFIX };
     }

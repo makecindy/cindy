@@ -64,7 +64,6 @@ export function mirrorSourceLabel(meta: Record<string, unknown>): string | null 
   if (sender?.kind === 'shared-member') return `来自共享任务成员${quote(sender.name)}`;
   const origin = meta.origin && typeof meta.origin === 'object' ? meta.origin as Record<string, unknown> : null;
   if (origin?.kind === 'scheduler') {
-    // 后台命令完成回注（`bgcmd:<runId>`）不是定时任务；正文自述，房间不另加来源前缀。
     if (typeof origin.scheduleId === 'string' && origin.scheduleId.startsWith('bgcmd:')) return null;
     return `来自${SCHEDULER_LABEL}`;
   }

@@ -2693,8 +2693,6 @@ export async function preflightBotRuntimeResources(
 
 export function resetMaker(): void {
   releaseSessionBindingsForOwnerBoundary();
-  // 后台命令服务是模块级单例，不在 _maker 内：不在这里作废的话，切号后旧账号的
-  // 在途进程继续占并发名额，新账号的 run_command_background 直接 TOO_MANY_RUNS。
   resetBackgroundCommandService();
   remoteWorkerBridge = null;
   workerBridgeProvider = null;

@@ -1081,7 +1081,6 @@ function sendFailureMessage(result: AgentInputSendFailure): string {
 }
 
 const REMOTE_COMPAT_QUEUE_REFUSAL = 'REMOTE_COMPAT_MODE_UNSUPPORTED';
-/** 队列快照写失败的有界重试预算(次)与单次退避上限(ms)。 */
 const QUEUE_SNAPSHOT_PERSIST_RETRY_BUDGET = 6;
 const QUEUE_SNAPSHOT_PERSIST_RETRY_MAX_DELAY_MS = 5_000;
 const MAX_UNSENT_INPUTS = 4;
@@ -1252,25 +1251,10 @@ export class AgentInputCoordinator {
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
-  /**
-   * 排队方的落盘确认登记（Main-only，以队列项对象为键）：回调在「含本项的队列快照
-   * 成功写盘」后触发一次。恢复出的副本是新对象，天然不继承——快照里的项已经落盘，
-   * 不需要再确认。
-   *
-   * 不变量：这是一次「持久交接证明」，不是每次尝试的旁表。除证明自身触发外不得
-   * 主动作废：派发、派发失败回队、清除错误、换凭证重试和路由重建都只改变派发方式，
-   * 不改变「这一项还没落盘」的事实，重写快照仍是它唯一的证明机会。提前作废会让
-   * 登记方永远拿不到证明（当场派发的补投尤其如此），它手里的持久记录、心跳与
-   * 诊断状态只能永驻，下次启动重复唤醒旧内容。
-   *
-   * 条目永久消失（移除、停止并清队列、会话清理、账号切换、派发失败退回未发）
-   * 不需要在这里删：WeakMap 随条目对象回收，登记方已由对应的作废回调拿到结论。
-   */
   private readonly snapshotPersistedHooks = new WeakMap<
     AgentInputQueuedMessage,
     () => void | Promise<void>
   >();
-  /** 快照写失败的有界重试记账(按会话)与在途定时器;写成功即清零。 */
   private readonly snapshotRetryAttempts = new Map<string, number>();
   private readonly snapshotRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly ownerManualCompanionFailoverItems = new WeakSet<AgentInputQueuedMessage>();
@@ -2044,7 +2028,6 @@ export class AgentInputCoordinator {
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
       onDuplicate?: () => void;
-      /** 含本项的队列快照成功写盘后触发一次;写失败不触发,由后续重试补上。 */
       onSnapshotPersisted?: () => void | Promise<void>;
       [startupInterruptedContinuation]?: true;
     },
@@ -2063,7 +2046,6 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
-    // 登记在所有「生成新对象」的变换之后:以最终入队的那个对象为键。
     if (opts?.onSnapshotPersisted) this.snapshotPersistedHooks.set(item, opts.onSnapshotPersisted);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
@@ -5144,11 +5126,6 @@ export class AgentInputCoordinator {
     this.maybePersistQueueSnapshot(sessionId);
   }
 
-  /**
-   * 崩溃快照内容,连同「进快照的原队列项对象」一起返回:落盘确认(onSnapshotPersisted)
-   * 按对象身份查回调,快照里的脱敏副本查不到。只含已通过快照过滤的项——被排除的项
-   * 本来就不在盘上,不能发确认。
-   */
   private computeQueueSnapshotItems(sessionId: string, state: SessionInputState): {
     items: AgentInputQueueSnapshotItem[];
     sourceItems: AgentInputQueuedMessage[];
@@ -5173,8 +5150,6 @@ export class AgentInputCoordinator {
     const result = [...queued, ...steeringReports]
       .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
-        // Enqueue IPC can retain unknown properties. Only Main's settlement
-        // evidence may write a refusal into the snapshot.
         sourceItems.push(item);
         const sanitized = snapshotItem(item);
         const batchDispatch = this.orcaBatchDispatch.get(item);
@@ -5210,8 +5185,6 @@ export class AgentInputCoordinator {
         ? this.deps.persistQueueSnapshot(sessionId, items, true)
         : this.deps.persistQueueSnapshot(sessionId, items);
     if (!result || typeof (result as Promise<void>).then !== 'function') {
-      // 实现方不返回 promise:无从得知成败,按「已尽力」通知一次——登记方自己
-      // 那层(如启动对账)仍是兜底,不会因此丢报告。
       this.notifySnapshotPersisted(sourceItems);
       return;
     }
@@ -5227,8 +5200,6 @@ export class AgentInputCoordinator {
         if (this.lastQueueSnapshotJson.get(sessionId) === json) {
           this.lastQueueSnapshotJson.delete(sessionId);
         }
-        // 写失败主动重试:否则队列不再变化时旧快照永驻、登记方等的确认永不到来。
-        // 有界退避;超过预算交还登记方自己的兜底(后台命令的启动对账)。
         const attempts = (this.snapshotRetryAttempts.get(sessionId) ?? 0) + 1;
         this.snapshotRetryAttempts.set(sessionId, attempts);
         if (attempts > QUEUE_SNAPSHOT_PERSIST_RETRY_BUDGET) return;
@@ -5244,7 +5215,6 @@ export class AgentInputCoordinator {
     );
   }
 
-  /** 含这些项的快照已成功写盘:逐项触发一次落盘确认。回调异常不外溢(只记日志)。 */
   private notifySnapshotPersisted(items: readonly AgentInputQueueSnapshotItem[]): void {
     for (const item of items) {
       const hook = this.snapshotPersistedHooks.get(item as AgentInputQueuedMessage);
@@ -5979,12 +5949,6 @@ export class AgentInputCoordinator {
       this.pauseBypassInputs.delete(item);
       this.queuedRemoteCompatRefusals.delete(item);
       this.persistedBatchFollowers.delete(item);
-      // 派发**不**作废落盘确认钩子：「含本条的快照已落盘」是一次持久交接的证明，
-      // 与条目此刻在队列还是在派发中无关。派发失败的条目会原样回队（requeue），
-      // 之后的重写才是它唯一的证明机会；在派发点删钩子等于让「当场派发但未
-      // 可逆接受」的条目永久失去证明，补投方只能永久持有投递责任凭证（心跳与
-      // 待投递记录永驻，重启重复唤醒 —— Greptile P1）。钩子是 WeakMap 按对象身份
-      // 存的，条目对象被丢弃即回收，不在派发点清理也不构成泄漏。
     }
     state.staleLiveIdleSinceMs = null;
     state.pendingQueue = state.pendingQueue.slice(items.length);

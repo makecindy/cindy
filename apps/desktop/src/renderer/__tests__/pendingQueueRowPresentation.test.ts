@@ -439,7 +439,6 @@ describe('getPendingQueueRowPresentation', () => {
       senderLabel: null,
       canEdit: false,
       canSteer: false,
-      // 正文与来源标签分开:队列显示 persistedContent 摘要,不灌报告原文。
       displayText: '后台命令完成 · 成功（exit 0） · node -e',
     });
   });

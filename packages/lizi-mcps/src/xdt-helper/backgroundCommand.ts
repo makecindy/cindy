@@ -1,17 +1,3 @@
-/**
- * xdt-helper/backgroundCommand.ts —— run_command_background tool
- *
- * 把一条长耗时 shell 命令交给宿主后台运行。受理后有约 3 秒宽限窗:窗口内就退出的
- * 命令(写错/秒败/短命令)退出码与日志尾部直接作为本调用结果返回(不再发完成报告,
- * 秒败不占轮次);仍在运行的立即返回 run_id/log_path,命令结束时宿主把
- * 「后台命令完成」报告(退出码 + 日志尾部 + 日志路径)注入本任务,空闲即派发、
- * 正忙则排队。这是「跑测试/门禁不干等」的回调化通道:启动后可以结束回合或做
- * 别的事,不要 sleep 轮询。
- *
- * 命令在**本机**、以当前任务工作目录为 cwd 运行;远程(SSH)会话直接拒绝。
- * 每次调用都走会话权限档确认(prompt-each-time,见 mcp-tool-approval-policy)。
- */
-
 import { z } from "zod";
 
 import type { LiziMcpSessionContext } from "../types.js";
@@ -20,10 +6,8 @@ import { errorPayload, okPayload } from "./_payload.js";
 
 export interface BackgroundCommandStartRequest {
   sessionId: string;
-  /** 调用时的会话实例;宿主用它拒绝过期实例的启动请求。 */
   sessionInstanceId?: string;
   command: string;
-  /** 解释命令的 shell;缺省 bash。与桌面侧 BackgroundCommandShell 字面量对齐。 */
   shell?: "bash" | "powershell";
   cwd: string;
   timeoutMs?: number;
@@ -31,7 +15,6 @@ export interface BackgroundCommandStartRequest {
 
 export interface BackgroundCommandToolDeps {
   getSessionContext: () => LiziMcpSessionContext | undefined;
-  /** 宿主侧服务入口(maker-host/background-commands);缺失 = HOST_NOT_READY。 */
   start: (
     request: BackgroundCommandStartRequest,
   ) => Promise<
@@ -40,7 +23,6 @@ export interface BackgroundCommandToolDeps {
         runId: string;
         logPath: string;
         pid: number | undefined;
-        /** 命令在受理宽限窗内退出:结果随本调用同步返回,不再发完成报告。 */
         completed?: {
           code: number | null;
           signal: string | null;
@@ -95,8 +77,6 @@ export function registerBackgroundCommandTool(
     handler: async (args) => {
       const context = deps.getSessionContext();
       if (!context?.sessionId) {
-        // 完成回报必须投递到发起任务;插件调用者没有绑定任务时能力不可达,
-        // 与 create_task_worktree 同口径报 UNSUPPORTED_CAPABILITY(可声明组的探针契约)。
         if (context?.hostCaller?.kind === "plugin") {
           return errorPayload(
             "UNSUPPORTED_CAPABILITY",
@@ -132,8 +112,6 @@ export function registerBackgroundCommandTool(
           `后台命令启动失败:${result.message}`,
         );
       if (result.completed) {
-        // 受理宽限窗内就退出:工具结果即报告,不再回注。失败带日志尾部,模型当回合
-        // 就能看到原因并改写重挂,不用等下一轮唤醒。
         const { code, signal, timedOut, outputCapped, spawnError, tail } = result.completed;
         const tailText = tail.trim() ? `\n日志尾部:\n---\n${tail.trim()}\n---\n` : '';
         const logLine = `\n完整日志: ${result.logPath}`;

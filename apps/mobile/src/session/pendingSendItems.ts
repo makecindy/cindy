@@ -208,8 +208,6 @@ export function pendingSendSource(
   item: Partial<Pick<QueuedRemoteMessage, 'origin' | 'persistedContent'>> & { sourcePlugin?: unknown },
 ): MobilePendingSendSource | null {
   const origin = readRecord(item.origin);
-  // Hook 渠道消息复用 scheduler 形态,不是自动化;与历史消息一致,不出自动化标签。
-  // 后台命令完成回注(`bgcmd:<runId>`)同理:宿主回调且正文自述。
   if (isHookSchedulerOrigin(origin) || isBackgroundCommandSchedulerOrigin(origin)) return null;
   if (origin?.kind === 'scheduler') {
     const scheduleId = readNonEmptyString(origin.scheduleId);

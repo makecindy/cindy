@@ -716,8 +716,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit: run_command_background 是「长命令后台化 + 完成回注」的入口;守卫(无会话/
-  // 远程会话拒绝)与参数透传是它的对外契约,坏了会把远端路径当本机命令跑。
   it('runs a background command for a local task and rejects remote or unbound callers', async () => {
     const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-1', logPath: '/tmp/bg-1.log', pid: 4321 }));
     let context: Record<string, unknown> | undefined = {
@@ -742,8 +740,6 @@ describe("cindy_helper MCP server", () => {
         sessionId: 'current-task', sessionInstanceId: 'instance-1',
         command: 'pnpm test', cwd: '/repo', timeoutMs: 600_000,
       });
-      // shell 参数必须原样穿透到宿主服务(解释器点名是模型与前台工具同源的契约);
-      // 丢了会静默回落 bash,PowerShell 语法的命令在后台换解释器必坏。
       await client.callTool({
         name: 'call_tool',
         arguments: { name: 'run_command_background', args: { command: 'Get-Content x', shell: 'powershell' } },
@@ -760,9 +756,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit: 受理宽限窗内退出的命令,结果随 start 调用同步返回——失败以 error hint
-  // (退出码+日志尾部)呈现供当回合自纠,成功以 ok payload 呈现且注明不再有回报;
-  // 坏了会退回「等回注」的旧路径,秒败白占一轮。
   it('maps in-grace completion to synchronous payloads instead of follow-up reports', async () => {
     const start = vi
       .fn()
@@ -807,18 +800,12 @@ describe("cindy_helper MCP server", () => {
       const ok = parsePayload(await call()) as { ok: boolean; run_id?: string; log_tail?: string; note?: string };
       expect(ok).toMatchObject({ ok: true, run_id: 'bg-3', log_tail: 'done' });
       expect(ok.note).toContain('不会再有');
-      // 体量巡检杀树的同步结果:原因说明必须随结果带回,不能只剩「被信号终止」。
       const capped = parsePayload(await call()) as { ok: boolean; data?: { hint?: string } };
       expect(capped).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED' });
       expect(capped.data?.hint).toContain('输出超过宿主上限');
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit, real MCP tools/list and list_tools(name/category) through InMemoryTransport.
-  // Regression: Pi's SDK list exposed a host-local handoff in SSH/restricted
-  // tasks, and all harnesses could discover it through auth on SSH. Existing
-  // handoff tests checked admission and the local schema, not remote discovery.
-  // Minimal failure: remoteHostId or a restricted surface with inputHandoff registered.
   it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
     { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
     { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },

@@ -1,39 +1,3 @@
-/**
- * backgroundCommands.integration.test.ts —— 后台命令服务的完成回注契约（真实子进程部分）。
- *
- * 测试价值
- * - 生产入口与可观察结果:createBackgroundCommandService.start 用真实子进程跑
- *   shell 命令;命令退出后宿主通过 enqueueReport(scheduler 撞忙排队桥)收到
- *   「后台命令完成」报告 —— 退出码语义、日志尾部、投递 origin 是本功能的
- *   核心对外契约,坏了等于回调通道静默失灵。
- * - Bug/规则依据:新能力(工程规则 docs/dev-rules/engineering-conventions.md
- *   §3.2);契约 = 完成必报、退出码正确、每 run 只报一次。真实 shell 子进程、
- *   5MB 输出体量、心跳周期与名额治理的严格计时按 §3.2 进入 integration tier
- *   （登记于 scripts/test-workspaces.config.mjs 的 integration include 列表）;
- *   无子进程可内存验证的启动准入校验与崩溃对账留在 backgroundCommands.test.ts
- *   （unit tier），脚手架共用 backgroundCommandsTestHarness.ts。
- * - 现有覆盖缺口:新模块,无既有覆盖。
- * - 最小失败输入:退出码非 0 且带输出的短命令;持续输出超过 5MB 上限的命令（验
- *   体量巡检杀树 + 文件有界）、输出超过 64KB 尾窗的命令（验报告尾部取自文件
- *   末尾，长输出的结论不丢）；命令退出后名额立即让出（2026-11-13 事故：win32
- *   名额占到硬顶，秒死命令堵满全局 8 槽），治理计时器不随名额失效。
- * - 最小失败输入还包括：默认 bash 在 Windows 上必须落 Git Bash 而非 WSL（2026-11-14
- *   口径事故回归：旧实现 spawn(shell:true) 落 cmd，裸 bash 解析到 WSL，前台能跑的
- *   命令后台必死）；shell=powershell 时命令由 PowerShell 解释（EncodedCommand 免
- *   转义）。shell 菜单与前台 bash/powershell 工具同源。
- * - 最小失败输入还包括：受理宽限窗内退出的命令（秒败/短命令）——结果作为工具结果
- *   同步返回且不再回注（2026-11-14 回投时机收口：病态短尾巴走前台语义，秒败不占
- *   轮次），窗口后仍运行的转后台照旧回注。
- * - 最小失败输入还包括：宿主退出/重启时在跑命令没有回注（2026-11-15 ab-old3
- *   事故：报告所有权只在发起实例内存里，宿主一死会话永久等待）——退出遗言
- *   （flushTerminationReports 落持久队列，重启后送达）与「暂停队列时退出」;
- *   投递责任凭证（2026-12-04 打包事故：settle 定格真实报告、队列受理才删、
- *   崩溃窗口重启补投真实结果）的真实进程行为。无子进程即可验证的启动对账、
- *   准入拒绝与凭证磁盘形态在 unit 文件覆盖。
- * - tier:integration(真实短命子进程 + 临时目录,无网络/DB)。
- * - 实测耗时：本机 < 40s（23 用例，含 5MB 输出用例、名额让出等待、宽限窗（同步完成/超限/超时）、宿主中断遗言与两个 shell 用例）。
- */
-
 import { spawn } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { access, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
@@ -53,7 +17,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // Windows 上刚被杀的进程树可能仍持着日志文件句柄；句柄释放重试在 harness 里。
   await removeTestLogDir(logDir);
 });
 
@@ -73,7 +36,6 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-1',
-    // 活过宽限窗（buildService 默认 60ms）：走后台路径，报告照旧回注。
     command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('gate-output-line'); console.log('\\u001b[32mgate-tail-line\\u001b[0m'); process.exit(3) }, 500)"`,
     cwd: logDir,
   });
@@ -88,20 +50,14 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   expect(report.text).toContain('gate-output-line');
   expect(report.text).toContain('完整日志：');
   expect(report.persistedContent).toContain('后台命令完成');
-  // 摘要行要把「结果」先亮出来：退出码 + 末尾输出行（命令本身排后面）。
   expect(report.persistedContent).toContain('exit 3');
-  // 末尾取最后两行（报错行 + 自己的收尾 echo 都要看得到），且剥掉颜色转义。
   expect(report.persistedContent).toContain('末尾「gate-output-line」「gate-tail-line」');
   expect(report.persistedContent).not.toContain('\u001b');
   expect(report.origin).toMatchObject({ kind: 'scheduler', scheduleName: '后台命令' });
   expect(report.origin.scheduleId).toMatch(/^bgcmd:bg-/);
   expect(report.inheritTargetPlanMode).toBe(true);
-  // 日志文件真实存在且含命令输出。
   const logText = await readFile((result as { ok: true; logPath: string }).logPath, 'utf8');
   expect(logText).toContain('gate-output-line');
-  // 报告即名额让出：命令退出后并发名额立即回收，秒死命令不再堵住新命令
-  // （2026-11-13 事故回归：旧口径 win32 名额占到硬顶，全局 8 槽被死命令堵满）。
-  // 治理不随名额走：POSIX 组探测照旧等树死透，win32 硬顶计时器照旧到点留痕。
   expect(service.runningCount()).toBe(0);
 });
 
@@ -123,7 +79,6 @@ it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，�
   expect(report.sessionId).toBe('sess-flush');
   expect(report.text).toContain('观察中断');
   expect(report.persistedContent).toContain('后台命令观察中断');
-  // dispose 纯杀树：退出流程在遗言之后调用它，不会产生第二份报告。
   service.dispose();
   // real-wait: 断言「不再产生第二份报告」是负向观察，杀树到 exit 回调的间隔只能真实等待。
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -131,16 +86,11 @@ it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，�
 });
 
 it('dispose 停投递心跳：已受理未落盘的报告不再续写 mtime（下个实例按陈旧接管）', async () => {
-  // real command 走完整链路：桥只受理不落盘确认，报告滞留在内存队列；此时
-  // dispose（账号边界）——修复 Greptile P1：心跳闭包不在 running 表里，旧实现
-  // 清不到它，mtime 永久前进，切回本账号的新实例把无主记录当活写者永远跳过。
-  // 断言 dispose 后 mtime 冻结（2.6s > 心跳周期 2s 仍不动）= 责任已交出。
   const capture = vi.fn();
   capture.mockImplementation(async () => ({ clientId: 'c-dispose-hb' }));
   const service = buildService(capture, logDir);
   const started = await service.start({
     sessionId: 'sess-dispose-hb',
-    // 活过宽限窗（buildService 默认 60ms）：走后台路径，投递心跳才存在。
     command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 300)"`,
     cwd: logDir,
     timeoutMs: 10_000,
@@ -160,7 +110,6 @@ it('dispose 停投递心跳：已受理未落盘的报告不再续写 mtime（�
   await new Promise((resolve) => setTimeout(resolve, 2_600));
   const after = (await stat(metaFile)).mtimeMs;
   expect(Math.abs(after - before)).toBeLessThan(100);
-  // 凭证不动：dispose 停表不删 meta，下个实例按陈旧接管补投。
   const kept = JSON.parse(await readFile(metaFile, 'utf8')) as { report?: unknown };
   expect(kept.report).toEqual(metaBefore.report);
 });
@@ -178,26 +127,22 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   });
   if (!started.ok) throw new Error('start should succeed');
   const metaPath = `${started.logPath}.meta.json`;
-  await expect(access(metaPath)).resolves.toBeUndefined(); // start 写了旁车
-  await service.flushTerminationReports(); // 队列暂停：预算内等不进队列
-  // 遗言没进队列：meta 保留（settle 只在队列受理后删），交给下次启动对账。
+  await expect(access(metaPath)).resolves.toBeUndefined();
+  await service.flushTerminationReports();
   await expect(access(metaPath)).resolves.toBeUndefined();
   expect(capture).not.toHaveBeenCalled();
-  service.dispose(); // 杀树触发的 exit 会把定格报告写进 meta：仍保留，切回账号时补投
+  service.dispose();
   // real-wait: 断言 meta 未被删除是负向观察，需等杀树引发的 exit 回调走完。
   await new Promise((resolve) => setTimeout(resolve, 400));
   await expect(access(metaPath)).resolves.toBeUndefined();
-  // 重启（新实例，同一 logDir）+队列恢复：对账补投，一次性。
   accepting = true;
   const capture2 = vi.fn();
   const revived = buildService(capture2, logDir);
   const longAgo = new Date(Date.now() - 60_000);
-  await utimes(metaPath, longAgo, longAgo); // 心跳随旧实例死亡已过期
+  await utimes(metaPath, longAgo, longAgo);
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
-  // dispose 杀树的 exit 被 settle 观察到,定格的是确定结果:「被宿主终止」——
-  // 命令是宿主亲手杀的,不是「结果未知」,也不能定格成命令自身失败。
   expect(report.persistedContent).toContain('后台命令完成');
   expect(report.text).toContain('被宿主终止');
   expect(report.text).not.toContain('观察中断');
@@ -206,19 +151,15 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
 });
 
 it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；崩溃窗口内重启补投真实结果', async () => {
-  // 前半段：报告滞留（队列恒拒）时 meta 带真实结果存活——宿主此刻崩溃也不丢。
   const capture = vi.fn();
   let calls = 0;
   capture.mockImplementation(async (request: { onSnapshotPersisted?: () => void }) => {
     calls += 1;
-    // 受理那一笔像真实桥一样确认落盘;retry 那笔不确认。
     if (calls <= 1) return { retry: true } as const;
     queueMicrotask(() => request.onSnapshotPersisted?.());
     return { clientId: 'c1' };
   });
   const service = buildService(capture, logDir, {
-    // 真实退避 60s 起步，用例注入短退避验证「retry→受理→删 meta」完整生命周期；
-    // 800ms 的滞留窗足够轮询读到 settled 内容，不会和受理竞速。
     reportRetryDelayMs: 800,
     reportRetryMaxDelayMs: 800,
   });
@@ -229,7 +170,6 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   });
   if (!started.ok) throw new Error('start should succeed');
   const metaPath = `${started.logPath}.meta.json`;
-  // settle 后 meta 仍在，且已从 running 翻转为 settled + 定格真实报告。
   await vi.waitFor(
     async () => {
       const raw = await readFile(metaPath, 'utf8');
@@ -245,12 +185,9 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   expect(settled.report?.text).toContain('exit 7');
   expect(settled.report?.text).toContain('ledger-tail-line');
   expect(settled.report?.persistedContent).toContain('后台命令完成');
-  // 队列受理成功 → 投递责任解除，meta 才删除。
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 10_000 });
   service.dispose();
 
-  // 后半段：手工落一份「崩溃窗口」的 settled meta（模拟：settle 之后、队列受理
-  // 之前宿主死亡——上一段的 meta 已随受理删除，正好说明责任链闭合）。
   const crashLog = path.join(logDir, 'bg-crashwindow.log');
   const crashMeta = `${crashLog}.meta.json`;
   await writeFile(
@@ -270,7 +207,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     'utf8',
   );
   const longAgo = new Date(Date.now() - 60_000);
-  await utimes(crashMeta, longAgo, longAgo); // 心跳随旧实例死亡已过期
+  await utimes(crashMeta, longAgo, longAgo);
   const capture2 = vi.fn();
   const revived = buildService(capture2, logDir);
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
@@ -284,13 +221,11 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   expect(report.text).toContain('crash-tail-line');
   expect(report.text).not.toContain('观察中断');
   expect(report.persistedContent).toContain('崩溃窗口定格');
-  // 一次性认领：meta 已删(受理分支删除,等它落地),重启不再补投第二份。
   await vi.waitFor(() => expect(access(crashMeta)).rejects.toThrow(), { timeout: 5_000 });
   revived.dispose();
 }, 20_000);
 
 it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户删队列行则作废（不留给对账复活）', async () => {
-  // 桥受理但不确认落盘(模拟队列快照写失败 / 协调器重试中):凭证必须仍在盘上。
   const capture = vi.fn();
   let lastRequest: { onSnapshotPersisted?: () => void; onDiscarded?: () => void } | undefined;
   capture.mockImplementation(async (request: typeof lastRequest) => {
@@ -306,18 +241,15 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
   if (!started.ok) throw new Error('start should succeed');
   const metaPath = `${started.logPath}.meta.json`;
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-  // 已受理、未落盘:meta 仍在(含定格报告),崩溃对账还能接管。
   await vi.waitFor(async () => {
     const raw = await readFile(metaPath, 'utf8');
     expect(raw).toContain('"settled"');
   }, { timeout: 10_000 });
   expect(lastRequest?.onSnapshotPersisted).toBeTypeOf('function');
-  // 落盘确认到达 → 投递责任解除,凭证删除。
   lastRequest?.onSnapshotPersisted?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   service.dispose();
 
-  // 后半段:用户明确拒收(删队列行 / stop 清队列)→ 停表、删凭证,不留给对账复活。
   const capture2 = vi.fn();
   let rejected: { onDiscarded?: () => void } | undefined;
   capture2.mockImplementation(async (request: typeof rejected) => {
@@ -339,14 +271,11 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
 });
 
 it('会话不可逆接受也算持久交接：空闲会话当场派发的补投不会永留凭证', async () => {
-  // 空闲会话的入队会当场派发，这条补投可能再也不写队列快照：只有「会话已不可逆
-  // 接受」这条证明能收尾。缺它就会凭证、心跳与诊断记录永驻，下次重启重复唤醒
-  // 旧报告（Greptile P1）。
   const capture = vi.fn();
   let last: { onSnapshotPersisted?: () => void; onAcceptedCommit?: () => void } | undefined;
   capture.mockImplementation(async (request: typeof last) => {
     last = request;
-    return { clientId: 'c-commit' }; // 内存受理，落盘确认永不到来
+    return { clientId: 'c-commit' };
   });
   const service = buildService(capture, logDir);
   const started = await service.start({
@@ -369,7 +298,6 @@ it('会话不可逆接受也算持久交接：空闲会话当场派发的补投�
 
 it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注（秒败不占轮次）', async () => {
   const capture = vi.fn();
-  // 大宽限窗：node 启动远快于窗口，必走同步路径。
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
   const failed = await service.start({
     sessionId: 'sess-grace',
@@ -380,10 +308,8 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
   expect(failed.completed.code).toBe(3);
   expect(failed.completed.tail).toContain('grace-out');
   expect(failed.completed.timedOut).toBe(false);
-  // 工具结果即报告：不再有「后台命令完成」回注；名额随 exit 即时让出。
   expect(capture).not.toHaveBeenCalled();
   expect(service.runningCount()).toBe(0);
-  // 同步消费解除投递责任：200ms 定格延迟后 meta 删除，崩溃对账不再需要它。
   await vi.waitFor(() => expect(access(`${failed.logPath}.meta.json`)).rejects.toThrow(), {
     timeout: 2_000,
   });
@@ -392,7 +318,6 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
 it('受理宽限窗内被体量巡检杀树：同步结果带 outputCapped，不回注', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
-  // 写 6MB 后挂住:capPoll(500ms)看到超限杀树,exit 落在宽限窗内。
   const result = await service.start({
     sessionId: 'sess-grace-cap',
     command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('x'.repeat(6 * 1024 * 1024)); setInterval(() => {}, 10_000)"`,
@@ -402,7 +327,6 @@ it('受理宽限窗内被体量巡检杀树：同步结果带 outputCapped，不
   expect(result.completed.outputCapped).toBe(true);
   expect(result.completed.code === 0).toBe(false);
   expect(result.completed.tail.length).toBeGreaterThan(0);
-  // 同步消费即报告：不再回注。
   expect(capture).not.toHaveBeenCalled();
 });
 
@@ -415,20 +339,16 @@ it('受理宽限窗内被超时硬顶杀树：timedOut 原因随同步结果带�
     cwd: logDir,
     timeoutMs: 300,
   });
-  // 最小失败输入：超时硬顶的 exit 也走同一条 settle 通道——
-  // timedOut 硬编码 false 会把超时原因吞成普通失败（2026-11-14 review 回归）。
   if (!result.ok || !result.completed) throw new Error('expected in-grace completion');
   expect(result.completed.timedOut).toBe(true);
   expect(result.completed.outputCapped).toBe(false);
   expect(result.completed.code === 0).toBe(false);
-  // 同步消费即报告：不再回注。
   expect(capture).not.toHaveBeenCalled();
 });
 
 it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11-13 事故回归）', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir);
-  // 活过宽限窗的命令：运行期占名额，退出即让出。
   const start = () =>
     service.start({
       sessionId: 'sess-1',
@@ -442,18 +362,13 @@ it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11
     if (!receipt.ok) throw new Error('start should succeed');
     expect(receipt.completed).toBeUndefined();
   }
-  // 满额运行中：第 9 条 TOO_MANY_RUNS（旧口径在这里也会拒绝，但名额要到硬顶才释放）。
   const ninth = await start();
   expect(ninth).toMatchObject({ ok: false, errorCode: 'TOO_MANY_RUNS' });
-  // 满额全部退出回注后，名额应全部让出：下一条立即起得来
-  // （旧口径 win32 在这里仍直接拒绝）。
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(BACKGROUND_COMMAND_MAX_CONCURRENT), {
     timeout: 15_000,
   });
   const next = await start();
   expect(next.ok).toBe(true);
-  // 第 9 条也等它退出回注:子进程 cwd 在临时目录里,不等会让 afterEach 清目录时
-  // 撞 win32 的 EBUSY。
   await vi.waitFor(
     () => expect(capture).toHaveBeenCalledTimes(BACKGROUND_COMMAND_MAX_CONCURRENT + 1),
     { timeout: 15_000 },
@@ -464,19 +379,13 @@ it('名额让出后治理仍在：win32 硬顶到点留痕，POSIX 组探测等�
   const warn = vi.fn();
   const capture = vi.fn();
   const service = buildService(capture, logDir, { logger: { info: () => {}, warn } });
-  // 子进程立即退出：硬顶只留“命令已退出”的留痕分支，不把机器负载（首次扫描
-  // 重启后的 node_modules 可能喷发百毫秒）掺进用例成败。
   await service.start({
     sessionId: 'sess-1',
     command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
     cwd: logDir,
-    // 硬顶给到 3s：子进程立即退出，但整机负载（同文件其它用例在并发 spawn）
-    // 会把 node 启动推到 1s 以上，窄窗口会让断言落到「硬顶时仍存活」那条分支。
     timeoutMs: 3_000,
   });
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-  // 名额已让出；治理条目仍在：win32 到硬顶留痕（杀树对已退出命令是空操作，
-  // 只做日志与整体移除）；POSIX 探测到树死透后整体移除，不再有到点留痕。
   expect(service.runningCount()).toBe(0);
   if (process.platform === 'win32') {
     await vi.waitFor(
@@ -497,13 +406,11 @@ it('投递诊断：运行中条目可见，dispose 丢弃的回注进入诊断�
   });
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error('start should succeed');
-  // 运行中：条目在册且 active；报告未生成，无滞留项。
   const running = service.getStatusSnapshot();
   expect(running.entries).toHaveLength(1);
   expect(running.entries[0]).toMatchObject({ runId: result.runId, sessionId: 'sess-1', active: true });
   expect(running.entries[0].logPath).toBe(result.logPath);
   expect(running.pendingReports).toHaveLength(0);
-  // dispose（切号/退出）：运行条目清空；运行中的报告被静默丢弃（切号边界不投旧账号）。
   service.dispose();
   const disposed = service.getStatusSnapshot();
   expect(disposed.entries).toHaveLength(0);
@@ -515,7 +422,6 @@ it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry
   let calls = 0;
   const capture = vi.fn(async (request: { onSnapshotPersisted?: () => void }) => {
     calls += 1;
-    // 受理那一笔像真实桥一样确认落盘(受理 → 落盘 → 收尾)。
     if (calls <= 2) return { retry: true } as const;
     queueMicrotask(() => request.onSnapshotPersisted?.());
     return { clientId: 'c1' };
@@ -532,7 +438,6 @@ it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry
   });
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error('start should succeed');
-  // 退出后第一次投递被队列拒收：滞留对快照可见（retrying），首次 retry 有宿主日志。
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   const pending = service.getStatusSnapshot().pendingReports;
   expect(pending).toHaveLength(1);
@@ -541,7 +446,6 @@ it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry
     '[background-command] report delivery retrying: session queue did not accept (busy or paused)',
     expect.objectContaining({ runId: result.runId, attempts: 1 }),
   );
-  // 第二次仍 retry（不再重复打点），第三次受理：滞留项收尾清空。
   await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toHaveLength(0), {
     timeout: 10_000,
   });
@@ -563,8 +467,6 @@ it('投递诊断：滞留报告遇 dispose 落 discarded 诊断态', async () =>
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error('start should succeed');
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-  // 报告滞留期间服务被作废：下一次 attempt 看到 disposed，落 discarded 诊断态
-  // （诊断快照能看到「报告被丢弃」，宿主日志也有 WARN，不再无声消失）。
   service.dispose();
   await vi.waitFor(
     () => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
@@ -575,9 +477,6 @@ it('投递诊断：滞留报告遇 dispose 落 discarded 诊断态', async () =>
 }, 10_000);
 
 it('队列暂停 retry 不按次数丢弃:退避轮询直到投递成功', async () => {
-  // 前 12 次返回 retry(超过旧上限 10 次 = 暂停超 10 分钟),之后恢复受理:
-  // 回归 Greptile P1——暂停中的队列会持续 retry,报告必须等恢复后投出去。
-  // 注入恒定 1ms 间隔(首间隔与封顶配套),13 次调用总真实等待 <100ms。
   let calls = 0;
   const capture = vi.fn(async () => {
     calls += 1;
@@ -613,7 +512,6 @@ it('exit 0 如实报码并只回注一次（空命令拒绝在 unit 层覆盖）
   expect(okRun.ok).toBe(true);
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(firstReport(capture).text).toContain('状态：exit 0');
-  // 每 run 只报一次。
   expect(capture).toHaveBeenCalledTimes(1);
 });
 
@@ -622,7 +520,6 @@ it('超上限的输出:体量巡检杀树,文件有界,报告标记超限(fd 直
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-3',
-    // 每 20ms 写 256KB:一个 500ms 巡检周期内越限,杀树后文件有界。
     command: `${JSON.stringify(process.execPath)} -e "setInterval(() => process.stdout.write('x'.repeat(256 * 1024)), 20)"`,
     cwd: logDir,
   });
@@ -630,16 +527,12 @@ it('超上限的输出:体量巡检杀树,文件有界,报告标记超限(fd 直
 
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 30_000 });
   const report = firstReport(capture);
-  // 杀树不是成功退出:报告必须说明超限被终止。
   expect(report.text).toContain('输出超过');
   expect(report.text).toContain('终止');
   expect(report.text).not.toContain('状态：exit 0');
   const logPath = (result as { ok: true; logPath: string }).logPath;
   const { stat: statFile } = await import('node:fs/promises');
   const info = await statFile(logPath);
-  // 杀树时越限写仍在途:巡检间隔 + kill 落地延迟内的在途写入都算越冲。CI 上
-  // 实测过 3×cap(调度抖动让 500ms 巡检晚到),上界给 5×cap —— 体量上限是护栏,
-  // 只保证「写不穿磁盘」的量级,不是字节级合同。
   expect(info.size).toBeGreaterThan(BACKGROUND_COMMAND_LOG_CAP_BYTES);
   expect(info.size).toBeLessThan(BACKGROUND_COMMAND_LOG_CAP_BYTES * 5);
 });
@@ -649,8 +542,6 @@ it('长输出命令:报告尾部取自文件末尾,结论行不丢(fd 直写后�
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-tail',
-    // 10000 行 ≈ 110KB,超过 64KB 尾窗:验证尾部读的是文件末尾而非开头。
-    // 显式延后输出:命令活过 60ms 宽限窗,确定走后台回注路径(不依赖子进程快慢)。
     command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { for(let i=1;i<=10000;i++)console.log('line-'+String(i).padStart(5,'0'));console.log('final-tail-line') }, 300)"`,
     cwd: logDir,
   });
@@ -660,12 +551,10 @@ it('长输出命令:报告尾部取自文件末尾,结论行不丢(fd 直写后�
   const report = firstReport(capture);
   expect(report.text).toContain('final-tail-line');
   expect(report.text).toContain('line-10000');
-  // 头部行已被尾窗裁掉:报告里不该再出现第一行。
   expect(report.text).not.toContain('line-00001');
 });
 
 it('dispose(账号边界):释放并发名额、丢弃在途报告、拒绝新启动', async () => {
-  // 切号后旧账号的运行不能占住名额(新账号 TOO_MANY_RUNS),报告也不能落进新账号。
   const capture = vi.fn();
   const service = buildService(capture, logDir);
   const started = await service.start({
@@ -678,7 +567,6 @@ it('dispose(账号边界):释放并发名额、丢弃在途报告、拒绝新启
 
   service.dispose();
   expect(service.runningCount()).toBe(0);
-  // 名额已清:同实例再 start 被拒(生产里切号后是重建单例,这里验旧实例不可复用)。
   const again = await service.start({
     sessionId: 'sess-boundary',
     command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
@@ -686,15 +574,12 @@ it('dispose(账号边界):释放并发名额、丢弃在途报告、拒绝新启
   });
   expect(again).toMatchObject({ ok: false, errorCode: 'DISPOSED' });
 
-  // 被杀的命令不会再回注报告。这里必须等真实的退出事件传播（kill 是异步的），
-  // 用不到 fake timers；报告链自身还有 grace timer，短窗口不可靠。
   // real-wait: 验证「被杀进程的退出回调不再触发投递」需要真实等待窗口。
   await new Promise((resolve) => setTimeout(resolve, 500));
   expect(capture).not.toHaveBeenCalled();
 }, 10_000);
 
 it('重启后孤儿日志:巡检把不在册的超限日志截回上限(体量兜底随服务存活)', async () => {
-  // 模拟重启后的孤儿:fd 直写进程不在任何注册表里(与真实孤儿形态一致)。
   const orphanLog = path.join(logDir, 'bg-orphan-sim.log');
   const fd = openSync(orphanLog, 'a');
   const writer = spawn(
@@ -702,15 +587,12 @@ it('重启后孤儿日志:巡检把不在册的超限日志截回上限(体量�
     ['-e', "setInterval(() => process.stdout.write('x'.repeat(512 * 1024)), 50)"],
     { stdio: ['ignore', fd, fd] },
   );
-  // 新服务实例 = 重启后的空注册表;巡检由本用例 start() 启动(因果必须自建,
-  // 不能賍同文件其它用例泄漏的模块级 poll)。
   const service = buildService(vi.fn(), logDir);
   await service.start({
     sessionId: 'sess-orphan',
     command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
     cwd: logDir,
   });
-  // 先让日志真超过上限,否则起步阶段的小文件就能满足下界断言、截断根本没被验证。
   await vi.waitFor(
     async () => {
       const { size } = await stat(orphanLog);
@@ -721,7 +603,6 @@ it('重启后孤儿日志:巡检把不在册的超限日志截回上限(体量�
   await vi.waitFor(
     async () => {
       const { size } = await stat(orphanLog);
-      // 10MB/s 写者 × 1s 巡检:上界 = cap + 一个巡检周期的越冲,不可能写穿。
       expect(size).toBeLessThan(BACKGROUND_COMMAND_LOG_CAP_BYTES + 15 * 1024 * 1024);
     },
     { timeout: 20_000, interval: 500 },
@@ -734,12 +615,9 @@ const isWindows = process.platform === 'win32';
 
 (isWindows ? it : it.skip)('默认 bash 落在 Git Bash 而非 WSL(2026-11-14 口径事故回归)', async () => {
   const capture = vi.fn();
-  // 大宽限窗：bash 启动远快于窗口，走同步路径——尾部直接可断言，不等回注。
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
   const result = await service.start({ sessionId: 'sess-bash', command: 'uname -s', cwd: logDir });
   if (!result.ok || !result.completed) throw new Error('expected in-grace completion');
-  // Git Bash 的 uname 是 MINGW*；WSL 里是 Linux——这条就是「后台口径与前台 bash
-  // 工具同源」的可观察判据。同步消费即报告：不再回注。
   expect(result.completed.tail).toContain('MINGW');
   expect(result.completed.code).toBe(0);
   expect(capture).not.toHaveBeenCalled();
@@ -751,7 +629,6 @@ const isWindows = process.platform === 'win32';
   const result = await service.start({
     sessionId: 'sess-ps',
     shell: 'powershell',
-    // EncodedCommand 通道:分号/引号不经 Node argv 转义,写什么执行什么。
     command: 'Write-Output ps-shell-line; exit 3',
     cwd: logDir,
   });

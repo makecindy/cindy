@@ -285,10 +285,6 @@ export function isHookSchedulerOrigin(origin: unknown): boolean {
   );
 }
 
-/**
- * 后台命令完成回注复用 scheduler 形态的 origin（scheduleId 为 `bgcmd:<runId>`），
- * 是宿主回调不是自动化：正文自述「〔后台命令完成〕」，界面不出自动化标签。
- */
 export function isBackgroundCommandSchedulerOrigin(origin: unknown): boolean {
   const record = asRecord(origin);
   return (
@@ -298,7 +294,6 @@ export function isBackgroundCommandSchedulerOrigin(origin: unknown): boolean {
   );
 }
 
-/** 宽容读取持久化的 sourceDevice；平台缺失或未知时不出标签。 */
 export function readMessageSourceDevice(meta: unknown): MessageSourceDevice | undefined {
   const raw = asRecord(asRecord(meta)?.sourceDevice);
   if (!raw) return undefined;
