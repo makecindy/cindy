@@ -752,14 +752,16 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 return true;
               // A verified local legacy alias can already be running on this built-in pool.
               // Keep the normal logical-route check for mixed/API routes and hosted sessions.
-              if (targetProvider !== 'openai' || execution.connectionId !== targetProvider || !('account' in execution)
+              if (!targetProvider || execution.connectionId !== 'openai' || !('account' in execution)
                 || !isPoolSessionExecutionCurrent(options.sessionId, execution, execution.providerId, options.model))
                 return false;
               try {
                 const binding = readSessionSubscriptionAccountBinding(options.sessionId);
                 const ref = resolveSubscriptionPoolProviderRef(execution.providerId);
+                const destination = resolveSubscriptionPoolProviderRef(targetProvider);
                 return !!binding && !binding.deviceHosted && binding.account === execution.account
-                  && !!ref && isLegacyAliasOfBuiltInCodexPool(ref, binding.poolAccountId);
+                  && !!ref && isLegacyAliasOfBuiltInCodexPool(ref, binding.poolAccountId)
+                  && (targetProvider === 'openai' || !!destination && isLegacyAliasOfBuiltInCodexPool(destination, binding.poolAccountId));
               } catch { return false; }
             };
             if (!matchesTarget()) return target.requiresCodexThreadHostTransfer(options);

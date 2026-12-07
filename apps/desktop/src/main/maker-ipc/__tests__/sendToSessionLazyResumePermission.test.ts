@@ -52,6 +52,7 @@ import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
+import { applyWithVerifiedModelWindow } from '../../../shared/runtimeModelSwitchGate.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
@@ -171,7 +172,8 @@ const delegationDispatch = (params) => dispatchBotSessionMessage({ ...params, re
 const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async (', ',\n    isGroupInputLive:').slice('ensureGroupAssistantSession: '.length)};
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
 const remoteExecWake = ${remoteExecWake};
-return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
+${slice('const stageSessionRouteSelection = async (', '\n  followMovedCindyAutoRoutesNow =')}
+return { stageSessionRouteSelection, ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
@@ -184,9 +186,10 @@ const loadBotTaskDispatch = new Function(
   `with (scope) { return (function () { ${botTaskDispatchSlice()} })(); }`,
 ) as (scope: object) => {
   inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
+  stageSessionRouteSelection: (id: string, route: { agentKind: 'codex'; model: string; providerId: string }, kind: 'codex', current: string) => Promise<unknown>;
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
-  sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
+  sendToSessionInternal: (input: Record<string, unknown>, hostDispatch?: undefined, localSessionTool?: boolean) => Promise<OrcaInterAgentSendToSessionInternalResult>;
   sendToSession: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   ensureGroupAssistantSession: (input: { title: string; projectDir: null }) => Promise<{ ok: boolean; sessionId?: string }>;
   groupDispatch: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -399,6 +402,71 @@ function botTaskDispatchHarness(
   });
   return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, turnSources, readAutoReviewHistory, activity, touchSessionActivityInDb, ackSessionTurnEndedDurable };
 }
+
+// Guard tier: exercise cross-task admission and queue recovery together. A direct bootstrap
+// rejection has no recipient-side retry target, even though the sender still has its result.
+it('retains a Codex reply across a synced subscription route conflict for one explicit retry', async () => {
+  const id = 'recipient';
+  const clientId = 'report';
+  const text = 'Completed the delegated task';
+  const conflict = 'The task subscription account changed';
+  const delivered: string[] = [];
+  const model = 'fixture-model';
+  const row = { permissionMode: 'ask', planModeEnabled: false, providerId: 'original', model };
+  const coordinator = new AgentInputCoordinator({
+    sendToAgent: async (_id, _message, _opts, send) => {
+      if (row.providerId === 'different-account') {
+        return { kind: 'host-send', code: 'LAZY_CREATE_FAILED', message: conflict, accepted: false };
+      }
+      delivered.push(send.persistUserMessage!.clientId);
+      return { kind: 'session-dispatch', source: 'test', dispatched: true };
+    },
+    steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {},
+    createUserMessage: vi.fn(), emitProjection: () => {}, isTurnRunning: () => false,
+    hasPendingInteraction: () => false, getAgentKind: () => 'codex', getSdkSessionId: async () => 'native',
+  });
+  const h = botTaskDispatchHarness({ [id]: row }, {}, {
+    maker: { getSession: () => undefined, getSessionMeta: async () => ({
+      id, agentKind: 'codex', workDir: '/fixture', model: 'fixture-model', sdkSessionId: 'native',
+    }) },
+    awaitAgentInputQueueSnapshotPersistence: vi.fn(async () => {}),
+    readSessionAgentDeviceId: async () => null,
+    applyWithVerifiedModelWindow,
+    applySessionRuntimeSelection: async (_id: string, nextModel: string, providerId: string, _selection: unknown,
+      options: { configStaged: boolean }) => {
+      expect(options.configStaged).toBe(true);
+      Object.assign(row, { model: nextModel, providerId });
+      return { effectiveProviderId: providerId };
+    },
+    resolveSubscriptionPoolProviderRef: (providerId: string) =>
+      ['different-account', 'original-alias'].includes(providerId) ? { kind: 'openai' } : null,
+    inputCoordinator: coordinator,
+    enqueueSendToSessionMessage: async (input: { clientId: string; message: string }) => {
+      coordinator.enqueue(id, { clientId: input.clientId, text: input.message, persistedContent: input.message,
+        model: 'fixture-model', effort: '', workingDir: '/fixture', permissionMode: 'ask',
+        createOpts: { agentKind: 'codex', workingDir: '/fixture', model },
+        chatMessage: { clientId: input.clientId, role: 'user', content: input.message, createdAt: '2026-12-07T00:00:00Z' },
+      });
+    },
+  });
+  const sync = (providerId: string) => h.stageSessionRouteSelection(id, { agentKind: 'codex', model, providerId }, 'codex', row.providerId);
+  await sync('different-account');
+  const reply = () => h.sendToSessionInternal({ targetSessionId: id, message: text, clientId }, undefined, true);
+  await expect(reply()).resolves.toMatchObject({ ok: true, wakeKind: 'queued', queuedMessageId: clientId });
+  expect(h.scope.awaitAgentInputQueueSnapshotPersistence).toHaveBeenCalledExactlyOnceWith(id);
+  await vi.waitFor(() => expect(coordinator.getProjection(id)).toMatchObject({
+    error: expect.stringContaining(conflict), recovery: { kind: 'queue-head', clientId }, pendingQueue: [{ clientId }],
+  }));
+  await expect(reply()).resolves.toMatchObject({ queuedMessageId: clientId });
+  expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+  expect(delivered).toEqual([]);
+  await sync('original-alias');
+  await coordinator.retryLastError(id, clientId);
+  await vi.waitFor(() => expect(delivered).toEqual([clientId]));
+  expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
+  expect(h.bootstrapped).toEqual([]);
+  coordinator.onSessionClosed(id);
+});
 
 // Guard tier: run the installed sendToSessionInternal closure with the real
 // restart fence and receiving handoff core. Existing restart tests only check the lock.
