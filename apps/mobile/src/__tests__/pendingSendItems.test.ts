@@ -31,7 +31,8 @@ import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { buildMobileStreamingRenderWindow } from '@/session/messageRenderStreamingCache';
 import { computeVanishedQueueItems } from '@/session/queueSettling';
-import { appendOptimisticUserMessage, projectOptimisticUserMessages, reconcileOptimisticUserMessages, type OptimisticUserMessage } from '@/session/optimisticUserMessages';
+import { appendOptimisticUserMessage, mergeAnchoredOutboxOptimisticUsers, projectOptimisticUserMessages, reconcileOptimisticUserMessages, type OptimisticUserMessage } from '@/session/optimisticUserMessages';
+import type { DurableOutboxRecord } from '@/session/durableOutbox';
 
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_PRESENTATION: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }> = new Map();
@@ -325,6 +326,203 @@ describe('reply before user echo', () => {
     push(row('reply', 'assistant', 3));
     expect(render(build({ settling: [queued('sent')] }), slots).map((item) => item.key))
       .toEqual(['message-older-user', 'message-old-reply', 'message-sent', 'message-reply']);
+  });
+
+  // Regression: after leaving and reopening during network delay, page-local
+  // optimisticUserState is empty while the assistant reply may already be in the
+  // local cache and the earliest user send is still in durable outbox.
+  it('places an accepted first-in-session outbox message ahead of a cached reply on reopen', () => {
+    const rendered = buildMobileMessageRenderItems([
+      row('reply-1', 'assistant', 5),
+    ]);
+    const pending = build({
+      outbox: [
+        outboxItem('first-user', {
+          deliveryAccepted: true,
+          dispatching: true,
+          sentAt: Date.parse('2030-01-01T00:00:00Z'), // skewed phone clock must not matter
+          timelineAnchor: { firstInSession: true },
+        }),
+        outboxItem('unsent-follow-up', {
+          sentAt: Date.parse('2020-01-01T00:00:00Z'),
+          timelineAnchor: { precedingClientIds: ['reply-1'], afterCreatedAt: '2026-07-30T00:00:05.000Z' },
+        }),
+      ],
+      outboxWaitingFor: 'computer',
+    });
+    const merged = mergePendingSendItems(rendered, pending, NO_IDS);
+    expect(merged.map((item) => item.key)).toEqual([
+      'message-first-user',
+      'message-reply-1',
+      'message-unsent-follow-up',
+    ]);
+  });
+
+  it('restores turn boundary before grouping so a prior final reply does not fold into the next turn', () => {
+    const u0 = row('u0', 'user', 0);
+    const a0 = row('a0', 'assistant', 1);
+    const thinking1: RemoteMessage = { ...row('thinking-1', 'thinking', 3), content: { text: 'Reasoning' } };
+    const a1 = row('a1', 'assistant', 4);
+    const record = {
+      version: 1,
+      accountId: 'alice',
+      deviceId: 'dev',
+      createdAt: Date.parse('2030-01-01T00:00:00Z'),
+      state: 'host-owned',
+      uploads: [],
+      item: { clientId: 'u1', sessionId, text: 'follow up', attachmentSlots: [] },
+      timelineAnchor: {
+        precedingClientIds: ['u0', 'a0'],
+        afterCreatedAt: a0.createdAt,
+      },
+    } as unknown as DurableOutboxRecord;
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    const projected = projectOptimisticUserMessages([u0, a0, thinking1, a1], slots);
+    const rendered = buildMobileMessageRenderItems(projected, { preserveSourceOrder: true });
+    const pending = build({
+      outbox: [
+        outboxItem('u1', {
+          deliveryAccepted: true,
+          dispatching: true,
+          timelineAnchor: record.timelineAnchor,
+        }),
+      ],
+    });
+    const merged = mergePendingSendItems(rendered, pending, new Set(['u1']));
+    expect(merged.map((item) => item.key)).toEqual([
+      'message-u0',
+      'message-a0',
+      'message-u1',
+      'work-thinking-1',
+      'message-a1',
+    ]);
+    expect(merged[2]).toBe(pending[0]);
+
+    // When only the new assistant reply landed in the raw fallback cache, the
+    // earlier send still precedes it because a1.createdAt > afterCreatedAt.
+    const replyOnly = buildMobileMessageRenderItems([a1]);
+    expect(mergePendingSendItems(replyOnly, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+    ]);
+
+    // When only an older cached prefix is loaded, afterCreatedAt keeps the send at the end.
+    const olderOnly = buildMobileMessageRenderItems([u0]);
+    expect(mergePendingSendItems(olderOnly, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u0',
+      'message-u1',
+    ]);
+  });
+
+  it('orders confirmed outbox items by host historyAnchor (createdAt, rowid) and preserves fork_origin', () => {
+    const sameMs = '2026-07-30T00:00:02.000Z';
+    const raw: RemoteMessage[] = [
+      { ...row('u0', 'user', 0), rowid: 1 },
+      { ...row('a0', 'assistant', 1), createdAt: sameMs, rowid: 2 },
+      { ...row('a1', 'assistant', 2), createdAt: sameMs, rowid: 4 },
+      { ...row('a2', 'assistant', 5), rowid: 7 },
+    ];
+    const records = [
+      {
+        version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [],
+        item: { clientId: 'u1', sessionId, text: 'first', attachmentSlots: [] },
+        historyAnchor: { createdAt: sameMs, rowid: 3 },
+        timelineAnchor: { firstInSession: true as const },
+      },
+      {
+        version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 2, state: 'host-owned', uploads: [],
+        item: { clientId: 'u2', sessionId, text: 'second', attachmentSlots: [] },
+        historyAnchor: { createdAt: '2026-07-30T00:00:04.000Z', rowid: 6 },
+      },
+    ] as unknown as DurableOutboxRecord[];
+    const slots = mergeAnchoredOutboxOptimisticUsers([], records, sessionId, NO_IDS, NO_IDS);
+    const projected = projectOptimisticUserMessages(raw, slots);
+    const rendered = [
+      { type: 'fork_origin' as const, key: 'fork-origin', parentSessionId: 'p', forkedAtMessageId: 'm0' },
+      ...buildMobileMessageRenderItems(projected, { preserveSourceOrder: true }),
+    ];
+    const pending = build({
+      outbox: [
+        outboxItem('u1', {
+          deliveryAccepted: true,
+          dispatching: true,
+          historyAnchor: { createdAt: sameMs, rowid: 3 },
+          timelineAnchor: { firstInSession: true },
+        }),
+        outboxItem('u2', {
+          deliveryAccepted: true,
+          dispatching: true,
+          historyAnchor: { createdAt: '2026-07-30T00:00:04.000Z', rowid: 6 },
+        }),
+      ],
+    });
+    expect(mergePendingSendItems(rendered, pending, new Set(['u1', 'u2'])).map((item) => item.key)).toEqual([
+      'fork-origin',
+      'message-u0',
+      'message-a0',
+      'message-u1',
+      'message-a1',
+      'message-u2',
+      'message-a2',
+    ]);
+    // Direct mergePendingSendItems fallback (without pre-projection) also respects fork_origin & historyAnchor.
+    const directRendered = [
+      { type: 'fork_origin' as const, key: 'fork-origin', parentSessionId: 'p', forkedAtMessageId: 'm0' },
+      ...buildMobileMessageRenderItems([{ ...row('a1', 'assistant', 2), createdAt: sameMs, rowid: 4 }]),
+    ];
+    expect(mergePendingSendItems(directRendered, [pending[0]], NO_IDS).map((item) => item.key)).toEqual([
+      'fork-origin',
+      'message-u1',
+      'message-a1',
+    ]);
+    // Once a durable history row exists (confirmed/hidden), anchored outbox records do not re-enter
+    // optimisticClientIds and never overwrite the durable message bubble.
+    expect(mergeAnchoredOutboxOptimisticUsers([], records, sessionId, new Set(['u1', 'u2']), NO_IDS)).toEqual([]);
+  });
+
+  it('keeps an unsent waiting outbox item at the tail even when timelineAnchor was captured', () => {
+    const rendered = buildMobileMessageRenderItems([
+      row('u0', 'user', 0),
+      row('a0', 'assistant', 1),
+      row('other-user', 'user', 2),
+      row('other-reply', 'assistant', 3),
+    ]);
+    const pending = build({
+      outbox: [
+        outboxItem('waiting-send', {
+          timelineAnchor: {
+            precedingClientIds: ['u0', 'a0'],
+            afterCreatedAt: '2026-07-30T00:00:01.000Z',
+          },
+        }),
+      ],
+      outboxWaitingFor: 'network',
+    });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u0',
+      'message-a0',
+      'message-other-user',
+      'message-other-reply',
+      'message-waiting-send',
+    ]);
+  });
+
+  it('carries outbox timelineAnchor through a settling bubble when both exist for the same clientId', () => {
+    const rendered = buildMobileMessageRenderItems([row('a1', 'assistant', 4)]);
+    const pending = build({
+      settling: [queued('u1')],
+      outbox: [
+        outboxItem('u1', {
+          deliveryAccepted: true,
+          dispatching: true,
+          timelineAnchor: { firstInSession: true },
+        }),
+      ],
+    });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+    ]);
   });
 });
 

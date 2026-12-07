@@ -1,9 +1,10 @@
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
+import { historyViewLeaves, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
-import type { QueuedRemoteMessage, RemoteSerializedAttachment } from "./types";
+import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from "./types";
 
 export interface DurableUpload {
   slot: number;
@@ -32,6 +33,106 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(Date.parse(anchor.createdAt))
     && typeof anchor.rowid === 'number'
     && Number.isFinite(anchor.rowid);
+}
+
+const MAX_TIMELINE_ANCHOR_CLIENT_IDS = 16;
+const MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS = 32;
+
+/**
+ * Locally observed transcript boundary when an idle send was created.
+ * Preserves chronological placement across screen leave, app restart, or
+ * delayed history sync without comparing device wall clocks against host clocks.
+ */
+export interface DurableOutboxTimelineAnchor {
+  /** True only when the task was confirmed empty at send time (e.g. brand-new task creation). */
+  firstInSession?: true;
+  /** Client IDs of the newest host-ordered items already visible before this send. */
+  precedingClientIds?: string[];
+  /** Newest host-domain `createdAt` among messages/work visible before this send. */
+  afterCreatedAt?: string;
+}
+
+export function isDurableOutboxTimelineAnchor(value: unknown): value is DurableOutboxTimelineAnchor {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const anchor = value as Partial<DurableOutboxTimelineAnchor>;
+  const validFirst = anchor.firstInSession === undefined || anchor.firstInSession === true;
+  const validIds = anchor.precedingClientIds === undefined || (
+    Array.isArray(anchor.precedingClientIds)
+    && anchor.precedingClientIds.length > 0
+    && anchor.precedingClientIds.length <= MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS
+    && anchor.precedingClientIds.every((id) => typeof id === 'string' && id.length > 0)
+  );
+  const validAfter = anchor.afterCreatedAt === undefined || (
+    typeof anchor.afterCreatedAt === 'string' && Number.isFinite(Date.parse(anchor.afterCreatedAt))
+  );
+  return validFirst && validIds && validAfter && (
+    anchor.firstInSession === true
+    || anchor.precedingClientIds !== undefined
+    || anchor.afterCreatedAt !== undefined
+  );
+}
+
+/** Capture a clock-skew-free send boundary for idle sends; busy follow-ups stay at the tail until history confirms. */
+export function captureOutboxTimelineAnchor(input: {
+  busy: boolean;
+  observedMessages: readonly Pick<RemoteMessage, 'id' | 'clientId' | 'createdAt' | 'agentMeta'>[];
+  historySnapshot?: Pick<HistoryViewSnapshot<RemoteMessage>, 'ready' | 'hasMore' | 'items'> | null;
+}): DurableOutboxTimelineAnchor | undefined {
+  if (input.busy) return undefined;
+  const precedingClientIds: string[] = [];
+  const seenIds = new Set<string>();
+  const pushId = (id: string | undefined) => {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    precedingClientIds.push(id);
+  };
+  let maxHostMs = Number.NEGATIVE_INFINITY;
+  let afterCreatedAt: string | undefined;
+  const considerHostTime = (iso: string | undefined, msOverride?: number) => {
+    const ms = msOverride ?? (iso ? Date.parse(iso) : NaN);
+    if (!Number.isFinite(ms) || ms <= maxHostMs) return;
+    maxHostMs = ms;
+    afterCreatedAt = iso ?? new Date(ms).toISOString();
+  };
+  const considerRow = (row: Pick<RemoteMessage, 'id' | 'clientId' | 'createdAt' | 'agentMeta'>) => {
+    pushId(row.clientId);
+    if (
+      row.id.startsWith('mobile-system-')
+      || row.clientId.startsWith('mobile-system-')
+      || row.agentMeta?.isStreaming === true
+    ) return;
+    considerHostTime(row.createdAt);
+  };
+  const snapshot = input.historySnapshot;
+  if (snapshot?.ready) {
+    for (const item of historyViewLeaves(snapshot.items)) {
+      if (item.type === 'messages') {
+        for (const row of item.messages) considerRow(row);
+        if (item.deferred) {
+          pushId(item.deferred.anchorClientId);
+          pushId(item.deferred.key);
+          if (item.deferred.endedAtMs > 0) considerHostTime(undefined, item.deferred.endedAtMs);
+        }
+      } else {
+        pushId(item.summary.anchorClientId);
+        pushId(item.summary.key);
+        if (item.summary.endedAtMs > 0) considerHostTime(undefined, item.summary.endedAtMs);
+      }
+    }
+  }
+  for (const row of input.observedMessages) considerRow(row);
+  if (precedingClientIds.length === 0 && afterCreatedAt === undefined) {
+    if (snapshot?.ready && !snapshot.hasMore && snapshot.items.length === 0) {
+      return { firstInSession: true };
+    }
+    return undefined;
+  }
+  return {
+    ...(precedingClientIds.length > 0
+      ? { precedingClientIds: precedingClientIds.slice(-MAX_TIMELINE_ANCHOR_CLIENT_IDS) }
+      : {}),
+    ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
+  };
 }
 
 export interface DurableOutboxRecord {
@@ -76,6 +177,8 @@ export interface DurableOutboxRecord {
   historyConfirmed?: boolean;
   /** Host (createdAt, rowid) of the confirmed user row so aged-out rows settle after restart. */
   historyAnchor?: DurableHistoryAnchor;
+  /** Send-time host-domain transcript boundary so accepted outbox bubbles stay ahead of later replies. */
+  timelineAnchor?: DurableOutboxTimelineAnchor;
   /** A legacy peer could not confirm this send. Only a read may release it. */
   historyConfirmation?: OutboxHistoryConfirmation;
   /** Failed awaits a Retry tap; queued must verify absence before one retry; sending is an uncertain retry. */
@@ -395,6 +498,7 @@ export function isLoadableOutboxRecord(
     && Array.isArray(row.uploads)
     && (row.historyConfirmed === undefined || typeof row.historyConfirmed === 'boolean')
     && (row.historyAnchor === undefined || isDurableHistoryAnchor(row.historyAnchor))
+    && (row.timelineAnchor === undefined || isDurableOutboxTimelineAnchor(row.timelineAnchor))
     && (row.historyConfirmation === undefined
       || row.historyConfirmation === 'unconfirmed'
       || row.historyConfirmation === 'requested')

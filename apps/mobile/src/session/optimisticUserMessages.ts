@@ -1,5 +1,7 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import type { DurableHistoryAnchor, DurableOutboxRecord } from './durableOutbox';
 import { remoteMessageCompletesTurn } from './messageNormalize';
 import { pendingSendBubbleText } from './pendingSendItems';
 
@@ -58,6 +60,70 @@ export function repliedHistoryUserClientIds(
 export interface OptimisticUserMessage {
   message: RemoteMessage;
   precedingClientIds: ReadonlySet<string>;
+  /** Exact Host (createdAt, rowid) when an outbox send has already been observed on the host. */
+  historyAnchor?: DurableHistoryAnchor;
+  /** True when the send is known to be the first message of a new or confirmed-empty task. */
+  firstInSession?: true;
+  /** Newest host-domain `createdAt` visible before this idle send. */
+  afterCreatedAt?: string;
+}
+
+/**
+ * Restore turn boundaries for handed-off / in-flight durable outbox rows after
+ * leaving and reopening a task before history catches up. Participating before
+ * message grouping prevents the previous turn's final reply from folding into
+ * the next turn's work group while keeping search/media/share strictly durable.
+ */
+export function mergeAnchoredOutboxOptimisticUsers(
+  current: readonly OptimisticUserMessage[],
+  records: readonly DurableOutboxRecord[],
+  sessionId: string,
+  hiddenClientIds: ReadonlySet<string>,
+  queuedClientIds: ReadonlySet<string>,
+): readonly OptimisticUserMessage[] {
+  if (records.length === 0) return current;
+  const existingIds = new Set<string>(current.map((entry) => entry.message.clientId));
+  const added: OptimisticUserMessage[] = [];
+  for (const record of records) {
+    const clientId = record.item.clientId;
+    if (
+      isHiddenPendingQueueClientId(clientId)
+      || existingIds.has(clientId)
+      || hiddenClientIds.has(clientId)
+      || queuedClientIds.has(clientId)
+      || record.cancelRequested
+      || record.suspended
+    ) continue;
+    const dispatched = record.state === 'host-owned'
+      || record.state === 'sending'
+      || record.state === 'confirming'
+      || Boolean(record.historyConfirmation)
+      || Boolean(record.historyAnchor);
+    const timelineAnchor = record.timelineAnchor
+      ?? (record.creation ? { firstInSession: true as const } : undefined);
+    if (!dispatched || (!record.historyAnchor && !timelineAnchor)) continue;
+    existingIds.add(clientId);
+    const createdAt = record.historyAnchor?.createdAt
+      ?? (Number.isFinite(record.createdAt) ? new Date(record.createdAt).toISOString() : '');
+    added.push({
+      message: {
+        id: clientId,
+        clientId,
+        sessionId,
+        role: 'user',
+        createdAt,
+        ...(record.historyAnchor ? { rowid: record.historyAnchor.rowid } : {}),
+        toolUseId: null,
+        agentMeta: null,
+        content: { text: record.item.text },
+      },
+      precedingClientIds: new Set(timelineAnchor?.precedingClientIds ?? []),
+      ...(record.historyAnchor ? { historyAnchor: record.historyAnchor } : {}),
+      ...(timelineAnchor?.firstInSession ? { firstInSession: true as const } : {}),
+      ...(timelineAnchor?.afterCreatedAt ? { afterCreatedAt: timelineAnchor.afterCreatedAt } : {}),
+    });
+  }
+  return added.length === 0 ? current : [...current, ...added];
 }
 
 /** Reserve a user row synchronously before enqueue, as Desktop does. */
@@ -90,6 +156,10 @@ export function appendOptimisticUserMessage(
   }];
 }
 
+function isLocalSystemRow(row: Pick<RemoteMessage, 'id' | 'clientId'>): boolean {
+  return row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-');
+}
+
 /** Preserve observation order; device clocks are not ordering evidence. */
 export function projectOptimisticUserMessages(
   messages: readonly RemoteMessage[],
@@ -97,14 +167,66 @@ export function projectOptimisticUserMessages(
 ): readonly RemoteMessage[] {
   if (optimistic.length === 0) return messages;
   const result = [...messages];
+  let minAnchoredIndex = 0;
   for (let index = 0; index < optimistic.length; index++) {
     const entry = optimistic[index];
     const nextSend = optimistic[index + 1];
     const echo = result.findIndex((message) => message.clientId === entry.message.clientId);
     const message = echo < 0 ? entry.message : result.splice(echo, 1)[0];
-    let after = -1;
-    for (let index = 0; index < result.length; index++) {
-      if (entry.precedingClientIds.has(result[index].clientId)) after = index;
+
+    if (entry.historyAnchor) {
+      const anchorMs = Date.parse(entry.historyAnchor.createdAt);
+      const anchorRowid = entry.historyAnchor.rowid;
+      let insertAt = result.length;
+      if (Number.isFinite(anchorMs)) {
+        for (let i = minAnchoredIndex; i < result.length; i++) {
+          const row = result[i];
+          if (isLocalSystemRow(row)) continue;
+          const rowMs = Date.parse(row.createdAt);
+          if (!Number.isFinite(rowMs)) continue;
+          const rowid = typeof row.rowid === 'number' && Number.isFinite(row.rowid) ? row.rowid : undefined;
+          if (rowMs > anchorMs || (rowMs === anchorMs && rowid !== undefined && rowid > anchorRowid)) {
+            insertAt = i;
+            break;
+          }
+        }
+      }
+      result.splice(insertAt, 0, message);
+      minAnchoredIndex = insertAt + 1;
+      continue;
+    }
+
+    if (entry.firstInSession) {
+      let insertAt = minAnchoredIndex;
+      while (result[insertAt]?.role === 'agent_switch'
+        && (!nextSend || nextSend.precedingClientIds.has(result[insertAt].clientId))) insertAt++;
+      result.splice(insertAt, 0, message);
+      minAnchoredIndex = insertAt + 1;
+      continue;
+    }
+
+    const afterMs = entry.afterCreatedAt ? Date.parse(entry.afterCreatedAt) : NaN;
+    const hasAfterMs = Number.isFinite(afterMs);
+    let after = entry.afterCreatedAt !== undefined ? minAnchoredIndex - 1 : -1;
+    let matchedId = false;
+    let hasComparableHostRow = false;
+    for (let i = 0; i < result.length; i++) {
+      if (entry.precedingClientIds.has(result[i].clientId)) {
+        after = Math.max(after, i);
+        matchedId = true;
+      }
+      if (hasAfterMs && !isLocalSystemRow(result[i])) {
+        const rowMs = Date.parse(result[i].createdAt);
+        if (Number.isFinite(rowMs)) {
+          hasComparableHostRow = true;
+          if (rowMs <= afterMs) after = Math.max(after, i);
+        }
+      }
+    }
+    if (hasAfterMs && !matchedId && !hasComparableHostRow) {
+      result.push(message);
+      minAnchoredIndex = result.length;
+      continue;
     }
     // Switching is applied after enqueue but before this send. Its boundary
     // belongs before the reserved bubble; never cross ordinary turn activity.
@@ -112,7 +234,11 @@ export function projectOptimisticUserMessages(
     // even when this row already has a DB echo and no reply has arrived yet.
     while (result[after + 1]?.role === 'agent_switch'
       && (!nextSend || nextSend.precedingClientIds.has(result[after + 1].clientId))) after++;
-    result.splice(after + 1, 0, message);
+    const insertAt = entry.afterCreatedAt !== undefined
+      ? Math.max(minAnchoredIndex, after + 1)
+      : after + 1;
+    result.splice(insertAt, 0, message);
+    if (entry.afterCreatedAt !== undefined) minAnchoredIndex = insertAt + 1;
   }
   return result;
 }

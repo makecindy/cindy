@@ -201,6 +201,10 @@ export interface MobileOutboxDisplayItem {
   deliveryAccepted?: boolean;
   waitingForPrevious?: boolean;
   historyConfirmation?: import('./durableOutbox').OutboxHistoryConfirmation;
+  /** Host-persisted (createdAt, rowid) once the user row was observed on the host. */
+  historyAnchor?: import('./durableOutbox').DurableHistoryAnchor;
+  /** Send-time host-domain transcript boundary for ordering while history catches up. */
+  timelineAnchor?: import('./durableOutbox').DurableOutboxTimelineAnchor;
   clientId: string;
   text: string;
   quotesEncoded: boolean;

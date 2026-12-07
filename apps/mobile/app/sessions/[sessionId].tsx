@@ -88,7 +88,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostDialogueCreation, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostDialogueCreation, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
@@ -606,6 +606,7 @@ import { isSourceDeviceRemoved } from '@/session/messageSourceLabels';
 import {
   appendOptimisticUserMessage,
   confirmedHistoryUserClientIds,
+  mergeAnchoredOutboxOptimisticUsers,
   repliedHistoryUserClientIds,
   projectOptimisticUserMessages,
   reconcileOptimisticUserMessages,
@@ -5447,15 +5448,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   if (optimisticUserState.sessionId === sessionId && optimisticUsers !== optimisticUserState.items) {
     setOptimisticUserState({ sessionId, items: optimisticUsers });
   }
-  const localUserClientIds = useMemo(() => new Set(optimisticUsers.map((entry) => entry.message.clientId)), [optimisticUsers]);
+  const effectiveOptimisticUsers = useMemo(() => mergeAnchoredOutboxOptimisticUsers(
+    optimisticUsers,
+    taskOutboxRecords,
+    sessionId,
+    new Set([...queueHiddenClientIds, ...confirmedUserClientIds, ...inputsThatDidNotDispatch]),
+    new Set(inputProjection.pendingQueue.map((item) => item.clientId)),
+  ), [optimisticUsers, taskOutboxRecords, sessionId, queueHiddenClientIds, confirmedUserClientIds, inputsThatDidNotDispatch, inputProjection.pendingQueue]);
+  const localUserClientIds = useMemo(() => new Set(effectiveOptimisticUsers.map((entry) => entry.message.clientId)), [effectiveOptimisticUsers]);
   const optimisticClientIds = useMemo(() => new Set([...localUserClientIds].filter((id) => !queueHiddenClientIds.has(id))),
     [localUserClientIds, queueHiddenClientIds]);
-  const projectedMessages = useMemo(() => projectOptimisticUserMessages(projectedMessageWindow.projected, optimisticUsers),
-    [projectedMessageWindow.projected, optimisticUsers]);
+  const projectedMessages = useMemo(() => projectOptimisticUserMessages(projectedMessageWindow.projected, effectiveOptimisticUsers),
+    [projectedMessageWindow.projected, effectiveOptimisticUsers]);
   // Adding/removing a user boundary invalidates prefix grouping, even if no host
   // message changed. Do not reuse source indexes after inserting local rows.
-  const renderMessageStructureToken = useMemo(() => ({}), [messageStructureToken, optimisticUsers]);
-  const projectedMessageStructureChangedIndexes = optimisticUsers.length > 0 ? undefined : projectedMessageWindow.changedIndexes;
+  const renderMessageStructureToken = useMemo(() => ({}), [messageStructureToken, effectiveOptimisticUsers]);
+  const projectedMessageStructureChangedIndexes = effectiveOptimisticUsers.length > 0 ? undefined : projectedMessageWindow.changedIndexes;
   const oldestLoadedMessageCursor = useMemo(
     () => historyView.snapshot.ready ? historyView.snapshot.nextCursor : oldestMessageCursor(latestMessagesRef.current),
     [messageStructureToken, historyView.snapshot],
@@ -5477,7 +5485,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           messageStructureToken: renderMessageStructureToken,
           options: {
             autoResumePending: inputProjection.autoResumePending,
-            preserveSourceOrder: optimisticUsers.length > 0,
+            preserveSourceOrder: effectiveOptimisticUsers.length > 0,
             isSessionStreaming: isMessageListStreaming,
             renderOrphanTaskUpdates: makerTurnRunning,
             sessionId,
@@ -5495,7 +5503,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         forkOrigin, errorTailClientId, activeErrorClientId, previousRenderState: previousRenderItemsRef.current,
       });
     },
-    [pendingQuestionIds, optimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
+    [pendingQuestionIds, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
   // Search, media and sharing only see durable user rows. Local user boundaries
   // still participate in grouping and in the message list below.
@@ -5516,7 +5524,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
-    [pendingQuestionIds, optimisticUsers, historyView.snapshot, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
+    [pendingQuestionIds, effectiveOptimisticUsers, historyView.snapshot, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
   );
   // Reconciliation must only use committed rows. Unlike the prefix cache above, a speculative
   // render-item baseline could leak rows from an abandoned render and destabilize tail memoization.
@@ -6963,11 +6971,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const items = taskOutboxRecords.map((record, index) => {
       const item = outboxItems[index]!;
       const first = entry?.firstMessageClientId === item.clientId;
+      const timelineAnchor = record.timelineAnchor
+        ?? (record.creation ? { firstInSession: true as const } : undefined);
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
         deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),
         historyConfirmation: record.historyConfirmation,
+        ...(record.historyAnchor ? { historyAnchor: record.historyAnchor } : {}),
+        ...(timelineAnchor ? { timelineAnchor } : {}),
         waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
         canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record) };
     });
@@ -7961,8 +7973,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             claimedUploads: pendingSources.map(({ localId, source }) => ({ localId, failed: false, kind: source.kind, previewUri: source.uri })),
           });
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
+          const sendProjection = remoteSessionStore.getInputProjection(sessionId);
+          const currentTaskOutbox = getCurrentMobileOutboxRecords().filter(
+            (existing) => existing.deviceId === deviceId && existing.item.sessionId === sessionId,
+          );
+          const busyAtSend = sendProjection.pendingQueue.length > 0
+            || sendProjection.steeringQueueClientIds.length > 0
+            || sendProjection.queueAbortPending
+            || remoteSessionStore.isSessionRunning(sessionId)
+            || remoteSessionStore.getPendingInteractions(sessionId).length > 0
+            || remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary)
+            || currentTaskOutbox.some((existing) => !isDurableOutboxHandedOff(existing))
+            || messageHandoffActive;
+          const timelineAnchor = captureOutboxTimelineAnchor({
+            busy: busyAtSend,
+            observedMessages: latestMessagesRef.current,
+            historySnapshot: historyView.view.getSnapshot(),
+          });
           record = {
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item, createdAt: clickedAt,
+            ...(timelineAnchor ? { timelineAnchor } : {}),
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId)
               ? { resourceRef: { collectionId: readRouteParam(params.resourceCollectionId)!, kind: 'bot', id: readRouteParam(params.resourceId)! } } : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
