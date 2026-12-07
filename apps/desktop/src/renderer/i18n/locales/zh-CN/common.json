@@ -46,6 +46,25 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "显示你登录的百度账号的套餐余量，不核对模型 Key 是否属于同一账号。连接在退出 Cindy 后失效。",
+      "connect": "连接千帆用量",
+      "disconnect": "断开千帆用量",
+      "tokensLine": "剩余 {{remaining}} / {{total}} Token"
+    },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "高级请求",
+      "chatRequests": "对话请求",
+      "completions": "代码补全",
+      "used": "已用 {{value}} {{unit}}",
+      "remaining": "剩余 {{value}} {{unit}}",
+      "shared": "组织共享配额",
+      "sharedExhausted": "组织共享配额不可用",
+      "unlimited": "无限额度"
+    },
     "bailianCodingConfirm": "确认绑定账号",
     "bailianCodingNote": "请确认刚登录的百炼账号下的 Coding Plan 就是这条连接使用的套餐。余量来自你在本次打开应用期间绑定的账号。",
     "stepFunPlan": {
@@ -2346,6 +2365,12 @@
         "errorWorkdirEmpty": "请输入远端工作目录",
         "modelCatalogLoading": "模型目录尚未就绪，请稍后重试",
         "modelCatalogFailed": "模型目录读取失败，请在模型设置中刷新后重试",
+        "codexNotInstalled": "SSH 主机尚未安装 Codex。请在该主机上安装后重试。",
+        "codexIncompatible": "SSH 主机上的 Codex 版本不兼容。请更新后重试。",
+        "codexNotSignedIn": "请在 SSH 主机上登录 Codex，再重试。",
+        "codexDaemonUnavailable": "SSH 主机上的 Codex 守护进程尚未就绪。请在该主机上启动后重试。",
+        "sshTrustRequired": "请在连接 SSH 主机时核验主机指纹，再重试。",
+        "sshPassphraseRequired": "请连接 SSH 主机并输入私钥口令，再重试。",
         "noCompatibleModel": "没有可用于 SSH 远端的模型，请先在模型设置中连接兼容的供应商",
         "errorWorkdirIsFile": "{{path}} 已存在但不是目录，换一个路径",
         "confirmCreateTitle": "目录不存在，是否创建？",
@@ -2397,6 +2422,8 @@
         "failed": "远端 {{hostId}} 安装 {{agent}} 失败：{{message}}。请到 设置 → 远端机器 → 展开 {{hostId}} 查看完整日志。"
       },
       "hostKey": {
+        "firstCheck": "连接前，请向服务器管理员或通过其他可信来源核对该指纹。",
+        "trustFingerprint": "信任此指纹",
         "title": "SSH 主机密钥已变化",
         "review": "核对主机密钥",
         "explanation": "{{host}} 的身份密钥与 Cindy 保存的记录不一致。请先向服务器管理员核实新指纹，再更新信任记录。",
@@ -5879,6 +5906,7 @@
       "aria": "退出登录"
     },
     "memory": {
+      "migrationPending": "记忆设置等待迁移。",
       "title": "记忆",
       "description": "提供按工作区区分的记忆。修改设置后通常需要新建 Agent 会话才会生效；如果记忆出现异常，可以点击「重置」或将其关闭。",
       "maker": {
@@ -6202,7 +6230,8 @@
         "options": {
           "sparkle": "闪光",
           "orb": "光球",
-          "cat": "像素猫"
+          "cat": "像素猫",
+          "matrix": "点阵"
         }
       },
       "sparkleColor": {
@@ -6224,6 +6253,17 @@
           "ocean": "海洋",
           "sunset": "日落",
           "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "matrixColor": {
+        "label": "点阵颜色",
+        "presets": {
+          "orange": "暖橙",
+          "green": "荧绿",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "violet": "紫罗兰",
           "silver": "银白"
         }
       },
@@ -17972,6 +18012,8 @@
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
       "messageNotSent": "本次消息未发送。",
+      "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
+      "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
@@ -19272,7 +19314,7 @@
       "unknown": "尚无数据",
       "continueHint": "可以继续对话，暂时无需调整。",
       "unknownHint": "收到模型的用量数据后，这里会显示当前占用。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 剩余 {{remaining}}",
       "compact": "压缩上下文",
       "compactHelp": "概括较早内容，腾出空间。部分细节可能省略。",
       "adjust": "调整窗口",
@@ -22512,6 +22554,7 @@
       "forbidden": "没有权限操作这个 Skill",
       "notFound": "这个 Skill 已不存在，请返回列表刷新",
       "managementApiUnavailable": "Hub 管理接口暂未就绪，请稍后再试",
+      "unsupportedCapability": "连接到这台电脑时暂不支持该操作。",
       "invalidVisibility": "当前组织暂不支持该可见范围，请选择公开发布",
       "default": "操作失败，请稍后重试"
     },
@@ -23151,7 +23194,21 @@
         "deviceOutdated": "{{device}} 的 Cindy 版本过旧，更新后才能运行 Worker。",
         "dirRejected": "{{device}} 上找不到这个目录或不允许使用。Worker 没有创建。",
         "dirUnavailable": "{{device}} 上的目录暂时无法访问。请检查连接或网络盘后重试。Worker 没有创建。"
-      }
+      },
+      "memberLabel": "成员",
+      "temporaryWorker": "临时 Worker",
+      "companionHint": "复用该伙伴的模型配置、记忆、技能与能力。",
+      "enableBotCollabTitle": "由 {{name}} 发起协同",
+      "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或临时 Worker 加入。",
+      "companionLeadDefaultTitle": "{{name}} · 协同",
+      "companionGoalLabel": "这次协同要做什么",
+      "carrySourceContext": "带上与 {{name}} 最近的对话上下文（{{count}} 条）",
+      "companionGoalPlaceholderWithContext": "说明本次目标或分工（留空则沿用与 {{name}} 最近的对话继续）",
+      "companionGoalPlaceholderNoContext": "描述这次想一起完成的任务或交给对方做的事…",
+      "companionDefaultContinueTask": "请结合上面与 {{name}} 最近的对话上下文，给出你的专业建议或下一步方案，并向 {{name}} 汇报。",
+      "companionNeedsUpdate": "需更新",
+      "companionNeedsUpdateTip": "请先更新「{{device}}」上的 Cindy，再拉取这台电脑上的伙伴参与协同。",
+      "remoteCompanionHint": "将在「{{device}}」上以该伙伴身份运行，复用那台电脑上的记忆、Skill 与模型配置。"
     },
     "rolePill": {
       "unread": "未读更新",
@@ -23202,7 +23259,11 @@
       "viewWorkerInMainWindow": "在主窗口查看",
       "remoteWorkerLoading": "正在读取 {{device}} 上的任务…",
       "remoteWorkerUnreachable": "{{device}} 当前无法连接，恢复后会自动显示这个 Worker 的任务。",
-      "closeAria": "关闭"
+      "closeAria": "关闭",
+      "leadCompanionLabel": "主伙伴 · {{name}}",
+      "expandSplitWorkers": "并排显示两个协同窗口",
+      "collapseSplitWorkers": "切回单个协同窗口",
+      "carriedSourceContextBadge": "已带入最近对话"
     },
     "workerProject": {
       "missingDirectory": "目录已不存在，请重新选择。",
@@ -26099,7 +26160,7 @@
     "title": "智能路由",
     "description": "把模型供应商里已有的几个来源合成一个可选项。选模型时在「智能路由」里选它，由 Cindy 决定这次用哪个来源。",
     "routes": "路由",
-    "routesDescription": "把几个来源合成一个选项。自定义路由把几个指定的模型放在一起，由路由挑一个用；合并的供应商把同一家的几个账号、几台电脑合成一个，模型照常自己选，由路由决定用哪个。同一家的会自动合好。",
+    "routesDescription": "把几个来源合成一个选项。智能模型把几个指定的模型放在一起，由路由挑一个用；智能供应商把同一家的几个账号、几台电脑合成一个，模型照常自己选，由路由决定用哪个。同一家的会自动合好。",
     "sourceCount_other": "{{count}} 个来源",
     "strategy": {
       "expiring": {
@@ -26149,7 +26210,7 @@
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
       "detached": "已解除智能路由托管，保留当前模型",
-      "autoTab": "自动",
+      "autoTab": "智能模型",
       "routeDefault": "路由默认",
       "taskEffortHint": "仅当前任务",
       "draftEffortHint": "仅本次任务",
@@ -26213,8 +26274,8 @@
       "noteHint": "写明这条路由适合做什么，AI 选择模型时会参考。",
       "notePlaceholder": "例如：复杂架构设计、疑难排障，或日常轻量改动",
       "routeType": "路由类型",
-      "routeTypeModel": "自定义路由",
-      "routeTypeProvider": "合并的供应商",
+      "routeTypeModel": "智能模型",
+      "routeTypeProvider": "智能供应商",
       "switchTypeConfirmTitle": "切换路由类型？",
       "switchTypeConfirmDescription": "已经添加的来源会被移除。名字、选法和例外会保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向这条路由的时段例外也会被移除。",
@@ -26239,8 +26300,8 @@
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
-      "mergedUnavailable": "合并的供应商暂不可用",
-      "coveredByMerged": "已包含在合并的 {{name}} 里，只算一次",
+      "mergedUnavailable": "智能供应商暂不可用",
+      "coveredByMerged": "已包含在智能供应商 {{name}} 里，只算一次",
       "notConnected": "没有连接",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
@@ -26357,8 +26418,8 @@
       "sameModelsCount_other": "只用它的 {{count}} 个同名模型"
     },
     "kinds": {
-      "byModel": "自定义路由",
-      "byProvider": "合并的供应商"
+      "byModel": "智能模型",
+      "byProvider": "智能供应商"
     },
     "buddies": {
       "title": "伙伴的模型",

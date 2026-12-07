@@ -285,6 +285,23 @@ describe('SqliteBindingStore single-owner reverse index', () => {
     expect(store.findByTarget('desktop-session')).toEqual(discordIdentity);
   });
 
+  // Unit: the runtime snapshot entry used before opening IM ingress. Two rows
+  // with one target and equal timestamps exercise the identity tie-break.
+  it.each([false, true])('selects the same tie winner without writing a supplied snapshot (reverse=%s)', async reverse => {
+    const base = { targetSessionId: 'desktop-session', attachedAt: 100 };
+    const first = { ...discordIdentity, ...base, scopeKey: '10', attachedViaCardMessageId: 'first-card' };
+    const second = { ...discordIdentity, ...base, scopeKey: '20', attachedViaCardMessageId: 'second-card' };
+    const store = new SqliteBindingStore();
+
+    await store.preload(async () => reverse ? [second, first] : [first, second]);
+
+    expect(store.get({ ...discordIdentity, scopeKey: '10' })).toBeNull();
+    expect(store.findByTarget('desktop-session')).toEqual({ ...discordIdentity, scopeKey: '20' });
+    expect(store.getAttachCardMessageId({ ...discordIdentity, scopeKey: '20' })).toBe('second-card');
+    expect(mocks.tx).not.toHaveBeenCalled();
+    expect(mocks.deleteWhere).not.toHaveBeenCalled();
+  });
+
   it('purges every persisted owner of a target when its visible winner detaches', async () => {
     mocks.rows.push(
       {

@@ -44,6 +44,22 @@ export function toSessionDispatchOutcome(
       message: `[PI_RETRY_HISTORY_UNAVAILABLE] Your message was not sent. Pi could not read the history needed to send it${status}. You can retry, or continue in a new task.`,
     };
   }
+  if (result.reason === 'provider-rejected-before-dispatch' && result.diagnostic === 'shared-turn-busy') {
+    return {
+      dispatched: false,
+      reason: result.reason,
+      context,
+      message: '[SHARED_TURN_BUSY] Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.',
+    };
+  }
+  if (result.reason === 'provider-rejected-before-dispatch' && result.diagnostic === 'shared-turn-stopped') {
+    return {
+      dispatched: false,
+      reason: result.reason,
+      context,
+      message: '[SHARED_TURN_STOPPED] Your message was not sent. The computer running the Agent stopped this turn before it started.',
+    };
+  }
   const message = result.reason === 'provider-rejected-before-dispatch'
     ? `Provider rejected the Session send before dispatch: ${context}`
     : `Session send was cancelled before vendor dispatch: ${context}`;

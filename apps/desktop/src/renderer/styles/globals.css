@@ -1694,7 +1694,7 @@ body.resizing-pane [data-ghost-webview] {
   color: #f5c27a;
 }
 
-/* 选了「像素猫」时状态文字末尾的省略号:三个点像素风依次小跳 2px(steps,无补间),
+/* 选了「像素猫」或「点阵」时状态文字末尾的省略号:三个点像素风依次小跳 2px(steps,无补间),
    只动 transform。 */
 .status-dots-hop > i {
   display: inline-block;
@@ -3976,6 +3976,12 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
   to {
     transform: translate(-50%, -50%);
   }
+}
+/* Radix DismissableLayer locks outside pointer input through body.style.pointerEvents.
+   Body-portaled toasts stay visible, but their pointer-events-auto panels must not
+   override that lock (or a toast action would run and dismiss the dialog). */
+body[style*='pointer-events: none'] > [data-toast-container] * {
+  pointer-events: none;
 }
 @layer components {
   .mcp-app-fullscreen [data-exit-fullscreen] {

@@ -11,7 +11,7 @@ import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@
 import { projectSessionRuntimeFields } from './mapper.js';
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
-import { orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
+import { botProfiles, botSessionLinks, orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSessionRouteLock, withSessionRouteLocks } from './sessionRouteLock.js';
@@ -55,6 +55,13 @@ export interface OrcaTeamRecord {
   updatedAt: string;
 }
 
+export interface OrcaWorkerBotIdentity {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+}
+
 export interface OrcaWorkerRecord {
   id: string;
   teamId: string;
@@ -68,6 +75,8 @@ export interface OrcaWorkerRecord {
   idleSince: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Companion identity when this Worker is backed by a teammate (`bot_session_links.role = 'collab'`). */
+  bot?: OrcaWorkerBotIdentity;
   session: {
     id: string;
     title: string;
@@ -107,7 +116,13 @@ export interface OrcaWorkerRecord {
 type RemoteWorkerStatusProvider = (
   proxySessionId: string,
   deviceId: string,
-) => { deviceName: string; reachable: boolean; workingDir?: string; modelIdentity?: OrcaRemoteWorkerModelIdentity };
+) => {
+  deviceName: string;
+  reachable: boolean;
+  workingDir?: string;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
+  bot?: OrcaWorkerBotIdentity;
+};
 
 let remoteWorkerStatusProvider: RemoteWorkerStatusProvider | null = null;
 
@@ -579,10 +594,22 @@ export async function listWorkersByLeads(
   }
   const db = getDbClient().drizzle;
   const rows = await db
-    .select({ worker: orcaWorkers, team: orcaTeams, session: sessions })
+    .select({
+      worker: orcaWorkers,
+      team: orcaTeams,
+      session: sessions,
+      botLinkRole: botSessionLinks.role,
+      botId: botProfiles.id,
+      botName: botProfiles.displayName,
+      botAvatar: botProfiles.avatar,
+      botAvatarColor: botProfiles.avatarColor,
+      botStatus: botProfiles.status,
+    })
     .from(orcaWorkers)
     .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
     .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, orcaWorkers.sessionId))
+    .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(and(
       inArray(orcaTeams.leadSessionId, uniqueLeadSessionIds),
       eq(orcaTeams.status, 'active'),
@@ -590,9 +617,66 @@ export async function listWorkersByLeads(
     ))
     .orderBy(orcaTeams.leadSessionId, desc(orcaWorkers.createdAt));
   for (const row of rows) {
-    grouped[row.team.leadSessionId]?.push(workerToRecord(row.worker, row.team, row.session));
+    const bot: OrcaWorkerBotIdentity | undefined =
+      row.botLinkRole === 'collab' && row.botId && row.botName && row.botStatus !== 'deleting'
+        ? {
+            id: row.botId,
+            name: row.botName,
+            avatar: row.botAvatar ?? '🤖',
+            avatarColor: row.botAvatarColor ?? 'violet',
+          }
+        : undefined;
+    grouped[row.team.leadSessionId]?.push(workerToRecord(row.worker, row.team, row.session, bot));
   }
   return grouped;
+}
+
+/** Link an Orca Lead or Worker session to an existing companion (`bot_session_links.role = 'collab'`). */
+export async function linkBotToCollabSession(
+  botId: string,
+  sessionId: string,
+): Promise<OrcaWorkerBotIdentity | null> {
+  const db = getDbClient().drizzle;
+  const [profile] = await db
+    .select({
+      id: botProfiles.id,
+      displayName: botProfiles.displayName,
+      avatar: botProfiles.avatar,
+      avatarColor: botProfiles.avatarColor,
+      status: botProfiles.status,
+      currentVersion: botProfiles.currentVersion,
+    })
+    .from(botProfiles)
+    .where(eq(botProfiles.id, botId))
+    .limit(1);
+  if (!profile || profile.status !== 'active') return null;
+  const now = Date.now();
+  await db
+    .insert(botSessionLinks)
+    .values({
+      id: createId(),
+      botId: profile.id,
+      sessionId,
+      profileVersion: profile.currentVersion,
+      role: 'collab',
+      routeKey: null,
+      createdAt: now,
+      archivedAt: null,
+    })
+    .onConflictDoNothing({ target: botSessionLinks.sessionId });
+  return {
+    id: profile.id,
+    name: profile.displayName,
+    avatar: profile.avatar,
+    avatarColor: profile.avatarColor,
+  };
+}
+
+export async function unlinkBotCollabSession(sessionId: string): Promise<void> {
+  const db = getDbClient().drizzle;
+  await db
+    .delete(botSessionLinks)
+    .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'collab')));
 }
 
 export async function getWorkerLink(input: {
@@ -894,11 +978,13 @@ function workerToRecord(
   worker: typeof orcaWorkers.$inferSelect,
   team: typeof orcaTeams.$inferSelect,
   session: typeof sessions.$inferSelect,
+  bot?: OrcaWorkerBotIdentity,
 ): OrcaWorkerRecord {
   const execution = worker.executionDeviceId && worker.remoteSessionId
     ? remoteWorkerStatusProvider?.(worker.sessionId, worker.executionDeviceId)
     : undefined;
-  const { modelIdentity, ...executionStatus } = execution ?? {};
+  const { modelIdentity, bot: remoteBot, ...executionStatus } = execution ?? {};
+  const resolvedBot = bot ?? remoteBot;
   const identity = worker.executionDeviceId ? modelIdentity : projectWorkerModelIdentity(session);
   const sourceId = identity ? identity.providerId : session.agentKind === 'acp' ? session.providerId : undefined;
   const modelGroupRouteName = identity?.modelGroupRouteName;
@@ -915,6 +1001,7 @@ function workerToRecord(
     idleSince: msToIso(worker.idleSince),
     createdAt: new Date(worker.createdAt).toISOString(),
     updatedAt: new Date(worker.updatedAt).toISOString(),
+    ...(resolvedBot ? { bot: resolvedBot } : {}),
     session: {
       id: session.id,
       title: session.title,

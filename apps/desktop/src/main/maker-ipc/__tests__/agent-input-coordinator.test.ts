@@ -1303,7 +1303,6 @@ describe('queued welcome dispatch receipts', () => {
       recordTurnAttempt: async () => ({ anchor, attemptId: `attempt-${++snapshotAttempt}` }),
       createShadowSavepoint: createSavepoint,
       createShadowMarker: async () => 'marker',
-      oneShot: async () => 'label',
       logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
     });
     // #10021, unit: the real snapshot FIFO must be settled between attempts,

@@ -175,6 +175,15 @@ function pluginQuotaTimeKey(
   );
 }
 
+function parseScopeDeviceId(scope: string): string {
+  try {
+    const parsed = JSON.parse(scope);
+    return Array.isArray(parsed) && typeof parsed[1] === "string" ? parsed[1] : "";
+  } catch {
+    return "";
+  }
+}
+
 const MAX_QUOTA_FETCH_CONCURRENCY = 4;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -330,8 +339,8 @@ export function useMobileModelQuotas(
   pluginEngines?: readonly MobilePluginEngine[],
 ) {
   const pluginEngineQuotas = useMobilePluginEngineQuotas(scope, visible, pluginEngines);
-  const { invoke, status, connectionEpoch } = useDeviceLink();
-  const deviceId = useMemo(() => (JSON.parse(scope) as [string, string])[1], [scope]);
+  const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
+  const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
   const quotaKey = useCallback(
     (targetDeviceId: string, providerId: string) =>
       targetDeviceId === deviceId
@@ -349,7 +358,7 @@ export function useMobileModelQuotas(
     }
     const map = new Map<string, QuotaSourceItem>();
     const catalogs = [
-      { deviceId, providers },
+      ...(deviceId ? [{ deviceId, providers }] : []),
       ...remoteCatalogs.filter(
         (catalog) =>
           !catalog.offline && !isProviderShareAgentDeviceId(catalog.deviceId),
@@ -970,9 +979,9 @@ function useMobilePluginEngineQuotas(
   visible: boolean,
   engines: readonly MobilePluginEngine[] | undefined,
 ): Readonly<Record<string, GhostHarnessUsage>> {
-  const { invoke, status, connectionEpoch } = useDeviceLink();
+  const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
+  const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
   const pluginCacheVersion = usePluginEngineCacheVersion();
-  const deviceId = useMemo(() => (JSON.parse(scope) as [string, string])[1], [scope]);
   // `maker:model-catalog:read` strips `reportsUsage` from remote engines so account usage is
   // always read directly from the owning computer. Read each same-account computer's direct
   // catalogue once (reusing the shared plugin-engine cache) to learn which engines report usage;
@@ -1012,13 +1021,16 @@ function useMobilePluginEngineQuotas(
   const targets = useMemo(() => {
     void pluginCacheVersion;
     if (!visible || !engines?.length) return "[]";
-    const reporting = engines.filter(
-      (engine) =>
-        pluginEngineReportsUsage(engine)
+    const reporting = engines.filter((engine) => {
+      const targetDeviceId = engine.deviceId || deviceId;
+      return (
+        !!targetDeviceId
+        && pluginEngineReportsUsage(engine)
         && isPluginEngineSelectable(engine)
-        && !isProviderShareAgentDeviceId(engine.deviceId || deviceId)
-        && !isSharedTaskPeer(engine.deviceId || deviceId),
-    );
+        && !isProviderShareAgentDeviceId(targetDeviceId)
+        && !isSharedTaskPeer(targetDeviceId)
+      );
+    });
     if (reporting.length === 0) return "[]";
     return JSON.stringify(
       reporting.map((engine) => [

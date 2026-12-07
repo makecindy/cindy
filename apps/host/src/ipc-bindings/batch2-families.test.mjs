@@ -24,6 +24,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
@@ -142,7 +143,7 @@ async function setupBatch2Harness(t, opts = {}) {
       if (opts.onRefreshContextSettings) await opts.onRefreshContextSettings(targets);
     },
     broadcastProviderChanged: () => { providerChangedCount += 1; },
-  });
+  }, testAssemblyContext({ profileDir, assertWritable }));
 
   const route = createHostIpcRoute({
     instanceId: 'host-batch2',
@@ -570,13 +571,16 @@ test('queued context-window mutations refuse writes when profileHold activates b
   // and enter enqueueMutation behind #1, then engage profileHold.
   await queuedAdmitted;
   await Promise.resolve();
+  // Observe both rejections before releasing the queue: their HTTP responses may arrive first.
+  const queuedRejections = Promise.all([
+    assert.rejects(queuedReset, err => err.code === 'PRECONDITION_FAILED'),
+    assert.rejects(queuedCompaction, err => err.code === 'PRECONDITION_FAILED'),
+  ]);
   h.setHeld(true);
   releaseFirstRefresh();
 
-  const firstView = await firstPromise;
+  const [firstView] = await Promise.all([firstPromise, queuedRejections]);
   assert.equal(firstView.limit, 180_000);
-  await assert.rejects(queuedReset, err => err.code === 'PRECONDITION_FAILED');
-  await assert.rejects(queuedCompaction, err => err.code === 'PRECONDITION_FAILED');
 
   // Disk state and refresh count must reflect only mutation #1 (neither queued write ran).
   assert.equal(refreshCalls, 1, 'queued mutations rejected by profileHold must not refresh live sessions');

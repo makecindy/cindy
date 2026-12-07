@@ -939,6 +939,7 @@ describe('MiniMax OpenAI Responses 预设契约 (issue #345)', () => {
     // resolved interface metadata; route selection is covered by providerInterfaceRoutes.
     // toMatchObject on arrays still rejects missing/extra entries and reordered models.
     const expected = [
+      { id: 'MiniMax-M4', name: 'MiniMax M4', contextWindow: 1_000_000, supportsImageInput: true },
       { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', contextWindow: 1_000_000, supportsImageInput: true },
       { id: 'MiniMax-M3', name: 'MiniMax-M3', contextWindow: 1_000_000, supportsImageInput: true },
       ...['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5', 'MiniMax-M2.5-highspeed',
@@ -950,6 +951,14 @@ describe('MiniMax OpenAI Responses 预设契约 (issue #345)', () => {
       baseUrl: codexBaseUrl,
       models: expected,
     });
+    const piModels = preset?.runtimes.pi?.models.filter(model => model.defaultEnabled !== false);
+    expect(piModels).toMatchObject(expected);
+    expect(piModels?.[0]).toMatchObject({
+      reasoning: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      reasoningDefaultEffort: 'max',
+    });
+    expect(piModels?.[0]?.maxOutputTokens).toBe(id === 'minimax-cn' ? 262_144 : undefined);
   });
 });
 

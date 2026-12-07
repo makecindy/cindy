@@ -6,7 +6,10 @@ import {
   applyPluginEnginePick,
   buildRemoteCreateSessionOptions,
   DEFAULT_NEW_SESSION_DRAFT,
+  isNewSessionDraftMissingPayloadOnly,
+  validateNewSessionDraft,
 } from '../session/newSession';
+import { needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 
 // Unit: restore the production form boundary; recovered text, Plan, remote Agent,
 // and plugin engine must be available before the next composer event (mobile-development: creation recovery).
@@ -24,6 +27,9 @@ function fixture() {
     setDraft: vi.fn((value: typeof state.draft) => { state.draft = value; }),
     setRemoteAgentChoice: vi.fn(),
     setPluginEngineChoice: vi.fn(),
+    setModelGroupChoice: vi.fn(),
+    setAttachedSourceRouteChoice: vi.fn(),
+    setPinnedSourceDeviceId: vi.fn(),
   };
   const apply = (...args: Parameters<typeof restoreNewSessionDraft> extends [unknown, ...infer Rest] ? Rest : never) =>
     restoreNewSessionDraft(bindings, ...args);
@@ -65,6 +71,9 @@ it('splits a saved remote Agent back into the remote choice and leaves the draft
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'local' }, []);
   expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
   expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setAttachedSourceRouteChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPinnedSourceDeviceId).toHaveBeenLastCalledWith(null);
 });
 
 // 2026-12-01 回归：远程插件引擎(acp-plugin:...)新建失败返回编辑时，此前 restoreNewSessionDraft 只拆出
@@ -169,4 +178,76 @@ it('uses the same text recovery without inventing a Plan snapshot for legacy sta
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'legacy draft' }, []);
   expect(f.firstMessageRef.current).toBe('legacy draft');
   expect(f.state.plan).toBe(true);
+});
+
+// 依据：自定义路由新建失败返回编辑 / 冷启动快速发送时，草稿须保留自定义路由且不把 modelGroup 漏发给 create-session。
+// 覆盖缺口：restoreNewSessionDraft 此前无条件 setModelGroupChoice(null)，validateNewSessionDraft 也不认 modelGroup。
+// 最小失败输入（unit）：带 modelGroup（且 resolveModelRoute 曾写入 pluginEngine / agentDeviceId）的草稿经恢复与校验。
+it('restores a saved custom model group on draft recovery and validates cold-start drafts without leaking wire fields', () => {
+  const f = fixture();
+  const coldStartDraft = {
+    ...DEFAULT_NEW_SESSION_DRAFT,
+    workspaceKind: 'dialogue' as const,
+    model: '',
+    firstMessage: 'hello via custom route',
+    modelGroup: { id: 'route-fast', name: 'Fast Route', effort: 'high' },
+  };
+  expect(validateNewSessionDraft(coldStartDraft)).toBeNull();
+  expect(isNewSessionDraftMissingPayloadOnly({ ...coldStartDraft, firstMessage: '' })).toBe(true);
+  expect(buildRemoteCreateSessionOptions(coldStartDraft)).not.toHaveProperty('modelGroup');
+
+  // 离线待补建守卫：带自定义路由的 dialogue 不可绕过 resolveModelRoute 直接补建。
+  const pendingRecord = {
+    version: 1,
+    accountId: 'acc',
+    deviceId: 'mbp-16',
+    item: {
+      clientId: 'c1',
+      sessionId: 's1',
+      text: 'hello',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      attachmentSlots: [],
+    },
+    createdAt: 1,
+    state: 'queued',
+    uploads: [],
+    creation: {
+      draft: coldStartDraft,
+      needsHostCreation: true,
+      deviceName: 'MBP',
+      planModeArm: false,
+      restorePermissionMode: null,
+    },
+  } as unknown as DurableOutboxRecord;
+  expect(needsHostCreation(pendingRecord)).toBe(false);
+
+  // 即使创建管线已解析出 pluginEngine / agentDeviceId 后才失败，返回编辑仍恢复用户选中的自定义路由而非中间落点。
+  const routedThenFailed = {
+    ...coldStartDraft,
+    agentDeviceId: 'studio-mac',
+    pluginEngine: {
+      providerId: 'acp-plugin:acme:engine',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      permissionMode: 'auto',
+      agentDeviceId: 'studio-mac',
+    },
+  };
+  f.apply(routedThenFailed, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('modelGroup');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    id: 'route-fast',
+    name: 'Fast Route',
+    effort: 'high',
+  });
+
+  // 非法 src:/auto: id 不应被恢复为自定义路由。
+  f.apply({ ...coldStartDraft, modelGroup: { id: 'src:merged:opus', name: 'Expanded' } }, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('modelGroup');
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
 });

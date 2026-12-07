@@ -724,10 +724,15 @@ function UnifiedModelPickerSheetBody(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
+  const agentsKey = p.unified.agents.join(",");
+  const loadCapabilitiesRef = useRef(p.unified.loadCapabilities);
+  loadCapabilitiesRef.current = p.unified.loadCapabilities;
+  const loadedCapabilityAgentsRef = useRef<Set<AgentKind>>(new Set());
   useEffect(() => {
     if (!p.visible) return;
     if (rememberRemote) void hydrateRemoteAgentModelMemory();
     opening.current += 1;
+    loadedCapabilityAgentsRef.current.clear();
     setQuery("");
     setFilter("all");
     setOtherExpanded(null);
@@ -742,23 +747,33 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    let cancelled = false;
     setCaps({ [p.agentKind]: p.capabilities });
-    for (const agent of p.unified.agents)
-      void p.unified
-        .loadCapabilities(agent)
-        .then((value) => {
-          if (!cancelled)
-            setCaps((current) => ({ ...current, [agent]: value }));
-        })
-        .catch(() => {
-          /* The catalog remains visible; selecting retries the authoritative read. */
-        });
     return () => {
-      cancelled = true;
       opening.current += 1;
     };
   }, [p.visible, p.unified.scope, rememberRemote]);
+  useEffect(() => {
+    if (!p.visible) return;
+    const openGen = opening.current;
+    const pendingAgents = p.unified.agents.filter(
+      (agent) => !loadedCapabilityAgentsRef.current.has(agent),
+    );
+    if (!pendingAgents.length) return;
+    for (const agent of pendingAgents) {
+      loadedCapabilityAgentsRef.current.add(agent);
+      void loadCapabilitiesRef
+        .current(agent)
+        .then((value) => {
+          if (opening.current === openGen)
+            setCaps((current) => ({ ...current, [agent]: value }));
+        })
+        .catch(() => {
+          if (opening.current === openGen)
+            loadedCapabilityAgentsRef.current.delete(agent);
+          /* The catalog remains visible; selecting retries the authoritative read. */
+        });
+    }
+  }, [p.visible, p.unified.scope, rememberRemote, agentsKey]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   /** 选中态属于哪台其他电脑的目录;null = 被控电脑自己的(含没有远程 Agent 的情况)。 */
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
@@ -1223,33 +1238,56 @@ function UnifiedModelPickerSheetBody(
           .join(" · ")
       : null;
   };
+  const routedEnginePrefIdentity = (entry: UnifiedModelEntry) =>
+    isMobileSourceRouteProviderId(entry.providerId)
+      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId, entry.recommended)
+      : { providerId: entry.providerId, modelId: entry.modelId, agentDeviceId: null };
+  const routedAgentMemoryIdentity = (entry: UnifiedModelEntry, agent: AgentKind) =>
+    isMobileSourceRouteProviderId(entry.providerId)
+      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId, agent)
+      : { providerId: entry.providerId, modelId: entry.capabilities[agent]?.wireModelId ?? entry.modelId, agentDeviceId: null };
   const makeRow = (
     entry: UnifiedModelEntry,
     favorite?: MobileModelFavorite,
   ): UnifiedMobileRow => {
     const provider = displayProviderById.get(entry.providerId);
     const routed = isMobileSourceRouteProviderId(entry.providerId);
-    const stored = routed
-      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId)
-      : null;
+    const enginePrefStored = routed ? routedEnginePrefIdentity(entry) : null;
     const rowMemory: MobileModelMemoryAccessors | undefined = routed
       ? (() => {
-          if (!stored) return undefined;
-          const baseMemory = stored.agentDeviceId
-            ? (rememberRemote ? remoteAgentModelMemoryFor(stored.agentDeviceId) : undefined)
-            : p.modelMemory;
-          if (!baseMemory) return undefined;
+          const targetFor = (agent: AgentKind) => {
+            const identity = routedAgentMemoryIdentity(entry, agent);
+            if (!identity) return null;
+            const baseMemory = identity.agentDeviceId
+              ? (rememberRemote ? remoteAgentModelMemoryFor(identity.agentDeviceId) : undefined)
+              : p.modelMemory;
+            return baseMemory ? { identity, baseMemory } : null;
+          };
           return {
-            getEffort: (agent, _pid, _mid) => baseMemory.getEffort(agent, stored.providerId, stored.modelId),
-            setEffort: (agent, _pid, _mid, effort) => baseMemory.setEffort(agent, stored.providerId, stored.modelId, effort),
-            getFast: (agent, _pid, _mid) => baseMemory.getFast(agent, stored.providerId, stored.modelId),
-            setFast: (agent, _pid, _mid, fast) => baseMemory.setFast(agent, stored.providerId, stored.modelId, fast),
-            ...(baseMemory.clearEffort
-              ? { clearEffort: (agent: AgentKind, _pid: string | null | undefined, _mid: string) => baseMemory.clearEffort!(agent, stored.providerId, stored.modelId) }
-              : {}),
-            ...(baseMemory.clearFast
-              ? { clearFast: (agent: AgentKind, _pid: string | null | undefined, _mid: string) => baseMemory.clearFast!(agent, stored.providerId, stored.modelId) }
-              : {}),
+            getEffort: (agent, _pid, _mid) => {
+              const target = targetFor(agent);
+              return target?.baseMemory.getEffort(agent, target.identity.providerId, target.identity.modelId);
+            },
+            setEffort: (agent, _pid, _mid, effort) => {
+              const target = targetFor(agent);
+              target?.baseMemory.setEffort(agent, target.identity.providerId, target.identity.modelId, effort);
+            },
+            getFast: (agent, _pid, _mid) => {
+              const target = targetFor(agent);
+              return target?.baseMemory.getFast(agent, target.identity.providerId, target.identity.modelId);
+            },
+            setFast: (agent, _pid, _mid, fast) => {
+              const target = targetFor(agent);
+              target?.baseMemory.setFast(agent, target.identity.providerId, target.identity.modelId, fast);
+            },
+            clearEffort: (agent, _pid, _mid) => {
+              const target = targetFor(agent);
+              target?.baseMemory.clearEffort?.(agent, target.identity.providerId, target.identity.modelId);
+            },
+            clearFast: (agent, _pid, _mid) => {
+              const target = targetFor(agent);
+              target?.baseMemory.clearFast?.(agent, target.identity.providerId, target.identity.modelId);
+            },
           };
         })()
       : p.modelMemory;
@@ -1266,8 +1304,8 @@ function UnifiedModelPickerSheetBody(
       live: pendingLive,
       pinned: p.existingSessionRoute && !pendingMergedSource ? p.agentKind : undefined,
       override: routed
-        ? (stored && !stored.agentDeviceId
-            ? prefs.value.engines[modelKey(stored.providerId, stored.modelId)]
+        ? (enginePrefStored && !enginePrefStored.agentDeviceId
+            ? prefs.value.engines[modelKey(enginePrefStored.providerId, enginePrefStored.modelId)]
             : undefined)
         : prefs.value.engines[modelKey(entry.providerId, entry.modelId)],
       memory: rowMemory,
@@ -1537,7 +1575,7 @@ function UnifiedModelPickerSheetBody(
       const merged = sourceRoutes.mergedOf(entry.providerId, entry.capabilities[item.agent]?.wireModelId ?? entry.modelId, deviceId);
       if (!merged) return null;
       const mergedEntry = resolveStoredModelEntry(entries, merged.providerId, merged.modelId);
-      return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, mergedEntry.modelId)
+      return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, mergedEntry.modelId, item.agent)
         ? makeRow(mergedEntry, item)
         : null;
     };
@@ -2080,13 +2118,13 @@ function UnifiedModelPickerSheetBody(
     }
   };
   const storedRowIdentity = row && !row.remoteDevice && isMobileSourceRouteProviderId(row.entry.providerId)
-    ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId)
+    ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId, row.config.agent)
     : null;
   const favoriteSourceOf = (value: UnifiedMobileRow): string | null => {
     const device = value.remoteDevice;
     if (device) return encodeRemoteFavoriteSource(device.deviceId, value.entry.providerId);
     if (isMobileSourceRouteProviderId(value.entry.providerId)) {
-      const stored = resolveMobileSourceRouteStoredIdentity(sourceRoutes, value.entry.providerId, value.entry.modelId);
+      const stored = resolveMobileSourceRouteStoredIdentity(sourceRoutes, value.entry.providerId, value.entry.modelId, value.config.agent);
       if (!stored) return null;
       return stored.agentDeviceId
         ? encodeRemoteFavoriteSource(stored.agentDeviceId, stored.providerId)
@@ -2094,10 +2132,22 @@ function UnifiedModelPickerSheetBody(
     }
     return value.entry.providerId;
   };
-  const favoriteSource = row ? favoriteSourceOf(row) : null;
-  const storedFavoriteModelId = row
-    ? (storedRowIdentity?.modelId ?? (row.entry.enginePreferenceId ?? row.entry.modelId))
-    : "";
+  const useMergedOriginFavoriteIdentity = !!(
+    row &&
+    !row.remoteDevice &&
+    isMobileSourceRouteProviderId(row.entry.providerId) &&
+    originFavorite
+  );
+  const favoriteSource = useMergedOriginFavoriteIdentity
+    ? originFavorite.providerId
+    : row
+      ? favoriteSourceOf(row)
+      : null;
+  const storedFavoriteModelId = useMergedOriginFavoriteIdentity
+    ? originFavorite.modelId
+    : row
+      ? (storedRowIdentity?.modelId ?? (row.entry.enginePreferenceId ?? row.entry.modelId))
+      : "";
   // A source model can have several saved configurations. Missing effort is the
   // catalog default (seeded favorites store none). A non-empty effort the catalog
   // no longer offers stays unmatched, so a retired tier is not this default row.
@@ -2108,7 +2158,15 @@ function UnifiedModelPickerSheetBody(
       : resolvableEntries;
   const storedFavoriteMatches = (item: MobileModelFavorite): boolean => {
     if (!row || favoriteSource === null || item.providerId !== favoriteSource) return false;
-    if (storedRowIdentity) {
+    if (useMergedOriginFavoriteIdentity) {
+      if (item.modelId !== storedFavoriteModelId) {
+        const originEntry = resolveStoredModelEntry(resolvableEntries, originFavorite.providerId, storedFavoriteModelId);
+        const itemEntry = originEntry
+          ? resolveStoredModelEntry(resolvableEntries, originFavorite.providerId, item.modelId)
+          : undefined;
+        if (!originEntry || itemEntry !== originEntry) return false;
+      }
+    } else if (storedRowIdentity) {
       const concreteEntry = resolveStoredModelEntry(favoriteEntries, storedRowIdentity.providerId, item.modelId);
       const matchesConcrete = item.modelId === storedRowIdentity.modelId
         || (concreteEntry !== undefined && concreteEntry.modelId === storedRowIdentity.modelId);
@@ -2151,45 +2209,53 @@ function UnifiedModelPickerSheetBody(
   const resetAgents = row
     ? [...new Set([row.config.agent, recommendedConfig!.agent])]
     : [];
-  const storedLocalResetTarget = row && !row.remoteDevice
-    ? (isMobileSourceRouteProviderId(row.entry.providerId)
-        ? (storedRowIdentity && !storedRowIdentity.agentDeviceId ? storedRowIdentity : null)
-        : { providerId: row.entry.providerId, modelId: row.entry.modelId, agentDeviceId: null })
+  const enginePrefResetTarget = row && !row.remoteDevice
+    ? (() => {
+        const identity = routedEnginePrefIdentity(row.entry);
+        return identity && !identity.agentDeviceId ? identity : null;
+      })()
     : null;
   const localCanReset =
     !!row &&
     (!sameConfiguration(row.config, recommendedConfig!) ||
-      (storedLocalResetTarget !== null &&
-        (prefs.value.engines[
-          modelKey(storedLocalResetTarget.providerId, storedLocalResetTarget.modelId)
-        ] !== undefined ||
-          resetAgents.some((agent) => {
-            const capability = row.entry.capabilities[agent];
-            if (!capability) return false;
-            const memoryModelId = isMobileSourceRouteProviderId(row.entry.providerId)
-              ? storedLocalResetTarget.modelId
-              : capability.wireModelId;
-            const effort = p.modelMemory?.getEffort(
-              agent,
-              storedLocalResetTarget.providerId,
-              memoryModelId,
-            );
-            const fast = p.modelMemory?.getFast(
-              agent,
-              storedLocalResetTarget.providerId,
-              memoryModelId,
-            );
-            // Session mirrors cannot delete remote preferences. Like Desktop, those
-            // accessors restore values; their default-valued echoes are not overrides.
-            return (
-              (effort !== undefined &&
-                (!!p.modelMemory?.clearEffort ||
-                  effort !==
-                    (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
-              (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
-            );
-          }))));
-  // 另一台电脑(含虚拟合并行指向的远程成员):推荐值以外的档位 / Fast,或已保存的远程记忆覆盖,都可以恢复推荐。
+      (enginePrefResetTarget !== null &&
+        prefs.value.engines[
+          modelKey(enginePrefResetTarget.providerId, enginePrefResetTarget.modelId)
+        ] !== undefined) ||
+      resetAgents.some((agent) => {
+        const capability = row.entry.capabilities[agent];
+        if (!capability) return false;
+        const memoryTarget = routedAgentMemoryIdentity(row.entry, agent);
+        if (!memoryTarget) return false;
+        if (memoryTarget.agentDeviceId) {
+          return remoteParameterOverride(
+            rememberRemote ? remoteAgentModelMemoryFor(memoryTarget.agentDeviceId) : undefined,
+            row.entry,
+            [agent],
+            { providerId: memoryTarget.providerId, modelId: memoryTarget.modelId },
+          );
+        }
+        const effort = p.modelMemory?.getEffort(
+          agent,
+          memoryTarget.providerId,
+          memoryTarget.modelId,
+        );
+        const fast = p.modelMemory?.getFast(
+          agent,
+          memoryTarget.providerId,
+          memoryTarget.modelId,
+        );
+        // Session mirrors cannot delete remote preferences. Like Desktop, those
+        // accessors restore values; their default-valued echoes are not overrides.
+        return (
+          (effort !== undefined &&
+            (!!p.modelMemory?.clearEffort ||
+              effort !==
+                (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
+          (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
+        );
+      }));
+  // 另一台电脑:推荐值以外的档位 / Fast,或已保存的远程记忆覆盖,都可以恢复推荐。
   const canReset = row?.remoteDevice
     ? !sameConfiguration(row.config, recommendedConfig!) ||
       remoteParameterOverride(
@@ -2197,15 +2263,7 @@ function UnifiedModelPickerSheetBody(
         row.entry,
         resetAgents,
       )
-    : row && storedRowIdentity?.agentDeviceId
-      ? !sameConfiguration(row.config, recommendedConfig!) ||
-        remoteParameterOverride(
-          rememberRemote ? remoteAgentModelMemoryFor(storedRowIdentity.agentDeviceId) : undefined,
-          row.entry,
-          resetAgents,
-          { providerId: storedRowIdentity.providerId, modelId: storedRowIdentity.modelId },
-        )
-      : localCanReset;
+    : localCanReset;
   const pluginEngineFavoriteWireKey = (engine: MobilePluginEngine): string | null => {
     if (!engine.deviceId) return engine.providerId;
     if (isProviderShareAgentDeviceId(engine.deviceId)) {
@@ -2369,7 +2427,7 @@ function UnifiedModelPickerSheetBody(
     if (row.disabled) return;
     void transact(async (isCurrent) => {
       const mergedHit = !row.remoteDevice
-        ? sourceRoutes.hit(row.entry.providerId, row.entry.modelId)
+        ? sourceRoutes.hit(row.entry.providerId, row.entry.modelId, row.config.agent)
         : null;
       if (mergedHit) {
         const concreteConfig: MobileModelConfiguration = {
@@ -2436,9 +2494,7 @@ function UnifiedModelPickerSheetBody(
         (item) => isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id,
       );
       const favorites = existing
-        ? prefs.value.favorites.filter(
-            (item) => !(isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id),
-          )
+        ? prefs.value.favorites.filter((item) => item.uid !== existing.uid)
         : [
             ...prefs.value.favorites,
             {
@@ -2574,13 +2630,17 @@ function UnifiedModelPickerSheetBody(
           : null;
         let applied: boolean | void;
         if (mergedHit && modelGroupOptions?.onPickMerged) {
-          applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, {
-            agent: p.agentKind,
-            providerId: mergedHit.candidate.providerId,
-            modelId: mergedHit.candidate.model,
-            effort: nextEffort,
-            fast: false,
-          });
+          applied = await modelGroupOptions.onPickMerged(
+            mergedHit.route.id,
+            {
+              agent: p.agentKind,
+              providerId: mergedHit.candidate.providerId,
+              modelId: mergedHit.candidate.model,
+              effort: nextEffort,
+              fast: false,
+            },
+            { taskEffort: true },
+          );
         } else {
           const configurePlugin = pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect;
           applied = await configurePlugin({
@@ -2608,6 +2668,7 @@ function UnifiedModelPickerSheetBody(
       });
       return;
     }
+    if (lock.current || p.disabled) return;
     setPluginEfforts((current) => {
       const next = new Map(current);
       next.set(key, nextEffort);
@@ -2633,13 +2694,24 @@ function UnifiedModelPickerSheetBody(
     }
     const remoteDevice = row.remoteDevice;
     if (remoteDevice) {
-      // 正在用的那行直接生效。effort / Fast 记在这台远程电脑自己的记忆里,
+      // 正在用的那行（含与当前配置一致的远程收藏）直接生效。effort / Fast 记在这台远程电脑自己的记忆里,
       // 不写被控电脑的引擎偏好或本机模型记忆。引擎调整仍只留在这次打开期间。
       const key = row.key;
       const canonicalKey = `remote:${remoteDevice.deviceId}:${modelKey(row.entry.providerId, row.entry.modelId)}`;
+      const remoteDirectory = remoteDirectories.find(
+        (directory) => directory.catalog.deviceId === remoteDevice.deviceId,
+      );
+      const remoteLive =
+        selectedDeviceId === remoteDevice.deviceId &&
+        remoteDirectory?.sourceId != null
+          ? { ...selection, providerId: remoteDirectory.sourceId }
+          : undefined;
+      const shouldApplyLive =
+        row.selected ||
+        (!otherChoiceActive && !!row.favorite && !!remoteLive && sameConfiguration(row.config, remoteLive));
       void transact(async (isCurrent) => {
         if (
-          row.selected &&
+          shouldApplyLive &&
           !(await (p.unified.onConfigure ?? p.unified.onSelect)(
             ...(boundRoute(row, config) ?? [config, { deviceId: remoteDevice.deviceId }]),
           ))
@@ -2656,18 +2728,25 @@ function UnifiedModelPickerSheetBody(
           );
         }
         // 从收藏打开的详情显示的是那份副本(target.config),与本机收藏一样跟着调整走;原收藏不变。
-        if (detail && target?.config) {
-          setTarget({ ...target, config });
-          if (favoriteToRemove && !reset)
-            setNotice(t("models.unified.originalFavoriteKept"));
+        if (detail) {
+          if (target?.config) setTarget({ ...target, config });
+          setNotice(
+            t(
+              reset
+                ? "models.unified.restoredHint"
+                : favoriteToRemove
+                  ? "models.unified.originalFavoriteKept"
+                  : "models.unified.parametersSaved",
+            ),
+          );
         }
-        if (row.selected && !reset) return;
+        if (shouldApplyLive && !reset) return;
         setRemoteConfigs((current) => {
           const next = new Map(current);
           if (reset) {
             next.delete(key);
             next.delete(canonicalKey);
-          } else next.set(key, config);
+          } else next.set(canonicalKey, config);
           return next;
         });
       });
@@ -2676,7 +2755,7 @@ function UnifiedModelPickerSheetBody(
     // 被控电脑自己的组那一项(任务归它、此刻在组里别的电脑上运行)里的行同样留在那台；
     // 合并后的供应商条目(sroute:)按展开路由挑源或映射到真实成员。
     const apply = async (next: MobileModelConfiguration) => {
-      const mergedHit = sourceRoutes.hit(row.entry.providerId, row.entry.modelId);
+      const mergedHit = sourceRoutes.hit(row.entry.providerId, row.entry.modelId, next.agent);
       if (mergedHit) {
         const concreteConfig: MobileModelConfiguration = {
           ...next,
@@ -2707,7 +2786,7 @@ function UnifiedModelPickerSheetBody(
     };
     void transact(async (isCurrent) => {
       const previousConfig =
-        row.favorite && sameConfiguration(row.config, live)
+        !otherChoiceActive && row.favorite && sameConfiguration(row.config, live)
           ? live
           : row.selected
             ? selection
@@ -2717,68 +2796,69 @@ function UnifiedModelPickerSheetBody(
       // write for a panel that closed or changed its binding while waiting.
       if (!isCurrent()) return;
       try {
-        const stored = isMobileSourceRouteProviderId(row.entry.providerId)
-          ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId)
-          : { providerId: row.entry.providerId, modelId: row.entry.modelId, agentDeviceId: null };
-        if (stored && !stored.agentDeviceId) {
+        const enginePrefStored = routedEnginePrefIdentity(row.entry);
+        if (enginePrefStored && !enginePrefStored.agentDeviceId) {
           const engines = { ...prefs.value.engines };
-          const key = modelKey(stored.providerId, stored.modelId);
+          const key = modelKey(enginePrefStored.providerId, enginePrefStored.modelId);
           if (reset) delete engines[key];
           else engines[key] = config.agent;
-          await prefs.save({ ...prefs.value, engines });
-          if (reset) {
-            // Reset the model's overrides, including the previous engine's
-            // parameters. Other models and saved favorite copies stay intact.
-            for (const agent of resetAgents) {
-              const capability = row.entry.capabilities[agent];
-              if (!capability) continue;
-              const modelId = isMobileSourceRouteProviderId(row.entry.providerId)
-                ? stored.modelId
-                : capability.wireModelId;
+          await prefs.save({ ...prefs.value, engines }, reset ? { removeEngineKey: key } : undefined);
+        }
+        if (reset) {
+          // Reset the model's overrides, including the previous engine's
+          // parameters. Other models and saved favorite copies stay intact.
+          for (const agent of resetAgents) {
+            const capability = row.entry.capabilities[agent];
+            if (!capability) continue;
+            const memoryTarget = routedAgentMemoryIdentity(row.entry, agent);
+            if (!memoryTarget) continue;
+            if (memoryTarget.agentDeviceId) {
+              if (!rememberRemote) continue;
+              const memory = remoteAgentModelMemoryFor(memoryTarget.agentDeviceId);
+              memory.clearEffort?.(agent, memoryTarget.providerId, memoryTarget.modelId);
+              memory.clearFast?.(agent, memoryTarget.providerId, memoryTarget.modelId);
+            } else {
               const effort =
                 capability.defaultEffort ?? capability.efforts[0] ?? "";
               if (p.modelMemory?.clearEffort)
-                p.modelMemory.clearEffort(agent, stored.providerId, modelId);
+                p.modelMemory.clearEffort(agent, memoryTarget.providerId, memoryTarget.modelId);
               else if (effort)
                 p.modelMemory?.setEffort(
                   agent,
-                  stored.providerId,
-                  modelId,
+                  memoryTarget.providerId,
+                  memoryTarget.modelId,
                   effort,
                 );
               if (p.modelMemory?.clearFast)
-                p.modelMemory.clearFast(agent, stored.providerId, modelId);
+                p.modelMemory.clearFast(agent, memoryTarget.providerId, memoryTarget.modelId);
               else
-                p.modelMemory?.setFast(agent, stored.providerId, modelId, false);
+                p.modelMemory?.setFast(agent, memoryTarget.providerId, memoryTarget.modelId, false);
             }
-          } else {
-            const targetModelId = isMobileSourceRouteProviderId(row.entry.providerId)
-              ? stored.modelId
-              : config.modelId;
-            if (config.effort)
-              p.modelMemory?.setEffort(
-                config.agent,
-                stored.providerId,
-                targetModelId,
-                config.effort,
-              );
-            p.modelMemory?.setFast(
-              config.agent,
-              stored.providerId,
-              targetModelId,
-              config.fast,
-            );
           }
-        } else if (stored?.agentDeviceId && rememberRemote) {
-          const memory = remoteAgentModelMemoryFor(stored.agentDeviceId);
-          if (reset) {
-            for (const agent of resetAgents) {
-              memory.clearEffort?.(agent, stored.providerId, stored.modelId);
-              memory.clearFast?.(agent, stored.providerId, stored.modelId);
+        } else {
+          const memoryTarget = routedAgentMemoryIdentity(row.entry, config.agent);
+          if (memoryTarget) {
+            if (memoryTarget.agentDeviceId) {
+              if (rememberRemote) {
+                const memory = remoteAgentModelMemoryFor(memoryTarget.agentDeviceId);
+                if (config.effort) memory.setEffort(config.agent, memoryTarget.providerId, memoryTarget.modelId, config.effort);
+                memory.setFast(config.agent, memoryTarget.providerId, memoryTarget.modelId, config.fast);
+              }
+            } else {
+              if (config.effort)
+                p.modelMemory?.setEffort(
+                  config.agent,
+                  memoryTarget.providerId,
+                  memoryTarget.modelId,
+                  config.effort,
+                );
+              p.modelMemory?.setFast(
+                config.agent,
+                memoryTarget.providerId,
+                memoryTarget.modelId,
+                config.fast,
+              );
             }
-          } else {
-            if (config.effort) memory.setEffort(config.agent, stored.providerId, stored.modelId, config.effort);
-            memory.setFast(config.agent, stored.providerId, stored.modelId, config.fast);
           }
         }
         if (!isCurrent() || !detail) return;
@@ -3320,7 +3400,11 @@ function UnifiedModelPickerSheetBody(
     if (boundFilter) return allFilterIds.has(boundFilter) ? boundFilter : null;
     if (selectedRemoteFilter) {
       if (selectedCatalogStatus === undefined || selectedCatalogStatus === "loading") return null;
-      return selectedRemoteFilter;
+      const memberGroup = selectedDeviceId && selectedSourceId
+        ? providerGroups.memberOf.get(providerGroupEntryKey(selectedDeviceId, selectedSourceId))
+        : undefined;
+      const resolved = memberGroup ? groupFilterOf(memberGroup) : selectedRemoteFilter;
+      return allFilterIds.has(resolved) ? resolved : null;
     }
     if (sourceId && keepModel.modelId && allFilterIds.has(sourceId)) return sourceId;
     return null;
@@ -3343,7 +3427,7 @@ function UnifiedModelPickerSheetBody(
     setFilter(initialSelectionFilter);
   }, [p.visible, initialSelectionFilter]);
   useEffect(() => {
-    if (!p.visible || subTouched.current || !initialSelectionFilter || !initialSelectionBrand) return;
+    if (!p.visible || filterTouched.current || subTouched.current || !initialSelectionFilter || !initialSelectionBrand) return;
     setSubPicks({ [initialSelectionFilter]: initialSelectionBrand });
   }, [p.visible, initialSelectionFilter, initialSelectionBrand]);
   // 行尾能就地调什么：推理强度(至少两档)和速度(模型与入口都支持时)。收藏那几行不给——它们写的是存下的那份副本，
@@ -3649,7 +3733,34 @@ function UnifiedModelPickerSheetBody(
               ...(prefs.favoritesReady ? { onToggleFavorite: toggleModelGroupFavorite } : {}),
               ...(showModelGroupsSection && modelGroupOptions?.managedMeta ? { managedMeta: modelGroupOptions.managedMeta } : {}),
               ...(showModelGroupsSection && detachModelGroup ? { onDetach: detachModelGroup } : {}),
-              ...(modelGroupOptions?.quickEffort ? { quickEffort: modelGroupOptions.quickEffort } : {}),
+              ...(modelGroupOptions?.quickEffort
+                ? {
+                    quickEffort: {
+                      ...modelGroupOptions.quickEffort,
+                      onChange: (effort: string) => {
+                        const onChange = modelGroupOptions.quickEffort?.onChange;
+                        if (!onChange) return;
+                        void transact(async () => {
+                          await onChange(effort);
+                        });
+                      },
+                      ...(modelGroupOptions.quickEffort.customOption
+                        ? {
+                            customOption: {
+                              ...modelGroupOptions.quickEffort.customOption,
+                              onSelect: () => {
+                                const onSelect = modelGroupOptions.quickEffort?.customOption?.onSelect;
+                                if (!onSelect) return;
+                                void transact(async () => {
+                                  await onSelect();
+                                });
+                              },
+                            },
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
               ...(rowEffortOptions && pickModelGroupEffort && rowEffortOptions.efforts.length >= 2
                 ? {
                     rowEffort: {
@@ -3689,7 +3800,9 @@ function UnifiedModelPickerSheetBody(
         && p.providersReady
         && modelNeedsReselection(p.modelVisibilityOverrides, p.agentKind, p.activeModelId, p.selectedProviderId)
           ? t('session.common.modelHiddenReselect', { model: p.activeModelId })
-          : null
+          : prefs.storageError
+            ? t('models.unified.saveFailed')
+            : null
       )}
       loading={!!p.loading}
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)
@@ -3732,7 +3845,11 @@ function UnifiedModelPickerSheetBody(
                       defaultValue: row.config.effort,
                     })
                   : null,
-                row.config.fast ? "Fast" : null,
+                row.config.fast === "ultrafast"
+                  ? t("models.options.speed.ultrafast")
+                  : row.config.fast
+                    ? t("models.options.speed.fast")
+                    : null,
               ]
                 .filter(Boolean)
                 .join(" · "),

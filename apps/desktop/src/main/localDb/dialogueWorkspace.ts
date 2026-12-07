@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dialogueWorkspaceRoots, readDialogueWorkspaceSettings } from '../dialogue-workspace-settings.js';
-import { matchDialogueWorkspacePath } from './dialogueWorkdirSelfHeal.js';
+import { isManagedDialogueWorkspacePath } from './dialogueWorkdirSelfHeal.js';
 
 export { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
 
@@ -26,11 +26,7 @@ export function dialogueWorkspaceRootDir(): string {
 
 export function isManagedDialogueWorkspace(workingDir: string): boolean {
   if (!workingDir) return false;
-  return dialogueWorkspaceRoots().some((root) => {
-    if (matchDialogueWorkspacePath(workingDir, root) !== null) return true;
-    const relative = path.relative(path.join(root, 'dialogue-recovery'), workingDir);
-    return /^[a-f0-9]{64}$/.test(relative);
-  });
+  return dialogueWorkspaceRoots().some(root => isManagedDialogueWorkspacePath(workingDir, root));
 }
 
 /**
