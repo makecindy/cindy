@@ -1231,7 +1231,7 @@ export function syncAgentIslandDeviceSessions(
       const observedCompletion = transition.event === 'done' || waitingForCompletionNotification;
       session.pendingDeviceCompletionNotification = input.completionNotification === 'pending' && observedCompletion;
       if (input.completionNotification) transition.event = null;
-      else if (waitingForCompletionNotification) transition.event = 'done';
+      else if (waitingForCompletionNotification && !input.recovered) transition.event = 'done';
     } else {
       session.pendingDeviceCompletionNotification = false;
     }
@@ -1355,7 +1355,7 @@ function applyDeviceSessionPhase(
       completeAgentIslandSession(state, session, now, observed && !silent
         ? { suppressAttention: false, preserveAttention: false }
         : { suppressAttention: true, preserveAttention: true });
-      return { changed: true, event: observed && !silent ? 'done' : null };
+      return { changed: true, event: observed && !silent && !input.recovered ? 'done' : null };
     }
     case 'error': {
       if (previous === 'error') return { changed: false, event: null };

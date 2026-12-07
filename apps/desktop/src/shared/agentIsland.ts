@@ -914,6 +914,7 @@ export interface AgentIslandRemoteSessionInput {
   summaryFormat?: 'plain-text';
   completionToken?: string;
   completionNotification?: 'pending' | 'teammate' | 'silent';
+  recovered?: boolean;
   sessionId: string;
   deviceId: string;
   deviceName: string | null;
@@ -987,6 +988,7 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
       phase: phase as AgentIslandSessionPhase,
       ...(record.completionNotification === 'pending' || record.completionNotification === 'teammate' || record.completionNotification === 'silent'
         ? { completionNotification: record.completionNotification } : {}),
+      ...(record.recovered === true ? { recovered: true } : {}),
       detail: readBoundedString(record.detail, AGENT_ISLAND_REMOTE_TEXT_MAX_LENGTH) ?? '',
       ...(record.summaryFormat === 'plain-text' ? { summaryFormat: 'plain-text' as const } : {}),
       ...(workingPhase ? { workingPhase } : {}),

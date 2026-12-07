@@ -8,7 +8,7 @@ import {
   buildAgentIslandRemoteSessionInputs,
   buildAgentIslandSidebarVisibilityInput,
 } from '../agentIslandRemoteSessions';
-import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, type RemoteSessionActivity } from '../remoteSessionActivityStore';
+import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, reconcileRemoteSessionActivityWithHostPhase, type RemoteSessionActivity } from '../remoteSessionActivityStore';
 import { parseAgentIslandRemoteSessions, parseAgentIslandSidebarVisibility } from '../../../../shared/agentIsland';
 import { agentIslandCompletionToken, buildAgentIslandDisplayState, createAgentIslandState, syncAgentIslandDeviceSessions } from '../../../../main/agent-island/state';
 import { normalizeActivityText } from '../../../../main/agent-island/activityTextStream';
@@ -238,6 +238,34 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       relay.dispose();
       clearRemoteSessionActivity();
     }
+  });
+
+  it('does not notify the desktop for a completion the controller only inferred from the host phase', () => {
+    clearRemoteSessionActivity();
+    const state = createAgentIslandState();
+    const events: string[] = [];
+    const sync = () => {
+      const inputs = buildAgentIslandRemoteSessionInputs([remoteSession('a-1', 'device-a')], MACHINE_ALL, getRemoteSessionActivity);
+      const parsed = parseAgentIslandRemoteSessions(inputs);
+      expect(parsed).not.toBeNull();
+      events.push(...syncAgentIslandDeviceSessions(state, parsed!, 2_000).events.map(event => event.kind));
+    };
+    applyRemoteSessionActivity('device-a', {
+      sessionId: 'a-1',
+      phase: 'running',
+      compactDetail: 'Working',
+      attention: false,
+    });
+    sync();
+    reconcileRemoteSessionActivityWithHostPhase(
+      'device-a',
+      new Map([['a-1', { phase: 'completed', attention: true }]]),
+    );
+    sync();
+    expect(events).toEqual([]);
+    expect(getRemoteSessionActivity('a-1', 'device-a')).toMatchObject({ phase: 'completed', attention: true, recovered: true });
+    expect(state.sessions.get('a-1')).toMatchObject({ phase: 'completed', unread: true });
+    clearRemoteSessionActivity();
   });
 
   it('includes every remote task with live activity under the "all" scope', () => {

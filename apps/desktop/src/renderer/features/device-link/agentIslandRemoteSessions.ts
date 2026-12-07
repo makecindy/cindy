@@ -164,7 +164,7 @@ export function buildAgentIslandSidebarVisibilityInput(
 
 function remoteActivityInput(activity: RemoteSessionActivity): Pick<
   AgentIslandRemoteSessionInput,
-  'phase' | 'detail' | 'summaryFormat' | 'completionNotification' | 'completionToken' | 'workingPhase' | 'interactionKind'
+  'phase' | 'detail' | 'summaryFormat' | 'completionNotification' | 'completionToken' | 'workingPhase' | 'interactionKind' | 'recovered'
 > {
   return {
     phase: activity.phase,
@@ -172,6 +172,7 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
     detail: activity.compactDetail,
     ...(activity.summaryFormat ? { summaryFormat: activity.summaryFormat } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
+    ...(activity.recovered ? { recovered: true } : {}),
     ...(activity.workingPhase ? { workingPhase: activity.workingPhase } : {}),
     ...(activity.interactionKind
       ? {

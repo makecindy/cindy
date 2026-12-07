@@ -131,6 +131,17 @@ export default {
       await page.waitForTimeout(180);
     }
 
+    if (ui.case === 'remote-stale-running' || ui.case === 'remote-reconciled') {
+      const running = page
+        .locator('[data-session-id="remote-open-proj"]')
+        .locator('[data-sidebar-right-status="running"]');
+      if (ui.case === 'remote-stale-running') {
+        await running.waitFor({ state: 'visible' });
+      } else {
+        await running.waitFor({ state: 'detached' });
+      }
+    }
+
     if (ui.case === 'remote-rows') {
       const trigger = page.locator('[data-device-info-trigger]').first();
       await trigger.hover();

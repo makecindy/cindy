@@ -283,7 +283,7 @@ if (isRemoteMirror) {
 if (isRemoteReconciled) {
   reconcileRemoteSessionActivityWithHostPhase(
     'remote-open',
-    new Map([['remote-open-proj', 'completed']]),
+    new Map([['remote-open-proj', { phase: 'completed', attention: false }]]),
   );
 }
 
