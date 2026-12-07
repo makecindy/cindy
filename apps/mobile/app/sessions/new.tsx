@@ -3573,6 +3573,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [activePluginEngine, creating, persistModelPreferences, selectedDeviceId]);
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (draftModelWarning) return null;
+    // 创建在等运行时/等插件引擎目录时，胶囊要显示「加载中」，不能拿上一份目录里的模型名
+    // 和一个还能改的档位（审查 P2）：那时 Create 已经禁用，界面却在展示过期的可编辑选项。
+    if (creationPending) return null;
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
     const speedLabelOf = (value: boolean | 'ultrafast') =>
       value === 'ultrafast'
@@ -3658,7 +3661,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       };
     }
-    if (creationPending || !draft.model.trim()) return null;
+    if (!draft.model.trim()) return null;
     const efforts = catalogModel?.efforts?.length
       ? catalogModel.efforts
       : runtimeOptions.effortOptions.map((item) => item.id);

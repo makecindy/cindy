@@ -3106,6 +3106,22 @@ describe('resolveStartedDowngradeOrCommit —— started 落账后设备切换�
   });
 });
 
+// 审查 P2：创建在等运行时 / 等插件引擎目录时，工具栏胶囊不能继续用上一份目录里的模型名
+// 和一个还能点的档位——那时 Create 已经禁用，界面却在展示过期的可编辑选项。
+describe('new.tsx 工具栏 effort 快捷项与创建阻塞态(源码契约)', () => {
+  const source = readTextLf(resolve(__dirname, '..', '..', 'app', 'sessions', 'new.tsx'), 'utf8');
+
+  it('创建阻塞时先关掉 effort 快捷项，再进模型组 / 插件引擎分支', () => {
+    const memoStart = source.indexOf('const composerEffortShortcut = useMemo');
+    expect(memoStart).toBeGreaterThan(-1);
+    const memo = source.slice(memoStart);
+    // 只看 memo 开头到第一个模型分支之间：creatorPending 的守卫必须在这里，晚于分支就等于
+    // 让插件引擎那一段先返回过期档位。
+    const guardRegion = memo.slice(0, memo.indexOf('if (activeHostModelGroup && draftModelGroupQuickEffort)'));
+    expect(guardRegion).toContain('if (creationPending) return null;');
+  });
+});
+
 describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)', () => {
   const source = readTextLf(resolve(__dirname, '..', '..', 'app', 'sessions', 'new.tsx'), 'utf8');
 
