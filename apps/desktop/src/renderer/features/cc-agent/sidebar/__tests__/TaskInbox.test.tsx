@@ -947,6 +947,113 @@ describe('clearing Pending', () => {
   });
 
   it.each([
+    ['before', 'archived'], ['after', 'deleted'], ['before', 'not found'],
+    ['after', 'active'], ['before', 'unavailable'],
+  ] as const)('confirms a task missing from a complete list returned %s the receipt (%s)', async (order, outcome) => {
+    const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    const row = task('missing-from-complete-list', { snoozedUntil: null, snoozedAt: null });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id);
+    const { result } = renderHook(() => useSessionSnooze(mirror()!));
+    const reply = Promise.withResolvers<typeof saved>();
+    const list = Promise.withResolvers<Session[]>();
+    const detail = Promise.withResolvers<Session>();
+    const invoke = vi.fn((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get') return detail.promise;
+      return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    patchMeta.mockImplementationOnce(() => reply.promise);
+    try {
+      let write!: Promise<void>;
+      act(() => { write = result.current.snooze(saved.snoozedUntil); });
+      const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { coalescingMode: 'weak' });
+      const finishList = async () => {
+        list.resolve([]);
+        expect(await refresh).toBe('ok');
+      };
+      const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
+      if (order === 'before') await finishList();
+      expect(reads()).toEqual([]);
+      await act(async () => { reply.resolve(saved); await write; });
+      expect(mirror()).toMatchObject(saved);
+      if (order === 'after') await finishList();
+      expect(reads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
+      await act(async () => {
+        if (outcome === 'not found') detail.reject(new Error('[NOT_FOUND] Session does not exist'));
+        else if (outcome === 'unavailable') detail.reject(new Error('[NOT_CONNECTED] Device disconnected'));
+        else detail.resolve({ ...row, ...saved, status: outcome, title: 'unrelated detail title' });
+      });
+      if (outcome === 'deleted' || outcome === 'not found') expect(mirror()).toBeUndefined();
+      else expect(mirror()).toMatchObject({ ...saved, status: outcome === 'archived' ? outcome : 'active', title: row.title });
+      expect(reads()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    'old list', 'later wake', 'agrees', 'newer push', 'newer receipt',
+    'fresh list', 'disconnect', 'bounded miss',
+  ] as const)(
+    'checks a push-only fence once when an overlapping list returns (%s)', async (outcome) => {
+      const awake = { snoozedUntil: null, snoozedAt: null };
+      const pushed = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+      const newer = { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' };
+      const row = task('push-only', {
+        agentKind: 'cc', model: 'test', workingDir: null,
+        createdAt: pushed.snoozedAt, updatedAt: pushed.snoozedAt, ...awake,
+      });
+      remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+      const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id);
+      const { result } = renderHook(() => useSessionSnooze(mirror()!));
+      const list = Promise.withResolvers<Session[]>();
+      const detail = Promise.withResolvers<Session>();
+      const invoke = vi.fn((_device: string, channel: string) => {
+        if (channel === 'local-db:sessions:list') return list.promise;
+        if (channel === 'local-db:sessions:get-many') return Promise.resolve([{ ...row, ...pushed }]);
+        if (channel === 'local-db:sessions:get') return detail.promise;
+        return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      });
+      vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+      try {
+        const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { coalescingMode: 'weak' });
+        remoteProjectsStore.applyPatch('studio', row.id, pushed);
+        const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
+        expect(reads()).toEqual([]);
+        list.resolve(outcome === 'bounded miss'
+          ? Array.from({ length: 200 }, (_, i) => ({ ...row, id: `bounded-${i}` }))
+          : [outcome === 'agrees' ? { ...row, ...pushed } : row]);
+        expect(await refresh).toBe('ok');
+        expect(mirror()).toMatchObject(pushed);
+        if (outcome === 'agrees' || outcome === 'bounded miss') {
+          expect(reads()).toEqual([]);
+          return;
+        }
+        expect(reads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
+        if (outcome === 'newer push') remoteProjectsStore.applyPatch('studio', row.id, newer);
+        if (outcome === 'newer receipt') {
+          patchMeta.mockResolvedValueOnce(newer);
+          await act(() => result.current.snooze(newer.snoozedUntil));
+        }
+        if (outcome === 'fresh list') remoteProjectsStore.setDeviceSessions('studio', 'Studio', [{ ...row, ...pushed }]);
+        if (outcome === 'disconnect') remoteProjectsStore.markDeviceDisconnected('studio');
+        await act(async () => {
+          detail.resolve({ ...row, ...(outcome === 'old list' ? pushed : awake), title: 'unrelated detail title' });
+        });
+        expect(mirror()).toMatchObject({
+          ...(outcome === 'newer push' || outcome === 'newer receipt' ? newer : outcome === 'later wake' ? awake : pushed),
+          title: row.title,
+        });
+        expect(reads()).toHaveLength(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([
     ['before', 'before'], ['before', 'after'], ['during', 'before'], ['during', 'after'],
   ] as const)('fences a detail started %s the write and returned %s its receipt', async (start, finish) => {
     const row = task('worker', { snoozedUntil: null, snoozedAt: null });
