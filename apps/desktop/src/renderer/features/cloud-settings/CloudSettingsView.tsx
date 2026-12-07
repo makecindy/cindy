@@ -63,6 +63,8 @@ import { CloudImSettings, cloudImSettingsSummary, useCloudImDisplays } from './C
 import { CloudBotAuthorization } from './CloudBotAuthorization';
 import { CloudMcpAuthorization } from './CloudMcpAuthorization';
 import { CloudProvidersSettings } from './CloudProvidersSettings';
+import { RemoteProvidersPage } from './RemoteProvidersPage';
+import { remoteProvidersPageEnabled } from './remoteProvidersPageFlag';
 import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSections';
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
@@ -888,7 +890,21 @@ export function CloudSettingsPanel({
                         />
                       )
                     ) : group === 'providers' ? (
-                      providerAuthorization && (
+                      providerAuthorization &&
+                      (remoteProvidersPageEnabled() ? (
+                        <RemoteProvidersPage
+                          key={deviceId}
+                          client={client}
+                          name={name}
+                          online={online}
+                          active={tab === group}
+                          trial={trial}
+                          refresh={epoch}
+                          pageFailed={!!failure}
+                          deviceId={deviceId}
+                          management={visibility.providerManagement}
+                        />
+                      ) : (
                         <CloudProvidersSettings
                           client={client}
                           name={name}
@@ -900,7 +916,7 @@ export function CloudSettingsPanel({
                           deviceId={deviceId}
                           management={visibility.providerManagement}
                         />
-                      )
+                      ))
                     ) : (
                       (() => {
                         const sections = (

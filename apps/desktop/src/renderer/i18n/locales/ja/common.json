@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "残高",
+      "allowanceCredits": "{{remaining}} / {{total}} クレジット",
+      "allowanceTokens": "{{remaining}} / {{total}} トークン",
       "quotaCaption": "今期のクォータ残り",
       "apiKey": "API Key",
       "subscription": "サブスクリプション",
@@ -3383,7 +3385,13 @@
         "busy": "別の Pi 更新が進行中です。",
         "installFailed": "Pi のインストールに失敗しました。以前のバージョンを引き続き使用します。ネットワークとディスクの空き容量を確認し、再試行してください。",
         "openFailed": "リリースノートを開けませんでした。",
-        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。"
+        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。",
+        "verifying": "結果を確認中…",
+        "selectedRestart": "{{version}} を選択済み。Cindy の再起動後に有効",
+        "notApplied": "Pi {{version}} はインストールされませんでした。以前のバージョンを引き続き使用します。再試行できます。",
+        "notNewer": "この Pi バージョン以降をすでに使用しています。",
+        "versionUnknown": "現在の Pi のバージョンを確認できませんでした。しばらくしてからもう一度お試しください。",
+        "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。"
       },
       "autoUpdateWindowLabel": "自動更新の時間帯",
       "autoUpdateWindowDescription": "指定時間帯内で、コンピュータがアイドルかつ実行中のタスクがない場合のみ自動で再起動して更新します。",
@@ -12905,7 +12913,32 @@
       "back": "戻る",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "進行状況の詳細はまだありません"
+      "noProgress": "進行状況の詳細はまだありません",
+      "serviceRunning": "常駐サービス · 実行中",
+      "exitCode": "終了コード {{code}}",
+      "duration": "所要時間 {{duration}}",
+      "startedAt": "開始",
+      "endedAt": "終了",
+      "lastOutput": "最後の出力",
+      "ago": "{{time}} 前",
+      "outputSize": "出力サイズ",
+      "runsOn": "{{name}} で実行中",
+      "serviceUrlHint": "出力から見つかったローカルアドレス",
+      "openInSidebar": "サイドバーで開く",
+      "command": "コマンド",
+      "output": "出力",
+      "outputUpdated": "{{time}} 前に更新",
+      "finalOutput": "最終結果",
+      "wrap": "折り返し",
+      "revealOutput": "出力全体をフォルダーで表示",
+      "truncated": "最後の {{limit}} のみ表示 · 出力全体 {{size}}",
+      "jumpToLatest": "最新へ移動",
+      "locateInChat": "会話内で表示",
+      "viewInChat": "会話で確認",
+      "hintWork": "終了すると {{appName}} が自動でタスクを続けます",
+      "hintService": "サービスは自動では終了しません",
+      "hintEnded": "{{appName}} はこの結果を受け取りました",
+      "outputUnavailableTitle": "出力を表示できません"
     },
     "resourceUsage": {
       "sections": {
@@ -16920,6 +16953,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "このウィンドウでは操作を取り戻せません。",
+      "desktopOnly": "タスクの引き継ぎと解除はデスクトップ実行モードで利用できます。",
+      "bindingUnavailable": "引き継ぎの状態を一時的に取得できません。",
       "remoteUser": "リモートユーザー",
       "channels": {
         "feishu": "Feishu"
@@ -18154,6 +18190,35 @@
       "stopping": "停止中…",
       "remoteStopUnsupported": "リモートのパソコンの {{appName}} のバージョンが古いため、ここからバックグラウンドタスクを停止できません。アップデート後にもう一度お試しください",
       "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
+    },
+    "backgroundCommands": {
+      "title": "バックグラウンドコマンド",
+      "viewTooltip": "バックグラウンドコマンドを表示",
+      "workingCount_one": "{{count}} 件が作業中",
+      "workingCount_other": "{{count}} 件が作業中",
+      "serviceCount_one": "サービス {{count}} 件",
+      "serviceCount_other": "サービス {{count}} 件",
+      "openInPanel": "パネルで表示",
+      "groupWork": "作業中",
+      "groupService": "常駐サービス",
+      "service": "常駐サービス",
+      "outputAgo": "{{time}} 前に出力",
+      "stalled": "{{time}} 新しい出力なし",
+      "expand": "詳細を表示",
+      "collapse": "詳細を隠す",
+      "stop": "このコマンドを停止",
+      "copyCommand": "コマンドをコピー",
+      "copyOutput": "出力をコピー",
+      "copied": "コピーしました",
+      "openService": "{{url}} をサイドバーのブラウザで開く",
+      "serviceOnOtherComputer": "このアドレスはコマンドを実行しているコンピューター上のもので、ここでは開けません",
+      "footerWork": "コマンドが終わると、{{appName}} が自動でこのタスクの続きを進めます",
+      "footerMixed": "作業コマンドが終わると {{appName}} が自動で続行します。サービスは停止するまで動き続けます",
+      "footerService": "タスクは完了していますが、サービスはまだ実行中です。不要になったら停止して、ポートとリソースを解放してください",
+      "outputUnavailable": "このコマンドの出力を今は読み込めません",
+      "outputUnavailableRemote": "もう一方のコンピューターの出力を表示できません。相手の {{appName}} が古い可能性があります。更新すると表示できます",
+      "outputUnavailableEnded": "コマンドは終了しており、出力は読み込めなくなりました",
+      "outputCleaned": "出力ファイルは削除されています"
     },
     "interruptedBanner": {
       "text": "実行中にアプリが終了したため、タスクが中断されました。",
@@ -20686,6 +20751,13 @@
           "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
           "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
           "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "アウトライン",
+          "ariaLabel": "ドキュメントのアウトライン",
+          "toggleAria": "ドキュメントのアウトラインを切り替え",
+          "showTooltip": "アウトラインを表示",
+          "hideTooltip": "アウトラインを隠す"
         }
       },
       "sessionTabs": {
@@ -23312,7 +23384,10 @@
       "emptyRepo": "このリポジトリにはまだコミットがないため、worktree を作成できません。Worker は {{directory}} で作業します。",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "{{project}} の {{branch}} で直接変更します",
-      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。"
+      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。",
+      "remoteUnsupported": "リモートコンピューターが Worker のプロジェクト設定に対応しているか確認できません。Worker は作成されていません。",
+      "fallbackDefault": "Lead の既定のディレクトリで Worker を作成できます。",
+      "useDefault": "Lead の既定のディレクトリを使う"
     },
     "editWorker": {
       "title": "Worker を編集",
