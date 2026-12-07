@@ -233,6 +233,35 @@ describe('model harness choices', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  // Unit: use the model picker's routing entry with an engine speaking both
+  // protocols so a wrong provider match cannot be hidden by protocol filtering.
+  it('offers the byok provider category only on eligible enterprise model rows', () => {
+    const engine = {
+      key: 'droid:droid',
+      availability: { state: 'available' as const },
+      byokModelRelay: true as const,
+      hostModelRouting: { protocols: ['anthropic-messages', 'openai-responses'] as const },
+    };
+    const byokId = 'byok-00000000-0000-4000-8000-000000000001';
+    const messages = { 'claude-code': { outboundApi: 'anthropic-messages' } };
+    const responses = { codex: { outboundApi: 'openai-responses' } };
+    const match = (providers?: string[]) => {
+      const candidate = { ...engine, hostModelRouting: { protocols: [...engine.hostModelRouting.protocols], providers } };
+      const rows = [
+        { providerId: byokId, capabilities: messages, provider: { source: 'organization' } },
+        { providerId: 'personal-messages', capabilities: messages, provider: { source: 'user' } },
+        { providerId: 'byok', capabilities: messages, provider: { source: 'user' } },
+        { providerId: 'xai~acct', capabilities: responses, provider: { source: 'user', auth: { native: 'xai' } } },
+      ];
+      return rows.filter(row => matchingHostRoutedPluginHarnesses([candidate], row, null, row.provider).length)
+        .map(row => row.providerId);
+    };
+    expect(match(['byok'])).toEqual([byokId]);
+    expect(match(['xai'])).toEqual(['xai~acct']);
+    expect(match(['byok', 'xai'])).toEqual([byokId, 'xai~acct']);
+    expect(match()).toEqual([byokId, 'personal-messages', 'byok', 'xai~acct']);
+  });
+
   // 测试价值(2026-12-04)：宿主路由插件 Harness 出现在统一模型选择器的引擎列表里，
   // 点击时触发插件引擎选择且不会误触发内置引擎 onChange。tier: unit (jsdom)。
   it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {

@@ -278,7 +278,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['byok', 'xai'] },
           },
           {
             id: 'offline',
@@ -300,7 +300,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
           },
           { id: 'offline', available: false },
           { id: 'future-only', available: true },
@@ -312,6 +312,11 @@ describe('Ghost manifest contract', () => {
       expect(parseGhostHarnessAvailability({
         harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
       }, ['grok']).ok).toBe(false);
+      for (const providers of [[], ['byok-00000000-0000-4000-8000-000000000001']]) {
+        expect(parseGhostHarnessAvailability({
+          harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['anthropic-messages'], providers } }],
+        }, ['grok']).ok).toBe(false);
+      }
     });
   });
 

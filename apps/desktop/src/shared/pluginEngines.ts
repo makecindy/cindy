@@ -358,6 +358,23 @@ function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>)
   return Boolean(engine.hostModelRouting?.protocols.length);
 }
 
+const BYOK_HOST_PROVIDER_CATEGORY = 'byok';
+
+function hasXaiHostProviderId(id: string): boolean {
+  return id === 'xai' || id.startsWith('xai-') || id.startsWith('xai~');
+}
+
+/** Category matches never replace a caller's catalog, protocol or authorization checks. */
+export function matchesHostModelProviderAllowlist(
+  providers: readonly string[] | undefined,
+  providerId: string,
+  categories: { enterpriseByok?: boolean; xai?: () => boolean },
+): boolean {
+  return !providers?.length || providers.some(slug =>
+    slug === BYOK_HOST_PROVIDER_CATEGORY ? categories.enterpriseByok === true
+      : slug === providerId || (slug === 'xai' && categories.xai?.() === true));
+}
+
 /**
  * Whether the engine declares the routing capability for this provider ID.
  * The catalog and Main still validate provider provenance, the model and access.
@@ -365,11 +382,17 @@ function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>)
 export function supportsPluginEngineHostProvider(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   hostProviderId: string,
+  isXaiSubscription: (id: string) => boolean = hasXaiHostProviderId,
 ): boolean {
-  return hostProviderId.startsWith('byok-')
-    ? engine.byokModelRelay === true && engine.hostModelRouting?.protocols.includes('anthropic-messages') === true
-      && (!engine.hostModelRouting.providers?.length || engine.hostModelRouting.providers.includes(hostProviderId))
-    : hasHostModelRouting(engine);
+  const routing = engine.hostModelRouting;
+  if (hostProviderId.startsWith('byok-')) {
+    return engine.byokModelRelay === true && routing?.protocols.includes('anthropic-messages') === true
+      && matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { enterpriseByok: true });
+  }
+  // Existing ordinary pairings are still checked by the resolver. A list
+  // using the new category must also pass earlier admission/selection.
+  return !!routing?.protocols.length && (!routing.providers?.includes(BYOK_HOST_PROVIDER_CATEGORY)
+    || matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { xai: () => isXaiSubscription(hostProviderId) }));
 }
 
 /**
@@ -417,7 +440,7 @@ export function isSupportedHostModelProxyProvider(
     if (provider.source === 'user' && !provider.auth?.native) return true;
     return false;
   }
-  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+  return hasXaiHostProviderId(providerId);
 }
 
 function outboundApiProtocols(api: string | null | undefined): readonly string[] {
@@ -456,25 +479,17 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     }
   }
   if (entryProtocols.size === 0) return [];
-  const isXaiSubscription = provider
+  const isXaiSubscription = () => provider
     ? provider.auth?.native === 'xai'
-    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+    : hasXaiHostProviderId(entry.providerId);
   return engines.filter((engine) => {
     if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
-    if (!supportsPluginEngineHostProvider(engine, entry.providerId)) return false;
-    if (isByok) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages';
+    if (isByok) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages'
+      && supportsPluginEngineHostProvider(engine, entry.providerId);
     const routing = engine.hostModelRouting;
-    if (!routing) return false;
-    const allowedProviders = routing.providers;
-    if (allowedProviders?.length) {
-      // Match the exact allowlist rule enforced by `createPluginHarnessModelProxyOpener`:
-      // exact provider id, or xAI subscription account when the allowlist includes `'xai'`.
-      const providerMatches = allowedProviders.some((slug) =>
-        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
-      if (!providerMatches) return false;
-    }
+    if (!routing || !matchesHostModelProviderAllowlist(routing.providers, entry.providerId, { xai: isXaiSubscription })) return false;
     return routing.protocols.some((protocol) => entryProtocols.has(protocol));
   });
 }

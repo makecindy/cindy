@@ -27,6 +27,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
@@ -862,11 +863,9 @@ export function createPluginHarnessModelProxyOpener(
     if (!harness?.hostModelRouting?.protocols.length) {
       throw new Error(`Task engine ${harness?.name ?? harnessKey} does not declare hostModelRouting`);
     }
-    if (
-      harness.hostModelRouting.providers?.length
-      && !harness.hostModelRouting.providers.some((slug) =>
-        route.providerId === slug || (slug === 'xai' && ports.routeDeps.isXaiSubscriptionProviderId(route.providerId)))
-    ) {
+    if (!matchesHostModelProviderAllowlist(harness.hostModelRouting.providers, route.providerId, {
+      xai: () => ports.routeDeps.isXaiSubscriptionProviderId(route.providerId),
+    })) {
       throw new Error(`Task engine ${harness.name} does not support host provider ${route.providerId}`);
     }
 

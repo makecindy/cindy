@@ -413,9 +413,10 @@ describe('pluginHarnessModelProxy', () => {
   it('createPluginHarnessModelProxyOpener enforces harness declaration, provider allowlist, and owner scope', async () => {
     let ownerScope = 'owner-a';
     let boundaryPending = false;
+    let providers = ['xai'];
     const open = createPluginHarnessModelProxyOpener({
       getHarness: (key) => key === 'grok-acp:grok'
-        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] } }
+        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers } }
         : undefined,
       getOwnerScope: () => ownerScope,
       isBoundaryPending: () => boundaryPending,
@@ -443,6 +444,13 @@ describe('pluginHarnessModelProxy', () => {
       await handle.close();
     }
 
+    // The ordinary opener is shared with Node Host; the new category must
+    // not route to any provider here, including a literal personal ID.
+    providers = ['byok'];
+    for (const providerId of ['byok-fixture', 'byok', 'my-openai', 'xai']) {
+      await expect(open('grok-acp:grok', { providerId, model: 'fixture' })).rejects.toThrow(/does not support host provider/);
+    }
+    providers = ['byok', 'xai'];
     boundaryPending = true;
     await expect(open('grok-acp:grok', { providerId: 'xai', model: 'grok-4.6' })).rejects.toThrow(/boundary/);
   });

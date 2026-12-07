@@ -165,6 +165,15 @@ describe('opening a task on a plugin engine', () => {
       .toThrow('不支持绑定');
     expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
       .toThrow('不支持绑定');
+    const byokOnly = { ...local, hostModelRouting: { ...routing, providers: ['byok'] } };
+    expect(admitPluginEngineSession(input, [byokOnly])).toMatchObject({ providerId: input.providerId });
+    for (const other of ['personal-messages', 'xai']) {
+      expect(() => admitPluginEngineSession({ ...input, providerId: `acp-plugin:${local.key}@${other}` }, [byokOnly]))
+        .toThrow('不支持绑定');
+    }
+    const union = { ...local, hostModelRouting: { ...routing, providers: ['byok', 'xai'] } };
+    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai` };
+    expect(admitPluginEngineSession(xaiInput, [union])).toMatchObject({ providerId: xaiInput.providerId });
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,
     });

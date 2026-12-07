@@ -363,6 +363,11 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.providersAllowed = undefined;
     const { relay: admitted } = await setup();
     expect(admitted.current()).toBe(true);
+    state.providersAllowed = ['byok'];
+    await openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'task');
+    expect(admitted.current()).toBe(true);
+    state.providersAllowed = ['byok', 'xai'];
+    expect(admitted.current()).toBe(true);
     state.providersAllowed = ['xai'];
     expect(admitted.current()).toBe(false);
   });
