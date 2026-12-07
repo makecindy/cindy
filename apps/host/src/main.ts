@@ -3085,7 +3085,7 @@ const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getAc
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
-  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
   imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
   remoteSsh: { getSshRuntime: () => hostSsh },
@@ -3178,7 +3178,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    goal: hostGoal,
     getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,

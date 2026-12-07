@@ -16,11 +16,12 @@ import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
+import { makerGoalAssembly } from './maker-goal.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { providerCustomFamily } from './provider-custom.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
-  gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerProviderAuthFamily, providerCustomFamily,
+  gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily, providerCustomFamily,
 ];
 
 /** Reply scopes of families still wired inline in main.ts, one line each. */

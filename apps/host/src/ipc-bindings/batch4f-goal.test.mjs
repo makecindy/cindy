@@ -38,7 +38,8 @@ import { createHostService } from '../service.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createWebAuth } from '../web-auth.mjs';
-import { makerGoalIpcBindings } from './maker-goal.ts';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const TASK = 'goal-fixture';
 const OTHER_TASK = 'ordinary-task';
@@ -180,7 +181,8 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
   const logs = [];
   const assertWritable = () => { const hold = queue.profileHoldReason(); if (hold) throw holdError(hold); };
   const route = createHostIpcRoute({
-    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp, bindings: makerGoalIpcBindings({ goal }),
+    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp,
+    bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({ goal, assertWritable }))['maker-goal'],
     assertWritable, log: item => logs.push(item),
   });
   const service = createHostService({ input: queue, profileHold: queue.profileHoldReason });

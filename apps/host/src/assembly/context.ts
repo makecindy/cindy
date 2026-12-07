@@ -12,6 +12,7 @@ import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
+import type { MakerGoalDeps } from '../ipc-bindings/maker-goal.js';
 import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
 import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
 import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
@@ -34,6 +35,8 @@ export interface HostAssemblyContext {
   /** The profile directory this Host serves; fixed for the process. */
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
+  /** The Host Goal runtime main.ts builds once; the input queue hooks share it. */
+  readonly goal: MakerGoalDeps['goal'];
   /** Absent only in a test that serves no IM binding read; the family then answers "not ready". */
   readonly imBindings: HostImBindingAssemblyPorts | undefined;
   readonly remoteSsh: RemoteSshDeps;
@@ -56,6 +59,7 @@ export interface HostAssemblyContext {
 export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
+  readonly goal: MakerGoalDeps['goal'];
   readonly imBindings?: HostImBindingAssemblyPorts;
   readonly remoteSsh?: RemoteSshDeps;
   readonly canPublishSkillhub?: () => boolean;
@@ -71,6 +75,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
   return {
     profileDir: sources.profileDir,
     github: sources.github,
+    goal: sources.goal,
     imBindings: sources.imBindings,
     remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
