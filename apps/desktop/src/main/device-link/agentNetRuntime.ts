@@ -700,6 +700,7 @@ export interface AgentNetAttestationRejection {
 const lastAttestationRejections = new Map<string, AgentNetAttestationRejection>();
 const coldStartPendingStatements = new Map<string, { requestId: string; proof: unknown; at: number; scope: string }>();
 const coldStartAttestationFailedListeners = new Set<(peer: string, detail: AgentNetAttestationRejection | null) => void>();
+const attestationAcceptedListeners = new Set<(peer: string) => void>();
 const directoryChangeListeners = new Set<() => void>();
 function recordAttestationRejection(peer: string, rejection: Omit<AgentNetAttestationRejection, 'at'>): void {
   if (lastAttestationRejections.size >= 256 && !lastAttestationRejections.has(peer)) {
@@ -721,6 +722,15 @@ export function onAgentNetColdStartAttestationFailed(
 ): () => void {
   coldStartAttestationFailedListeners.add(listener);
   return () => { coldStartAttestationFailedListeners.delete(listener); };
+}
+export function onAgentNetAttestationAccepted(listener: (peer: string) => void): () => void {
+  attestationAcceptedListeners.add(listener);
+  return () => { attestationAcceptedListeners.delete(listener); };
+}
+function notifyAttestationAccepted(peer: string): void {
+  for (const listener of attestationAcceptedListeners) {
+    try { listener(peer); } catch (error) { agentNetLog.warn('agent-net attestation-accepted listener failed', error); }
+  }
 }
 export function onAgentNetDirectoryChange(listener: () => void): () => void {
   directoryChangeListeners.add(listener);
@@ -769,6 +779,7 @@ export function verifyAgentNetTransportAttestation(peer: string, requestId: stri
   coldStartPendingStatements.delete(peer);
   if (!current.knowsPeer(peer)) {
     lastAttestationRejections.delete(peer);
+    notifyAttestationAccepted(peer);
     return true;
   }
   try {
@@ -783,6 +794,7 @@ export function verifyAgentNetTransportAttestation(peer: string, requestId: stri
       agentNetDeviceAccepted(peer), offOnly ? { offOnly: true } : undefined);
     if (result.accepted) {
       lastAttestationRejections.delete(peer);
+      notifyAttestationAccepted(peer);
       return true;
     }
     recordAttestationRejection(peer, { reason: result.reason, hasCert: Boolean(cert), offOnly });

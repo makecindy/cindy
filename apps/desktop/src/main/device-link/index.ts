@@ -309,7 +309,7 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
+import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -2451,7 +2451,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         + ` proofEnabled=${event.proofEnabled === null ? 'none' : String(event.proofEnabled)}`,
       );
     }
-    if (!isScopedPeer(event.deviceId)) {
+    if (!isScopedPeer(event.deviceId) && !agentNetSupportsPeer(event.deviceId)) {
       markPeerUntrustedTransport(event.deviceId);
     }
   });
@@ -3177,6 +3177,7 @@ function reconcileUntrustedTransportDevices(): void {
 onAgentNetPathChange(reconcileUntrustedTransportDevices);
 onAgentNetRelayChange(reconcileUntrustedTransportDevices);
 onAgentNetDirectoryChange(reconcileUntrustedTransportDevices);
+onAgentNetAttestationAccepted(clearPeerUntrustedTransport);
 onAgentNetColdStartAttestationFailed((peer, detail) => {
   log.warn(
     `device-link cold-start unattested legacy link closed peer=${shortDeviceRef(peer)}`

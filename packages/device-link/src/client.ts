@@ -4348,6 +4348,9 @@ export class DeviceLinkClient {
   private dispatchEnvelope(env: Envelope): boolean | Promise<boolean> {
     if (this.opts.transportAllowed?.() === false) return false;
     if ((env.kind === 'link-open' || env.kind === 'link-accept') && env.src && env.id && this.opts.verifyTransportAttestation) {
+      const pending = env.kind === 'link-accept' ? this.pending.get(env.id) : undefined;
+      const matchesPendingAccept = pending?.expectKind === 'link-accept' && pending.dst === env.src;
+      if (env.kind === 'link-accept' && !matchesPendingAccept) return true;
       const proof = (env.payload as { transportAttestation?: unknown } | null)?.transportAttestation;
       const logKey = `${env.src}\u0000${env.kind}`;
       if (!this.opts.verifyTransportAttestation(env.src, env.id, proof)) {
@@ -4382,8 +4385,7 @@ export class DeviceLinkClient {
         for (const cb of this.transportAttestationRejectedHandlers) {
           try { cb(event); } catch (error) { this.log.error('transport attestation rejected handler threw', error); }
         }
-        const pending = this.pending.get(env.id);
-        if (env.kind === 'link-accept' && pending?.expectKind === env.kind && pending.dst === env.src) {
+        if (matchesPendingAccept && pending) {
           this.pending.delete(env.id); pending.reject(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Untrusted transport mode'));
         }
         return true;

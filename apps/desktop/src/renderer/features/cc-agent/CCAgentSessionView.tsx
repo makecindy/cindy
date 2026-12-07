@@ -1617,8 +1617,8 @@ function CCAgentSessionContent({
   // 远程会话连接健康(本机断链重连中 / 被控端离线)→ 顶部 banner 提示 + 手动重新同步。
   const remoteConn = useRemoteSessionConnection(remoteDeviceId);
   const remoteLinkIssue = useDeviceLinkConnectionIssue(!!remoteDeviceId, remoteDeviceId);
-  const remoteSessionUnavailable = remoteConn === 'reconnecting' || remoteConn === 'host-offline';
-  const remoteWritesBlocked = awaitingCreation || remoteSessionUnavailable || remoteConn === 'identity-untrusted' || isRemoteSessionWriteBlocked(session);
+  const remoteSessionUnavailable = remoteConn === 'reconnecting' || remoteConn === 'host-offline' || remoteConn === 'identity-untrusted';
+  const remoteWritesBlocked = awaitingCreation || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
   const showRemoteWriteBlockedToast = useCallback(() => {
     toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
   }, [t]);

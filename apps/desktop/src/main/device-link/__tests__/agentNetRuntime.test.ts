@@ -37,7 +37,7 @@ vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, onAgentNetIdentityRefusedChange,
-  verifyAgentNetTransportAttestation, onAgentNetColdStartAttestationFailed,
+  verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
@@ -173,6 +173,8 @@ it('re-verifies cold-start legacy statements once Agent-Net directory loads, fla
   state.officialEnsure.mockResolvedValue(officialClient);
   vi.mocked(outboundFetch).mockResolvedValue(Response.json({ protocolVersion: 2, mode: 'official', features: [] }));
 
+  const acceptedPeers: string[] = [];
+  const offAccepted = onAgentNetAttestationAccepted((peer) => { acceptedPeers.push(peer); });
   // Before Agent-Net finishes starting (`current === null`), all three peers pass cold-start verification:
   // 1) broken-mac: known in Agent-Net directory, but sent NO proof (403 fallback)
   // 2) legit-off-mac: known in Agent-Net directory, sent a valid signed "off" proof
@@ -181,6 +183,7 @@ it('re-verifies cold-start legacy statements once Agent-Net directory loads, fla
   expect(verifyAgentNetTransportAttestation('broken-mac', 'req-broken', undefined)).toBe(true);
   expect(verifyAgentNetTransportAttestation('legit-off-mac', 'req-off', legitOffProof)).toBe(true);
   expect(verifyAgentNetTransportAttestation('v1-only-phone', 'req-v1', undefined)).toBe(true);
+  expect(acceptedPeers).toEqual([]);
 
   const failedPeers: Array<{ peer: string; reason: string | undefined }> = [];
   const offFailed = onAgentNetColdStartAttestationFailed((peer, detail) => {
@@ -203,7 +206,13 @@ it('re-verifies cold-start legacy statements once Agent-Net directory loads, fla
   try {
     await createAgentNetAppSocket();
     expect(failedPeers).toEqual([{ peer: 'broken-mac', reason: 'missing-proof' }]);
+    expect(acceptedPeers).toEqual(['legit-off-mac']);
+    // When broken-mac later sends a valid signed "off" proof (e.g. inbound link-open), acceptance is notified.
+    const recoveredProof = createTransportModeProof(brokenPeer, 'device-a', 'req-recovered', false);
+    expect(verifyAgentNetTransportAttestation('broken-mac', 'req-recovered', recoveredProof)).toBe(true);
+    expect(acceptedPeers).toEqual(['legit-off-mac', 'broken-mac']);
   } finally {
+    offAccepted();
     offFailed();
     sock.close();
     openSpy.mockRestore();

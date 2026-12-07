@@ -1474,6 +1474,16 @@ describe('RoutedDeviceLinkClient', () => {
     });
     await expect(opening).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: 'Untrusted transport mode' });
 
+    // 1b. Unsolicited link-accept (no matching pending open) must be ignored without emitting a rejection event.
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: 'unsolicited-accept-id',
+      src: 'mac-peer',
+      payload: { appVersion: '1', allowlistHash: 'unit' },
+    });
+    expect(rejections).toHaveLength(1);
+
     // 2. Inbound unattested link-open on legacy connection -> silently dropped + logged + notified.
     const frames: Envelope[] = [];
     client.onFrame((env) => frames.push(env));
