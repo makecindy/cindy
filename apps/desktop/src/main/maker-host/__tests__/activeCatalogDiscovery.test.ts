@@ -266,7 +266,7 @@ describe('active-catalog discovered augment', () => {
 
   it('projects explicit image-input declarations into custom media runtime modalities', () => {
     setActiveCatalog(BUNDLED_CATALOG);
-    const config = (supportsImageInput?: boolean) => ({
+    const config = (supportsImageInput?: boolean, input: ('text' | 'image')[] = ['text']) => ({
       id: 'custom-image',
       name: 'Custom image provider',
       auth: { method: 'apiKey' as const },
@@ -278,7 +278,7 @@ describe('active-catalog discovered augment', () => {
             id: 'image-model',
             name: 'Image model',
             mode: 'image_generation' as const,
-            modalities: { input: ['text'] as ('text' | 'image')[], output: ['image'] as ('text' | 'image' | 'video')[] },
+            modalities: { input, output: ['image'] as ('text' | 'image' | 'video')[] },
             ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
           }],
         },
@@ -289,11 +289,11 @@ describe('active-catalog discovered augment', () => {
 
     setCustomProviderConfigs([config(true)]);
     expect(mediaModel()?.modalities?.input).toEqual(['text', 'image']);
-    setCustomProviderConfigs([config(false)]);
+    setCustomProviderConfigs([config(false, ['text', 'image'])]);
     expect(mediaModel()?.modalities?.input).toEqual(['text']);
-    setCustomProviderConfigs([config()]);
+    setCustomProviderConfigs([config(undefined, ['text', 'image'])]);
     // Undeclared reveals the exact authored media input modalities.
-    expect(mediaModel()?.modalities?.input).toEqual(['text']);
+    expect(mediaModel()?.modalities?.input).toEqual(['text', 'image']);
   });
 
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {
