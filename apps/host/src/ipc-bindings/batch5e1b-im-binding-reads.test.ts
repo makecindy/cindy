@@ -1,5 +1,3 @@
-// Integration via the Desktop proxy and real Host HTTP/SSE routes. One owner
-// DB with duplicate and legacy bindings exercises the read-only projection.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';

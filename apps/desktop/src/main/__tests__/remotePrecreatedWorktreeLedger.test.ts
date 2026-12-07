@@ -224,15 +224,6 @@ describe('remotePrecreatedWorktreeLedger Main store', () => {
     });
   });
 
-  /*
-   * Test value (engineering-conventions §3.2)
-   * - Production entry: remotePrecreatedWorktreeLedger Main store + shared coercion/parsing.
-   * - Bug/rule basis: Settings UI needs persisted deviceName and lastFailureKind/lastFailureReason/lastFailureAt
-   *   diagnostics while keeping strict fail-closed validation on unknown or corrupted ledger fields.
-   * - Existing coverage gap: prior ledger tests did not cover diagnostic metadata persistence, equal-phase
-   *   lastFailureAt precedence, or fail-closed rejection of unknown failure kinds/reasons.
-   * - Minimal failing inputs: updating an existing record with newer lastFailureAt; persisting an unknown lastFailureReason.
-   */
   it('persists diagnostic metadata, prefers newer failure timestamps, and fails closed on invalid diagnostic fields', () => {
     const withOffline: PendingRemotePrecreatedWorktree = {
       ...first,

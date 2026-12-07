@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 本机供应商组快照按账号隔离：换账号后不沿用旧账号的组，旧账号迟到的读取结果丢弃。
- * `ready` 区分「还没读到」与「没有组」，供应商详情据此不先显示「没有组」再跳成组。
- */
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

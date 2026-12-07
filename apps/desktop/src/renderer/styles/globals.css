@@ -1,17 +1,10 @@
 @import './generated/tokens.css';
 @import 'highlight.js/styles/github.css' layer(hljs-light);
 
-/* biome-ignore lint/suspicious/noUnknownAtRules: Tailwind directives are expanded by PostCSS. */
 @tailwind base;
-/* biome-ignore lint/suspicious/noUnknownAtRules: Tailwind directives are expanded by PostCSS. */
 @tailwind components;
-/* biome-ignore lint/suspicious/noUnknownAtRules: Tailwind directives are expanded by PostCSS. */
 @tailwind utilities;
 
-/* Pin the existing PingFang fallback to its public faces. On macOS, resolving the
-   family name alone can mix PingFangSC-Regular with SFProPingFangSC-Medium, whose
-   glyph metrics shrink on 400 -> 500 (e.g. menu hover). Local PostScript names keep
-   the same family across weights; platforms without PingFang use the next fallback. */
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');
@@ -29,14 +22,11 @@
 }
 
 @layer base {
-  /* Static defaults and quota bootstrap aliases: generated/tokens.css. */
   body {
     -webkit-user-select: text;
     user-select: text;
   }
 
-  /* 原生选区默认会在宿主失去焦点后变成深色,看起来像选中被取消。
-     选中范围仍然存在,这里固定提示色,让用户切到插件/webview 后仍能看见。 */
   ::selection {
     background: var(--text-selection-bg);
   }
@@ -61,8 +51,6 @@
     user-select: text;
   }
 
-  /* Inline quote atoms live inside contenteditable, whose broad rule above
-     otherwise re-enables native text selection on every chip descendant. */
   [contenteditable='true'] [data-composer-quote],
   [contenteditable='true'] [data-composer-quote] * {
     -webkit-user-select: none;
@@ -76,38 +64,24 @@
     caret-color: var(--caret-accent);
   }
 
-  /* 可拖拽 textarea 的原生 resize 角标(::-webkit-resizer)默认是不跟主题的
-     白色方块,dark 下呈反白 BUG(设置自定义提示词 / 创建自动化提示词等所有
-     resize-y 文本框)。置透明:保留拖拽功能,去掉视觉噪音,light/dark 通吃。 */
   textarea::-webkit-resizer {
     background: transparent;
   }
 
-  /* F2: Global disable element drag — prevent image and element dragging */
   *:not(input):not(textarea):not([contenteditable='true']) {
     -webkit-user-drag: none;
   }
 
-  /* Native Sortable marks its direct row draggable after pointerdown. Restore
-     its subtree too: Chromium can start the drag on a project title or icon.
-     Filtered controls never arm the row, and fallback lists stay unchanged. */
   [data-sortable-native-dnd='true'] > [draggable='true'],
   [data-sortable-native-dnd='true'] > [draggable='true'] * {
     -webkit-user-drag: element !important;
   }
 
-  /* SessionItem 是同窗分屏的原生 HTML5 拖拽源。拖拽通常从标题、图标或时间
-     子节点起手，所以必须与 composer atom 一样让整棵子树恢复 element drag；
-     行内按钮仍由 onDragStart 的交互区守卫 preventDefault，不会误触发分屏。 */
   [data-split-group-drag-source='true'],
   [data-split-group-drag-source='true'] * {
     -webkit-user-drag: element !important;
   }
 
-  /* F3: Global disable focus outline — Chromium default :focus-visible draws
-     a yellow/orange ring on buttons, options and menu items after Esc/click
-     transitions focus. Suppress it on non-input elements while inputs keep
-     their focus hint via --*-border-focus. */
   *:focus,
   *:focus-visible {
     outline: none !important;
@@ -121,10 +95,6 @@
   @media (prefers-reduced-motion: reduce) {
     :root {
       --splash-fade-duration: 0ms;
-      /* motion token 全档归零:float-in/out、fade-in 及一切引用这些 token 的
-         过渡/动画统一失效。必须走 token 归零而非 .animate-* 类选择器——
-         变体形态(如 data-[state=open]:animate-float-in)的 class token 带
-         前缀,裸类选择器匹配不到(review 反馈)。 */
       --motion-instant: 0ms;
       --motion-fast: 0ms;
       --motion-base: 0ms;
@@ -135,11 +105,6 @@
       --motion-sidebar-title-marquee-per-viewport: 0ms;
     }
 
-    /* 'animate-spin' 是 'animate-spinner' 的子串,一条同时覆盖 Tailwind 的
-       animate-spin 与自定义 animate-spinner(含 motion-safe: 等变体的转义类名)。
-       之前只匹配 'animate-spinner',37 处裸 animate-spin 全部逃逸——组件级的
-       motion-reduce:animate-none 有兜底的不受影响,但十余处没写兜底的转圈在
-       减弱动效下照转(reducedMotionEscape.test.ts 回归)。 */
     [class*='animate-spin'] {
       animation: none !important;
     }
@@ -165,24 +130,16 @@
   html,
   body,
   #root {
-    /* Desktop shell owns scrolling through internal panes; root scrollbars
-       shrink the viewport and make session switches jump horizontally. */
     width: 100%;
     height: 100%;
     overflow: hidden;
   }
 
   #root {
-    /* Full-viewport relayout boundary: isolates #root from body-portaled
-       floating layers (menus, popovers, dialogs, tooltips) while keeping
-       position:fixed coordinates identical to the viewport and avoiding
-       contain:paint overflow clipping. */
     contain: size layout style;
   }
 
   [data-radix-popper-content-wrapper] {
-    /* Isolate Radix popper layout/style without paint containment so
-       floating elevation is never clipped. */
     contain: layout style;
   }
 
@@ -190,10 +147,6 @@
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
     margin: 0;
-    /* CJK 字体放在 Segoe UI / Roboto 之前:Windows 上 Segoe UI 自带 《》 等
-       CJK 标点的窄字形,会跟相邻 CJK 字符 fallback 到 YaHei 的全角字形混在
-       同一行,出现"一个半角一个全角"。把 CJK 字体提前后,Inter 没覆盖的
-       CJK 标点直接落到 PingFang/YaHei,宽度统一。Latin 仍然走 Inter,无副作用。 */
     font-family: var(--app-font-ui, var(--app-font-ui-default));
     font-size: var(--text-base);
     -webkit-font-smoothing: antialiased;
@@ -217,20 +170,12 @@
   }
 }
 
-/* 移动端下载卡：只有二维码本身，不加品牌描边、阴影与 3D 倾斜（曾经登记在
-   exceptions/motion.md 与 exceptions/brand-surfaces.md 的旋转折射边已按用户要求撤除）。唯一动效是设备
-   列表刷新驱动的尺寸补间（132 ↔ 228）。 */
 .mobile-download-qr-card {
   transition:
     width var(--motion-base) var(--motion-ease-move),
     height var(--motion-base) var(--motion-ease-move);
 }
 
-/* 按 <html lang> 切换 CJK 字体栈 —— 同一汉字在中/日/韩字体中字形不同
-   (康熙体 vs 新字体 vs 한국체)；不按 lang 区分会出现"日文界面里的汉字看起来像中文"。
-   useLocale.ts 在 setLocale 时把 lang 写到 <html>，:lang() 选择器自动接管。
-   覆盖 body 默认 sans 栈,并按 lang 覆盖代码 mono 栈的 CJK 段
-   (代码注释/字符串里也有汉字,需要用对应语种字形)；serif 已移除。 */
 html:lang(ja) {
   --app-font-ui-default:
     'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Hiragino Sans',
@@ -253,11 +198,6 @@ html:lang(ko) {
     'Source Han Sans KR', monospace;
 }
 
-/* doc 模式右栏 chat 流字号收紧:在常见 Tailwind 字号上整体下调 1px。
-   仅作用于挂了 .chat-rail-compact 的容器(WorkdirBrowseRoute doc-mode rail
-   的 CCAgentSessionView 外层),其他模式不受影响。
-   ChatInput 区域(data-chat-input-root)单独还原回默认字号,避免输入框
-   字号也跟着缩。 */
 .chat-rail-compact .text-xs {
   font-size: calc(var(--text-xs) - 1px);
 }
@@ -297,14 +237,6 @@ html:lang(ko) {
 .chat-rail-compact .text-15 {
   font-size: calc(var(--text-15) - 1px);
 }
-/* 代码块/围栏代码改用变量字号(var / calc(var - Npx))后,不再命中上面按字面
-   类名 -1px 的紧凑栏规则。这里按同样的 -1px 语义为变量字号补降级,保证默认
-   (未自定义,var=14px)用户在紧凑栏的代码字号 byte-for-byte 不变:
-     var           原 text-[14px]→13px,补 calc(var - 1px)
-     calc(var-1px) 原 text-[13px]→12px,补 calc(var - 2px)
-     calc(var-2px) 原 text-[12px]→11px,补 calc(var - 3px)
-   ⚠️ calc(var-1.5px)(原 text-[12.5px])不在原紧凑栏整数规则集(12/13/14/15)里、
-   原本就没被降级,故这里也【不补】,维持默认 12.5px 不变;别"顺手"给它加规则。 */
 .chat-rail-compact .text-\[length\:var\(--app-code-font-size\)\] {
   font-size: calc(var(--app-code-font-size) - 1px);
 }
@@ -356,11 +288,6 @@ html:lang(ko) {
   font-size: var(--text-15);
 }
 
-/* Tiptap ChatInput — placeholder hook & chip alignment
-   (command-palette F2.5). The Placeholder extension injects
-   `p.is-editor-empty::before` with the placeholder text in a `data-*`
-   attribute; after a controlled clear it can leave only `is-empty`, so the
-   sole-empty-paragraph selector preserves the same truly-empty contract. */
 .ProseMirror > p.is-editor-empty:first-child::before,
 .ProseMirror > p.is-empty:first-child:only-child::before {
   content: attr(data-placeholder);
@@ -373,7 +300,6 @@ html:lang(ko) {
 [data-voice-draft-active='true'] .ProseMirror > p.is-empty:first-child:only-child::before {
   content: none;
 }
-/* 输入框推荐提示词生效时,推荐词由 ChatInput 的 overlay 承载,关掉原生 placeholder。 */
 [data-voice-hint-active='true'] .ProseMirror > p.is-editor-empty:first-child::before,
 [data-voice-hint-active='true'] .ProseMirror > p.is-empty:first-child:only-child::before,
 [data-recommendation-active='true'] .ProseMirror > p.is-editor-empty:first-child::before,
@@ -385,12 +311,9 @@ html:lang(ko) {
   -webkit-user-select: none;
   user-select: none;
 }
-/* 空框用完整语音提示替代语音光标，避免图标压住提示首字。 */
 [data-voice-hint-active='true'] [data-voice-caret] {
   visibility: hidden;
 }
-/* 首页建议悬停预览:预览由 ChatInput 的 overlay 承载,暂时隐去正文/placeholder;
-   预览不改变编辑器高度,见 ChatInput 的 promptPreviewLines。 */
 [data-prompt-preview-active='true'] .ProseMirror {
   opacity: 0;
 }
@@ -423,9 +346,6 @@ html:lang(ko) {
 .cm-editor .cm-content {
   caret-color: var(--caret-accent) !important;
 }
-/* FileBodyView 展示右上角常驻大纲切换按钮（top: 14px, h: 24px → 底边 38px）时，
-   不分宿主（文档模式窄容器 / 右侧边栏紧凑态）统一为首行预留顶部内边距（48px），
-   避免按钮遮挡首行尾部或拦截点击。 */
 [data-outline-toggle='true'] .cm-editor .cm-content,
 .rsb-fbody-compact [data-outline-toggle='true'] .cm-editor .cm-content {
   padding-top: var(--space-12) !important;
@@ -434,18 +354,12 @@ html:lang(ko) {
 .cm-editor .cm-dropCursor {
   border-left-color: var(--caret-accent) !important;
 }
-/* Structured composer lists keep markers and body text in the same layout
-   tree. Continuation lines therefore follow the list item content edge
-   without decoration-owned width measurements. */
 [data-chat-input-root] .ProseMirror :is(ul, ol) {
   margin: 0;
   --composer-list-padding: 1.5em;
   --composer-list-marker-extra: 0em;
   padding-inline-start: 0;
 }
-/* The ideographic comma is a full-width glyph, unlike the period / closing
-   parenthesis in the other ordered markers. Keep its extra width separate
-   from the digit budget so multi-digit ordinals still compose correctly. */
 [data-chat-input-root] .ProseMirror ol[data-marker='、'] {
   --composer-list-marker-extra: 0.7em;
 }
@@ -493,9 +407,6 @@ html:lang(ko) {
   padding-inline-start: 0.15em;
   overflow-wrap: anywhere;
 }
-/* Each paragraph already has dir=auto. A parent li with dir=auto skips that
-   directional subtree, so follow the first paragraph's native direction.
-   Reserve marker space per item, including mixed and nested lists. */
 [data-chat-input-root] .ProseMirror li:has(> p:first-child:dir(rtl)) {
   direction: rtl;
 }
@@ -503,10 +414,6 @@ html:lang(ko) {
   margin: 0;
 }
 
-/* composer 列表行缩进(ComposerListIndentDecoration):单行列表使用段落级
-   decoration,多行列表的无特殊标点行使用 inline-block 换行容器。padding-left
-   留出"基础缩进 + 前缀宽度",首行再用负 text-indent 把列表标记悬挂回基础
-   缩进位置;自动换行后的续行不吃负缩进,因此会与首行正文对齐。 */
 .ProseMirror .composer-list-block-indent {
   display: block;
   box-sizing: border-box;
@@ -546,8 +453,6 @@ html:lang(ko) {
   overflow-wrap: anywhere;
 }
 .ProseMirror .composer-list-fallback-break {
-  /* Keep native <br> line boxes so consecutive hard breaks retain intentional
-     blank lines inside a paragraph-level list fallback. */
   display: inline;
 }
 .ProseMirror .composer-list-line-indent {
@@ -559,10 +464,6 @@ html:lang(ko) {
   vertical-align: top;
   overflow-wrap: anywhere;
 }
-/* 引用行(`> `)不吃列表的 1em 基础缩进:`>` 与上下文正文左对齐,自动换行的
-   续行仍悬挂在引用正文起点;次级文字色把引用原文与自己的评论区分开。
-   每种布局分支(单行、逐行、长字母串、段落级 fallback)都要覆盖,否则引用在
-   输入途中切换布局时会横跳 1em。 */
 .ProseMirror .composer-list-quote {
   color: var(--text-secondary);
 }
@@ -586,18 +487,8 @@ html:lang(ko) {
   margin-left: calc(0px - var(--composer-list-fallback-indent, 1.25em));
 }
 .ProseMirror .composer-list-tab-indent {
-  /* Keep the browser's tab advance aligned with the deterministic prefix-width
-     estimate. Do not measure and rewrite decoration DOM from a plugin view:
-     ProseMirror's DOMObserver may restore that style and enter an update loop. */
   tab-size: 8ch;
 }
-/* The fallback unindented row must remain one inline-block; character-scoped
-   ProseMirror decorations would split it into several full-width fragments.
-   The local face covers the same ranges as CjkPunctDecoration, while the
-   bundled faces cover the punctuation glyphs HarmonyOS actually ships. The
-   ASCII range is punctuation-only, so Latin letters and digits continue
-   through the configured UI font. Keep the asset names aligned with the
-   exact-pinned font package. */
 @font-face {
   font-family: 'Cindy CJK Punctuation Local';
   src:
@@ -661,9 +552,6 @@ html:lang(ko) {
     'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC',
     'Source Han Sans SC', 'HarmonyOS Sans SC', sans-serif;
 }
-/* 没有自然断点的长数字/字母串拆成 marker/body 两个相邻盒子。marker
-   始终留在正文首行,body 独占剩余宽度;overflow-wrap:anywhere 仅在正文
-   需要溢出时启用紧急断字,普通英文仍优先按空格换行。 */
 .ProseMirror .composer-list-long-run-marker {
   display: inline-block;
   box-sizing: border-box;
@@ -679,17 +567,12 @@ html:lang(ko) {
   width: calc(100% - 1em - var(--composer-list-hang, 1.25em));
   max-width: calc(100% - 1em - var(--composer-list-hang, 1.25em));
   overflow-wrap: anywhere;
-  /* 该盒子只由 LONG_ALPHANUMERIC_BODY_RE 生成，正文没有自然断点；
-     因此可以安全地在串内断字，而不会影响普通英文句子的词边界。 */
   word-break: break-all;
   vertical-align: top;
 }
 .ProseMirror .voice-input-draft-replaced {
   display: none;
 }
-/* Long-run body boxes can overlap a voice replacement in single-line rows.
-   The general multiline list path switches to the paragraph fallback while a
-   replacement is active, so its full-width row wrapper is never fragmented. */
 .ProseMirror .composer-list-long-run-body.voice-input-draft-replaced {
   display: none;
 }
@@ -704,9 +587,6 @@ html:lang(ko) {
 .ProseMirror [data-voice-draft-inline][data-voice-draft-source='refinement'] {
   opacity: 1;
 }
-/* Voice caret — replaces the native caret while dictation holds the composer
-   read-only. Listening keeps the mic outline static and animates only the
-   level bars inside the capsule; submitting/refining swaps to a spinner arc. */
 .ProseMirror [data-voice-caret] {
   display: inline-flex;
   align-items: center;
@@ -720,17 +600,8 @@ html:lang(ko) {
   display: block;
   width: 1.1em;
   height: 1.1em;
-  /* Clip any sub-pixel bleed to the icon box so a busy refine indicator can
-     never touch neighbouring wrapped text lines. */
   overflow: hidden;
 }
-/* Spin only the inner arc around the viewBox centre, NOT the whole <svg>:
-   rotating the inline svg element sweeps a bounding box that overlaps adjacent
-   wrapped lines and makes Chromium repaint their text every frame (the
-   multi-line refine jitter). Rotating the path keeps the svg's paint box
-   fixed — the same containment the listening level-bars rely on.
-   Registered SVG-loop exception (DESIGN.md §14.4, maintainer ruling D-05,
-   2026-11-11); the turn uses the shared spinner cycle like every loader. */
 .ProseMirror [data-voice-caret][data-voice-caret-state='processing'] [data-voice-spinner-arc] {
   transform-box: view-box;
   transform-origin: center;
@@ -741,17 +612,12 @@ html:lang(ko) {
     transform: rotate(360deg);
   }
 }
-/* Mic level bars — shared by every VoiceInputMicWaveIcon consumer (in-app
-   voice caret widget, dictation overlay title), hence not scoped to
-   .ProseMirror. The bars exist only inside that icon's svg. The 1.1s wave is
-   part of the same registered SVG-loop exception (DESIGN.md §14.4, D-05). */
 [data-voice-mic-active='true'] [data-voice-mic-bar] {
   transform-box: fill-box;
   transform-origin: center;
   animation: voice-mic-wave 1.1s ease-in-out infinite;
   will-change: transform, opacity;
 }
-/* bar 1 keeps the keyframe's default 0s delay */
 [data-voice-mic-active='true'] [data-voice-mic-bar='2'] {
   animation-delay: 0.18s;
 }
@@ -776,7 +642,6 @@ html:lang(ko) {
   transition: transform var(--motion-instant) var(--motion-ease-out);
 }
 
-/* A single ripple acknowledges recording before the microphone delivers sound. */
 @media (prefers-reduced-motion: no-preference) {
   .composer-recording-bar[data-starting] {
     animation: composer-recording-start calc(3 * var(--motion-enter)) var(--motion-ease-out) 1;
@@ -793,8 +658,6 @@ html:lang(ko) {
   45% { transform: scaleY(0.85); }
 }
 
-/* ── Sidebar task list ↔ inbox mode toggle (DESIGN.md §14.4). Both icons stay
-   mounted on HTML wrappers so switching retargets mid-flight on motion tokens. ── */
 .task-mode-toggle [data-mode-icon] {
   opacity: 0;
   transition:
@@ -830,15 +693,11 @@ html:lang(ko) {
     transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
 }
 
-/* ── Desktop composer send / stop (DESIGN.md §14.4「Desktop composer send / stop」,
-   owner-approved Design Lab send-button v5, 2026-11-18). SendButton only sets
-   data attributes; every duration here is a motion token. ── */
 .composer-send {
   transition:
     opacity var(--motion-fast) var(--motion-ease-out),
     transform var(--motion-base) var(--motion-ease-out);
 }
-/* Work ended: the stop square leaves, the plane glides back, the button dims last. */
 .composer-send[data-settling='true']:disabled {
   transition:
     opacity var(--motion-enter) var(--motion-ease-out) var(--motion-enter),
@@ -861,7 +720,6 @@ html:lang(ko) {
   inset: 1px;
   background: var(--send-btn-pressed-bg);
 }
-/* Voice long-press hovering Send as the release target. */
 .composer-send[data-release='true'] {
   transform: scale(1.06);
 }
@@ -886,7 +744,6 @@ html:lang(ko) {
     opacity var(--motion-fast) var(--motion-ease-out),
     transform var(--motion-fast) var(--motion-ease-out);
 }
-/* Companion call ↔ send keeps its approved 250ms / ease-move swap. */
 .composer-send[data-companion='true'] [data-send-icon='plane'] {
   transition-duration: var(--motion-enter);
   transition-timing-function: var(--motion-ease-move);
@@ -895,8 +752,6 @@ html:lang(ko) {
   opacity: 0;
   transform: scale(0.55);
 }
-/* Delivery tip points at the other mode (SendDeliveryTip, §14.6): the plane gives way to
-   that mode's glyph and comes back when the pointer or modifier lets go. */
 .composer-send [data-send-icon='alternate'],
 .composer-send[data-send-alternate='true'] [data-send-icon='plane'] {
   opacity: 0;
@@ -906,7 +761,6 @@ html:lang(ko) {
   opacity: 1;
   transform: none;
 }
-/* Send → Stop: the plane flies out up-right, then the square lands. */
 .composer-send[data-send-action='stop'] [data-send-icon='plane'] {
   opacity: 0;
   transform: translate(7px, -7px) scale(0.6);
@@ -939,15 +793,12 @@ html:lang(ko) {
     transform: translate(-6px, 6px) scale(0.6);
   }
 }
-/* Secondary Stop (left of dictation) opens from zero width; neighbours stay put. */
 .composer-send-slot {
   display: inline-flex;
   flex: none;
   width: 30px;
   animation: composer-send-slot-in var(--motion-base) var(--motion-ease-move) both;
 }
-/* Clipped to its growing box so the opening Stop never paints over dictation;
-   the clip relaxes by the end so the focus ring is not cut. */
 @keyframes composer-send-slot-in {
   from {
     width: 0;
@@ -961,14 +812,6 @@ html:lang(ko) {
   }
 }
 
-/* AI working glow on Stop — registered loop (composer.md, exceptions/motion.md).
-   Single compositor layer: `.composer-send-beam-rotor` carries the sole transform
-   rotation (zero real-time CSS filter / blur, zero counter-rotating layers). Its
-   static ::before (soft radial-masked inner wash + local radial head bloom) and
-   ::after (crisp luminous rim) rasterize once into that single layer, clipped to
-   the button. Dark discs (Light themes) get a subtle warm-white comet highlight;
-   light discs (Dark themes and atom-one-light) use saturated vivid hues with no
-   dark wash so the glow stays clearly legible on near-white buttons. */
 .composer-send-beam {
   --beam-green: #32c850;
   --beam-teal: #1eb9aa;
@@ -1054,9 +897,6 @@ html:lang(ko) {
   inset: 0;
   border-radius: inherit;
 }
-/* Attached only while working or settling (SendButton sets data-settling in the same
-   render that clears data-active), so the beam keeps turning while it fades out and
-   idle buttons carry no infinite animation. */
 .composer-send-beam[data-active='true'] .composer-send-beam-rotor,
 .composer-send[data-settling='true'] .composer-send-beam-rotor {
   animation: composer-send-beam-spin 3.4s linear infinite;
@@ -1094,14 +934,10 @@ html:lang(ko) {
   }
 }
 .ProseMirror :is([data-mention-chip], [data-pasted-text-chip], [data-composer-quote]) {
-  /* Small vertical lift so every atomic chip aligns with the inline text
-     caret; the pills are a tad taller than 1em because of padding + border. */
   position: relative;
   top: -1px;
 }
 
-/* Keep the caret and surrounding prose a consistent, readable distance from
-   every composer pill. This is external spacing, independent of chip padding. */
 .ProseMirror
   :is(
     [data-mention-chip],
@@ -1114,18 +950,11 @@ html:lang(ko) {
   margin-inline: var(--space-1);
 }
 
-/* The base layer disables native element dragging globally. Composer atoms
-   are the intentional exception: a drag commonly starts on the label/icon
-   child rather than the draggable wrapper itself, so every descendant must
-   opt back in or Chromium turns the gesture into text selection. */
 .ProseMirror :is([data-mention-chip], [data-pasted-text-chip], [data-composer-quote]),
 .ProseMirror :is([data-mention-chip], [data-pasted-text-chip], [data-composer-quote]) * {
   -webkit-user-drag: element;
 }
 
-/* Slash 指令确认胶囊 — doc 里仍是普通 `/command` 文本。字号、字重和文字色
-   完全继承 composer 正文;仅用 surface/border/radius 表达“已命中命令”。
-   inline-flex 让 padding 进布局,避免行首悬挂绘制溢出输入卡片。 */
 .ProseMirror .slash-cmd-pill {
   display: inline-flex;
   align-items: center;
@@ -1140,11 +969,9 @@ html:lang(ko) {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-/* Pi 线路名 `/skill:git` 里的 `skill:` 只做识别:展示层与 CC/Codex 一样只留 `/git`。 */
 .ProseMirror .slash-cmd-runtime-prefix {
   display: none;
 }
-/* 隐藏 runtime 前缀后 ProseMirror 会把胶囊切成相邻 span,接缝拼回一颗。 */
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill),
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix) {
   border-top-right-radius: 0;
@@ -1162,13 +989,6 @@ html:lang(ko) {
   padding-left: 0;
 }
 
-/* 快速开始预填胶囊 — QuickStartPillMark。点击 New Maker 快速开始卡片后
-   预填文本以此 mark 包裹,渲染为与 ModelPromotionBadge 同色系的圆角
-   标签,区分「卡片预填」与「手动输入」。doc 里仍是普通 text + mark,
-   发送序列化只取 textContent,mark 不产生额外输出。
-   注意:快速开始文本是完整句子(用户需阅读/编辑),不能用 micro-label 字号
-   (DESIGN.md §3 限定 10-13px 仅用于辅助标签);此处 font: inherit 继承
-   composer 正文字号,仅用 background/color/radius 做视觉区分。 */
 .ProseMirror .quick-start-pill {
   background: var(--accent-cta-bg);
   border-radius: var(--radius-full);
@@ -1179,9 +999,6 @@ html:lang(ko) {
   -webkit-box-decoration-break: clone;
 }
 
-/* 意识指令确认胶囊 — GhostCommandDecoration。`$指令` 命中已唤醒意识时的
-   inline decoration:doc 里仍是可编辑纯文本,只在渲染层套胶囊。几何与
-   InlineReferenceChip 对齐:12/20px 字体行高、8×2px padding、6px 图文间距。 */
 .ProseMirror .ghost-cmd-pill {
   background: var(--surface-chip);
   border: 1px solid var(--border-default);
@@ -1191,17 +1008,12 @@ html:lang(ko) {
   font-size: 12px;
   font-weight: 400;
   line-height: 20px;
-  /* 窄输入区换行时两端都保留胶囊圆角/内边距 */
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-/* 触发符($/￥ 等)只做识别:胶囊态下渲染层隐藏,doc 里仍是真实字符 */
 .ProseMirror .ghost-cmd-sigil {
   display: none;
 }
-/* 胶囊头部的意识标识:默认幽灵图标(lucide ghost,mask 走 currentColor
-   随主题),意识声明了头像时换成头像(data URL 经 decoration 白名单校验
-   后注入 --ghost-cmd-icon)。 */
 .ProseMirror .ghost-cmd-pill::before {
   content: '';
   display: inline-block;
@@ -1221,8 +1033,6 @@ html:lang(ko) {
   mask: none;
   border-radius: var(--radius-full);
 }
-/* 全角触发符(＄/￥)同时命中 CjkPunctDecoration 时,ProseMirror 会把重叠
-   区间切成相邻多个 span:接缝处去圆角/去边框拼回一颗胶囊,图标只画一次。 */
 .ProseMirror .ghost-cmd-pill:has(+ .ghost-cmd-pill) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -1240,8 +1050,6 @@ html:lang(ko) {
 .ProseMirror .ghost-cmd-pill + .ghost-cmd-pill::before {
   content: none;
 }
-/* 同名冲突的 `/slug`、`/@root` 限定符:字符留在 doc 里供发送期消歧,渲染层
-   收起;企业实例在同一颗胶囊尾部显示「团队共享」标签。 */
 .ProseMirror .ghost-cmd-qualifier {
   display: none;
 }
@@ -1250,12 +1058,10 @@ html:lang(ko) {
   margin-left: var(--space-1_5);
   color: var(--text-tertiary);
 }
-/* CJK 标点会把胶囊切成多段、每段都带来源属性:只在最后一段显示标签。 */
 .ProseMirror .ghost-cmd-pill[data-ghost-cmd-origin]:has(+ .ghost-cmd-pill)::after {
   content: none;
 }
 
-/* F-FI-3: Scrollbar-hide utility for thumbnail strip */
 .scrollbar-hide {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -1264,43 +1070,18 @@ html:lang(ko) {
   display: none;
 }
 
-/*
- * Resize-pane pointer transparency for embedded webviews (RSB Phase 6 收尾)。
- *
- * host 端 resize handle 拖动期间(MainLayout 监听 isDragging / isRightDragging
- * 后 toggle body.resizing-pane),让 RSB 内置浏览器的 `<webview>` wrapper 透明
- * 传 pointer 事件 —— Electron webview 是独立 webContents,guest 默认会"吞"掉
- * host 的 pointermove,resize handler 全局 document listener 收不到 mousemove
- * 会卡住(2026-07-01 用户实测:RSB 浏览器 tab 拖不动 resize handle)。
- *
- * pointer-events: none 让 host 的 pointer 事件穿过 webview wrapper 不命中,
- * guest 也不收到,host 全局监听能正常拿到 → resize 顺畅。Resize 结束 body class
- * 移除,用户立刻能继续跟 webview 交互。
- */
 body.resizing-pane #browser-webview-pool,
 body.resizing-pane [data-pool-tab-id],
 body.resizing-pane [data-ghost-webview] {
   pointer-events: none;
 }
 
-/* F-SDK-3: Running status bar — soft whole-line breathing.
-   The old clipping animation was perceived as a subtle fade, but forced
-   continuous Paint/Composite work in Electron. Opacity keeps it compositor-only.
-
-   Cadenced(2026-08-07,DESIGN.md §14.4):不再 infinite 循环 —— RunningStatusBar
-   在每次真实动静(状态文案 / token 计数变化)时通过重挂载触发一次呼吸,静默期
-   保持常亮。呼吸节奏跟随实际产出而非固定心跳,「运行指示」不再需要在循环装饰
-   红线上开洞;一次性动画也天然不进 hiddenAnimationGate 冻结清单。
-   柔和化(2026-11-18):原 steps(18) 的 24fps 阶梯在 0.45 深幅下读作一闪一闪的颗粒,
-   改为与侧栏 session-breathing 同款 ease-in-out 平滑曲线;每次只播一次、仅动 opacity,
-   帧数开销可忽略。 */
 .status-bar-shimmer {
   color: var(--status-bar-accent);
   animation: status-shimmer 1.5s ease-in-out 1;
   will-change: opacity;
 }
 
-/* Work activity timeline. The fixed glyph box keeps the rail aligned as details open. */
 .work-group-glyph {
   position: relative;
   flex: 0 0 16px;
@@ -1312,7 +1093,6 @@ body.resizing-pane [data-ghost-webview] {
   /* design: intrinsic-geometry — the heading glyph is a circle and an orbit. */
   border-radius: 50%;
 }
-/* Only a mounted glyph changing state transitions. History starts at its resting values. */
 .work-group-glyph::after {
   content: '';
   inset: 5px;
@@ -1349,13 +1129,8 @@ body.resizing-pane [data-ghost-webview] {
 }
 
 .work-step {
-  --step-content-inset: 22px; /* 16px heading glyph plus its 6px label gap */
+  --step-content-inset: 22px;
   --step-center-y: max(12px, calc(0.5lh + 2px));
-  /* The beam is the theme's emphasis colour pushed apart from grey text: a vivid mid-tone on
-     light surfaces, a bright tint on dark ones. A hue-less emphasis (the Cindy monochrome
-     themes) has nothing to saturate, so `min(c * 12, 1)` fades the target back to plain
-     contrast: near-black on light, near-white on dark. Light L 0.5 with chroma capped at 0.22
-     keeps the lit text above 4.5:1 on light surfaces. */
   --work-step-beam: var(--text-primary-emphasis);
   position: relative;
   min-width: 0;
@@ -1401,7 +1176,6 @@ body.resizing-pane [data-ghost-webview] {
   background: transparent;
   opacity: 1;
 }
-/* The live dot marks where the run is now. It stays lit and still; the motion is the beam on its text. */
 .work-step[data-step-live] .work-step-dot {
   border: 0;
   color: var(--text-primary);
@@ -1414,7 +1188,6 @@ body.resizing-pane [data-ghost-webview] {
   border-radius: 0;
   opacity: 1;
 }
-/* A step's verb and target share one box, so one beam crosses both. */
 .work-step-text {
   position: relative;
   display: flex;
@@ -1424,11 +1197,6 @@ body.resizing-pane [data-ghost-webview] {
   min-width: 0;
   overflow: hidden;
 }
-/* One beam crosses the live step's text, then rests. Unlit text sits at the soft secondary
-   tone so the beam reads clearly even where the beam is near-black; the beam is a window onto
-   a copy of the same text. The window slides right while the copy slides left by the same
-   distance, so the letters hold still and only transforms animate. Row hover only lifts the
-   surface, so the text never brightens into the beam's colour. */
 .work-step[data-step-live] .work-step-text > .work-step-label { color: var(--text-secondary); }
 .work-step-sheen {
   --sheen-width: 0.32;
@@ -1451,14 +1219,11 @@ body.resizing-pane [data-ghost-webview] {
   width: calc(100% / var(--sheen-width));
   animation: work-step-sheen-text 2.4s linear infinite;
 }
-/* The copy repaints letters only: chip fills and borders stay transparent (keeping their
-   space), so a translucent chip is not painted twice under the beam. */
 .work-step-sheen-text * {
   color: var(--work-step-beam);
   background: none;
   border-color: transparent;
 }
-/* The copy's letters are generated, so the step text exists once in the DOM. */
 .work-step-sheen-text [data-sheen-text]::before { content: attr(data-sheen-text); }
 @keyframes work-step-sheen {
   from { transform: translateX(-100%); }
@@ -1485,11 +1250,6 @@ body.resizing-pane [data-ghost-webview] {
   .work-step-sheen { display: none; }
 }
 
-/* Rhythm bar after a work summary header (P4-2, redesigned 2026-12-05): one 2px tick per step.
-   Height and ink say what the step did: thinking is a dot, looking a short tick (both tertiary),
-   acting a middle tick, editing the tallest and darkest; a failed step keeps its height in the
-   error token. A cluster is one phase of the turn and a control of its own: pointing at it lifts
-   it on a pill and fades the other phases. Static otherwise: no loop and no entry motion. */
 .work-rhythm {
   position: relative;
   display: inline-flex;
@@ -1500,8 +1260,6 @@ body.resizing-pane [data-ghost-webview] {
   margin-left: 4px;
   overflow: hidden;
 }
-/* Clusters touch, so the pointer never falls between two phases; the 4px side padding is the
-   space that separates one phase's ticks from the next. */
 .work-rhythm-cluster {
   display: inline-flex;
   flex: 0 0 auto;
@@ -1527,8 +1285,6 @@ body.resizing-pane [data-ghost-webview] {
 .work-rhythm-beat[data-level='3'] { height: 9px; color: var(--msg-tool-card-chevron); }
 .work-rhythm-beat[data-level='4'] { height: 13px; color: var(--text-primary); }
 .work-rhythm-beat[data-error] { color: var(--error-fg); }
-/* Emphasis by fading the rest (owner-approved, chat-surfaces.md): the phase under the pointer,
-   or the kind the overview line points at. Height and ink, which carry the data, stay as drawn. */
 .work-rhythm:hover .work-rhythm-cluster:not(:hover) .work-rhythm-beat { opacity: 0.35; }
 .work-rhythm[data-brush] .work-rhythm-beat { opacity: 0.25; }
 .work-rhythm[data-brush='1'] .work-rhythm-beat[data-level='1'],
@@ -1540,8 +1296,6 @@ body.resizing-pane [data-ghost-webview] {
   .work-rhythm-beat { transition: none; }
 }
 
-/* A legend entry: the tick as the strip draws it, its name, its count. Used by the phase card
-   and by the overview line of an opened fold. */
 .work-rhythm-count {
   display: inline-flex;
   align-items: center;
@@ -1568,8 +1322,6 @@ body.resizing-pane [data-ghost-webview] {
 }
 .work-rhythm-count-action:hover { background: var(--surface-hover); }
 
-/* Phase card: read-only, on the tooltip surface (dark in both modes), so its ticks and secondary
-   text are mixed from the tooltip ink instead of the page's text tiers. */
 .work-rhythm-card {
   max-width: 320px;
   padding: 10px 12px;
@@ -1618,12 +1370,6 @@ body.resizing-pane [data-ghost-webview] {
   .work-rhythm-cluster[data-state$='open'] { outline: 1px solid Highlight; outline-offset: -1px; }
 }
 
-/* 选了「光球」状态动画时的状态文字(DESIGN.md §2 Orb status palette / §14.4,2026-12-01):
-   字本身是 65% 的主文字色(浅色在 #F2F2ED 上 4.6:1),一道 100% 主文字色的高光从左往右扫过
-   (深色是白光、浅色是黑光;带色高光试过,负责人认为不好看)。
-   与 .work-step-sheen 同构的 compositor-only 扫光:移动遮罩 + 等量反向平移内层 ::after
-   保持文字静止,全程只动 transform(不走会触发 60Hz 主线程 Paint 的 background-position),
-   减少动效时隐藏扫光层,窗口隐藏时冻结。 */
 .status-text-sweep {
   position: relative;
   color: color-mix(in srgb, var(--text-primary) 65%, transparent);
@@ -1674,8 +1420,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 状态动画自定义颜色的取色浮层(设置 → 外观 → 状态动画,2026-12-01):色相滑条的轨道画成
-   展开的色相环,不画「已选」段——这条滑条选的是颜色,不是数量。 */
 .running-hue-slider .cindy-slider-track {
   background: linear-gradient(
     90deg,
@@ -1692,8 +1436,6 @@ body.resizing-pane [data-ghost-webview] {
   background: transparent;
 }
 
-/* 选了「像素猫」时的状态文字:奶油琥珀(接近猫眼与项圈的暖色;浅色在 #F2F2ED 上 6.3:1,深色在
-   #1F1F1F 上 10.1:1,DESIGN.md §2 Orb / Pixel Cat status palette)。 */
 .status-text-cat {
   color: #92400e;
 }
@@ -1701,8 +1443,6 @@ body.resizing-pane [data-ghost-webview] {
   color: #f5c27a;
 }
 
-/* 选了「像素猫」或「点阵」时状态文字末尾的省略号:三个点像素风依次小跳 2px(steps,无补间),
-   只动 transform。 */
 .status-dots-hop > i {
   display: inline-block;
   font-style: normal;
@@ -1726,13 +1466,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* F-SB-7: Session status indicator — breathing pulse.
-   Animation lives directly on the indicator element (no inherited custom
-   property, no driver container). This eliminates the cascade-style
-   invalidation that the @property+inherits:true pattern caused on every
-   sidebar descendant each frame. Indicators that mount together stay in
-   sync naturally; late-mounted ones may drift by a fraction of a cycle,
-   which is imperceptible at this opacity range. */
 @keyframes session-breathing {
   0%,
   100% {
@@ -1757,7 +1490,6 @@ body.resizing-pane [data-ghost-webview] {
   will-change: opacity;
 }
 
-/* Keep the glyph legible while its stationary halo breathes. */
 .pr-glyph-breath {
   position: absolute;
   inset: -2px;
@@ -1773,10 +1505,6 @@ body.resizing-pane [data-ghost-webview] {
   50% { opacity: 0.24; }
 }
 
-/* Sidebar project icon running ring — registered loop (exceptions/motion.md).
-   Understated concentric rounded-square hairline with a 1px breathing gap
-   around the 16px/13px rounded-[25%] project icon. Compositor-only opacity
-   animation (zero rotation, zero gradients, zero SVG animation, zero blur). */
 .project-icon-running-ring {
   --project-ring-color: var(--status-bar-accent);
   --project-ring-outset: 2.5px;
@@ -1806,9 +1534,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* sidebar-card-mode: SessionCard 完成 settle——运行结束时卡片底色闪一下 hover 色
-   再归位(0.9s),作为低调的"完成"提示。运行中的活动感由标题左侧
-   SessionStatusIcon 呼吸表达。 */
 .session-card--settle {
   animation: session-card-settle 0.9s ease;
 }
@@ -1824,7 +1549,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 卡片列数切换(1↔2↔3)时新布局淡入,软化"硬跳"(对照 rail 收起的渐隐)。 */
 .card-col-fade {
   animation: card-col-fade 0.2s ease;
 }
@@ -1837,8 +1561,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* Bot Market 详情页入场(DESIGN.md §14.4):按 --rise-index 依次淡入并上移 6px,
-   相邻错峰 30ms、最多 6 段;仅 transform / opacity,减弱动态效果下直落终态。 */
 .bot-market-rise {
   animation: bot-market-rise var(--motion-base) var(--motion-ease-out)
     calc(var(--rise-index, 0) * 30ms) both;
@@ -1850,10 +1572,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 开始引导与功能介绍的入场(DESIGN.md §14.4):每一步的内容按 --rise-index 依次淡入并上移,相邻错峰 30ms。
-   欢迎页(.first-run-cover)是一段约 1.3 秒的编排:各块相隔 45ms 利落到场,随后每张卡片里的
-   小场景按 --at 指定的时刻各播放一次(对勾弹出、横条从左画出、圆环让位给对勾)。仅 transform /
-   opacity,只在内容出现时播放一次、不循环,减弱动态效果下直落终态。 */
 .first-run-rise {
   animation: first-run-rise var(--rise-duration, var(--motion-base)) var(--motion-ease-out)
     calc(var(--rise-start, 0ms) + var(--rise-index, 0) * var(--rise-step, 30ms)) both;
@@ -1887,7 +1605,6 @@ body.resizing-pane [data-ghost-webview] {
     transform: scaleX(0);
   }
 }
-/* 终态是不可见:动效关闭时只留下取代它的对勾。 */
 .first-run-leave {
   opacity: 0;
   animation: first-run-leave var(--motion-fast) var(--motion-ease-in) var(--at, 0ms) both;
@@ -1897,7 +1614,6 @@ body.resizing-pane [data-ghost-webview] {
     opacity: 1;
   }
 }
-/* 功能介绍的小场景:上一行离开后,下面的行从原位置上移补位(--shift 为移动距离)。 */
 .first-run-shift {
   animation: first-run-shift var(--motion-base) var(--motion-ease-out) var(--at, 0ms) both;
 }
@@ -1943,7 +1659,6 @@ body.resizing-pane [data-ghost-webview] {
     will-change: auto;
   }
 
-  /* Without the beam, the live step is told apart by standing one notch brighter. */
   .work-step-sheen,
   .status-text-sweep-sheen { display: none; }
   .work-step[data-step-live] .work-step-text > .work-step-label { color: var(--text-primary); }
@@ -1955,30 +1670,9 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 页面不可见时冻结常驻装饰动画(闸门见 lib/hiddenAnimationGate.ts)。
-   主窗 backgroundThrottling 在有 running turn 时被主动关闭以保住流式输出,
-   于是隐藏窗口里的 infinite 动画会继续推进并持续触发样式重算;实测 10 个动画
-   令样式重算 29.8/s,冻结后 5.7/s(-81%),renderer CPU 12.4% → 6.0%。
-
-   ⚠️ 新增任何 `animation: ... infinite` 时必须同步把它的元素加进本清单。
-   `hiddenAnimationGate.test.ts` 会扫描本文件所有 infinite 规则并逐条核对,漏了会直接
-   测试失败——不要改测试绕过,补选择器即可。清单按「真正挂动画的那个元素」(选择器的
-   最后一段)收敛,所以祖先条件不同、落点相同的规则只需一条。
-
-   只列 infinite 装饰动画。一次性动画(.status-bar-done / .session-card--settle /
-   .card-col-fade / ghost-bubble 进出场 / ghost-panel 展开收起)刻意不纳入:它们总时长
-   有限、省不到东西,却会在隐藏期被冻在中途帧,恢复可见时反而突兀。这也是这里用
-   allowlist 而不是「全局暂停 + 一次性例外」的原因——漏掉 infinite 只是少省一点 CPU,
-   漏掉一次性动画却会造成可见的视觉异常。
-
-   用 animation-play-state 而非 animation: none —— 后者会让元素跳回静止态
-   (opacity 回到 1),恢复可见的瞬间比冻结更显眼。冻结点落在动画自身的取值区间内,
-   恢复后接着播,用户不可察觉。 */
 [data-app-hidden='true'] [data-voice-spinner-arc],
 [data-app-hidden='true'] [data-voice-mic-bar],
 [data-app-hidden='true'] .composer-send-beam-rotor,
-/* .status-bar-shimmer 已 cadenced 化为一次性动画(2026-08-07),按「一次性动画
-   不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
 [data-app-hidden='true'] .plan-step-light-breathing,
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
@@ -2001,12 +1695,6 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .agent-island-mascot-character,
 [data-app-hidden='true'] .agent-island-mascot-eyes,
 [data-app-hidden='true'] .agent-island-mascot-sparkle,
-/* 精确类选择器（禁止 [class*=...] 子串属性选择器和 [data-app-hidden] [data-mxgraph] *）：
-   Blink 遇到祖先属性 + [class*=] / 通配符 * 会把整个 <html> 标成 whole_subtree_invalid，
-   每次窗口最小化/切回可见都强制重算全部 2k-4k 个节点（150ms+ 卡顿）。
-   精确类只使命中节点失效（空载为 0 节点）；drawio [data-mxgraph] 由 hiddenAnimationGate
-   把 data-mxgraph-hidden 标到 [data-mxgraph] 自身，任意值无限动画同时由宿主的
-   syncHostLoopingAnimations 经 Web Animations API 兜底暂停。 */
 [data-app-hidden='true'] .animate-spinner,
 [data-app-hidden='true'] .motion-safe\:animate-spinner,
 [data-app-hidden='true'] .animate-spin,
@@ -2018,16 +1706,11 @@ body.resizing-pane [data-ghost-webview] {
   animation-play-state: paused !important;
 }
 
-/* A run ending out of view quietly adopts its final glyph. */
 [data-app-hidden='true'] .work-group-glyph::after,
 [data-app-hidden='true'] .work-group-orbit {
   transition: none;
 }
 
-/* Cadenced 后的一次呼吸:静止态是全亮(无动画时 opacity 继承 fadeStyle 的 1),
-   每次触发从 1 下潜到 0.7 再回满(2026-11-18 由 0.45 收浅:深幅在产出密集时连播
-   读作闪烁,0.7 仍可辨「正在产出」且文字始终清晰)。方向保持从满亮起步
-   (若 0% 起点是暗值,一次性播放会让常亮态在触发瞬间硬跳暗)。 */
 @keyframes status-shimmer {
   0%,
   100% {
@@ -2038,30 +1721,12 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 流式正文分段淡入(§14.4 第五个 sanctioned motion class,2026-08-07):
-   每个新词与 inline-code 原子以 --motion-stream-word(500ms,linear)从透明「浮现」。
-   匀速放出(streamingReveal.ts)每帧只交出几个词,较长的线性淡入让最新一行形成
-   连续的渐显前沿,而不是逐批闪现(2026-11-25,chat-surfaces.md「Stream pacing」)。高速输出时
-   rehypeStreamWordFade 按出字密度写入较短的 --wf-duration(最短 150ms),限制同时
-   淡入的段数。词段沿消息级
-   连续时间线错峰进入；已见段 remount 时可用负 delay 恢复原动画进度。
-   不是逐字打字机 —— 段整体已就位,只有 opacity 渐变;
-   pure-opacity 一次性动画,compositor-only。`both` 保证负 delay / remount 续播。
-   reduced-motion 双保险:JS 侧短路(插件不挂载,span 不进 DOM)+ 下方 reduce
-   块的 animation: none(摘掉动画连同 both 填充,span 落回自然 opacity 1,
-   不会钉在透明帧 —— 与「forwards/both 入场动画只能时长归零」那条坑的区别在于
-   这里 0% 帧之外元素本身没有 opacity 声明)。 */
 .stream-word {
   animation: stream-word-in var(--wf-duration, var(--motion-stream-word)) linear var(--wf-delay, 0ms) both;
 }
-/* 流式列表圆点淡入(同一 motion class 家族,2026-08-08):动画打在 ::marker 上,圆点/序号从 transparent
-   浮现,delay 由 rehypeStreamWordFade 写入(与 li 内第一个词共享 timeline
-   位置,圆点与文字同帧出现)。::marker 只支持 color/font 等少数属性,故用
-   color 关键帧而不是 opacity。data 属性仅流式挂载;终版渲染无此属性。 */
 [data-stream-marker]::marker {
   animation: stream-marker-in var(--wf-duration, var(--motion-stream-word)) linear var(--wf-delay, 0ms) both;
 }
-/* 只定义 0% 帧：终点回落元素自然颜色，不用 inherit 终帧。 */
 @keyframes stream-marker-in {
   from {
     color: transparent;
@@ -2076,44 +1741,22 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* #5406: Electron 41 的 Blink 在跳过消息行布局后,正文更新/滚动触发的
-   原生 AX 增量序列化会在 AXBlockFlowData::ComputeNeighborOnLine 断言崩溃。
-   已用真实 MessageStream 复现,不依赖 CDP 查询。消息行必须保持真实布局,
-   不能恢复 content-visibility:auto 的估高占位,也不能靠关闭无障碍规避。
-   逻辑尾窗保留 80 个条目;历史正文按视口挂载,其余用实测高度占位。
-   复现及对照见 scripts/ax5406/COMPONENT-REPRO.md。 */
 .msg-stream-items > * {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
 
-/* Fixed-position menu triggers must keep the viewport as their containing
-   block. Their menu content is portaled to body, but Radix still measures the
-   zero-size trigger inside the render item. Keep this explicit exception when
-   changing message-row layout rules: a containing block would offset the menu. */
 .msg-stream-items > *:has([data-fixed-menu-anchor]) {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
 
-/* 分享选择模式会在消息 wrapper 左侧动态挂载绝对定位的选择框。该元素需要真实
-   消息盒参与布局与绘制；继续使用视口外 intrinsic 占位会让长消息末尾的选择框
-   被压缩或裁切。伙伴消息的分享 wrapper 位于含时间分组的条目内部，也必须让
-   外层条目保持真实布局,包括伙伴消息的嵌套分享 wrapper。 */
 .msg-stream-items[data-share-selection-active] > [data-share-message-id],
 .msg-stream-items[data-share-selection-active] > :has([data-share-message-id]) {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
 
-/* 会话切换 shell-first 帧的品牌加载指示(BrandLoadingMark):
-   wordmark 低亮常驻 + 亮带经同形 mask 在字标形状内扫过(Codex Desktop
-   startup loader 同构表现)。两条硬约束:
-   ① 延迟浮现 —— 指示器整体 200ms 后才淡入(brand-loading-appear,both 起始
-      透明)。多数会话下一帧就挂载完,指示器从未可见,小会话不闪 loading;
-   ② compositor-only —— 扫光用 sheen 伪层的 transform 位移(而非
-      background-position):消息树构建阻塞主线程时 transform 动画不冻结。
-   reduced-motion:两个动画全停,wordmark 直接静态显示(见下方 reduce 块)。 */
 .brand-loading-mark {
   opacity: 0;
   animation: brand-loading-appear var(--motion-base) ease-out 200ms both;
@@ -2151,9 +1794,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 主题签名书写(主题包 decorations.signature;动效例外登记见 exceptions/motion.md「Theme
-   decorations」):遮罩里的笔画按顺序画出,时长与延迟由组件按主题数据逐笔设置。只在启动品牌
-   画布上播一次,写完即撤遮罩;减少动效直接显示完整签名。 */
 @keyframes cindy-signature-pen {
   from {
     stroke-dashoffset: 1;
@@ -2174,9 +1814,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 意识卡片 running 扫光(卡槽③):主机盖在意识画布上的斜向光带。
-   transform-only(规则 7 compositor-only);仅 running 挂载,settle 即卸,
-   历史卡永远静止(净化器已剥意识自带动画,动感统一由主机供给)。 */
 @keyframes ghost-card-sweep {
   0% {
     transform: translateX(-160%) skewX(-12deg);
@@ -2194,11 +1831,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 召唤法阵终态编舞(GhostSummonCard/SummonSeal,DESIGN.md §14.4 登记):
-   running 结束时两道弧在旋转中把缺口收拢至满圆(600ms 一次性 dasharray
-   过渡,一次性瞬态允许非合成器属性)→ 光晕从法阵荡开一圈 + ✓ 弹出
-   (✓ 复用 Done 语义的唯一批准 overshoot 曲线 cubic-bezier(0.34, 1.56, 0.64, 1))。
-   motion-reduce 下全部禁用,直接落终态帧。 */
 @keyframes summon-seal-spin {
   to {
     transform: rotate(360deg);
@@ -2253,7 +1885,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* Plugin review choreography (DESIGN.md §14.4). Only decoration moves. */
 .plugin-review-motion {
   --review-travel: 260ms;
   --review-ease: cubic-bezier(0.22, 0, 0.28, 1);
@@ -2442,7 +2073,6 @@ body.resizing-pane [data-ghost-webview] {
   100% { transform: scale(1.25); opacity: 0; }
 }
 
-/* The five-star treatment uses muted solid tones in both themes. */
 [data-review-tone='1'] { --review-hue: color-mix(in srgb, var(--error-fg-strong) 52%, var(--remote-agent-net-accent)); }
 [data-review-tone='2'] { --review-hue: var(--warning-accent); }
 [data-review-tone='3'] { --review-hue: var(--status-success); }
@@ -2539,9 +2169,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 完成(2026-12-01 负责人反馈):原来整段(图标 + 文字)缩放弹一下,段落很宽,
-   以中心缩放时图标明显往左一跳、回弹也不顺。改为整段只上色,动作只给闪光的对勾:
-   淡入并从 0.6 放大到 1,不过冲,在图标自己的中心缩放。 */
 .status-bar-done {
   color: var(--status-bar-accent);
 }
@@ -2561,10 +2188,7 @@ body.resizing-pane [data-ghost-webview] {
 }
 
 
-/* F-MSG-2: Code highlight theme imports — moved to top of file (CSS @import must precede all other statements) */
-
 :root {
-  /* Light theme highlight.js styles are the default (imported globally at top of file) */
   --model-budget-gradient: linear-gradient(
     90deg,
     var(--model-spectrum-1),
@@ -2590,9 +2214,6 @@ body.resizing-pane [data-ghost-webview] {
   );
 }
 
-/* A selected source mark can sit on the opposite palette from the page.
- * Only the explicitly measured icon subtree changes; the normal spectrum uses
- * the existing theme tokens and path opacities unchanged. */
 [data-source-icon-scheme] [data-openai-spectrum] stop {
   stop-color: light-dark(var(--spectrum-stop-light), var(--spectrum-stop-dark));
 }
@@ -2601,24 +2222,10 @@ body.resizing-pane [data-ghost-webview] {
 [data-source-icon-scheme="dark"] [data-openai-spectrum] [data-spectrum-base] { opacity: 0.30; }
 [data-source-icon-scheme="dark"] [data-openai-spectrum] [data-spectrum-overlay] { opacity: 0.78; }
 
-/* github.css 把 .hljs background 硬编码为 #ffffff,会盖掉 <pre> 的
- * --msg-code-block-bg;surface-elevated 非白的 light 主题(如 solarized-light
- * 的 #eee8d5)会出现色块割裂。改 transparent 让 token 接管。
- * .dark .hljs 显式设 background,特异性更高,不受影响。 */
 .hljs {
   background: transparent;
 }
 
-/* Dark mode hljs override — full GitHub Dark palette, applied as a complete
-   replacement for the light github theme imported on line 1. Previously this
-   block was a hand-picked partial override which left several token classes
-   (e.g. .hljs-regexp, .hljs-attr, .hljs-name) inheriting light-theme colors
-   in dark mode and rendering nearly invisible on dark backgrounds.
-
-   Mirrors highlight.js/styles/github-dark.css 1:1, except `.hljs` background
-   uses --msg-code-block-bg (Card #2c2c2a per docs/design-rules/cindy-design-system.md §6) instead of
-   github-dark's default #0d1117 — so TextLightbox and message code blocks
-   sit on the design system surface. */
 .dark .hljs {
   background: var(--msg-code-block-bg);
   color: #c9d1d9;
@@ -2678,20 +2285,10 @@ body.resizing-pane [data-ghost-webview] {
   font-weight: bold;
 }
 
-/* CINDY dark hljs 整改(D 裁决 2026-07-17,exceptions/color.md §15.4 双门槛):
-   github-dark .hljs-section #1f6feb × CINDY surface-elevated #312F2F = 2.87 <3:1(语法色门槛);
-   保持色相(蓝 H212 S84%),仅提亮度 L52%→53.5% → #2573ec × #312F2F = 3.00 ≥3:1。
-   -punctuation/-tag dark 无单独选择器,继承 .dark .hljs text #c9d1d9(× #312F2F=8.62 ≥3,无需整改)。
-   2026-08 色阶改版复算: 代码块底随 surface-elevated 变为 #1F1F1F,#2573ec×#1F1F1F=3.72、
-   #c9d1d9×#1F1F1F=10.68,整改值继续达标,选择器与值均不需调整(决策表 §9)。 */
 [data-theme='cindy-dark'] .hljs-section {
   color: #2573ec;
 }
 
-/* CINDY dark hljs -punctuation/-tag(D 裁决):github-dark "purposely ignored" 无显式色,
-   dark 继承 .dark .hljs text #c9d1d9(× #312F2F=8.62 ≥3 达标,无需提亮);
-   此处 [data-theme=cindy-dark] 显式覆盖 #c9d1d9 防御性(不依赖继承,满足 D 裁决"三项覆盖",
-   值同 text 不降对比度)。 */
 [data-theme='cindy-dark'] .hljs-punctuation,
 [data-theme='cindy-dark'] .hljs-tag {
   color: #c9d1d9;
@@ -2707,8 +2304,6 @@ body.resizing-pane [data-ghost-webview] {
   color: #c9d1d9;
   font-weight: bold;
 }
-/* Diff rows use the shared diff tokens (DESIGN.md §2), not github-dark's
- * paler #aff5b4 / #ffdcd7, so hljs diffs match DiffView and ```diff blocks. */
 .dark .hljs-addition {
   color: var(--diff-add-fg);
   background-color: var(--diff-add-bg);
@@ -2718,42 +2313,28 @@ body.resizing-pane [data-ghost-webview] {
   background-color: var(--diff-del-bg);
 }
 
-/* Diff full-row fill (2026-04-21) — highlight.js wraps each `+`/`-` line in
- * an inline span, so the background only covers the line's text. We force
- * `display: block` so the colored band stretches to the right edge of the
- * code container, matching the GitHub-style diff render used by DiffView /
- * MarkdownDiffBlock. Applies to both light (github.css) and dark themes. */
 .hljs-addition,
 .hljs-deletion {
   display: block;
 }
 
-/* Solarized Light — 1:1 mirror highlight.js/styles/base16/solarized-light.css,
- * 对 base08 red 做一处偏离:variable / name / template-variable / selector-tag
- * 不再染 red,回退到默认 base05。依据 Schoonover 原作的 "red = errors" 语义
- * (base16 派生版本扩散到标识符是社区改的),base08 仅保留给 hljs-deletion。
- * 选择器 [data-theme="solarized-light"] 特异性高于通用 .hljs-*,不影响其他主题。 */
 [data-theme='solarized-light'] .hljs {
-  color: #586e75; /* base05 — Solarized default foreground */
+  color: #586e75;
 }
 [data-theme='solarized-light'] .hljs-comment {
-  color: #839496; /* base03 */
+  color: #839496;
 }
 [data-theme='solarized-light'] .hljs-tag {
-  color: #657b83; /* base04 */
+  color: #657b83;
 }
 [data-theme='solarized-light'] .hljs-subst,
 [data-theme='solarized-light'] .hljs-punctuation,
 [data-theme='solarized-light'] .hljs-operator {
-  color: #586e75; /* base05 */
+  color: #586e75;
 }
 [data-theme='solarized-light'] .hljs-operator {
   opacity: 0.7;
 }
-/* hljs-bullet (fenced ```markdown 块内部的 list marker) 并入 base09 橙组:
- * base05 (H=195° 青调) 在 ivory 米黄底有互补色偏色 —— 同 solarized-light.ts
- * 顶部注释为正文主动规避 base00/base01 的坑,且 marker 与 number / literal
- * 同属"索引/标记"语义,base09 是 Solarized 16 色板里唯一的橙。 */
 [data-theme='solarized-light'] .hljs-bullet,
 [data-theme='solarized-light'] .hljs-symbol,
 [data-theme='solarized-light'] .hljs-number,
@@ -2761,12 +2342,12 @@ body.resizing-pane [data-ghost-webview] {
 [data-theme='solarized-light'] .hljs-attr,
 [data-theme='solarized-light'] .hljs-variable.constant_,
 [data-theme='solarized-light'] .hljs-literal {
-  color: #cb4b16; /* base09 orange */
+  color: #cb4b16;
 }
 [data-theme='solarized-light'] .hljs-title,
 [data-theme='solarized-light'] .hljs-class .hljs-title,
 [data-theme='solarized-light'] .hljs-title.class_ {
-  color: #b58900; /* base0A yellow */
+  color: #b58900;
 }
 [data-theme='solarized-light'] .hljs-strong {
   color: #b58900;
@@ -2775,27 +2356,27 @@ body.resizing-pane [data-ghost-webview] {
 [data-theme='solarized-light'] .hljs-code,
 [data-theme='solarized-light'] .hljs-title.class_.inherited__,
 [data-theme='solarized-light'] .hljs-string {
-  color: #859900; /* base0B green — solarized-light 的 accent 同色 */
+  color: #859900;
 }
 [data-theme='solarized-light'] .hljs-built_in,
 [data-theme='solarized-light'] .hljs-doctag,
 [data-theme='solarized-light'] .hljs-quote,
 [data-theme='solarized-light'] .hljs-keyword.hljs-atrule,
 [data-theme='solarized-light'] .hljs-regexp {
-  color: #2aa198; /* base0C cyan */
+  color: #2aa198;
 }
 [data-theme='solarized-light'] .hljs-function .hljs-title,
 [data-theme='solarized-light'] .hljs-attribute,
 [data-theme='solarized-light'] .ruby .hljs-property,
 [data-theme='solarized-light'] .hljs-title.function_,
 [data-theme='solarized-light'] .hljs-section {
-  color: #268bd2; /* base0D blue */
+  color: #268bd2;
 }
 [data-theme='solarized-light'] .hljs-type,
 [data-theme='solarized-light'] .hljs-template-tag,
 [data-theme='solarized-light'] .diff .hljs-meta,
 [data-theme='solarized-light'] .hljs-keyword {
-  color: #6c71c4; /* base0E violet */
+  color: #6c71c4;
 }
 [data-theme='solarized-light'] .hljs-emphasis {
   color: #6c71c4;
@@ -2804,17 +2385,12 @@ body.resizing-pane [data-ghost-webview] {
 [data-theme='solarized-light'] .hljs-meta,
 [data-theme='solarized-light'] .hljs-meta .hljs-keyword,
 [data-theme='solarized-light'] .hljs-meta .hljs-string {
-  color: #d33682; /* base0F magenta */
+  color: #d33682;
 }
 [data-theme='solarized-light'] .hljs-meta .hljs-keyword,
 [data-theme='solarized-light'] .hljs-meta-keyword {
   font-weight: bold;
 }
-/* Diff bands — 把 GitHub Light 的 #f0fff4 / #ffeef0(冷绿/粉)换成 Solarized
- * 调色板的 12% alpha 版,在米黄底上更协调。
- * addition 走 base0B 绿(与 hljs-string 同源,"green = inserted" 语义);
- * deletion 走 base08 红 —— 这是整套 Solarized Light 配色里唯一保留 base08
- * 的位置,与本文件顶部 Schoonover 原作 "red = errors / deletion" 的取舍一致。 */
 [data-theme='solarized-light'] .hljs-addition {
   color: #859900;
   background-color: rgba(133, 153, 0, 0.12);
@@ -2824,22 +2400,12 @@ body.resizing-pane [data-ghost-webview] {
   background-color: rgba(220, 50, 47, 0.12);
 }
 
-/* Scrollbar: 6px visible thumb with gap from edges and a hover color.
-   Gutter=12px (= sidebar 左 padding pl-3，让 scrollbar-gutter:stable 时左右视觉对称),
-   transparent border=3px each side → visible thumb=6px, gap=3px from edges
-   ---
-   Auto-show: thumb 默认透明,容器带 .is-scrolling 类时显形(由 lib/scrollbarAutoHide.ts
-   在滚动 / 鼠标悬停在右侧 scrollbar 带时加上,2s 无活动后移除)。
-   注:Chromium 对 ::-webkit-scrollbar-thumb 的 transition 实测不渲染中间帧(已知 quirk),
-   所以这里没有 fade 动画,显隐是瞬切。如果想要 fade,只能放弃 native scrollbar
-   走自定义 overlay 方案。 */
 ::-webkit-scrollbar {
   width: 12px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
-/* 纵横滚动条交汇角件默认是不跟主题的白色方块(dark 下刺眼),置透明全皮肤通吃 */
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
@@ -2856,12 +2422,6 @@ body.resizing-pane [data-ghost-webview] {
   background-color: var(--msg-scrollbar-hover);
 }
 
-/* Diff 卡片(chat/DiffView + chat/MarkdownDiffBlock)的横向滚动条 —— 常显,
-   不参与 `.is-scrolling` 自动隐藏体系。
-   why: 纵向"还有内容"有视觉线索(卡片被容器切断),横向没有 —— 长行到卡片右缘
-   就没了,thumb 默认透明时用户根本不知道这里能横滚(2026-07-30 用户反馈)。
-   槽厚 12px 与全局纵向槽宽对齐,thumb 同样靠 3px 透明 border 收成可见 6px;
-   `:horizontal` 让规则只吃横向条,纵向条继续走 auto-hide。 */
 .diff-hscroll::-webkit-scrollbar:horizontal {
   height: 12px;
 }
@@ -2872,13 +2432,6 @@ body.resizing-pane [data-ghost-webview] {
   background-color: var(--msg-scrollbar-hover);
 }
 
-/* workdir-browse FileTreeView 的横向滚动条 —— 常显,不参与 `.is-scrolling` 自动隐藏
-   体系。
-   why:文件树行宽由内容决定(行 min-w-max:深层缩进 + 完整文件名/输入框),窄面板里
-   必须横滚才能看到深层目标;横向溢出没有“被截断”的视觉线索,thumb 默认透明时用户会认为
-   这里没有滚动条(2026-09-14 用户反馈「文件树缺少横向滚动条,层级过深看不见目标层级」)。
-   槽厚 12px 与全局纵向槽宽对齐,thumb 同样靠 3px 透明 border 收成可见 6px;
-   `:horizontal` 让规则只吃横向条,纵向条继续走 auto-hide。 */
 .tree-hscroll::-webkit-scrollbar:horizontal {
   height: 12px;
 }
@@ -2889,10 +2442,6 @@ body.resizing-pane [data-ghost-webview] {
   background-color: var(--msg-scrollbar-hover);
 }
 
-/* 用户消息附图条(components/chat/UserImageStrip.tsx):一行等高磁贴,拥挤时横向滚动。
-   槽厚 8px 始终预留(组件把它折进下方间距,行高与是否溢出无关),thumb 靠 2px 透明
-   border 收成可见 4px;平时透明,悬停或键盘聚焦这一行时显形,方便没有横向滚轮的鼠标
-   拖动。overscroll-behavior-x 防止横滑到头触发窗口的前进 / 后退手势。 */
 .user-image-strip {
   overscroll-behavior-x: contain;
 }
@@ -2909,7 +2458,6 @@ body.resizing-pane [data-ghost-webview] {
 .user-image-strip::-webkit-scrollbar-thumb:horizontal:hover {
   background-color: var(--msg-scrollbar-hover);
 }
-/* 还能继续滚动的一侧 24px 渐隐;遮罩只取不透明度(currentColor),双模式通用。 */
 .user-image-strip--fade-left {
   --image-strip-mask-start: transparent, currentColor 24px;
 }
@@ -2933,10 +2481,6 @@ body.resizing-pane [data-ghost-webview] {
   pointer-events: none;
 }
 
-/* F-QUEUE-DEFER · PendingQueuePanel — slim 4px scrollbar so the
-   `scrollbar-gutter: stable both-edges` reserved slot is small
-   (4px each side instead of 12px). Without this, the chip-bg rows
-   sit ~20px inside the card; with it, ~8px. */
 .pending-queue-scroll::-webkit-scrollbar {
   width: 4px;
 }
@@ -2949,8 +2493,6 @@ body.resizing-pane [data-ghost-webview] {
   background-color: var(--msg-scrollbar-hover);
 }
 
-/* 项目选择菜单的列表:还能继续滚动的一侧 24px 渐隐,提示列表未完(只改透明度,双模式通用)。
-   遮罩只取不透明度:currentColor 继承菜单的不透明正文色,不引入字面颜色。 */
 .folder-picker-fade-top {
   mask-image: linear-gradient(to bottom, transparent, currentColor 24px);
 }
@@ -2961,10 +2503,6 @@ body.resizing-pane [data-ghost-webview] {
   mask-image: linear-gradient(to bottom, transparent, currentColor 24px, currentColor calc(100% - 24px), transparent);
 }
 
-/* Composer 形变面板(MorphPopover)内的下拉列表 — 8px 细滚动条。
-   配合列表容器的 -mr-2 + scrollbar-gutter:stable,滚动条整体挪进面板右侧
-   8px 内边距留白;行宽不再被 12px 全局滚动条挤窄,行高亮/对勾与搜索框、
-   vendor tab 右缘像素对齐(2026-07-22 用户反馈的右缘错位)。 */
 .morph-panel-list-scroll::-webkit-scrollbar {
   width: 8px;
 }
@@ -2978,24 +2516,15 @@ body.resizing-pane [data-ghost-webview] {
   background-color: var(--msg-scrollbar-hover);
 }
 
-/* workdir-browse FileTabsBar — 横向 scrollbar 完全隐藏。
-   尝试过几种 overlay 方案 (gutter / -top trick / items-end+padding) 都有
-   视觉副作用,最终决定不显示 scrollbar,横向滚动靠 wheel/trackpad 完成。
-   active tab 自动定位由 FileTabsBar 直接写 scrollLeft 完成 (32px peek 也在
-   JS 里),不依赖 CSS scroll-padding。 */
 .workdir-tabs-scroll::-webkit-scrollbar {
   display: none;
 }
 
-/* Three small circles fade their opacity in sequence to suggest "model is
-   currently emitting thinking". Pure CSS, no JS, no shimmer mask — much
-   cheaper than the status-bar shimmer (no @property, no mask animation). */
 .thinking-dot {
   display: inline-block;
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  /* 与紧凑动作图标和元信息使用同一层级的灰色。 */
   background-color: var(--msg-tool-card-chevron);
   animation: thinking-dot-wave 1.2s ease-in-out infinite;
 }
@@ -3009,12 +2538,6 @@ body.resizing-pane [data-ghost-webview] {
   animation-delay: 0.4s;
 }
 
-/* 运行状态栏「闪光」四式(DESIGN.md §14.4 Running indicator styles,2026-11-18;外形 2026-12-01 改为
-   RunningSparkle:lucide 线条大星 + 实心小四角星)。大星 + 两颗小星各两层 HTML span:外层 .star-part 管主运动,内层
-   .star-inner 管叠加的次级运动(旋转时的收弹、环绕时的自身反转),只动 transform / opacity;SVG 本身不动。
-   同一式里所有部件共用一个周期,0% / 100% 都回到原位(四角星转 90° 与原形重合,也算原位):
-   RunningIndicator 等大星外层 animationiteration 再换式,换式那一帧三者都在原位,衔接无跳帧。
-   一闪一闪(思考 / 等待)2.4s · 旋转(写回复)1.6s · 迸火花(工具)1.4s · 环绕(压缩 / 后台)3.2s。 */
 .star-part,
 .star-inner {
   position: absolute;
@@ -3024,7 +2547,6 @@ body.resizing-pane [data-ghost-webview] {
 .star-inner > svg {
   display: block;
 }
-/* 小星以自身中心缩放(A 在 (19.5,4.5)、B 在 (4.5,19.5),24 栅格);环绕式外层改绕大星中心转。 */
 .star-spark-a,
 .star-spark-a > .star-inner {
   transform-origin: 81.25% 18.75%;
@@ -3034,7 +2556,6 @@ body.resizing-pane [data-ghost-webview] {
   transform-origin: 18.75% 81.25%;
 }
 
-/* 一闪一闪:大星只轻轻缩放、不转(2026-12-01 负责人要求);小星闪时顺势转 90° 再停,像星光一闪。 */
 .star-twinkle .star-main {
   animation: star-twinkle-main 2.4s ease-in-out infinite;
 }
@@ -3093,7 +2614,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 旋转:四角星转 90° 与原形重合,一圈即一格;拨动时身子微微一收、落定时轻弹一下。 */
 .star-spin .star-main {
   animation: star-spin-main 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
 }
@@ -3152,11 +2672,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 迸火花:大星每 1.4s 一缩一弹;每次弹起时小星先在原处缩没,从大星中心朝某个方向带自转迸出、
-   飞远淡出,再回到原位亮起。方向按伪随机序列轮换(2026-12-01 负责人要求不只右上 / 左下):
-   小星 A 依次朝上 / 右 / 左上(4.2s),B 依次朝左下 / 左 / 右下 / 右上(5.6s)且晚 8% 起跳,组合 16.8s 才重复。两者周期都是
-   1.4s 的整数倍,大星每圈结束时两颗小星都在原位,换式仍无跳帧。关键帧由脚本按方向算出
-   (14px 图标、大星中心 (7,7)、迸出半径 2.5 → 6 → 7.5px)。 */
 .star-burst .star-main {
   animation: star-burst-main 1.4s ease-in-out infinite;
 }
@@ -3428,7 +2943,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* 环绕:两颗小星绕大星中心匀速公转一圈,内层同速反转,小星始终保持正立;大星缓缓呼吸两次。 */
 .star-orbit .star-main {
   animation: star-orbit-main 3.2s ease-in-out infinite;
 }
@@ -3472,10 +2986,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* SkillhubDetailView — soft entry fade (cooperates with MainLayout FadeSwitcher).
-   FadeSwitcher 把外壳 0→1 渐入(220ms),用户仍能感觉到 detail 内部数据填入
-   那一帧的"硬切"。这里给 detail 容器再加一层 0.4→1 的快速 fade,叠在
-   FadeSwitcher 之上,组合后用户看到的是"逐渐浮现",不是突然就位。 */
 @keyframes detail-soft-in {
   from {
     opacity: 0.4;
@@ -3485,9 +2995,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* Agent Island settings — compact mascot animation previews.
-   These are renderer-only previews for choosing a skin; the native helper keeps
-   its own AppKit/SwiftUI animation timing. */
 .agent-island-mascot-stage {
   isolation: isolate;
 }
@@ -3632,17 +3139,9 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-/* FileBodyView Ctrl+F — local search highlight inside doc preview.
-   Two states:
-     .doc-search-mark              → normal match
-     .doc-search-mark[data-active] → currently focused match + inset outline
-   Share the theme tokens with global find and the file editor. */
 .doc-search-mark {
   background-color: hsl(var(--search-match-bg));
   color: hsl(var(--search-match-fg));
-  /* font / line-height 显式继承 —— <mark> 是 phrasing element,Chromium UA
-     默认不改字号,但跨主题 / 跨 reset 时把字体属性钉在 inherit 最稳,避免
-     把 code block 里那段被高亮的字渲染得跟周围尺寸不一致。 */
   font: inherit;
   line-height: inherit;
   padding: var(--space-0_5) var(--space-px);
@@ -3652,16 +3151,9 @@ body.resizing-pane [data-ghost-webview] {
   background-color: hsl(var(--search-match-active-bg));
   color: hsl(var(--search-match-active-fg));
   font-weight: 500;
-  /* 用 inset box-shadow 模拟外框 —— 比 outline 好在不会在盒子外多画
-     1px,高亮块严格等于行高,视觉上不会觉得"字变大了"。 */
   box-shadow: inset 0 0 0 1px hsl(var(--search-match-active-fg));
 }
 
-/* CodeMirror search highlight (PlaintextEditor — code 模式 + plain 模式都
-   走 CodeMirror 后,所有文件类型的编辑/代码预览都用这套 decoration)。
-   Same tokens as .doc-search-mark above. .cm-doc-search-active is added to
-   the active match IN ADDITION TO .cm-doc-search-match — second selector
-   wins via source order, no specificity tricks needed. */
 .cm-doc-search-match {
   background-color: hsl(var(--search-match-bg));
   color: hsl(var(--search-match-fg));
@@ -3671,28 +3163,18 @@ body.resizing-pane [data-ghost-webview] {
   background-color: hsl(var(--search-match-active-bg));
   color: hsl(var(--search-match-active-fg));
   font-weight: 500;
-  /* outline 而不是 inset box-shadow:CodeMirror 的 .cm-line 自己用
-     box-shadow 画选区背景层,inset 会被它的层级压掉,outline 走的是
-     完全独立的绘制通道,稳定可见。1px 外描边在等宽字体里几乎不会让
-     字符看起来变大。 */
   outline: 1px solid hsl(var(--search-match-active-fg));
 }
 
-/* Syntax decorations may sit inside search marks. Keep their text on the
-   mark's foreground instead of repainting pale syntax colors on a gold fill. */
 .cm-editor .cm-content .cm-doc-search-match *,
 mark.doc-search-mark [class] {
   color: inherit;
 }
 
-/* Keep a lingering Radix wrapper for the display-only quota card from blocking settings navigation. */
 [data-radix-popper-content-wrapper]:has(> [data-smart-routing-quota-tooltip]) {
   pointer-events: none;
 }
 
-/* Settings search navigation briefly marks the section selected from the
-   sidebar. Reuse the existing dual-theme search tokens instead of baking a
-   light-only color into the settings surface. */
 .settings-search-target-highlight {
   outline: 1px solid hsl(var(--search-match-active-fg));
   outline-offset: 2px;
@@ -3707,8 +3189,6 @@ mark.doc-search-mark [class] {
     color: var(--sidebar-item-active-foreground);
   }
 
-  /* Disabled controls keep the ordinary desktop arrow. Their visual disabled
-     state already comes from opacity/color, so a separate cursor adds noise. */
   .cursor-not-allowed,
   .disabled\:cursor-not-allowed:disabled,
   .data-\[disabled\]\:cursor-not-allowed[data-disabled] {
@@ -3716,11 +3196,6 @@ mark.doc-search-mark [class] {
   }
 }
 
-/* KaTeX math in chat markdown (rehype-katex output).
-   - display 公式(.katex-display)可能超出气泡宽度,给横向滚动而不是溢出;
-     overflow-y hidden 防止某些字形基线计算触发的 1px 纵向滚动条。
-   - KaTeX 文字色走 currentColor,天然跟随主题,无需 token override。
-   - 不覆盖 KaTeX 默认字号(1.21em 相对正文),与主流公式排版一致。 */
 .msg-markdown .katex-display {
   overflow-x: auto;
   overflow-y: hidden;
@@ -3728,17 +3203,12 @@ mark.doc-search-mark [class] {
   margin: var(--space-2) 0;
 }
 .msg-markdown .katex {
-  /* 长 inline 公式允许在气泡内换行退化为可断行,避免撑破布局。 */
   white-space: normal;
 }
 .msg-markdown .katex-display .katex {
-  /* display 模式内部保持不换行,交给外层横向滚动。 */
   white-space: nowrap;
 }
 
-/* Sidebar peek 抽屉滑入(useSidebarPeek / Sidebar.tsx peeking 态)。
-   用 keyframes 而非双 rAF 翻 transition:animation-name 从 none 变为有值即
-   触发一次播放,无首帧竞态;滑出走 peekClosing 态的 transition(见 Sidebar.tsx)。 */
 @keyframes sidebar-peek-in {
   from {
     transform: translateX(-100%);
@@ -3748,8 +3218,6 @@ mark.doc-search-mark [class] {
   }
 }
 
-/* 侧栏超长任务标题：只在实际溢出且 hover 时把完整标题横向带过视口。
-   轨道是 HTML 元素，动效只改 transform/opacity，离开标题区域立即恢复省略号。 */
 @keyframes sidebar-title-marquee {
   0%,
   12% {
@@ -3809,11 +3277,6 @@ mark.doc-search-mark [class] {
   }
 }
 
-/* 布局树引擎分割线(C1,LayoutRoot 渲染)——面板之间的 1px 缝由引擎统一画,
-   面板自己不再画侧边框(两块时代"各画一侧"的做法在 N 块布局下会漏缝)。
-   未来统一拖宽把手也落位在这条缝上。颜色走 token(规则 16)。
-   邻接面板折叠(data-pane-collapsed,如工具面板收起到 0 宽)或隐藏
-   (.hidden,如 maximize 时的主区)时,这条缝随之隐藏,不留孤线。 */
 .layout-divider-v {
   width: 1px;
   flex: 0 0 auto;
@@ -3825,9 +3288,6 @@ mark.doc-search-mark [class] {
   flex: 0 0 auto;
   background: var(--border-default);
 }
-/* CINDY 毛玻璃下根容器透明,缝的背后是窗口原生材质;CINDY 边框是半透明墨水
-   (DESIGN.md §15.16),先垫页面底色再叠线色,不让窗外透出来。壁纸模式下两侧面板
-   本身就透出壁纸画布,缝照常直接叠在画布上。 */
 [data-theme='cindy-light'] :is(.layout-divider-v, .layout-divider-h),
 [data-theme='cindy-dark'] :is(.layout-divider-v, .layout-divider-h) {
   background: linear-gradient(var(--border-default), var(--border-default)), var(--surface);
@@ -3835,11 +3295,6 @@ mark.doc-search-mark [class] {
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(.layout-divider-v, .layout-divider-h) {
   background: var(--border-default);
 }
-/* CINDY 文字色是半透明墨水,图标经 currentColor 继承同一颜色;图标由多段描边拼成,
-   半透明时每段各叠一次,交叠处出深点(浅色)/亮点(深色)。改为整枚合成:子元素按同色
-   不透明绘制,整枚图标再按原色透明度蒙一层,等同实色图标整体降透明度。不透明颜色时
-   蒙层全透光,视觉零变化;:where 不加优先级,组件可自行覆盖。lucide 图标自动生效,
-   手写的单色多段图标加 data-ink-icon(子元素若另有颜色会被一起蒙淡,不要加)。 */
 @supports (color: rgb(from currentColor r g b / 1)) {
   :where([data-theme='cindy-light'], [data-theme='cindy-dark'])
     :where(svg.lucide, svg[data-ink-icon]) {
@@ -3850,66 +3305,36 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(.l
     color: rgb(from currentColor r g b / 1);
   }
 }
-/* 隐线规则是**单侧**的 —— 面板收起/隐藏后它两侧的缝要"合并成一条",不能两条全藏
-   (否则收起中间面板后,剩下相邻两块之间反而没线了,2026-07-08 实测 bug):
-   - 折叠(0 宽)面板:藏它**前面**那条缝,保留后面那条作为合并后的缝;
-     经典布局(工具面板在最右)收起后窗口右缘因此不留孤线;
-   - 隐藏(display:none,如 maximize 时的主区)面板:藏它**后面**那条缝
-     (maximize 场景主区在前,如此正好不在接管面板左缘留线)。 */
 .layout-divider-v:has(+ [data-pane-collapsed]),
 .hidden + .layout-divider-v {
   display: none;
 }
 
-/* E4D 毛玻璃(R1 audit,用户裁决透壁纸 2026-07-17):仅 CINDY family,窗口 vibrancy
-   透壁纸(main 设置)+ 应用内 backdrop-filter 互透。**仅侧栏 + 浮层 blur;主内容区
-   不透明(macOS 标准范式;用户勘误 2026-07-17:主区不透壁纸,content-area 回落
-   --content-area=--surface-hsl 不透明,2026-08 起 #F2F2ED/#181818)**。blur(50px 侧栏、6px 浮层)。
-   精确选择器(转义 Tailwind class .bg-\[var\(--panel-bg\)\] 等,避免 contains 过命中渐变/border)。其他 family 不命中,行为零变化。 */
 [data-theme='cindy-light'] body,
 [data-theme='cindy-dark'] body {
   background: transparent;
 }
-/* CINDY 根容器让路(2026-07-18 真凶修复):MainLayout 根 div(h-screen bg-content-area)整窗
-   不透明垫底,把侧栏毛玻璃与窗外壁纸隔死——主区 <main> 自带 bg-content-area,根层职责冗余,
-   CINDY 下透明化;其他 family 不受影响。 */
 [data-theme='cindy-light'] .h-screen.bg-content-area,
 [data-theme='cindy-dark'] .h-screen.bg-content-area {
   background: transparent;
 }
 
-/* 模式1 侧栏(light):半透底,壁纸模糊由原生 vibrancy sidebar 材质提供。
-   红渐变覆盖层已拆除(用户裁决 2026-07-18:Figma 该两块渐变矩形按装饰废稿处理,不实现);
-   CSS backdrop-filter 已撤(A/B 实证:blur 会把透明窗背衬黑箱)。 */
-/* 2026-07-21 用户裁决:模式1 玻璃只保留左侧栏(aside.bg-sidebar)。
-   .bg-\[var\(--panel-bg\)\] 已从本规则移除 —— 该 class 的消费者全是右侧工具面板族
-   (RSB TabBar/Body、Review、PanelChrome、Ghost 面板、独立窗顶带),被劫持成玻璃后
-   与左侧主区(不透明 content-area)底色打架;移除后回落 CINDY 的 --panel-bg
-   (2026-08 起 #F2F2ED/#181818),与主区同色,右侧面板整体与左边聊天区一致(模式2 口径)。 */
 [data-theme='cindy-light'] aside.bg-sidebar {
   background: transparent;
 }
 [data-theme='cindy-dark'] aside.bg-sidebar {
   background: transparent;
-  /* backdrop-filter 移除:CSS blur 采样不到窗外壁纸,且已知会把透明窗背衬渲染成黑;壁纸模糊由原生 vibrancy 材质提供 */
 }
 [data-theme='cindy-light'] aside.bg-sidebar > .sidebar-frost,
 [data-theme='cindy-dark'] aside.bg-sidebar > .sidebar-frost {
   background: var(--surface-translucent-sidebar);
 }
-/* Windows Acrylic 的 BrowserWindow backing 已在创建期铺同一份 85% 侧栏染色，确保快速
-   扩窗时原生新区域先显示正确颜色。常规侧栏让 backing 直接透出，避免 CSS 再叠一遍导致
-   颜色变重；peek drawer 覆盖的是应用内容，仍保留下方独立的染色 + blur。
-   桌面背景模式的 backing 是全透明的（见 vibrancyConfig），侧栏自带语义染色，不在此清除。 */
 [data-platform='win32'][data-window-backdrop-material='acrylic'][data-theme='cindy-light']:not([data-desktop-background='true'])
   aside.bg-sidebar:not([data-sidebar-peek-drawer]) > .sidebar-frost,
 [data-platform='win32'][data-window-backdrop-material='acrylic'][data-theme='cindy-dark']:not([data-desktop-background='true'])
   aside.bg-sidebar:not([data-sidebar-peek-drawer]) > .sidebar-frost {
   background: transparent;
 }
-/* Sidebar peek 抽屉是 fixed overlay,它覆盖的是应用内容而不是窗外壁纸;这里需要
-   单独 blur 被覆盖的应用 UI,避免 hover 预览时正文直接透出来。常规展开态仍交给
-   原生 vibrancy,非 CINDY family 不命中。 */
 [data-theme='cindy-light'] aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost,
 [data-theme='cindy-dark'] aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
   background: var(--surface-translucent-sidebar);
@@ -3917,7 +3342,6 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(.l
   -webkit-backdrop-filter: blur(28px);
 }
 
-/* Plugin presentation keeps layout preferences and pending permission UI intact. */
 html[data-plugin-ui-hidden~='workspace'] [data-plugin-ui-element='workspace'] { visibility: hidden; }
 html[data-plugin-ui-hidden~='workspace'] [data-plugin-ui-keep-visible] { visibility: visible; }
 html[data-plugin-ui-hidden~='sidebar'] [data-plugin-ui-element='sidebar'],
@@ -3926,20 +3350,12 @@ html[data-plugin-ui-hidden~='messages'] [data-plugin-ui-element='messages'],
 html[data-plugin-ui-hidden~='composer'] [data-chat-input-root],
 html[data-plugin-ui-hidden~='tools'] [data-plugin-ui-element='tools'],
 html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowControls'] { display: none !important; }
-/* 模式2 主面板:用户勘误 2026-07-17 — 主内容区不透壁纸(macOS 标准范式),撤销 blur。
-   content-area 回落 --content-area(=var(--surface-hsl) 不透明,2026-08 起 #F2F2ED/#181818),无 blur。
-   surface-translucent-main token 保留注册但 CINDY override 改不透明等价值(见 cindy themes)。 */
-/* 模式3 浮层卡:blur 6px + surface-translucent-overlay(cmd-palette/popover 类) */
 [data-theme='cindy-light'] .bg-\[var\(--cmd-palette-bg\)\],
 [data-theme='cindy-dark'] .bg-\[var\(--cmd-palette-bg\)\] {
   background: var(--surface-translucent-overlay);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
-/* Windows 例外:cmd-palette 浮层一律不透明、不加模糊 —— 透明窗口背景上的 CSS
-   backdrop-filter 可能渲染成黑块(§15.12,菜单常在侧栏上方打开),集显 / 软件渲染有性能风险,
-   Windows 原生材质也未实机验证。回落 --cmd-palette-bg 本身(CINDY 下即 Card 面板色
-   --surface-elevated),1px 描边与阴影不变。 */
 [data-platform='win32'][data-theme='cindy-light'] .bg-\[var\(--cmd-palette-bg\)\],
 [data-platform='win32'][data-theme='cindy-dark'] .bg-\[var\(--cmd-palette-bg\)\] {
   background: var(--cmd-palette-bg);
@@ -3947,18 +3363,6 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
   -webkit-backdrop-filter: none;
 }
 
-/* 弹窗外框(DESIGN §4 Dialog & Modal):所有模态弹窗的遮罩与面板都用这两个类,不在调用处
-   另写颜色、模糊、圆角、底色、描边或阴影(modalSurfaceContract.test.ts 守护)。
-   - 遮罩:--overlay-modal 压暗 + 背后内容模糊 4px;Windows 不模糊 —— 透明窗口上的 CSS
-     backdrop-filter 可能渲染成黑块,集显 / 软件渲染有性能风险(§15.12,与菜单毛玻璃同口径)。
-   - 面板:12px 容器圆角、--confirm-bg 卡片底、1px Board 描边、与下拉菜单同一个登记浮层阴影 --shadow-menu。
-   - 出现 / 消失(DESIGN §14.4 heavy overlay,参照 Fluid Functionalism chat-message 的入场):
-     遮罩淡入;面板淡入 + 上浮 8px + 0.96→1,--motion-enter / --motion-ease-out。
-     消失只淡出、不倒放入场,--motion-exit / --motion-ease-in。Radix 弹窗按 data-state 走
-     入退场(Presence 等退场动画结束才卸载);手写弹窗没有 data-state,只有挂载时的入场。
-     用 left-1/2 top-1/2 + -translate-x/y-1/2 居中的面板,关键帧要带上 translate(-50%,-50%),
-     否则动画期间会盖掉 Tailwind 的居中位移、整块跳到左上。时长走 motion token,减弱动效时归零。
-   放在 components 层,宽度、定位、内边距等布局类照常由 Tailwind 工具类决定。 */
 @keyframes modal-scrim-in {
   from {
     opacity: 0;
@@ -3984,15 +3388,11 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     transform: translate(-50%, -50%);
   }
 }
-/* Radix DismissableLayer locks outside pointer input through body.style.pointerEvents.
-   Body-portaled toasts stay visible, but their pointer-events-auto panels must not
-   override that lock (or a toast action would run and dismiss the dialog). */
 body[style*='pointer-events: none'] > [data-toast-container] * {
   pointer-events: none;
 }
 @layer components {
   .mcp-app-fullscreen [data-exit-fullscreen] {
-    /* The button has a 1px border, so a 2px inset leaves 3px on each edge. */
     --button-face-outset: -2px;
   }
   .mcp-app-fullscreen::backdrop,
@@ -4028,9 +3428,6 @@ body[style*='pointer-events: none'] > [data-toast-container] * {
   }
 }
 
-/* MorphPopover 菜单面板(输入框的模型 / 权限 / + 菜单)终态与共享下拉菜单同一材质:面板底色
-   经内联 background-color 从 chip 底色形变过去,所以用变量承接上面两条规则的取值 ——
-   其它主题 = --cmd-palette-bg,Cindy 主题 = 毛玻璃底 + blur 6px,Windows 一律实色、无模糊。 */
 :root {
   --menu-panel-surface: var(--cmd-palette-bg);
 }
@@ -4053,10 +3450,6 @@ body[style*='pointer-events: none'] > [data-toast-container] * {
   -webkit-backdrop-filter: none;
 }
 
-/* 共享下拉菜单行(components/ui/dropdown-menu.tsx,DESIGN §4):行内 Lucide 图标平时线宽 1.5,
-   高亮 / 勾选 / 展开时回到 2。只动默认线宽(stroke-width="2")的图标:显式传了其他 strokeWidth 的
-   不命中;显式传 2 的由组件标上 data-menu-icon-stroke(行内直接子元素与普通标签内可识别)。
-   data-menu-row="skip" 是面板里的非选项块(开关、价格卡,menu-row.tsx menuSkipAttrs),不变细。 */
 [data-menu-row]:not([data-menu-row='skip']) svg.lucide[stroke-width='2']:not([data-menu-icon-stroke]) {
   stroke-width: 1.5;
   transition: stroke-width var(--motion-instant) var(--motion-ease-out);
@@ -4071,8 +3464,6 @@ body[style*='pointer-events: none'] > [data-toast-container] * {
   stroke-width: 2;
 }
 
-/* Opt-in whole-window wallpaper. Page surfaces share one fixed canvas;
-   elevated controls and external web content keep their readable surfaces. */
 html[data-wallpaper-active='true'] body {
   isolation: isolate;
   background: var(--surface);
@@ -4104,8 +3495,6 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) aside.bg-sidebar:not([data-sidebar-peek-drawer]) {
   background: transparent;
 }
-/* Fixed attachment uses the same viewport coordinates as the canvas. The
-   footer masks scrolled messages without introducing a differently tinted slab. */
 html[data-wallpaper-active='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
   position: relative;
   isolation: isolate;
@@ -4122,12 +3511,9 @@ html[data-wallpaper-active='true']:where(:not([data-wallpaper-motion='dynamic'])
   background-repeat: no-repeat;
   background-attachment: fixed;
 }
-/* Paint the static crop even at scrollTop 0 so the compositor never has to
-   wait for the scroll event before it can cover content moving under the bar. */
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugin-detail-top-bar {
   transition-property: none;
 }
-/* Moving media and the desktop cannot use a static viewport crop. */
 html[data-wallpaper-active='true']:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .plugin-detail-scroll-mask,
 html[data-desktop-background='true'] .plugin-detail-scroll-mask {
   background-image: none;
@@ -4138,24 +3524,6 @@ html[data-wallpaper-active='true'] .wallpaper-composer-fade {
   mask-image: linear-gradient(transparent, currentColor);
 }
 
-/* In-page raised surfaces tint artwork or the native desktop with their own token instead of
-   covering it. CINDY themes only: their text is translucent ink, so the
-   contrast floor below holds; other built-in themes use fixed text colors
-   calibrated against solid surfaces and keep them. Scoped to page containers, so portaled popovers, menus and
-   dialogs keep their readable surfaces; in-page floating roles, surfaces
-   positioned over other content (absolute / fixed / sticky), and floating
-   containers opted out via [data-wallpaper-opaque='true'] (used when outer
-   positioning and inner animated surface must live on separate elements — we
-   cannot exclude all `.absolute *` descendants because the composer's bottom
-   overlay is itself `.absolute`) stay opaque too.
-   Higher wallpaper visibility raises the opacity to the contrast floor set by
-   useWallpaperBackground. Fill only: backdrop-filter would become the
-   containing block for the composer's fixed palettes. Keeps base-utility
-   specificity, so hover and state variants still win. Each token needs a fill
-   line and an entry in the target list. Left out on purpose: tokens that are
-   already translucent (selected-row ink tints), and any surface holding
-   syntax-highlighted code (code blocks, diffs), whose fixed palette needs a
-   solid surface. */
 html:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
   --wallpaper-glass-opacity: max(72%, var(--app-wallpaper-glass-floor, 0%));
 }
@@ -4198,13 +3566,6 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 )) {
   background-color: color-mix(in srgb, var(--wallpaper-glass-fill) var(--wallpaper-glass-opacity), transparent);
 }
-/* A sticky header filled with its card's token (one of the fills above) would sit on
-   the glass card as an opaque slab. While the card is glass the header stays clear
-   until it sticks over scrolled content, then takes its opaque fill back, as sticky
-   surfaces do. Elsewhere it keeps its own fill unchanged.
-   @supports gates the whole rule: browsers without scroll-state queries (the Host
-   browser client ships this renderer) would apply the transparency but ignore the
-   stuck query, so scrolled rows would show through; there it stays opaque. */
 @supports (container-type: scroll-state) {
   html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) .wallpaper-sticky-header {
     container-type: scroll-state;
@@ -4224,10 +3585,6 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
   }
 }
 
-/* Keep the decoded old canvas above the new one and fade only its opacity.
-   Fixed composer and plugin header copies follow the same transition, preserving the crop and
-   theme veil across the entire window without fading text or controls.
-   Zero-specificity mode guards let local positioning and reduced motion win. */
 html[data-wallpaper-transition='true'] body::after,
 html[data-wallpaper-transition='true']:where(:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) :is(.wallpaper-composer-zone, .wallpaper-composer-fade)::before,
 html[data-wallpaper-transition='true']:where([data-wallpaper-active='true']:not([data-wallpaper-motion='dynamic']):not([data-wallpaper-blur='true'])) .plugin-detail-top-bar::before {
@@ -4263,12 +3620,6 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
   }
 }
 
-/* Blend wallpaper frames into an opaque theme surface before composing with the UI.
-   A separate translucent veil over a hardware video overlay changes brightness
-   when P3 content switches Windows HDR output to scRGB. Keep visibility on the
-   media itself; the wrapper opacity is reserved for loading/exit crossfades.
-   The crossfade uses the same tier and curve as the still-image fade above
-   (DESIGN.md §14.4, maintainer ruling D-11, 2026-11-11). */
 .app-wallpaper-video {
   position: fixed;
   inset: 0;
@@ -4283,8 +3634,6 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
   object-fit: cover;
   opacity: calc(100% - var(--app-wallpaper-veil));
 }
-/* Fade the message layer itself, so the moving scene remains continuous behind
-   the composer. Repainting a static copy there would create a visible seam. */
 html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .wallpaper-message-viewport [data-scroll-container] {
   mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
 }
@@ -4292,9 +3641,6 @@ html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) :is(.wa
   background: transparent;
 }
 
-/* Opt-in media-only blur. Overscan by three radii before clipping to avoid
-   sampling transparent edges. Static and moving canvases share the same crop;
-   zero blur leaves the original compositor path entirely unchanged. */
 html[data-wallpaper-blur='true'] body::before,
 html[data-wallpaper-blur='true'] body::after {
   inset: calc(-3 * var(--app-wallpaper-blur));
@@ -4312,7 +3658,6 @@ html[data-wallpaper-blur='true'] .app-wallpaper-video :is(video, canvas) {
   filter: blur(var(--app-wallpaper-blur));
 }
 
-/* No wallpaper: tint the desktop beneath the main area. */
 html[data-desktop-background='true'] body {
   isolation: isolate;
   background: transparent;
@@ -4325,8 +3670,6 @@ html[data-desktop-background='true'] body::before {
   pointer-events: none;
   background: color-mix(in srgb, var(--surface) var(--desktop-background-veil), transparent);
 }
-/* CINDY's sidebar paints its own tint (below), so the shared veil starts at its
-   visible edge instead of stacking a second coat beneath it. */
 html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-desktop-background='true'] body::before {
   left: var(--sidebar-visible-width, 0px);
 }
@@ -4337,19 +3680,10 @@ html[data-desktop-background='true'] .wallpaper-message-viewport [data-scroll-co
   mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
 }
 
-/* With artwork, the docked sidebar shares the canvas veil and blur in the main
-   area's color; only its 1px divider separates it (user decision, 2026-11-10). */
 html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-wallpaper-active='true']
   aside.bg-sidebar:not([data-sidebar-peek-drawer]) > .sidebar-frost {
   background: transparent;
 }
-/* On the desktop, the docked sidebar has the main area's hue and transparency,
-   one step deeper: the same veil on the aside, a fixed shade on its frost layer
-   above it (user decision, 2026-11-11).
-   On macOS a colorless system blur beneath it adds a fixed frost over the
-   adjustable window blur; Windows shares the whole-window backdrop. */
-/* Derived from existing roles, so no literal colour: the ink black of the light
-   text role, and the sidebar's own near-black coat in dark. */
 html[data-theme='cindy-light'] { --sidebar-desktop-shade: rgb(from var(--text-primary) r g b / 0.04); }
 html[data-theme='cindy-dark'] { --sidebar-desktop-shade: rgb(from var(--surface-translucent-sidebar) r g b / 0.1); }
 html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-desktop-background='true']
@@ -4360,11 +3694,6 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-desktop-back
   aside.bg-sidebar:not([data-sidebar-peek-drawer]) > .sidebar-frost {
   background: var(--sidebar-desktop-shade);
 }
-/* The peek drawer covers app content, and CSS backdrop blur does not render in
-   the transparent window. The shared veil hides none of that content, so the
-   drawer's own surface coat must cover the text, at max(main area's veil, 90%),
-   in the main area's color (user decision, 2026-11-10). It drops the ineffective
-   blur; its divider and floating-layer elevation stay. */
 html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true'])
   aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
   background: rgb(from var(--surface) r g b /
@@ -4373,9 +3702,6 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
   -webkit-backdrop-filter: none;
 }
 
-/* 新建任务页切换工作目录自动恢复记忆模型时的一次性胶囊描边轻提示：
-   纯语义强调色实线描边（无渐变、无投影，DESIGN.md §2、§6），时长走动效 token（§14.4），
-   并在减弱动效与强制高对比度模式下正确降级。 */
 .model-selector-change-cue {
   position: absolute;
   inset: 0;
@@ -4415,8 +3741,6 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
   }
 }
 
-/* 软件渲染 / GPU 回退模式：移除 CSS backdrop-filter 并回退不透明面板底色，
-   避免 SwiftShader/CPU 光栅化与透明/浮层模糊叠加造成黑块或严重卡顿。 */
 html[data-gpu-fallback='true'] .mcp-app-fullscreen::backdrop,
 html[data-gpu-fallback='true'] .modal-scrim,
 html[data-gpu-fallback='true'] [data-menu-surface],

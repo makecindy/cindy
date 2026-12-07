@@ -1,6 +1,3 @@
-//! Elevated Windows instances cannot receive Electron's sandboxed WM_COPYDATA
-//! from a normal browser launch. This pipe carries only bounded deep-link
-//! envelopes to main; it is not a command/process/file broker.
 use napi::{
     threadsafe_function::{
         ErrorStrategy, ThreadSafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
@@ -66,7 +63,6 @@ fn owned(handle: HANDLE) -> io::Result<Handle> {
     }
 }
 fn failure(error: impl std::fmt::Display) -> napi::Error {
-    // Never attach the request body (which can contain credentials) to errors.
     napi::Error::from_reason(format!("Windows deep-link transport: {error}"))
 }
 fn wide(value: &str) -> Vec<u16> {
@@ -184,8 +180,6 @@ fn event() -> io::Result<Handle> {
     owned(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) })
 }
 
-// Every connection/read/write has a deadline, except idle accept, which is
-// cancelled on close. Drain cancellation before dropping OVERLAPPED storage.
 fn io_operation(
     pipe: HANDLE,
     stop: HANDLE,
@@ -272,11 +266,6 @@ fn write_all(pipe: HANDLE, stop: HANDLE, mut buffer: &[u8]) -> io::Result<()> {
 }
 fn create_pipe(name: &[u16]) -> io::Result<Handle> {
     let sid = user_sid(unsafe { GetCurrentProcess() })?;
-    // Protected ACL: only this user. Medium integrity permits a normal browser
-    // launch, but not low-integrity sandbox processes. Remote clients are denied.
-    // Elevated tokens may default to Administrators as owner. Bind ownership to
-    // our TokenUser atomically so ordinary clients can verify this object without
-    // querying Electron's protected elevated process token.
     create_pipe_with_security(name, &format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NW;;;ME)"))
 }
 fn create_pipe_with_security(name: &[u16], sddl: &str) -> io::Result<Handle> {
@@ -349,9 +338,6 @@ pub fn start_deep_link_server(
     if !is_process_elevated()? {
         return Err(failure("listener requires an elevated primary"));
     }
-    // Create synchronously after main acquires the Electron lock; avoid adding
-    // asynchronous setup here. The tiny lock-to-pipe startup window remains a
-    // best-effort boundary. Never steal an existing pipe.
     let pipe = create_pipe(&pipe_name(&scope).map_err(failure)?).map_err(failure)?;
     let stop = Arc::new(event().map_err(failure)?);
     let worker_stop = stop.clone();
@@ -363,7 +349,6 @@ pub fn start_deep_link_server(
     thread::Builder::new()
         .name("deep-link-handoff".into())
         .spawn(move || {
-            // Move the owned handle, not just its raw pointer (Rust disjoint capture).
             let pipe = pipe;
             loop {
                 if let Err(error) =
@@ -371,8 +356,6 @@ pub fn start_deep_link_server(
                         ConnectNamedPipe(pipe.0, overlapped)
                     })
                 {
-                    // A client can disconnect between CreateFile and accept.
-                    // That must not permanently disable links until app restart.
                     if error.raw_os_error() == Some(ERROR_NO_DATA as i32) {
                         unsafe {
                             DisconnectNamedPipe(pipe.0);
@@ -393,13 +376,9 @@ pub fn start_deep_link_server(
                     read_exact(pipe.0, worker_stop.0, &mut bytes)?;
                     let message =
                         String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-                    // ACK means queued to the owning main, not invitation accepted
-                    // or OAuth completed. Existing main validation still decides.
                     let queued = callback.call(message, ThreadsafeFunctionCallMode::NonBlocking)
                         == Status::Ok;
                     write_all(pipe.0, worker_stop.0, &[u8::from(queued)])?;
-                    // Disconnect discards unread pipe data. Wait for the client to
-                    // consume the receipt, bounded like every other client IO.
                     let mut consumed = [0u8];
                     read_exact(pipe.0, worker_stop.0, &mut consumed)
                 })();
@@ -448,11 +427,6 @@ fn verified_peer(pipe: HANDLE, server: bool) -> io::Result<u32> {
             1,
         )
     } == CSTR_EQUAL;
-    // Electron can deny TOKEN_QUERY from a normal process to its elevated main.
-    // Server identity uses the connected pipe's explicit owner, together with
-    // the kernel PID/session/image below. start_deep_link_server only creates a
-    // listener when elevated, and always assigns its own TokenUser as owner.
-    // The elevated receiver can still check the client's actual process token.
     let peer_user = if server {
         pipe_owner_sid(pipe)?
     } else {
@@ -478,8 +452,6 @@ pub fn send_deep_link(scope: String, message: String) -> napi::Result<bool> {
         return Ok(false);
     }
     let name = pipe_name(&scope).map_err(failure)?;
-    // No impersonation privilege is lent to a possible pipe squatter. Verify
-    // owner user/session/image before transmitting any invitation or API key.
     let started = Instant::now();
     let pipe = loop {
         match owned(unsafe {
@@ -507,8 +479,6 @@ pub fn send_deep_link(scope: String, message: String) -> napi::Result<bool> {
         }
     };
     let pid = verified_peer(pipe.0, true).map_err(failure)?;
-    // The protocol-launch process owns the browser's foreground permission.
-    // Pass it to the already-running instance instead of forcibly stealing focus.
     unsafe {
         AllowSetForegroundWindow(pid);
     }
@@ -526,10 +496,6 @@ pub fn send_deep_link(scope: String, message: String) -> napi::Result<bool> {
 mod tests {
     use super::*;
 
-    // Integration tier: real kernel pipe ownership, not a mock of the checker.
-    // Regression: replacing protected-token queries must still reject an owner
-    // mismatch even when its DACL allows connection and its PID/image match.
-    // Existing Node/Electron transport tests only create legitimate listeners.
     #[test]
     #[ignore = "requires an elevated Windows integration shell; run --include-ignored"]
     fn connected_server_requires_current_user_owner() {

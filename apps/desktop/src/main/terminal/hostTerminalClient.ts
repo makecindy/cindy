@@ -18,7 +18,6 @@ function sameOwner(left: OwnerStamp, right: OwnerStamp): boolean {
   return left.dataOwnerId === right.dataOwnerId && left.ownerGeneration === right.ownerGeneration;
 }
 
-/** Client-mode terminal bridge. The Host owns the PTY and this process only forwards commands. */
 export function registerHostTerminalClient(input: {
   client: HostClient;
   ipcMain: RawIpc;
@@ -119,8 +118,6 @@ export function registerHostTerminalClient(input: {
     forward(channel: 'terminal:data' | 'terminal:exit', payload: unknown, owner: unknown) {
       if (!payload || typeof payload !== 'object') return;
       const id = Reflect.get(payload, 'id');
-      // Output emitted during the Host read can arrive before its response.
-      // The restoring renderer queues those frames until it knows the generation.
       const requested = pending.get(id);
       const attachment = requested?.reattach ? requested : attached.get(id);
       if (!attachment || !owner || typeof owner !== 'object'
@@ -150,7 +147,6 @@ export function registerHostTerminalLifecycle(input: {
         && Number.isSafeInteger(value.owner.ownerGeneration) && value.owner.ownerGeneration >= 0
         && Number.isSafeInteger(value.before) && value.before > 0) return value;
     } catch {
-      // A malformed legacy marker cannot authorize a shutdown.
     }
     return null;
   };
@@ -165,7 +161,6 @@ export function registerHostTerminalLifecycle(input: {
       ) as { complete?: unknown } | null;
       if (result?.complete === true) fs.rmSync(marker, { force: true });
     } catch {
-      // Keep the receipt for another connection.
     } finally {
       clearTimeout(timer);
     }

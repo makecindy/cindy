@@ -130,19 +130,8 @@ export interface SendOptions {
 }
 
 export interface CreateSessionOptions {
-  /** New hosts may persist ordinary dialogues without waiting for Agent startup. */
   deferRuntimeStart?: boolean;
-  /**
-   * 'acp' = 插件引擎(Desktop docs/plans/acp-plugin-bridge.md)：必须同时带 `acp-plugin:` providerId，
-   * 且不带远程字段；只用于从 listPluginEngines 读到的引擎(旧电脑没有该 channel，手机不会发出)。
-   */
   agentKind: "claude-code" | "codex" | "pi" | "acp";
-  /**
-   * 控制端预生成的 sessionId(新建会话乐观管线用):被控端 readCreateSessionOpts
-   * 自手机远控首版(2026-06-21)起透传 body.id,maker-core createSession 对
-   * provided id 幂等(active 复用 / storage 命中跳过 insert)——乐观会话行、路由、
-   * 订阅从一开始就用最终 id,无需 rekey。省略 = 被控端生成。
-   */
   id?: string;
   workingDir?: string;
   model: string;
@@ -151,18 +140,12 @@ export interface CreateSessionOptions {
   fastMode?: boolean | 'ultrafast';
   workspaceKind?: "project" | "dialogue";
   extraDirs?: string[];
-  /**
-   * 显式选中的供应商(来源)id。仅当用户在模型下拉里选了非默认来源时带上;
-   * 被控端据此把 sessions.provider_id 落库,使新会话首个请求即按该来源路由。
-   * 省略 = NULL = 跟随被控端默认路由(对齐桌面 deviceLinkCreateArgs)。
-   */
   providerId?: string;
   [key: string]: unknown;
 }
 
 export interface CreateSessionResult {
   sessionId: string;
-  /** Authoritative task from deferred creation; older hosts omit it. */
   session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
@@ -172,11 +155,6 @@ export interface CreateSessionResult {
 
 export type MobileAgentKind = "claude-code" | "codex" | "pi";
 
-/**
- * 订阅家族 → 被控端余量快照 channel。ChatGPT 走 Codex 自有控制面
- * (getCodexRateLimits / getAccountUsage),其余家族各有一个只读快照 channel。
- * 以 NativeSubscriptionAuth 为键:新增订阅家族时这里漏接会直接编译失败。
- */
 export type SubscriptionUsageKind = Exclude<NativeSubscriptionAuth, "codex">;
 export const SUBSCRIPTION_USAGE_CHANNELS = {
   claude: "maker:usage:claude-subscription",
@@ -197,7 +175,6 @@ export interface MobileDesktopCommandListResult {
   commands?: MobileSlashCommand[];
 }
 
-/** learn:start 请求(形状对齐被控端 learn-host 的 LearnStartRequest 校验)。 */
 export interface MobileLearnStartRequest {
   input: string;
   sourceKind: "freetext" | "session" | "hub";
@@ -230,7 +207,6 @@ export interface MessageListOptions {
   limit?: number;
   before?: string;
   beforeTs?: number;
-  /** 只拉该 host 行之后的新消息；旧被控端会忽略未知可选字段并退化为最新页。 */
   after?: string;
 }
 
@@ -244,7 +220,6 @@ export interface RemoteDirectoryEntry {
   path: string;
 }
 
-/** Windows 被控端的盘符(fs:list-dir 可选回传);path 为 host-native 根路径,直接用于导航。 */
 export interface RemoteDirectoryDrive {
   name: string;
   path: string;
@@ -255,9 +230,7 @@ export interface RemoteDirectoryListResult {
   resolvedPath: string;
   entries: RemoteDirectoryEntry[];
   parent: string | null;
-  /** 仅 Windows 新版被控端回传;旧被控端缺省时不显示盘符切换。 */
   drives?: RemoteDirectoryDrive[];
-  /** 仅 Windows:盘符枚举仍在后台进行,控制端应再拉一次当前目录。旧端忽略。 */
   drivesPending?: boolean;
 }
 
@@ -271,28 +244,20 @@ export interface RemoteTextFilePreviewResult {
   error?: string;
   reason?: "oversize" | "not_found" | "forbidden" | "read_failed";
   data?: string;
-  /** Only returned when the caller opts into the existing file transfer path. */
   transferRequired?: boolean;
   size: number;
   limitMb?: number;
 }
 
-/* ---- file-browser:remote-op(完整文件浏览通道)响应形状 ----
- * 与被控端 apps/desktop/src/main/file-browser/device-op.ts 逐字段一致;
- * listDir 返回裸 entries 数组,归一化交给 maker-shared 的
- * normalizeRemoteOpDirEntries(跨版本被控端防御)。 */
-
 export interface FileBrowserCapsResult {
   ok: boolean;
   gzip?: boolean;
   completeDirectoryListing?: boolean;
-  /** 老被控端对未知 op 返回 {ok:false,message:'unknown op: caps'}。 */
   message?: string;
 }
 
 export interface FileBrowserReadFileData {
   relPath: string;
-  /** contentEncoding 为 'gzip' 时是 gzip+base64,需用 pako 解压。 */
   content: string;
   size: number;
   mtimeMs: number;
@@ -387,21 +352,14 @@ export type MobileActiveSessionSnapshotResult = MobileActiveSessionSnapshot[] | 
   sessions: MobileActiveSessionSnapshot[];
 };
 
-/** 被控端视角的模型单价(USD / 百万 token,同桌面 useModelPricing 形状)。 */
 export interface MobileModelPrice {
   inputUsdPerMtok: number;
   outputUsdPerMtok: number;
-  /** Gateway 折扣比例 0..1;旧被控端不下发。计费金额 = 原价 × (1 - costDiscount)。 */
   costDiscount?: number;
 }
 
 export type MobileModelPricingMap = Record<string, MobileModelPrice>;
 
-/**
- * 会话「非选中模型」effort/fast 写穿入参(隧道 maker:set-session-model-pref,形状对齐被控端
- * register.ts 的 SET_SESSION_MODEL_PREF 校验)。被控端 renderer 写真实会话记忆后经
- * maker:session-model-pref:changed push 回流刷新手机镜像。
- */
 export interface MobileSessionModelPref {
   sessionId: string;
   agent: MobileAgentKind;
@@ -411,14 +369,6 @@ export interface MobileSessionModelPref {
   fast?: boolean | 'ultrafast';
 }
 
-/**
- * 草稿「模型 effort/fast」写穿入参(隧道 maker:apply-new-maker-draft-pref,形状对齐被控端
- * APPLY_NEW_MAKER_DRAFT_PREF 校验)。
- *  - active=false:会话里非选中行双写,被控端草稿默认随之更新,使「下次在被控端 / 桌面控制端
- *    选中该模型」拿到同一份 effort/fast(providerId 必填)。
- *  - active=true:新建任务页的当前选择写回被控端新建任务默认(与桌面远程新建同一写法);
- *    markModelChoice=true 表示用户明确选了这个模型,false 只同步档位 / Fast、不打选模标记。
- */
 export type MobileNewMakerDraftPref =
   | {
       agent: MobileAgentKind;
@@ -430,69 +380,47 @@ export type MobileNewMakerDraftPref =
     }
   | {
       agent: MobileAgentKind;
-      /** '' = 跟随被控端默认来源。 */
       providerId: string;
       modelId: string;
       active: true;
       markModelChoice: boolean;
       effort?: string;
       fast?: boolean | 'ultrafast';
-      /** 显式选内置模型时一并清除本机自定义路由；null = 清除。 */
       modelGroup?: { type: 'route'; id: string } | null;
     }
   | {
       active: true;
-      /** 单独同步本机自定义路由新建默认；null = 清除当前自定义路由。 */
       modelGroup: { type: 'route'; id: string } | null;
     };
 
-/**
- * 工作端 maker:get-new-maker-defaults 回包的手机端消费子集。完整形状是被控端
- * RemoteNewMakerDefaults(含 vendor 无关的 worktreeEnabled 与 selectedModelGroup 等);
- * 旧被控端不回某字段 → undefined → 调用方按旧端降级兜底。
- */
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
-  /** 本机自定义路由新建默认（null = 新主机当前未选中；undefined = 旧主机不支持该字段）。 */
   selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
 
-/**
- * 工作端拥有的 New Maker worktree 源分支镜像。revision 由工作端按 canonical
- * baseRepo 独立递增；手机只用它做 pull / push / apply 回包的乱序收敛，不自行生成。
- */
 export interface MobileWorktreeBranchPreferenceSnapshot {
   baseRepo: string;
   sourceBranch: string;
   revision: number;
 }
 
-/** 工作端 worktree:detect-cwd 资格探测回包(形状对齐被控端 DetectCwdResp)。 */
 export interface MobileWorktreeDetectCwdResult {
   isGitRepo: boolean;
   isInsideWorktree: boolean;
   gitInstalled: boolean;
   currentBranch?: string;
-  /** git rev-parse --show-toplevel 结果(被控端绝对路径);worktree:create 的 baseRepo 用它。 */
   repoRoot?: string;
-  /**
-   * 新版 Desktop 才会返回 true。旧端可能接受 worktree:create 的未知 recoveryKey
-   * 字段却不把它写入元数据，因此省略必须在副作用前视为不支持。
-   */
   supportsRecoveryKeyDiscard?: boolean;
-  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
   supportsCheckout?: boolean;
 }
 
-/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支 + 可选远端默认分支)。 */
 export interface MobileWorktreeListBranchesResult {
   branches: string[];
   current: string;
   remoteDefaultBranch?: string;
 }
 
-/** 工作端 worktree:create 元信息(形状对齐被控端 WorktreeMeta)。 */
 export interface MobileWorktreeMeta {
   sessionId: string;
   name: string;
@@ -504,7 +432,6 @@ export interface MobileWorktreeMeta {
   recoveryKey?: string;
 }
 
-/** 工作端 worktree:create 回包(error.message 为被控端生成的可展示文案)。 */
 export type MobileWorktreeCreateResult =
   | { ok: true; meta: MobileWorktreeMeta }
   | {
@@ -519,7 +446,6 @@ export type MobileWorktreeCreateResult =
 
 export interface MobileMakerTransport {
   listComposerPlugins(workingDir?: string): Promise<ComposerPlugin[]>;
-  /** 在被控端生成当前任务完成后的输入框推荐提示词。 */
   predictNextPrompt(request: {
     sessionId: string;
     agentKind: MobileAgentKind | "acp";
@@ -529,30 +455,11 @@ export interface MobileMakerTransport {
   }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
-  /**
-   * 被控端 runtime 已注册的 agent 集合(maker:list-available-agents,在 REMOTE_INVOKE_ALLOWLIST 内)。
-   * 新建会话入口据此过滤:Pi 二进制缺失时被控端 agent map 无 pi,但模型目录仍投影 Pi,不过滤
-   * 会让用户建出最终 requireAgent 报 not-registered 的会话(codex review P2)。
-   */
   listAvailableAgents(): Promise<MobileAgentKind[]>;
-  /**
-   * 被控电脑上插件提供的执行引擎。旧电脑没有该 channel 时返回空列表；临时读取失败交给目录保留上一份结果。
-   */
   listPluginEngines(): Promise<MobilePluginEngine[]>;
-  /**
-   * `sessionId`: the controlled computer's own task; an engine with several accounts reports that
-   * task's account (2026-11-23). Older computers ignore it and report the engine's original login.
-   */
   getPluginEngineUsage(key: string, sessionId?: string): Promise<GhostHarnessUsage | null>;
-  /** 请被控电脑的引擎插件重新上报模型(那台按插件冷却)；不回结果，失败忽略。 */
   refreshPluginEngines(): Promise<void>;
-  /**
-   * 被控电脑的模型组配置(model-groups.md §6.3)。旧电脑没有该 channel 时返回 null(不显示模型组)。
-   * 新电脑传 `{ includeSourceRoutes: true }` 以同时取回供应商合并路由与展开路由；旧电脑忽略该参数。
-   * 内容按不可信数据交给调用方解析。
-   */
   listModelGroups(): Promise<unknown | null>;
-  /** 请被控电脑按它的模式选来源；返回那台的选路结果(按不可信数据解析)。 */
   resolveModelGroup(request: {
     existingSession?: true;
     selection: { type: 'route'; id: string };
@@ -568,13 +475,9 @@ export interface MobileMakerTransport {
     taskEffortLevel?: string;
     deferSelection?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
   }): Promise<unknown>;
-  /** 解除该任务的智能路由持续托管绑定(保留当前模型)；旧电脑没有该 channel 时返回 { unbound: false }。 */
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
-  /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
-  /** 任务出错时向被控电脑询问同一路由内的下一个可用来源；旧电脑返回 null。 */
   getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
-  /** 请被控电脑在任务里写模型组那一行说明(远程不能裸写消息)。 */
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
   navigateSessionTree(
@@ -582,10 +485,6 @@ export interface MobileMakerTransport {
     entryId: string,
     options?: { summarize?: boolean; customInstructions?: string },
   ): Promise<{ tree: unknown; draftText?: string; cancelled?: boolean } | null>;
-  /**
-   * 列被控端的供应商(来源)结构,用于 provider-aware 模型下拉(隧道 maker:provider:list)。
-   * modelVisibilityOverrides = 被控端「模型显示/隐藏」override 快照(旧被控端不回传)。
-   */
   listProviders(retainedModel?: ProviderPickerModel): Promise<{
     deferredProviderIds?: string[];
     providers: ProviderView[];
@@ -593,10 +492,6 @@ export interface MobileMakerTransport {
     modelVisibilityOverrides?: Record<string, boolean>;
   }>;
   getSession(sessionId: string): Promise<RemoteSession>;
-  /**
-   * 输入框开始打字时请被控端提前启动该任务的 Agent。尽力而为：旧被控端返回
-   * CHANNEL_NOT_ALLOWED，调用方忽略即可。
-   */
   prewarmSession(sessionId: string, createOpts: unknown): Promise<unknown>;
   createSideChat(sessionId: string, childId?: string): Promise<RemoteSession>;
   listSideChats(sessionId: string): Promise<Array<{ id: string }>>;
@@ -607,21 +502,8 @@ export interface MobileMakerTransport {
     sessionId: string,
     patch: SessionMetaPatch,
   ): Promise<RemoteSession>;
-  /**
-   * error-tail「忽略」:被控端把该 role='error' 行的 content merge dismissed:true
-   * 持久化(不丢原字段),重连/历史重拉后 banner 不复活。老被控端无此 channel →
-   * CHANNEL_NOT_ALLOWED,调用方吞掉降级为本视图内存隐藏。
-   */
   dismissErrorMessage(sessionId: string, clientId: string): Promise<void>;
-  /**
-   * interrupted「忽略」:被控端写 ended 时间戳,双时间戳判定跨重启不再命中。
-   * 老被控端无此 channel → 调用方吞掉降级(本视图内存 acked)。
-   */
   ackInterruptedTurn(sessionId: string): Promise<void>;
-  /**
-   * 自动起名:被控端读该会话最新对话素材重新生成标题(与桌面重命名 Magic 按钮同一
-   * handler)。只生成不落库,持久化仍走 patchSessionMeta;失败/无素材时 title 为 null。
-   */
   regenerateSessionTitle(sessionId: string): Promise<{ title: string | null }>;
   listMessages(
     sessionId: string,
@@ -657,24 +539,14 @@ export interface MobileMakerTransport {
     sendOpts?: SendOptions,
   ): Promise<{ accepted: true } | { accepted: false; reason?: string }>;
   listActiveSessions(): Promise<MobileActiveSessionSnapshotResult>;
-  /**
-   * 切模型。可选第 3 参 providerId = 同时切来源(被控端按其路由 + 持久化 provider_id)。
-   * 不传 providerId = 老 2 参语义,不动会话当前来源选择。
-   */
   setModel(
     sessionId: string,
     model: string,
     providerId?: string,
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
   ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
-  /**
-   * 登记跨 Agent 切换意图；真正切换在下一条消息发送时由 desktop main 执行。
-   * 可选 options.agentDeviceId(远程 Agent)同时换 Agent 所在电脑:null = 改回被控电脑本机
-   * 运行;只在显式传入时作为第 7 个 wire 参数发送,缺省 = 位置不变(旧被控端忽略多余参数)。
-   */
   switchSessionAgent(
     sessionId: string,
-    /** 'acp' = 换到插件引擎，providerId 必须是该引擎的 acp-plugin: 标识(只限本机普通任务)。 */
     targetAgentKind: MobileAgentKind | "acp",
     model: string,
     providerId: string | null,
@@ -682,24 +554,15 @@ export interface MobileMakerTransport {
     fastMode?: boolean | 'ultrafast',
     options?: { agentDeviceId?: string | null },
   ): Promise<MobileSessionAgentSwitchResult>;
-  /** 读取 desktop main 的权威 pending intent，用于重连 / 重进页面恢复。 */
   getSessionAgentSwitchIntent(
     sessionId: string,
   ): Promise<MobileSessionAgentSwitchIntent | null>;
   setEffort(sessionId: string, effort: string, options?: { taskChoice?: true }): Promise<void>;
   setPermissionMode(sessionId: string, mode: string): Promise<void>;
-  /** 计划模式一级开关(#494 新协议,capabilities.planMode.supported 时可用);
-   *  被控端武装 live 会话并持久化 planModeEnabled,一次性消耗后经 sessions:patched 回流。 */
   setPlanMode(sessionId: string, enabled: boolean): Promise<void>;
   setFastMode(sessionId: string, enabled: boolean | 'ultrafast'): Promise<void>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<void>;
-  /** 被控端视角的模型单价表(只读;老被控端 CHANNEL_NOT_ALLOWED → 调用方隐藏价格)。 */
   getModelPricing(): Promise<MobileModelPricingMap | null>;
-  /**
-   * 被控端账号级限额/用量快照(只读):codex → RateLimitSnapshot(窗口构成以上游
-   * 接口返回为准,shape 见 maker-shared summarizeAccountRateLimits),claude-code →
-   * 网关配额。老被控端 CHANNEL_NOT_ALLOWED → 调用方隐藏限额区块。
-   */
   getAccountUsage(
     agentKind: MobileAgentKind,
     providerId?: string,
@@ -708,54 +571,31 @@ export interface MobileMakerTransport {
     sessionId: string,
     options?: { includeBreakdown?: boolean; clientId?: string },
   ): Promise<{ totalValueMoney?: unknown; totalValueAmounts?: unknown[]; totalValueUsd?: number; costBreakdown?: unknown }>;
-  /** Codex app-server authoritative windows plus banked reset credits and a bound reset offer. */
   getCodexRateLimits(providerId?: string): Promise<MobileCodexRateLimitsResult>;
   setCodexResetAutoUse(patch: Partial<CodexResetAutoUseSettings> | null, accountKey: string, providerId?: string): Promise<MobileCodexRateLimitsResult>;
-  /**
-   * 被控端订阅账号余量快照(只读,cached-first;Claude 5h/周/分模型窗口、SuperGrok 周用量)。
-   * 默认账号不传 providerId;独立账号的回包必须回显同一 providerId,否则按旧被控端处理。
-   * 老被控端 CHANNEL_NOT_ALLOWED → 调用方保留「暂未获取」提示。
-   */
   getSubscriptionUsage(
     kind: SubscriptionUsageKind,
     providerId?: string,
   ): Promise<unknown>;
-  /** cc 默认路由会话在被控端 proxy 观察到的生效计费路由('gateway' | 'subscription' | null)。 */
   getClaudeSessionRoute(sessionId: string): Promise<unknown>;
-  /** Consume the desktop-issued offer; retries must pass the same idempotency key. */
   resetCodexRateLimits(
     idempotencyKey: string,
     providerId?: string,
   ): Promise<MobileCodexRateLimitResetResult>;
-  /** 网关 API key presence-only 探测(只回 boolean;老被控端 → 调用方按 unknown 处理)。 */
   getApiKeyPresent(): Promise<{ present: boolean }>;
-  /** 会话「非选中模型」effort/fast 写穿(老被控端 → 调用方吞掉降级)。 */
   setSessionModelPref(pref: MobileSessionModelPref): Promise<void>;
-  /** 草稿「模型 effort/fast」写穿(active 恒 false;老被控端 → 调用方吞掉降级)。 */
   applyNewMakerDraftPref(pref: MobileNewMakerDraftPref): Promise<void>;
-  /** 工作端 New Maker 草稿默认值镜像(只读;手机当前只消费 worktreeEnabled)。 */
   getNewMakerDefaults(
     agentKind: MobileAgentKind,
   ): Promise<MobileNewMakerDefaults>;
-  /** 「新建会话默认启用 worktree」写穿工作端(老被控端 → 调用方吞掉降级)。 */
   applyNewMakerWorktreePref(worktreeEnabled: boolean): Promise<void>;
-  /** 读取工作端某 canonical repo 的 New Maker worktree 源分支；未选择过返回 null。 */
   getNewMakerWorktreeBranchPref(
     baseRepo: string,
   ): Promise<MobileWorktreeBranchPreferenceSnapshot | null>;
-  /**
-   * 把源分支选择写穿工作端；回包是工作端接受后的权威 snapshot。
-   * 与 worktree checkbox 使用独立 channel，选择分支不会改动开关偏好。
-   */
   applyNewMakerWorktreeBranchPref(
     baseRepo: string,
     sourceBranch: string,
   ): Promise<MobileWorktreeBranchPreferenceSnapshot>;
-  /**
-   * worktree 两步建会话的工作端通道(git/fs 全在被控端执行):detect-cwd 做资格探测,
-   * suggest-name 生成名字,create 以预生成 sessionId 建 worktree 拿路径(第二步再以该
-   * 路径调 createSession)。老被控端 CHANNEL_NOT_ALLOWED → 调用方按「不可用」降级。
-   */
   worktree: {
     detectCwd(cwd: string): Promise<MobileWorktreeDetectCwdResult>;
     listBranches(baseRepo: string): Promise<MobileWorktreeListBranchesResult>;
@@ -767,18 +607,11 @@ export interface MobileMakerTransport {
       sourceBranch: string;
       recoveryKey: string;
     }): Promise<MobileWorktreeCreateResult>;
-    /**
-     * 两步创建的第二步确定失败、用户放弃返回编辑时，补偿回收尚未被 session 认领的
-     * 精确 worktree。create 回包前恢复时可改用预先持久化的 recoveryKey；被控端会再次
-     * 校验登记匹配、dirty 与 live ownership。
-     */
     discardPrecreated(
       input:
         | { sessionId: string; path: string; recoveryKey?: never }
         | { sessionId: string; recoveryKey: string; path?: never },
     ): Promise<{ discarded: true; branchDeleted?: boolean }>;
-    /** New hosts seal the creation id before discarding; never fall back to
-     * discardPrecreated once a session-create request may have been sent. */
     cancelPrecreated?(
       input:
         | { sessionId: string; path: string; recoveryKey?: never }
@@ -794,12 +627,7 @@ export interface MobileMakerTransport {
     agentKind: MobileAgentKind,
     opts?: { sessionId?: string },
   ): Promise<MobileAgentCommandListResult>;
-  /** 被控端 desktop 自有 slash 命令清单(palette 展示;移动端只放行可执行子集)。 */
   listDesktopCommands(): Promise<MobileDesktopCommandListResult>;
-  /**
-   * 触发被控端 learn-host 蒸馏(/learn):全流程(证据收集/staging/技能落盘)都在
-   * 被控端执行,这里只拿 runId;评审 UI 暂只有桌面端,移动端以系统卡提示去桌面评审。
-   */
   learnStart(req: MobileLearnStartRequest): Promise<{ runId: string }>;
   listAgentSkills(
     agentKind: MobileAgentKind | "acp",
@@ -819,10 +647,6 @@ export interface MobileMakerTransport {
   recordVoiceDictionaryLearning(
     input: MobileVoiceDictionaryLearningRequest,
   ): Promise<MobileVoiceDictionaryLearningResult>;
-  /**
-   * 拉取被控桌面的语音词典只读快照。老被控端不识别该 channel 会回
-   * CHANNEL_NOT_ALLOWED,调用方据此静默回退到「无词典」,不打断语音输入。
-   */
   getVoiceDictionary(): Promise<MobileVoiceDictionarySnapshotResult>;
   getPendingInteractions(sessionId: string): Promise<PendingInteraction[]>;
   resolveInteraction(
@@ -847,7 +671,6 @@ export interface MobileMakerTransport {
   rewindCommit(
     sessionId: string,
     clientId: string,
-    /** requireLatestUser:编辑最后一条消息专用,被控端权威核对目标仍是最新用户消息。 */
     opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean; confirmedBatchClientIds?: readonly string[] },
   ): Promise<RemoteSession>;
   deleteMessage(
@@ -855,14 +678,8 @@ export interface MobileMakerTransport {
     clientId: string,
   ): Promise<{ sessionId: string; clientId: string; clientIds?: string[] }>;
   closeSession(sessionId: string): Promise<void>;
-  /**
-   * Orca 协同编排:Lead / Worker / team 真身在被控端,这里只是隧道封装(与桌面控制端
-   * makerTransport 的 remoteMakerApi / remoteOrcaWorkflows 同一组 channel 与参数形状)。
-   * 写操作(enable / create / archive / disable)一律不自动重试:超时不代表被控端没执行。
-   */
   orca: {
     listExecutionDevices(): Promise<unknown>;
-    /** 被控端协同插件开关(项目级 / 对话用户级);结果形状见 readOrcaCollabPolicy。 */
     getCollabPolicy(workingDir: string | undefined, workspaceKind: 'project' | 'dialogue'): Promise<unknown>;
     enable(leadSessionId: string, options: MobileOrcaEnableOptions): Promise<MobileOrcaEnableResult>;
     disable(leadSessionId: string): Promise<unknown>;
@@ -882,26 +699,14 @@ export interface MobileMakerTransport {
     archiveWorker(leadSessionId: string, workerId: string): Promise<unknown>;
     updateWorker(input: MobileOrcaUpdateWorkerInput): Promise<unknown>;
     getCollaborationSettings(): Promise<unknown>;
-    /**
-     * 创建 Worker 的角色清单与每个角色记的任务、权限、模型：只存在任务所在的电脑上，手机不留副本。
-     * 旧电脑没有这两个通道(CHANNEL_NOT_ALLOWED)，调用方按「只有内置角色、不记忆」处理。
-     */
     getWorkerRoles(): Promise<unknown>;
     applyWorkerRoles(mutation: OrcaWorkerRolesMutation): Promise<unknown>;
     workerPermissionPreference(request?: { kind: 'reset'; confirmedFullAccess: boolean }): Promise<unknown>;
   };
-  /**
-   * 会话未读已读回执:手机端真实展示会话内容后,清掉被控端该会话的未读态
-   * (灵动岛 / Dock 角标 / 桌面侧栏红绿点)。被控端清完会经 sessions relay 推回
-   * attention=false,手机端列表绿/红点随之收敛。intent 语义与桌面一致:
-   * 'explicit' = 内容真实展示(可清 error 未读);'passive' = 导航类被动信号。
-   * 老被控端无此 channel → CHANNEL_NOT_ALLOWED,调用方吞掉降级。
-   */
   clearSessionAttention(
     sessionId: string,
     intent: "explicit" | "passive",
   ): Promise<void>;
-  /** 目标模式:goal 状态机在被控端 GoalController 执行,这里只是隧道封装(路 A)。 */
   goal: {
     set(input: {
       sessionId: string;
@@ -946,8 +751,6 @@ export interface MobileMakerTransport {
   projectAutomation: {
     removeSchedule(input: { workingDir: string; id: string }): Promise<unknown>;
   };
-  /** 手动压缩会话上下文(pi 原生 compact,capability-aware 的 maker:compact-session;
-   *  input.compact 是 Claude Code 专用的 maker:input:compact,两者不混)。 */
   compactSession(
     sessionId: string,
     instructions?: string,
@@ -980,7 +783,6 @@ export interface MobileMakerTransport {
       opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
     ): Promise<InputProjection>;
     clearError(sessionId: string): Promise<InputProjection>;
-    /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
     remove(sessionId: string, clientId: string): Promise<InputProjection>;
     mutateUnsent(sessionId: string, mutation: UnsentInputMutation): Promise<InputProjection>;
@@ -993,7 +795,6 @@ export interface MobileMakerTransport {
       workingDir?: string,
       sessionRefDevices?: Readonly<Record<string, string>>,
     ): Promise<InputProjection>;
-    /** 整条内容替换(文本+附件),排队消息复用 composer 编辑的保存入口;老桌面端无此通道会抛 CHANNEL_NOT_ALLOWED。 */
     updateContent(
       sessionId: string,
       clientId: string,
@@ -1026,7 +827,6 @@ export interface MobileMakerTransport {
       options?: { allowFileTransfer?: boolean; signal?: AbortSignal; ssh?: RemoteMediaSshContext | null },
     ): Promise<RemoteTextFilePreviewResult>;
   };
-  /** 完整文件浏览(workdir 相对路径语义,被控端 file-browser:remote-op 聚合通道)。 */
   fileBrowser: {
     cacheScope: string;
     readBytes(
@@ -1037,12 +837,10 @@ export interface MobileMakerTransport {
       options?: {
         stream?: boolean;
         retainBackground?: MobileRemoteMediaFetchOptions['retainBackground'];
-        /** Upload progress while the computer stages the file in cloud storage. */
         onProgress?: (uploaded: number, total: number) => void;
       },
     ): Promise<MobileRemoteMediaFetchResult>;
     caps(workdir: string): Promise<FileBrowserCapsResult>;
-    /** 返回裸 entries(unknown),消费方用 normalizeRemoteOpDirEntries 归一化。 */
     listDir(
       workdir: string,
       relPath: string,
@@ -1061,7 +859,6 @@ export interface MobileMakerTransport {
       workdir: string,
       cap?: number,
     ): Promise<FileBrowserListAllFilesResult>;
-    /** ripgrep 内容搜索(被控端 searchCollect,一次性收集,上限被控端封顶 500)。 */
     searchCollect(
       workdir: string,
       query: string,
@@ -1082,7 +879,6 @@ export interface MobileMakerTransport {
   };
 }
 
-/** `maker:session:enable-orca` 的 options(与桌面 preload maker.enableOrca 同形状)。 */
 export interface MobileOrcaEnableOptions {
   modelGroup?: string;
   workerAgent: OrcaWorkerAgentKind | "acp";
@@ -1096,9 +892,7 @@ export interface MobileOrcaEnableOptions {
   executionDeviceId?: string;
   workingDir?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
-  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
   followsWorkerPermissionDefault?: true;
-  /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
 
@@ -1109,7 +903,6 @@ export interface MobileOrcaEnableResult {
   dispatched?: boolean;
 }
 
-/** `maker:worker:create` 的 body(与桌面 useOrcaWorkerSelection 提交同形状)。 */
 export interface MobileOrcaCreateWorkerInput {
   modelGroup?: string;
   leadSessionId: string;
@@ -1121,12 +914,10 @@ export interface MobileOrcaCreateWorkerInput {
   fast?: boolean | 'ultrafast';
   providerId?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
-  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
   followsWorkerPermissionDefault?: true;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
-  /** Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
 
@@ -1137,7 +928,6 @@ export interface MobileOrcaCreateWorkerResult {
   softLimitExceeded?: boolean;
 }
 
-/** `maker:worker:update` 的 body：只传实际改过的字段，避免覆盖 Lead 期间做的修改。 */
 export interface MobileOrcaUpdateWorkerInput {
   leadSessionId: string;
   workerId: string;
@@ -1225,7 +1015,6 @@ export function createMobileMakerTransport({
   };
   const expandPluginItem = async (item: QueuedRemoteMessage): Promise<QueuedRemoteMessage> => {
     const text = await expandPluginText(item.text, item.workingDir);
-    // Expand only agent-bound text; retain the original queue/history echo.
     return text === item.text ? item : { ...item, text };
   };
   const fileOp = async <T>(args: Record<string, unknown>): Promise<T> => {
@@ -1254,7 +1043,6 @@ export function createMobileMakerTransport({
         {
           url,
           prepareOnly,
-          // Older shared hosts use a closed request-field allowlist.
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
           ...(thumbnail ? { thumbnail: true } : {}),
@@ -1276,7 +1064,6 @@ export function createMobileMakerTransport({
         return local ?? null;
       } };
     };
-    // Chat thumbnails are high-volume and already covered by the list; trace full-file reads only.
     const trace = opts?.thumbnail ? 0 : nextFileTrace();
     const stage = <T>(
       name: string,
@@ -1382,9 +1169,7 @@ export function createMobileMakerTransport({
                 )
               : Promise.resolve(null),
           fallback: () => {
-            try { opts?.onProgress?.(0, 0); } catch { /* Observer only; upload bytes are unavailable. */ }
-            // Workdir export jobs are same-account only. Shared media fetch
-            // rechecks task access and stages bytes in the shared-task scope.
+            try { opts?.onProgress?.(0, 0); } catch { }
             return stage("upload", !isSharedTaskPeer(deviceId) && fallback ? fallback : () => fetch(false), describeResult);
           },
         }),
@@ -1418,7 +1203,6 @@ export function createMobileMakerTransport({
       call<unknown>("model-groups:get", [{ includeSourceRoutes: true }])
         .catch((error: unknown) => {
           const reason = formatRemoteError(error).replace(/^\[IPC_ERROR\]\s*/, '').trim();
-          // A local transport or shared-scope refusal doesn't prove the computer lacks model groups.
           if (/^\[UNSUPPORTED_CAPABILITY\](?:\s|$)/.test(reason)
             || /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\] channel 'model-groups:get' not allowed remotely$/.test(reason)
             || reason === "[NOT_FOUND] no local IPC handler for channel 'model-groups:get'") return null;
@@ -1458,8 +1242,6 @@ export function createMobileMakerTransport({
     },
     refreshPluginEngines: () =>
       call<unknown>("maker:refresh-plugin-engines", []).then(() => undefined, () => undefined),
-    // Pi 原生分支树通过 device-link 复用桌面端 runtime；移动会话页只在当前会话
-    // 确认为 Pi 时展示入口，并在渲染前校验返回的树形状。
     getSessionTree: (sessionId) => call("maker:get-session-tree", [sessionId]),
     navigateSessionTree: (sessionId, entryId, options) =>
       call("maker:navigate-session-tree", [sessionId, entryId, options]),
@@ -1482,7 +1264,6 @@ export function createMobileMakerTransport({
     listMessages: (sessionId, opts) =>
       call("local-db:messages:list", [sessionId, opts]),
     readHistoryView: (sessionId, before) =>
-      // workLines: the Host projects running single-line activities and may send work patches.
       call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }]),
     readWorkDetails: (sessionId, ref, after) =>
       call("local-db:messages:work-details", [sessionId, ref, { after }]),
@@ -1607,7 +1388,6 @@ export function createMobileMakerTransport({
       return result;
     },
     getSubscriptionUsage: async (kind, providerId) => {
-      // 默认账号不带参数,兼容只认默认账号的老被控端。
       const scoped =
         providerId && providerId !== NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS[kind];
       const result = await call<unknown>(
@@ -1677,9 +1457,6 @@ export function createMobileMakerTransport({
       call("maker:list-agent-skills", [agentKind, opts]),
     scanAtResources: (agentKind, opts) =>
       call("maker:scan-at-resources", [agentKind, opts]),
-    // skipCache:上次拿到的 ossKey 已悬空(对象被删)时,强制被控端绕过上传去重缓存重传。
-    // thumbnail:聊天列表只要缩略图,被控端缩到 1024px webp inline 回包(老被控端
-    // 不识别该字段,回落原图 ossKey,消费方两种回包都兼容)。
     fetchRemoteMedia: fetchMedia,
     transcribeVoice: (input) =>
       call(DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL, [input]),
@@ -1847,7 +1624,6 @@ export function createMobileMakerTransport({
       ) => {
         const text = await expandPluginText(newText, workingDir);
         if (!isCurrent()) throw new Error('Message update superseded');
-        // Legacy text edits also replace the persisted draft and history.
         if (text !== newText) {
           throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] Plugin edits require update-content'), { code: 'CHANNEL_NOT_ALLOWED' });
         }

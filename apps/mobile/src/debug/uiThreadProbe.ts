@@ -1,14 +1,3 @@
-/**
- * Tells a hung native main thread apart from a busy JS thread, which `js stall` cannot.
- *
- * A ping is stamped when it leaves JS and again when the UI runtime runs it, so the lag excludes
- * the time JS takes to read the reply. A force quit during a hang would never deliver the reply,
- * so a ping still outstanding is reported by the JS tick and flushed before that can happen.
- *
- * "Unanswered" is deliberately not "unresponsive": the reply is delivered by a JS callback, so a
- * JS thread busy for seconds leaves the ping outstanding even though the UI thread ran it at once.
- * The report therefore says only that no reply arrived; read it with `loopLag` to tell the two apart.
- */
 export const UI_THREAD_STALL_MS = 500;
 export const UI_THREAD_UNANSWERED_MS = 3_000;
 
@@ -24,7 +13,6 @@ export function createUiThreadProbe(options: {
   let pendingSince: number | null = null;
   let reported = false;
   return {
-    /** Sends at most one ping at a time. Call only while the app is active. */
     sample(): void {
       if (pendingSince !== null) {
         const pendingMs = now() - pendingSince;
@@ -47,7 +35,6 @@ export function createUiThreadProbe(options: {
         pendingSince = null;
       }
     },
-    /** The main thread is expected to be idle or suspended outside the foreground. */
     reset(): void {
       pendingSince = null;
       reported = false;

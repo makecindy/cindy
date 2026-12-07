@@ -1,8 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { reconcileDeliveredNotifications } from '../notifications/notificationReconciliation';
 
-// Unit regression: cleanup must target the captured notification identity, not its
-// conversation. Existing push tests cover routing/registration, not asynchronous retirement.
 const old = '11111111-1111-4111-8111-111111111111';
 const later = '22222222-2222-4222-8222-222222222222';
 const notice = (id: string, recipientId = 'account') => ({ request: { identifier: id,

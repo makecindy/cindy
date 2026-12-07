@@ -4,8 +4,6 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { PI_CACHE_RECOVERY_SOURCE } from '../cache-recovery-source.js';
 
-// Unit: real generated provider wrapper, not a duplicate classifier. Protects
-// opaque-400 recovery, one input budget, final hook comparison and TTL storage.
 const model = { provider: 'fixture', id: 'wire', api: 'openai-completions', baseUrl: 'http://127.0.0.1/v1' };
 const routeKey = 'a'.repeat(64);
 const key = JSON.stringify(['connection', 'wire', routeKey]);
@@ -13,7 +11,6 @@ const body = { model: 'wire', messages: [{ role: 'user', content: 'OK' }], promp
 const failure = (text = '400: {"error":{"message":"opaque refusal","param":null,"type":"invalid_request_error"}}') => ({
   type: 'error', error: { role: 'assistant', content: [], stopReason: 'error', errorMessage: text, usage: { output: 0 } },
 });
-// #9785: the gateway identifies the rejected field in its message, leaving param empty.
 const emptyParamRejection = 'fixture API error (400): ' + JSON.stringify({
   message: 'Validation: Unsupported parameter(s): `prompt_cache_retention`',
   type: 'invalid_request_error', param: '', code: 'invalid_request_error',
@@ -55,7 +52,6 @@ function fixture(legacy = false) {
     process: { pid: 123, uptime: () => 1, kill(pid: number) {
       if (deadPids.has(pid)) throw Object.assign(new Error('dead'), { code: 'ESRCH' });
     }, env: { PI_CODING_AGENT_DIR: '/agent', CINDY_PI_CACHE_COMPAT_FILE: '/compat.json' } },
-    // The in-memory filesystem uses POSIX keys on every host, including Windows.
     ...fs, path: path.posix, createHash, randomUUID, Buffer, setTimeout, clearTimeout, Date: { now: () => now }, homedir: () => '/home/fixture',
   });
   if (!legacy) api.ownRegistry(modernRegistry);
@@ -94,9 +90,6 @@ function fixture(legacy = false) {
 }
 
 describe('Pi native cache recovery', () => {
-  // #14305, unit: the generated production wrapper must recover only a confirmed
-  // pre-model mixed-strict rejection. Cache-only fixtures never exercised tools.
-  // Minimal input: one strict function and one dynamic non-strict function.
   const strictModel = { ...model, compat: { supportsStrictMode: true } };
   const strictBody: typeof body & { tools: Array<{ type: string; function: {
     name: string; strict: boolean; parameters: { type: string; additionalProperties?: boolean };
@@ -119,8 +112,6 @@ describe('Pi native cache recovery', () => {
       return { ...tool, function: definition };
     }) };
     expect(h.sent[1]).toEqual(normalized);
-    // A tool continuation and the next input use only this process's confirmed
-    // route; neither needs a second rejection or a persistent capability edit.
     await h.request([success], {}, undefined, strictModel, strictBody);
     h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
     expect(h.sent.slice(1)).toEqual([normalized, normalized, normalized]);
@@ -135,7 +126,6 @@ describe('Pi native cache recovery', () => {
       const selected = variant === 'absent' ? model : variant === 'disabled'
         ? { ...model, compat: { supportsStrictMode: false } } : strictModel;
       const payload = { ...strictBody };
-      // No optional cache fields: unrelated 400s cannot start a cache contrast.
       delete (payload as any).prompt_cache_key; delete (payload as any).prompt_cache_retention;
       if (variant === 'uniform') payload.tools = strictBody.tools.map(tool => ({ ...tool,
         function: { ...tool.function, strict: true } }));
@@ -157,8 +147,6 @@ describe('Pi native cache recovery', () => {
     expect(h.sent.at(-1)).toEqual(strictBody);
   });
 
-  // #14305: cache trials already survive native retries; strict trials must
-  // retain only the proven request projection after 400 -> 502, not learn early.
   it('retains strict omission through a native retry and learns only its successful completion', async () => {
     const h = fixture(); h.fresh();
     const transient = failure('502: temporary gateway failure');
@@ -208,7 +196,7 @@ describe('Pi native cache recovery', () => {
 
   it('composes learned cache and strict contrasts without restoring rejected fields', async () => {
     const h = fixture(); h.fresh();
-    await h.request(); // Learn the existing cache contrast first.
+    await h.request();
     h.fresh();
     await h.request([strictFailure, strictFailure, strictFailure, success], {}, undefined, strictModel, strictBody);
     expect(h.sent).toHaveLength(4);
@@ -296,8 +284,6 @@ describe('Pi native cache recovery', () => {
     h.fresh();
     const record = { supportsLongCacheRetention: false, learnedAt: 1000000000,
       expiresAt: 1086400000, evidence: 'opaque' };
-    // Another session can learn after the last RPC input. Native continuation
-    // has no new RPC input event, but its real user message starts a new input.
     h.files.set('/compat.json', JSON.stringify({ routes: { [key]: record } }));
     h.startUser();
     const ctx = { model: selected, modelRegistry: { getProvider: vi.fn() } };
@@ -306,7 +292,6 @@ describe('Pi native cache recovery', () => {
     expect((await hook?.({ payload }, ctx)) ?? payload).toEqual({ model: 'wire', messages: body.messages, service_tier: 'priority' });
     expect(ctx.modelRegistry.getProvider).not.toHaveBeenCalled();
     expect(payload).toHaveProperty('prompt_cache_key', 'cache');
-    // A newly loaded bridge reads the same durable record, not process memory.
     const restarted = fixture(true);
     restarted.files.set('/agent/pi-cache-compatibility.json', JSON.stringify(rules));
     restarted.files.set('/compat.json', h.files.get('/compat.json')!);
@@ -317,7 +302,6 @@ describe('Pi native cache recovery', () => {
     restarted.api.ownRegistry(modernRegistry);
     expect(await recovered({ payload }, { ...ctx, modelRegistry: modernRegistry })).toBeUndefined();
     restarted.clock(1086400001);
-    // Expiry cannot change a tool continuation in the already-started input.
     restarted.handlers.get('tool_execution_start')!();
     expect(await recovered({ payload }, ctx)).not.toHaveProperty('prompt_cache_key');
     restarted.startUser();
@@ -358,15 +342,13 @@ describe('Pi native cache recovery', () => {
     const h = fixture(); h.fresh();
     expect(await h.request([failure(), failure()])).toEqual([expect.objectContaining({ error: expect.objectContaining({ cindyCacheRecoveryHandled: true }) })]);
     expect(h.sent).toHaveLength(2); expect(h.record()).toBeUndefined();
-    await h.request([failure()]); // Native retry in the same input cannot refresh the budget.
+    await h.request([failure()]);
     expect(h.sent).toHaveLength(3);
     expect(h.sent[2]).not.toHaveProperty('prompt_cache_key');
     h.fresh(); await h.request([success]);
     expect(h.sent[3]).toHaveProperty('prompt_cache_key');
   });
 
-  // PR #7561 P1: input queuing is not execution; Pi emits user message_start
-  // (without agent_start) when followUp actually begins. Unit production wrapper.
   it('arms one budget only when a queued user input actually starts', async () => {
     const h = fixture(); h.fresh();
     await h.request([failure()], {}, () => {
@@ -397,7 +379,6 @@ describe('Pi native cache recovery', () => {
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]).toHaveProperty('prompt_cache_key');
     expect(h.record()).toBeUndefined();
-    // A later independently consumed followUp still owns its budget.
     h.startUser(false, true);
     await h.request([failure(), failure(), success]);
     expect(h.sent).toHaveLength(3);
@@ -442,7 +423,6 @@ describe('Pi native cache recovery', () => {
       const key = createHash('sha256').update(JSON.stringify(message)).digest('hex');
       const query = vi.fn(async () => JSON.stringify({ key, followUp: !direct }));
       h.handlers.get('message_start')!({ message }, { mode, modelRegistry: modernRegistry, ui: { input: query } });
-      // Pi's message_end replacement mutates the same message object in place.
       Object.assign(message, { content: [{ type: 'text', text: 'extension replacement' }], timestamp: 456 });
       await h.request([failure(), success]);
       if (direct) expect(query).not.toHaveBeenCalled();
@@ -487,8 +467,6 @@ describe('Pi native cache recovery', () => {
     expect(h.record()).toBeUndefined();
   });
 
-  // PR #7561 P1: freeze learned state across tool calls, including the case
-  // where the TTL passes after input start but before the first provider call.
   it('freezes learned cache removal until the next real user input', async () => {
     const h = fixture();
     h.files.set('/compat.json', JSON.stringify({ routes: { [key]: { supportsLongCacheRetention: false,

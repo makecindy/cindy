@@ -134,7 +134,6 @@ const stateChannels = {
   feishu: 'feishuBot:get-state',
 } satisfies Record<Provider, string>;
 
-/** Coalesce the provider's invalidations while a single authoritative read is in flight. */
 export function createClientImStatusRelay(
   read: ReturnType<typeof createClientImControl>,
   readOwner: () => Owner | null,
@@ -196,7 +195,6 @@ export function configureClientImControl(next: typeof control): void {
   control = next;
 }
 
-/** Keep both native and remote settings registrations on the same authority. */
 export function routePersonalImCall<T>(channel: string, local: (payload: unknown) => T) {
   const prefix = channel.split(':', 1)[0];
   const provider = prefix?.endsWith('Bot') ? prefix.slice(0, -3) : null;

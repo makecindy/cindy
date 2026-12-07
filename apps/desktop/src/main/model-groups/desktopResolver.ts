@@ -1,7 +1,3 @@
-/**
- * 智能路由运行时的桌面装配(architecture-invariants §2 & §5)：
- * 所有依赖顶层静态导入，所有端口调用期转发；纯 Node 核心逻辑在 runtimeCore.ts。
- */
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
@@ -67,17 +63,11 @@ import {
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
-/** 选路时让额度总览保持采集这么久；面板没开时它平时不采集。 */
 const QUOTA_LEASE_MS = 5 * 60_000;
-/** 显式「试一下」最多等这么久取新鲜快照。 */
 const QUOTA_WAIT_MS = MODEL_GROUP_REMOTE_WAIT_MS;
-/** 正式选路冷启动（完全无缓存）最多等这么久，不让发消息白等 2 秒。 */
 const QUOTA_COLD_WAIT_MS = 400;
-/** 已有这么新的额度快照时直接 0ms 返回，后台静默刷新（Stale-While-Revalidate）。 */
 const QUOTA_STALE_OK_MS = 5 * 60_000;
-/** switchOffer / 试一下检查跨电脑候选时，远端配额缓存超过此时间则刷新一次，避免按 10 分钟前的旧读数推荐已用完的电脑。 */
 const QUOTA_REMOTE_SWITCH_MAX_AGE_MS = 60_000;
-/** switchOffer / 试一下时本机缓存超过此时间则轻刷一次本地内存快照（不重查 SQLite/余额/远端），避免沿用几分钟前的旧读数。 */
 const QUOTA_LOCAL_SWITCH_MAX_AGE_MS = 5_000;
 const INNER_GROUP_TTL_MS = 60_000;
 const innerGroups = new Map<string, { at: number; value: Promise<ModelGroupInnerQuota | null> }>();
@@ -150,9 +140,6 @@ function evaluatePoolQuota(
       typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
       typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
     );
-    // The remote ACP account status is derived from account-wide cooling and windows
-    // without models (including legacy Antigravity pool labels). Re-evaluate those
-    // details for this model; an unexplained limited status remains authoritative.
     const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
       || account.windows.some(window => window.models === undefined && window.usedPercent >= 100
         && (source.agentKind === 'acp' || window.kind !== 'scoped'));
@@ -233,7 +220,6 @@ function readPoolQuota(
 
   if (source.agentDeviceId) {
     if (matchedPool) return evaluatePoolQuota(matchedPool.accounts, source, now, true);
-    // Compatibility fallback when a test supplies raw pooled MenubarSubscriptionInputs without `routing`.
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(
         (item): item is MenubarSubscriptionInput =>
@@ -256,7 +242,6 @@ function readPoolQuota(
     return null;
   }
 
-  // Local unflattened pool (single-account pool or manual custom route without accountId).
   if (source.agentKind === 'acp') {
     const live = listPluginEnginePoolSources?.(source.providerId, source.model) ?? null;
     if (live !== null) {
@@ -344,12 +329,9 @@ async function quotaWindows(options?: {
   const remoteStale = maxRemoteAgeMs !== undefined && overview.isRemoteStale?.(maxRemoteAgeMs) === true;
   let build = existing;
   if (options?.passive) {
-    // A task's balance is supplemental. Its scoped account reads may update it,
-    // but this path must not wake the global collection for every visible task.
   } else if (options?.cached) {
     if (!existing || existing.stale || age >= QUOTA_STALE_OK_MS) void overview.fresh(0);
   } else if (existing && !existing.stale && age < (maxBuildAgeMs ?? QUOTA_STALE_OK_MS) && !options?.dryRun && !remoteStale) {
-    // 近期已有新鲜快照：0ms 直接用，后台异步刷新供下次使用，消灭选路卡顿。
     void overview.fresh(0);
   } else {
     const freshOptions = maxRemoteAgeMs !== undefined || maxBuildAgeMs !== undefined
@@ -366,7 +348,6 @@ async function quotaWindows(options?: {
   const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
   for (const source of sources) {
-    // The authorized console display account may not own the model API key.
     if (source.kind !== 'subscription' || isDisplayOnlyQuota(source.family) || (source.device && source.lastSeenAtMs != null)) continue;
     const windows = toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
@@ -391,8 +372,6 @@ async function quotaWindows(options?: {
       if (windows.length > 0) byProvider.set(key, [...(byProvider.get(key) ?? []), ...windows]);
     } else if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
   }
-  // Local pool accounts also populate directly from routing.pools (covers deduplicated accounts)
-  // and fall back to synchronous cached subscription usage when quota-overview is cold.
   for (const pool of build?.routing?.pools ?? []) {
     if (pool.deviceId) continue;
     for (const account of pool.accounts) {
@@ -420,7 +399,6 @@ async function quotaWindows(options?: {
   return byProvider;
 }
 
-/** 取本进程的任务活动和已缓存的执行位置，不为选路查库或询问对端。 */
 function runningSessions(): ModelGroupRunningSession[] {
   const activities = getAgentIslandService()?.getSessionActivitySnapshots() ?? [];
   if (activities.length === 0) return [];
@@ -560,8 +538,6 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
         .catch(() => null);
       const entryRecord = { at: Date.now(), value };
       innerGroups.set(key, entryRecord);
-      // Do not pin unavailable/null inner-group results for 60s: concurrent calls share
-      // the in-flight probe, then evict once settled so provider recovery is seen immediately.
       void value.then((resolved) => {
         if ((!resolved || resolved.limited) && innerGroups.get(key) === entryRecord) {
           innerGroups.delete(key);
@@ -587,7 +563,6 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
 
 let sshCodexProvidersReader: ((hostId: string) => Promise<ProviderView[]>) | null = null;
 
-/** 由 bootstrap-electron 注入 SSH Codex 供应商查询，避免 desktopResolver 反向静态依赖 maker-host/index.ts。 */
 export function registerDesktopSshCodexProvidersReader(
   reader: ((hostId: string) => Promise<ProviderView[]>) | null,
 ): void {
@@ -624,7 +599,6 @@ function ensurePluginEnginesSubscription(): void {
   });
 }
 
-/** A provider's effective group switch and exact model must both be open. */
 export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: string): boolean {
   return isRemoteProviderInvocationAllowed(providerId)
     && (model === undefined || remoteModelAccess.allows(providerId, model));
@@ -638,10 +612,6 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   localAccounts: (views, pluginEngines) => readLocalAccounts(views, pluginEngines),
   warmLocalAccounts: (views, pluginEngines) => warmLocalAccounts(views, pluginEngines),
-  // For a flat member, the individual account health is checked by localAccount.
-  // For an unqualified local candidate (single-account pool, manual custom-route pool, or standalone key),
-  // check structural pool availability here; cooling and quota exhaustion flow through readPoolQuota as `limited`
-  // (so switchOffer skips them while resolve() preserves `why: 'limited'` and `soonest` wait-and-auto-resume).
   localCandidateAvailable: (view, agent, model) => {
     if (readProviderGroup(view.id)) return true;
     if (isSubscriptionProvider(view.id) || view.subscriptionPool || view.subscriptionAccountPool) {
@@ -697,7 +667,6 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   now: () => Date.now(),
 });
 
-// The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
 registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
   waitRemote: false,
   ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),

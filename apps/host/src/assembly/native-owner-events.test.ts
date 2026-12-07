@@ -1,13 +1,3 @@
-/*
- * Production entries: createHostNativeOwnerEvents, the requiresNativeOwnerEvent main.ts hands the
- * event stream (server.mjs), composed from each manifest family's nativeOwnerPushChannels, and the
- * IM binding family built from the context ports (batch5e1b-im-binding-reads.test.ts drives them).
- * Coverage gap: the predicate was one hand-chained `||` in main.ts serverDeps; nothing failed when a
- * family's private push channel was dropped from it or claimed twice.
- * Minimal failures: a family's declaration dropped from the composition, a second claim silently
- * accepted, or an event of another type admitted.
- * Tier: runner, in-process.
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -18,7 +8,6 @@ import { createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.ts
 
 const GITHUB_CONNECTED = 'git-context:github-connected';
 
-// The main.ts predicate before the move (d69c4767abfb), written out: GitHub connected or IM binding changed.
 const before = (event: HostAssemblyEvent) => (event.type === 'plugin_push' && event.channel === GITHUB_CONNECTED)
   || (event.type === 'plugin_push' && event.channel === IM_BINDING_CHANGED);
 
@@ -49,7 +38,6 @@ test('a push channel declared by two families, or an empty declaration, stops st
   assert.throws(() => createHostNativeOwnerEvents([twice]), /declared native-owner twice \(im-bindings, im-bindings\)/);
   const empty = { ...im, nativeOwnerPushChannels: [] } as unknown as HostFamilyAssembly;
   assert.throws(() => createHostNativeOwnerEvents([empty]), /im-bindings declares no native owner push channel/);
-  // A family declaring none keeps its pushes visible as before.
   const plain: HostFamilyAssembly = { family: 'bot-im-settings', resultFields: {}, bind: () => ({}) };
   assert.equal(createHostNativeOwnerEvents([plain])({ type: 'plugin_push', channel: IM_BINDING_CHANGED }), false);
 });

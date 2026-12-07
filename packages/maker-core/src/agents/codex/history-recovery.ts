@@ -1,4 +1,3 @@
-/** Indexed native history belongs to Codex. The host can rebuild from Cindy's transcript. */
 export class CodexHistoryRecoveryRequiredError extends Error {
   readonly code = 'CODEX_HISTORY_RECOVERY_REQUIRED';
 
@@ -25,7 +24,6 @@ function matchesThreadHistoryProjectionMismatch(message: string): boolean {
   return false;
 }
 
-/** Explicit native handoff requests and broken history qualify; raw auth, transport and cancellation do not. */
 export function isCodexHistoryRecoveryRequired(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   if ('code' in error && error.code === 'CODEX_HISTORY_RECOVERY_REQUIRED')

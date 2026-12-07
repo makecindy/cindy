@@ -1,10 +1,3 @@
-/**
- * 草稿默认模型的可用性校准。
- *
- * 回归的是「全新用户首屏就撞墙」：种子默认模型写死在产品默认里（cc → Opus），与本机
- * 连了哪些来源无关；可连来源不提供那个 id 时，Send 直接禁用、只能弹「当前模型没有已
- * 连接的来源」。校准只作用于**没被显式选过**的默认值。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -25,10 +18,6 @@ import {
   type DraftModelCalibrationInput,
 } from '../lib/draftModelCalibration';
 
-/**
- * 两个只取 model id 的薄壳 —— 校准现在同时给出 (模型, 来源)，而绝大多数用例只关心挑中了
- * 哪个模型。来源那一维由本文件末尾的「校准结果要带上供应商」一组用例直接断言原函数。
- */
 const pickId = (
   ...args: Parameters<typeof pickConnectedModelForAgent>
 ): string | null => pickConnectedModelForAgent(...args)?.model ?? null;
@@ -54,7 +43,6 @@ function provider(
   id: string,
   connected: boolean,
   models: Record<string, CatalogModel[]>,
-  /** 供应商准入类型；'subscription' 参与「优先订阅」排序（见 providersByPreference）。 */
   access: 'subscription' | 'managed' | 'api' = 'managed',
 ): ProviderView {
   const agents = Object.keys(models);
@@ -64,7 +52,6 @@ function provider(
     source: 'builtin',
     agents,
     models,
-    // Provider availability now requires an enabled runtime, not only an entry in `agents`.
     routing: Object.fromEntries(
       agents.map((agent) => [
         agent,
@@ -83,7 +70,6 @@ const gatewayWithoutOpus = provider('xd', true, {
 const disconnectedAnthropic = provider('anthropic', false, {
   'claude-code': [model('claude-opus-4-8')],
 });
-/** 已连接但零模型 —— 正是动态发现失败的 anthropic 的形态。 */
 const connectedButEmpty = provider('anthropic', true, { 'claude-code': [] });
 
 describe('pickConnectedModelForAgent', () => {
@@ -108,7 +94,6 @@ describe('pickConnectedModelForAgent', () => {
     expect(
       pickId([connectedButEmpty], 'claude-code', 'claude-opus-4-8'),
     ).toBeNull();
-    // 同时存在一个真有模型的来源时,挑那个。
     expect(
       pickId(
         [connectedButEmpty, gatewayWithoutOpus],
@@ -131,15 +116,11 @@ describe('pickConnectedModelForAgent', () => {
         model('claude-sonnet-5'),
       ],
     });
-    // preferredModelId 本身就是非聊天模型 → 不接受,落到第一个聊天模型
     expect(pickId([withNonChat], 'claude-code', 'gpt-image-2')).toBe('claude-sonnet-5');
-    // 首个可用模型兜底同样跳过非聊天模型
     expect(pickId([withNonChat], 'claude-code', 'claude-opus-4-8')).toBe('claude-sonnet-5');
   });
 
   it('用户自定义供应商显式配置的模型不被 id 启发式误杀(2026-07 review 第 25 轮)', () => {
-    // flux-image-x 的 id 撞上 /image/ 启发式,但它来自 source:'user' 的自定义供应商且
-    // group 是未知的 custom:*,isAgentSelectableModel 有意放行 —— 校准不得把它当能力模型跳过。
     const userProvider = {
       ...provider('custom-p', true, {
         'claude-code': [model('flux-image-x', { group: 'custom:custom-p' })],
@@ -151,7 +132,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('取该供应商模型里排序第一个,而不是清单里排前面的那个', () => {
-    // 产品定稿：「可用的里面选第一个」= 目录排序第一，不是数组顺序第一。
     const gateway = provider('xd', true, {
       'claude-code': [
         model('claude-haiku-4-5', { sortOrder: 9 }),
@@ -165,8 +145,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('供应商优先订阅的 —— 网关折扣路由排得再靠前也不当默认', () => {
-    // 折扣路由（codex/ 前缀）在目录里 sortOrder 比官方原版小。拍平所有模型排序会让默认
-    // 落到它：那要网关已连接才可用，计费也走网关而不是用户已经付过钱的订阅额度。
     const subscription = provider(
       'openai',
       true,
@@ -196,7 +174,6 @@ describe('pickConnectedModelForAgent', () => {
       'subscription',
     );
 
-    // 目录序 anthropic → openai，两家都是订阅 → 取 anthropic。
     expect(
       pickId([anthropic, openai], 'claude-code', 'claude-opus-4-8'),
     ).toBe('claude-opus-5');
@@ -212,8 +189,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('默认收起的模型不当默认 —— 用户在清单里看不到它', () => {
-    // 这正是旧代码写死 gpt-5.5 / gpt-5.4 的实际后果：两个值不一致，且都是目录里
-    // defaultEnabled:false 的条目，于是种子默认模型压根不在选择器里。
     const gateway = provider('xd', true, {
       codex: [
         model('gpt-5.4', { sortOrder: 1, defaultEnabled: false }),
@@ -234,7 +209,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('默认模型可用时,排序与订阅优先都不得抢走它', () => {
-    // 第 1 步的优先级不能被择优逻辑破坏 —— 否则首屏会莫名换模型。
     const gateway = provider('xd', true, {
       'claude-code': [
         model('claude-opus-4-8', { sortOrder: 2 }),
@@ -250,7 +224,6 @@ describe('pickConnectedModelForAgent', () => {
     const models = [model('b', { sortOrder: 9 }), model('a', { sortOrder: 0 })];
     const gateway = provider('xd', true, { codex: models });
     pickId([gateway], 'codex', 'nonexistent');
-    // 展示层依赖 ProviderView 里的原始顺序，原地 sort 会把选择器的分组顺序搅乱。
     expect(models.map((m) => m.id)).toEqual(['b', 'a']);
   });
 });
@@ -289,7 +262,6 @@ describe('pickConnectedModelForAgent — newSessionDefault 标记优先（步骤
         ],
       }),
     ];
-    // 种子是可用的 opus-5，但目录/服务端把 deepseek 标为新对话默认 → 落到 deepseek。
     expect(pickId(providers, 'claude-code', 'claude-opus-5')).toBe('deepseek');
   });
 
@@ -477,14 +449,11 @@ describe('calibrateDraftModel', () => {
   });
 
   it('候选来源由调用方先过滤 —— SSH 草稿不该被推荐仅本地可桥接的来源', () => {
-    // 调用方(NewMakerDraftRoute)按 filterChatBridgedCodexProviders 先剔除 chat-bridged
-    // codex 来源;校准只在剩下的候选里挑,不会把远端根本路由不出去的模型选成默认。
     const localOnlyBridge = provider('chatgpt', true, {
       codex: [model('gpt-5.5-bridge')],
     });
     const routableEverywhere = provider('xd', true, { codex: [model('gpt-5.5')] });
 
-    // 未过滤(本地草稿):bridge 来源可用。
     expect(
       calibratedId({
         providers: [localOnlyBridge, routableEverywhere],
@@ -495,7 +464,6 @@ describe('calibrateDraftModel', () => {
       }),
     ).toBe('gpt-5.5-bridge');
 
-    // 已过滤(SSH 草稿):只会落到远端也能路由的来源。
     expect(
       calibratedId({
         providers: [routableEverywhere],
@@ -508,9 +476,6 @@ describe('calibrateDraftModel', () => {
   });
 
   it('候选须由调用方逐模型预过滤 —— 供应商级过滤盖不住同一供应商里的混合清单', () => {
-    // 同一个已连接供应商里既有订阅直连模型(远端 bridge 不可达)又有可路由模型。
-    // 过滤放在候选构造上而不是这里:同一份候选还要喂给来源解析,只在挑模型时过滤会让
-    // 来源解析仍看见被剔除的条目,从而选中一个用户已排除掉该模型的来源。
     const models = [model('chatgpt/gpt-5.5'), model('claude-sonnet-5')];
     const input = {
       agent: 'claude-code' as const,
@@ -519,7 +484,6 @@ describe('calibrateDraftModel', () => {
       providersLoading: false,
     };
 
-    // 本地草稿:候选未剔除,取清单里的第一个。
     expect(
       calibratedId({
         ...input,
@@ -527,7 +491,6 @@ describe('calibrateDraftModel', () => {
       }),
     ).toBe('chatgpt/gpt-5.5');
 
-    // SSH 草稿:候选已剔除订阅直连,落到真正可路由的模型。
     expect(
       calibratedId({
         ...input,
@@ -554,7 +517,6 @@ describe('calibrateDraftModel', () => {
   });
 
   it('某来源的模型被剔光后整条来源不再是候选,不会被解析成生效来源', () => {
-    // 调用方会把「过滤后零模型」的来源整条丢掉;这里断言即便传进来也不会被选中。
     const emptied = provider('xd', true, { 'claude-code': [] });
     const usable = provider('anthropic', true, { 'claude-code': [model('claude-sonnet-5')] });
     expect(
@@ -570,9 +532,6 @@ describe('calibrateDraftModel', () => {
 });
 
 describe('校准结果要带上供应商', () => {
-  // 回归 PR #1076 review:只交出 model id 时,下游 nativeDefaultSourceId 对 claude-code
-  // 无条件优先 XD 网关 —— 校准好的「anthropic 订阅提供的模型」会被重新指回网关,计费落
-  // 网关而不是用户已付费的订阅额度,「订阅优先」在最后一步被推翻。
   const anthropicSub = provider(
     'anthropic',
     true,
@@ -617,10 +576,6 @@ describe('校准结果要带上供应商', () => {
   });
 
   it('存量草稿里持久化的隐藏默认模型要被校准掉,而不是因「有来源提供」就留下', () => {
-    // 回归 PR #1076 review 第三轮:存量用户的草稿存着旧代码写死的 gpt-5.4 / gpt-5.5,
-    // 而这两个 id 在目录里都是 defaultEnabled:false。modelChosenByVendor 仍为 false,
-    // 正是这套校准要迁移的那批;只判「某来源提供它」会把它们原样留下,用户继续用一个
-    // 在默认选择器里看不到的模型。
     const gateway = provider('xd', true, {
       codex: [
         model('gpt-5.4', { sortOrder: 21, defaultEnabled: false }),
@@ -641,7 +596,6 @@ describe('校准结果要带上供应商', () => {
   });
 
   it('用户真选过的模型即便默认收起也一律不动', () => {
-    // chosenByUser 在 calibrateDraftModel 里更早短路 —— 上一条的收紧不能连坐到它。
     const gateway = provider('xd', true, {
       codex: [
         model('gpt-5.4', { sortOrder: 21, defaultEnabled: false }),
@@ -920,13 +874,10 @@ describe('factory defaults survive send-time calibration', () => {
       chosenByUser: false, preferredProviderId, providersLoading: false };
     expect(calibrateDraftModel({ ...input, isModelEnabled }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
-    // Reopening the switch makes the factory recommendation eligible again.
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => true }))
       .toEqual({ model: 'gpt-6.2-sol', providerId: 'openai' });
-    // A hidden model explicitly selected by the user still wins.
     expect(calibrateDraftModel({ ...input, model: 'gpt-6.2-sol', chosenByUser: true, isModelEnabled }))
       .toEqual({ model: 'gpt-6.2-sol', providerId: null });
-    // Hiding every model must not disable the existing usable-route fallback.
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => false }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
   });
@@ -960,8 +911,6 @@ describe('模型组 Auto：服务端决定默认与来源', () => {
   const groupAuto = (marked: boolean) =>
     model('auto/group-1', marked ? { newSessionDefault: ['pi'] } : {});
 
-  // unit：旧服务端下的普通号池草稿不能被跨来源校准改成平台计费。
-  // 既有用例只覆盖组 Auto 搬迁，未覆盖没有合格组默认的普通草稿。
   const oldPoolDraft = { model: 'pool-model', providerId: 'org-pool', chosenByUser: false };
   const expectedPoolRoute = { model: 'pool-model', providerId: 'org-pool' };
   const routesForDraft = (providers: ProviderView[], draft = oldPoolDraft) => ({
@@ -1073,7 +1022,6 @@ describe('模型组 Auto：服务端决定默认与来源', () => {
   it.each(['缺少手选标记', '空手选标记'])(
     '旧版持久化草稿（%s）经过真实读取和规范化后仍保留号池',
     (snapshotKind) => {
-      // 使用账号命名空间切换触发 loadFromStorage/sanitize；同一模块只加载一次。
       const owner = `legacy-pool-${snapshotKind}`;
       const key = `xdt:newMakerDraft:v1:${encodeURIComponent(owner)}`;
       const raw = JSON.stringify({
@@ -1154,7 +1102,6 @@ describe('模型组 Auto：服务端决定默认与来源', () => {
         draft: { model: 'auto/group-1', providerId: 'org-pool', chosenByUser: false },
       }),
     ).toEqual(expected);
-    // 用户手动选的 Auto 同样按 ID 认：记住的号池已不提供它，改用当前提供它的 Cindy AI。
     expect(
       resolveNewTaskDefaultRoute({
         providers,
@@ -1228,7 +1175,6 @@ describe('模型组 Auto：服务端决定默认与来源', () => {
   });
 
   it('回归：订阅、自定义供应商、个人用户与预设 auto 的默认不变', () => {
-    // 个人用户：目录标的是 GLM，默认仍是预设 auto，来源 Cindy AI。
     const personal = provider('xd', true, {
       pi: [model('z-ai/glm-5.3-flash', { newSessionDefault: ['pi'] }), model('auto')],
     });
@@ -1236,13 +1182,11 @@ describe('模型组 Auto：服务端决定默认与来源', () => {
       model: 'auto',
       providerId: 'xd',
     });
-    // 订阅：Codex 订阅在场时 Codex 默认仍是订阅里的 Sol，不受 Pi 侧 Auto 规则影响。
     const openai = provider('openai', true, { codex: [model('gpt-6.2-sol')] }, 'subscription');
     expect(resolveNewTaskDefaultRoute({ providers: [openai, personal], agent: 'codex' })).toEqual({
       model: 'gpt-6.2-sol',
       providerId: 'openai',
     });
-    // 自定义供应商：记着的自定义来源与模型原样保留。
     const custom = pool('custom-litellm', [model('custom-model')], 'user');
     expect(
       resolveNewTaskDefaultRoute({
@@ -1346,15 +1290,6 @@ describe('resolveDraftEffectiveProviderId', () => {
   });
 });
 
-/**
- * 目标目录(远程 / 共享)上的来源与型号必须**成对**:播种来源不提供最终型号时,它就是
- * 一条路由不出去的来源 —— 发送侧(resolveDeviceLinkSubmission)会原样保留显式来源,
- * 首条消息必然失败(Codex review #9369)。
- *
- * 但只有目录能证明「不提供」才丢弃它:来源断连、目录缺失(旧被控端)都保留用户明确
- * 选定的来源 —— 静默换成另一家账号 / 计费路径比「按选定来源报不可用」更糟
- * (provider-sharing §5.3)。
- */
 describe('resolveDraftProviderForModel', () => {
   const healthySource = provider('healthy', true, { 'claude-code': [model('claude-sonnet-5')] });
   const otherSource = provider('other', true, { 'claude-code': [model('claude-opus-5-5')] });
@@ -1373,7 +1308,6 @@ describe('resolveDraftProviderForModel', () => {
     expect(
       resolveDraftProviderForModel('healthy', 'claude-opus-5-5', [healthySource, otherSource], 'claude-code'),
     ).toBeNull();
-    // 同一批来源里真正提供该型号的那家照旧可选。
     expect(
       resolveDraftProviderForModel('other', 'claude-opus-5-5', [healthySource, otherSource], 'claude-code'),
     ).toBe('other');
@@ -1397,11 +1331,9 @@ describe('resolveDraftProviderForModel', () => {
   });
 
   it('目录里查不到这个来源时保留它(旧被控端没有目录,无法证明它不提供)', () => {
-    // 目录为空(旧被控端不支持 maker:provider:list)
     expect(
       resolveDraftProviderForModel('healthy', 'claude-sonnet-5', [], 'claude-code'),
     ).toBe('healthy');
-    // 来源已从目录里消失
     expect(
       resolveDraftProviderForModel('gone', 'claude-sonnet-5', [healthySource], 'claude-code'),
     ).toBe('gone');
@@ -1417,7 +1349,6 @@ describe('filterHealthyDraftProviders', () => {
   const healthySource = provider('healthy', true, { 'claude-code': [model('claude-sonnet-5')] });
   const brokenSource = {
     ...provider('broken', true, { 'claude-code': [model('claude-haiku-4-5')] }),
-    // 清单发现失败(unauthorized / regionBlocked 这类确定性失败),但保留了上次成功的清单。
     modelDiscoveryFailure: { kind: 'unauthorized' },
   } as unknown as ProviderView;
 

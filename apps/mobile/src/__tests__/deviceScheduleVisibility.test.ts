@@ -13,8 +13,6 @@ import {
 } from '@/session/scheduleIndex';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 
-// Execute the screen's actual effect, including its guards, rather than copying
-// them into a test helper. The shared loader remains real to check cache reuse.
 const source = ts.createSourceFile('screen.tsx', readFileSync('app/devices/[deviceId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effectSource = '';
 let dependencies: string[] = [];
@@ -42,7 +40,6 @@ it.each(['blur', 'background'] as const)('reloads a cancelled first index after 
   const canStart = () => focused && foreground;
   const list = vi.fn(async () => []);
   const maker = { schedule: { list, listRuns: vi.fn(async () => []) } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
-  // sessions:list settled after leaving the screen; its subsequent scan cancels.
   await expect(loadSharedSessionScheduleIndex('device', maker, canStart)).rejects.toThrow('consumer inactive');
   const setIndex = vi.fn();
   const pending: Promise<unknown>[] = [];
@@ -65,11 +62,10 @@ it.each(['blur', 'background'] as const)('reloads a cancelled first index after 
   run(null);
   expect(list).not.toHaveBeenCalled();
   run();
-  run(); // Repeated visible triggers still share the pending scan.
+  run();
   await Promise.all(pending);
   expect(list).toHaveBeenCalledTimes(1);
   expect(setIndex).toHaveBeenCalledWith(new Map());
-  // Further visits reuse the same success cache rather than scanning again.
   run();
   await Promise.all(pending);
   expect(list).toHaveBeenCalledTimes(1);

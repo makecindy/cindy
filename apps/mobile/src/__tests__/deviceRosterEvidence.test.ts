@@ -3,8 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Execute the production adapter: a second copy of these ordering checks would
-// not catch a stale REST response being wired to the live presence handler.
 const source = ts.createSourceFile('context.tsx', readFileSync(resolve(process.cwd(), 'src/device-link/DeviceLinkContext.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function fixture() {
   let expression: ts.Expression | undefined;

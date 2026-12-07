@@ -1,6 +1,5 @@
 import type { CreateSessionOptions, Maker, Session, UserMessage } from '@cindy/maker-core';
 
-/** The desktop's existing task pipeline owns visible records and event persistence. */
 export interface LocalAgentVisibleSessionHost {
   open(options: CreateSessionOptions): Promise<Session>;
   persistInput(
@@ -13,13 +12,8 @@ export interface LocalAgentVisibleSessionHost {
   close(sessionId: string, session: Session): Promise<void>;
 }
 
-// IPC registration outlives account changes and uses a dynamic Maker facade.
-// Each runtime instead binds the concrete Maker and owner present at its open.
 let createHost: ((maker: Maker) => LocalAgentVisibleSessionHost) | undefined;
 
-// Ownership is attached to the external runtime, not its self-reported app id.
-// Keep failed closes registered: a subsequent Cindy input must retry the handoff,
-// never reuse a partially closed external Session or resume its native history.
 const externalRuntimes = new Map<string, (sendLockHeld: boolean) => Promise<void>>();
 
 export function hasLocalAgentVisibleRuntime(sessionId: string): boolean {
@@ -36,7 +30,6 @@ export function registerLocalAgentVisibleRuntime(
   };
 }
 
-/** Called before Cindy input/control, including callers holding an explicit send lease. */
 export async function takeOverLocalAgentVisibleSession(
   sessionId: string,
   sendLockHeld = false,

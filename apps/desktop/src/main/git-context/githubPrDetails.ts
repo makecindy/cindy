@@ -26,7 +26,6 @@ const FIELDS = {
   threads: `id isResolved isOutdated path line startLine diffSide resolvedBy { login } comments(first:100) { nodes { ${COMMENT} diffHunk originalCommit { oid } pullRequestReview { id } } ${PAGE} }`,
 };
 
-/** One normal observation reads all four connections; pagination remains explicit. */
 export async function readGithubFirstPages(
   transport: GithubReadTransport,
   scope: string,
@@ -74,7 +73,6 @@ export async function readGithubFirstPages(
   };
 }
 
-/** Fully follows outer and nested connections; hitting the bounded budget is explicit. */
 export async function readGithubDetails(params: {
   transport: GithubReadTransport;
   scope: string;

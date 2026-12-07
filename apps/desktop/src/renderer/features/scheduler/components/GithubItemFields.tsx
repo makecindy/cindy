@@ -1,10 +1,3 @@
-/**
- * GithubItemFields — GitHub「指定 PR 或 Issue」：一个输入框，填编号、#编号、owner/repo#编号或链接。
- * ---------------------------------------------------------------------------
- * PR 与 Issue 共用编号，由宿主向 GitHub 查询是哪一种（/pull/ 链接直接确定是 PR），识别后下方
- * 条件随类型切换。PR 按状态变化触发，存为 prTrigger；Issue 按事件触发，需要通过 Cindy 连接 GitHub。
- * 规则见 docs/product-rules/schedule-webhook-trigger.md。颜色只用语义 token，Light / Dark 自动适配。
- */
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -26,13 +19,10 @@ type Status =
 
 export interface GithubItemFieldsProps {
   text: string;
-  /** 只填编号时使用的仓库：上次识别的仓库，或「整个仓库」里唯一填写的仓库。 */
   defaultRepository?: string;
-  /** 当前保存的类型；未识别时为空。 */
   kind?: 'pr' | 'issue';
   prChange: PrChange;
   issueChange?: IssueChange;
-  /** 这台电脑能接收 GitHub App 事件（已登录 Cindy）；Issue 需要它，PR 不需要。 */
   appEventsAvailable: boolean;
   timedCheck: boolean;
   onTextChange(text: string): void;
@@ -60,11 +50,8 @@ export function GithubItemFields({
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const callbacks = useRef({ onResolved, onUnresolved });
   callbacks.current = { onResolved, onUnresolved };
-  // A saved item stays saved while GitHub is unreachable; only an edited input re-decides the type.
   const saved = useRef(kind ? text : null);
   const reference = parseGithubItemReference(text, defaultRepository);
-  // Re-identify only when the item itself changes: recording the resolved repository must not
-  // trigger a second lookup for the same owner/repo#number.
   const referenceKey = reference ? `${reference.repository}#${reference.number}#${reference.kind ?? ''}` : `raw:${text}`;
 
   useEffect(() => {
@@ -84,8 +71,6 @@ export function GithubItemFields({
       fail(/^#?\d+$/.test(text.trim()) ? 'no-repository' : 'invalid');
       return () => { current = false; };
     }
-    // A /pull/ link is a PR without asking GitHub; any other edited input clears the previous
-    // resolved target immediately so saving during the lookup cannot persist a stale item.
     if (!unchanged) {
       if (reference.kind === 'pr') callbacks.current.onResolved(reference, 'pr');
       else callbacks.current.onUnresolved();
@@ -117,7 +102,6 @@ export function GithubItemFields({
       current = false;
       clearTimeout(timer);
     };
-    // referenceKey covers text and the default repository.
   }, [referenceKey, appEventsAvailable]);
 
   const itemKind = status.kind === 'resolved' ? status.item : kind;

@@ -1,12 +1,3 @@
-/**
- * 智能路由「自动（expiring）」本机用量画像（纯 Node，零 Electron 依赖）。
- *
- * 隐私与性能红线：
- * - 100% 本机封闭：仅读取本机 SQLite 已有 `sessions` 与 `daily_session_usage` 表，聚合结果只驻留主进程内存，
- *   不写盘、不跨 device-link 下发、不写入可上报日志（不记录账号/设备/模型/token 明细）。
- * - 切账号即清（按 owner scope 隔离）。
- * - 热路径 0ms 同步读：`peek()` 永不 await SQLite；仅在后台异步节流预热与刷新。
- */
 import { and, eq, gte, lte, ne, or } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { localDayKey } from '../localDb/dailySpend.js';
@@ -23,14 +14,11 @@ export interface AutoUsageSample {
   providerId: string;
   agentDeviceId?: string | null;
   model: string;
-  /** 活动发生的 unix ms（用于近 14 天衰减与工作日/周末归属）。 */
   atMs: number;
-  /** 可选 token 量；部分来源（如插件引擎/远端）未报 token 时为 0，仍计入会话频次。 */
   tokens?: number;
 }
 
 export interface AutoUsageSourceStats {
-  /** 近 14 天时间衰减后的综合使用权重。 */
   weight: number;
   sessions: number;
   tokens: number;
@@ -39,27 +27,16 @@ export interface AutoUsageSourceStats {
 
 export interface AutoUsageProfileSnapshot {
   computedAtMs: number;
-  /** 近 14 天内有活动的本地自然日天数（0–14）。 */
   activeDays: number;
-  /** 近 14 天内有活动的工作日天数（周一至周五，0–10）。 */
   weekdayActiveDays: number;
-  /** 近 14 天内有活动的周末天数（周六至周日，0–4）。 */
   weekendActiveDays: number;
-  /** 按来源聚合：键为 `${agentDeviceId ?? ''}\u0000${providerId}`。 */
   bySource: ReadonlyMap<string, AutoUsageSourceStats>;
-  /** 按来源 + 规范化模型聚合：键为 `${agentDeviceId ?? ''}\u0000${providerId}\u0000${canonicalModel}`。 */
   byCandidate: ReadonlyMap<string, AutoUsageSourceStats>;
-  /** 按规范化模型聚合（跨来源合并，供 Auto 展示层排序）。 */
   byModel: ReadonlyMap<string, AutoUsageSourceStats>;
-  /** 仅本机展示层使用的规范化模型相对优先级（0..1，不含原始 token 或次数）。 */
   modelPriorities: Record<string, number>;
-  /** 近期活跃会话到路由位置的内存映射，供实时并发计数 O(1) 反查。 */
   sessionRoutes: ReadonlyMap<string, { providerId: string; agentDeviceId: string | null }>;
 }
 
-/**
- * 去掉常见渠道前缀（如 `byok-codex/`、`chatgpt/`、`openai/`），使同一模型跨来源共享展示与候选偏好。
- */
 export function canonicalUsageModelId(model: string): string {
   const trimmed = model.trim().toLowerCase();
   if (!trimmed) return '';
@@ -91,8 +68,6 @@ function sampleWeight(ageMs: number, tokens: number): number {
   const decay = recencyDecay(ageMs);
   if (decay <= 0) return 0;
   const safeTokens = Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
-  // 即使来源不报 token（如部分 ACP 插件/远端），单次会话也拥有基础权重 1.0 * decay；
-  // 有 token 统计时按对数平滑增益（单条上限 4x），防止单次大上下文把长期习惯冲掉。
   const volumeBoost = safeTokens > 0 ? Math.min(3, Math.log10(1 + safeTokens / 10_000)) : 0;
   return decay * (1 + volumeBoost);
 }
@@ -130,7 +105,6 @@ function computeModelPriorities(byModel: ReadonlyMap<string, AutoUsageSourceStat
   return modelPriorities;
 }
 
-/** 纯函数：把近 14 天本机样本聚合成内存用量画像。 */
 export function buildAutoUsageProfile(
   samples: readonly AutoUsageSample[],
   nowMs: number,
@@ -185,10 +159,6 @@ export function buildAutoUsageProfile(
   };
 }
 
-/**
- * 某个候选在本机近 14 天用量画像里的综合使用权重：
- * 70% 看该来源 + 该模型精确历史，30% 融合该来源整体历史（尝试新模型时也保留你对该来源的习惯）。
- */
 export function autoUsageCandidateWeight(
   profile: AutoUsageProfileSnapshot | null | undefined,
   candidate: { providerId: string; agentDeviceId?: string | null; model: string },
@@ -200,12 +170,6 @@ export function autoUsageCandidateWeight(
   return exact * 0.7 + source * 0.3;
 }
 
-/**
- * 结合用户近 14 天工作日/周末活跃比例，估算从 `nowMs` 到 `resetAtMs` 之间「有效活跃时间」占物理剩余时间的比例。
- * 返回值在 [0.75, 1.25]：
- * - 若剩余时间里多为周末而用户几乎不在周末活动 -> 有效剩余时间更短 -> 系数 < 1（剩余额度更急着用完）；
- * - 若样本不足（activeDays < 4）-> 返回 1.0（不做修正）。
- */
 export function effectiveRemainingTimeFactor(
   profile: AutoUsageProfileSnapshot | null | undefined,
   nowMs: number,
@@ -213,14 +177,12 @@ export function effectiveRemainingTimeFactor(
 ): number {
   if (!profile || profile.activeDays < 4 || resetAtMs === null || resetAtMs <= nowMs) return 1;
   const remainingDays = (resetAtMs - nowMs) / 86_400_000;
-  // 只有剩余 6 小时到 7 天内的周期窗口才做工作日/周末节奏分析
   if (remainingDays < 0.25 || remainingDays > 7.5) return 1;
   const weekdayRate = profile.weekdayActiveDays / 10;
   const weekendRate = profile.weekendActiveDays / 4;
   const avgRate = (weekdayRate * 5 + weekendRate * 2) / 7;
   if (avgRate <= 0.05) return 1;
 
-  // 按 6 小时步进估算剩余时段里的平均活跃度
   const steps = Math.max(1, Math.min(28, Math.ceil(remainingDays * 4)));
   const stepMs = (resetAtMs - nowMs) / steps;
   let expectedRateSum = 0;
@@ -234,7 +196,6 @@ export function effectiveRemainingTimeFactor(
   return Math.max(0.75, Math.min(1.25, ratio));
 }
 
-/** 直接从本机 SQLite 读取近 14 天非删除会话与日用量样本（只读，不落盘，不记日志）。 */
 export async function readLocalAutoUsageSamples(
   sinceMs: number,
   nowMs: number,
@@ -267,7 +228,6 @@ export async function readLocalAutoUsageSamples(
   const latestUsageDay = new Map<string, string>();
   for (const { sessionId, providerId, agentDeviceId, model, day, tokens, atMs } of usageRows) {
     if (!providerId) continue;
-    // The day was recorded in local time. Keep it even if the user has changed time zones.
     const activityAt = localDayKey(atMs) === day ? atMs : new Date(`${day}T12:00:00`).getTime();
     if (!Number.isFinite(activityAt) || activityAt < sinceMs) continue;
     const previousDay = latestUsageDay.get(sessionId);
@@ -275,7 +235,6 @@ export async function readLocalAutoUsageSamples(
     samples.push({ sessionId, providerId, agentDeviceId, model: model ?? '', atMs: Math.min(activityAt, nowMs), tokens });
   }
 
-  // Count unmetered sources, and a newer send whose token receipt has not arrived yet.
   for (const { sessionId, providerId, agentDeviceId, model, userSendAt, updatedAt } of sessionRows) {
     if (!providerId) continue;
     const meteredThrough = latestUsageDay.get(sessionId);
@@ -292,12 +251,6 @@ export interface AutoUsageProfileStorePorts {
   now?(): number;
 }
 
-/**
- * 内存用量画像缓存：
- * - `peek()` 永远 0ms 同步返回，不阻塞选模型与发消息；
- * - 过期或标脏时在后台静默刷新，按 owner scope 严格隔离；
- * - `readForPreview(maxWaitMs)` 给「试一下」和冷启动的本机排序读取提供有上限的等待。
- */
 export function createAutoUsageProfileStore(ports: AutoUsageProfileStorePorts) {
   const now = ports.now ?? Date.now;
   let cached: { scope: string; snapshot: AutoUsageProfileSnapshot; dirtyAt: number | null } | null = null;
@@ -348,7 +301,6 @@ export function createAutoUsageProfileStore(ports: AutoUsageProfileStorePorts) {
       cached = null;
     }
     const existing = cached?.scope === scope ? cached.snapshot : null;
-    // 「试一下」是显式预览：若缓存超过 10 秒或冷启动，短等一次（SQLite 扫描通常 ~2ms，上限 maxWaitMs）确保立刻看到最新用量。
     const previewFresh = existing && currentMs - existing.computedAtMs < 10_000 && cached?.dirtyAt === null;
     if (previewFresh) return existing;
     const work = triggerRefresh(scope);
@@ -378,7 +330,6 @@ export function createAutoUsageProfileStore(ports: AutoUsageProfileStorePorts) {
     const scope = ports.scope();
     if (cached?.scope === scope) {
       if (cached.dirtyAt === null) cached.dirtyAt = now();
-      // 立即在内存里增量反映本次采用，无需等下一次 SQLite 重读
       const currentMs = now();
       const srcKey = autoUsageSourceKey(candidate.agentDeviceId, candidate.providerId);
       const bySource = new Map(cached.snapshot.bySource);

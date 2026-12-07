@@ -38,21 +38,15 @@ interface GatewayOptions {
   version: string;
   credentials: { encrypt(value: string): string; decrypt(value: string): string; read(key: string): string | null };
   getSession(id: string): Session | undefined;
-  /** Uses the task service's existing serial admission and lazy restoration. */
   restoreSession(id: string, assertCurrent: () => Promise<void>): Promise<Session>;
   fileConfirmation: GhostGrantConfirmBridge;
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'allowPendingPage'>;
-  /** Coexistence plan A: true while Desktop owns this profile (prevents legacy header write-back during reads). */
   isProfileHeld?(): boolean;
-  /** Re-checked before persisting custom MCP CRUD writes. */
   assertWritable?(): void;
 }
 
-/** The same discovery, approval, tool-call and card services as Desktop. The
- * launcher owns transport and lifetime; neither models nor remote pages call
- * the runtime dispatcher directly. */
 export function createHostPluginGateway(options: GatewayOptions) {
   const { runtime } = options;
   const apps = createMcpAppsRuntime();
@@ -172,12 +166,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
-    /** The plugin roster section the desktop gives each engine (ghost.ts getGhostRosterPrompt).
-     * After an owner change it is empty instead of describing the previous owner's plugins. */
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
-    /** Built-in and approved plugin Skills, the desktop's listCindyManagedSkills (maker-host/managed-skills.ts). */
     managedSkills: () => runtime.listManagedSkills(),
-    /** This owner's custom MCP registry, CRUD store and token reader, shared with Desktop. */
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),

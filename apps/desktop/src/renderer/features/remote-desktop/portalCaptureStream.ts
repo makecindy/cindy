@@ -1,7 +1,5 @@
 import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
 
-/** One system-approved stream per lease, independent of WebRTC attempt lifetime.
- * Relay frames and peer clones share this source; neither may reopen the picker. */
 export class PortalCaptureStream {
   private lease: string | null = null;
   private pending: Promise<MediaStream> | null = null;
@@ -19,8 +17,6 @@ export class PortalCaptureStream {
     this.lease = lease;
     const generation = this.generation;
     const current = () => this.generation === generation;
-    // User interaction is not a five-second enumeration. RPCs remain short and
-    // can keep the lease alive while the local system picker waits for consent.
     this.timer = setTimeout(() => {
       if (current()) {
         this.stop();
@@ -71,8 +67,6 @@ export class PortalCaptureStream {
         }
         throw error;
       });
-    // Preparation has no awaiting RPC. Keep failure sticky for this lease so
-    // fallback polling cannot turn a denied picker into an authorization loop.
     void this.pending.catch(() => {});
   }
 
@@ -82,7 +76,7 @@ export class PortalCaptureStream {
     const stream = await this.pending;
     if (generation !== this.generation || this.error || !stream.active)
       throw new Error('DESKTOP_VIDEO_STOPPED');
-    return stream.clone(); // Peer shutdown must not stop the portal owner.
+    return stream.clone();
   }
 
   frame(lease: string): string | null {

@@ -63,8 +63,6 @@ const document = {
   prefersBorder: true,
 };
 describe('MCP App local protocol isolation', () => {
-  // Review P1, unit: inspect bytes served by the actual isolated resource
-  // handler. Only the bound document mode should install the load publisher.
   it('reports document loading only for a resource with bound document readiness', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -119,15 +117,13 @@ describe('MCP App local protocol isolation', () => {
       headers: { 'X-Cindy-Mcp-App-Frame': key }, body: JSON.stringify({ op: 'message', message: {} }) });
     expect((await handler(request('forged'))).status).toBe(403);
     expect(invoke).not.toHaveBeenCalled();
-    // #12124, unit: exercise the real /sandbox route before any load-time theme message.
-    // The Electron pixel fixture covers the generated wrapper, not this URL boundary.
     const { JSDOM } = createRequire(import.meta.url)('jsdom');
     const sandboxUrl = 'cindy-mcp-app://untrusted-id/sandbox';
     for (const [query, scheme] of [['?scheme=dark', 'dark'], ['', 'light'], ['?scheme=light', 'light'], ['?scheme=unknown', 'light']]) {
       const response = await handler(new Request(sandboxUrl + query));
       const html = await response.text();
       expect(html).not.toContain(headers['X-Cindy-Mcp-App-Frame']);
-      const { window } = new JSDOM(html); // Scripts are disabled: this is the first-paint style.
+      const { window } = new JSDOM(html);
       try {
         expect(window.getComputedStyle(window.document.documentElement).colorScheme).toBe(scheme);
       } finally {
@@ -150,8 +146,6 @@ describe('MCP App local protocol isolation', () => {
     expect((await handler(request(headers['X-Cindy-Mcp-App-Frame']))).status).toBe(404);
     expect(invoke).toHaveBeenCalledOnce();
   });
-  // PR #11917 (unit): after a real frame is bound, revocation can reach the
-  // desktop card either through its outstanding poll or through document removal.
   it('delivers a revoked plugin failure to the loaded card while ordinary bridge failures stay generic', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -271,7 +265,6 @@ describe('MCP App local protocol isolation', () => {
     });
     expect(() => contents.emit('before-input-event', input, escape)).not.toThrow();
     expect(input.preventDefault).not.toHaveBeenCalled();
-    // A frame that disappears cannot be authorised, so its navigation is refused.
     const gone = { get frame() { return disposed(); }, url: 'https://example.org', preventDefault: vi.fn() };
     expect(() => contents.emit('will-frame-navigate', gone)).not.toThrow();
     expect(gone.preventDefault).toHaveBeenCalledOnce();
@@ -282,7 +275,6 @@ describe('MCP App local protocol isolation', () => {
     };
     expect(() => contents.emit('will-frame-navigate', ancestorGone)).not.toThrow();
     expect(ancestorGone.preventDefault).toHaveBeenCalledOnce();
-    // Failures that are not a disposed frame are still reported.
     Object.defineProperty(contents, 'focusedFrame', {
       configurable: true,
       get() { throw new Error('boom'); },
@@ -342,7 +334,6 @@ describe('MCP App local protocol isolation', () => {
       supplyMcpAppDocument({ ...document, viewId: 'host-document' });
       expect(() => mountRemoteAppDocument(document, 'renderer:1')).toThrow('MCP_APP_VIEW_LIMIT');
 
-      // Same-document navigation and subframe reloads must leave cards alive.
       contents.emit('did-start-navigation', {}, 'cindy://app#task', true, true);
       contents.emit('did-start-navigation', {}, 'cindy-mcp-app://view/resource', false, false);
       expect(() => assertMcpAppDocumentCaller(oldIds[0], 'renderer:1')).not.toThrow();
@@ -405,13 +396,10 @@ describe('MCP App local protocol isolation', () => {
     ])
       expect(isMcpAppFrameNavigationAllowed(source, target, domains)).toBe(false);
     expect(isMcpAppFrameNavigationAllowed(source, 'https://frames.example.org', [])).toBe(false);
-    // Declaring a domain does not allow the App document itself to leave its origin.
     expect(isMcpAppFrameNavigationAllowed(source, 'https://frames.example.org')).toBe(false);
   });
 });
 
-// A2: knowing a file token must not let another card/frame or a top-level Renderer
-// read it. Exercise the production Electron protocol hook, not URL string guards.
 it('serves granted files only to their own real App frame', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -434,8 +422,6 @@ it('serves granted files only to their own real App frame', async () => {
   expect((await handler(new Request(url, { headers: cb.mock.calls[0][0].requestHeaders }))).status).toBe(404);
 });
 
-// Unit: real protocol route, reserved View URL, importmap before authored modules.
-// Old documents omit sdk; revoked Views must stop serving their executor's bytes.
 it('serves the executor SDK and importmap without widening CSP', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -477,7 +463,6 @@ it('serves the executor SDK and importmap without widening CSP', async () => {
   expect((await handler(new Request('cindy-mcp-app://untrusted-id-view/__cindy/sdk/ext-apps/app.js'))).status).toBe(404);
 });
 
-// Lead R7: parse once at publication, never on each resource GET.
 it('prepares each supplied document once for repeated resource requests', async () => {
   const sdk = await import('@cindy/maker-shared/mcp-app-sdk');
   const prepare = vi.spyOn(sdk, 'withHostAppSdk');
@@ -501,7 +486,6 @@ it('reuses parsed preparation while applying each view URL and current theme at 
   for (const [viewId, theme] of [['first-view', 'dark'], ['second-view', 'light']]) {
     supplyMcpAppDocument({ ...document, viewId, html, sdk: hostAppSdkAsset },
       undefined, undefined, undefined, { theme });
-    // The second supply must use the cache, including its preparation marker.
     expect(prepare).toHaveBeenCalledOnce();
     const result = await (await handler(new Request(`cindy-mcp-app://${viewId}-view/resource`))).text();
     const parsed = parse(result);
@@ -591,8 +575,6 @@ it('preheats Cindy theme variables for dual-scheme pages and leaves single-schem
   expect(style.values.get('--color-text-primary')).toBe('#111');
 });
 
-// Unit regression for #10481: serving a headless document with a theme must not
-// turn standards-mode content into quirks mode. Existing theme cases have a head.
 it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html> is only a comment -->\n'])(
   'preserves the doctype and parsing mode of headless documents with prefix %j', async (prefix) => {
     let handler!: (request: Request) => Promise<Response> | Response;
@@ -604,7 +586,6 @@ it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html>
     const html = await response.text();
     const parsed = parse(html, { sourceCodeLocationInfo: true });
     expect(parsed.mode).toBe('no-quirks');
-    // Leading comments are valid before a doctype; no element may precede it.
     const first = parsed.childNodes.find((node) => node.nodeName !== '#comment');
     expect(first?.nodeName).toBe('#documentType');
     const doctypeEnd = first!.sourceCodeLocation!.endOffset;
@@ -613,9 +594,6 @@ it.each(['', ' \n\t', '<!-- before document -->', '\uFEFF \n<!-- <!doctype html>
   },
 );
 
-// Regression for the synchronous Main-process prefix scan: repeated comments
-// must finish even when no doctype follows. Test the post-preparation entry
-// through document supply so the prepared marker and replacement run together.
 it.each([false, true])('handles 5000 leading comments with doctype=%s', async (hasDoctype) => {
   const prefix = '<!--x-->'.repeat(5000);
   const html = prefix + (hasDoctype ? '<!doctype html>' : '') + '<body>App';
@@ -636,8 +614,6 @@ it.each([
   expect(themeNodes(parsed)).toHaveLength(1);
 });
 
-// The first theme implementation searched raw HTML, corrupting inline bundles
-// containing head-like text. Verify the served DOM, not a source-text pattern.
 it.each([
   ['script', "window.ok=1;const tpl='<html><head></head><body>';window.tplLen=tpl.length;"],
   ['style', ':root{--example:"</head><head>";color-scheme:light dark}'],

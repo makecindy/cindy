@@ -389,7 +389,6 @@ describe('dormant scheduler manager', () => {
     vi.useFakeTimers();
     const harness = createTransport({
       requestSnapshot: (accountGeneration, requestId) => {
-        // The callback is invoked only after createTransport has returned.
         transportHarness.emit({
           type: 'snapshot',
           accountGeneration,
@@ -1905,8 +1904,6 @@ describe('dormant scheduler manager', () => {
     expect(refreshedProbe.nonce).not.toBe(initialProbe?.nonce);
     expect(manager.getDecision().reason).toBe('incomplete-peer-view');
 
-    // This advertisement belongs to the pre-conflict round and must not
-    // satisfy the fresh round, even though its channels match the stale probe.
     harness.emit({
       type: 'push',
       sourceDeviceId: 'a',

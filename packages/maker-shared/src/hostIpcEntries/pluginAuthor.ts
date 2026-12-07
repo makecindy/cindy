@@ -1,22 +1,3 @@
-/**
- * Registry entries for organization plugin-author management and the
- * colleague/department picker:
- * - `plugin-author:add-maintainer`
- * - `plugin-author:cancel-review`
- * - `plugin-author:department-members`
- * - `plugin-author:departments`
- * - `plugin-author:list-plugins`
- * - `plugin-author:lookup-colleagues`
- * - `plugin-author:maintainers`
- * - `plugin-author:plugin`
- * - `plugin-author:releases`
- * - `plugin-author:remove-maintainer`
- * - `plugin-author:search-colleagues`
- * - `plugin-author:update-plugin`
- * Sorted by channel name. Results are the server's authoring payloads; the
- * shared handlers keep the same redacted error mapping as the Desktop adapter.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const RESOURCE_ID: HostIpcSchema = { type: 'string', nonBlank: true, maxLength: 256 };

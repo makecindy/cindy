@@ -1,17 +1,8 @@
-/**
- * The renderer-boundary projection of an agent event, shared by Desktop and the Node Host. Moved
- * verbatim from maker-ipc/register.ts, which imports it; the tool-input redaction it applies comes
- * from toolInputRedaction.ts, the function register.ts already used through the message
- * persistence. Every other import is unchanged.
- */
-
 import type { AgentEvent } from '@cindy/maker-core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from '../toolInputRedaction.js';
 
 export function redactEventForRenderer(event: AgentEvent): AgentEvent {
-  // These are main/maker-core lifecycle fields, not renderer data. Keep them on the main-side
-  // event used for bookkeeping but never expose them through the raw renderer channel.
   const rendererEvent = { ...event };
   delete rendererEvent.turnAttemptToken;
   delete rendererEvent.backgroundTurnStartedAt;
@@ -37,9 +28,6 @@ export function redactEventForRenderer(event: AgentEvent): AgentEvent {
       changed = true;
     }
   }
-  // Main consumes this Cindy-owned durable projection marker before the event
-  // crosses renderer/device-link boundaries. Live task-card payloads therefore
-  // keep their existing wire shape and older mobile clients need no upgrade.
   if (event.type === 'agent_task_update') {
     for (const key of [
       'subagentObservation',

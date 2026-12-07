@@ -1,8 +1,3 @@
-/**
- * Desktop Pi runtime leaves automatic compaction to Pi itself.
- * The shared host percentage remains a Claude Code setting.
- */
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,12 +11,10 @@ const state = vi.hoisted(() => ({
   capToolchainThreads: true,
 }));
 
-// Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
 }));
-// Account discovery persistence is outside this runtime/route fixture.
 vi.mock('../model-discovery/xai.js', () => ({
   discardXaiModelsDiskCache: vi.fn(async () => {}),
 }));
@@ -138,9 +131,6 @@ describe('Desktop Pi auto-compact wiring', () => {
     expect(runtimeConfig.autoCompactThresholdPct).toBeUndefined();
   });
 
-  // #9855, unit: real Desktop Pi assembly must pass a localized recovery hint
-  // through AgentDeps, including the actionable path. Core tests use fallback
-  // copy and cannot catch a missing locale key or lost interpolation here.
   it('wires cloud-file recovery copy for every supported Desktop locale', () => {
     const locale = getResolvedMainLocale();
     try {

@@ -5,11 +5,6 @@ import type { TaskBotIdentity } from './botFollowScopes';
 
 export { useSessionFollowers } from './botFollowScopes';
 
-/**
- * 普通任务行上的创建者／跟进者：优先显示创建者的 14px 头像，归档后仍保留。
- * 悬停区分创建与跟进关系。没有伙伴归属时不占位。
- * 行组件用 `useSessionFollowers(session)` 取伙伴列表,自己决定要不要为标记让位。
- */
 export function BotFollowMark({ followers }: { followers: readonly TaskBotIdentity[] }) {
   const { t, i18n } = useTranslation();
   const first = followers[0];

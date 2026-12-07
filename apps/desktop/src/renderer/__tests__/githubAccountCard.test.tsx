@@ -86,9 +86,6 @@ it('does not misrepresent a network failure as a request to log in', async () =>
   expect(screen.getByText(prefix + 'recheck')).toBeTruthy();
 });
 
-// Regression: the plugin showed “connect GitHub” beside “connected” for an
-// event-only account. Render the production combined entry (unit/jsdom); the
-// standalone account tests cannot observe this contradictory two-source state.
 it.each([
   [{ status: 'missing' }, 'event-account', 'incomplete'],
   [{ status: 'connected', login: 'actor', source: 'gh-cli' }, 'other', 'mismatch'],
@@ -104,7 +101,6 @@ it.each([
   expect(screen.getByText('ccAgent.gitContext.pr.setup.connection.operations')).toBeTruthy();
 });
 
-// New-capability server: one App action completes the existing event-only connection.
 it('uses the unified App action to finish an event-only account', async () => {
   const connectGithubApp = vi.fn(async () => {});
   window.electronAPI = { gitContext: {

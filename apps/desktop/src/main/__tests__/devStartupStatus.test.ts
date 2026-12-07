@@ -41,8 +41,6 @@ describe('devStartupStatus', () => {
     vi.restoreAllMocks();
   });
 
-  // Unit: a Windows restart used to kill main before it could record a clean exit.
-  // Exercise the real request consumer; stale generations and expired requests must not quit.
   it('consumes only a live quit request for this instance, once, and cleans up its watcher', async () => {
     cleanup = await beginDesktopDevInstance({ userDataDir: tempDir, dbFilePrefix: 'cindy',
       rootDir: tempDir, passive: false, isolated: true, pid: 4242 });
@@ -145,14 +143,6 @@ describe('devStartupStatus', () => {
     ).toMatchObject({ processIdentity: identity, startedAtMs: 100, state: 'ready' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：index.ts 用 desktopRuntimeKind(process.env) 填 beginDesktopDevInstance 的
-  //   runtime，登记记录里写出 `runtime`。同一 profile 上的 Node Host 据此把它的客户端（CINDY_HOST_API）
-  //   和自己开库的桌面分开，并存方案 A，审核方 2026-11-17 定。
-  // - 规则：client 当且仅当 resolveHostDelegation 会进入客户端模式（变量非空白）；没有这个字段的旧记录，
-  //   读取方按 embedded 处理。已有的登记表扫描（concurrentInstanceScan）不认识这个字段，照常认出进程。
-  // - 现有覆盖缺口：现有用例只断言 passive / isolated / identity 等字段。
-  // - 最小失败输入：设了、空白、没设三种环境。tier：unit。
   it.each([
     [{ CINDY_HOST_API: 'http://127.0.0.1:4100' }, 'client'],
     [{ CINDY_HOST_API: '   ' }, 'embedded'],
@@ -178,8 +168,6 @@ describe('devStartupStatus', () => {
       resolveIdentity = resolve;
     });
     readIdentity.mockReturnValue(pending);
-    // Must settle while the OS query is still pending, before bootstrap can
-    // register its pre-ready protocols. Awaiting the probe here would deadlock.
     cleanup = await beginDesktopDevInstance({
       userDataDir: tempDir,
       dbFilePrefix: 'cindy',
@@ -332,8 +320,6 @@ describe('devStartupStatus', () => {
     });
     markDesktopDevWindowReady();
 
-    // The stale background flow resolves as logged out after authStateEpoch changes,
-    // while authManager's live state already contains the manually logged-in user.
     const pendingAuth = Promise.resolve({ isAuthenticated: false, user: null });
     recordDesktopDevAuthStartupResult({ isAuthenticated: false, user: null }, pendingAuth, () => ({
       isAuthenticated: true,

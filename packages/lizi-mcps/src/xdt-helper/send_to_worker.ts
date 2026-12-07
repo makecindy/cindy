@@ -1,9 +1,3 @@
-/**
- * xdt-helper/send_to_worker.ts —— 把一条消息投递到指定 worker session。
- *
- * 重命名自 send_to_session, 语义从"通用 session 间 handoff"收窄为"Lead → Worker 派活"。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { orcaQueuePreview } from '@cindy/maker-shared/orca-queue';
 import { z } from 'zod';
@@ -14,28 +8,20 @@ import { errorPayload, okPayload } from './_payload.js';
 import { imagesListSchema } from './create_worker.js';
 import type { GetWorkerQueueStatusDeps } from './get_worker_queue_status.js';
 
-/** 协同消息投递方式:queue = 普通直发/排队(缺省),steer = 尝试插进对方当前 turn。 */
 export type OrcaMessageDelivery = 'queue' | 'steer';
 
-/** 请求 steer 但未插成、消息进入队列时的原因。 */
 export type SteerFallbackReason = 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' | 'STEER_UNCERTAIN';
 
 export interface SendToWorkerDeps {
   getSessionContext?: () => {
     sessionId?: string;
   };
-  /**
-   * 可选:消息排队时读一次目标队列,把 Lead 此前发出、worker 还没读到的其他消息写进回执。
-   * 缺省时回执与旧版逐字相同。
-   */
   listWorkerQueuedMessages?: GetWorkerQueueStatusDeps['listWorkerQueuedMessages'];
   sendToWorker: (params: {
     callerLeadSessionId: string;
     targetSessionId: string;
     message: string;
-    /** 仅调用方显式选择时传入;缺省等价 'queue'(普通直发/排队)。 */
     delivery?: OrcaMessageDelivery;
-    /** 可选, 随消息发给 worker 的本机图片绝对路径; 仅本机 worker 支持, SSH 远端 worker 会被拒绝。 */
     images?: string[];
   }) => Promise<
     ControlResult<
@@ -45,9 +31,7 @@ export interface SendToWorkerDeps {
         targetTitle: string | null;
         targetLastUserSendAt: string | null;
         queuedMessageId?: string;
-        /** 请求了 steer 但消息进了队列时的原因;空闲直发不带。 */
         steerFallbackReason?: SteerFallbackReason;
-        /** 目标队列里有用户停点:本条只是入队,不会被自动执行。 */
         queueHeld?: boolean;
         supersededFailureNotices?: SupersededFailureNotice[];
       },
@@ -77,16 +61,11 @@ export interface SendToWorkerDeps {
   >;
 }
 
-/** 这次派发取代的、Lead 还没读到的该 worker 异常终止回报。 */
 export interface SupersededFailureNotice {
   queuedMessageId: string;
   text: string;
 }
 
-/**
- * 回执里说明被撤下的异常终止回报：该 worker 上一轮出错的通知原本排在 Lead 队列里，Lead 既然已经
- * 重新派活，就不必之后再被它单独唤醒一轮；正文写在这里，信息不丢。
- */
 function describeSupersededFailureNotices(
   notices: readonly SupersededFailureNotice[] | undefined,
 ): Record<string, unknown> {
@@ -121,10 +100,6 @@ const DESCRIPTION =
   '失败码: LEAD_NOT_SUPPORTED / NOT_FOUND / ARCHIVED / DELETED / BUSY / AGENT_NOT_READY / DELIVERY_UNKNOWN。' +
   DELIVERY_UNKNOWN_HINT;
 
-/**
- * 排队回执的队列部分:这条消息的位置,以及 Lead 自己此前发出、worker 还没读到的其他消息。
- * 读队列失败不影响已经成立的投递,只是回执里没有这部分信息。
- */
 async function describeQueuedMessage(
   deps: SendToWorkerDeps,
   callerLeadSessionId: string,
@@ -136,8 +111,6 @@ async function describeQueuedMessage(
     const status = await deps.listWorkerQueuedMessages({ callerLeadSessionId, workerRef });
     if (!status.ok) return {};
     const own = status.messages.find((entry) => entry.queuedMessageId === queuedMessageId);
-    // 另一台电脑上运行的 Worker,队列在那台电脑上,本机读到的是空快照:读不到刚排进去的这条
-    // 就不对队列下任何结论,回执保持原样。
     if (!own) return {};
     return {
       queue_position: own.position,
@@ -204,8 +177,6 @@ export function registerSendToWorkerTool(
       return okPayload({
         target_session_id,
         agent_kind: result.agentKind,
-        // 插话是投递给已在线的 session:wake_kind 沿用 already-active(Lead 提示词据此判定已派发),
-        // 另用 steered 标记它进了当前 turn。
         wake_kind: result.wakeKind === 'steered' ? 'already-active' : result.wakeKind,
         ...(result.wakeKind === 'steered' ? { steered: true } : {}),
         target_title: result.targetTitle,

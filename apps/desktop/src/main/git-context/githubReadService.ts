@@ -12,7 +12,6 @@ import type { GithubDetails, GithubFact } from './githubPrDetails';
 import { SharedRead } from './sharedRead.js';
 
 export interface GithubReadContext {
-  /** Persistent account + credential identity; never a credential itself. */
   scope: string;
   observationScope?: string;
   sourceDevice: string;
@@ -51,7 +50,6 @@ const cursor = (scope: string, journal: Journal, sequence = journal.sequence) =>
     'base64url',
   );
 
-/** No timers, associations or acknowledgements. Callers own when to read and when to commit a cursor. */
 export class GithubReadService {
   private observations = new Map<string, { shared: SharedRead; task: Promise<Journal> }>();
   constructor(private readonly capture: () => Promise<GithubReadContext>) {}
@@ -235,7 +233,6 @@ export class GithubReadService {
     );
     await ctx.assertCurrent();
     signal.throwIfAborted();
-    // Never advance a cursor through a failed or truncated observation.
     if (details.some((detail) => detail.partial)) throw new Error('GITHUB_OBSERVATION_INCOMPLETE');
     const facts: Array<[string, GithubFact[]]> = [
       ['head', [{ id: 'head', head_sha: status.headSha }]],
@@ -265,7 +262,6 @@ export class GithubReadService {
         if (!Object.hasOwn(signatures, id)) recordEvent(kind, id, { id, deleted: true });
       journal.signatures[kind] = signatures;
     }
-    // Bounded durable log; an evicted consumer receives RESYNC_REQUIRED.
     journal.events = journal.events.slice(-1000);
     while (journal.events.length && Buffer.byteLength(JSON.stringify(journal)) > 4 * 1024 * 1024)
       journal.events.shift();

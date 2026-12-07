@@ -24,9 +24,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     ] as never)).toEqual([{ type: 'text', text: 'keep this' }]);
   });
 
-  // #10269, unit: the ID-only model on a Messages connection must carry its
-  // Chat identity through the installed serializer, including a tool result.
-  // Descriptor-only tests cannot catch SDK compatibility/header regressions.
   it.each(['claude-code', 'codex', 'pi'] as const)('round-trips Copilot Carbon text and tools for %s', async agent => {
     const upstream = 'https://api.individual.githubcopilot.com';
     const provider = buildUserProvider({ id: 'copilot-carbon', name: 'Copilot', runtimes: {
@@ -67,8 +64,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const call = events.find(event => event.type === 'response.completed')?.response.output
       .find((item: { type: string }) => item.type === 'function_call');
     expect(call).toMatchObject({ type: 'function_call', call_id: 'carbon|call', name: 'lookup', arguments: '{"key":"fixture"}' });
-    // Pi tools are non-strict; supportsStrictMode permits the SDK's explicit
-    // false rather than forcing strict validation on arbitrary agent tools.
     expect(requests[0].tools[0].function.strict).toBe(false);
     const second = await (await send('https://unused.invalid', { body: JSON.stringify({ ...options,
       input: [...input, call, { type: 'function_call_output', call_id: call.call_id, output: 'fixture result' }],
@@ -80,11 +75,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(second).not.toContain('response.failed');
   });
 
-  // Native bridge regression: create_worker is a prefix of create_workers, so
-  // ChatSseTranslator defers its item until finish(). A reasoning-history item
-  // must not reuse that reserved output_index or Anthropic loses the tool call.
-  // Unit: real native adapter -> Responses SSE -> Anthropic SSE, fake fetch only;
-  // previous tests checked response.completed without consuming the second bridge.
   it.each([
     [true, false], [true, true], [false, false],
   ])('preserves deferred native tool calls (prefix=%s, text=%s)', async (prefix, text) => {
@@ -123,8 +113,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(new Set(indices).size).toBe(indices.length);
   });
 
-  // #9630 review, unit: a retained preset ID must not reintroduce the same
-  // Messages extension through Claude/Codex's native bridge descriptor.
   it('keeps message-scoped effort out of an edited Anthropic preset bridge', () => {
     const row = invocationModelRecord({ id: 'claude-opus-5', name: 'Opus', group: 'custom',
       contextWindow: 200_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
@@ -133,9 +121,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(row.execution.pi.compat).toMatchObject({ forceAdaptiveThinking: true });
   });
 
-  // #9101, unit: preset import + installed Chat SDK serialization protects all
-  // harnesses from assuming Messages/Responses based on their names. Existing
-  // cases use other suppliers/protocols; the minimum input is the Hinoki seed.
   it.each(['claude-code', 'codex', 'pi'] as const)
   ('serializes the Hinoki %s preset through Bearer Chat without changing the wire model', async agent => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'hinoki')!;
@@ -181,8 +166,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(output).toContain('response.completed');
     expect(output).not.toContain('response.failed');
   });
-  // Unit protocol regression: official Pi SDK defaults must not override Cindy
-  // or an explicit legacy title at the final fetch boundary.
   it.each([undefined, { 'x-title': 'Custom app', 'http-referer': 'https://custom.example' }])
   ('retains application attribution through native serialization (%j)', async headers => {
     const upstream = 'https://openrouter.ai/api/v1';
@@ -205,8 +188,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(sent.get('x-title')).not.toBe('pi');
     expect(sent.get('authorization')).toBe('Bearer fixture-key');
   });
-  // PR server#1096 P1: route-label checks missed the SDK appending /v1/messages
-  // to a versioned base. Exercise the production default and official serializer.
   it.each(['agnes', 'openhubs', 'tokenrhythm', 'command-code'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
   ('sends %s %s defaults to a single version prefix', async (id, agent) => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === id)!;
@@ -252,8 +233,6 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
-  // Tier 2: exercise official serializers, not just selected API labels. Responses
-  // input is converted once and must reach Kimi's matching endpoint and wire ID.
   it.each(['anthropic-messages', 'openai-responses', 'openai-completions'] as const)(
     'serializes Kimi V6 %s through the installed official adapter', async api => {
       const provider = buildUserProvider({ id: 'kimi-v6', name: 'Kimi', runtimes: { codex: {
@@ -628,7 +607,6 @@ describe('imported Gemini native image capability', () => {
   it.each([undefined, true, false])('keeps imported Gemini image input consistent for supportsImageInput=%s', async supportsImageInput => {
     expect(provider.models.pi![0].supportsImageInput).toBe(true);
     expect(provider.models.pi![0].modalities?.input).toContain('image');
-    // Compare the same imported model with no declaration and explicit on/off values.
     const model = { ...provider.models.pi![0], supportsImageInput };
     const row = invocationModelRecord(model, model.route?.baseUrl ?? provider.routing.pi!.upstream!)!;
     const requests: Request[] = [];
@@ -644,7 +622,6 @@ describe('imported Gemini native image capability', () => {
         fetchImpl: globalThis.fetch });
       const response = await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: [{ role: 'user', content: [
         { type: 'input_text', text: 'describe the image' },
-        // Existing bridge fixture bytes; this checks serialization, not real recognition.
         { type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=' },
       ] }], max_output_tokens: 128, stream: true }) });
       expect(await response.text()).toContain('response.completed');
@@ -690,8 +667,6 @@ it('keeps an undeclared active catalog model closed when its native descriptor e
 });
 
 
-// #16250: exercise the installed Responses adapter in both directions. The item
-// IDs intentionally share their first 427 bytes, while the call IDs share 28.
 it.each([true, false])('round-trips short Copilot call IDs separately from long Responses item IDs (native history=%s)', async keepNativeHistory => {
   const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
   const calls = ['A', 'B', 'C'].map(suffix => ({
@@ -766,8 +741,6 @@ it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses edito
   expect(captured).toBe(true);
 });
 
-// #11326, unit: the bundled-model tests cannot catch missing defaults for a newly
-// discovered Responses model. Observe the transparent route and the SDK's fetch input.
 it.each([
   ['individual', '/chat/completions', true],
   ['business', '/responses', true],
@@ -855,9 +828,6 @@ describe('native provider failure diagnostics', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  // #8974, unit: real Pi SDK -> Responses SSE -> Codex classifier. Existing
-  // status-only tests cannot detect lost safe reasons; only exact structured
-  // context codes qualify, never arbitrary provider prose or a generic 400.
   it.each([
     { code: 'context_length_exceeded', type: 'invalid_request_error' },
     { type: 'context_length_exceeded' },
@@ -866,7 +836,6 @@ describe('native provider failure diagnostics', () => {
       const bytes = Buffer.from(JSON.stringify({ error: {
         ...error, message: 'secret-fixture-key private prompt /Users/private/source.ts',
       } }));
-      // Network chunks may split the enum; an empty chunk must not affect parsing.
       const body = new ReadableStream<Uint8Array>({ start(controller) {
         controller.enqueue(bytes.subarray(0, 25));
         controller.enqueue(new Uint8Array());
@@ -989,7 +958,6 @@ describe('Codex 原生传输的确定性错误终态 (#9344)', () => {
     const upstream = vi.fn(async () => new Response(reply, { headers: { 'content-type': 'text/event-stream' } }));
     const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl: upstream });
 
-    // user 消息的 content 为 null:Chat Completions 桥接无法翻译,抛确定性错误。
     await handlePiProviderRequest(send, {
       model: row.id,
       input: [{ type: 'message', role: 'user', content: null }],
@@ -1015,7 +983,6 @@ describe('OpenCode Go session header on the native transport (#5325)', () => {
     } });
     return invocationModelRecord(provider.models.codex![0], baseUrl, 'openai-completions')!;
   }
-  /** Rejects exactly like the real upstream when the conversation header is missing. */
   function upstreamRequiringSession(seen: Headers[]) {
     return (async (_url: unknown, init?: RequestInit) => {
       const headers = new Headers(init?.headers as HeadersInit);
@@ -1072,7 +1039,6 @@ describe('OpenCode Go session header on the native transport (#5325)', () => {
   });
 });
 
-// The new protocol probe may opt into a larger reasoning budget; old callers must not change.
 it.each([undefined, 256])('keeps legacy probe options isolated from automatic probes: %s', async budget => {
   const upstream = 'https://fixture.example/v1';
   const provider = buildUserProvider({ id: 'probe-scope', name: 'Probe scope', runtimes: {
