@@ -17,7 +17,11 @@ import { createLogger } from '@/lib/logger';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
-import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
+import {
+  hasRemoteActiveSessionActivity,
+  reconcileRemoteSessionActivityWithHostPhase,
+  removeRemoteSessionActivityEntry,
+} from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
 import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 
@@ -528,6 +532,48 @@ async function probeMissingSessionStatuses(
   }
 }
 
+/**
+ * 用被控端的权威相位对账控制端的远程活动镜像(#16374)。
+ *
+ * `sessions:activity` 的收尾帧是该通道里该会话键的**最后一帧**,弱网 / 拥塞下整帧丢失后
+ * 再没有后继帧补偿;镜像此前只有这一条收敛路径,丢了就永远转圈。这里在每次对账里拉一次
+ * 被控端的相位(`maker:list-active`,已在 device-link 白名单、桌面与 Host 都已实现),
+ * 只在被控端明确说「这条不在跑」时删镜像条目。
+ *
+ * 拉不到 / 老的被控端没有相位字段 → 不动镜像,下一拍再对账。镜像里没有活跃条目时
+ * 根本不发这次请求。
+ */
+async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
+  if (!hasRemoteActiveSessionActivity(deviceId)) return;
+  let rows: unknown;
+  try {
+    rows = await window.electronAPI.deviceLink.invoke(
+      deviceId,
+      'maker:list-active',
+      [{ summary: true, snapshotVersion: 2 }],
+      { background: true },
+    );
+  } catch {
+    // 对账读失败按未确认处理:宁可多转一会儿,也不误熄正在跑的任务。
+    return;
+  }
+  const sessions = Array.isArray(rows)
+    ? rows
+    : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
+      ? (rows as { sessions: unknown[] }).sessions
+      : [];
+  const hostPhase = new Map<string, string>();
+  for (const row of sessions) {
+    if (!row || typeof row !== 'object') continue;
+    const item = row as Record<string, unknown>;
+    if (typeof item.sessionId !== 'string' || !item.sessionId) continue;
+    if (typeof item.activityPhase !== 'string') continue;
+    hostPhase.set(item.sessionId, item.activityPhase);
+  }
+  if (hostPhase.size === 0) return;
+  reconcileRemoteSessionActivityWithHostPhase(deviceId, hostPhase);
+}
+
 async function runRefreshRemoteDeviceSessions(
   deviceId: string,
   name?: string,
@@ -595,6 +641,8 @@ async function runRefreshRemoteDeviceSessions(
           remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
+        // 收尾帧丢在链路上的镜像条目按被控端相位收敛(#16374)。
+        await reconcileRemoteSessionActivity(deviceId);
       }
       return remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)
         ? 'ok'

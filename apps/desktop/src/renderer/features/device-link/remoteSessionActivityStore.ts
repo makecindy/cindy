@@ -305,6 +305,52 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   emit(deviceId, sessionId);
 }
 
+/**
+ * 该设备镜像里是否还有标着「在跑 / 等你」的条目(对账前先看有没有必要拉相位)。
+ *
+ * 只有活跃态会挂在远端行上转圈;completed/error 的条目是未读终态,行上点的是绿点/红点,
+ * 不归这条对账管。
+ */
+export function hasRemoteActiveSessionActivity(deviceId: string): boolean {
+  const activities = activityByDevice.get(deviceId);
+  if (!activities) return false;
+  for (const activity of activities.values()) {
+    if (activity.phase === 'running' || activity.phase === 'needs-interaction') return true;
+  }
+  return false;
+}
+
+/**
+ * 用被控端的权威相位收敛本机的活动镜像:被控端说这条已经不在跑,就把镜像里残留的
+ * 「运行中」删掉。
+ *
+ * 为什么需要(#16374):`sessions:activity` 的收尾帧(phase=completed)是该通道里这个
+ * 会话键的**最后一帧**,弱网 / 拥塞下整帧丢失后再没有后继帧补偿(device-link 传输层对
+ * 这点有明确注记),而镜像此前只有这一条收敛路径 —— 丢了就永远转圈,没有自愈。
+ *
+ * 为什么按相位而不是回合时间戳收敛:被控端「插件引擎回答后仍在后台干活」时回合已经结束、
+ * 但相位仍是 running(#14938 的口径),按回合时间戳收敛会把那条正当的运行中状态误熄。
+ * 相位就是被控端自己侧栏显示运行中的那一口径。
+ *
+ * 只在**被控端明确报了非活跃相位**时删:被控端没提到的会话(不在活跃列表里 / 老的被控端
+ * 没有相位字段)一律不动,宁可多转一会儿也不误熄正在跑的任务。
+ */
+export function reconcileRemoteSessionActivityWithHostPhase(
+  deviceId: string,
+  hostPhaseBySessionId: ReadonlyMap<string, string>,
+): void {
+  const activities = activityByDevice.get(deviceId);
+  if (!activities) return;
+  for (const [sessionId, activity] of [...activities]) {
+    if (activity.phase !== 'running' && activity.phase !== 'needs-interaction') continue;
+    const hostPhase = hostPhaseBySessionId.get(sessionId);
+    if (hostPhase === undefined) continue;
+    if (hostPhase === 'running' || hostPhase === 'needs-interaction') continue;
+    removeRemoteSessionActivityEntry(sessionId, deviceId);
+  }
+}
+
+/** 刚发送时丢掉上一轮 completed/error 镜像。running / needs-interaction 是本轮活档,保留。 */
 export function dropStaleRemoteTerminalActivity(
   sessionId: string,
   deviceId: string | null | undefined,

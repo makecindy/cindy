@@ -397,7 +397,9 @@ describe('refreshRemoteDeviceSessions retry', () => {
 
     await expect(refreshRemoteDeviceSessions(d)).resolves.toBe('ok');
 
-    expect(invoke).toHaveBeenCalledTimes(2);
+    // 列表读仍只有一次(没有重试);第三次是远程活动镜像的相位对账读,读失败不影响这次刷新。
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:list')).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledTimes(3);
     expect(remoteProjectsStore.getDeviceSessions(d)[0]?.model).toBe('gpt-6-astra');
     expect(getRemoteSessionActivity(bot.id, d)?.phase).toBe('running');
     expect(remoteProjectsStore.getDeviceSessions(other)[0]?.deviceLinkConnectionStatus).toBe(

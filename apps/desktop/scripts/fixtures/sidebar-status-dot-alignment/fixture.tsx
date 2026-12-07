@@ -21,6 +21,10 @@ import {
 } from '../../../src/renderer/features/cc-agent/lib/mainListModel';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import type { AutomationScheduleSessionInfo } from '../../../src/renderer/features/cc-agent/lib/automationSidebarGrouping';
+import {
+  applyRemoteSessionActivity,
+  reconcileRemoteSessionActivityWithHostPhase,
+} from '../../../src/renderer/features/device-link/remoteSessionActivityStore';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
 setDataOwnerGeneration('fixture', 1);
@@ -36,7 +40,10 @@ const sidebarSettingsSnapshot = {
 };
 const isList = ctx.case === 'list' || ctx.case === 'devices-list';
 const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list';
-const isRemoteRows = ctx.case === 'remote-rows';
+const isRemoteStaleRunning = ctx.case === 'remote-stale-running';
+const isRemoteReconciled = ctx.case === 'remote-reconciled';
+const isRemoteMirror = isRemoteStaleRunning || isRemoteReconciled;
+const isRemoteRows = ctx.case === 'remote-rows' || isRemoteMirror;
 
 function seedSidebarStorage() {
   localStorage.setItem('sidebar.mainListMode', isList ? 'list' : 'text');
@@ -167,7 +174,10 @@ const allSessions = [
   ...remoteSessions,
 ];
 
-const notifications = new Set(allSessions.map((s) => s.id));
+const notifications = new Set(
+  // #16374:对账场景里这一行的状态只看活动镜像,不带「完成未读」。
+  allSessions.filter((s) => !(isRemoteMirror && s.id === 'remote-open-proj')).map((s) => s.id),
+);
 const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
   [
     'auto-group-1',
@@ -197,7 +207,11 @@ const remoteDeviceIndex = isDevices || isRemoteRows
 function SidebarSpecimen() {
   const filter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot);
   const [collapsed, setCollapsed] = useState<Set<string>>(
-    () => new Set(['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo']),
+    () => new Set(
+      isRemoteMirror
+        ? ['local:/Projects/Cindy']
+        : ['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo'],
+    ),
   );
   const grouped = useMemo(() => groupSessions(allSessions), []);
   const projects = grouped.projects;
@@ -253,6 +267,23 @@ function SidebarSpecimen() {
         onCreateDialogue={noop}
       />
     </aside>
+  );
+}
+
+// #16374 的两个截图场景:先种下「收尾帧丢失后镜像里残留运行中」的状态(行在转圈),
+// 收敛场景再让生产对账函数按被控端相位把这条镜像删掉(行回到时间)。
+if (isRemoteMirror) {
+  applyRemoteSessionActivity('remote-open', {
+    sessionId: 'remote-open-proj',
+    phase: 'running',
+    attention: false,
+    compactDetail: '',
+  });
+}
+if (isRemoteReconciled) {
+  reconcileRemoteSessionActivityWithHostPhase(
+    'remote-open',
+    new Map([['remote-open-proj', 'completed']]),
   );
 }
 
