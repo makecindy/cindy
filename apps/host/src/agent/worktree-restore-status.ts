@@ -75,7 +75,7 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
   return [];
 }
 
-async function readJournal(profile: string, checkoutKey: string, sessionId: string) {
+async function readJournal(profile: string, checkoutKey: string, sessionId?: string) {
   const journal = path.join(profile, 'worktree-recycle');
   if (!(await directoryExists(journal))) return null;
   const id = worktreeResourceId(checkoutKey);
@@ -120,11 +120,12 @@ interface RestoreReadScope {
   checkoutAdmission(registry: readonly WorktreeMeta[]): (checkout: string) => Promise<boolean>;
 }
 
-export async function readHostWorktreeRestoreStatus(
+export async function readHostWorktreeRestorePlan(
   profileDir: string, sessionId: string, { scope, owner, budget, checkoutAdmission }: RestoreReadScope,
-): Promise<WorktreeRestoreStatus> {
+  access: 'read' | 'write' = 'read',
+): ReturnType<typeof getWorktreeRestorePlan> {
   const row = scope.sessions.get(sessionId);
-  if (!row) return { state: 'no-worktree' };
+  if (!row) return { status: { state: 'no-worktree' } };
   const profile = await boundProbe(profileDir, budget, () => realpath(profileDir));
   let registry: WorktreeMeta[];
   try {
@@ -132,14 +133,15 @@ export async function readHostWorktreeRestoreStatus(
   } catch (error) {
     if (isIpcError(error)) throw error;
     // Desktop treats an unreadable registry as an unavailable session binding.
-    return { state: 'no-worktree' };
+    return { status: { state: 'no-worktree' } };
   }
+  if (access === 'write' && registry.some(meta => meta.sessionId === sessionId && !ownsWorktreeMeta(meta, scope, owner))) denied();
   const registered = registry.find(meta => meta.sessionId === sessionId && ownsWorktreeMeta(meta, scope, owner)) ?? null;
   const worktree = registered?.path ?? row.worktreePath;
-  if (!worktree || !path.isAbsolute(worktree) || worktree.split(/[\\/]/).includes('..')) return { state: 'no-worktree' };
+  if (!worktree || !path.isAbsolute(worktree) || worktree.split(/[\\/]/).includes('..')) return { status: { state: 'no-worktree' } };
   const normalized = path.resolve(worktree);
   const parsed = parseManagedWorktreePath(normalized);
-  if (!parsed) return { state: 'no-worktree' };
+  if (!parsed) return { status: { state: 'no-worktree' } };
 
   const ownedRepo = await resolveOwnedDirectory(parsed.baseRepo, scope);
   if (!ownedRepo) {
@@ -152,7 +154,7 @@ export async function readHostWorktreeRestoreStatus(
       return boundProject === parsed.baseRepo || !(await directoryExists(boundProject));
     });
     if (missingBoundProject) {
-      return { state: 'gone', worktreePath: worktree };
+      return { status: { state: 'gone', worktreePath: worktree } };
     }
     denied();
   }
@@ -202,6 +204,12 @@ export async function readHostWorktreeRestoreStatus(
 
   // Git commands only read refs and stash from the already-admitted primary repository.
   const primary = await inspectHead(repo);
+  if (access === 'write') {
+    if (!primary.head || !primary.common) denied();
+    // Completing a historical record replaces the current journal for this physical resource.
+    const latest = await boundProbe(profile, budget, () => readJournal(profile, checkout));
+    if (latest && !ownsWorktreeMeta(latest.meta, scope, owner)) denied();
+  }
   const attached = exists ? await inspectHead(checkout, primary.common) : null;
   if (attached?.common && !primary.common) denied();
   let gitReady: Promise<void> | undefined;
@@ -212,7 +220,7 @@ export async function readHostWorktreeRestoreStatus(
     return readOnlyGitExec(args, repo, budget, { maxBuffer: 4 * 1024 * 1024 });
   };
 
-  const plan = await getWorktreeRestorePlan(sessionId, {
+  return getWorktreeRestorePlan(sessionId, {
     getRegisteredWorktree: () => registered,
     readSessionBinding: async () => row,
     pathKey: value => path.resolve(value),
@@ -234,5 +242,10 @@ export async function readHostWorktreeRestoreStatus(
     readAttachedWorktreeBranch: async () => attached?.head?.branch ?? null,
     warn() {},
   });
-  return plan.status;
+}
+
+export async function readHostWorktreeRestoreStatus(
+  profileDir: string, sessionId: string, input: RestoreReadScope,
+): Promise<WorktreeRestoreStatus> {
+  return (await readHostWorktreeRestorePlan(profileDir, sessionId, input)).status;
 }

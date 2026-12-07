@@ -1,11 +1,4 @@
-/**
- * Host IPC bindings for the `git-worktree` registry family:
- * Every channel here reads Git and Worktree state for one owner database. None of them writes:
- * the historical PR-ref backfill and every worktree mutation stay on their desktop paths until a
- * later batch carries the write guards. Reads therefore also work while the profile is held, and
- * every Git child runs in the read-only contract (no optional locks, no trust repair, no lazy
- * fetch, no object writes).
- */
+/** Owner-scoped Git reads and explicit manual Worktree restoration. */
 
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
@@ -51,7 +44,7 @@ import {
   type OwnerStampLike,
 } from '../agent/worktree-read-scope.js';
 
-/** The read-only slice of the Host worktree lifecycle these channels need. */
+/** The Host worktree operations available through the local IPC contract. */
 export interface GitWorktreeLifecycleReads {
   getForSession(
     sessionId: string,
@@ -61,6 +54,7 @@ export interface GitWorktreeLifecycleReads {
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   browse: HostWorktreeLifecycle['browse'];
   restoreStatus: HostWorktreeLifecycle['restoreStatus'];
+  restore: HostWorktreeLifecycle['restore'];
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
@@ -156,6 +150,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
   },
+  'worktree:restore-for-session': { result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } },
   'worktree:restore-status': {
     'result|0': { state: 'required' },
     'result|1': { state: 'required', worktreePath: 'required', hasSnapshot: 'optional' },
@@ -571,6 +566,21 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
       return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
+    }),
+    'worktree:restore-for-session': (args, ctx) => read(ctx, async admission => {
+      const sessionId = requireSessionId(args[0]);
+      const worktree = deps.getWorktree();
+      const result = await worktree.restore(sessionId, admission.owner.dataOwnerId!, async () => {
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        return { scope, owner: admission.owner, budget: budgetFor(ctx),
+          checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry) };
+      }, () => {
+        assertCurrent(ctx);
+        if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
+      });
+      // Internal Git diagnostics can include local paths.
+      const { detail: _detail, ...publicResult } = result;
+      return publicResult;
     }),
     'worktree:restore-status': async (args, ctx) => {
       try {

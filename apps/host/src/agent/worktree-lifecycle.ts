@@ -25,6 +25,7 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createWorktreeBrowseReads } from './worktree-browse.js';
+import { restoreHostWorktree } from './worktree-restore.js';
 import { readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
 import {
   projectWorktreeRegistry,
@@ -88,6 +89,8 @@ export function createHostWorktreeLifecycle(profileDir: string) {
 
   return {
     browse: createWorktreeBrowseReads(profileDir),
+    restore: (id: string, owner: string, scope: Parameters<typeof restoreHostWorktree>[3], assertCurrent: () => void) =>
+      restoreHostWorktree(profileDir, id, owner, scope, assertCurrent),
     restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
       readHostWorktreeRestoreStatus(profileDir, sessionId, input),
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
