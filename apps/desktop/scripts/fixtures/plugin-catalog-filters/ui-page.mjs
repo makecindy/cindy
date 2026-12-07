@@ -19,7 +19,6 @@ export default {
     await page.locator('[data-plugin-id]').first().waitFor();
   },
   async check(page, ui) {
-    // The --compare baseline still has the source menu, so the flat-choice assertions do not apply.
     if (ui.role === 'before') return;
     const filters = page.getByRole('radiogroup', { name: await ui.t('settings.ghosts.page.filtersAria') });
     const choice = async key => filters.getByRole('radio', { name: new RegExp(`^${await ui.t(key)}`) });
@@ -29,7 +28,6 @@ export default {
     await (await choice('settings.ghosts.market.publisherKind.community')).hover();
     await ui.capture('hover-community');
     await page.mouse.move(0, 0);
-    // Arrow keys move the choice and show the keyboard focus ring, which must not be clipped.
     await (await choice('settings.ghosts.market.publisherKind.official')).focus();
     await page.keyboard.press('ArrowRight');
     assert.equal(await (await choice('settings.ghosts.market.publisherKind.community')).getAttribute('aria-checked'), 'true');

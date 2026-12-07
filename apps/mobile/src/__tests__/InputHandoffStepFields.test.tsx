@@ -25,7 +25,6 @@ vi.mock("@/components/AppText", async () => {
   };
   return {
     Text: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
-    // Enter stands in for the keyboard's Return key.
     TextInput: forwardRef<HTMLInputElement, Props>((props, ref) =>
       createElement("input", {
         ref,
@@ -98,7 +97,6 @@ it("shows only the fields and the page's error, with Next then Go on the keyboar
   expect(host.textContent).toContain("Wrong password");
   const [email, password] = Array.from(host.querySelectorAll("input"));
   expect([email.dataset.return, password.dataset.return]).toEqual(["next", "go"]);
-  // No page buttons: the sheet around the fields carries Continue and Cancel.
   expect(host.querySelectorAll("button")).toHaveLength(0);
 
   press(email);

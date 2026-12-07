@@ -1,8 +1,3 @@
-/**
- * readBoundedFileNoFollow — 不可信目录单文件的安全读取。
- * 重点:符号链接一律拒(POSIX 走 O_NOFOLLOW,无该 flag 的平台走
- * lstat+dev/ino 回退闸),超限/非普通文件返回 null。
- */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -93,12 +88,8 @@ describe('readBoundedFileNoFollow', () => {
     }) as typeof fs.promises.open);
 
     try {
-      // readBoundedFileNoFollow opts into O_NONBLOCK only when the caller asks
-      // for it (special-file reads); the default no-follow open stays blocking.
       await expect(readBoundedFileNoFollow(file, 1024)).resolves.not.toBeNull();
       await expect(readBoundedFileNoFollow(file, 1024, { nonBlocking: true })).resolves.not.toBeNull();
-      // readBoundedFileFollowLinks always opens non-blocking so a FIFO/device
-      // entry cannot block Main forever.
       await expect(readBoundedFileFollowLinks(file, 1024)).resolves.not.toBeNull();
     } finally {
       spy.mockRestore();
@@ -106,11 +97,8 @@ describe('readBoundedFileNoFollow', () => {
 
     expect(flags).toHaveLength(3);
     const nonBlockingFlag = fs.constants.O_NONBLOCK ?? 0;
-    // flags[0]: readBoundedFileNoFollow default (blocking)
     expect(flags[0] & nonBlockingFlag).toBe(0);
-    // flags[1]: readBoundedFileNoFollow with nonBlocking: true
     expect(flags[1] & nonBlockingFlag).toBe(nonBlockingFlag);
-    // flags[2]: readBoundedFileFollowLinks (always non-blocking)
     expect(flags[2] & nonBlockingFlag).toBe(nonBlockingFlag);
   });
 
@@ -191,7 +179,6 @@ describe('readBoundedFileNoFollow', () => {
       await fs.promises.writeFile(target, '{"ok":true}');
       const link = path.join(workDir, 'link.json');
       await fs.promises.symlink(target, link);
-      // 注入 null 模拟 Windows:open 会跟随链接,回退闸必须把它拦下来。
       expect(await readBoundedFileNoFollow(link, 1024, { noFollowFlag: null })).toBeNull();
     },
   );
@@ -245,7 +232,6 @@ describe('readBoundedFileNoFollow', () => {
         }),
       ).toBeNull();
 
-      // 根内正常文件不被复核误伤(含 root 自带链接祖先的情形:两侧都走 realpath)。
       await fs.promises.writeFile(path.join(root, 'plain.json'), '{"ok":2}');
       expect(
         (
@@ -320,7 +306,6 @@ describe('readBoundedFileNoFollow', () => {
     const file = path.join(workDir, 'short.json');
     const payload = `{"key":"${'a'.repeat(64)}"}`;
     await fs.promises.writeFile(file, payload);
-    // 模拟 FUSE/网络盘:每次 read 最多返回 7 字节。单次读会把合法文件截断。
     const realOpen = fs.promises.open;
     const spy = vi.spyOn(fs.promises, 'open').mockImplementation((async (
       ...args: Parameters<typeof fs.promises.open>
@@ -430,9 +415,6 @@ describe('readBoundedFileNoFollow', () => {
     async () => {
       const file = path.join(workDir, 'zero-ino.json');
       await fs.promises.writeFile(file, '{"ok":1}');
-      // 模拟 SMB/FUSE:句柄 stat 与 lstat 都拿不到可信 dev/ino(填 0)。没有 reject-0
-      // 守卫时 0n===0n 恒真,回退闸退化成"证明句柄=路径目录项"永真,只剩
-      // isSymbolicLink 一条。此时应拒绝(无法证明),而不是照读。走 noFollowFlag:null。
       const zero = (st: fs.BigIntStats): fs.BigIntStats =>
         new Proxy(st, {
           get(target, key) {
@@ -498,8 +480,6 @@ describe('readBoundedFileNoFollowSync', () => {
       spy.mockRestore();
     }
 
-    // The sync variant opens non-blocking so a FIFO/device entry cannot block
-    // Main forever; O_NONBLOCK is a no-op for regular files.
     const nonBlockingFlag = fs.constants.O_NONBLOCK ?? 0;
     expect(flags & nonBlockingFlag).toBe(nonBlockingFlag);
   });
@@ -517,19 +497,11 @@ describe('readBoundedFileNoFollowSync', () => {
     expect(readBoundedFileNoFollowSync(big, 1024)).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：readBoundedFileNoFollowSync 的 acquireBuffer 选项在容量足够时直接复用调用方
-  //   scratch buffer 返回精确切片，容量不足时安全回退为独立 Buffer，且内容与限量语义不变。
-  // - Bug/规则依据：GLOBAL-96ZM-N6GP 主进程每次同步读取大 receipt 重复 Buffer.alloc 引发 GC 风暴。
-  // - 现有覆盖缺口：既有用例未覆盖 acquireBuffer 复用与不足容量回退分支。
-  // - 最小失败输入：1 个普通文件 + 足够大 / 过小的 scratch buffer + 0 字节文件。
-  // - tier：unit（临时目录真实文件 IO）；实测耗时：全文件 ~0.1s。
   it('reuses acquireBuffer when large enough and falls back cleanly when undersized', async () => {
     const file = path.join(workDir, 'scratch.json');
     const payload = '{"hello":"world"}';
     await fs.promises.writeFile(file, payload);
 
-    // Pre-fill scratch buffer with non-zero bytes to verify exact subarray framing (no trailing junk).
     const scratch = Buffer.alloc(64, 0xaa);
     const reused = readBoundedFileNoFollowSync(file, 1024, { acquireBuffer: () => scratch });
     expect(reused?.toString('utf8')).toBe(payload);

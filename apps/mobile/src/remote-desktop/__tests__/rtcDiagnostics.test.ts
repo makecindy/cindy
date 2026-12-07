@@ -55,8 +55,40 @@ it("keeps candidate types and native gathering failure codes without their URLs 
       stage: "selected-pair",
       localKind: "relay",
       remoteKind: "host",
+      localNetwork: "cellular",
+      protocol: "udp",
+      relayProtocol: "tls",
+      transportPolicy: "relay",
+      local_link_local: 12,
+      local_capped: 0,
+      ip: "100.64.1.2",
     }),
-  ).toMatchObject({ localKind: "relay", remoteKind: "host" });
+  ).toMatchObject({
+    localKind: "relay",
+    remoteKind: "host",
+    localNetwork: "cellular",
+    protocol: "udp",
+    relayProtocol: "tls",
+    transportPolicy: "relay",
+    local_link_local: 12,
+    local_capped: 0,
+  });
+  expect(
+    rtcDiagnosticSummary({
+      stage: "selected-pair",
+      localKind: "relay",
+      remoteKind: "host",
+      localNetwork: "192.168.1.1",
+      protocol: "turn:secret",
+      relayProtocol: "arbitrary",
+      transportPolicy: "custom",
+    }),
+  ).toEqual({
+    revision: RTC_DIAGNOSTIC_REVISION,
+    stage: "selected-pair",
+    localKind: "relay",
+    remoteKind: "host",
+  });
 });
 
 it("collapses bursts of identical ice-error diagnostics per attempt while keeping distinct errors and post-window summaries", () => {
@@ -76,18 +108,14 @@ it("collapses bursts of identical ice-error diagnostics per attempt while keepin
     serverKind: "turn",
     transportKind: "tcp",
   });
-  // First STUN error passes; 59 immediate duplicates are suppressed.
   expect(filter(stunError)).toEqual(stunError);
   for (let i = 0; i < 59; i += 1) {
     now += 1;
     expect(filter(stunError)).toBeNull();
   }
-  // Distinct server/transport passes immediately.
   expect(filter(turnError)).toEqual(turnError);
-  // After the cooldown window, one summary passes with the suppressed count.
   now += 5_000;
   expect(filter(stunError)).toEqual({ ...stunError, suppressed: 59 });
-  // A new attempt resets dedup state immediately.
   const nextAttempt = rtcDiagnosticSummary({
     stage: "ice-error",
     attemptId: "ATTEMPT2-BBBB",
@@ -96,7 +124,6 @@ it("collapses bursts of identical ice-error diagnostics per attempt while keepin
     transportKind: "udp",
   });
   expect(filter(nextAttempt)).toEqual(nextAttempt);
-  // Non-ice-error stages are never throttled.
   const firstFrame = rtcDiagnosticSummary({ stage: "first-frame", attemptId: "ATTEMPT2-BBBB" });
   expect(filter(firstFrame)).toEqual(firstFrame);
   expect(filter(firstFrame)).toEqual(firstFrame);

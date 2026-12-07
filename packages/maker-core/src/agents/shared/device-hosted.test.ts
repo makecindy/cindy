@@ -191,15 +191,12 @@ describe('deviceHostedSubagentAllows', () => {
     const rules = new Map<string, DeviceHostedAgentToolRule>([
       ['reader', { tools: ['Read', 'Bash(git log:*)'] }],
     ]);
-    // 范围内放行；范围外不放行 —— 参数化条目不能当成整个 Bash 的通行证。
     expect(deviceHostedSubagentAllows('reader', 'Bash', rules, { command: 'git log --oneline' })).toBe(true);
     expect(deviceHostedSubagentAllows('reader', 'Bash', rules, { command: 'git log' })).toBe(true);
     expect(deviceHostedSubagentAllows('reader', 'Bash', rules, { command: 'git push origin' })).toBe(false);
     expect(deviceHostedSubagentAllows('reader', 'Bash', rules, { command: 'rm -rf /' })).toBe(false);
-    // 拿不到本次命令时不放行(无法证明在范围内)。
     expect(deviceHostedSubagentAllows('reader', 'Bash', rules)).toBe(false);
     expect(deviceHostedSubagentAllows('reader', 'Bash', rules, {})).toBe(false);
-    // 参数化条目不覆盖跟随 Bash 的后台壳工具；非参数化条目才覆盖。
     expect(deviceHostedSubagentAllows('reader', 'BashOutput', rules, { command: 'git log' })).toBe(false);
   });
 
@@ -210,7 +207,6 @@ describe('deviceHostedSubagentAllows', () => {
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules, { command: 'git push origin main' })).toBe(false);
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules, { command: 'git diff' })).toBe(true);
     expect(deviceHostedSubagentAllows('no-push', 'BashOutput', rules)).toBe(true);
-    // 无法证明不命中时按拦下处理。
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules)).toBe(false);
   });
 
@@ -235,12 +231,9 @@ describe('device-hosted guest Claude tools', () => {
   it('never lists tools that act on this computer, its other sessions or its user account', () => {
     const forbidden = [
       ...DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS,
-      // 其他会话
       'ListAgents', 'SendMessage',
-      // 本机用户的 claude.ai 账号
       'Artifact', 'RemoteTrigger', 'DesignSync', 'ClaudeDesign', 'Projects', 'Workflow', 'PushNotification',
       'ReadNotifications', 'SendFeedback', 'ProposeSkills', 'ProposeGoal',
-      // 本机文件、命令与网络
       'Monitor', 'SendUserFile', 'LSP', 'WebFetch', 'OfferChromeSetup',
     ];
     for (const name of forbidden) expect(DEVICE_HOSTED_GUEST_CLAUDE_TOOLS).not.toContain(name);
@@ -265,7 +258,6 @@ describe('device-hosted guest Claude tools', () => {
     expect(deviceHostedBuiltinToolName('mcp__cindy_exec__Bash')).toBe('Bash');
     expect(deviceHostedBuiltinToolName('mcp__cindy_exec__Monitor')).toBeNull();
     expect(deviceHostedBuiltinToolName('mcp__other__WebFetch')).toBeNull();
-    // 受邀者电脑上的 Cindy 较旧时没有这个工具，说明里不提。
     expect(deviceHostedClaudeNote(hosted({ guest: true }), '/local')).not.toContain('WebFetch');
   });
 });

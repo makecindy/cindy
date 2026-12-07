@@ -6,7 +6,6 @@ kcp=ns['parse']('../2026-10-31-optimization/network-v2/kcp-reference-merged.txt'
 dom=0;rows=[]
 for key in sorted(me):
     m=me[key]['agent-net']; ks=kcp[key]
-    # idx: 0 time 1 overhead 2 p50 3 p95 4 p99 5 bytes
     d=[n for n,k in ks.items() if k[3]<=m[3] and k[4]<=m[4] and k[5]<=m[5] and k[2]<=m[2]]
     if d: dom+=1
     bp=min(ks.items(),key=lambda kv:(kv[1][4],kv[1][3]))

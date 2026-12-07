@@ -93,6 +93,11 @@ function stripDisplayOnlyGroupFields(gd: ScheduleGroupDelivery | undefined): Omi
   return rest;
 }
 
+export function sameGroupDelivery(a: ScheduleGroupDelivery | undefined, b: ScheduleGroupDelivery | undefined): boolean {
+  return JSON.stringify(canonical(stripDisplayOnlyGroupFields(a) ?? null))
+    === JSON.stringify(canonical(stripDisplayOnlyGroupFields(b) ?? null));
+}
+
 export function groupDeliveryFingerprint(schedule: Schedule, route: CanonicalGroupDeliveryRoute): string {
   const { lastFiredAt, lastFinishedAt, nextFireAt, updatedAt, scheduleRevision, status, groupDelivery, ...definition } =
     schedule;
@@ -250,7 +255,6 @@ export async function writeGroupScheduleGrant(
   cachedGrants = null;
 }
 
-/** Transfer the same grant only if it has not been changed or revoked. */
 export async function advanceGroupGrantFingerprint(
   id: string,
   expected: GroupScheduleGrant,

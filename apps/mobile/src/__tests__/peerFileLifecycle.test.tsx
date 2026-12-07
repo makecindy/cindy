@@ -181,7 +181,6 @@ const message = (value: unknown) =>
   state.props.onMessage({ nativeEvent: { data: JSON.stringify(value) } });
 const read = () =>
   state.read("device", "file-browser:remote-op", [{ op: "readFile" }]);
-// Exercise setup only: this peer supports downloads/RPC but declines attachment uploads.
 const connect = () =>
   state.upload("device", "/unused", { size: 1, sha256: "a".repeat(64) });
 const offers = () =>
@@ -234,10 +233,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit regression: the business WebView can freeze as soon as Android
-// backgrounds. Existing file-transfer tests advance timers and miss this window.
-// Exercise the mounted production component and real bridge without firing timers:
-// pending work must be released to DeviceLink's existing relay fallback immediately.
 it("releases the business direct path on background before any timer can run", async () => {
   const bridge = createDirectRuntimeBridge();
   act(() => root.render(createElement(DirectLinkTransport, { bridge, enabled: true, owner: "a" })));
@@ -313,7 +308,6 @@ it.each(["idle", "offer", "receive"])("disposes on relay loss during %s and reco
     args[2][0].action === "offer" ? new Promise(resolve => { answer = resolve; }) : normal(...args));
   state.holdReceive = phase === "receive";
   const operation = phase === "receive" ? state.download("device", "url") : connect();
-  // Observe rejection immediately, including the intentionally failing old implementation.
   const result = operation.then(() => "completed", (error: Error) => error.message);
   await vi.advanceTimersByTimeAsync(0);
   const oldProps = state.props;
@@ -454,14 +448,11 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
     : normal(...args));
   const controller = new AbortController();
   let settled = false;
-  // Production receiver callback must report written bytes with Debug off, and a UI
-  // observer failure must not turn an acknowledged write into a failed transfer.
   const progress = vi.fn(() => { throw new Error('observer'); });
   const transfer = state.download("device", "url", controller.signal, undefined, undefined, progress).then((result: unknown) => {
     settled = true;
     return result;
   });
-  // Cleanup can reject the intentionally unfinished old implementation.
   void transfer.catch(() => {});
   try {
     await vi.advanceTimersByTimeAsync(0);
@@ -474,7 +465,6 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
       act(() => message({ type: "write", id: `write-${offset}`, args: [receive.args[0], offset, "YQ=="] }));
       expect(progress).toHaveBeenLastCalledWith(offset + 1, 100_000);
       await vi.advanceTimersByTimeAsync(1000);
-      // Neither an unknown/changing route nor a long total duration ends a live transfer.
       expect(settled).toBe(false);
     }
     await vi.advanceTimersByTimeAsync(15_000);
@@ -493,13 +483,6 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：PeerFileTransport 的下载入口。电脑在 caps 里声明 streamTransport、这次调用走 Agent-Net 会话时，
- *   不起 WebRTC（不发 offer、WebView 不收命令），字节经 stream-read 按顺序写进文件，最后一次 0 字节读让电脑关掉源文件。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-net-file-stream.md，手机原来只有 WebRTC。
- * - 现有覆盖缺口：本文件其余用例都走 WebRTC 运行时。
- * - 最小失败输入：一个 300 KiB 的文件（一整块加一小块，再加结束读）；去掉会话分支时会去取 ICE、发 offer。
- * - tier：unit（jsdom，假计时器）。 */
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {
   const off = installPeerStreamTransport((device) => device === "device");
   const size = 300 * 1024, block = 256 * 1024;
@@ -529,8 +512,6 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
   } finally { off(); }
 });
 
-// #10142, unit through mounted transport/WebView boundary. Range callbacks were
-// previously discarded. Minimal failure: one held receive, then a queued range.
 it('starts range activity only after dequeue and reports actual acknowledged file bytes', async () => {
   state.holdReceive = true;
   const stalled = new AbortController();
@@ -544,7 +525,6 @@ it('starts range activity only after dequeue and reports actual acknowledged fil
   const outcome = expect(pending).resolves.toMatchObject({ size: 2 });
   await vi.advanceTimersByTimeAsync(0);
   expect(started).not.toHaveBeenCalled();
-  // The earlier operation settles, releasing the production connection queue.
   const firstReceive = state.commands.find(c => c.action === 'receive');
   act(() => message({ type: 'reply', id: firstReceive.id, ok: true, result: null }));
   await first; await vi.advanceTimersByTimeAsync(0);
@@ -557,8 +537,6 @@ it('starts range activity only after dequeue and reports actual acknowledged fil
   await outcome;
 });
 
-// Direct peer attachment upload: verifies chunked Base64 encoding across multiple 8 KiB slices
-// and a non-multiple-of-3 binary tail through the real mounted PeerFileTransport upload path.
 it("encodes multi-slice binary attachment chunks losslessly over peer upload", async () => {
   const payload = new Uint8Array(8192 * 2 + 137);
   for (let i = 0; i < payload.length; i += 1) payload[i] = i & 0xff;

@@ -7,7 +7,6 @@ describe('assertNever / logUnhandledRenderItem', () => {
   });
 
   it('assertNever throws (for non-render paths)', () => {
-    // 用 unknown 桥接绕过 never 的编译期约束,仅测运行时行为。
     expect(() => assertNever('boom' as unknown as never)).toThrow();
   });
 

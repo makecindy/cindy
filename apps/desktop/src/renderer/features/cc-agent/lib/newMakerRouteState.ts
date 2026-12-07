@@ -1,14 +1,13 @@
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import type { DialogueDeviceTarget } from './dialogueCreateTarget';
 
 export interface NewMakerDialogueTargetRequest {
   requestId: string;
   deviceId: string | null;
   deviceName: string | null;
-  /** 通用新建只继承电脑；同机时保留草稿项目及用户选择。 */
   preserveWorkspaceIfSameDevice?: boolean;
-  /** 跨窗口打开通用新建时透传源窗口远程草稿目录（新窗口 sanitize 会清空它）。 */
   workingDir?: string | null;
-  /** 跨窗口打开通用新建时透传源窗口远程草稿的显式「仅对话」选择。 */
   explicitNoProject?: boolean;
 }
 
@@ -23,7 +22,6 @@ export interface NewMakerRouteState {
   folderPickerRequest?: NewMakerFolderPickerRequest;
 }
 
-/** A saved local default only fills a generic draft with no explicit target. */
 export function shouldPrefillDefaultNewTaskWorkingDir(
   state: unknown,
   draft: {
@@ -53,7 +51,6 @@ export function shouldPrefillDefaultNewTaskWorkingDir(
 let dialogueTargetRequestSequence = 0;
 let folderPickerRequestSequence = 0;
 
-/** Compare both transport identities: equal paths may belong to different hosts. */
 export function isSameNewMakerDevice(
   deviceId: string | null,
   draft: { deviceLinkDeviceId?: string | null; remoteHostId?: string | null },
@@ -62,10 +59,6 @@ export function isSameNewMakerDevice(
   return (draft.remoteHostId ?? null) === remoteHostId && deviceId === (draft.deviceLinkDeviceId ?? null);
 }
 
-/**
- * “对话”分组每次点击都生成新 requestId。同路由重复 navigate 不会 remount 创建页，
- * 但 location.state 会更新，创建页可据此再次执行完整 target transition。
- */
 export function makeDialogueNewMakerRouteState(
   target: DialogueDeviceTarget | null,
 ): NewMakerRouteState & { dialogueTargetRequest: NewMakerDialogueTargetRequest } {
@@ -78,6 +71,15 @@ export function makeDialogueNewMakerRouteState(
       deviceName: target?.deviceName ?? null,
     },
   };
+}
+
+export function makeEntryNewMakerRouteState(
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): NewMakerRouteState {
+  if (getLastCreatedTaskWorkspace(ownerId)) {
+    return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
+  }
+  return { workspacePrompt: 'generic' };
 }
 
 export function makeFolderPickerNewMakerRouteState(): NewMakerRouteState {
@@ -147,10 +149,6 @@ export function readNewMakerDialogueTargetRequest(
   };
 }
 
-/**
- * dialogueTargetRequest 是一次性导航指令。首次应用后从当前 history entry 移除，避免用户
- * 浏览器后退到旧的 /cc-agent/new 记录时再次迁移草稿目标；其它 route state 必须原样保留。
- */
 export function consumeNewMakerDialogueTargetRequest(state: unknown): unknown {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
   if (!Object.prototype.hasOwnProperty.call(state, 'dialogueTargetRequest')) return state;

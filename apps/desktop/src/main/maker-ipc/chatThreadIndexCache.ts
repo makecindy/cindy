@@ -6,7 +6,9 @@ import type { BotGroupThreadSummary } from '../../shared/botGroupChat.js';
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_MEMORY_ROOMS = 24;
+export const THREAD_INDEX_CACHE_VERSION = 2;
 export const THREAD_INDEX_CACHE_MAX_ENTRIES = 120;
+export const THREAD_INDEX_CACHE_MAX_DELETED_ROOTS = 200;
 const WRITE_DELAY_MS = 400;
 
 export interface CachedThreadIndexEntry {
@@ -18,11 +20,12 @@ export interface CachedThreadIndexEntry {
 }
 
 export interface CachedRoomThreadIndex {
-  version: 1;
+  version: typeof THREAD_INDEX_CACHE_VERSION;
   roomId: string;
   historyRevision?: string;
   cursor: string;
   backfillComplete: boolean;
+  deletedRootIds?: string[];
   entries: Record<string, CachedThreadIndexEntry>;
 }
 
@@ -31,8 +34,9 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 function isValidIndex(value: unknown, roomId: string): value is CachedRoomThreadIndex {
   const p = value as Partial<CachedRoomThreadIndex> | null;
-  if (!p || p.version !== 1 || p.roomId !== roomId || !isSeq(p.cursor) || typeof p.backfillComplete !== 'boolean') return false;
+  if (!p || p.version !== THREAD_INDEX_CACHE_VERSION || p.roomId !== roomId || !isSeq(p.cursor) || typeof p.backfillComplete !== 'boolean') return false;
   if (p.historyRevision !== undefined && (typeof p.historyRevision !== 'string' || !p.historyRevision)) return false;
+  if (p.deletedRootIds !== undefined && (!Array.isArray(p.deletedRootIds) || !p.deletedRootIds.every(id => typeof id === 'string' && id.length > 0))) return false;
   if (!p.entries || typeof p.entries !== 'object' || Array.isArray(p.entries)) return false;
   return Object.entries(p.entries).every(([k, e]) =>
     !!e?.summary && e.summary.rootId === k && typeof e.summary.rootText === 'string'
@@ -40,7 +44,6 @@ function isValidIndex(value: unknown, roomId: string): value is CachedRoomThread
     && typeof e.rootResolved === 'boolean' && isSeq(e.latestSeq));
 }
 
-/** Disposable per-room 话题 index cache: memory LRU + coalesced async atomic disk persistence. */
 export function createChatThreadIndexCache(endpoint: string, actorId: () => string, current: () => boolean) {
   const memory = new Map<string, CachedRoomThreadIndex | null>();
   const loading = new Map<string, Promise<CachedRoomThreadIndex | null>>();

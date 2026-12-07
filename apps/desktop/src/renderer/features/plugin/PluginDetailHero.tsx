@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
-import { PluginAuthorUsageSection } from './PluginSharedUsage';
 import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import './plugin-detail-layout.css';
@@ -30,7 +29,6 @@ export interface PluginDetailHeroProps {
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
   onReviews?: MouseEventHandler<HTMLButtonElement>;
-  showAuthorUsage?: boolean;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   installationPending?: boolean;
@@ -43,7 +41,6 @@ export interface PluginDetailHeroProps {
   enableControl?: ReactNode;
   renderAfterIdentity?: (facts: ReactNode) => ReactNode;
   fallbackFacts?: { permissionCount?: number; toolCount?: number; source?: string };
-  /** Counts for plugins without a market item (team shared plugins); a market item's counts win. */
   usage?: { downloadCount?: string; usageCount?: string };
 }
 
@@ -56,7 +53,6 @@ export function PluginDetailHero({
   versionLabel = 'current',
   marketItem,
   onReviews,
-  showAuthorUsage,
   origin,
   publisherKind,
   installationPending,
@@ -161,7 +157,6 @@ export function PluginDetailHero({
   const detailFacts = (
     <>
       {factRows}
-      {showAuthorUsage && sharedMarketItem ? <PluginAuthorUsageSection pluginId={sharedMarketItem.pluginId} /> : null}
     </>
   );
   return (
@@ -196,7 +191,6 @@ export function PluginDetailHero({
   );
 }
 
-/** Use the same installed control wherever the catalog resolves a local instance. */
 export function PluginDetailEnableControl({ name, enabled, disabled, onToggle }: {
   name: string;
   enabled: boolean;

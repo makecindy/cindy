@@ -26,7 +26,6 @@ afterEach(async () => {
   );
 });
 
-/** 探针创建真实符号链接来检测 OS 能力，不靠平台名猜测（开发者模式 Windows 可以 symlink）。 */
 function canCreateSymlink(): boolean {
   const probe = mkdtempSync(path.join(os.tmpdir(), "cindy-review-scope-symlink-probe-"));
   try {
@@ -156,12 +155,10 @@ describe("review read scope", () => {
     const outsideDir = path.join(root, "outside-dir");
     await fs.mkdir(workspace);
     await fs.mkdir(outsideDir);
-    // 在 worktree 外部目录放一个凭证文件和一个普通文件
     const outsideSecret = path.join(outsideDir, "token.env");
     const outsideDoc = path.join(outsideDir, "notes.txt");
     await fs.writeFile(outsideSecret, "SECRET=value");
     await fs.writeFile(outsideDoc, "public");
-    // 目录链接：Windows junction 无需管理员权限
     const linkDir = path.join(workspace, "linked-dir");
     await fs.symlink(
       outsideDir,

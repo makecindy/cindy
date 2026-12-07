@@ -12,7 +12,6 @@ import {
   registerPrivateCloudManagementCall,
 } from '../managementCalls.js';
 
-// The call table fills only on a managed cloud instance.
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 
 const caller: ManagementCaller = { key: 'instance-a:browser-a', assertCurrent() {} };
@@ -67,7 +66,6 @@ function setup(run = vi.fn<(values: Record<string, string>, execution: Managemen
 const settle = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 };
-/** A maintenance gate that refuses new work once maintenance begins and counts what it runs. */
 function maintenanceGate() {
   const state = { preparing: false, inFlight: 0 };
   const gate: InstanceMaintenanceGate = {
@@ -80,8 +78,6 @@ function maintenanceGate() {
 const noMaintenance: InstanceMaintenanceGate = { admit() {}, run: (_kind, work) => work() };
 afterEach(() => { vi.restoreAllMocks(); connectInstanceMaintenance(noMaintenance); });
 describe('cloud management action isolation and results', () => {
-  // Unit: an action counts as in flight until it settles; once maintenance has begun a new one is
-  // refused with its ticket unused, so it can start after maintenance.
   it('keeps a started action in flight until it settles and refuses new ones during maintenance', async () => {
     const gate = maintenanceGate();
     let finish!: () => void;
@@ -90,7 +86,6 @@ describe('cloud management action isolation and results', () => {
     await s.start(await s.ticket(), first);
     await settle();
     expect(gate.inFlight).toBe(1);
-    // Maintenance begins: the running action keeps its place until it settles.
     gate.preparing = true;
     await settle();
     expect(gate.inFlight).toBe(1);

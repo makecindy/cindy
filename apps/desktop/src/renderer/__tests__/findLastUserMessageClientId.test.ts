@@ -1,13 +1,3 @@
-/**
- * findLastUserMessageClientId.test.ts
- * ---------------------------------------------------------------------------
- * edit-last-message: 编辑入口的定位逻辑。只有全量列表里最后一条 user 消息
- * 显示编辑按钮;这里断言倒序查找对空列表 / 无 user 消息 / 尾部为 assistant
- * 或工具消息等形态都取到正确的 clientId。
- * (与 buildRenderItemsKeyStability.test.ts 同款模式:直接 import
- * MessageStream 导出的纯 helper。)
- */
-
 import { describe, expect, it } from 'vitest';
 import { findLastUserMessageClientId } from '../components/chat/MessageStream';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -55,8 +45,6 @@ describe('findLastUserMessageClientId', () => {
   });
 
   it('尾部是 isSyntheticTrigger 合成行 → 跳过,取真实最后一条 user(review P2)', () => {
-    // 续跑/图片按钮的隐藏指令行渲染 null:它成为"最后一条 user"会让真实最后
-    // 一条 user 消息丢失编辑入口。
     const synthetic = { ...mk('syn1', 'user'), isSyntheticTrigger: true };
     const messages = [mk('u1', 'user'), mk('a1', 'assistant'), synthetic];
     expect(findLastUserMessageClientId(messages)).toBe('u1');

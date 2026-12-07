@@ -1,11 +1,3 @@
-/**
- * `git status` 输出溢出 exec 缓冲时的失败关闭语义(unit,mock git 执行层):
- * - buildSnapshotFilePlan 标记 statusTruncated(脏文件视图未知 ≠ 无脏文件);
- * - listUnprotectedPaths 返回 null(读侧必须失败关闭);
- * - createShadowSavepoint 直接抛 status-overflow(不拍静默漏文件的基线)。
- * legacy 分支提交路径保留历史上的静默降级行为,不在本文件覆盖范围。
- */
-
 import os from 'node:os';
 import path from 'node:path';
 
@@ -37,8 +29,6 @@ import {
   SnapshotBlockedByGitStateError,
 } from '../git-snapshot/gitSnapshotService';
 
-// 不存在的路径:detectBlockedGitState 的 rev-parse 输出解析后 lstat 失败,
-// 视为没有进行中的 git 操作。
 const REPO = path.join(os.tmpdir(), 'snapshot-overflow-nonexistent-repo');
 
 function installOverflowGitExec(): void {

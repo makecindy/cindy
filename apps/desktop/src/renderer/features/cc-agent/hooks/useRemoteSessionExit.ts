@@ -1,17 +1,3 @@
-/**
- * useRemoteSessionExit —— 正在查看的远程会话 origin 从 remoteProjectsStore 消失时的退出处理。
- * ---------------------------------------------------------------------------
- * 仅在以下真实场景退回 /cc-agent:
- *   - 完整会话快照确认任务不在原状态桶，或收到明确删除推送 → 静默退回。
- *   - 设备经 removeDevice() 被明确移出镜像(撤销访问/关被控/停用控制/删设备/共享结束)→
- *     仅在 ownsWindowRoute 时提示(共享任务弹 SharedTaskEndedNotice,其余弹 toast)并退回。
- *
- * 下列场景不退出、不误报「远程设备已结束本次远程连接」:
- *   - 本机 relay 瞬时重连(remoteConn === 'reconnecting')。
- *   - remoteProjectsStore.clear() 整库重置(如渲染层重挂、Vite HMR、停服竞态)。
- *   - 非路由宿主视图(!ownsWindowRoute,如右侧栏内嵌会话或非焦点分屏窗格)。
- */
-
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { remoteProjectsStore, type RemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
@@ -50,7 +36,6 @@ export function useRemoteSessionExit({
   const lastRemoteSessionIdRef = useRef<string | undefined>(undefined);
   const lastBucket = useRef<{ deviceId: string; status: RemoteSessionStatus } | undefined>(undefined);
   const [deletedSession, setDeletedSession] = useState<{ deviceId: string; sessionId: string } | null>(null);
-  // 切会话:在 render 阶段同步重置"曾是远程会话"标记(不靠 effect,避免新会话首帧误判)。
   if (lastRemoteSessionIdRef.current !== sessionId) {
     lastRemoteSessionIdRef.current = sessionId;
     wasRemoteSessionRef.current = false;

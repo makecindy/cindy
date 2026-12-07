@@ -8,8 +8,6 @@ import {
   userImageTileMinWidth,
 } from '../userImageStrip';
 
-// 用户附图条（Desktop UserMessage / Mobile AttachmentStrip 共用）：一行等高、按张数定高、
-// 比例夹在 0.7–2.4、长图顶裁、横幅居中裁、小图不放大。此前没有任何测试约束附图排版。
 describe('userImageTileHeight', () => {
   it.each([
     [0, 176],
@@ -67,7 +65,6 @@ describe('resolveUserImageTileGeometry', () => {
     expect(resolveUserImageTileGeometry({ width: 1920, height: 1080 }, 176)).toMatchObject({
       fit: 'cover', anchor: 'center', width: Math.round(176 * (1920 / 1080)),
     });
-    // 0.7 本身不裁顶：刚好在区间内的图完整显示。
     expect(resolveUserImageTileGeometry({ width: 700, height: 1000 }, 176).anchor).toBe('center');
   });
 

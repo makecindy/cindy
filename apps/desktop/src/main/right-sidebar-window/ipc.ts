@@ -1,11 +1,3 @@
-/**
- * registerRsbWindowIpc —— 右侧栏子窗口的 IPC 注册(invoke + fire-and-forget)。
- *
- * 全部委托给 RsbWindowController(状态机单例),这里只做:
- *  - payload 运行时校验(throwIpcError INVALID_PARAMS)
- *  - sender 归属校验:SET_CONTEXT / SEND_COMMAND 只信主窗、READY 只信子窗口
- */
-
 import { ipcMain } from 'electron';
 import type { BrowserWindow } from 'electron';
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
@@ -292,7 +284,6 @@ function parseCommand(raw: unknown): RsbWindowCommand {
       selectedDiffId: typeof r.selectedDiffId === 'string' ? r.selectedDiffId : null,
       selectedPath: typeof r.selectedPath === 'string' ? r.selectedPath : null,
       requestNonce: r.requestNonce,
-      // 协同面板里 worker 流的入口带宿主(lead)桶;缺省 null = tab 落 sessionId 自身桶。
       hostSessionId: typeof r.hostSessionId === 'string' ? r.hostSessionId : null,
     };
   }
@@ -345,7 +336,6 @@ function parseCommandRouteRequest(raw: unknown): RsbWindowCommandRouteRequest {
   };
 }
 
-/** open 的可选 payload:缺省(旧签名 / 无参调用)= 用户手势,保持既有聚焦行为。 */
 function parseOpenOptions(raw: unknown): { userInitiated: boolean; sessionId?: string } {
   if (raw === undefined || raw === null) return { userInitiated: true };
   const r = requireObject(raw, 'options');
@@ -476,7 +466,6 @@ export function registerRsbWindowIpc(opts: {
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_GET_CONTEXT, () => controller.getContext());
 
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_READY, (event) => {
-    // 存量 READY 握手映射到 renderer-ready:renderer shell 已挂载。
     const sidebarWc = controller.getSidebarWebContents();
     if (!sidebarWc || event.sender !== sidebarWc) {
       log.warn('RSB_WINDOW_READY from non-sidebar sender, ignored');
@@ -484,8 +473,6 @@ export function registerRsbWindowIpc(opts: {
     }
     controller.markRendererReady(event.sender);
   });
-
-  // ── 双阶段就绪 + context 刷新(对齐 PR #2434 基线) ────────────────
 
   ipcMain.handle(RSB_WINDOW_RENDERER_READY_CHANNEL, (event) => {
     const sidebarWc = controller.getSidebarWebContents();
@@ -514,10 +501,7 @@ export function registerRsbWindowIpc(opts: {
     controller.refreshContext(event.sender);
   });
 
-  // ── 命令路由 ─────────────────────────────────────────────────────
-
   ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SEND_COMMAND, async (event, payload: unknown) => {
-    // 参数错误无论 sender 身份都按 IPC 契约抛 INVALID_PARAMS。
     const request = parseCommandRouteRequest(payload);
     const main = getMainWindow();
     if (!main || main.isDestroyed() || event.sender !== main.webContents) {
@@ -542,7 +526,6 @@ export function registerRsbWindowIpc(opts: {
     try {
       controller.setContext(parseContext(payload));
     } catch (err) {
-      // fire-and-forget 通道没有 invoke 错误回传,坏 payload 记日志丢弃
       log.warn('invalid RSB_WINDOW_SET_CONTEXT payload dropped', {
         error: err instanceof Error ? err.message : String(err),
       });

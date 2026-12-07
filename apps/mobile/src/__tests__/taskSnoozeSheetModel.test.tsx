@@ -13,7 +13,6 @@ function Probe({ visible }: { visible: boolean }) {
   return null;
 }
 function render(visible: boolean) {
-  // Keep the hook owner stable across opening/closing, as the real sheets do.
   act(() => root.render(createElement(Probe, { visible })));
 }
 beforeEach(() => {

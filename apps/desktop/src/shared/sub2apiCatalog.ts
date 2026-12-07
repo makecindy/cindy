@@ -1,4 +1,3 @@
-/** The original preset stored its derived catalog URL as an explicit override. */
 export function isLegacySub2apiCatalog(route: {
   catalogPresetId?: string;
   baseUrl: string;
