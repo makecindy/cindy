@@ -151,13 +151,9 @@ export function useBrowserWebview(
     const retryAdmission = () => {
       if (visibleRef.current && !browserWebviewPool.peek(tabId) && browserWebviewPool.canAcquire()) setEntryEpoch((e) => e + 1);
     };
-    const unsubRetention = browserWebviewPool.onRetentionChange(retryAdmission);
-    const unsubPin = browserWebviewPool.onPinChange(retryAdmission);
+    const unsubAdmission = browserWebviewPool.onAdmissionChange(retryAdmission);
     const unsubRelease = browserWebviewPool.onRelease((releasedTabId) => {
-      if (releasedTabId !== tabId) {
-        if (visibleRef.current && !browserWebviewPool.peek(tabId)) setEntryEpoch((e) => e + 1);
-        return;
-      }
+      if (releasedTabId !== tabId) return;
       // 已释放的 wrapper 不再属于 Pool，先撤销发布，避免下一次渲染把旧代际
       // 重新接回 DOM。webviewRef 保留到新 entry 到来，用于识别代际并复位状态。
       setWrapper(null);
@@ -174,8 +170,7 @@ export function useBrowserWebview(
       setEntryEpoch((e) => e + 1);
     });
     return () => {
-      unsubRetention();
-      unsubPin();
+      unsubAdmission();
       unsubRelease();
       unsubEntryCreated();
     };

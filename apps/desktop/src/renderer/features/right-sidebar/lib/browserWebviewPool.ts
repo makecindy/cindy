@@ -72,6 +72,20 @@ class BrowserWebviewPoolImpl {
   private retentionUnknown = new Set<string>();
   private foreground: string | null = null;
   private retentionListeners = new Set<() => void>();
+  private admissionListeners = new Set<() => void>();
+
+  /** All protection writers notify the same admission subscription. */
+  onAdmissionChange(listener: () => void): () => void {
+    this.admissionListeners.add(listener);
+    return () => { this.admissionListeners.delete(listener); };
+  }
+
+  private fireAdmissionChange(): void {
+    for (const listener of this.admissionListeners) {
+      try { listener(); }
+      catch { /* A consumer must not prevent other waiting pages from retrying. */ }
+    }
+  }
 
   onRetentionChange = (listener: () => void): (() => void) => {
     this.retentionListeners.add(listener);
@@ -89,10 +103,15 @@ class BrowserWebviewPoolImpl {
     else this.retained.delete(tabId);
     if (!confirmed) this.retentionUnknown.add(tabId);
     else this.retentionUnknown.delete(tabId);
+    this.fireAdmissionChange();
     for (const listener of this.retentionListeners) listener();
   }
 
-  setForeground(tabId: string | null): void { this.foreground = tabId; }
+  setForeground(tabId: string | null): void {
+    if (this.foreground === tabId) return;
+    this.foreground = tabId;
+    this.fireAdmissionChange();
+  }
 
   canAcquire(): boolean {
     return this.entries.size < POOL_CAPACITY || [...this.entries.keys()].some(
@@ -220,6 +239,7 @@ class BrowserWebviewPoolImpl {
       this.firePinChange(tabId, false);
     }
     this.fireRelease(tabId, reason);
+    this.fireAdmissionChange();
   }
 
   /**
@@ -232,12 +252,14 @@ class BrowserWebviewPoolImpl {
     if (this.pinned.has(tabId)) return false;
     this.pinned.add(tabId);
     this.firePinChange(tabId, true);
+    this.fireAdmissionChange();
     return true;
   }
 
   unpinForAutomation(tabId: string): boolean {
     if (!this.pinned.delete(tabId)) return false;
     this.firePinChange(tabId, false);
+    this.fireAdmissionChange();
     return true;
   }
 

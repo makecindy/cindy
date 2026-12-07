@@ -89,6 +89,7 @@ export const FG_CPU_ALERT_COOLDOWN_TICKS = 10;
 /** 单个 tab 的连击计数状态。tab 淘汰 / 被杀 / 注销后清除。 */
 interface TabWatchState {
   webContentsId: number;
+  pid: number;
   emergencyCpuStrikes: number;
   bgCpuStrikes: number;
   fgCpuStrikes: number;
@@ -164,6 +165,11 @@ export class BrowserGuestResourceWatchdog {
         pid = wc.getOSProcessId();
       } catch {
         // guest 正处于 crash / attach 中间态,取不到 pid —— 本轮跳过。
+        this.states.delete(tab.tabId);
+        continue;
+      }
+      if (pid <= 0) {
+        this.states.delete(tab.tabId);
         continue;
       }
       const metric = metricsByPid.get(pid);
@@ -191,8 +197,11 @@ export class BrowserGuestResourceWatchdog {
       }
 
       const previousState = this.states.get(tab.tabId);
-      const state = (previousState?.webContentsId === tab.webContentsId ? previousState : null) ?? {
+      // Crash/reload can preserve WebContents while replacing its renderer.
+      // All streaks and cooldown belong to the observed process, not the tab.
+      const state = (previousState?.webContentsId === tab.webContentsId && previousState.pid === tab.pid ? previousState : null) ?? {
         webContentsId: tab.webContentsId,
+        pid: tab.pid,
         emergencyCpuStrikes: 0,
         bgCpuStrikes: 0,
         fgCpuStrikes: 0,

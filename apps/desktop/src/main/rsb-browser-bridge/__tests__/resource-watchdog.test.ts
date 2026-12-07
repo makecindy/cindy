@@ -28,6 +28,7 @@ import {
 } from '../resource-watchdog';
 
 interface FakeGuest extends GuestWebContentsLike {
+  pid: number;
   destroyed: boolean;
   audible: boolean;
   crashed: boolean;
@@ -35,6 +36,7 @@ interface FakeGuest extends GuestWebContentsLike {
 
 function makeGuest(pid: number): FakeGuest {
   return {
+    pid,
     destroyed: false,
     audible: false,
     crashed: false,
@@ -42,7 +44,7 @@ function makeGuest(pid: number): FakeGuest {
       return this.destroyed;
     },
     getOSProcessId() {
-      return pid;
+      return this.pid;
     },
     isCurrentlyAudible() {
       return this.audible;
@@ -462,5 +464,48 @@ it('does not charge a replacement guest for the previous generation CPU strikes'
   for (let tick = 0; tick < 7; tick++) h.watchdog.tick();
   h.flags.guestId = 8;
   h.watchdog.tick();
+  expect(h.guest.crashed).toBe(false);
+});
+
+// A stable WebContents can outlive its renderer process after crash/reload.
+describe.each(['webContents', 'pid', 'pid-zero', 'pid-throws'] as const)('watchdog identity reset: %s', (transition) => {
+  it.each(['background', 'foreground', 'retained'] as const)('restarts the %s CPU budget for the new process', (policy) => {
+    const h = makeHarness();
+    h.flags.foreground = policy === 'foreground';
+    h.flags.retained = policy === 'retained';
+    const limit = policy === 'retained' ? 8 : policy === 'foreground' ? FG_CPU_ALERT_STRIKES : BG_CPU_EVICT_STRIKES;
+    h.metric.cpu.percentCPUUsage = policy === 'retained' ? 200 : policy === 'foreground' ? FG_CPU_PERCENT : BG_CPU_PERCENT;
+    const action = policy === 'retained' ? h.notifyKillNotice : policy === 'foreground' ? h.notifyCpuAlert : h.notifyEvict;
+    for (let tick = 0; tick < limit - 1; tick++) h.watchdog.tick();
+    expect(action).not.toHaveBeenCalled();
+    if (transition === 'webContents') h.flags.guestId += 1;
+    if (transition === 'pid') h.guest.pid = h.metric.pid = 1002;
+    if (transition === 'pid-zero') {
+      h.guest.pid = 0;
+      h.watchdog.tick();
+      h.guest.pid = h.metric.pid;
+    }
+    if (transition === 'pid-throws') {
+      const readPid = vi.spyOn(h.guest, 'getOSProcessId').mockImplementationOnce(() => { throw new Error('process gone'); });
+      h.watchdog.tick();
+      readPid.mockRestore();
+    }
+    for (let tick = 0; tick < limit - 1; tick++) h.watchdog.tick();
+    expect(action).not.toHaveBeenCalled();
+    expect(h.guest.crashed).toBe(false);
+    h.watchdog.tick();
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('does not carry the previous process warning cooldown into its replacement', () => {
+  const h = makeHarness();
+  h.flags.retained = true;
+  h.metric.cpu.percentCPUUsage = 200;
+  h.watchdog.tick();
+  expect(h.notifyRetentionPressure).toHaveBeenCalledTimes(1);
+  h.guest.pid = h.metric.pid = 1002;
+  h.watchdog.tick();
+  expect(h.notifyRetentionPressure).toHaveBeenCalledTimes(2);
   expect(h.guest.crashed).toBe(false);
 });
