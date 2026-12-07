@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   MAX_OUTLINE_HEADINGS,
+  MAX_OUTLINE_HEADING_RAW_LENGTH,
   extractMarkdownHeadings,
   findActiveHeadingLine,
   stripInlineMarkdown,
@@ -25,12 +26,32 @@ describe('stripInlineMarkdown', () => {
     ['plain heading', 'Plain Title', 'Plain Title'],
     ['trailing hashes', 'Section One ###  ', 'Section One'],
     ['links and images', '![icon](a.png) [API 规范](https://example.com) — [Ref][1]', 'icon API 规范 — Ref'],
+    ['nested image in link', '[![badge](b.png)](https://example.com)', 'badge'],
     ['inline code preserves symbols', 'Use `foo_bar * baz` safely', 'Use foo_bar * baz safely'],
     ['bold italic strikethrough and html', '***Bold Italic*** ~~old~~ <span>tag</span>', 'Bold Italic old tag'],
-    ['escaped punctuation', 'Step \\#1 \\*important\\*', 'Step #1 *important*'],
+    ['escaped punctuation and backticks', 'Step \\#1 \\*important\\* \\`raw\\`', 'Step #1 *important* `raw`'],
+    ['word-internal underscores preserved', 'foo_bar_baz and _em_', 'foo_bar_baz and em'],
     ['empty after stripping', '   ###   ', ''],
   ])('cleans %s', (_label, input, expected) => {
     expect(stripInlineMarkdown(input)).toBe(expected);
+  });
+
+  it('bounds single-heading cost on adversarial long unclosed syntax', () => {
+    const adversarialInputs = [
+      '['.repeat(200_000),
+      '!['.repeat(100_000),
+      '**a '.repeat(50_000),
+      '`'.repeat(200_000),
+      `<a${' '.repeat(200_000)}`,
+      `${' '.repeat(200_000)}Trailing`,
+    ];
+
+    const startedAt = performance.now();
+    for (const input of adversarialInputs) {
+      const cleaned = stripInlineMarkdown(input);
+      expect(cleaned.length).toBeLessThanOrEqual(MAX_OUTLINE_HEADING_RAW_LENGTH);
+    }
+    expect(performance.now() - startedAt).toBeLessThan(500);
   });
 });
 
@@ -100,6 +121,17 @@ describe('extractMarkdownHeadings', () => {
     expect(result).toHaveLength(MAX_OUTLINE_HEADINGS);
     expect(result[0]).toEqual({ id: 'h-1', level: 2, text: 'H1', line: 1 });
     expect(result[result.length - 1]?.line).toBe(MAX_OUTLINE_HEADINGS);
+  });
+
+  it('handles a crafted multi-hundred-kilobyte unclosed-bracket heading without dropping later headings', () => {
+    const crafted = [`# ${'['.repeat(200_000)}`, '', '## Normal Follow-up'].join('\n');
+    const startedAt = performance.now();
+    const result = extractMarkdownHeadings(crafted);
+    expect(performance.now() - startedAt).toBeLessThan(500);
+    expect(result).toHaveLength(2);
+    expect(result[0]?.line).toBe(1);
+    expect(result[0]?.text.length).toBeLessThanOrEqual(MAX_OUTLINE_HEADING_RAW_LENGTH);
+    expect(result[1]).toEqual({ id: 'h-3', level: 2, text: 'Normal Follow-up', line: 3 });
   });
 });
 

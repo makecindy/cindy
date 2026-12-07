@@ -7,8 +7,9 @@
  * - 跳过文件开头的 YAML frontmatter（第 1 行为 `---`，匹配闭合 `---` 或 `...`）。
  * - 跳过 fenced code block（` ``` ` / `~~~`，与 `markdownFenceLines.ts` 同口径）；未闭合围栏
  *   视为延伸至文件末尾，避免代码注释 `# comment` 误入目录。
- * - 剥离行内 Markdown 语法（图片、链接、行内代码、加粗/斜体/删除线、转义符、HTML 标签）
- *   得到干净可读的目录文案；清洗后为空的标题忽略。
+ * - 以单标题长度上限 + 线性扫描剥离行内 Markdown 语法（行内代码、转义符、图片、链接、
+ *   HTML 标签、加粗/斜体/删除线），避免特制超长或未闭合语法触发二次回溯阻塞渲染；
+ *   清洗后为空的标题忽略。
  */
 
 export interface MarkdownHeading {
@@ -28,16 +29,338 @@ export const OUTLINE_TOGGLE_MIN_HEADINGS = 2;
 export const OUTLINE_RAIL_MIN_CONTAINER_WIDTH = 720;
 /** 单文档最大目录条目上限，防止极端自动生成大文档拖慢渲染。 */
 export const MAX_OUTLINE_HEADINGS = 500;
+/** 单条标题参与行内语法清洗的最大源字符数，避免超长单行拖慢同步渲染。 */
+export const MAX_OUTLINE_HEADING_RAW_LENGTH = 2048;
 
 const FRONTMATTER_OPEN_RE = /^---\s*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)\s*$/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const ATX_HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$/;
-const TRAILING_HASHES_RE = /(?:^|[ \t]+)#+[ \t]*$/;
+const ATX_HEADING_PREFIX_RE = /^ {0,3}(#{1,6})(?:[ \t]+|[ \t]*$)/;
+const ESCAPABLE_PUNCT = new Set('\\`*_{}[]()#+-.!~|<>');
 
 function buildFenceCloseRe(opener: string): RegExp {
   const ch = opener[0] === '`' ? '`' : '~';
   return new RegExp(`^ {0,3}${ch}{${opener.length},}[ \\t]*$`);
+}
+
+function isAsciiSpaceOrTab(ch: string): boolean {
+  return ch === ' ' || ch === '\t';
+}
+
+function isWhitespaceChar(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '\f' ||
+    ch === '\v' ||
+    ch === '\u00a0'
+  );
+}
+
+function isAsciiAlpha(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isWordChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function isHtmlTagNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 45
+  );
+}
+
+/**
+ * 线性裁剪标题首尾空白、截断单标题上限，并在未截断时去除 CommonMark ATX 尾部 `#` 序列。
+ */
+function trimAndCapRawHeading(raw: string): string {
+  let start = 0;
+  while (start < raw.length && isAsciiSpaceOrTab(raw[start])) {
+    start++;
+  }
+  if (start >= raw.length) return '';
+
+  const remaining = raw.length - start;
+  const truncated = remaining > MAX_OUTLINE_HEADING_RAW_LENGTH;
+  let end = truncated ? start + MAX_OUTLINE_HEADING_RAW_LENGTH : raw.length;
+
+  while (end > start && isAsciiSpaceOrTab(raw[end - 1])) {
+    end--;
+  }
+
+  if (!truncated) {
+    let hashStart = end;
+    while (hashStart > start && raw[hashStart - 1] === '#') {
+      hashStart--;
+    }
+    if (
+      hashStart < end &&
+      (hashStart === start || isAsciiSpaceOrTab(raw[hashStart - 1]))
+    ) {
+      end = hashStart;
+      while (end > start && isAsciiSpaceOrTab(raw[end - 1])) {
+        end--;
+      }
+    }
+  }
+
+  return raw.slice(start, end).trim();
+}
+
+/**
+ * 线性扫描行内代码（`...`）与反斜杠转义（\x），将字面量放入 stash 保护。
+ */
+function stashCodeAndEscapes(input: string, stash: (value: string) => string): string {
+  const runs: Array<{ start: number; end: number; len: number }> = [];
+  const runsByLen = new Map<number, number[]>();
+  for (let i = 0; i < input.length; ) {
+    if (input[i] === '`') {
+      let end = i + 1;
+      while (end < input.length && input[end] === '`') end++;
+      const len = end - i;
+      const runIdx = runs.length;
+      runs.push({ start: i, end, len });
+      let list = runsByLen.get(len);
+      if (!list) {
+        list = [];
+        runsByLen.set(len, list);
+      }
+      list.push(runIdx);
+      i = end;
+    } else {
+      i++;
+    }
+  }
+
+  const nextPtrByLen = new Map<number, number>();
+  let out = '';
+  let runCursor = 0;
+
+  for (let i = 0; i < input.length; ) {
+    if (input[i] === '`') {
+      while (runCursor < runs.length && runs[runCursor].start < i) {
+        runCursor++;
+      }
+      const openRun = runs[runCursor];
+      const list = runsByLen.get(openRun.len);
+      let ptr = nextPtrByLen.get(openRun.len) ?? 0;
+      if (list) {
+        while (ptr < list.length && list[ptr] <= runCursor) {
+          ptr++;
+        }
+        nextPtrByLen.set(openRun.len, ptr);
+      }
+
+      if (list && ptr < list.length) {
+        const closeRun = runs[list[ptr]];
+        out += stash(input.slice(openRun.end, closeRun.start).trim());
+        i = closeRun.end;
+        runCursor = list[ptr] + 1;
+        nextPtrByLen.set(openRun.len, ptr + 1);
+      } else {
+        out += input.slice(openRun.start, openRun.end);
+        i = openRun.end;
+        runCursor++;
+      }
+      continue;
+    }
+
+    if (input[i] === '\\' && i + 1 < input.length && ESCAPABLE_PUNCT.has(input[i + 1])) {
+      out += stash(input[i + 1]);
+      i += 2;
+      continue;
+    }
+
+    out += input[i];
+    i++;
+  }
+
+  return out;
+}
+
+/**
+ * 线性剥离图片 `![alt](url)` / `![alt][ref]` 或链接 `[label](url)` / `[label][ref]`。
+ * 遇到未闭合 `[` / `)` 时跳过已扫区间并记录尾部无闭合，避免在大量未闭合括号上退化为 O(n²)。
+ */
+function stripBracketedSyntax(input: string, imagesOnly: boolean): string {
+  let out = '';
+  let hasMoreCloseParen = true;
+  let i = 0;
+
+  while (i < input.length) {
+    const isMatchStart = imagesOnly
+      ? input[i] === '!' && input[i + 1] === '['
+      : input[i] === '[';
+    if (!isMatchStart) {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    const labelStart = imagesOnly ? i + 2 : i + 1;
+    const closeBracket = input.indexOf(']', labelStart);
+    if (closeBracket === -1) {
+      out += input.slice(i);
+      break;
+    }
+
+    const nextCh = input[closeBracket + 1];
+    const hasNonEmptyLabel = closeBracket > labelStart;
+
+    if (nextCh === '(' && hasMoreCloseParen) {
+      const closeParen = input.indexOf(')', closeBracket + 2);
+      if (closeParen !== -1) {
+        if (imagesOnly || hasNonEmptyLabel) {
+          out += input.slice(labelStart, closeBracket);
+          i = closeParen + 1;
+          continue;
+        }
+      } else {
+        hasMoreCloseParen = false;
+      }
+    } else if (nextCh === '[') {
+      const closeRef = input.indexOf(']', closeBracket + 2);
+      if (closeRef !== -1) {
+        if (imagesOnly || hasNonEmptyLabel) {
+          out += input.slice(labelStart, closeBracket);
+          i = closeRef + 1;
+          continue;
+        }
+      } else {
+        out += input.slice(i);
+        break;
+      }
+    }
+
+    // `closeBracket` 未能构成有效语法；前进到其后，确保区间内的 `[` 不重复扫同一处 `]`。
+    out += input.slice(i, closeBracket + 1);
+    i = closeBracket + 1;
+  }
+
+  return out;
+}
+
+/**
+ * 线性剥离简单行内 HTML 标签（如 `<span>`、`</span>`、`<kbd>`、`<br/>`）。
+ */
+function stripHtmlTags(input: string): string {
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    if (input[i] !== '<') {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    let p = i + 1;
+    if (p < input.length && input[p] === '/') p++;
+    if (p >= input.length || !isAsciiAlpha(input[p])) {
+      out += '<';
+      i++;
+      continue;
+    }
+    p++;
+    while (p < input.length && isHtmlTagNameChar(input[p])) p++;
+
+    if (p < input.length && input[p] === '>') {
+      i = p + 1;
+      continue;
+    }
+    if (p + 1 < input.length && input[p] === '/' && input[p + 1] === '>') {
+      i = p + 2;
+      continue;
+    }
+    if (p < input.length && isWhitespaceChar(input[p])) {
+      let q = p + 1;
+      while (q < input.length && input[q] !== '<' && input[q] !== '>') {
+        q++;
+      }
+      if (q < input.length && input[q] === '>') {
+        i = q + 1;
+        continue;
+      }
+      out += input.slice(i, q);
+      i = q;
+      continue;
+    }
+
+    out += input.slice(i, p);
+    i = p;
+  }
+
+  return out;
+}
+
+/**
+ * 线性剥离成对强调标记（`**`、`__`、`~~`、`*`、`_`）。
+ * 若首个开标记之后不存在合法闭标记，则后续开标记亦无闭标记，直接原样输出剩余文本。
+ */
+function stripDelimitedPairs(
+  input: string,
+  marker: string,
+  requireWordBoundary: boolean,
+): string {
+  const m = marker.length;
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    if (
+      input.startsWith(marker, i) &&
+      i + m < input.length &&
+      !isWhitespaceChar(input[i + m]) &&
+      (!requireWordBoundary || i === 0 || !isWordChar(input[i - 1]))
+    ) {
+      const contentStart = i + m;
+      let closeIdx = -1;
+      let searchFrom = contentStart + 1;
+
+      while (searchFrom <= input.length - m) {
+        const candidate = input.indexOf(marker, searchFrom);
+        if (candidate === -1) break;
+        if (
+          !isWhitespaceChar(input[candidate - 1]) &&
+          (!requireWordBoundary ||
+            candidate + m === input.length ||
+            !isWordChar(input[candidate + m]))
+        ) {
+          closeIdx = candidate;
+          break;
+        }
+        searchFrom = candidate + 1;
+      }
+
+      if (closeIdx !== -1) {
+        out += input.slice(contentStart, closeIdx);
+        i = closeIdx + m;
+        continue;
+      }
+
+      out += input.slice(i);
+      break;
+    }
+
+    out += input[i];
+    i++;
+  }
+
+  return out;
 }
 
 /**
@@ -45,41 +368,36 @@ function buildFenceCloseRe(opener: string): RegExp {
  * 例：`## [API 规范](https://example.com) — \`v2\` **Beta**` → `API 规范 — v2 Beta`
  */
 export function stripInlineMarkdown(raw: string): string {
-  let text = raw.replace(TRAILING_HASHES_RE, '').trim();
+  let text = trimAndCapRawHeading(raw);
   if (!text) return '';
 
   // 1) 行内代码与反斜杠转义先保护起来，避免后续强调/链接规则误伤字面量符号。
   const literals: string[] = [];
   const stash = (value: string) => {
     const idx = literals.push(value) - 1;
-    return `\u0000LIT${idx}\u0000`;
+    return `\uE000LIT${idx}\uE001`;
   };
 
-  text = text.replace(/(`+)([\s\S]*?)\1/g, (_match, _ticks: string, inner: string) =>
-    stash(inner.trim()),
-  );
-  text = text.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_match, ch: string) => stash(ch));
+  text = stashCodeAndEscapes(text, stash);
 
   // 2) 图片 ![alt](url) / ![alt][ref] → alt；链接 [label](url) / [label][ref] → label
-  text = text
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/!\[([^\]]*)\]\[[^\]]*\]/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1');
+  text = stripBracketedSyntax(text, true);
+  text = stripBracketedSyntax(text, false);
 
   // 3) 剥离简单行内 HTML 标签（如 <span>、<kbd>、<a>）
-  text = text.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?\/?>/g, '');
+  text = stripHtmlTags(text);
 
   // 4) 多轮剥离成对强调标记（支持嵌套如 ***bold italic***）
   for (let pass = 0; pass < 2; pass++) {
-    text = text
-      .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
-      .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
-      .replace(/(^|[^\w])(\*|_)(?=\S)([^]*?\S)\2(?=[^\w]|$)/g, '$1$3');
+    text = stripDelimitedPairs(text, '**', false);
+    text = stripDelimitedPairs(text, '__', false);
+    text = stripDelimitedPairs(text, '~~', false);
+    text = stripDelimitedPairs(text, '*', true);
+    text = stripDelimitedPairs(text, '_', true);
   }
 
   // 5) 还原保护字面量并折叠多余空白
-  text = text.replace(/\u0000LIT(\d+)\u0000/g, (_m, idx: string) => literals[Number(idx)] ?? '');
+  text = text.replace(/\uE000LIT(\d+)\uE001/g, (_m, idx: string) => literals[Number(idx)] ?? '');
   return text.replace(/\s+/g, ' ').trim();
 }
 
@@ -125,10 +443,16 @@ export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
       }
     }
 
-    const headingMatch = ATX_HEADING_RE.exec(lineText);
+    const headingMatch = ATX_HEADING_PREFIX_RE.exec(lineText);
     if (!headingMatch) continue;
 
-    const rawBody = headingMatch[2] ?? '';
+    const bodyStart = headingMatch[0].length;
+    if (bodyStart >= lineText.length) continue;
+
+    const rawBody =
+      lineText.length - bodyStart > MAX_OUTLINE_HEADING_RAW_LENGTH
+        ? lineText.slice(bodyStart, bodyStart + MAX_OUTLINE_HEADING_RAW_LENGTH + 1)
+        : lineText.slice(bodyStart);
     const text = stripInlineMarkdown(rawBody);
     if (!text) continue;
 

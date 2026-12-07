@@ -450,31 +450,35 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     isWideForOutline &&
     (outlineRailPref === 'open' ||
       (outlineRailPref === 'auto' && markdownHeadings.length >= AUTO_SHOW_OUTLINE_MIN_HEADINGS));
-  const showOutlinePopover = hasOutline && !isWideForOutline && outlinePopoverOpen && !barVisible;
+  const showOutlinePopover =
+    visible && hasOutline && !isWideForOutline && outlinePopoverOpen && !barVisible;
 
   useLayoutEffect(() => {
     if (!hasOutline) {
       setBodyWidth(0);
       return;
     }
+    if (!visible) return;
     const el = bodyRootRef.current;
     if (!el) return;
     const measure = () => {
       const next = Math.round(el.clientWidth || el.getBoundingClientRect().width);
-      setBodyWidth((prev) => (prev === next ? prev : next));
+      if (next > 0) {
+        setBodyWidth((prev) => (prev === next ? prev : next));
+      }
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [hasOutline, relPath, content.kind]);
+  }, [hasOutline, visible, relPath, content.kind]);
 
   useEffect(() => {
-    if (isWideForOutline || barVisible || !hasOutline) {
+    if (!visible || isWideForOutline || barVisible || !hasOutline) {
       setOutlinePopoverOpen(false);
     }
-  }, [isWideForOutline, barVisible, hasOutline]);
+  }, [visible, isWideForOutline, barVisible, hasOutline]);
 
   useEffect(() => {
     if (!showOutlinePopover) return;
@@ -486,7 +490,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       setOutlinePopoverOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || barVisible || getTextPreviewHost()) return;
+      if (
+        event.key !== 'Escape' ||
+        barVisible ||
+        document.body.dataset.mermaidEditorOpen === '1' ||
+        getTextPreviewHost()
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();

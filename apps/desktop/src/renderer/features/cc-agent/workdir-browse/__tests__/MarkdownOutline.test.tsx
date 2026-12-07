@@ -13,6 +13,7 @@
  * - tier：unit（jsdom + 注入轻量 `PlaintextEditor` stub 与可控 `ResizeObserver`）。
  */
 
+import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
@@ -183,6 +184,72 @@ describe('FileBodyView Markdown outline', () => {
     fireEvent.click(toggleBtn);
     expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+  });
+
+  it('closes popover and releases Escape capture when hidden via keyboard tab switch', () => {
+    mockClientWidth = 480;
+    const content = {
+      kind: 'text' as const,
+      relPath: 'docs/guide.md',
+      content: THREE_HEADINGS_MD,
+      size: 120,
+      mtimeMs: 1,
+      truncated: false,
+    };
+
+    let setHostVisible: ((next: boolean) => void) | undefined;
+    function TabSwitchHost() {
+      const [tabVisible, setTabVisible] = useState(true);
+      setHostVisible = setTabVisible;
+      useEffect(() => {
+        const onTabNext = (event: KeyboardEvent) => {
+          if (event.key === ']' && event.metaKey && event.shiftKey) {
+            setTabVisible(false);
+          }
+        };
+        window.addEventListener('keydown', onTabNext);
+        return () => window.removeEventListener('keydown', onTabNext);
+      }, []);
+      return (
+        <FileBodyView
+          workdir="/repo"
+          relPath="docs/guide.md"
+          content={content}
+          visible={tabVisible}
+        />
+      );
+    }
+
+    render(<TabSwitchHost />);
+
+    // 窄栏展开大纲浮层后，经键盘切换标签使当前 FileBodyView 保留挂载但变为不可见。
+    fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
+    expect(screen.getByTestId('markdown-outline-panel').getAttribute('data-variant')).toBe('popover');
+
+    fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+
+    // 隐藏态不得继续捕获或阻止 Escape，前景监听应原样收到按键。
+    const foregroundEscapeSpy = vi.fn();
+    window.addEventListener('keydown', foregroundEscapeSpy);
+    try {
+      const escapeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(escapeEvent);
+      expect(escapeEvent.defaultPrevented).toBe(false);
+      expect(foregroundEscapeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', foregroundEscapeSpy);
+    }
+
+    // 切回原标签时，已关闭的临时浮层不自动重开。
+    act(() => {
+      setHostVisible?.(true);
+    });
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
   });
 
