@@ -772,7 +772,13 @@ function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, open: 
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!open || !menu) return;
-    const unregister = registerComposerEscapeLayer(menu);
+    let unregister = registerComposerEscapeLayer(menu);
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && menu.contains(event.relatedTarget)) return;
+      unregister();
+      unregister = registerComposerEscapeLayer(menu);
+    };
+    menu.addEventListener('focusin', onFocusIn);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!isForegroundComposerEscapeLayer(menu)) return;
@@ -781,6 +787,7 @@ function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, open: 
     };
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      menu.removeEventListener('focusin', onFocusIn);
       unregister();
       document.removeEventListener('keydown', onKeyDown);
     };

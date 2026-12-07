@@ -263,6 +263,27 @@ describe('WorkerLayoutMenu hover interaction', () => {
     expect(plan.getAttribute('aria-expanded')).toBe('false');
   });
 
+  // #12437: keyboard focus can return to a worker-menu button while both layers remain open.
+  it('closes the focused worker menu first when focus returns from a newer plan', () => {
+    const { container } = render(<TodoListCard todos={[{ content: 'Check worker', status: 'pending' }]} />);
+    const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    renderToolbar();
+    fireEvent.click(menuButton(), { detail: 0 });
+    const layout = screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' });
+    layout.focus();
+    plan.focus();
+    fireEvent.click(plan, { detail: 0 });
+    layout.focus();
+    expect(document.activeElement).toBe(layout);
+
+    fireEvent.keyDown(layout, { key: 'Escape' });
+    expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('选择布局选项后关闭菜单', () => {
     renderToolbar();
     fireEvent.click(menuButton());
