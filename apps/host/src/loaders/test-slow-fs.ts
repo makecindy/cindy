@@ -1,17 +1,3 @@
-// Test-only slow file system for the flake gate's slow-fs tier. On Windows, rm, rename and
-// writes finish tens of milliseconds later than on macOS (Defender scans, NTFS metadata). Production
-// code that waits about 100ms in the foreground and then continues in the background returns before
-// its side effects land, so a test that asserts right after the call only goes red on Windows CI.
-//
-// Load it after tsx, in the same command as the Host tests:
-//   CINDY_TEST_SLOW_FS=1 node --import ./src/loaders/test-region.mjs --import tsx \
-//     --import ./src/loaders/register-raw.mjs --import ./src/loaders/test-slow-fs.ts --test <files>
-// node --test hands the flags to every test file's process.
-//
-// Off unless CINDY_TEST_SLOW_FS=1. A wrapped call starts the real operation at once, in call order,
-// and only reports completion later, so errors, return values and the order calls are issued in are
-// unchanged. CINDY_TEST_SLOW_FS_SEED (default 1) fixes each process's delay sequence;
-// CINDY_TEST_SLOW_FS_MIN_MS and CINDY_TEST_SLOW_FS_MAX_MS bound it (default 0 to 50).
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 
@@ -20,7 +6,6 @@ export const SLOW_FS_OPS = ['rm', 'rename', 'writeFile', 'unlink', 'copyFile', '
 
 type AnyFunction = (this: unknown, ...args: unknown[]) => unknown;
 
-/** Reproducible delay stream (mulberry32) for a seed, in whole milliseconds within [min, max]. */
 export function slowFsDelays(seed: number, min: number, max: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -49,7 +34,6 @@ function install(): void {
   if (max < min) throw new Error('CINDY_TEST_SLOW_FS_MAX_MS is below CINDY_TEST_SLOW_FS_MIN_MS');
   const seed = setting('CINDY_TEST_SLOW_FS_SEED', 1);
   const draw = slowFsDelays(seed, min, max);
-  // The first delays drawn, so a run can be matched to its seed; bounded, the stream is long.
   const first: number[] = [];
   Object.defineProperty(globalThis, SLOW_FS_MARK, { value: { seed, min, max, first } });
   const next = () => {
@@ -57,7 +41,6 @@ function install(): void {
     if (first.length < 64) first.push(delay);
     return delay;
   };
-  // Captured now, so a test that turns on mock timers cannot stall file operations.
   const later = globalThis.setTimeout;
   const sleeper = new Int32Array(new SharedArrayBuffer(4));
   const mark = (wrapper: AnyFunction, original: AnyFunction) =>
@@ -94,7 +77,6 @@ function install(): void {
       }
     }, syncOp);
   }
-  // Named imports (`import { rm } from 'node:fs/promises'`) read the ESM live bindings.
   syncBuiltinESMExports();
 }
 

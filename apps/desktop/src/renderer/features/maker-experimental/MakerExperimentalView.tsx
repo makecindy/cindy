@@ -1,14 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * MakerExperimentalView — Maker IPC / agent event 链路的独立诊断页面。
- *
- * 路由：/maker-experimental
- *
- * 设计意图：
- * - 不替换标准 chat UI
- * - 给开发者一个最小入口验证 maker:* IPC 链路通畅
- * - 显示原始 AgentEvent JSON，方便诊断
- */
 
 import { useState, useEffect, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,7 +16,6 @@ interface PermissionModeDescriptorShape { id: PermissionMode; displayName: strin
 interface AgentCapabilitiesShape {
   effortLevels?: EffortDescriptorShape[];
   permissionModes?: PermissionModeDescriptorShape[];
-  // 其他字段实验页用不到
 }
 
 export function MakerExperimentalView(): ReactElement {
@@ -42,7 +31,6 @@ export function MakerExperimentalView(): ReactElement {
   const [sendError, setSendError] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<AgentCapabilitiesShape | null>(null);
 
-  // agentKind 改变时拉对应 capabilities，effort 选项 / 默认值跟着变
   useEffect(() => {
     if (!m.isReady) return;
     const api = (window as unknown as {
@@ -53,7 +41,6 @@ export function MakerExperimentalView(): ReactElement {
     void api.getCapabilities(agentKind).then((caps) => {
       if (cancelled) return;
       setCapabilities(caps);
-      // 切 agent 后如果当前 effort/permission 不在新 list 里，回退到两边都支持的安全默认
       setEffort((current) =>
         caps.effortLevels && !caps.effortLevels.some((e) => e.id === current)
           ? 'medium'
@@ -115,7 +102,6 @@ export function MakerExperimentalView(): ReactElement {
         return;
       }
       setInputText('');
-      // 不清 imagePath，便于多轮发同一图
     } catch (e) {
       console.error('send failed', e);
     }
@@ -131,7 +117,6 @@ export function MakerExperimentalView(): ReactElement {
         {t('makerExperimental.description')}
       </p>
 
-      {/* 配置区 */}
       <div style={{
         background: 'var(--surface-elevated)', padding: 'var(--space-4)', borderRadius: 'var(--radius)', marginBottom: 'var(--space-4)',
         display: 'grid', gridTemplateColumns: 'auto 1fr', gap: 'var(--space-2) var(--space-3)', alignItems: 'center',
@@ -271,7 +256,6 @@ export function MakerExperimentalView(): ReactElement {
         </div>
       </div>
 
-      {/* Session 状态 */}
       {m.session && (
         <div style={{ background: 'var(--surface-elevated)', padding: 'var(--space-3)', borderRadius: 'var(--radius)', marginBottom: 'var(--space-4)', fontSize: 12 }}>
           <div><strong>{t('makerExperimental.sessionField')}</strong> {m.session.sessionId}</div>
@@ -280,7 +264,6 @@ export function MakerExperimentalView(): ReactElement {
         </div>
       )}
 
-      {/* 发送区 */}
       {m.session && (
         <div style={{ marginBottom: 'var(--space-4)' }}>
           <textarea
@@ -321,7 +304,6 @@ export function MakerExperimentalView(): ReactElement {
         </div>
       )}
 
-      {/* 事件流 */}
       <div>
         <h3 style={{ marginBottom: 'var(--space-2)' }}>{t('makerExperimental.eventsHeading', { count: m.events.length })}</h3>
         <div style={{

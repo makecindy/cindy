@@ -33,7 +33,6 @@ function mapApiError(error: unknown, fallbackMessage: string): never {
   throw error;
 }
 
-/** Model Access requests shared by the embedded Desktop and the local Host. */
 export function createCloudComputerApi(fetchApi: CloudComputerFetch, baseUrl: () => string) {
   function entry(): Promise<unknown> {
     return fetchApi('/api/model-access/personal/cloud-computer/entry', {

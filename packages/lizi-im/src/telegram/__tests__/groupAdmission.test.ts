@@ -1,12 +1,3 @@
-/**
- * Telegram 群准入与设置页「群成员也能提问」是同一个开关(2026-11-24 用户实测: 私聊卡写着「批准后群成员可以
- * 召唤」, 设置页若另存一份, 批准后成员仍被挡住)。
- *
- * 生产入口: TelegramGroupAdmission.setApproval(设置页经 TelegramIM.setGroupApproval 调用)与 handleCallback
- * (私聊里的批准卡)。覆盖缺口: telegramIM.test 只覆盖卡片与邀请流程, 没有从设置页改准入。
- * 最小失败输入: 一个待批准的群在设置里勾上, 再点私聊里那张旧卡。tier: unit(内存 secrets 与 API 替身)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { TelegramGroupAdmission } from '../groupAdmission';
@@ -48,7 +39,6 @@ describe('TelegramGroupAdmission.setApproval', () => {
 
     expect(admission.setApproval('-100', false)).toBe(true);
     expect(admission.allows(-100)).toBe(false);
-    // 没绑用户或不是群 id 时不保存。
     expect(new TelegramGroupAdmission(secrets(), 'k', 'bot:', '').setApproval('-100', true)).toBe(false);
     expect(admission.setApproval('42', true)).toBe(false);
   });

@@ -1,15 +1,3 @@
-/**
- * 设置 → 模型供应商里由插件提供的供应商(插件引擎，docs/plans/acp-plugin-bridge.md)。
- *
- * 这台电脑上已启用并批准的插件声明的每个引擎占一行，接在本机供应商后面，名字后带「插件」标识；
- * 插件停用或卸载后，那一行随引擎列表一起消失。行与详情读同一份引擎列表(usePluginEngines：主进程
- * 每次变化推完整列表)，这里不另外读取，也不改动普通供应商的任何存储。
- *
- * 与普通供应商一致的部分：重命名(只在这台电脑上的显示名)、在模型选择器中隐藏、停用、逐模型开关、
- * 「允许被远程调用」与分享入口、账号用量。不同的部分照实呈现：登录和连接由插件自己管理(详情给
- * 「打开插件」，更多菜单可卸载提供它的插件)；模型由引擎自己上报，打开详情时请插件重新上报一次(主进程
- * 按插件冷却)；不参与拖动排序、供应商组和引擎切换。
- */
 import { Eye, EyeOff, MoreHorizontal, Pencil, Power, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -62,12 +50,10 @@ const AVATAR_STYLE = {
 } as const;
 const DIVIDER_STYLE = { borderColor: 'var(--settings-theme-card-border)' } as const;
 
-/** 左栏分组：还在模型选择器里的、只隐藏的、已停用的(停用优先于隐藏，与普通供应商同一口径)。 */
 export function pluginEngineRailGroup(engine: Pick<PluginEngineView, 'hidden' | 'suspended'>): 'active' | 'hidden' | 'suspended' {
   return engine.suspended ? 'suspended' : engine.hidden ? 'hidden' : 'active';
 }
 
-/** 写一项设置；失败时提示并返回 false。新的列表由主进程推回来，这里不改本地状态。 */
 function writePluginEnginePrefs(pageApi: ProvidersPageApi, input: PluginEnginePrefsInput, errorText: string): Promise<boolean> {
   const write = pageApi.maker?.setPluginEnginePrefs;
   if (!write) {
@@ -101,7 +87,6 @@ function EngineNameInput({ initialName, onChange }: { initialName: string; onCha
   );
 }
 
-/** 重命名：只改这台电脑上的显示名；改回插件声明的名字就不再记。 */
 function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
@@ -129,7 +114,6 @@ function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
   };
 }
 
-/** 「插件」标识：告诉用户这一项来自插件，而不是自己添加的连接。 */
 export function PluginTag({ size }: { size: 'row' | 'detail' }) {
   const { t } = useTranslation();
   return (
@@ -150,7 +134,6 @@ function engineReady(engine: PluginEngineView): boolean {
   return engine.availability.state === 'available';
 }
 
-/** 左栏里由插件提供的供应商：与本机供应商同一行式，接在它们下面，不参与拖动排序。 */
 export function PluginEngineProviderRows({
   engines,
   selectedKey,
@@ -209,7 +192,6 @@ export function PluginEngineProviderRows({
   );
 }
 
-/** 一条带上边线的说明，右侧可带动作；与普通供应商的已停用 / 已隐藏说明条同一行式。 */
 function NoticeRow({ testId, text, children }: { testId: string; text: string; children?: ReactNode }) {
   return (
     <div
@@ -223,10 +205,6 @@ function NoticeRow({ testId, text, children }: { testId: string; text: string; c
   );
 }
 
-/**
- * 「允许被远程调用」与分享入口：与插件详情页的卡片是同一个开关(usePluginEngineRemoteUseSwitch)，
- * 在哪一边改，另一边都跟着变。本机没有允许远程控制、或插件不支持时开关仍显示但不可用，并说明原因。
- */
 function RemoteAccessRow({
   engine,
   remoteControlEnabled,
@@ -260,7 +238,6 @@ function RemoteAccessRow({
                 type="button"
                 data-settings-search-action="Open the remote control settings"
                 onClick={() => navigate('/settings?tab=remote-control')}
-                // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
                 className="rounded-sm text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 {t('providerShare.entry.openRemoteControl')}
@@ -291,11 +268,6 @@ function RemoteAccessRow({
   );
 }
 
-/**
- * 引擎账号的用量：打开详情和窗口重新获得焦点时读一次(与任务里的用量标签共用一分钟内的读取)，
- * 读不到或插件没有数据时整块不出现。`deviceId` 为 null 读这台电脑；自己其他电脑开放的引擎
- * (OwnRemotePluginEngines)传那台电脑，经既有只读的 `maker:get-plugin-engine-usage` 读那台电脑的账号。
- */
 export function PluginEngineUsage({ deviceId, engineKey }: { deviceId: string | null; engineKey: string }) {
   const { t, i18n } = useTranslation();
   const [reading, setReading] = useState<{ usage: GhostHarnessUsage; now: number } | null>(null);
@@ -386,7 +358,6 @@ function ModelRow({
   );
 }
 
-/** 引擎列出的模型，逐个可关；关掉的收在下面的「已停用」里。引擎还没列出模型时用一句话说明。 */
 function EngineModels({ engine }: { engine: PluginEngineView }) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
@@ -493,7 +464,6 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
   );
 }
 
-/** 执行 Harness 标识徽章：当供应商名与底层执行 Harness 不同（如 Google Gemini / Antigravity）时展示。 */
 export function PluginHarnessTag({ engine }: {
   engine: { ghostId?: string | null; providerId: string; name: string; iconDataUrl?: string };
 }) {
@@ -512,7 +482,6 @@ export function PluginHarnessTag({ engine }: {
   );
 }
 
-/** 右栏：一个由插件提供的供应商。 */
 export function PluginEngineProviderDetail({
   engine,
   taskUsage,
@@ -522,7 +491,6 @@ export function PluginEngineProviderDetail({
 }: {
   taskUsage?: ProviderTaskUsage;
   engine: PluginEngineView;
-  /** null = 还没读到：先不显示「允许被远程调用」一行，免得闪一下「未允许远程控制」。 */
   remoteControlEnabled: boolean | null;
   pendingShareRequests: number;
   onManageShare: () => void;
@@ -545,7 +513,6 @@ export function PluginEngineProviderDetail({
   };
   const openPlugin = () => navigate(`/settings?tab=ghosts&ghost=${encodeURIComponent(engine.ghostId)}`);
   const unavailable = !engine.suspended && engine.availability.state === 'unavailable';
-  // 与模型选择器同一时机：打开时请插件重新上报模型(主进程按插件冷却)，新列表随推送到达。
   useEffect(() => {
     requestPluginEnginesRefresh(engine.ghostId);
   }, [engine.ghostId]);
@@ -606,7 +573,6 @@ export function PluginEngineProviderDetail({
                     {t('settings.providers.plugin.resetName')}
                   </DropdownMenuItem>
                 ) : null}
-                {/* 与普通供应商同一组词：隐藏只收起模型选择器里的那一项，停用是不再让新任务用它。 */}
                 <DropdownMenuItem
                   onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: !engine.hidden }, visibilityError)}
                 >
@@ -636,8 +602,6 @@ export function PluginEngineProviderDetail({
         {!engine.suspended && (
           <div className="border-t px-5 py-3" style={DIVIDER_STYLE}>
             <p className="text-13 leading-[1.5]" style={{ color: 'var(--settings-section-desc)' }}>
-              {/* 声明了登录方式的引擎在下方账号区登录（插件设置页也指回这里），不能再说「在插件里登录」。
-                  `methods: []` 只报告原有登录、Cindy 里登不了，仍按插件管理登录说。 */}
               {t(engine.accounts?.methods.length ? 'settings.providers.plugin.noteAccounts' : 'settings.providers.plugin.note')}
             </p>
           </div>
@@ -693,8 +657,6 @@ export function PluginEngineProviderDetail({
             onManageShare={onManageShare}
           />
         )}
-        {/* Accounts (2026-11-23): the same account section as built-in providers, each account with its
-            own usage; an engine without account support keeps its single usage card. */}
         {!engine.suspended && engine.accounts && (
           <SubscriptionAccountsSection key={`accounts:${engine.providerId}`} providerId={engine.providerId} providerName={engine.name} />
         )}

@@ -31,7 +31,6 @@ function HomeBar({ selected, embedded, visible }: { selected: WallpaperId; embed
   </AppWallpaperContext.Provider>;
 }
 
-// Home's list supplies the frost flag; returning to the top clears it while the device selector remains.
 it.each(['dark', 'light'] as const)('protects the Android home selector at the top and preserves scrolled glass in %s mode', mode => {
   theme.mode = mode;
   const view = render(<></>);

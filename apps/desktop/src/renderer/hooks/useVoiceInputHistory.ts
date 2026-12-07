@@ -35,7 +35,6 @@ export function updateVoiceInputHistoryEntry(id: string, text: string, rawText?:
   try {
     window.electronAPI.voiceInput.updateHistoryEntry(id, text, rawText);
   } catch {
-    // History is advisory context only; do not interrupt voice input on storage errors.
   }
 }
 
@@ -43,7 +42,6 @@ export function deleteVoiceInputHistoryEntry(id: string): void {
   try {
     window.electronAPI.voiceInput.deleteHistoryEntry(id);
   } catch {
-    // History is advisory context only; do not interrupt settings UI on storage errors.
   }
 }
 

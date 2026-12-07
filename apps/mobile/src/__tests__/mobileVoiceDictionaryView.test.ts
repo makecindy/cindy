@@ -1,10 +1,3 @@
-/**
- * 手机端词典展示模型。
- *
- * 手机上的词典是只读投影 —— 这里盯的是「别把不该显示的设备显示出来」和「顺序
- * 在两次打开之间保持稳定」,后者在设备同名或频次并列时最容易出问题。
- */
-
 import { describe, expect, it } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 import { buildStateVersionVector, createEmptySyncState, createHlcClock, materializeDictionary, recordLearningEvent } from '@cindy/voice-input-core';
@@ -36,10 +29,8 @@ describe('collectMobileVoiceDictionaryHosts', () => {
       device({ deviceId: 'mac', platform: 'darwin' }),
       device({ deviceId: 'win', platform: 'win32' }),
       device({ deviceId: 'linux', platform: 'linux' }),
-      // 手机不持有词典正本,不该出现在列表里。
       device({ deviceId: 'iphone', platform: 'ios' }),
       device({ deviceId: 'android', platform: 'android' }),
-      // 自己更不该出现。
       device({ deviceId: 'self', platform: 'ios', isSelf: true }),
       device({ deviceId: 'unknown', platform: null }),
     ]);
@@ -138,7 +129,6 @@ describe('buildMobileVoiceDictionaryEntryViews', () => {
 
   it('没有任何成功拉取过的快照时返回空列表', () => {
     expect(buildMobileVoiceDictionaryEntryViews([])).toEqual([]);
-    // fetchedAt=0 表示从没拉到过,不能当成"词典是空的"来用。
     expect(buildMobileVoiceDictionaryEntryViews([{ entries: [{ text: 'X' }], fetchedAt: 0 }])).toEqual([]);
   });
 });
@@ -153,8 +143,6 @@ describe('buildMobileVoiceDictionaryEntryViews — 多台电脑取最新那份',
   });
 
   it('在别处删掉的词不会被离线电脑的旧缓存复活', () => {
-    // 这正是并集的致命处:用户在在线电脑上删了 Orca,离线电脑的三天前缓存还留着它,
-    // 并集会让它在手机上永远删不掉。
     const stale = { entries: [{ text: 'Cindy', frequency: 9 }, { text: 'Orca', frequency: 4 }], fetchedAt: 1_000 };
     const fresh = { entries: [{ text: 'Cindy', frequency: 2 }], fetchedAt: 9_000 };
     const views = buildMobileVoiceDictionaryEntryViews([stale, fresh]);
@@ -195,7 +183,6 @@ describe('新鲜度判定', () => {
   });
 
   it('一方包含另一方时选包含者,不被响应到达顺序左右', () => {
-    // B 已经合并过 A 的事件(向量逐节点 ≥),但它的响应更慢:按到达时间会挑错。
     const views = buildMobileVoiceDictionaryEntryViews([
       { entries: [{ text: '旧词' }], fetchedAt: 9_000, stateVector: { a: '0000000100.0000.a' } },
       {
@@ -208,7 +195,6 @@ describe('新鲜度判定', () => {
   });
 
   it('互不包含(真并发)时退回按拉取时间取较新的', () => {
-    // A 加了 foo、B 加了 bar,谁都不包含谁 —— 没有正确答案,取较新的那份。
     const views = buildMobileVoiceDictionaryEntryViews([
       { entries: [{ text: 'foo' }], fetchedAt: 1_000, stateVector: { a: '0000000100.0000.a' } },
       { entries: [{ text: 'bar' }], fetchedAt: 9_000, stateVector: { b: '0000000101.0000.b' } },
@@ -235,7 +221,6 @@ describe('新鲜度判定', () => {
   });
 
   it('最大 HLC 更大但并不包含对方时,不能因此被当成完整答案', () => {
-    // 这正是只比最大时间戳会犯的错:B 的 HLC 更大,但它没有 A 的词。
     const views = buildMobileVoiceDictionaryEntryViews([
       {
         entries: [{ text: 'foo' }, { text: 'bar' }],

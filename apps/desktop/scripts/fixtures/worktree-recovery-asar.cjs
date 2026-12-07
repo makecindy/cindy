@@ -27,7 +27,6 @@ app.setPath('userData', path.join(root, 'profile'));
   assert.equal(inventory['app.asar'].kind, 'file');
   assert.equal(inventory['app.asar'].hash, crypto.createHash('sha256').update(bytes).digest('hex'));
   const archive = await run({ operation: 'create', root: source, resourceId: 'abcd', directory, key, encryptedKey: 'test-only', iv });
-  // The existing verifier can read the new archive: no archive-format migration.
   await io.verifyRecoveryArchive(archive, directory, key);
   await run({ operation: 'verify', archive, directory, key });
   await fs.mkdir(staging);
@@ -38,7 +37,6 @@ app.setPath('userData', path.join(root, 'profile'));
   await fs.unlink(path.join(staging, '.env'));
   await run({ operation: 'extract', archive, staging, keep: true, directory, key });
   assert.deepEqual(await run({ operation: 'inventory', root: staging }), inventory);
-  // Authentication failure must not emit restored plaintext.
   const corrupt = { ...archive, tag: Buffer.alloc(16).toString('base64') };
   const empty = path.join(root, 'empty');
   await fs.mkdir(empty);

@@ -1,9 +1,3 @@
-/**
- * maker:agent:status IPC 的纯 handler body。
- *
- * 这里只做参数校验和 Maker 调用，Electron 注册由 status.ts adapter 承担。
- */
-
 import type { AgentKind, Maker } from '@cindy/maker-core';
 
 import { requireString } from '../utils/ipcValidate.js';

@@ -17,8 +17,6 @@ interface PendingConfirmation<T> {
   abort(): void;
 }
 
-/** Shared window-bound round trip extracted from the install-consent bridge.
- * Main owns the pending decision; delivery, abort and timeout never grant consent. */
 export class WindowConfirmationBridge<T> {
   private readonly pending = new Map<string, PendingConfirmation<T>>();
 
@@ -42,7 +40,6 @@ export class WindowConfirmationBridge<T> {
       try {
         delivered = target.send({ ...request, requestId });
       } catch {
-        // A closed or unavailable window cannot approve.
       }
       if (!delivered && this.pending.has(requestId)) {
         this.pending.delete(requestId);
@@ -78,7 +75,7 @@ export class WindowConfirmationBridge<T> {
     this.pending.delete(id);
     clearTimeout(entry.timer);
     entry.signal?.removeEventListener('abort', entry.abort);
-    try { entry.target.dismiss(id); } catch { /* Window already gone. */ }
+    try { entry.target.dismiss(id); } catch { }
     entry.resolve(confirmed);
   }
 }

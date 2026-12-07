@@ -1,17 +1,3 @@
-/**
- * Host-owned Connection audience resolution. Explicit Forge installs for the
- * current organization and intact organization-market installs are the two
- * dynamic bases. A temporary local-install exception exists only for root
- * ghostId `mivo-canvas`: organization members may resolve after the org gate
- * when the installed manifest's exact oidc-token host is only
- * `mivo-canvas.dsworks.cn` and the instance namespace is null or not yet
- * recorded. Organization installs such as `_ns/xd/mivo-canvas` are excluded.
- * Delete it after the XD enterprise-market build and the one-time data
- * migration ship. An intact organization market record, including
- * installed:false, still takes the digest path and must not skip via this
- * exception. A present but invalid market ledger is a hard failure, not an
- * absent record. The Host derives the audience from current identity + plugin id.
- */
 import { isValidGhostId, isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
 import type { GhostManifest } from '../../shared/ghost.js';
 import { hasDeliveryNamespace, parsePluginInstanceId } from '../../shared/pluginIdentity.js';
@@ -46,20 +32,9 @@ export interface ConnectionAudienceResolver {
 
 const ORG_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const PLUGIN_SLUG_RE = /^[a-z][a-z0-9-]{0,31}$/;
-/**
- * Temporary root-only exception for the locally imported mivo-canvas.
- * Delete it after the XD enterprise-market build ships and the follow-up
- * one-time Library/KV migration is released.
- */
 const LOCAL_OIDC_ALLOWLIST_GHOST_ID = 'mivo-canvas';
-/** Local exception may inject the org JWT only to this exact host. */
 const LOCAL_OIDC_ALLOWLIST_HOST = 'mivo-canvas.dsworks.cn';
 
-/**
- * Host-owned Connection audiences that plugins must never mint.
- * `cindy-publisher` is the member-upload publisher identity; `xd-publisher`
- * is the retired slug kept as defense in depth after the rename.
- */
 export const RESERVED_CONNECTION_PLUGIN_SLUGS = Object.freeze([
   PLUGIN_MEMBER_PUBLISHER_GHOST_ID,
   'xd-publisher',
@@ -69,7 +44,6 @@ export function isReservedConnectionPluginSlug(ghostId: string): boolean {
   return (RESERVED_CONNECTION_PLUGIN_SLUGS as readonly string[]).includes(ghostId);
 }
 
-/** A managed secret is ready only when its exact injection host is declared. */
 export function isConnectionSecretReady(
   injectHosts: readonly string[],
   resolution: ConnectionAudienceResolution | null,
@@ -77,7 +51,6 @@ export function isConnectionSecretReady(
   return resolution !== null && injectHosts.some((host) => resolution.allowedHosts.includes(host));
 }
 
-/** Exact non-wildcard hosts declared for Host-injected Connection JWTs. */
 export function declaredOidcTokenHosts(manifest: GhostManifest): string[] {
   return [
     ...new Set(
@@ -95,18 +68,14 @@ export type MarketInstallationLookup =
   | { kind: 'invalid' };
 
 export interface LoadConnectionAudienceResolverOptions {
-  /** Manifest and byte identity from one bounded read of the installed ghost.json. */
   readInstalledManifestIdentity(ghostId: string): InstalledMarketManifestIdentity | null;
   readMarketInstallation(
     ghostId: string,
   ): PluginMarketInstallationRecord | MarketInstallationLookup | null;
   readApprovedPackageSha256?(ghostId: string): string | null;
   readInstallOrigin?(ghostId: string): 'manual' | 'agent-forge';
-  /** Trusted receipt namespace. undefined means no delivery field. */
   readInstallNamespace?(ghostId: string): string | null | undefined;
-  /** See ghostFirstPartyFacts. Path fallback is only legal for unknown. */
   readNamespaceState?(ghostId: string): 'confirmed' | 'pending' | 'unconfirmed' | 'unknown';
-  /** Upgrade-census root install still running under the pre-namespace rules. */
   isPendingLegacyNamespace?(ghostId: string): boolean;
   isPendingLegacyForge?(ghostId: string): boolean;
   lookupOrganizationPrefix?(
@@ -171,8 +140,6 @@ export function loadConnectionAudienceResolver(
         }
       };
 
-      // 显式 ghost_forge_install 的企业作者自测分支，同时兼容升级前已有的
-      // agent-forge receipt。资格绑定当前组织身份，不再要求旧认领前缀。
       const forgeOrigin = options.readInstallOrigin?.(ghostId);
       if (forgeOrigin === 'agent-forge') {
         const namespaceState = options.readNamespaceState?.(ghostId);
@@ -237,7 +204,6 @@ export function loadConnectionAudienceResolver(
         return reject('market-installation-read-failed');
       }
       if (!installation) {
-        // Temporary root-only exception. Any persisted market row still takes digest.
         if (temporaryRootMivoCanvas()) {
           const allowlisted = readManifestIdentity();
           if (!allowlisted) return reject('plugin-not-installed');
@@ -268,9 +234,6 @@ export function loadConnectionAudienceResolver(
         } catch {
           return reject('installed-namespace-unavailable');
         }
-        // A running pre-namespace install stays pending until it can stop.
-        // Do not require a receipt namespace that has not been committed yet.
-        // The catalog namespace must still be the current org.
         const pendingLegacyRoot =
           installedNamespace === undefined &&
           options.isPendingLegacyNamespace?.(ghostId) === true;

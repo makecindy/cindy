@@ -1,36 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 loopback HTTP + createHostIpcProxy + createHostIpcRoute + 生产 binding
- *   （maker-auxiliary-models / maker-provider-auth）+ 生产 createHostAuxiliaryModels、hostOneshotCredentials 与
- *   createHostAutoReview（真实 one-shot 核心，上游是本机模拟网关）+ 真实 createHostProviderConfig + 真实 input queue
- *   的 hold、临时 owner profile。断言窗口拿到的
- *   结果、上游实际收到的请求数、设置文件与 profile 逐文件指纹、Host 推给窗口的事件。
- * - 规则依据：4G-5c-2（主控）——辅助模型 6 条与 claude-oauth:status 归 Host；Host 是设置文件唯一写方，
- *   健康 tracker 只在 Host 一份并接上 one-shot 的三个健康端口；test 只在窗口显式调用时执行、hold 中拒绝；
- *   派发前的检查与派发在同一同步段（hold 开始后下一次派发不再发出）；回执丢失返回 RESULT_UNKNOWN、
- *   不自动重试；claude-oauth:status 在 hold 中只读缓存、不修复绑定、不跑 CLI；hold 中设置读取探测 OpenAI 与 xAI
- *   登录时也不修复绑定，也不先刷新模型分组（刷新读完整的供应商视图，会修复绑定）。
- *   r2（首审 P1①②④、P2）：hold 中已保存的智能路由只用已知选择展开、不跑选路试算，试算途中进入 hold 时
- *   完整视图按只读读绑定；健康探测在实际发送的同一同步段复核（HTTP 每一跳含重定向；Maker 路径每次
- *   agent 写入）；Claude 状态探测每次拉起 CLI 前复核 hold；只经自动审核 fallback 读到外部改动也撤告警。
- * - 现有覆盖缺口：ipc-route.test.mjs 只测通用准入与结果表；auto-review.test.mjs 不接健康端口与设置通道。
- * - 最小失败输入：hold 中 test/set；两格测试中第一格请求到达时进入 hold（或 hold 后立刻释放）；
- *   set 的最后一格请求期间 hold 后释放；hold 中直接写或重置设置 store；回执途中断开连接；绑定只剩 .bak 时 hold 中读取
- *   （Claude、OpenAI、xAI 三家都在同一个绑定文件里），以及读取前的模型分组刷新。
- *   r2 新增：已保存智能路由 + 绑定只剩 .bak 时 hold 中读设置/路由健康；路由试算读视图时进入 hold；
- *   请求开始的检查之后、选传输期间进入 hold 或切号；第一跳重定向时进入 hold；Maker 路径 awaited 检查与
- *   写入之间进入 hold；Claude 状态探测首次拉起前、两次拉起之间进入 hold。
- *   r4（复验 P1）：七条合同的回包在 HTTP 写出前按 owner 与 owner 代次再核一次；路由已作答、
- *   服务器写出前换代次或切号，窗口拿到 409（OWNER_CHANGED），不拿旧 200。
- *   r5（复验 r4 P1）：同一 owner、只是在作答后进入 hold 时，回包照常送达：已提交的保存报成功，
- *   设置文件是新值，模型探测只发一次；hold 前读完的结果照常返回。
- *   r6（复验 r5 P1）：提交之后、handler 作答之前进入 hold（真实 store 的 onChanged 之后），同样报成功，
- *   用户不必重试，POST 只有 1 次；提交前进入 hold 的保存仍报 hold、不写文件（上一条用例）。
- *   r4（复验 P2）：经回环正向代理先回 421 时，undici 在同一次 fetch 内重发，只有 dispatcher 层准入看得到；
- *   准入有效时 2 个 POST，首次响应后撤销准入时只有 1 个 POST（M22 可检出）。
- * - tier：integration（真实 loopback HTTP、真实临时 profile；Maker 只给 one-shot 用的最小替身；智能路由用例
- *   开临时 owner 库与生产 model groups；Claude 用例的 CLI 是只记录启动次数的合成脚本，不跑真实 CLI）。
- */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -42,7 +9,6 @@ import { pathToFileURL } from 'node:url';
 
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 
-// As main.ts: an unreadable settings file is kept, never deleted (boot-settings.ts).
 import '../boot-settings.ts';
 import { createHostServer } from '../server.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
@@ -108,7 +74,6 @@ function treeFingerprint(root: string): string[] {
   return out;
 }
 
-/** A local Cindy AI gateway: records each chat request and answers as the scenario says. */
 async function mockGateway(onCleanup: (cleanup: () => Promise<void>) => void) {
   const requests: { path: string | undefined; model: unknown }[] = [];
   let onRequest: (body: unknown, count: number) => Promise<Reply> = async () => ({ status: 200 });
@@ -137,10 +102,6 @@ function closeServer(server: http.Server): Promise<void> {
   });
 }
 
-/**
- * `realRoutes`: the owner database and the production model groups (model-groups.ts), whose route
- * expansion runs the route's dry-run pick over the full provider views, as main.ts wires them.
- */
 async function createHarness(t: TestContext, options: { realRoutes?: boolean; claudeBinary?: string } = {}) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-'));
   const cleanups: Array<() => void | Promise<void>> = [];
@@ -156,7 +117,6 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   configureUserDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId: OWNER });
   cleanups.push(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
-  // Model Access v3 always names its models (active-catalog.ts).
   setXdGatewayModels([
     { id: 'fixture/first', name: 'Fixture First', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
     { id: 'fixture/second', name: 'Fixture Second', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
@@ -166,7 +126,6 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   getModelAccessCredentialsStore().setServerCredentials(gateway.url);
 
   const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} }, sent() {}, readSession: async () => null });
-  // A fixed Linux key: never the system keychain.
   const storeOptions = { userDataDir: profileDir, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 7)) };
   const credentialStore = await createCredentialStore(storeOptions);
   if (options.realRoutes) {
@@ -188,16 +147,10 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   cleanups.push(() => providerConfig.close());
   const pushes: Push[] = [];
   let review: ReturnType<typeof createHostAutoReview> | null = null;
-  // The Maker one-shot path (codex-responses profiles) and a wrapper around the one-shot requests.
   const maker: Record<string, unknown> = { listAvailableAgents: () => [] };
   const asMaker = () => maker as unknown as Maker;
   const around: { oneShot: ReturnType<typeof createHostAutoReview>['oneShot'] | null } = { oneShot: null };
-  // Without `realRoutes` this stands in for main.ts's refresh (hostModelGroups.refresh, listProviders,
-  // providerConfig.publicViews): the full provider view reads the OpenAI binding with repair
-  // (provider-config.ts). The real view needs the owner database, which only `realRoutes` opens.
   const modelGroups = { refreshes: 0 };
-  // Each full provider-view read of the real model groups: `beforeRead` runs as one starts, `read` settles
-  // once it has finished (the dry-run pick of a route runs in the background of the read that asked).
   const views = { reads: 0, beforeRead: null as (() => void) | null, read: Promise.withResolvers<void>() };
   const groups = options.realRoutes ? createHostModelGroups({
     listProviderViews: async () => {
@@ -245,7 +198,6 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
 
   const claude = { cachedLoggedIn: true, refreshes: 0 };
   const assertWritable = () => { const held = queue.profileHoldReason(); if (held) throw holdError(held); };
-  // Both families come from the assembly manifest modules, bound to the context main.ts builds.
   const families = [makerAuxiliaryModelsFamily, makerProviderAuthFamily];
   const assembly = testAssemblyContext({
     profileDir, assertWritable,
@@ -268,10 +220,8 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     log: (event: RouteEvent) => { events.push(event); for (const listener of eventListeners) listener(event); },
     bindings,
     entries: ENTRIES,
-    // As main.ts: the reply scopes the families register, checked again right before the reply is written.
     captureReplyScope: createHostReplyScopes(assembly, families, []),
   });
-  /** Runs after the route has answered a request and before the server writes the reply. */
   let afterRoute: ((channel: string) => void | Promise<void>) | null = null;
   const server = createHostServer({
     token: TOKEN, instanceId: 'host-batch4g5c2', probe: () => ({ runtime: { state: 'ready' } }),
@@ -297,12 +247,10 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   const settingsFile = ownerScopedUserDataPath('auxiliary-model-settings.json');
   return {
     profileDir, gateway, queue, providerConfig, aux, review, pushes, events, claude, modelGroups, views, server, hostRequests, settingsFile, maker, asMaker, around,
-    // Results are typed by the caller, as the window's preload does.
     invoke: <T = unknown>(channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args) as Promise<T>,
     hold: () => queue.holdForDesktop('Fixture desktop owns the profile'),
     setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
     fingerprint: () => treeFingerprint(profileDir),
-    /** Resolves once the route has finished handling the next request on `channel`. */
     handled: (channel: string) => new Promise<RouteEvent>(resolve => {
       const listener = (event: RouteEvent) => {
         if (event.channel !== channel) return;
@@ -344,9 +292,6 @@ test('the window tests, saves and reads the chain through the Host, which writes
   assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
-// The external edit below is read either by a request or only by capturing the auto-review fallback, which
-// reads the chain of the graph (oneShotCandidatesCore.ts): one chain per Host, so it retires the alert too
-// (review 4G-5c-2 P2: a chain per graph, M11, keeps the old alert on the shorter path).
 for (const reader of ['a request', 'the auto-review fallback'] as const) {
 test(`the one health tracker sees every one-shot outcome and the window gets its pushes (edit read by ${reader})`, { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
@@ -370,7 +315,6 @@ test(`the one health tracker sees every one-shot outcome and the window gets its
   assert.ok(h.pushes.some(push => push.channel === 'app-settings:changed' && push.payload.section === 'auxiliary-model-health'
     && push.payload.ownerStamp.dataOwnerId === getActiveDataOwnerPushStamp().dataOwnerId));
 
-  // The one-shot reads the chain through the same store: an external edit it sees retires the old alert.
   const [, second] = await h.pins();
   fs.writeFileSync(h.settingsFile, JSON.stringify({ models: [second] }));
   h.gateway.set(async () => ({ status: 200 }));
@@ -393,8 +337,6 @@ test('while held, test and save are refused before any request and reads write n
   await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }));
   await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:set', { models: [first] }));
   await rejectsWithHold(h.invoke('maker:auxiliary-model-health:dismiss', 'task-1', 1));
-  // The settings store refuses on its own as well, for any writer besides the gated save: here the
-  // store the one-shot requests read, and the reset that also seals the legacy voice migration.
   await rejectsWithHold(h.aux.settings.writeAuxiliaryModelSettingsPatch({ models: [first] }));
   await rejectsWithHold(h.aux.settings.resetAuxiliaryModelSettings());
   assert.equal(h.gateway.requests.length, 0);
@@ -423,7 +365,6 @@ for (const release of [false, true]) {
 test('a hold that begins after the last asynchronous check still stops the send', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   const [first] = await h.pins();
-  // Count the awaited admissions one send makes, then let the hold land right after the last one.
   let calls = 0;
   let holdAfter = Infinity;
   h.around.oneShot = { ...h.review.oneShot, requestUtilityText: (maker, prompt, opts) => h.review.oneShot.requestUtilityText(maker, prompt, {
@@ -449,7 +390,6 @@ test('on the Maker one-shot path a hold during the first test stops the second',
   Object.assign(h.maker, {
     listAvailableAgents: () => ['codex'],
     getAgentAuthState: async () => ({ authenticated: true }),
-    // As maker-core: the caller's check, then the send.
     oneShot: async (_agentKind: string, _prompt: string, opts?: { model?: string; beforeDispatch?: () => Promise<boolean> }) => {
       if (opts?.beforeDispatch && !(await opts.beforeDispatch())) throw new Error('not dispatched');
       dispatched.push(opts?.model);
@@ -483,7 +423,6 @@ test('an answer lost after the Host took the test is RESULT_UNKNOWN and is not s
   });
   const posts = () => h.hostRequests.filter(url => url.includes('auxiliary-model-settings')).length;
   const before = posts();
-  // The route logs once the binding's work has returned: the Host finished the test it took.
   const handled = h.handled('maker:auxiliary-model-settings:test');
   await assert.rejects(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }), error => codeOf(error) === 'RESULT_UNKNOWN');
   await handled;
@@ -500,7 +439,6 @@ test('claude-oauth:status answers from the cache while held, without the CLI or 
   h.hold();
   const before = h.fingerprint();
   assert.deepEqual(await h.invoke('maker:claude-oauth:status'), { authorized: true });
-  // The settings options probe the OpenAI sign-in through the same binding.
   await h.invoke('maker:auxiliary-model-settings:get');
   assert.equal(h.claude.refreshes, 0, 'no CLI run while held');
   assert.equal(h.modelGroups.refreshes, 0, 'no model-group refresh while held: it reads the full provider views');
@@ -516,8 +454,6 @@ test('claude-oauth:status answers from the cache while held, without the CLI or 
   assert.deepEqual(await h.invoke('maker:claude-oauth:status'), { authorized: false });
 });
 
-// Review 4G-5c-2 P1-1: a saved smart route is expanded on every settings read (the chain and the route
-// health). The expansion's dry-run pick reads the full provider views, which repair sign-in bindings.
 const ROUTE_ID = 'fixture-route';
 function saveSmartRoute(h: Awaited<ReturnType<typeof createHarness>>) {
   fs.mkdirSync(path.dirname(h.settingsFile), { recursive: true });
@@ -553,7 +489,6 @@ test('a hold that begins while a route pick reads the provider views keeps that 
   const saved = saveSmartRoute(h);
   h.views.read = Promise.withResolvers<void>();
   h.views.beforeRead = () => { h.views.beforeRead = null; h.hold(); };
-  // Same owner: the answer read before the hold is still delivered (review r4 P1/P2).
   await h.invoke('maker:auxiliary-model-route-health:get');
   await h.views.read.promise;
   assert.equal(h.views.reads, 1, 'the pick started before the hold');
@@ -561,15 +496,12 @@ test('a hold that begins while a route pick reads the provider views keeps that 
   assert.deepEqual(saved.bytes(), saved.before);
 });
 
-// Review 4G-5c-2 P1-2: the check at the start of a one-shot request is followed by awaited work (the
-// transport choice, the body); the send itself checks again in the same synchronous step.
 for (const boundary of ['hold', 'owner switch'] as const) {
   test(`${boundary === 'hold' ? 'a hold' : 'an owner switch'} while a one-shot request chooses its transport sends nothing`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const h = await createHarness(t);
     const [first] = await h.pins();
     const gate = h.aux.assertDispatchAllowed.bind(h.aux);
     let armed = true;
-    // The boundary lands right after the check at the start of the request, before the transport is chosen.
     h.aux.assertDispatchAllowed = () => {
       gate();
       if (!armed) return;
@@ -604,8 +536,6 @@ test('on the Maker one-shot path the agent gets a synchronous admission for its 
   Object.assign(h.maker, {
     listAvailableAgents: () => ['codex'],
     getAgentAuthState: async () => ({ authenticated: true }),
-    // As CodexAgent.oneShot: the awaited check, then each app-server write checks the admission in the
-    // same step (app-server/host.ts request). The hold lands between the two.
     oneShot: async (_agentKind: string, _prompt: string, opts?: { model?: string; beforeDispatch?: () => Promise<boolean>; dispatchAdmitted?: () => boolean }) => {
       if (opts?.beforeDispatch && !(await opts.beforeDispatch())) throw new Error('not dispatched');
       h.hold();
@@ -618,11 +548,6 @@ test('on the Maker one-shot path the agent gets a synchronous admission for its 
   assert.deepEqual(written, []);
 });
 
-// Review 4G-5c-2 P1-4: the CLI core prepares the CLI environment asynchronously before it launches the
-// status probe, and one probe may launch the CLI again (the plan label, the stored login). The production
-// provider config refuses each launch while held. The CLI here is a synthetic script that only records its
-// launches; it prints a signed-in status that makes the probe launch a second time. The status is
-// process-wide, so each case starts and ends with it cleared.
 for (const when of ['before the first launch', 'between two launches'] as const) {
   test(`a hold ${when} of the Claude status probe launches nothing more`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-cli-'));
@@ -633,7 +558,6 @@ for (const when of ['before the first launch', 'between two launches'] as const)
       fs.rmSync(bin, { recursive: true, force: true });
     });
     const marker = path.join(bin, 'launches');
-    // Each launch records itself, then waits for `go` (an explicit latch the test opens) before answering.
     const go = path.join(bin, 'go');
     const script = path.join(bin, 'claude-status.mjs');
     fs.writeFileSync(script, `import { appendFileSync, existsSync, writeSync } from 'node:fs';
@@ -646,7 +570,6 @@ process.exit(0);
     process.env.NODE_OPTIONS = [originalNodeOptions, `--import=${pathToFileURL(script).href}`].filter(Boolean).join(' ');
     const launches = () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).length : 0);
     const h = await createHarness(t, { realRoutes: true, claudeBinary: process.execPath });
-    // No cached status from another test: the probe must decide to launch.
     h.providerConfig.claudeNative.resetClaudeNativeCliForTest();
     t.after(() => h.providerConfig.claudeNative.resetClaudeNativeCliForTest());
     const read = (maxAgeMs: number) => h.providerConfig.claudeNative.readClaudeCliLoginStatus({ maxAgeMs });
@@ -654,7 +577,6 @@ process.exit(0);
       isProfileHeld: () => h.queue.isHeldForDesktop(),
       cachedLoggedIn: () => false,
       isBound: () => {
-        // The hold lands after the status read checked it, while the CLI environment is prepared.
         if (when === 'before the first launch') queueMicrotask(() => h.hold());
         return true;
       },
@@ -662,7 +584,6 @@ process.exit(0);
         const probe = read(maxAgeMs);
         try {
           if (when === 'between two launches') {
-            // The first launch is running; the hold lands before it answers and the probe launches again.
             await waitFor(() => launches() === 1);
             h.hold();
           }
@@ -676,24 +597,17 @@ process.exit(0);
     assert.equal(launches(), when === 'before the first launch' ? 0 : 1);
     assert.deepEqual(answer, { authorized: false });
     if (when === 'between two launches') return;
-    // Released, the same probe launches the CLI twice (the control for the count above).
     assert.equal(await h.queue.releaseDesktopHold(), true);
     await h.providerConfig.claudeNative.refreshClaudeCliLoginStatus({ force: true });
     assert.equal(launches(), 2);
   });
 }
 
-/** Polls a condition another process makes true (here: the CLI script has written its launch line). */
 async function waitFor(condition: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 2_000 && !condition(); attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
   assert.ok(condition(), 'condition met');
 }
 
-// Review r2 P1: the route answers, then the account or its generation changes before the server writes the
-// reply (server.mjs writes routed.finalizeReply?.() ?? routed). Each of the seven contracts registers its reply
-// scope on its assembly manifest entry (createHostReplyScopes); without it the old 200 is written. Every
-// channel is first called once without a change as the control. Review r4 P1: a hold alone (same owner, same
-// owner generation) does not refuse the reply; the next test covers it.
 const NEXT_OWNER = 'owner-batch4g5c2-next';
 const sevenCalls = (first: unknown): Record<string, unknown[]> => ({
   'maker:auxiliary-model-health:dismiss': ['task-1', 1],
@@ -727,9 +641,6 @@ for (const boundary of ['owner generation', 'owner switch'] as const) {
   });
 }
 
-// Review r4 P1: a hold that begins after the route answered, with the same owner and owner generation, must not
-// turn a committed save into a failure (the window would show saveFailed and a retry would test the model
-// again). The hold is admitted before the work commits or dispatches; the answer is delivered as it was.
 test('a hold that begins after the answer, same owner, still delivers all seven replies; the save is reported once', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   const [first] = await h.pins();
@@ -756,9 +667,6 @@ test('a hold that begins after the answer, same owner, still delivers all seven 
   assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
 });
 
-// Review r5 P1: the settings store notifies after the rename and the cache update, before the handler
-// answers. A hold that begins there (and one that is released again) blocks what comes next, not the
-// committed save: the window gets the saved settings, so the user does not retry and pay a second test.
 for (const release of [false, true]) {
 test(`a hold${release ? ' cycle' : ''} that begins once the save is committed, before the handler answers, still reports the save`, { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
@@ -786,10 +694,6 @@ test(`a hold${release ? ' cycle' : ''} that begins once the save is committed, b
 });
 }
 
-// Review r2 P2: after a 421 for a request with a replayable body, undici dispatches it again within the same
-// fetch (undici lib/web/fetch/index.js, the 421 retry); the per-hop check before each undici call does not
-// run again, only the dispatcher-level admission of admittedOutboundUndiciFetch does. A loopback forward
-// proxy terminates the synthetic target, first with 421 and then 200; no DNS, no other network.
 for (const endsAfterFirstResponse of [false, true]) {
   test(`after a 421 the admitted fetch sends again only while still admitted (${endsAfterFirstResponse ? 'admission ends after the first response' : 'admitted throughout'})`, { timeout: TEST_TIMEOUT_MS }, async t => {
     let posts = 0;

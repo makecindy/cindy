@@ -1,11 +1,3 @@
-/**
- * schedulerTransport — 本机与 Device Link 远程设备的自动化统一传输层。
- * ---------------------------------------------------------------------------
- * deviceId 为 null / undefined 时走本机 window.electronAPI.maker.schedule.*，
- * deviceId 非空时经 window.electronAPI.deviceLink.invoke(deviceId, channel, args)
- * 路由到目标被控设备（所有通道均在 packages/device-link/src/allowlist.ts 放行）。
- */
-
 import type {
   CreateScheduleInput,
   Schedule,
@@ -20,27 +12,19 @@ import type { ScheduleSidebarIndexRun, ScheduleSidebarIndexSnapshot } from './sc
 export const LOCAL_SCHEDULE_DEVICE = 'local' as const;
 export const ALL_SCHEDULE_DEVICES = 'all' as const;
 
-/** 'local' = 仅本机；'all' = 全部设备；其它字符串 = 指定远程 deviceId。 */
 export type SchedulerDeviceScope = typeof LOCAL_SCHEDULE_DEVICE | typeof ALL_SCHEDULE_DEVICES | (string & {});
 
-/** 跨设备唯一键：避免两台机器存在相同 scheduleId 时选中态、未读与 busy 串台。 */
 export function scheduleItemKey(deviceId: string | null | undefined, scheduleId: string): string {
   return `${deviceId || LOCAL_SCHEDULE_DEVICE}:${scheduleId}`;
 }
 
 export interface ScopedSchedule {
-  /** scheduleItemKey(deviceId, schedule.id) */
   key: string;
-  /** null = 本机；非空 = 远程被控设备 ID。 */
   deviceId: string | null;
-  /** 远程设备名（本机为 null）。 */
   deviceName: string | null;
-  /** 设备是否在线（本机恒为 true）。 */
   deviceOnline: boolean;
-  /** 设备 OS 平台，供 DeviceIcon 使用。 */
   devicePlatform?: string | null;
   schedule: Schedule;
-  /** true = 列表用 { summaryOnly: true } 拉回的轻量摘要，编辑前需经 getSchedule 水合完整字段。 */
   summaryOnly?: boolean;
 }
 
@@ -77,7 +61,6 @@ export async function listSchedulesOnDevice(
     deviceId,
     () => window.electronAPI.maker.schedule.list(),
     'maker:schedule:list',
-    // maker:schedule:list 的签名为 (filter?, options?)，Device Link 隧道投影读 args[1]。
     options ? [null, options] : [],
   );
   return Array.isArray(raw) ? (raw as Schedule[]) : [];
@@ -249,7 +232,6 @@ export async function listScheduleTemplatesOnDevice(
       );
       if (Array.isArray(raw) && raw.length > 0) return raw as ScheduleTemplate[];
     } catch {
-      // 旧被控端无此通道时回退本机内置模板（模板本身是纯结构化预设）。
     }
   }
   return (await window.electronAPI.maker.schedule.listTemplates()) as ScheduleTemplate[];

@@ -94,8 +94,6 @@ describe('remote session capacity errors', () => {
       .toContain('newChat.collaboration.remoteContinueNotice');
   });
 
-  // Unit: shared-task capacity/rate recovery errors wrapped in [REMOTE_AGENT_BUSY]
-  // must resolve to sharedTaskRecovery copy instead of single-host REMOTE_AGENT_BUSY.
   it.each(['capacity', 'rate'] as const)('maps shared-task %s errors to sharedTaskRecovery copy', reason => {
     const error = new Error(`[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_allocation] Shared task recovery failed`);
     expect(getCollaborationStartErrorMessage(error, t)).toBe(`sharedTaskRecovery.reason.${reason}`);

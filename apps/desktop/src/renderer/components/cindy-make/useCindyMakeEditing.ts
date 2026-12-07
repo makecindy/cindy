@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
-/** Carry an explicit History → Continue choice into this visit, then consume it. */
 export function useCindyMakeEditing(sessionId: string | undefined, enabled: boolean) {
   const location = useLocation();
   const navigate = useNavigate();

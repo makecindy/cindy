@@ -2,13 +2,6 @@ export type DictationExternalTextContext = {
   selectionBefore: string;
   selectedText: string;
   selectionAfter: string;
-  /**
-   * Full focused-editor value when the native platform can provide it cheaply.
-   * External apps may move the caret after the user edits, so cursor-side text
-   * alone can stop bracketing the originally pasted range. Full-field text lets
-   * the same anchor logic search the whole input box while retaining the
-   * bounded side-context fallback for large or AX-blind editors.
-   */
   fullFieldContent?: string | null;
   selectionLocation?: number | null;
   selectionLength?: number | null;
@@ -51,15 +44,6 @@ export type DictationExternalEditedTextResult = {
 const DEFAULT_EXTERNAL_ANCHOR_CHARS = 80;
 const DEFAULT_EXTERNAL_MIN_ANCHOR_CHARS = 2;
 
-/**
- * Recovers the current edited form of text we pasted into an external app.
- *
- * External editors do not report "the user changed this exact pasted range" to
- * us. We therefore use the read-only text around the original cursor as anchors
- * and only inspect a narrow replacement window. Dictionary decisions are made by
- * the advisor LLM; this helper only decides whether we have reliable edit
- * evidence to send.
- */
 export function inspectExternalEditedInsertedText(
   input: DictationExternalEditedTextInput,
 ): DictationExternalEditedTextResult {

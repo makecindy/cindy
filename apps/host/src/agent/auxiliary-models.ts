@@ -1,27 +1,3 @@
-/**
- * The auxiliary-model chain's settings, connection test and health in the Node Host, built from the
- * desktop's shared cores (auxiliaryModelSettingsCore.ts, auxiliaryModelRouteHealthCore.ts,
- * auxiliaryModelHealthServiceCore.ts) over this profile. One instance per Host process, as the
- * desktop has one per app: the route health and the chain health live here only, and the one-shot
- * requests of every agent graph report to them (auto-review.ts).
- *
- * In client mode the Host is the only writer of the settings file. While a Cindy desktop app
- * running on its own uses this profile (coexistence plan A):
- * - reads answer from the file and the cached sign-ins without migrating or repairing anything, and
- *   without refreshing the model groups first; a saved smart route expands to its last known pick
- *   (model-groups.ts isProfileHeld), and a full provider view already being built reads as the
- *   read-only one from the hold on (provider-config.ts publicViews);
- * - test and save are refused before any request. A hold or owner switch that begins while they run
- *   stops the next send: the core's pre-dispatch check sees it, and the send itself checks it again
- *   in the same synchronous step (`assertDispatchAllowed`): on the HTTP routes at each send of the
- *   one-shot fetch, redirect hops included (outbound-fetch.ts admittedOutboundUndiciFetch), on the
- *   Maker path at each agent write (`dispatchAdmitted`, Codex: app-server thread/start and
- *   turn/start). The save is stopped inside the settings lock, in the same synchronous step as the
- *   commit. A test or save a hold crossed answers with the hold error, never a result of the crossed
- *   run (a stopped test would read as a failed model). A save already committed when the hold
- *   began answers with its result: the hold only blocks what has not happened yet, and an owner
- *   change is refused by the route's final check (409). A test runs only when a window asks.
- */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,7 +21,6 @@ import type { createHostProviderConfig } from './provider-config.js';
 type OneShot = ReturnType<typeof createOneShotCandidates>;
 type Maker = Parameters<OneShot['requestUtilityText']>[0];
 
-/** Words for a test or save that a hold crossed and that has since been released. */
 const HOLD_CROSSED = 'A Cindy desktop app used this data while the request ran; try again';
 
 export interface HostAuxiliaryModelsOptions {
@@ -55,23 +30,16 @@ export interface HostAuxiliaryModelsOptions {
   getCatalog: AuxiliaryModelSettingsPorts['getCatalog'];
   readModelDisableOverrides: AuxiliaryModelSettingsPorts['readModelDisableOverrides'];
   readProviderOrder(): readonly string[];
-  /** The credential reads of the one-shot probe (oneshotProviderUsabilityCore.ts). */
   credentials: OneshotProviderUsabilityPorts;
   isCindyAiPaymentRequired(model: string, agentKind?: string): boolean;
   cindyAiProviderName(): string;
   owner: { scopeKey(): string; pushStamp(): DataOwnerPushStamp; boundaryPending(): boolean };
   hold: { reason(): ProfileHold | null; generation(): number };
-  /** The current agent graph's one-shot requests and Maker; null before the owner runtime is up. */
   agent(): { oneShot: OneShot; maker: Maker } | null;
   publish(channel: string, payload: unknown): void;
   log: { warn(message: string, details: { error: unknown }): void };
 }
 
-/**
- * Whether the OpenAI (Codex) sign-in can run a one-shot request, as the desktop's
- * hasChatgptOneshotReadiness (codex-oauth-readiness.ts) over this profile's Codex home. While held
- * the binding is read without repairing it.
- */
 export function hasHostChatgptOneshotReadiness(profileDir: string, held: boolean): boolean {
   if (!isNativeProviderAuthBound('openai', { repair: !held })) return false;
   const codexHome = path.join(profileDir, 'codex-home');
@@ -88,11 +56,6 @@ export function hasHostChatgptOneshotReadiness(profileDir: string, held: boolean
   }
 }
 
-/**
- * The one-shot credential probe's reads over this Host's provider config. The Host runs no
- * subscription pool. While held, the xAI and OpenAI sign-ins read their bindings without repairing
- * them, as the read-only provider views do (provider-config.ts publicViews).
- */
 export function hostOneshotCredentials(options: {
   profileDir: string;
   providerConfig(): ReturnType<typeof createHostProviderConfig> | null;
@@ -115,8 +78,6 @@ export function hostOneshotCredentials(options: {
 }
 
 export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
-  // The gate of the test or save this async context runs for; none outside them.
-  // `committed` is the receipt of the save this run made, set once the settings file is replaced.
   const runGate = new AsyncLocalStorage<{ readonly allowed: () => boolean; committed: boolean }>();
   const dispatchAllowed = () => runGate.getStore()?.allowed() ?? true;
   const crossed = () => holdError(options.hold.reason() ?? HOLD_CROSSED);
@@ -167,11 +128,6 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     if (!current) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
     return current;
   };
-  /**
-   * The Maker the core sends through, with this run's gate as each one-shot's synchronous admission:
-   * the agent checks it in the same step as each write (Codex: app-server thread/start and turn/start),
-   * after the core's awaited pre-dispatch check, which a hold or owner switch can outdate.
-   */
   const admittedMakers = new WeakMap<Maker, Maker>();
   const admitted = (maker: Maker): Maker => {
     const known = admittedMakers.get(maker);
@@ -193,16 +149,12 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
   };
   const core = createAuxiliaryModelSettings({
     ownerScopeKey: () => options.owner.scopeKey(),
-    // Inside a test or save whose hold cycle ended this reads as a pending boundary, so the core's
-    // own pre-dispatch check (the only one on the maker.oneShot path) stops, and so does its save
-    // check, which runs again inside the settings lock in the same synchronous step as the commit.
     isSessionBoundaryPending: () => options.owner.boundaryPending() || !dispatchAllowed(),
     getCatalog: () => options.getCatalog(),
     cindyAiProviderName: () => options.cindyAiProviderName(),
     readModelDisableOverrides: () => options.readModelDisableOverrides(),
     readProviderOrder: () => options.readProviderOrder(),
     hasCredential,
-    // Before the owner runtime is up a saved profile pin shows as unavailable.
     isRouteDisabled: (...args) => options.agent()?.oneShot.isUtilityRouteDisabled(...args) ?? true,
     isRoutePaymentRequired: (...args) => options.agent()?.oneShot.isUtilityRoutePaymentRequired(...args) ?? false,
     readSettings: () => settings.readAuxiliaryModelSettings(),
@@ -217,8 +169,6 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     getMaker: async () => admitted(agent().maker),
     expandRouteRef: routeId => options.expandRouteRef(routeId),
     buildRouteOptions: (...args) => buildAuxiliaryRouteOptions(...args),
-    // While held a read keeps the model groups as they are: their refresh reads the full provider views,
-    // which repair sign-in bindings (provider-config.ts publicViews) and ask the other computers.
     refreshModelGroups: () => (options.hold.reason() ? undefined : options.refreshModelGroups()),
     getEffectiveChain: () => chain.getEffectiveAuxiliaryModelChain(),
     recoverTestedRoutes: refs => routeHealth.recoverTestedAuxiliaryRoutes(refs),
@@ -228,13 +178,6 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     log: options.log,
   });
 
-  /**
-   * Runs a test or save inside one hold cycle and one owner: refused while held, and every send and
-   * the commit check the gate in the same synchronous step as they happen. A run a hold crossed
-   * fails with the hold error: a stopped test answers as a failed model, not as stopped. Once its
-   * save is committed the result is delivered whatever the hold does afterwards; an owner change
-   * is refused by the route's final check.
-   */
   async function gated<T>(work: () => Promise<T>): Promise<T> {
     assertWritable();
     const generation = options.hold.generation();
@@ -255,7 +198,6 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
   return {
     settings,
     chain,
-    /** The three health ports of the one-shot requests (oneShotCandidatesCore.ts). */
     oneShotHealth: {
       isAuxiliaryModelTemporarilyUnavailable: (...args: Parameters<typeof routeHealth.isAuxiliaryModelTemporarilyUnavailable>) =>
         routeHealth.isAuxiliaryModelTemporarilyUnavailable(...args),
@@ -264,11 +206,9 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
       reportAuxiliaryChainOutcome: (outcome: Parameters<typeof service.reportAuxiliaryChainOutcome>[0]) =>
         service.reportAuxiliaryChainOutcome(outcome),
     },
-    /** Called by the one-shot fetch port in the same synchronous step as each send. */
     assertDispatchAllowed() {
       if (!dispatchAllowed()) throw new Error('The auxiliary model request stopped: the profile or account changed');
     },
-    /** Handlers of the six settings and health channels (ipc-bindings/maker-auxiliary-models.ts). */
     ipc: {
       readSettings: () => core.readSettingsForWindow(),
       testSettings: (patch: unknown) => gated(() => core.testAuxiliarySettings(patch)),

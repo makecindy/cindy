@@ -166,9 +166,6 @@ describe('invokeDeviceValue', () => {
 });
 
 describe('execution devices', () => {
-  // PR #6787, unit: the roster still says online, then the real model invoke
-  // disconnects. Verify readModels plus the host mapper's public failure result;
-  // existing offline-open coverage never exercised discovery after the roster.
   it('reports an execution computer that disconnects during model discovery', async () => {
     const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:models' ? fail('DEVICE_OFFLINE', 'work computer disconnected') : undefined });
@@ -231,7 +228,6 @@ describe('execution devices', () => {
     ]);
   });
 
-  // A usable display row from a degraded directory must not prove membership to Auto review.
   it.each([
     [{}, true],
     [{ stale: true }, false],
@@ -247,9 +243,6 @@ describe('execution devices', () => {
 });
 
 describe('openRemoteWorker', () => {
-  // PR #6787 review: unit coverage through the public open boundary. Existing
-  // transport/directory failures miss an online execution host rejecting its
-  // nested Agent route; callers must retain the share reason or connectivity code.
   it.each([
     ['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_PAUSED'],
     ['REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_REMOVED'],
@@ -275,7 +268,6 @@ describe('openRemoteWorker', () => {
     } finally { workers.stop(); }
   });
 
-  // #13225, unit: the ACP route is only sent after the execution computer advertises it.
   it.each([false, true])('opens the plugin Worker on a compatible host only (%s)', async supported => {
     const route = { agent: 'acp' as const, model: 'plugin-model', agentDeviceId: 'provider-pc',
       providerId: 'acp-plugin:example:engine' };
@@ -303,8 +295,6 @@ describe('openRemoteWorker', () => {
     } finally { workers.stop(); }
   });
 
-  // Unit: old execution hosts silently discard unknown model-location fields.
-  // Reject before open; a capable host must receive and return the exact route.
   it.each([false, true])('negotiates the independent model computer (supported=%s)', async supported => {
     const { workers, remoteInvoke } = setup({ handle: (_device, channel, args) => {
       if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, ...(supported ? { agentDevice: true } : {}) });
@@ -317,9 +307,6 @@ describe('openRemoteWorker', () => {
       if (supported) {
         expect(result).toMatchObject({ ok: true, model: 'remote-only', agentDeviceId: 'provider-pc', providerId: 'openai' });
         expect(remoteInvoke.mock.calls.find(call => call[1] === 'maker:orca:remote-worker:open')?.[2][0]).toMatchObject({ agentDeviceId: 'provider-pc' });
-        // PR #6787: the transient result used to retain the Agent computer while
-        // the proxy seed lost it. Unit regression through open + association;
-        // the store needs the admitted location to retain it after a refresh.
         if (!result.ok) throw Error('expected successful open');
         await workers.recordRemoteWorker({ ...openInput, proxySessionId: result.proxySessionId,
           proxySession: result.proxySession, remoteSessionId: result.remoteSessionId });
@@ -452,7 +439,6 @@ describe('start', () => {
     store.listActiveRemoteWorkers.mockResolvedValueOnce([row] as never);
     await workers.start();
     expect(workers.runtime.isRemote('proxy-1')).toBe(true);
-    // 换账号后重建：上一账号的 Worker 不再被当作远端处理。
     owner = {};
     store.listActiveRemoteWorkers.mockResolvedValueOnce([] as never);
     await workers.start();
@@ -534,7 +520,6 @@ describe('wrapTeamDeps', () => {
     } finally { workers.stop(); }
   });
 
-  // #13619, unit: losing both ACK and lookup must keep the original delivery tracked.
   it('preserves the remote input when its first-task receipt cannot be confirmed', async () => {
     const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
       channel === 'maker:input:enqueue' ? fail('INVOKE_TIMEOUT', 'lost acknowledgement') : undefined });
@@ -556,7 +541,6 @@ describe('wrapTeamDeps', () => {
   });
 
   it('rejects image attachments for cross-device workers instead of silently dropping them', async () => {
-    // 图片是 Lead 本机文件, 运行设备上的 Agent 读不到; 必须显式拒错, 不能只发文本返回 ok。
     const { workers, remoteInvoke } = setup();
     const base = baseDeps();
     const wrapped = workers.wrapTeamDeps(base);
@@ -733,7 +717,6 @@ describe('wrapTeamDeps', () => {
     return { ...ctx, service, deps, getWorker: () => worker };
   }
 
-  // #13619, unit: the creation dispatch must keep the accepted receipt when the Agent lookup fails.
   it('returns an accepted first task without inferring its Agent from the session', async () => {
     const h = await trackedTeam({ handle: (_device, channel, args) => {
       if (channel === 'maker:input:enqueue') return fail('INVOKE_TIMEOUT', 'lost ACK');
@@ -748,7 +731,6 @@ describe('wrapTeamDeps', () => {
         dispatchMeta: { source: 'orca', context: 'create_worker/proxy-1/initial_task' } });
       expect(result).toMatchObject({ dispatched: false, queued: true, queuedMessageId: expect.any(String) });
       if (!result.queued || !result.queuedMessageId) throw new Error('Expected a queued message ID');
-      // #14549 (unit): an accepted remote ID must not look absent when Lead cannot inspect it.
       const target = { callerLeadSessionId: 'lead-1', workerRef: 'w-1' };
       await expect(h.service.listWorkerQueuedMessages(target)).resolves.toMatchObject({
         ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
@@ -762,7 +744,6 @@ describe('wrapTeamDeps', () => {
       expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
     } finally { h.workers.stop(); }
   });
-  // #13619 (unit): a durable user row may exist while the engine's pre-dispatch hooks still run.
   it.each(['queued', 'persisted', 'different-turn', 'started'] as const)(
     'reports a newly created remote Worker task at the %s boundary', async boundary => {
       const h = await trackedTeam({ handle: (_device, channel, args) => {
@@ -790,8 +771,6 @@ describe('wrapTeamDeps', () => {
     },
   );
 
-  // #16159: both public archive adapters reach this service. A persisted terminal
-  // status alone cannot retire the proxy or release its team slot.
   it.each(['done', 'error'] as const)('archives a %s Worker only after the execution host confirms its stop', async status => {
     let confirmed = false;
     const h = await trackedTeam({ handle: (_device, channel) =>
@@ -841,10 +820,6 @@ describe('wrapTeamDeps', () => {
     }
   });
 
-  // #11042 / PR #11060: unit, real TeamService + remote adapter. Existing report
-  // tests never acknowledged done. A foreground-idle remote has no background
-  // signal, so automatic acknowledgement must preserve done. Explicit idle and
-  // idle-only release must still stop/archive it (#11060 review regression).
   it.each(['idle', 'release'] as const)('retains remote done without background evidence but honors explicit %s', async (action) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
@@ -875,7 +850,6 @@ describe('wrapTeamDeps', () => {
     } finally { h.workers.stop(); }
   });
 
-  // Explicit release must keep both remote foreground and pending-report gates.
   it.each(['running', 'pending-report'] as const)('refuses explicit remote release with %s', async (state) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
@@ -896,8 +870,6 @@ describe('wrapTeamDeps', () => {
     } finally { restoreRunning(); h.workers.stop(); }
   });
 
-  // #9346 P1, unit: real terminal → TeamService → wrapped send handoff. The old
-  // settlement-only tests missed the crash after queue ownership transferred.
   it.each([true, false])('reconciles an automatic handoff without sending twice after retirement fails (visible input: %s)', async (visibleInput) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
@@ -969,11 +941,6 @@ describe('wrapTeamDeps', () => {
     } finally { releaseHistory(); h.workers.stop(); }
   });
 
-  // PR #6659 / discussion_r4334849858: deleting runtime/durable pending before Team
-  // settlement loses the only retry after a DB lookup/write failure. The inverse
-  // order also lost Team pending on retirement failure (discussion_r4335615412).
-  // Unit: real host settlement + TeamService, one report and
-  // a one-shot storage failure; polling must later release the Lead without new input.
   it.each(['lookup', 'retirement'] as const)('keeps a report retryable after Team %s fails', async (failure) => {
     const report = reportService();
     const { workers, remoteInvoke, service, deps, getWorker } = await trackedTeam({ handle: report.handle });
@@ -1081,7 +1048,6 @@ describe('wrapTeamDeps', () => {
     try {
       await entered;
       second = wrapped.dispatchWorkerMessage(params as never);
-      // Drain queued microtasks without releasing the first accepted callback.
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(report.history.filter((row) => row.role === 'user')).toHaveLength(0);
       releaseFirst();
@@ -1169,9 +1135,6 @@ describe('wrapTeamDeps', () => {
     } finally { workers.stop(); }
   });
 
-  // Review regression: runtime-only rollback tests missed TeamService restoring A after
-  // A was reported while B's pre-enqueue save was waiting. Real service + remote adapter
-  // must leave neither layer pending after B fails. Unit tier, in-memory store/transport.
   it('reconciles Team pending when B fails after A was reported during B preparation', async () => {
     let rejectEnqueue = false;
     const { workers, remoteInvoke, service, deps, getWorker } = await trackedTeam({
@@ -1190,8 +1153,6 @@ describe('wrapTeamDeps', () => {
       }));
       const settle = workers.captureReportSettlement('proxy-1', [clientId])();
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-      // The lookup wait precedes the transition lock, so B can prepare while
-      // A still owns Team pending. The atomic write has not committed yet.
       expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
       expect(deps.onLeadWorkerReportsSettled).not.toHaveBeenCalled();
       remoteInvoke.mockClear();
@@ -1329,8 +1290,6 @@ describe('wrapTeamDeps', () => {
       return undefined;
     } });
     try {
-      // The pending switch commits only when the execution device consumes the
-      // second input. Both the proxy and the pre-enqueue session row remain old.
       const wrapped = workers.wrapTeamDeps(baseDeps());
       const params = { targetSessionId: 'proxy-1', workerId: 'w-1', message: 'Continue',
         dispatchMeta: { source: 'mcp', context: 'send_to_worker' } };
@@ -1349,8 +1308,6 @@ describe('wrapTeamDeps', () => {
       const enqueueCalls = remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue');
       expect(enqueueCalls).toHaveLength(2);
       expect(enqueueCalls[1]![2][1]).toMatchObject({ createOpts: { agentKind: from } });
-      // Enqueue is still the old projection response; acceptance evidence comes
-      // from the existing message lookup, never from a second enqueue.
     } finally { workers.stop(); }
   });
 
@@ -1519,7 +1476,6 @@ describe('wrapTeamDeps', () => {
     store.listUnreleasedEndedRemoteWorkers.mockResolvedValueOnce([{ ...row, remoteStopConfirmedAt: Date.now() }] as never);
     store.getWorkerRemoteReleaseState.mockResolvedValueOnce({ remoteStopConfirmedAt: Date.now(), remoteReleasedAt: null });
     await workers.releaseEnded([]);
-    // A lost release reply must not stop a new ordinary task on the same B session.
     expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:abort-session')).toHaveLength(1);
     workers.stop();
   });
@@ -1779,7 +1735,6 @@ describe('remote open recovery', () => {
       getTeamService: () => null, notifyBlockedInput: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
       log: { info: vi.fn(), warn: vi.fn() } });
     const opening = workers.openRemoteWorker(openInput);
-    // Attach the rejection assertion before allowing the old asynchronous request to resume.
     const rejected = expect(opening).rejects.toThrow('owner changed');
     await listing;
     workers.stop(); owner = {};
@@ -1805,7 +1760,6 @@ describe('remote open recovery', () => {
     workers.stop();
   });
 
-  // #16159: "local" is relative to the selected execution computer.
   it.each([['local', null], ['mac-mini', null], ['lead-pc', 'lead-pc']] as const)(
     'opens a remote Worker with provider %s on the requested route', async (provider, expected) => {
       const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
@@ -1840,8 +1794,6 @@ describe('remote open recovery', () => {
     workers.stop();
   });
 
-  // The cloud receiver returns this envelope after it may have written the
-  // remote row. It is enough to retain the receipt without making a new open.
   it('keeps the receipt and does not replay an open that may have persisted', async () => {
     const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:open'
@@ -1877,7 +1829,6 @@ describe('remote open recovery', () => {
     ['REMOTE_WORKDIR_INVALID', 'Remote working directory is invalid.', 'dirRejected'],
     ['REMOTE_WORKDIR_UNAVAILABLE', 'Remote working directory is unavailable. Reconnect the network drive and try again.', 'dirUnavailable'],
   ])('preserves the old execution computer IPC_ERROR %s through the creation error toast', async (code, message, key) => {
-    // 6b927b849a dispatch.ts wraps remoteWorkingDirRejectionToIpcError in IPC_ERROR.
     const { workers } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:open' ? fail('IPC_ERROR', `[${code}] ${message}`) : undefined });
     try {

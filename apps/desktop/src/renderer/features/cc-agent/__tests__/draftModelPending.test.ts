@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveDraftModelPending, type DraftModelPendingInput } from '../draftModelPending';
 
-// 测试价值（engineering-conventions §3.2）：
-// - 生产入口与可观察结果：NewMakerDraftRoute 将 resolveDraftModelPending 结果作为 draftModelPending
-//   传给 ModelSelector，决定模型胶囊是否显示加载态并隐藏底层的休眠内置模型。
-// - 依据：修复 /cc-agent/new 在远程引擎跟随、跨机/本机插件引擎、插件模型、模型组、项目目录模型恢复
-//   与远端 Agent 目录加载期间短暂闪出旧模型的问题，且在出错或老主机降级时绝不永久卡住加载态。
-// - 最小失败输入（unit）：覆盖 6 条异步路径的「未就绪 / 已就绪 / 失败降级」三态边界。
-
 function baseInput(overrides: Partial<DraftModelPendingInput> = {}): DraftModelPendingInput {
   return {
     isDeviceLinkDraft: false,
@@ -62,7 +55,6 @@ describe('resolveDraftModelPending', () => {
       deviceProvidersLoading: true,
     }))).toBe(true);
 
-    // Old hosts that do not expose provider:list must not hang waiting on deviceProvidersLoading.
     expect(resolveDraftModelPending(baseInput({
       isDeviceLinkDraft: true,
       deviceProvidersLoading: true,

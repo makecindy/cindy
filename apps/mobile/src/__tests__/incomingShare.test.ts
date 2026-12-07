@@ -220,8 +220,6 @@ describe('incoming Share Extension payloads', () => {
     expect(consumeIncomingShareBatch(first!.id)).toBe(false);
   });
 
-  // #7538: native can release its read lock before JS receives the result,
-  // allowing the focused composer (or chooser cancellation) to finish first.
   it.each(['consume', 'cancel'] as const)('does not requeue a late native result after %s', async (action) => {
     const raw = [{ shareType: 'text' as const, value: 'shared content' }];
     let nativeId = action === 'consume' ? 'share-one' : undefined;
@@ -241,7 +239,6 @@ describe('incoming Share Extension payloads', () => {
     expect(consumeIncomingShareBatch(next.id)).toBe(true);
     expect(selectIncomingShareDestination(firstId, 'stale-target')).toBe(false);
     expect(native.clearSharedPayloads).toHaveBeenCalledTimes(1);
-    // New invocations (including legacy content-derived IDs) remain eligible.
     nativeId = nativeId ? 'share-two' : undefined;
     receiveIncomingShare(native);
     expect(consumeIncomingShareBatch(nativeId ?? firstId)).toBe(true);
@@ -322,13 +319,11 @@ describe('incoming Share Extension payloads', () => {
     };
     const stop = watchIncomingShareAccount(native);
     setMobileAuthOwner('account-b');
-    // Foreground refresh must not relabel the surviving native snapshot as B.
     receiveIncomingShare(native);
     const next = stageIncomingShareBatch([payload({ value: 'file:///new.pdf', contentUri: 'file:///new.pdf' })], vi.fn())!;
     expect(consumeIncomingShareBatch(next.id)).toBe(true);
     native.clearSharedPayloads.mockImplementation(() => { raw = []; });
     receiveIncomingShare(native);
-    // Once clearing has succeeded, a deliberate identical share belongs to B.
     raw = [{ value: shareType === 'text' ? 'account A private text' : 'https://private.example/a', shareType }];
     receiveIncomingShare(native);
     const id = incomingShareBatchId([payload({
@@ -341,10 +336,6 @@ describe('incoming Share Extension payloads', () => {
     stop();
   });
 
-  // 入口/结果：watchIncomingShareAccount + receiveIncomingShare；
-  // 依据：#15369 旧原生包账号切换/退出或覆盖清槽后，不复用旧快照的 legacyFirstSeenAt；
-  // 缺口：原测试未覆盖跨账号清槽、失败重试清槽或被新分享覆盖后 31 分钟再次分享同文本；
-  // 最小反例：account-a 接收旧快照后切到 account-b，31 分钟后再分享同文本被误判过期；tier: unit。
   it.each(['switch', 'logout and retry', 'replaced after failed clear'] as const)(
     'accepts identical legacy text after %s and old expiry',
     (transition) => {
@@ -467,7 +458,6 @@ describe('incoming Share Extension payloads', () => {
         if (outcome === 'logout-relogin') setMobileAuthOwner('account-a');
       }
       expect(getMobileAuthOwner().switching).toBeUndefined();
-      // Restoring a share must not revalidate any old auth-scoped operation.
       expect(isMobileAuthOwnerCurrent(before)).toBe(false);
       if (outcome === 'rollback') {
         expect(native.clearSharedPayloads).not.toHaveBeenCalled();
@@ -499,7 +489,6 @@ describe('incoming Share Extension payloads', () => {
       receiveIncomingShare(native);
       const batch = stageIncomingShareBatch([payload({})], vi.fn())!;
       expect(batch.owner.accountId).toBe('account-a');
-      // receive uses raw metadata, so consume that batch first.
       const rawId = incomingShareBatchId([payload({ mimeType: undefined, contentMimeType: null, contentSize: null })]);
       expect(consumeIncomingShareBatch(rawId)).toBe(true);
     }
@@ -519,7 +508,6 @@ describe('incoming Share Extension payloads', () => {
   });
 });
 
-// An async native result cannot cross an account boundary while its lock waits.
 it('drops a late native result after the receiving account changes', async () => {
   authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
   let release!: (raw: Array<{ shareType: 'text'; value: string }>) => void;
@@ -556,8 +544,6 @@ it('keeps identical text from separate system shares separate from an already ch
   __resetIncomingShareForTest();
 });
 
-// 入口/结果：真实 mailbox (stage/select/consume/discard)；依据：头条目卡在未消费目标或取消写回失败时曾永久锁死后续分享；
-// 缺口：既有测试均顺序消费 pendingBatches[0]；最小反例：batch-1 选定未消费目标后，batch-2 仍须独立选目标并完成消费。
 it('never deadlocks a newer share when an earlier batch stays unconsumed or fails cancellation', () => {
   authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
   const stuckAck = vi.fn().mockImplementationOnce(() => { throw new Error('storage busy'); });
@@ -570,7 +556,6 @@ it('never deadlocks a newer share when an earlier batch stays unconsumed or fail
   expect(freshAck).toHaveBeenCalledOnce();
   expect(stuckAck).not.toHaveBeenCalled();
 
-  // Also verify failed native cancellation on an earlier unassigned batch still removes it cleanly and never blocks a later share.
   const failedCancel = stageIncomingShareBatch([payload({ value: 'file:///shared/fail.pdf', contentUri: 'file:///shared/fail.pdf' })], stuckAck, 'fail-3')!;
   expect(discardIncomingShareBatch(failedCancel.id)).toBe(true);
   expect(consumeIncomingShareBatch(failedCancel.id)).toBe(false);
@@ -636,15 +621,10 @@ it('removes individual payloads from a multi-item batch and tombstones when the 
   __resetIncomingShareForTest();
 });
 
-// 入口/结果：hydrateIncomingShareLedger / receiveIncomingShare / discardIncomingShareBatch / abandonIncomingShareBatch；
-// 依据：#15369 取消失败冷启反复弹窗、超 30 分钟过期未同步清除内存批次导致悬空文件、以及旧原生包内容 ID 隐私与复用；
-// 缺口：原测试未覆盖跨冷启 JS 账本抑制、30 分钟过期同步清理内存批次、以及 composer 放弃；
-// 最小反例：native discard 抛错后重启 hydrate，同一 share 不再入队；滞留超过 30 分钟后内存批次同步移除；tier: unit。
 it('persists durable dismissal ledger (hashed for legacy shares), expires stale in-memory batches, and separates abandon from chooser cancel', async () => {
   authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
   asyncStorageStore.clear(); deleteAsync.mockClear();
 
-  // 1. Legacy binary: failed native clear records SHA-256 digest (never plaintext) and suppresses across restart until cleared.
   const secretText = 'private-legacy-share-secret';
   const rawLegacy = [{ shareType: 'text' as const, value: secretText }];
   let failClear = true;
@@ -663,7 +643,6 @@ it('persists durable dismissal ledger (hashed for legacy shares), expires stale 
     expect(raw).not.toContain(secretText);
   });
 
-  // Cold restart: re-hydrate ledger and verify same stuck legacy snapshot is suppressed; once clear succeeds, identical re-share works again.
   __resetIncomingShareForTest();
   await hydrateIncomingShareLedger();
   receiveIncomingShare(legacyNative);
@@ -677,7 +656,6 @@ it('persists durable dismissal ledger (hashed for legacy shares), expires stale 
   __resetIncomingShareForTest();
   asyncStorageStore.clear();
 
-  // 2. Native-ID snapshot expires after 30 minutes even when already staged in memory, removing the batch and files together.
   let snapshotCreatedAt = Date.now() - 29 * 60 * 1000;
   const discardFn = vi.fn();
   const rawFile = [{ shareType: 'file' as const, value: 'file:///shared/cindy-share-33333333-3333-3333-3333-333333333333/doc.pdf' }];
@@ -699,7 +677,6 @@ it('persists durable dismissal ledger (hashed for legacy shares), expires stale 
     { idempotent: true },
   ));
 
-  // 3. abandonIncomingShareBatch only discards assigned batches (never unassigned).
   const discardAssigned = vi.fn();
   const b1 = stageIncomingShareBatch([payload({ value: 'https://example.invalid/a', shareType: 'url' })], vi.fn(), 'assigned-1', {
     discard: discardAssigned,

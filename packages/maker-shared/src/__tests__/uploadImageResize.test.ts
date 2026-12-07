@@ -48,24 +48,20 @@ describe('planUploadImageResize', () => {
   });
 
   it('超长图触及总像素上限时按 12MP 等比收敛，触及单边硬上限时不超过 16384', () => {
-    // unit 回归：20:1 旧规划返回 775×15492，连续缩放虽满足预算，整数产物却会超限。
     const twentyToOne = planUploadImageResize(1080, 21600)!;
     expect(twentyToOne.width * twentyToOne.height).toBeLessThanOrEqual(UPLOAD_IMAGE_MAX_PIXELS);
     expect(twentyToOne.width).toBeGreaterThanOrEqual(770);
     expect(twentyToOne.longEdge).toBeLessThanOrEqual(UPLOAD_IMAGE_HARD_MAX_LONG_EDGE);
 
-    // 1080×50000 (46:1): 触及 16384 单边硬上限
     const extreme = planUploadImageResize(1080, 50000);
     expect(extreme).toEqual({ width: 354, height: UPLOAD_IMAGE_HARD_MAX_LONG_EDGE, longEdge: UPLOAD_IMAGE_HARD_MAX_LONG_EDGE });
     expect(extreme!.width * extreme!.height).toBeLessThanOrEqual(UPLOAD_IMAGE_MAX_PIXELS);
 
-    // 720×30000 (窄图但总像素 21.6MP > 12MP 且长边 > 16384): 仍受上限收敛
     const narrowExtreme = planUploadImageResize(720, 30000);
     expect(narrowExtreme).toEqual({ width: 393, height: UPLOAD_IMAGE_HARD_MAX_LONG_EDGE, longEdge: UPLOAD_IMAGE_HARD_MAX_LONG_EDGE });
   });
 
   it('自定义像素预算也约束长边未超常规上限的图片', () => {
-    // unit 回归：旧规划仅检查长边，100×100 在 2500 像素预算下直接返回 null。
     expect(planUploadImageResize(100, 100, { maxPixels: 2500 }))
       .toEqual({ width: 50, height: 50, longEdge: 50 });
   });

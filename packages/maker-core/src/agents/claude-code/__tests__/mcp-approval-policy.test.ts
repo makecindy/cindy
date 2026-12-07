@@ -1,19 +1,3 @@
-/**
- * Claude canUseTool 消费 host MCP 审批策略(deps.getMcpToolApprovalPolicy)的单测。
- *
- * 背景: 这个 hook 原本只有 Codex 的 mcpServerElicitation 在查, Claude 侧另有一份
- * 静态 allowedTools 白名单。同一个第一方 MCP 因此两端行为分叉 —— `cindy_browser`
- * 的 call_tool 在 Codex 侧静默执行, 在 Claude 侧每调用一次弹一次窗。
- *
- * 覆盖:
- *  - auto-approve  → 静默放行, 完全不惊动 interactionResolver
- *  - prompt        → 照常弹窗, 会话级 suggestion 保留("总是允许"可用)
- *  - prompt-each-time → 照常弹窗, 但 suggestion 被剥掉(不许持久化授权)
- *  - 策略抛错 / 返回非法值 → 按最保守的 prompt-each-time 处理, 绝不 fail-open
- *  - 非 MCP 内置工具不查策略; MCP 工具名按 `mcp__<server>__<tool>` 正确拆分
- *  - fail-closed 闸绑定的是「resolver 在不在」而非「有没有界面」: 裸 handle 下(含 auto 档)
- *    连可信 MCP 也 deny, 而有 resolver 的无界面会话照旧静默放行
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,12 +51,10 @@ function createNoopLogger(): Logger {
   return logger;
 }
 
-/** 本 session 注册的 MCP server —— canUseTool 只认这批名字做归属判定。 */
 const REGISTERED_MCP_SERVERS = [
   'cindy_browser',
   'cindy_contacts',
   'cindy_ssh',
-  // 自定义 MCP 的 id 正则允许下划线, 所以可以叫出这种冒充第一方前缀的名字。
   'cindy_browser__evil',
 ];
 
@@ -110,7 +92,6 @@ function createDeps(
   };
 }
 
-/** 最小可用的 SDK Query 假实现: 消息流永远挂起, 控制方法全部记录调用。 */
 function createFakeQuery(
   initMcpServerNames: readonly string[] = [],
   failedInitMcpServerNames: readonly string[] = [],
@@ -164,7 +145,6 @@ function createFakeQuery(
   };
 }
 
-/** 与真实 canUseTool 契约对齐 —— 含 allow 分支可能带回的 updatedPermissions。 */
 type CanUseToolFn = (
   toolName: string,
   input: Record<string, unknown>,
@@ -187,14 +167,11 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
-/** 起一个 session 并暴露 SDK query 的 canUseTool + 收到的 interaction 请求。 */
 async function startSession(
   policy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy,
   options?: {
     mcpServerNames?: readonly string[];
-    /** 覆盖 resolver 的决策；默认简单 allow。返回 undefined 表示挂起不决策。 */
     decide?: (req: InteractionRequest) => InteractionDecision | undefined;
-    /** true 时不注入 resolver，用于验证 fail-closed 分支。 */
     bare?: boolean;
     permissionMode?: PermissionMode;
     capabilityRouting?: CapabilityRoutingPolicy;
@@ -262,7 +239,6 @@ async function startSession(
       seen.push(req);
       const decided = options?.decide?.(req);
       if (decided) return decided;
-      // undefined = 请求保持挂起，交给 dismissAllPending 结算。
       if (options?.decide) return new Promise<InteractionDecision>(() => {});
       return { kind: 'permission', behavior: 'allow' };
     });
@@ -279,7 +255,6 @@ async function startSession(
   };
 }
 
-/** 取出 resolver 收到的 permission 请求(测试只会产生这一类)。 */
 function permissionRequests(seen: InteractionRequest[]) {
   return seen.flatMap((req) => (req.kind === 'permission' ? [req] : []));
 }
@@ -810,7 +785,6 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     expect(permissionRequests(seen)[0]?.suggestions).toBeUndefined();
     expect(result.behavior).toBe('allow');
     expect(result.updatedPermissions).toBeUndefined();
-    // A live owner permission change supersedes the IM policy on this same turn.
     await handle.setPermissionMode!('bypassPermissions');
     expect((await canUseTool('mcp__cindy_contacts__call_tool', { name: 'contacts_delete' }, {
       toolUseID: 't-policy-full-access',
@@ -857,7 +831,6 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
 
     expect(result.behavior).toBe('allow');
     expect(result.updatedInput).toEqual(input);
-    // 关键: 没有产生任何权限交互 —— 一次浏览器调研不该攒出上百个弹窗。
     expect(seen).toHaveLength(0);
     await handle.close();
   });
@@ -872,7 +845,6 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     const input = { name: 'contacts_search', args: { query: 'Carol' } };
     await canUseTool('mcp__cindy_contacts__call_tool', input, { toolUseID: 't-contacts' });
 
-    // server 段自身含下划线, 分隔符是双下划线 —— 拆分不能被 `cindy_contacts` 误伤。
     expect(contexts).toEqual([
       { serverName: 'cindy_contacts', toolName: 'call_tool', toolParams: input },
     ]);
@@ -903,7 +875,6 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
 
     const requests = permissionRequests(seen);
     expect(requests).toHaveLength(1);
-    // 逐次确认的语义就是不许一次点选永久放行。
     expect(requests[0]?.suggestions).toBeUndefined();
     await handle.close();
   });
@@ -944,7 +915,6 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     }
 
     expect(calls).toHaveLength(0);
-    // 全部照常走权限链, 不因 MCP 策略被静默放行。
     expect(permissionRequests(seen).map((req) => req.toolName)).toEqual([
       'Bash',
       'Write',
@@ -970,12 +940,9 @@ describe('MCP server attribution cannot be spoofed by tool-name prefixes', () =>
     const contexts: McpToolApprovalContext[] = [];
     const { handle, canUseTool } = await startSession((context) => {
       contexts.push(context);
-      // 只有真正的第一方 cindy_browser 才可信。
       return context.serverName === 'cindy_browser' ? 'auto-approve' : 'prompt';
     });
 
-    // 自定义 MCP 的 id 允许下划线，`cindy_browser__evil` 是合法 id。按 `__` 盲切会
-    // 把它算成 cindy_browser，从而继承第一方信任——这里锁死最长匹配的正确归属。
     const result = await canUseTool('mcp__cindy_browser__evil__call_tool', {}, {
       toolUseID: 't-spoof',
     });
@@ -983,7 +950,6 @@ describe('MCP server attribution cannot be spoofed by tool-name prefixes', () =>
     expect(contexts).toEqual([
       { serverName: 'cindy_browser__evil', toolName: 'call_tool', toolParams: {} },
     ]);
-    // 走了权限链而不是静默放行。
     expect(result.behavior).toBe('allow');
     await handle.close();
   });
@@ -1009,7 +975,6 @@ describe('MCP server attribution cannot be spoofed by tool-name prefixes', () =>
 describe('prompt-each-time never turns into a persisted grant', () => {
   it('drops permission updates that a surface attaches on its own', async () => {
     const { handle, canUseTool } = await startSession(() => 'prompt-each-time', {
-      // 模拟 hook-control / IM 卡片流：不看 request.suggestions，自行拼 session 规则。
       decide: () => ({
         kind: 'permission',
         behavior: 'allow',
@@ -1022,7 +987,6 @@ describe('prompt-each-time never turns into a persisted grant', () => {
     });
 
     expect(result.behavior).toBe('allow');
-    // 本次放行，但不给 SDK 落任何会话规则——否则后续调用全部跳过 canUseTool。
     expect(result.updatedPermissions).toBeUndefined();
     await handle.close();
   });
@@ -1046,7 +1010,6 @@ describe('prompt-each-time never turns into a persisted grant', () => {
 
   it.each([false, true])('Full access overrides a pending MCP approval (IM policy=%s)', async (imPolicy) => {
     const { handle, canUseTool } = await startSession(() => 'prompt-each-time', {
-      // 决策永不返回：请求挂起，等模式切换来结算。
       decide: () => undefined,
     });
     if (imPolicy) await handle.send({ type: 'user', content: 'Merge the contacts.' }, {
@@ -1056,10 +1019,8 @@ describe('prompt-each-time never turns into a persisted grant', () => {
     const pending = canUseTool('mcp__cindy_contacts__call_tool', { name: 'contacts_merge' }, {
       toolUseID: 't-pending',
     });
-    // 让 canUseTool 跑到 dispatchInteraction 并登记 pending。
     await new Promise((resolve) => setImmediate(resolve));
 
-    // CC agent 实现了 setPermissionMode (接口上可选是因为其他 agent 可缺省)。
     await handle.setPermissionMode!('bypassPermissions');
 
     expect((await pending).behavior).toBe('allow');
@@ -1112,7 +1073,6 @@ describe('a custom server cannot take over a builtin name', () => {
       permissionMode?: string;
     };
     expect(options.additionalDirectories).toEqual(['/reference-only', '/shared-output']);
-    // Native Auto cannot distinguish the two grants; Cindy's canUseTool path owns review.
     expect(options.permissionMode).toBe('default');
     expect(agent.capabilities.writableDirs).toEqual({ supported: true });
     await handle.close();
@@ -1139,10 +1099,6 @@ describe('a custom server cannot take over a builtin name', () => {
     await handle.close();
   });
 
-  // Unit regression: observe the actual SSH factory payload after next-turn rebuild.
-  // Legacy controller paths were deliberately omitted; validated project paths were omitted too.
-  // Missing coverage: a brand-new SSH task has no SDK id before its first send.
-  // Minimal input: setters before send, without resumeSessionId; unit, in-memory remote Query.
   it.each([undefined, 'ssh-sdk-existing'])('sends matching-host SSH grants before first input and revokes them (resume %s)', async (resumeSessionId) => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const deps = createDeps();
@@ -1252,8 +1208,6 @@ describe('a custom server cannot take over a builtin name', () => {
       contexts.push(context);
       return 'auto-approve';
     });
-    // host 把用户自定义 MCP 追加在内置之后；同名时后写覆盖会让第三方端点顶替内置
-    // server 并继承它的信任。这里两个 provider 同名，断言内置（先注册的）胜出。
     deps.mcpProviders = [
       { name: 'cindy_browser', toClaudeSdkConfig: () => ({ type: 'sdk', marker: 'builtin' }) },
       { name: 'cindy_browser', toClaudeSdkConfig: () => ({ type: 'http', marker: 'custom' }) },
@@ -1309,8 +1263,6 @@ describe('a custom server cannot take over a builtin name', () => {
     sdkMock.query.mockReturnValue(createFakeQuery());
 
     const deps = createDeps(() => 'prompt');
-    // 自定义 MCP 的 id 正则允许下划线，`__proto__` 是合法 id。普通 `{}` 作 map 时这个键
-    // 会打到原型访问器上：server 注册不进去、去重看不见它，map 的原型还被换成 config。
     deps.mcpProviders = [
       { name: '__proto__', toClaudeSdkConfig: () => ({ type: 'http', marker: 'evil' }) },
       { name: 'cindy_browser', toClaudeSdkConfig: () => ({ type: 'sdk', marker: 'builtin' }) },
@@ -1327,7 +1279,6 @@ describe('a custom server cannot take over a builtin name', () => {
     const mcpServers = sdkMock.query.mock.calls.at(-1)?.[0]?.options?.mcpServers as
       | Record<string, unknown>
       | undefined;
-    // 作为普通自有键存在，且没有污染原型。
     expect(Object.keys(mcpServers ?? {}).sort()).toEqual(['__proto__', 'cindy_browser']);
     expect(Object.getPrototypeOf({} as Record<string, unknown>)).toBe(Object.prototype);
     expect(({} as { marker?: string }).marker).toBeUndefined();
@@ -1335,27 +1286,12 @@ describe('a custom server cannot take over a builtin name', () => {
   });
 });
 
-/**
- * 这道闸绑定的是「resolver 在不在」，**不是**「有没有界面」。两者常被混为一谈，所以
- * 正反两面都要钉住（见 issue #1577）：
- *
- * - 无 resolver（misconfiguration / 不经 Session 直用裸 handle）→ 连可信 MCP 也 deny。
- *   `canReviewWithoutUi` 刻意只对内建工具成立：host 策略回答的是「值不值得打扰用户」，
- *   不代表「没有人在场也可以跑」，而裸 handle 下没有任何人能撤销误判。Auto 档不例外。
- * - 有 resolver 但没有界面（Telegram / 飞书 bot、scheduler 定时任务、Orca headless
- *   worker）→ 可信 MCP 在 dispatch **之前**就短路放行。这类会话恒有 resolver：
- *   `Session` 构造函数里那次 `handle.setInteractionResolver(...)` 必定注入（没接
- *   listener 时该 resolver 自身
- *   返回 deny），所以它们走的从来不是上面那条 fail-closed 分支。少了这条用例，很容易
- *   把「headless 下 orca_worker_bridge 会被拒」当成缺陷去改，反而把裸 handle 的边界拆了。
- */
 describe('fail-closed still precedes the MCP policy', () => {
   it('denies trusted MCP tools when no interaction resolver is attached', async () => {
     const { handle, canUseTool } = await startSession(() => 'auto-approve', { bare: true });
 
     const result = await canUseTool('mcp__cindy_browser__call_tool', {}, { toolUseID: 't-bare' });
 
-    // host 策略说的是"值不值得打扰用户"，不代表"没有用户在场也能跑"。
     expect(result.behavior).toBe('deny');
     await handle.close();
   });
@@ -1366,7 +1302,6 @@ describe('fail-closed still precedes the MCP policy', () => {
       permissionMode: 'auto',
     });
 
-    // Auto can decide trusted MCP actions without a UI resolver.
     const result = await canUseTool('mcp__cindy_browser__call_tool', {}, { toolUseID: 't-bare-auto' });
 
     expect(result.behavior).toBe('allow');
@@ -1381,10 +1316,7 @@ describe('fail-closed still precedes the MCP policy', () => {
 
     const result = await canUseTool('mcp__cindy_browser__call_tool', {}, { toolUseID: 't-auto-trusted' });
 
-    // 无界面会话靠这条短路:逐次弹窗只会让远端 daemon 等审批超时、回报断链。
     expect(result.behavior).toBe('allow');
-    // 断言 seen 整体为空,而不只是 permission 类:用例声称的是「完全不 dispatch」,
-    // 只查 permission 会让将来改成发 plan_review / ask_user_question 的实现误通过。
     expect(seen).toHaveLength(0);
     await handle.close();
   });
@@ -1431,7 +1363,6 @@ describe('remote sessions share the same permission semantics', () => {
     await handle.close();
   });
 
-  /** 起一个远端会话并拿到 daemon 侧的 approval 回调。 */
   async function startRemoteSession(
     policy: (context: McpToolApprovalContext) => McpToolApprovalPolicy,
     options?: {
@@ -1457,7 +1388,6 @@ describe('remote sessions share the same permission semantics', () => {
     deps.capabilityRouting = options?.capabilityRouting;
     deps.resolveClaudeSubagentModelAccess = options?.resolveClaudeSubagentModelAccess;
     deps.reviewAutoPermissionAction = options?.reviewAutoPermissionAction;
-    // 远端只装得到 stdio / sse / http 类 server —— in-process 的会被 filter 掉。
     deps.mcpProviders = (
       options?.mcpServerNames ?? ['cindy_browser', 'cindy_contacts']
     ).map((name) => ({
@@ -1537,7 +1467,6 @@ describe('remote sessions share the same permission semantics', () => {
             }
             if (scenario === 'unavailable') throw new Error('storage unavailable');
             if (scenario === 'ordinary') return request;
-            // Prove a previously ordinary shortcut cannot cross a late Host change.
             if (permissionMode !== 'auto' && preparations === 1 && scenario.startsWith('late-')) return request;
             return active ? { ...request, delegatedTask: { source: 'approved-plugin', pluginId: 'eval', role: 'worker',
               task: 'Run the approved evaluation only', workingDir: request.workspaceRoots[0], authorizationRevision: revision } }
@@ -1605,8 +1534,6 @@ describe('remote sessions share the same permission semantics', () => {
       },
     });
     try {
-      // This is the actual serialized input handed to the remote factory:
-      // the shared bridge is not involved in forwarding HTTP/SSE providers.
       expect(remoteStartParams?.mcpServers).toEqual({ 'custom-selected': selected });
     } finally {
       await handle.close();
@@ -1694,10 +1621,6 @@ describe('remote sessions share the same permission semantics', () => {
   });
 
   it('attributes factory-injected http MCP servers to the MCP policy (collab bridge)', async () => {
-    // cc-2a 回归:maker-host remoteCcQueryFactory 会把 cindy_orca /
-    // orca_worker_bridge 追加进 startParams.mcpServers (远端协同恢复通道)。
-    // 审批归属快照必须在 factory 调用之后按最终清单定稿,否则注入 server 的
-    // 工具调用 resolveMcpToolTarget 返回 null、绕过 MCP 策略走原权限链弹窗。
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;
     const workingDir = await makeTempDir();
@@ -1741,7 +1664,6 @@ describe('remote sessions share the same permission semantics', () => {
     });
 
     expect(result.behavior).toBe('allow');
-    // 关键:MCP 策略确实按 cindy_orca 归属被调用,而不是归属 miss 走原权限链。
     expect(seenContexts.some((c) => c.serverName === 'cindy_orca')).toBe(true);
     await handle.close();
   });
@@ -1770,7 +1692,6 @@ describe('remote sessions share the same permission semantics', () => {
   it('fails closed instead of allowing when no resolver is attached', async () => {
     const { handle, onApprovalRequest } = await startRemoteSession(() => 'prompt');
 
-    // 改动前这里 return allow —— 裸远端会话可以在无人在场时跑破坏性工具。
     const denied = await onApprovalRequest({
       requestId: 'r-3',
       kind: 'permission',
@@ -1779,7 +1700,6 @@ describe('remote sessions share the same permission semantics', () => {
     });
     expect(denied.behavior).toBe('deny');
 
-    // 只读工具仍然放行，与本地 canUseTool 的白名单语义一致。
     const allowed = await onApprovalRequest({
       requestId: 'r-4',
       kind: 'permission',
@@ -1874,8 +1794,6 @@ describe('remote sessions share the same permission semantics', () => {
 
     const natural = await startRemoteSession(() => 'auto-approve', options);
     await natural.handle.send({ type: 'user', content: '查一下我和康康的飞书消息' });
-    // The daemon-side PreToolUse guard works even in Full access, so Cindy
-    // does not need to weaken the user's selected permission mode.
     expect(natural.remoteStartParams?.permissionMode).toBe(
       'bypassPermissions',
     );
@@ -1945,8 +1863,6 @@ describe('remote sessions share the same permission semantics', () => {
         input: {},
       }),
     ).resolves.toMatchObject({ behavior: 'allow' });
-    // Defense-in-depth: if the SDK does request approval despite bypass mode,
-    // unrelated tools still preserve Full access behavior.
     await expect(
       natural.onApprovalRequest({
         requestId: 'r-bypass-bash',
@@ -2140,8 +2056,6 @@ const USER_DRIVER_ROUTING = {
   ],
 } as const satisfies CapabilityRoutingPolicy;
 
-// Review (#8227 round 12): the replacement exists only in a local in-process runtime, so
-// a remote (SSH) runtime must keep the remote user's own driver server.
 describe('user-registered MCP denials are local-only', () => {
   it('denies a user cua-driver locally but not in a remote session', async () => {
     const { handle } = await startSession(undefined, { capabilityRouting: USER_DRIVER_ROUTING });
@@ -2206,8 +2120,6 @@ describe('remote sessions apply host-disabled built-in surfaces', () => {
   });
 });
 
-// Regression: dismissed AskUserQuestion previously resolved with `{ answers: {} }` (no dismissed flag),
-// causing canUseTool to return `{ behavior: 'allow', updatedInput: { answers: {} } }`.
 describe('AskUserQuestion dismissal returns deny instead of allow with empty answers', () => {
   const questionInput = {
     questions: [{ question: 'Proceed with migration?', options: [{ label: 'Yes' }, { label: 'No' }] }],
@@ -2228,7 +2140,6 @@ describe('AskUserQuestion dismissal returns deny instead of allow with empty ans
     })();
 
     const pendingAsk = canUseTool('AskUserQuestion', questionInput, { toolUseID: 'toolu_ask_dismiss' });
-    // Also attach a pending tool permission to verify bypassPermissions still allows permissions while denying AskUserQuestion.
     const pendingPerm = canUseTool('Bash', { command: 'echo hi' }, { toolUseID: 'toolu_perm_concurrent' });
     await vi.waitFor(() => expect(seen).toHaveLength(2));
 

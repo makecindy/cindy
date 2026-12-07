@@ -5,10 +5,6 @@ export function remoteMoneySymbol(currency: RemoteMoneyCurrency): '¥' | '$' {
   return currency === 'CNY' ? '¥' : '$';
 }
 
-/**
- * 任务累计金额:优先结构化 totalMoney(区域币种),回退旧 Desktop 的 USD 账本;
- * 两者都缺或为 0(如订阅模式)时返回 null,调用方不显示。
- */
 export function resolveSessionTotalMoney(session: {
   totalMoney?: unknown;
   totalCostUsd?: unknown;

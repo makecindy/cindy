@@ -1,17 +1,3 @@
-/**
- * remoteMediaUrl.test.ts — 远程媒体 URL 编解码 + 改写契约。
- * ---------------------------------------------------------------------------
- * 钉死:
- *   - base64url 往返(含 CJK,UTF-8 安全)
- *   - originToken 线格式:device 裸串(URL 逐字节与 ssh 支持引入前一致)/
- *     ssh JSON 往返 / legacy 裸 deviceId 兼容 / 畸形 JSON 对象拒绝
- *   - build/parse 往返,且 **deviceId 大小写不被破坏**(放路径段而非 host 的核心原因)
- *   - parse 对畸形 / 非远程 / 错 host / 错段数 一律 null
- *   - isRewritableMediaUrl 只认 5 个本机媒体 scheme(4 个 xdt 系 + cindy-media)
- *   - ssh 白名单:仅 workdir 内带路径的 xdt-file / xdt-audio(cache-id / workdir
- *     外 / `..` 逃逸一律不改写)
- *   - rewriteToRemoteMedia(Origin):本地会话 / 已远程 / http(s) 一律不改写
- */
 import { describe, it, expect } from 'vitest';
 import {
   toBase64Url,
@@ -48,7 +34,6 @@ describe('base64url 往返', () => {
 describe('originToken 线格式', () => {
   it('device → 裸 deviceId(URL 形态与 ssh 支持引入前逐字节一致)', () => {
     expect(encodeRemoteMediaOriginToken(DEV)).toBe('dev-XYZ');
-    // 线格式稳定性:整条 URL 与旧版 buildRemoteMediaUrl(deviceId, url) 的产物一致。
     const url = buildRemoteMediaUrl(DEV, 'xdt-image://s/x.png');
     expect(url).toBe(
       `${REMOTE_MEDIA_SCHEME}://m/${toBase64Url('dev-XYZ')}/${toBase64Url('xdt-image://s/x.png')}`,
@@ -64,7 +49,7 @@ describe('originToken 线格式', () => {
     expect(decodeRemoteMediaOriginToken('{not json')).toEqual({ kind: 'device', deviceId: '{not json' });
   });
   it('JSON 对象但判别不合法 → null(不误当 deviceId)', () => {
-    expect(decodeRemoteMediaOriginToken('{"k":"ssh","id":"h"}')).toBeNull(); // 缺 wd
+    expect(decodeRemoteMediaOriginToken('{"k":"ssh","id":"h"}')).toBeNull();
     expect(decodeRemoteMediaOriginToken('{"k":"nope","id":"x"}')).toBeNull();
     expect(decodeRemoteMediaOriginToken('{"k":"ssh","id":"","wd":"/w"}')).toBeNull();
     expect(decodeRemoteMediaOriginToken('')).toBeNull();
@@ -100,7 +85,6 @@ describe('build / parse 往返', () => {
     expect(parseRemoteMediaUrl(`${REMOTE_MEDIA_SCHEME}://wronghost/a/b`)).toBeNull();
     expect(parseRemoteMediaUrl(`${REMOTE_MEDIA_SCHEME}://m/onlyoneseg`)).toBeNull();
     expect(parseRemoteMediaUrl(`${REMOTE_MEDIA_SCHEME}://m/a/b/c`)).toBeNull();
-    // token 是合法 base64url 但解出畸形 JSON 对象 → null
     const badToken = toBase64Url('{"k":"ssh","id":"h"}');
     expect(parseRemoteMediaUrl(`${REMOTE_MEDIA_SCHEME}://m/${badToken}/${toBase64Url('x')}`)).toBeNull();
   });
@@ -113,7 +97,7 @@ describe('isRewritableMediaUrl', () => {
     expect(isRewritableMediaUrl('xdt-file://local/?path=/x')).toBe(true);
     expect(isRewritableMediaUrl('xdt-audio://local/?path=/x')).toBe(true);
     expect(isRewritableMediaUrl('cindy-media://blobs/aa11bb22.png')).toBe(true);
-    expect(isRewritableMediaUrl('xdt-model://s/x.glb')).toBe(false); // 3D 不在范围
+    expect(isRewritableMediaUrl('xdt-model://s/x.glb')).toBe(false);
     expect(isRewritableMediaUrl('https://x/y.png')).toBe(false);
     expect(isRewritableMediaUrl('data:image/png;base64,AAAA')).toBe(false);
     expect(isRewritableMediaUrl(42)).toBe(false);
@@ -134,17 +118,13 @@ describe('extractMediaPathQuery / ssh 白名单', () => {
     const wd = '/home/u/proj';
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj%2Fout%2Fa.png', wd)).toBe(true);
     expect(isSshRewritableMediaUrl('xdt-audio://local/?path=%2Fhome%2Fu%2Fproj%2Fa.mp3', wd)).toBe(true);
-    // workdir 外合法 POSIX 绝对路径(由远端 statAbs/readFileChunkAbs 施加敏感路径黑名单)
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Ftmp%2Fa.png', wd)).toBe(true);
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj2%2Fa.png', wd)).toBe(true);
-    // `..` 路径穿越段拒绝
     expect(
       isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj%2F..%2Fsecret.png', wd),
     ).toBe(false);
-    // cache-id 媒体(无路径语义)
     expect(isSshRewritableMediaUrl('xdt-image://sess/a.png', wd)).toBe(false);
     expect(isSshRewritableMediaUrl('xdt-video://sess/b.mp4', wd)).toBe(false);
-    // 非 POSIX(Windows 盘符)/ 空 workdir / 裸根 `/`
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=C%3A%5Ctmp%5Ca.png', wd)).toBe(false);
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2F', wd)).toBe(false);
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fa.png', '')).toBe(false);

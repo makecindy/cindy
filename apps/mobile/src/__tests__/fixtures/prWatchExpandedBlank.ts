@@ -1,4 +1,3 @@
-/** 用户真机复现「长消息折叠正常、展开后变成巨高空白」的原始消息。 */
 export const PR_WATCH_EXPANDED_BLANK_FIXTURE = [
   '[pr-watch] 你负责的 PR 有新的审核反馈或未解决 conversation,请处理。',
   'PR: https://github.com/makecindy/cindy/pull/893 (fix(desktop): worktree 不再被 /clear、重连、退出静默回收,脏内容快照化并支持一键恢复)',

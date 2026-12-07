@@ -70,7 +70,6 @@ export function cutoffForLastActivity(
   return now - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
 }
 
-/** Both modes narrow individual tasks before grouping. Pinned rows use their own unfiltered catalogue. */
 export function filterSidebarTasks(
   sessions: Session[],
   { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
@@ -139,7 +138,6 @@ function isSessionHiddenWithPrepared(
     localPlatform,
   } = prepared;
 
-  // 置顶会话与未被隐藏的置顶项目在侧栏置顶区常驻，不受筛选/隐藏条件排除。
   if (session.pinnedAt != null) return false;
   const isRawDialogue = session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir;
   const rawProjectKey = isRawDialogue ? null : projectIdentityKeyForSession(session);
@@ -154,7 +152,6 @@ function isSessionHiddenWithPrepared(
     return false;
   }
 
-  // 从侧栏移除的项目下的任务按对话呈现（同 sidebarSessionsWithHiddenProjectsAsDialogues）。
   const normalized: Session = inHiddenProject
     ? {
         ...session,
@@ -168,7 +165,6 @@ function isSessionHiddenWithPrepared(
   const isDialogue = normalized.workspaceKind === 'dialogue' && !normalized.companion?.taskProjectDir;
   const dir = normalizeWorkingDir(sessionTaskProjectDirectory(normalized));
 
-  // 主力电脑已迁往其它设备的伙伴，其本机项目目录在侧栏隐藏（同 withoutTeammateProjectsElsewhere）。
   if (
     !isDialogue
     && dir != null
@@ -231,10 +227,6 @@ export function createSidebarVisibilityMatcher(
   return (session) => isSessionHiddenWithPrepared(session, prepared);
 }
 
-/**
- * 判断一条任务在当前左侧任务栏（任务列表 / 收件箱）的隐藏与筛选规则下是否不展示。
- * 与 CCAgentSidebarUpper.tsx 的内容过滤、置顶豁免、隐藏项目转对话与项目/Harness/伙伴筛选同口径。
- */
 export function isSessionHiddenBySidebarRules(
   session: Session,
   context: SidebarVisibilityContext,

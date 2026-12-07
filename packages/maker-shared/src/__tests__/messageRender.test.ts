@@ -55,8 +55,6 @@ function at(seconds: number): string {
 }
 
 describe('message render shared model', () => {
-  // Unit regression: a generated video appeared both as a tool artifact and a
-  // cindy-ui video. Existing URL dedupe covered only tools within one segment.
   it('keeps rich-answer media once per turn without losing other artifacts or tool history', () => {
     const url = 'cindy-media://blobs/video.mp4';
     const body = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: url } }) + '\n```';
@@ -101,11 +99,6 @@ describe('message render shared model', () => {
     expect(continued.at(-1)).toMatchObject({ key: 'work-next-think', isStreaming: true });
   });
 
-  /**
-   * thinking 块在结束时才落库，所以一个跨过最终回答的块在消息数组里排在回答之后，尽管它
-   * 早已开始。它属于回答上方那段工作，不应当作回答之后的新一段，在回答下面多折出一个
-   * 「已工作 1s」。(实例：2026-10-30 定时巡检，10:00:39 回答之后紧跟 10:00:40 的 thinking)
-   */
   function answeredTurnWithTailThinking(tailStart: string, answers = 1): FixtureMessage[] {
     return [
       message({ kind: 'user', source: source('u1', 'start', 1), body: 'start' }),
@@ -123,7 +116,6 @@ describe('message render shared model', () => {
         }),
         settledAt: '2026-01-01T00:00:08.000Z',
       },
-      // 多段最终回答:前一段是交付正文(不折叠),后一段是短收尾。
       message({
         kind: 'assistant',
         source: source('final1', answers > 1 ? '# Report\n详情' : 'Done', 9),
@@ -248,9 +240,6 @@ describe('message render shared model', () => {
       message({ kind: 'assistant', source: source('answer', 'patched', 5), body: 'patched', label: 'assistant' }),
     ]);
 
-    // 采用桌面共享实现后,plan 工具(TodoWrite)合并出的 todo 卡作为顶层独立项渲染,不再被折叠进
-    // work_group(与桌面 MessageStream 的「todo 卡常驻可见」语义一致;移动端 MessageRenderer 的 switch
-    // 同时处理顶层 'todo' 与 'work_group',渲染结果等价)。
     expect(items.map((item) => item.type)).toEqual(['todo', 'message']);
     const todo = expectType(items[0], 'todo');
     expect(todo.key).toBe('todo-todo-1');
@@ -298,8 +287,6 @@ describe('message render shared model', () => {
       }),
     ]);
 
-    // todo 卡在桌面共享实现里是 work_group 的边界(不计入 children),折叠组到 todo 处收口,
-    // todo 作为顶层项紧随其后。
     expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'todo', 'message']);
     const group = expectType(items[1], 'work_group');
     expect(group.key).toBe('work-summary-thinking');
@@ -347,8 +334,6 @@ describe('message render shared model', () => {
     ]);
   }
 
-  // 后台唤醒(异步子 Agent、后台 shell)会在同一个 user turn 里盖多次 seal;
-  // 只有最后一次是收尾正文,更早的短句按过程文字折叠。
   it('folds earlier short sealed replies when background work auto-continues the turn', () => {
     const items = backgroundContinuation('Agents are still running; waiting for them.');
 
@@ -396,9 +381,6 @@ describe('message render shared model', () => {
     expect(items.map((item) => item.type)).toEqual(['work_group', 'message', 'message']);
   });
 
-  // 交付正文与位置无关地留在折叠组外。原始形状(2026-07-31 定时巡检):agent 先输出
-  // 长篇简报,再调 notify 发通知,最后说一句「已触发通知」——SDK seal 只盖最后那句,
-  // 「最终答复」回溯又遇工具即停,简报会被整段折进「工作过程」。
   it('keeps delivery prose outside the work fold even before a trailing side-effect tool', () => {
     const brief = `本轮 7 条有活动。${'逐条核对了改动落在哪些产品面。'.repeat(50)}`;
     expect(brief.length).toBeGreaterThanOrEqual(600);
@@ -488,7 +470,6 @@ describe('message render shared model', () => {
         label: 'image_edit',
         body: 'image_edit()',
         media: [
-          // 与 gen-1 同 url:发射判定与渲染端 dedupeToolMediaByUrl 同口径去重。
           { kind: 'image', url: 'xdt-image://lizi-art-media-images/a.png' },
           { kind: 'video', url: 'xdt-video://lizi-art-media-videos/v.mp4' },
         ],
@@ -501,17 +482,12 @@ describe('message render shared model', () => {
       }),
     ]);
 
-    // 媒体项紧跟所属 tool_group;turn 收口折叠后 tool_group 进 work_group,
-    // tool_media 留在折叠块外可见(对齐桌面「产物不折叠」语义)。
     expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'tool_media', 'message']);
     const media = expectType(items[2], 'tool_media');
-    // key 派生自组首 tool 的 clientId(与 tool_group 同源、prefix 不同)。
     expect(media.key).toBe('media-gen-1');
     expect(media.tools.map((tool) => tool.source.clientId)).toEqual(['gen-1', 'gen-2']);
   });
 
-  // The phone fetches a card's HTML only after the list is built, so the host's tool-result hint
-  // decides placement: a turn-end card (the PR question) follows the turn's reply, like desktop.
   it('moves turn-end plugin cards after the reply, before the next user message', () => {
     const turn = (id: string, at0: number) => [
       message({ kind: 'user', source: source(`${id}-user`, 'go', at0), body: 'go', label: 'user' }),
@@ -618,7 +594,6 @@ describe('message render shared model', () => {
     expect(streamingItems.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     const activeGroup = expectType(streamingItems[1], 'work_group');
     expect(activeGroup.children.map((child) => child.type)).toEqual(['thinking', 'tool_group']);
-    // Assistant progress text closes the preceding activity segment, while the text itself stays visible.
     expect(activeGroup.isStreaming).toBe(false);
 
     const completedItems = buildMessageRenderItems(
@@ -648,7 +623,6 @@ describe('message render shared model', () => {
       taskUpdates,
     );
 
-    // Exactly one card inside the completed work group (no duplicate from the orphan sweep).
     expect(items.map((item) => item.type)).toEqual(['work_group']);
     const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
     expect(task.toolCall?.source.id).toBe('task-tool');
@@ -684,8 +658,6 @@ describe('message render shared model', () => {
       }],
     ]);
 
-    // Idle session: an unmatched update means its tool-call slid out of the message
-    // window (or belongs to a finished turn) — replaying it would resurface old cards.
     expect(buildMessageRenderItems([], {}, taskUpdates)).toEqual([]);
     expect(buildMessageRenderItems([], { isSessionStreaming: false }, taskUpdates)).toEqual([]);
   });
@@ -700,8 +672,6 @@ describe('message render shared model', () => {
       }],
     ]);
 
-    // Mobile sets isSessionStreaming during local sending, before the remote turn starts —
-    // the narrow remote-turn signal must win, or stale leftovers flash in the send→status gap.
     expect(buildMessageRenderItems(
       [],
       { isSessionStreaming: true, renderOrphanTaskUpdates: false },
@@ -738,8 +708,6 @@ describe('message render shared model', () => {
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
-  // P4-2: a running turn folds its finished phases as they finish instead of waiting for the
-  // answer. Before, every earlier group and its narration stayed flat until the turn ended.
   it('folds finished phases while running, keeping the current narration and group open, then completes under the same key', () => {
     const messages = [
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
@@ -778,7 +746,6 @@ describe('message render shared model', () => {
     expect(fold.children.map((child) => child.type)).toEqual(['work_group', 'message', 'work_group', 'message', 'work_group']);
     expect(fold.children.map((child) => child.type === 'work_group' && child.isStreaming)).toEqual([false, false, false, false, true]);
 
-    // A streaming reply after the last group is the answer candidate: every phase folds above it.
     const answering = buildMessageRenderItems([
       ...messages,
       message({ kind: 'assistant', source: source('final', 'Done.', 9), body: 'Done.', label: 'assistant', isStreaming: true }),
@@ -786,7 +753,6 @@ describe('message render shared model', () => {
     expect(answering.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     expect(expectType(answering[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: true, openTail: 0 });
 
-    // Stopped without an answer: the last narration and group stay out of the closed fold.
     const stopped = buildMessageRenderItems(messages);
     expect(stopped.map((item) => item.type)).toEqual(['message', 'work_group']);
     expect(expectType(stopped[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: false, openTail: 2 });
@@ -809,7 +775,6 @@ describe('message render shared model', () => {
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
   });
 
-  // P4-2 invariants: what never folds while a turn runs, and when no outer fold appears at all.
   it.each([
     {
       name: 'a single phase keeps its own group',
@@ -898,7 +863,6 @@ describe('message render shared model', () => {
       }],
     ]);
 
-    // 后台子 agent 仍在跑,父 turn 已产出最终正文:任务卡必须平铺可见,不折进「工作过程」。
     const items = buildMessageRenderItems([
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
       message({
@@ -938,7 +902,6 @@ describe('message render shared model', () => {
       ], {}, taskUpdates);
     };
 
-    // 终态 update(completed)→ 折叠进组。
     const byUpdate = build({
       update: {
         provider: 'claude-code',
@@ -950,11 +913,9 @@ describe('message render shared model', () => {
     expect(byUpdate.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     expect(expectType(byUpdate[1], 'work_group').children.map((child) => child.type)).toEqual(['agent_task']);
 
-    // 无 live update 但有配对工具结果(重连后的历史会话)→ 同样视为完成、折叠进组。
     const byResult = build({ secondaryBody: 'sub agent final report' });
     expect(byResult.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
 
-    // 无 update 且无配对结果 → 与卡片显示口径一致视为 running,保持平铺。
     const stillRunning = build({});
     expect(stillRunning.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
   });
@@ -1076,9 +1037,6 @@ describe('message render todo grouping', () => {
     expect([...insertions.values()].map((item) => item.key)).toEqual(['todo-todo1', 'todo-todo2']);
   });
 
-  // findLatestMessageTodoInsertion:桌面钉住式计划面板(PinnedPlanPanel)的数据源 ——
-  // 面板只展示"当前计划"一份,跨 source 取最近一次更新的 session 快照。
-
   it('findLatestMessageTodoInsertion picks the most recently updated plan session across sources', () => {
     const codex = tool('plan1', 'update_plan', {
       plan: [{ step: 'Check desktop', status: 'in_progress' }],
@@ -1113,8 +1071,6 @@ describe('message render todo grouping', () => {
   });
 
   it('a terminal seal ends the plan session even when steps were left open', () => {
-    // 成功收尾常留未勾完的步骤。章之后的下一 turn 计划必须开新 session:
-    // 否则新计划把上一轮吞成续写,历史里上一轮的卡消失、面板复用旧 key。
     const sealedOpen = {
       ...tool('plan1', 'update_plan', {
         plan: [{ step: 'Ship', status: 'in_progress' }],
@@ -1130,7 +1086,6 @@ describe('message render todo grouping', () => {
       key: 'todo-plan2',
       todos: [{ content: 'New task', status: 'in_progress' }],
     });
-    // 章在持久化 content 里(mobile 渲染 main 广播行的形态)同样算边界。
     const sealedInContent = {
       ...tool('plan3', 'update_plan', { plan: [{ step: 'Ship', status: 'in_progress' }] }),
       content: {
@@ -1149,8 +1104,6 @@ describe('message render todo grouping', () => {
   });
 
   it('findLatestMessageTodoInsertion marks a plan whose turn failed as turnFailed', () => {
-    // persistCodexPlanOnDone 在中断/失败终态给计划行盖 turnCompleted:false。
-    // 面板据此不走"全勾完"兜底退场:任务还活着,计划必须留在屏幕上。
     const failedPlan = {
       ...tool('plan1', 'update_plan', {
         plan: [{ step: 'Ship it', status: 'completed' }],
@@ -1162,7 +1115,6 @@ describe('message render todo grouping', () => {
       source: 'codex',
       turnFailed: true,
     });
-    // 正常行没有印记,不应引入该字段。
     expect(
       findLatestMessageTodoInsertion([
         tool('plan2', 'update_plan', { plan: [{ step: 'Ship it', status: 'completed' }] }),
@@ -1170,18 +1122,8 @@ describe('message render todo grouping', () => {
     ).not.toHaveProperty('turnFailed');
   });
 
-  /**
-   * 计划归属(ownership)。三个历史病根,都源于"同 source 的上一份计划没勾完
-   * 就无条件当续期":
-   *  1. 跨普通 user turn 串号——用户换了话题,新计划仍复用旧 session/key;
-   *  2. 子代理的计划工具调用与主线程平权,子计划能顶掉主计划;
-   *  3. Codex 不同 turn 的 update_plan 被并成同一 session。
-   */
   describe('plan ownership boundaries', () => {
     it('treats a bare legacy transcript parentUuid as top-level, not subagent', () => {
-      // 旧 Claude 导入把普通 transcript 链边也存在 agentMeta.parentUuid(裸 uuid
-      // 形态)。一律当子代理会让旧会话的顶层计划被面板与对账整段过滤掉;只认
-      // SDK tool-use id 形态(toolu_/call_ 前缀),与 latestMessageText 同判据。
       const legacyTopLevelPlan: MessageRenderSourceMessageLike = {
         ...tool('todo-legacy', 'TodoWrite', {
           todos: [
@@ -1200,7 +1142,6 @@ describe('message render todo grouping', () => {
         ],
       });
 
-      // 真正的 SDK tool 父级(toolu_ 前缀)仍然按子代理排除。
       const realSubagentPlan: MessageRenderSourceMessageLike = {
         ...tool('todo-sub2', 'TodoWrite', {
           todos: [
@@ -1212,7 +1153,6 @@ describe('message render todo grouping', () => {
       };
       expect(findLatestMessageTodoInsertion([realSubagentPlan])).toBeNull();
 
-      // 兼容模型归一化后的父调用 id(Task_x1)同样是真实 tool parent。
       const compatSubagentPlan: MessageRenderSourceMessageLike = {
         ...tool('todo-sub3', 'TodoWrite', {
           todos: [
@@ -1226,19 +1166,12 @@ describe('message render todo grouping', () => {
     });
 
     it('exports the same tool-parent shape check that projection sites must use', () => {
-      // desktop 渲染层的历史恢复会把裸 agentMeta.parentUuid 提升成显式
-      // parentToolUseId。提升前必须过这条判据,否则 legacy transcript 链边被当成
-      // 显式父归属,顶层计划在桌面端被过滤、在 mobile / main 端不被过滤,同一份
-      // 历史两端分组分叉(review P2)。判据与本文件内部的子代理归属同一份。
       expect(isSubagentParentToolUseId('toolu_01ABCDEF')).toBe(true);
       expect(isSubagentParentToolUseId('call_abc123')).toBe(true);
       expect(isSubagentParentToolUseId('chatcmpl-tool-a1b2c3d4e5f60718')).toBe(true);
       expect(isSubagentParentToolUseId('chatcmpl-message-a1b2c3d4e5f60718')).toBe(false);
       expect(isSubagentParentToolUseId('4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f')).toBe(false);
       expect(isSubagentParentToolUseId('preceding-user-uuid')).toBe(false);
-      // 兼容模型(kimi 系)的真实 tool-use id:`名字_序号`,以及 resume 前转录
-      // 归一化的产物 `_x` 顺延 / `_dupN` 去重。只认 toolu_/call_ 会把这类子代理
-      // 的计划当成顶层计划(review P2)。
       expect(isSubagentParentToolUseId('Task_1')).toBe(true);
       expect(isSubagentParentToolUseId('Task_x1')).toBe(true);
       expect(isSubagentParentToolUseId('Bash_xx210')).toBe(true);
@@ -1263,7 +1196,6 @@ describe('message render todo grouping', () => {
       });
 
       const latest = findLatestMessageTodoInsertion([staleTodo, newUserTurn, freshTodo]);
-      // 新 user turn 之后的计划是新 session:key 必须锚在新调用上,不复用旧 key。
       expect(latest).toMatchObject({
         key: 'todo-todo-new',
         todos: [
@@ -1303,8 +1235,6 @@ describe('message render todo grouping', () => {
         staleTask,
         result('create-old', 'Task #old created successfully: Old work'),
         newUserTurn,
-        // 指向旧 id 的更新可以合法穿过边界,但不能把 session 的所有权锚点
-        // 搬到新 turn,否则紧随其后的新 TaskCreate 会继续并入旧清单。
         staleProgress,
         freshTask,
         result('create-new', 'Task #new created successfully: Current work'),
@@ -1338,7 +1268,6 @@ describe('message render todo grouping', () => {
         createdAt: at(6),
         agentMeta: { origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'n' } },
       };
-      // desktop 渲染层投影后 agentMeta 被丢弃,只剩这两个字段——同样不得切边界。
       const projectedSyntheticRow: MessageRenderSourceMessageLike = {
         role: 'user',
         clientId: 'projected-1',
@@ -1353,7 +1282,6 @@ describe('message render todo grouping', () => {
         createdAt: at(8),
         automationOrigin: { kind: 'scheduler', scheduleId: 's1' },
       };
-      // 子代理内部的 user 行(agentMeta.parentUuid)同样不是用户开新话题。
       const subagentUserRow: MessageRenderSourceMessageLike = {
         role: 'user',
         clientId: 'sub-user-1',
@@ -1361,7 +1289,6 @@ describe('message render todo grouping', () => {
         createdAt: at(9),
         agentMeta: { parentUuid: 'toolu_parent_1' },
       };
-      // 同轮 steer 插话(desktop 投影 delivery='steer')也不是新话题边界。
       const steerUserRow: MessageRenderSourceMessageLike = {
         role: 'user',
         clientId: 'steer-1',
@@ -1376,8 +1303,6 @@ describe('message render todo grouping', () => {
         ],
       });
 
-      // 自动续跑/scheduler 落的 user 行不是"用户开新话题":同计划的后续更新
-      // 仍并入原 session,key 不变,不产生重复计划卡。
       expect(
         findLatestMessageTodoInsertion([
           staleTodo,
@@ -1406,7 +1331,6 @@ describe('message render todo grouping', () => {
         todos: [{ content: 'Step', status: 'completed' }],
       });
 
-      // 同一 turn 内的进度更新仍是续期:key 锚定首次调用(现状契约,不能破坏)。
       expect(findLatestMessageTodoInsertion([first, second])).toMatchObject({
         key: 'todo-todo-a',
         todos: [{ content: 'Step', status: 'completed' }],
@@ -1433,7 +1357,6 @@ describe('message render todo grouping', () => {
         ...parent,
       };
 
-      // 子代理自己的清单不得顶掉主线程计划。
       expect(findLatestMessageTodoInsertion([mainPlan, subagentTodo])).toMatchObject({
         key: 'todo-plan-main',
         todos: [
@@ -1857,8 +1780,6 @@ describe('message render todo grouping', () => {
     ])).toBeNull();
   });
 
-  // The pretty-printed variant guards the plain-text shortcut in front of
-  // JSON.parse: JSON objects may start with insignificant whitespace.
   it.each([
     ['compact', JSON.stringify({ tasks: [] })],
     ['pretty-printed', `\r\n\t ${JSON.stringify({ tasks: [] }, null, 2)}\n`],
@@ -2106,15 +2027,6 @@ describe('message render todo grouping', () => {
   });
 });
 
-/*
- * 测试价值（fix 历史 → 性质）
- * - 生产入口与可观察结果：formatDuration 是 Desktop / Mobile 工作时长、思考时长、子任务耗时的共享文案。
- * - Bug 依据：d2e3da04f29（长耗时停在「90m」，不升到小时 / 天；升档后分钟被吞掉）。
- * - 现有覆盖缺口：相邻用例只钉几个样本；这里对任意毫秒数断言各分量不越界（秒/分 < 60、时 < 24）、
- *   ≥1 小时时总带分钟、按显示精度反解回的秒数与输入一致、且随输入单调不减。
- * - 最小失败输入（回退验证实测收缩结果）：d2e3da04f29 父版本 formatDuration(3_599_500) → "60m"（分钟越界）。
- * - tier：unit（纯函数，固定 seed）；单文件实测约 0.5 秒。
- */
 describe('properties from fix history: formatDuration', () => {
   const parse = (label: string) => {
     const match = /^(?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?(?: ?(\d+)s)?$/.exec(label);
@@ -2137,7 +2049,6 @@ describe('properties from fix history: formatDuration', () => {
       fc.property(ms, ms, (a, b) => {
         const total = Math.max(1, Math.round((Number.isFinite(a) ? a : 0) / 1000));
         const shown = parse(formatDuration(a));
-        // ≥1 小时只显示到分钟，其余精确到秒。
         expect(shown).toBe(total >= 3_600 ? total - (total % 60) : total);
         const [lo, hi] = [a, b].map((v) => (Number.isFinite(v) ? v : 0)).sort((x, y) => x - y);
         expect(parse(formatDuration(lo))).toBeLessThanOrEqual(parse(formatDuration(hi)));

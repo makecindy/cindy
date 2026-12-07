@@ -28,7 +28,6 @@ export async function settleMeasuredSnapshot<T>(
   }
 }
 
-/** Local numeric correlations only. Never emit topics, content or error messages. */
 export function createRecoveryDiagnostics(
   emit: (event: RecoveryDiagnostic) => void,
   currentConnection: () => number,

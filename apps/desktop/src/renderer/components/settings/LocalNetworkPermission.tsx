@@ -5,10 +5,6 @@ import { useLocalNetworkAccess } from '@/hooks/useLocalNetworkAccess';
 import { ComputerPermissionRow } from './ComputerPermissionRow';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-/**
- * macOS Local Network permission on the This device card. Hidden where it does
- * not apply or cannot be determined (no LAN, other platforms).
- */
 export function LocalNetworkPermission() {
   const { t } = useTranslation();
   const {

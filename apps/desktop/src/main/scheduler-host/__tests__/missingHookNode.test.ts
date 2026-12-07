@@ -1,5 +1,3 @@
-// #15384, unit: the existing generator checks do not exercise startup. A manual event
-// schedule and a handed-away copy distinguish which names the desktop should display.
 import type { Schedule } from '@cindy/maker-scheduler';
 import { afterEach, expect, it, vi } from 'vitest';
 import { warnMissingHookNode } from '../missing-hook-node.desktop.js';
