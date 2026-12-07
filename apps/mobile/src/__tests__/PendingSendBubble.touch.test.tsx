@@ -833,6 +833,7 @@ it('retries failed uncreated-session outbox records in place without navigating 
       }),
     );
     expect(deleted).toHaveBeenCalledOnce();
+    deleted.mockClear();
     outbox.update.mockClear();
     outbox.alert.mockClear();
     // In-flight (queued) creation with hostCreateStarted cannot be cancelled locally.
@@ -844,7 +845,7 @@ it('retries failed uncreated-session outbox records in place without navigating 
     // Failed creation with hostCreateStarted transitions to confirming+cancelRequested
     // so the delivery runner reconciles any host session / precreated worktree before disposal.
     const failedStarted: DurableOutboxRecord = { ...uncreated, state: 'failed', creation: { ...uncreated.creation!, hostCreateStarted: true } };
-    outbox.records = [failedStarted];
+    outbox.records = [failedStarted, { ...uncreated, creation: undefined, item: { ...uncreated.item, clientId: 'follow-up' } }];
     act(() => hooks.removeOutboxItem('a'));
     expect(outbox.alert).toHaveBeenCalledOnce();
     const [, , startedButtons] = outbox.alert.mock.calls[0]!;
@@ -863,6 +864,13 @@ it('retries failed uncreated-session outbox records in place without navigating 
     );
     expect(outbox.update.mock.calls[0]?.[1]).not.toHaveProperty('cleanupOutcome');
     expect(outbox.update.mock.calls[0]?.[1]?.creation).not.toHaveProperty('cancelled', true);
+    expect(outbox.update).toHaveBeenCalledOnce();
+    expect(deleted).not.toHaveBeenCalled();
+
+    const cleanupFailed: DurableOutboxRecord = { ...failedStarted, cancelRequested: true };
+    outbox.records = [cleanupFailed];
+    await act(async () => hooks.retryOutboxItem('a'));
+    expect(outbox.update).toHaveBeenLastCalledWith(cleanupFailed, { state: 'confirming', error: undefined });
   } finally {
     outbox.records = [];
     remoteSessionStore.clear();

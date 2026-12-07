@@ -2509,7 +2509,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(store.getSnapshot()[0]?.state).toBe('host-owned');
   });
 
-  it('reconciles cancelled uncreated sessions via cancelUncreatedSession before local removal', async () => {
+  it('preserves queued follow-ups until remote cancellation succeeds and stops on a cleanup refusal', async () => {
     const { store, deps } = await setup();
     const record: DurableOutboxRecord = {
       ...message('cancel-first', 'session-cancel-reconcile'),
@@ -2535,6 +2535,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
       },
     };
     await store.add(record);
+    await store.add(message('follow-up', record.item.sessionId));
 
     let cancelCalls = 0;
     const delivery = createDurableOutboxDelivery({
@@ -2543,20 +2544,34 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
       cancelUncreatedSession: async () => {
         cancelCalls += 1;
         if (cancelCalls === 1) throw new DeviceLinkError('INVOKE_TIMEOUT', 'timeout');
+        if (cancelCalls === 2) throw Object.assign(new Error('dirty worktree'), { code: 'PRECONDITION_FAILED' });
         return true;
       },
     });
 
     await delivery.run();
     expect(cancelCalls).toBe(1);
-    expect(store.getSnapshot()).toHaveLength(1);
+    expect(store.getSnapshot()).toHaveLength(2);
     expect(store.getSnapshot()[0]?.state).toBe('confirming');
     expect(deps.cleanup).not.toHaveBeenCalled();
 
     delivery.wake(record.deviceId);
     await delivery.run();
     expect(cancelCalls).toBe(2);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', cancelRequested: true });
+    expect(store.getSnapshot()[1]).toMatchObject({ state: 'queued' });
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    delivery.wake(record.deviceId);
+    await delivery.run();
+    expect(cancelCalls).toBe(2);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    await store.update(store.getSnapshot()[0]!, { state: 'confirming', error: undefined });
+    await delivery.run();
+    expect(cancelCalls).toBe(3);
     expect(deps.cleanup).toHaveBeenCalledWith(expect.objectContaining({ cancelRequested: true }), true);
+    expect(store.getSnapshot()[0]).toMatchObject({ cleanupOutcome: 'cancelled', item: { clientId: 'follow-up' } });
+    await delivery.run();
     expect(store.getSnapshot()).toHaveLength(0);
   });
 

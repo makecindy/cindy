@@ -231,8 +231,10 @@ import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubI
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
+import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -2929,10 +2931,23 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
     ownerStamp: getActiveDataOwnerPushStamp() }),
 });
 
+/** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
+  silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
+  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration),
   bindings: createHostIpcBindings({
+    getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
+    builtinApiKeyWrites: {
+      ...taskWriteAdmission,
+      getBuiltinApiKeyWriter: ownerId => providerConfig?.builtinApiKeyWriter(ownerId),
+      onBuiltinApiKeyChanged: ownerStamp => {
+        eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {}, ownerStamp });
+        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp);
+      },
+    },
     cloudComputer: {
       ...taskWriteAdmission,
       request: serverApi,
@@ -3221,7 +3236,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
-  }),
+  }, hostAssemblyContext),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
   allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,

@@ -281,19 +281,24 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     };
     try {
       if (hasUncreatedHostSession(record) && record.cancelRequested) {
-        if (canDiscardUncreatedSession(record)) {
-          return await finish(true);
-        }
-        if (deps.cancelUncreatedSession) {
+        if (!canDiscardUncreatedSession(record)) {
+          if (!deps.cancelUncreatedSession) return;
           if (!deps.canRun(record)) return;
           const reconciled = await deps.cancelUncreatedSession(record, async (patch) => {
             await update(patch);
             return record;
           });
           if (!reconciled || !current(record)) return;
-          return await finish(true);
         }
-        return;
+        for (const entry of deps.store.getSnapshot()) {
+          if (!current(record)) return;
+          if (entry === record || entry.accountId !== record.accountId || entry.deviceId !== record.deviceId
+            || entry.item.sessionId !== record.item.sessionId || entry.chat || isDurableOutboxSettled(entry)) continue;
+          await deps.store.update(entry, {
+            state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
+          });
+        }
+        return await finish(true);
       }
       let justCreatedHostSession = false;
       const recreateDialogue = needsHostCreation(record);
@@ -764,15 +769,17 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         ...stagesMs,
       });
       const isRetryable = deps.retryable(error);
-      const keepCancelReconciling = hasUncreatedHostSession(record) && record.cancelRequested === true;
-      const nextState = isDurableOutboxSettled(record) || hasDurableOwnership(record) || keepCancelReconciling
+      const cancellingCreation = hasUncreatedHostSession(record) && record.cancelRequested === true;
+      const nextState = isDurableOutboxSettled(record) || hasDurableOwnership(record)
         ? record.state
-        : record.state === "sending"
+        : cancellingCreation && !isRetryable
+          ? 'failed'
+          : record.state === "sending"
           ? "confirming"
           : isRetryable
             ? record.state
             : "failed";
-      if (nextState === "failed" && isDurableOutboxUnsent(record)) {
+      if (nextState === "failed" && (cancellingCreation || isDurableOutboxUnsent(record))) {
         due.delete(id(record));
         attempts.delete(id(record));
       } else {
@@ -839,6 +846,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           ];
         })
         .filter((r) => !inFlight.has(id(r)) && deps.canRun(r)
+          && !(r.state === 'failed' && r.cancelRequested && hasUncreatedHostSession(r))
           && !(r.state === 'failed' && !r.cancelRequested && (r.retryAfterConfirmedMiss || isDurableOutboxUnsent(r)))
           && (r.historyConfirmation === 'requested' || (r.retryAfterConfirmedMiss && r.state === 'queued')
             || (due.get(id(r)) ?? 0) <= Date.now()));

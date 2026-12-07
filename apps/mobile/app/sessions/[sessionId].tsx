@@ -14497,6 +14497,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 );
                 const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
+                if (failedCreationRecord.cancelRequested) {
+                  return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={
+                    <ErrorNoticeAction
+                      primary
+                      label={t('session.screen.retry')}
+                      onPress={() => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                      testID="session.creationFailure.retry"
+                    />
+                  } />;
+                }
                 return (
                   <ErrorNotice
                     message={message}

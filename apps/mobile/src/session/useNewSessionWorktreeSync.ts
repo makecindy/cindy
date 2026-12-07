@@ -200,7 +200,7 @@ export function useNewSessionWorktreeSync({
     }) ||
     (worktreeEnabled &&
       (worktreeBranchPreferenceSaving ||
-        ((!allowDeferred || deviceLinkStatus === "online") &&
+        (!allowDeferred &&
           worktreeEligibility.status === "eligible" &&
           !worktreeBranchPreferenceReady) ||
         (worktreeBranchPreferenceTransactionRef.current?.key ===
@@ -315,14 +315,16 @@ export function useNewSessionWorktreeSync({
         enabled: worktreeEnabledRef.current,
         target,
         eligibility,
-        sourceBranch: worktreeSourceBranchRef.current,
+        sourceBranch: worktreeBranchPreferenceReadyKeyRef.current !== null
+          && worktreeBranchPreferenceReadyKeyRef.current === worktreeBranchPreferenceSyncKeyRef.current
+          ? worktreeSourceBranchRef.current : "",
         branchPreferenceKey,
         branchPreferenceSyncKey: worktreeBranchPreferenceSyncKeyRef.current,
       };
-    }, []);
+    }, [worktreeBranchPreferenceReadyKeyRef, worktreeBranchPreferenceSyncKeyRef]);
 
   const isWorktreeCreateIntentCurrent = useCallback(
-    (intent: WorktreeCreateIntentSnapshot): boolean => {
+    (intent: WorktreeCreateIntentSnapshot, defer = false): boolean => {
       if (!intent.applicable) return true;
       const currentTarget = worktreeBranchTargetRef.current;
       if (
@@ -334,7 +336,7 @@ export function useNewSessionWorktreeSync({
       if (intent.eligibility.status === "ineligible") {
         return worktreeEligibilityRef.current.status === "ineligible";
       }
-      if (allowDeferred && (deviceLinkStatusRef.current !== "online" || intent.eligibility.status !== "eligible")) {
+      if (defer) {
         if (
           intent.eligibility.status === "unsupported" ||
           intent.eligibility.status === "detect-failed"
@@ -389,7 +391,7 @@ export function useNewSessionWorktreeSync({
         )
       );
     },
-    [allowDeferred],
+    [],
   );
 
   // —— worktree 勾选播种:选中设备后读工作端 get-new-maker-defaults 的 worktreeEnabled
@@ -674,15 +676,17 @@ export function useNewSessionWorktreeSync({
   const prepareWorktreeCreateIntent = useCallback(
     (
       onError: (key: string) => void,
+      defer = allowDeferred,
     ): WorktreeCreateIntentSnapshot | undefined => {
       const intent = captureWorktreeCreateIntent();
-      if (!isWorktreeCreateIntentCurrent(intent)) {
+      if (!isWorktreeCreateIntentCurrent(intent, defer)) {
         onError(resolveWorktreeCreateErrorKey());
         return undefined;
       }
       return intent;
     },
     [
+      allowDeferred,
       captureWorktreeCreateIntent,
       isWorktreeCreateIntentCurrent,
       resolveWorktreeCreateErrorKey,

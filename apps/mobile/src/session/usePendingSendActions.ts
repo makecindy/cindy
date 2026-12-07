@@ -40,6 +40,11 @@ export function usePendingOutboxActions({
     if (record.state !== 'failed') return;
     if (hasUncreatedHostSession(record)) {
       setQueueSelectedClientId(null);
+      if (record.cancelRequested) {
+        void mobileDurableOutbox.update(record, { state: 'confirming', error: undefined })
+          .catch((err) => setError(formatRemoteError(err)));
+        return;
+      }
       void mobileDurableOutbox.update(record, {
         state: 'queued',
         suspended: false,
@@ -98,9 +103,6 @@ export function usePendingOutboxActions({
             }
           } else {
             endOutboxBackgroundSend(record);
-            // Update the creation record first to fence off host creation before
-            // cancelling follow-ups; keep creation.cancelled unset so canRun()
-            // reconciles any created host session or precreated worktree.
             await mobileDurableOutbox.update(record, {
               state: 'confirming',
               suspended: false,
@@ -113,16 +115,7 @@ export function usePendingOutboxActions({
                 editReady: undefined,
               },
             });
-            for (const entry of sameSessionRecords.filter((entry) => entry !== record)) {
-              endOutboxBackgroundSend(entry);
-              await mobileDurableOutbox.update(entry, {
-                state: 'host-owned',
-                suspended: true,
-                cleanupOutcome: 'cancelled',
-                cancelRequested: true,
-                error: undefined,
-              });
-            }
+            return;
           }
           remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
           remoteSessionStore.setInputProjectionOptimistically(sessionId, null);

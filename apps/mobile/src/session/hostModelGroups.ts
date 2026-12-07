@@ -136,7 +136,9 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
   const run = maker.listModelGroups()
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner) || entry.generation !== generation || cache.get(key) !== entry) return false;
-      entry.payload = raw === null ? null : parseHostModelGroupsPayload(raw) ?? { groups: [], sourceRoutes: [], expandedRoutes: [] };
+      const payload = raw === null ? null : parseHostModelGroupsPayload(raw);
+      if (raw !== null && !payload) return false;
+      entry.payload = payload;
       entry.unsupported = raw === null;
       entry.readAt = Date.now();
       for (const notify of entry.readers.keys()) notify();
@@ -147,6 +149,26 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
     .finally(() => { entry.pending = undefined; });
   entry.pending = { generation, promise: run };
   return run;
+}
+
+export function watchMissingHostModelGroup(
+  deviceId: string, maker: ModelGroupsTransport, groupId: string, wanted: () => boolean, onMissing: () => void,
+): () => void {
+  const entry = cachedEntry(deviceId);
+  if (!wanted() || !entry?.payload || entry.payload.groups.some(group => group.id === groupId)) return () => {};
+  const current = () => entry.readers.has(notify) && cachedEntry(deviceId) === entry && wanted();
+  const notify = () => {
+    if (!current() || !entry.payload) return;
+    stop();
+    if (!entry.payload.groups.some(group => group.id === groupId)) onMissing();
+  };
+  const stop = () => { entry.readers.delete(notify); };
+  entry.readers.set(notify, maker);
+  markStale(entry);
+  void readHostModelGroups(deviceId, maker, current).then((read) => {
+    if (!read && current()) return readHostModelGroups(deviceId, maker, current);
+  });
+  return stop;
 }
 
 type HostModelGroupsState = Pick<CacheEntry, 'payload' | 'unsupported'>;

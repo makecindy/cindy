@@ -64,8 +64,33 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
-    channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
+    channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:secondary-window:|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
     module: /^(sidebar-tab-window|sidebarWindowExpansionIpc|right-sidebar-window|resource-usage-window|agent-island|menubar|windowMaximizedStateIpc)\b/,
+  },
+  {
+    owner: 'B',
+    reason: '窗口快捷键的本机注册、设置与通知',
+    channel: /^app-shortcuts:(set-override|clear-override|reset-all)$/,
+  },
+  {
+    owner: 'B',
+    reason: '窗口登录前读取统计同意和协议状态',
+    channel: /^analytics:settings-get$/,
+  },
+  {
+    owner: 'A',
+    reason: '统计同意与协议交互留在窗口，Host 需承接账号库的撤销和上报基线',
+    channel: /^analytics:(settings-set-enabled|settings-reset-enabled|consent-accept|legal-terms-accept)$/,
+  },
+  {
+    owner: 'B',
+    reason: '识别本机窗口的设备，登录前后都可读',
+    channel: /^get-device-id$/,
+  },
+  {
+    owner: 'C', sub: 'two-phase',
+    reason: '远程设置导航的设备请求来自后台，实际跳转在窗口',
+    channel: /^maker:settings:navigate$/,
   },
   {
     owner: 'B',
@@ -130,7 +155,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'C', sub: 'window',
     reason: '用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册',
-    channel: /^(fs:|read-file-bytes|read-file-for-attachment|peek-file-header|text-file:|file:thumbnail|process-monitor:subscribe$)/,
+    channel: /^(fs:|read-file-bytes|read-file-for-attachment|peek-file-header|text-file:|file:thumbnail|process-monitor:(?:subscribe|unsubscribe)$)/,
     module: /^fsBrowse\b/,
   },
   {

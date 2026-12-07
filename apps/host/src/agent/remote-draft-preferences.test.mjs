@@ -169,3 +169,68 @@ test('overlapping preference writes are all kept, in order', async t => {
   assert.deepEqual([first.revision, second.revision], [before + 1, before + 2]);
   assert.equal((await getNewMakerWorktreeBranchPreference(repo)).sourceBranch, 'dev');
 });
+
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Production entry and observable result: applyHostNewMakerDraftPref & getHostNewMakerDefaults
+ *   persist and mirror selectedModelGroup across restarts, and clear it when a built-in model is chosen.
+ * - Bug/rule basis: architecture-invariants §5 (Desktop and Node Host parity for remote draft prefs)
+ *   and protocol-compatibility.md (local custom route sync).
+ * - Existing coverage gap: Host draft preferences only persisted built-in models and worktreeEnabled.
+ * - Minimal failing input: standalone { active: true, modelGroup: { type: 'route', id: 'route-fast' } },
+ *   restart read-back, then built-in pick with modelGroup: null, plus invalid src:/deviceId/inactive inputs.
+ * - Tier: unit; temporary profile directory.
+ */
+test('persists and clears local custom modelGroup defaults across restarts and rejects invalid shapes', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  const setRoute = await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-fast' },
+  });
+  assert.deepEqual(setRoute.selectedModelGroup, { type: 'route', id: 'route-fast' });
+
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloaded = await getHostNewMakerDefaults('pi');
+  assert.deepEqual(reloaded.selectedModelGroup, { type: 'route', id: 'route-fast' });
+
+  // Built-in model choice with modelGroup: null clears selectedModelGroup while keeping the new model.
+  const builtIn = await applyHostNewMakerDraftPref({
+    agent: 'codex',
+    providerId: 'openai',
+    modelId: 'gpt-5.4',
+    active: true,
+    markModelChoice: true,
+    modelGroup: null,
+  });
+  assert.equal(builtIn.model, 'gpt-5.4');
+  assert.equal(builtIn.selectedModelGroup, null);
+
+  resetHostDraftPreferencesReadCacheForTest();
+  assert.equal((await getHostNewMakerDefaults('claude-code')).selectedModelGroup, null);
+
+  // Validation rejects non-active, task-scoped, expanded/auto, and remote-device modelGroup writes.
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: false, modelGroup: { type: 'route', id: 'route-fast' } }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'pi', modelId: 'm1', active: true, taskProviderId: 'p1', modelGroup: null,
+    }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'src:merged:opus' } }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'auto:openai' } }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ active: true, modelGroup: { type: 'route', id: 'route-fast', deviceId: 'pc-2' } }),
+    /INVALID_PARAMS/,
+  );
+});

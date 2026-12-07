@@ -492,9 +492,10 @@ describe('stored agent restore gating', () => {
 
   it('reads and writes the host new-task defaults instead of inferring from task history', () => {
     const source = newSessionSources;
-    // 读:与桌面远程新建同一读源,三个 agent 一次读齐。
+    // 读:与桌面远程新建同一读源,三个 agent 一次读齐(同时解析本机自定义路由默认)。
     expect(source).toContain('return maker.getNewMakerDefaults(agentKind);');
-    expect(source).toContain('return hostDraftRuntimeFromDefaults(defaults, agentKind);');
+    expect(source).toContain('hostDraftRuntimeFromDefaults(defaults, agentKind)');
+    expect(source).toContain('hostDraftModelGroupFromDefaults(defaults)');
     // 写:本页的模型选择写回被控电脑;远程 Agent 的模型属于另一台电脑,不写回。
     expect(source).toMatch(/active: true,\s+markModelChoice: hostChoiceRequest\.markModelChoice,/);
     expect(source).toContain('if (!selectedDeviceId || remoteAgentChoice || !draft.model) return;');

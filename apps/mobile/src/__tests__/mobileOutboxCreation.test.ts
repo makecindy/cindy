@@ -92,6 +92,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
       },
     })),
     getSession: vi.fn(async () => null),
+    getNewMakerWorktreeBranchPref: vi.fn(async (_baseRepo: string) => ({ baseRepo: '/repo', sourceBranch: 'release', revision: 1 })),
     patchSessionMeta: vi.fn(async () => ({})),
     worktree: {
       detectCwd: vi.fn(async () => ({
@@ -103,7 +104,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
         currentBranch: 'main',
       })),
       suggestName: vi.fn(async () => ({ name: 'feature-wt' })),
-      create: vi.fn(async (req: { recoveryKey?: string }) => ({
+      create: vi.fn(async (req: { recoveryKey?: string; sourceBranch: string }) => ({
         ok: true,
         meta: {
           sessionId: 'sess-1',
@@ -111,7 +112,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
           baseRepo: '/repo',
           path: '/repo/.cindy-worktrees/feature-wt',
           branch: 'cindy/feature-wt',
-          sourceBranch: 'main',
+          sourceBranch: req.sourceBranch,
           createdAt: '2026-12-07T00:00:00.000Z',
           recoveryKey: req.recoveryKey,
         },
@@ -291,6 +292,7 @@ describe('createMobileOutboxCreationHandlers', () => {
 
     const created = await harness.handlers.createMissingSession(harness.stored, harness.updateRecord);
     expect(created).toBe(true);
+    expect(harness.host.getNewMakerWorktreeBranchPref).toHaveBeenCalledWith('/repo');
     expect(harness.host.worktree.discardPrecreated).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       recoveryKey: 'old-recovery-key-12345678',
@@ -303,6 +305,7 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.host.worktree.create).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'sess-1',
+        sourceBranch: 'release',
         recoveryKey: 'rotated-recovery-key-1234567890',
       }),
     );

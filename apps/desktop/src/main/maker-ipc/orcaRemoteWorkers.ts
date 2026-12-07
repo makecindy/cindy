@@ -883,6 +883,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
                 'SEND_FAILED',
                 'image attachments are only supported for local sessions; cross-device workers cannot read files stored on the Lead machine',
               ),
+              ...(params.initialTaskClientId ? { rejectedBeforeDispatch: true as const } : {}),
               source: params.dispatchMeta.source,
               context: params.dispatchMeta.context,
             },
@@ -891,7 +892,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         // 与本机派发复用同一会话锁，保持 enqueue 与 accepted/commit 身份的顺序一致。
         return base.withSessionSendLock(params.targetSessionId, async () => {
           const dispatchOwner = ownerToken();
-          const clientId = createId();
+          const clientId = params.initialTaskClientId ?? createId();
           const meta = { source: params.dispatchMeta.source, context: params.dispatchMeta.context };
           let acceptedDidRun = false;
           let rollbackDidRun = false;

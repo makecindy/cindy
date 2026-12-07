@@ -28,10 +28,12 @@ import {
   buildWorktreeCreateRequest,
   formatWorktreeCreateFailure,
   isExplicitRemoteNotFoundError,
+  isValidWorktreeBranchPreferenceSnapshot,
   isWorktreeChannelNotAllowedError,
   parseWorktreeCreateResult,
   resolveWorktreeEligibility,
   worktreeEligibilityCaptionKey,
+  worktreeSourceBranchFromPreference,
 } from './newSessionWorktree';
 import { describeOrcaError, enableOrcaTeam, rememberOrcaStartFailure } from './orcaTeam';
 import {
@@ -267,7 +269,19 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           throw new OutboxCreationError('worktree', i18n.t(captionKey));
         } else {
           const baseRepo = wt.baseRepo?.trim() || eligibility.baseRepo;
-          const sourceBranch = wt.sourceBranch?.trim() || eligibility.sourceBranch;
+          let sourceBranch = wt.sourceBranch?.trim();
+          if (!sourceBranch) {
+            let preference = null;
+            try {
+              preference = await host.getNewMakerWorktreeBranchPref(baseRepo);
+            } catch (error) {
+              if (!isWorktreeChannelNotAllowedError(error)) throw error;
+            }
+            if (preference !== null && !isValidWorktreeBranchPreferenceSnapshot(preference, baseRepo)) {
+              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeBranchSyncFailed'));
+            }
+            sourceBranch = worktreeSourceBranchFromPreference(preference, eligibility);
+          }
           let recoveryKey = wt.recoveryKey;
           let createdAt = wt.createdAt ?? now();
           // Discard any uncertain prior create attempt before rotating recoveryKey and retrying.
@@ -488,7 +502,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         if (isExplicitRemoteNotFoundError(error)) found = null;
         else throw error;
       }
-      if (found && found.id === sessionId && found.status !== 'deleted') {
+      if (found?.id === sessionId) {
+        if (found.status === 'deleted') return true;
         try {
           await host.patchSessionMeta(sessionId, { status: 'deleted' });
         } catch (error) {
