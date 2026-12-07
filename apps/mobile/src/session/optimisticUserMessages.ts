@@ -13,7 +13,6 @@ function authoritativeHistoryMessages(
       .flatMap((item) => item.type === 'messages' ? item.messages : []) : [];
 }
 
-/** A raw push is not a handoff: the first history page may still predate it. */
 export function confirmedHistoryUserClientIds(
   snapshot: HistoryViewSnapshot<RemoteMessage>, rawMessages: readonly RemoteMessage[],
 ): ReadonlySet<string> {
@@ -21,13 +20,6 @@ export function confirmedHistoryUserClientIds(
     .filter((message) => message.role === 'user').map((message) => message.clientId));
 }
 
-/**
- * 已确认、且其后已出现任何消息(turn 已跑过)的用户消息 clientId。
- *
- * 被控端先落库用户行、再跑派发前钩子,之后才有运行信号;只「已确认」不代表已开跑。
- * 已在权威历史中的用户行可用实时后续活动判断已交接。历史页还没追上时，只有经同设备
- * 待发记录确认的用户行和属于它的轮次结束标记，才能提前收起活动条。
- */
 export function repliedHistoryUserClientIds(
   snapshot: HistoryViewSnapshot<RemoteMessage>,
   rawMessages: readonly RemoteMessage[],
@@ -56,25 +48,15 @@ export function repliedHistoryUserClientIds(
   return replied;
 }
 
-/** Page-local transcript slots, never persisted or sent over device-link. */
 export interface OptimisticUserMessage {
   message: RemoteMessage;
   precedingClientIds: ReadonlySet<string>;
-  /** Exact Host (createdAt, rowid) when an outbox send has already been observed on the host. */
   historyAnchor?: DurableHistoryAnchor;
-  /** True when the send is known to be the first message of a new or confirmed-empty task. */
   firstInSession?: true;
-  /** Newest host-domain `createdAt` visible before this idle send. */
   afterCreatedAt?: string;
   usesTimelineAnchor?: true;
 }
 
-/**
- * Restore turn boundaries for handed-off / in-flight durable outbox rows after
- * leaving and reopening a task before history catches up. Participating before
- * message grouping prevents the previous turn's final reply from folding into
- * the next turn's work group while keeping search/media/share strictly durable.
- */
 export function mergeAnchoredOutboxOptimisticUsers(
   current: readonly OptimisticUserMessage[],
   records: readonly DurableOutboxRecord[],
@@ -128,7 +110,6 @@ export function mergeAnchoredOutboxOptimisticUsers(
   return added.length === 0 ? current : [...current, ...added];
 }
 
-/** Reserve a user row synchronously before enqueue, as Desktop does. */
 export function appendOptimisticUserMessage(
   current: readonly OptimisticUserMessage[],
   messages: readonly RemoteMessage[],
@@ -144,13 +125,9 @@ export function appendOptimisticUserMessage(
     message: {
       id: queued.clientId, clientId: queued.clientId, sessionId, role: 'user',
       createdAt: source.createdAt, toolUseId: null, agentMeta: null,
-      // This is the pending bubble's visible label, including synthetic-action
-      // masking. Its authoritative body replaces it on echo.
       content: { ...source, text: pendingSendBubbleText(queued) },
     },
     precedingClientIds: new Set([
-      // History rows may be visible without ever entering the raw push store.
-      // Keep both those observed rows and pushes received since the last render.
       ...observedMessages.map((message) => message.clientId),
       ...messages.map((message) => message.clientId),
       ...current.map((entry) => entry.message.clientId),
@@ -158,7 +135,6 @@ export function appendOptimisticUserMessage(
   }];
 }
 
-/** Preserve observation order; device clocks are not ordering evidence. */
 export function projectOptimisticUserMessages(
   messages: readonly RemoteMessage[],
   optimistic: readonly OptimisticUserMessage[],
@@ -230,10 +206,6 @@ export function projectOptimisticUserMessages(
       minAnchoredIndex = insertAt + 1;
       continue;
     }
-    // Switching is applied after enqueue but before this send. Its boundary
-    // belongs before the reserved bubble; never cross ordinary turn activity.
-    // A boundary not observed by the next send belongs to that later send,
-    // even when this row already has a DB echo and no reply has arrived yet.
     while (result[after + 1]?.role === 'agent_switch'
       && (!nextSend || nextSend.precedingClientIds.has(result[after + 1].clientId))) after++;
     const insertAt = after + 1;
@@ -244,7 +216,6 @@ export function projectOptimisticUserMessages(
   return result;
 }
 
-/** Queue rollback/failure removes the slot; a durable echo hands it to history. */
 export function reconcileOptimisticUserMessages(
   current: readonly OptimisticUserMessage[],
   messages: readonly RemoteMessage[],

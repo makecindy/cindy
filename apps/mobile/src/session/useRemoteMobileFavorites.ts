@@ -16,8 +16,6 @@ import { useUnresponsiveDevices } from "@/device-link/unresponsiveDevicesStore";
 import { subscribeMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import type { MobileModelFavorite } from "./unifiedMobileModels";
 
-// 上次从那台电脑读到的收藏(账号 + 电脑):每次打开选择器先显示它,再在后台读最新的。
-// 只用于显示与起草改动;写入仍带 expected 交给那台电脑核对,旧快照改不坏真相。
 const lastFavorites = new Map<string, RemoteModelFavorite[]>();
 subscribeMobileAuthOwner(() => lastFavorites.clear());
 export function __resetRemoteMobileFavoritesCacheForTest(): void {
@@ -32,7 +30,6 @@ export function mobileFavorite(item: RemoteModelFavorite): MobileModelFavorite {
     fast: item.fast ?? false,
   };
 }
-/** Convert exactly one UI action to an operation, never send a stale full table. */
 export function mobileFavoriteMutation(
   before: RemoteModelFavorite[],
   after: MobileModelFavorite[],
@@ -62,7 +59,6 @@ export function mobileFavoriteMutation(
     modelId: next.modelId,
     agent: next.agent === "claude-code" ? ("cc" as const) : next.agent,
     ...(next.effort ? { effort: next.effort } : {}),
-    // 速度是三态。收成 true 后，星标对不上 ultrafast，再点会再加一条。
     ...(next.fast === "ultrafast"
       ? { fast: "ultrafast" as const }
       : next.fast
@@ -119,7 +115,6 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       }
     } catch (error) {
       if (valid() && seq.current === request) {
-        // A transient failed refresh must not erase this binding's last snapshot.
         setErrorState({ binding, error });
       }
       if (options?.throwOnError) throw error;

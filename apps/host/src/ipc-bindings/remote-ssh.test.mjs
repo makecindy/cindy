@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import { appendFileSync } from 'node:fs';
@@ -10,9 +11,16 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 import ssh2 from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
+import { CodexAppServerClient } from '@cindy/maker-core';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { MANAGED_CONFIG_MARKER, PINNED_CODEX_RELEASE_VERSION, REMOTE_SERVER_SCHEMA_VERSION } from '@cindy/maker-remote-ssh';
 import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { DAEMON_PREPARE_DISPATCHED, startSshCodexDaemonIfStopped } from '../../../desktop/src/main/maker-host/codex-remote-transport.ts';
+import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostSshRuntime } from '../ssh/runtime.ts';
 import { createPlatformClientBridge } from '../platform/client-bridge.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -20,16 +28,17 @@ import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
 import { createHostServer } from '../server.mjs';
-import { createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
+import { createHostIpcLogger } from './remote-ssh.ts';
 
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
 const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: true };
-// ssh2 can truncate Ed25519 keys whose public key starts with a zero byte.
-// These fixtures exercise SSH behavior independently of the key algorithm.
 const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
+const sshEntry = name => REMOTE_SSH_IPC.find(entry => entry.channel === `maker:remote-ssh:${name}`);
+const INSTALL_ENTRY = sshEntry('install-agent');
+const PREPARE_ENTRY = sshEntry('prepare-codex-daemon');
 
 async function profileFingerprint(dir) {
   const files = await fs.readdir(dir, { recursive: true, withFileTypes: true });
@@ -41,7 +50,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -54,7 +63,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     const hold = queue.profileHoldReason();
     if (hold) throw holdError(hold);
   };
-  // Desktop registration and SSH persistence are observed independently.
   const desktopProfile = path.join(root, 'desktop-registration');
   const registry = path.join(desktopProfile, '.dev-instances');
   await fs.mkdir(registry, { recursive: true });
@@ -64,6 +72,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     assertCurrent() { if (owner !== OWNER) throw Error('fixture owner changed'); },
   });
   const config = path.join(root, 'config');
+  const managedConfig = path.join(root, 'managed.conf');
   const keyPath = path.join(root, 'identity');
   const knownHosts = path.join(profileDir, 'remote-ssh', 'known-hosts.json');
   const key = encrypted ? ssh2.utils.generateKeyPairSync('ecdsa', {
@@ -91,7 +100,14 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
       ctx.accept();
     });
     client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
-      if (info.command !== 'fixture-action' && onRemoteExec) return onRemoteExec(allow(), info.command);
+      if (info.command !== 'fixture-action' && onRemoteExec) {
+        if (!beforeRemoteExec) return onRemoteExec(allow(), info.command);
+        void beforeRemoteExec(info.command).then(() => {
+          const channel = allow();
+          if (channel) onRemoteExec(channel, info.command);
+        });
+        return;
+      }
       assert.equal(info.command, 'fixture-action');
       running = allow();
       inCommand.resolve();
@@ -122,7 +138,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     profileHold: queue.profileHoldReason,
     holdGeneration: queue.profileHoldGeneration,
     requestWindow: bridge.requestSshWindow,
-    configFiles: { user: config, managed: path.join(root, 'managed.conf') },
+    configFiles: { user: config, managed: managedConfig },
     logger: { debug: log, info: log, warn: log, error: log },
   });
   const { pool, codex: sshCodex } = sshRuntime;
@@ -132,20 +148,46 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     if (ipcDiagnostics) appendFileSync(path.join(profileDir, 'ipc-diagnostics.log'), entry.channel + '\n');
   };
   const ipcLog = createHostIpcLogger({ debug: writeIpcLog, warn: writeIpcLog });
+  const assembly = testAssemblyContext({
+    profileDir, assertWritable,
+    remoteSsh: {
+      getSshRuntime() {
+        runtimeRequests++;
+        onRuntimeRequest?.(runtimeRequests);
+        return sshRuntime;
+      },
+    },
+  });
   const ipcRoute = createHostIpcRoute({
     instanceId: INSTANCE,
     entries: REMOTE_SSH_IPC,
-    bindings: remoteSshIpcBindings({ getSshRuntime: () => { runtimeRequests++; return sshRuntime; } }),
+    bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly)['remote-ssh'],
     readOwnerStamp: () => owner,
     assertWritable,
+    captureReplyScope: createHostReplyScopes(testAssemblyContext({ remoteSsh: { getSshRuntime: () => sshRuntime } })),
     log: entry => {
       logs.push(entry);
       ipcLog(entry);
     },
   });
+  let windowAttachment;
+  const platformClient = {
+    ...bridge,
+    accept(socket) {
+      const accepted = bridge.accept(socket);
+      windowAttachment.resolve(accepted);
+      return accepted;
+    },
+  };
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
-    isOwnerReady: () => true, ipcRoute, platformClient: () => bridge, events: hub,
+    isOwnerReady: () => true,
+    ipcRoute: afterRoute ? { ...ipcRoute, async handle(request) {
+      const reply = await ipcRoute.handle(request);
+      await afterRoute(request.channel, reply);
+      return reply;
+    } } : ipcRoute,
+    platformClient: () => platformClient, events: hub,
   });
   let rpc;
   let windowSocket;
@@ -168,20 +210,29 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
   const proxy = createHostIpcProxy({
     baseUrl: `http://${url}`, token: TOKEN, instanceId: INSTANCE,
     readOwner: () => OWNER, applyAuthState() {},
+    fetch: onInstallResponse && (async (input, init) => {
+      const response = await fetch(input, init);
+      if (new URL(input).pathname === hostIpcPath(INSTALL_ENTRY.channel)) {
+        onInstallResponse({ status: response.status, body: await response.clone().json() });
+      }
+      return response;
+    }),
   });
   return {
-    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, keyPath, sshCodex,
+    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
     hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
     releaseHold: queue.releaseDesktopHold,
     switchOwner(id = 'other') { owner = { ...OWNER, dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 }; },
     get runtimeRequests() { return runtimeRequests; },
-    listCodexModels: (id = 'fixture') => proxy.invoke(REMOTE_SSH_IPC[2], [{ id }]),
+    listCodexModels: (id = 'fixture') => proxy.invoke(sshEntry('list-codex-models'), [{ id }]),
+    installCodex: (id = 'fixture', agentKind = 'codex', document) => proxy.invoke(INSTALL_ENTRY, [{ id, agentKind }], document),
+    prepareDaemon: (id = 'fixture') => proxy.invoke(PREPARE_ENTRY, [{ id }]),
     async pinHost() {
       await fs.mkdir(path.dirname(knownHosts), { recursive: true });
       await fs.writeFile(knownHosts, JSON.stringify({ [pin]: fingerprint }));
     },
-    connect: () => proxy.invoke(REMOTE_SSH_IPC[0], [{ id: 'fixture' }]),
-    disconnect: () => proxy.invoke(REMOTE_SSH_IPC[1], [{ id: 'fixture' }]),
+    connect: () => proxy.invoke(sshEntry('connect'), [{ id: 'fixture' }]),
+    disconnect: () => proxy.invoke(sshEntry('disconnect'), [{ id: 'fixture' }]),
     async attachWindow(answer, { registered = true, replyScope = value => value, supportsConfirmation = true } = {}) {
       const registrationId = 'fixture-desktop-registration';
       if (registered) {
@@ -190,22 +241,18 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
           userDataDir: desktopProfile, state: 'ready', startedAtMs: Date.now(),
         }));
       }
-      // Real bearer+instance WebSocket and RPC. The window adapter has its own
-      // Desktop test with Electron dialog stand-ins.
+      const attachment = windowAttachment = Promise.withResolvers();
       const socket = windowSocket = new WebSocket(`ws://${url}/control/platform/socket`, {
         headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': INSTANCE },
       });
-      const identified = Promise.withResolvers();
       rpc = createHostPlatformRpc(socket, {
         assertCurrent() {},
         async execute(operation, signal) {
           if (operation.method === 'identity') {
             assert.equal(operation.ownerId, OWNER.dataOwnerId);
-            identified.resolve();
             return { id: 'fixture-window', pid: process.pid, protocol: 1, frozen: false,
               ...(supportsConfirmation && { sshWindowRegistrationId: registrationId }) };
           }
-          // A bare response allows the same fixture to serve as the pre-fix control.
           if (operation.method !== 'ssh.window-confirmation') return answer(operation, signal);
           assert.equal(operation.registrationId, registrationId);
           assert.equal(operation.ownerId, OWNER.dataOwnerId);
@@ -213,14 +260,8 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
             answer: await answer(operation.request, signal) });
         },
       });
-      await identified.promise;
-      // The server finishes attaching on receipt of the identity reply. An
-      // authenticated status probe provides the same transport boundary as Desktop.
-      for (let remaining = 20; remaining > 0; remaining--) {
-        await fetch(`http://${url}/control/attachment`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
-        if (bridge.status().attached) return;
-      }
-      assert.fail('platform client did not attach');
+      await attachment.promise;
+      assert.equal(bridge.status().attached, true);
     },
     async closeWindow() {
       const detached = once(windowSocket, 'close');
@@ -233,8 +274,6 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
 
 }
 
-// Integration: real SSH handshake behind the production Host route/proxy and
-// authenticated platform request. No trust file before the explicit yes.
 test('first fingerprint requires approval, persists only after yes, and accepted SSH work survives window close',
   { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -329,8 +368,6 @@ for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
     });
 }
 
-// Integration: suspend production resolveAuth at its private-key read and
-// observe new dials and the terminal state on the loopback SSH server.
 for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
   test(`reconnect rechecks ${change} target after resolving credentials`, { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -369,7 +406,6 @@ for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
       releaseKey.resolve();
     }
     const snapshot = await outcome.promise;
-    // Let the reconnect rejection handler decide whether to schedule again.
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.connects.length - before, change === 'unchanged' ? 1 : 0);
     assert.equal(snapshot.status, change === 'unchanged' ? 'ready' : 'failed');
@@ -528,7 +564,6 @@ test('disconnect invalidates a connect waiting on SSH config without dialing', {
   });
   const dials = f.connects.length;
   const connecting = f.connect();
-  // Always release the fixture even on the red run.
   try {
     await Promise.race([
       started.promise,
@@ -594,20 +629,13 @@ test('SSH task creation is explicitly rejected before opening a runtime', async 
 });
 
 
-/*
- * 测试价值
- * - 生产入口：Desktop Host IPC 代理 → Host HTTP 路由、SSH binding 和 pool →
- *   ssh2 回环 → 生产 Codex transport 与模拟 daemon 的原生 JSON-RPC。
- * - 依据／缺口：原目录走安装路径；Host 目录必须在现有 daemon 上只读，
- *   晚到的探测与模型结果不能跨 hold 或账号边界。
- * - 最小失败输入：未信任的 SSH key / 已加密的私钥 / 本机 hold / 三种缺失
- *   状态 / daemon 停机 / 暂停 model/list 后 A→B→A。
- * - tier：进程内联调，临时密钥与 profile，TCP/HTTP/SSH 均为回环。
- */
-async function codexFixture(t) {
+async function codexFixture(t, { bootstrapState = 'ready' } = {}) {
   let state = 'ready';
   let beforeModelPage;
   let beforeStatus;
+  let beforeBootstrapReply;
+  let beforeAccount;
+  let starts = 0;
   const calls = [];
   const daemon = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(daemon, 'listening');
@@ -622,6 +650,7 @@ async function codexFixture(t) {
     switch (method) {
       case 'initialize': result = { userAgent: 'fixture/1', codexHome: '/fixture/codex-home' }; break;
       case 'account/read':
+        await beforeAccount?.();
         result = { account: state === 'signed-out' ? null : { type: 'chatgpt', email: 'fixture@example.invalid' } };
         break;
       case 'model/list':
@@ -638,11 +667,38 @@ async function codexFixture(t) {
   }));
   return {
     calls,
+    get starts() { return starts; },
     setState(value) { state = value; },
     pauseStatus(callback) { beforeStatus = callback; },
+    pauseBootstrapReply(callback) { beforeBootstrapReply = callback; },
+    pauseAccount(callback) { beforeAccount = callback; },
     pauseModelPage(callback) { beforeModelPage = callback; },
     async exec(channel, command) {
       const reply = (exitCode, stdout = '') => { channel.exit(exitCode); channel.end(stdout); };
+      if (command === 'bash -s --' || command.startsWith("bash -s -- 'codex' ")) {
+        const chunks = [];
+        channel.on('data', chunk => chunks.push(chunk));
+        channel.on('end', () => {
+          const input = Buffer.concat(chunks).toString();
+          if (!input) return;
+          if (command !== 'bash -s --') {
+            calls.push('managed-probe');
+            if (state === 'missing') return reply(0, 'NOT_INSTALLED\n');
+            if (state === 'incompatible') return reply(11, 'CODEX_INSTALL_INCOMPATIBLE\n');
+            return reply(0, `READY ${PINNED_CODEX_RELEASE_VERSION}\n`);
+          }
+          assert.match(input, /'app-server' 'daemon' 'bootstrap' '--remote-control'/);
+          assert.ok(!input.includes('agent-proxy.env'));
+          calls.push('bootstrap');
+          starts++;
+          state = bootstrapState;
+          void (async () => {
+            if (beforeBootstrapReply && await beforeBootstrapReply(channel)) return;
+            reply(0, DAEMON_PREPARE_DISPATCHED);
+          })().catch(error => channel.destroy(error));
+        });
+        return;
+      }
       const args = command.slice(command.lastIndexOf(" _ ") + 3);
       assert.ok(!command.includes('agent-proxy.env'), 'catalog must not source the proxy configuration');
       calls.push(args);
@@ -651,7 +707,12 @@ async function codexFixture(t) {
         return reply(state === 'missing' ? 127 : state === 'incompatible' ? 2 : 0);
       }
       if (args === "'app-server' 'daemon' 'version'") {
-        return state === 'daemon-down' ? reply(1) : reply(0, JSON.stringify({ socketPath: '/fixture/codex.sock' }));
+        if (state === 'status-unknown') { channel.close(); return; }
+        if (state === 'daemon-down') {
+          channel.stderr.write('No such file or directory (os error 2)\n');
+          return reply(1);
+        }
+        return reply(0, JSON.stringify({ socketPath: '/fixture/codex.sock' }));
       }
       if (args === "'app-server' 'proxy' '--sock' '/fixture/codex.sock'") {
         const socket = createConnection({ host: '127.0.0.1', port: daemon.address().port });
@@ -686,6 +747,18 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
   assert.equal(f.connects.length, 1);
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('SSH catalog reports a client start failure as an execution error', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  const start = t.mock.method(CodexAppServerClient.prototype, 'start', () => {
+    throw new Error('fixture client startup failed');
+  });
+  await assert.rejects(f.listCodexModels(), { code: 'SSH_EXEC_FAILED' });
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(remote.starts, 0);
 });
 
 test('a catalog read does not replace a scheduled SSH reconnect', { timeout: 20_000 }, async t => {
@@ -749,8 +822,6 @@ test('a borrowed catalog connection rejects endpoint or pin changes without disc
   assert.deepEqual(remote.calls, []);
 });
 
-// Integration: exercise logger wiring through the same binding and HTTP
-// route. A production-style profile sink still receives neighbouring actions.
 test('SSH catalog diagnostics leave the profile unchanged while connect remains logged', { timeout: 20_000 }, async t => {
   const remote = await codexFixture(t);
   const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
@@ -758,7 +829,7 @@ test('SSH catalog diagnostics leave the profile unchanged while connect remains 
   await f.connect();
   const logPath = path.join(f.profileDir, 'ipc-diagnostics.log');
   const before = await fs.readFile(logPath, 'utf8');
-  assert.equal(before, REMOTE_SSH_IPC[0].channel + '\n');
+  assert.equal(before, sshEntry('connect').channel + '\n');
   await f.listCodexModels();
   remote.setState('daemon-down');
   await assert.rejects(f.listCodexModels(), /REMOTE_CODEX_DAEMON_UNAVAILABLE/);
@@ -837,4 +908,1001 @@ test('late SSH model pages after A→B→A are rejected on the production HTTP r
   await rejected;
   assert.ok(f.logs.some(event => event.outcome === 'owner_scope_changed'));
   assert.equal(remote.calls.filter(call => call.method === 'model/list').length, 1);
+});
+
+function remoteInstaller(state = 'missing') {
+  const calls = [];
+  let onProbe;
+  let onInstall;
+  return {
+    calls,
+    get installs() { return calls.filter(call => call.phase === 'install'); },
+    pauseProbe(action) { onProbe = action; },
+    afterInstall(action) { onInstall = action; },
+    exec(channel, command) {
+      const chunks = [];
+      channel.on('data', chunk => chunks.push(chunk));
+      channel.on('end', () => {
+        const input = Buffer.concat(chunks).toString();
+        if (!input) return;
+        const phase = command.split(' ').length === 8 ? 'probe' : 'install';
+        calls.push({ phase, command, input });
+        void (async () => {
+          if (phase === 'probe') {
+            await onProbe?.();
+            switch (state) {
+              case 'ready': channel.exit(0); return channel.end(`READY ${PINNED_CODEX_RELEASE_VERSION}\n`);
+              case 'incompatible': channel.exit(11); return channel.end('CODEX_INSTALL_INCOMPATIBLE\n');
+              case 'missing': channel.exit(0); return channel.end('NOT_INSTALLED\n');
+              default: channel.exit(0); return channel.end('unexpected output\n');
+            }
+          }
+          if (onInstall && await onInstall(channel)) return;
+          channel.exit(0);
+          return channel.end(`INSTALL_DIR /synthetic/private/path\nINSTALL_LOG fixture-secret\nREADY codex-cli ${PINNED_CODEX_RELEASE_VERSION}\n`);
+        })().catch(error => channel.destroy(error));
+      });
+    },
+  };
+}
+
+test('Host explicit Codex install merges two requests and returns only display data', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const prompts = [];
+  await f.attachWindow(request => { prompts.push(request.method); return true; });
+  const dispatched = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  remote.afterInstall(async () => { dispatched.resolve(); await release.promise; });
+  const first = f.installCodex();
+  await dispatched.promise;
+  const borrowed = whenInstallTargetChecked(t, f.pool);
+  const second = f.installCodex();
+  await borrowed;
+  release.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a, { ok: true, result: { agentKind: 'codex', installed: true, ready: true,
+    installedVersion: PINNED_CODEX_RELEASE_VERSION, nodeReady: false, nodeVersion: null,
+    installDir: '', binaryPath: null, error: null } });
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+  assert.deepEqual(prompts, ['ssh.hostKey']);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.knownHosts, 'utf8')), { [f.pin]: f.fingerprint });
+  assert.match(remote.installs[0].command, /'0' '1'$/);
+  assert.ok(remote.installs[0].input.includes('COPY_CODEX_LOGIN'));
+});
+
+for (const state of ['ready', 'incompatible', 'ambiguous']) {
+  test(`Host explicit Codex install only acts on a confirmed missing installation (${state})`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller(state);
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    if (state === 'ready') {
+      assert.equal((await f.installCodex()).result.installedVersion, PINNED_CODEX_RELEASE_VERSION);
+    } else {
+      await assert.rejects(f.installCodex(), { code: state === 'incompatible' ? 'REMOTE_CODEX_INCOMPATIBLE' : 'SSH_INSTALL_FAILED' });
+    }
+    assert.deepEqual(remote.calls.map(call => call.phase), ['probe']);
+  });
+}
+
+test('Host explicit Codex install requires the Codex branch and makes no writes or dial in hold', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
+  const before = await profileFingerprint(f.profileDir);
+  await assert.rejects(f.installCodex('fixture', 'claude-code'), { code: 'INVALID_PARAMS' });
+  f.hold();
+  await assert.rejects(f.installCodex(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.runtimeRequests, 0);
+  assert.equal(f.connects.length, 0);
+  assert.equal(remote.calls.length, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+test('Host explicit Codex install never sends a command after declining the native fingerprint', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const requests = [];
+  await f.attachWindow(request => { requests.push(request.method); return false; });
+  await assert.rejects(f.installCodex(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.deepEqual(requests, ['ssh.hostKey']);
+  assert.equal(remote.calls.length, 0);
+  await assert.rejects(fs.access(f.knownHosts), { code: 'ENOENT' });
+});
+
+for (const boundary of ['owner A→B→A', 'hold generation', 'target changed']) {
+  test(`Host explicit Codex install sends no script after ${boundary} while the SSH acknowledgement is pending`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async beforeRemoteExec(command) {
+        if (!command.endsWith("'0' '1'")) return;
+        received.resolve();
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const outcome = f.installCodex().then(() => 'unexpected success', error => error.code);
+    await received.promise;
+    if (boundary === 'owner A→B→A') {
+      f.switchOwner();
+      f.switchOwner(OWNER.dataOwnerId);
+    } else if (boundary === 'hold generation') {
+      f.hold();
+      f.releaseHold();
+    } else {
+      await fs.writeFile(f.config, (await fs.readFile(f.config, 'utf8')).replace('User fixture', 'User changed'));
+    }
+    release.resolve();
+    const code = await outcome;
+    assert.equal(remote.installs.length, 0);
+    assert.equal(code, boundary === 'owner A→B→A' ? 'OWNER_CHANGED' : 'PRECONDITION_FAILED');
+    if (boundary === 'owner A→B→A') assert.ok(f.logs.some(event => event.outcome === 'owner_scope_changed'));
+  });
+}
+
+test('Host explicit Codex install never replays a dispatched script after losing the exit receipt', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.afterInstall(channel => { channel.close(); return true; });
+  await assert.rejects(f.installCodex(), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+});
+
+test('Host explicit Codex install cancels before sending a script when the document closes', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const received = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const routed = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async beforeRemoteExec(command) {
+      if (!command.endsWith("'0' '1'")) return;
+      received.resolve();
+      await release.promise;
+    },
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel) routed.resolve(reply);
+    },
+  });
+  await f.pinHost();
+  const document = new AbortController();
+  const rejected = assert.rejects(f.installCodex('fixture', 'codex', { id: 'fixture-doc', signal: document.signal }),
+    { code: 'RESULT_UNKNOWN' });
+  await received.promise;
+  document.abort();
+  await rejected;
+  assert.equal((await routed.promise).status, 499);
+  release.resolve();
+  assert.equal(remote.installs.length, 0);
+});
+
+for (const [change, expected] of [['hold', 'READY'], ['hold cycle', 'READY'], ['owner switch', 'OWNER_CHANGED']]) {
+  test('Host explicit Codex install replies after ' + change + ' at the HTTP boundary', { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const responses = [];
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      onInstallResponse: response => responses.push(response),
+      async afterRoute(channel, reply) {
+        if (channel !== INSTALL_ENTRY.channel) return;
+        received.resolve(reply.body);
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const result = installDisposition(f.installCodex());
+    await Promise.race([received.promise.then(body => assert.equal(body.ok, true)),
+      result.then(outcome => assert.fail('reply escaped latch: ' + outcome))]);
+    if (change === 'owner switch') f.switchOwner();
+    else {
+      f.hold();
+      if (change === 'hold cycle') f.releaseHold();
+    }
+    release.resolve();
+    assert.equal(await result, expected);
+    assert.equal(responses.length, 1);
+    if (change === 'owner switch') {
+      assert.equal(responses[0].status, 409);
+      assert.equal(responses[0].body.error.code, 'owner_scope_changed');
+    } else {
+      assert.deepEqual(responses[0], { status: 200, body: await received.promise });
+    }
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Host explicit Codex install preserves the receipt when hold cycles after script input', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.afterInstall(() => { f.hold(); f.releaseHold(); });
+  assert.equal(await installDisposition(f.installCodex()), 'READY');
+  assert.equal(remote.installs.length, 1);
+});
+
+function whenInstallTargetChecked(t, pool) {
+  const borrowed = Promise.withResolvers();
+  const capture = pool.captureActionTarget;
+  t.mock.method(pool, 'captureActionTarget', async config => {
+    const assertCurrent = await capture(config);
+    return () => { assertCurrent(); borrowed.resolve(); };
+  });
+  return borrowed.promise;
+}
+
+async function installDisposition(promise) {
+  try {
+    const value = await promise;
+    return value.result.ready ? 'READY' : 'NOT_READY';
+  } catch (error) {
+    return error.code ?? error.name;
+  }
+}
+
+for (const change of ['none', 'hold cycle', 'owner switch']) {
+  test(`Install r2: exit receipt lost during ${change}`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    remote.afterInstall(channel => {
+      if (change === 'hold cycle') { f.hold(); f.releaseHold(); }
+      if (change === 'owner switch') f.switchOwner();
+      channel.close();
+      return true;
+    });
+    assert.equal(await installDisposition(f.installCodex()), change === 'owner switch' ? 'OWNER_CHANGED' : 'RESULT_UNKNOWN');
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Install r2: a second window can complete a shared install after the first closes', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const execRequested = Promise.withResolvers();
+  const routedClosed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.status === 499) routedClosed.resolve();
+    },
+    async beforeRemoteExec(command) {
+      if (command.endsWith("'0' '1'")) { execRequested.resolve(); await release.promise; }
+    },
+  });
+  await f.pinHost();
+  const doc = new AbortController();
+  const first = installDisposition(f.installCodex('fixture', 'codex', { id: 'review-a', signal: doc.signal }));
+  await execRequested.promise;
+  const borrowed = whenInstallTargetChecked(t, f.pool);
+  const second = installDisposition(f.installCodex('fixture', 'codex', {
+    id: 'review-b', signal: new AbortController().signal,
+  }));
+  await borrowed;
+  doc.abort();
+  assert.equal(await first, 'RESULT_UNKNOWN');
+  await routedClosed.promise;
+  release.resolve();
+  assert.equal(await second, 'READY');
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+});
+
+test('Install r2: a second window keeps the pending first-trust prompt alive', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const prompted = Promise.withResolvers();
+  const approved = Promise.withResolvers();
+  const joined = Promise.withResolvers();
+  const firstClosed = Promise.withResolvers();
+  t.after(() => approved.resolve(false));
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    onRuntimeRequest(count) { if (count === 2) joined.resolve(); },
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.status === 499) firstClosed.resolve();
+    },
+  });
+  const prompts = [];
+  await f.attachWindow(request => {
+    prompts.push(request.method);
+    prompted.resolve();
+    return approved.promise;
+  });
+  const doc = new AbortController();
+  const first = installDisposition(f.installCodex('fixture', 'codex', { id: 'trust-a', signal: doc.signal }));
+  await prompted.promise;
+  const second = installDisposition(f.installCodex('fixture', 'codex', {
+    id: 'trust-b', signal: new AbortController().signal,
+  }));
+  await joined.promise;
+  doc.abort();
+  assert.equal(await first, 'RESULT_UNKNOWN');
+  await firstClosed.promise;
+  approved.resolve(true);
+  assert.equal(await second, 'READY');
+  assert.deepEqual(prompts, ['ssh.hostKey']);
+  assert.equal(remote.installs.length, 1);
+});
+
+for (const shape of ['plain', 'symlink', 'reference-only', 'marker-failure']) {
+  test(`Install r2: shared bootstrap handles ${shape}`, { timeout: 20_000 }, async t => {
+    if (shape === 'symlink' && process.platform === 'win32') {
+      t.skip('fixture symlink requires POSIX permissions');
+      return;
+    }
+    const bash = resolvePosixShell('bash');
+    assert.ok(bash);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-bootstrap-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const release = path.join(dir, 'release');
+    const physicalHome = await fs.realpath(dir);
+    for (const name of ['bin', 'codex-path', 'codex-resources']) {
+      await fs.mkdir(path.join(release, name), { recursive: true });
+    }
+    for (const name of ['codex', 'bin/codex', 'bin/codex-code-mode-host', 'codex-path/rg', 'codex-resources/bwrap']) {
+      await fs.writeFile(path.join(release, name),
+        `#!/bin/sh
+printf "%s\n" "codex-cli ${PINNED_CODEX_RELEASE_VERSION}"
+`, { mode: 0o755 });
+    }
+    await fs.writeFile(path.join(release, 'codex-package.json'), '{}');
+    const rc = path.join(dir, '.zshrc');
+    const original = shape === 'symlink' ? path.join(dir, 'dotfiles', 'zshrc') : rc;
+    if (shape === 'symlink') await fs.mkdir(path.dirname(original));
+    const userBlock = [
+      '# personal setting', '# >>> Codex installer >>>', 'export PATH="$HOME/native-codex/bin:$PATH"',
+      '# <<< Codex installer <<<', '# another personal setting',
+      ...(shape === 'reference-only' ? [`# Managed directory: ${physicalHome}/.xdt-server/v1/codex-home/bin`] : []), '',
+    ].join('\n');
+    await fs.writeFile(original, userBlock);
+    if (shape === 'symlink') await fs.symlink(original, rc);
+    await fs.writeFile(path.join(dir, 'fixture-installer'), [
+      '#!/bin/sh', 'set -e', 'mkdir -p "$CODEX_HOME/packages/standalone/current"',
+      'cp -R "$FIXTURE_RELEASE/." "$CODEX_HOME/packages/standalone/current/"',
+      ...(shape === 'reference-only' ? [] : [
+        String.raw`printf '%s\n' '# >>> Codex installer >>>' "export PATH=$CODEX_INSTALL_DIR:\$PATH" '# <<< Codex installer <<<' >> "$HOME/.zshrc"`,
+      ]),
+      '',
+    ].join('\n'));
+    let installs = 0;
+    const f = await fixture(t, { onRemoteExec(channel, command) {
+      const chunks = [];
+      channel.on('data', chunk => chunks.push(chunk));
+      channel.on('end', () => {
+        if (!chunks.length) return;
+        if (command.endsWith("'0' '1'")) installs++;
+        const args = [...command.matchAll(/'([^']*)'/g)].map(match => match[1]);
+        const prefix = [
+          'export HOME="$PWD" FIXTURE_INSTALLER="$PWD/fixture-installer" FIXTURE_RELEASE="$PWD/release"',
+          'awk() { if [ "$#" -eq 1 ]; then return 0; else command awk "$@"; fi; }',
+          'curl() { while [ "$#" -gt 0 ]; do if [ "$1" = "-o" ]; then cp "$FIXTURE_INSTALLER" "$2"; return; fi; shift; done; return 1; }',
+          ...(shape === 'marker-failure' ? [
+            'touch() { case "$1" in */.installed-codex) return 1;; *) command touch "$@";; esac; }',
+          ] : []),
+          '',
+        ].join('\n');
+        const shell = spawnSync(bash, ['-s', '--', ...args], {
+          cwd: dir, input: prefix + Buffer.concat(chunks).toString(), encoding: 'utf8', timeout: 9_000,
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LANG: 'zh_CN.UTF-8' },
+        });
+        if (shell.error) { channel.destroy(shell.error); return; }
+        channel.exit(shell.status);
+        channel.end(shell.stdout);
+      });
+    } });
+    await f.pinHost();
+    if (shape === 'marker-failure') {
+      await assert.rejects(f.installCodex(), { code: 'SSH_INSTALL_FAILED', message: /completion marker/ });
+      assert.equal(await installDisposition(f.installCodex()), 'REMOTE_CODEX_INCOMPATIBLE');
+      const managed = path.join(dir, '.xdt-server', 'v1');
+      await fs.access(path.join(managed, 'codex-home', 'packages', 'standalone', 'current', 'codex-package.json'));
+      await assert.rejects(fs.access(path.join(managed, '.installed-codex')), { code: 'ENOENT' });
+    } else {
+      assert.equal(await installDisposition(f.installCodex()), 'READY');
+      assert.equal(await installDisposition(f.installCodex()), 'READY');
+    }
+    assert.equal(installs, 1);
+    assert.equal(await fs.readFile(rc, 'utf8'), userBlock);
+    assert.equal(await fs.readFile(original, 'utf8'), userBlock);
+    assert.equal((await fs.lstat(rc)).isSymbolicLink(), shape === 'symlink');
+  });
+}
+
+for (const phase of ['install receipt', 'HTTP reply']) {
+  test(`Install r2: target change at the ${phase} cannot deliver READY`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (phase === 'HTTP reply' && channel === INSTALL_ENTRY.channel && reply.body.ok) {
+          const config = await fs.readFile(f.config, 'utf8');
+          await fs.writeFile(f.config, config.replace('User fixture', 'User other'));
+        }
+      },
+    });
+    if (phase === 'install receipt') remote.afterInstall(() => fs.writeFile(f.config, '# no saved hosts\n'));
+    await f.pinHost();
+    assert.equal(await installDisposition(f.installCodex()), 'RESULT_UNKNOWN');
+    assert.equal(remote.installs.length, 1);
+    assert.equal(await installDisposition(f.installCodex()),
+      phase === 'install receipt' ? 'SSH_HOST_NOT_FOUND' : 'PRECONDITION_FAILED');
+  });
+}
+
+for (const [edit, change, expected] of [
+  ['SSH comment', f => fs.appendFile(f.config, '# unrelated comment\n'), 'READY'],
+  ['unrelated pin', f => fs.writeFile(f.knownHosts, JSON.stringify({ [f.pin]: f.fingerprint, other: f.fingerprint })), 'READY'],
+  ['target pin removal', f => fs.writeFile(f.knownHosts, '{}'), 'RESULT_UNKNOWN'],
+  ['identity file replacement', f => fs.writeFile(f.keyPath, HOST_KEY.private), 'RESULT_UNKNOWN'],
+]) {
+  test(`Install r2: ${edit} before HTTP delivery yields ${expected}`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (channel === INSTALL_ENTRY.channel && reply.body.ok) await change(f);
+      },
+    });
+    await f.pinHost();
+    assert.equal(await installDisposition(f.installCodex()), expected);
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Install r2: a dropped connection after a ready probe is not an internal error', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller('ready');
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.body.ok) await f.disconnect();
+    },
+  });
+  await f.pinHost();
+  await assert.rejects(f.installCodex(), { code: 'SSH_NOT_CONNECTED' });
+  assert.equal(remote.installs.length, 0);
+});
+
+test('Install r2: host key identities with the same address do not share a receipt', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const firstConfig = await fs.readFile(f.config, 'utf8');
+  await fs.writeFile(f.managedConfig, MANAGED_CONFIG_MARKER + '\n' +
+    firstConfig.replace('Host fixture', 'Host other') + '  HostKeyAlias other-identity\n');
+  await fs.writeFile(f.config, 'Include managed.conf\n' + firstConfig);
+  await f.pinHost();
+  await fs.writeFile(f.knownHosts, JSON.stringify({ [f.pin]: f.fingerprint, 'other-identity': f.fingerprint }));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  remote.afterInstall(() => { entered.resolve(); return release.promise; });
+  const first = installDisposition(f.installCodex());
+  await entered.promise;
+  const secondBorrowed = whenInstallTargetChecked(t, f.pool);
+  const second = installDisposition(f.installCodex('other'));
+  await secondBorrowed;
+  assert.equal(f.pool.get('other').config.hostKeyAlias, 'other-identity');
+  release.resolve(false);
+  assert.deepEqual(await Promise.all([first, second]), ['READY', 'READY']);
+  assert.equal(remote.installs.length, 2);
+});
+
+test('Host explicit daemon preparation uses an existing daemon without bootstrapping', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  assert.deepEqual(await f.prepareDaemon(), { ready: true });
+  assert.equal(remote.starts, 0);
+  assert.deepEqual(remote.calls.filter(call => typeof call === 'object'), [
+    { method: 'initialize', params: { clientInfo: { name: 'cindy', version: '0.0.0' } } },
+    { method: 'account/read', params: { refreshToken: false } },
+  ]);
+});
+
+test('Host explicit daemon preparation is the only path to start and shares the pending result', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  remote.setState('daemon-down');
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  await assert.rejects(f.listCodexModels(), { code: 'REMOTE_CODEX_DAEMON_UNAVAILABLE' });
+  assert.equal(remote.starts, 0);
+  remote.calls.length = 0;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  remote.pauseBootstrapReply(() => { entered.resolve(); return release.promise; });
+  const first = f.prepareDaemon();
+  await entered.promise;
+
+  const borrowed = whenInstallTargetChecked(t, f.pool);
+  const second = f.prepareDaemon();
+  await borrowed;
+  release.resolve();
+  assert.deepEqual(await Promise.all([first, second]), [{ ready: true }, { ready: true }]);
+  assert.equal(remote.starts, 1);
+  const version = "'app-server' 'daemon' 'version'";
+  assert.deepEqual(remote.calls.filter(call => call === version || call === 'bootstrap'), [version, 'bootstrap', version]);
+  assert.deepEqual(remote.calls.filter(call => call.method === 'account/read').map(call => call.params), [{ refreshToken: false }]);
+});
+
+for (const [state, code] of [
+  ['missing', 'REMOTE_CODEX_NOT_INSTALLED'],
+  ['incompatible', 'REMOTE_CODEX_INCOMPATIBLE'],
+  ['status-unknown', 'SSH_EXEC_FAILED'],
+]) {
+  test(`Host explicit daemon preparation refuses ${state} without bootstrapping`, { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t);
+    remote.setState(state);
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    await assert.rejects(f.prepareDaemon(), { code });
+    assert.equal(remote.starts, 0);
+  });
+}
+
+test('Host explicit daemon preparation neither dials nor writes under hold', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
+  const before = await profileFingerprint(f.profileDir);
+  f.hold();
+  await assert.rejects(f.prepareDaemon(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.connects.length, 0);
+  assert.equal(remote.starts, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+for (const boundary of ['hold generation', 'alias removed']) {
+  test(`Host explicit daemon preparation sends no script after ${boundary} during SSH acknowledgement`, { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t);
+    remote.setState('daemon-down');
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async beforeRemoteExec(command) {
+        if (command !== 'bash -s --') return;
+        entered.resolve();
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const outcome = f.prepareDaemon().then(() => 'unexpected success', error => error.code);
+    await entered.promise;
+    if (boundary === 'hold generation') {
+      f.hold();
+      f.releaseHold();
+    } else {
+      await fs.writeFile(f.config, '');
+    }
+    release.resolve();
+    const code = await outcome;
+    assert.equal(remote.starts, 0);
+    assert.equal(code, 'PRECONDITION_FAILED');
+  });
+}
+
+test('Host explicit daemon preparation rechecks login after bootstrap', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t, { bootstrapState: 'signed-out' });
+  remote.setState('daemon-down');
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  await assert.rejects(f.prepareDaemon(), { code: 'REMOTE_CODEX_NOT_SIGNED_IN' });
+  assert.equal(remote.starts, 1);
+  assert.deepEqual(remote.calls.filter(call => call.method === 'account/read').map(call => call.params), [{ refreshToken: false }]);
+});
+
+test('Host explicit daemon preparation does not retry a missing bootstrap receipt', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  remote.setState('daemon-down');
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.pauseBootstrapReply(channel => {
+    f.hold();
+    f.releaseHold();
+    channel.close();
+    return true;
+  });
+  await assert.rejects(f.prepareDaemon(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(remote.starts, 1);
+});
+
+test('Host explicit daemon preparation checks the verified target at HTTP delivery', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  remote.setState('daemon-down');
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async afterRoute(channel, reply) {
+      if (channel === PREPARE_ENTRY.channel && reply.body.ok) await fs.writeFile(f.config, '');
+    },
+  });
+  await f.pinHost();
+  await assert.rejects(f.prepareDaemon(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(remote.starts, 1);
+  await assert.rejects(f.prepareDaemon(), { code: 'SSH_HOST_NOT_FOUND' });
+  assert.equal(remote.starts, 1);
+});
+
+for (const timing of ['bootstrap receipt', 'account reply', 'HTTP reply', 'HTTP hold cycle']) {
+  test(`Host explicit daemon preparation settles a successful start through hold at the ${timing}`,
+    { timeout: 20_000 }, async t => {
+      const remote = await codexFixture(t);
+      remote.setState('daemon-down');
+      const f = await fixture(t, {
+        onRemoteExec: remote.exec,
+        afterRoute(channel, reply) {
+          if (!timing.startsWith('HTTP') || channel !== PREPARE_ENTRY.channel || !reply.body.ok) return;
+          f.hold();
+          if (timing === 'HTTP hold cycle') f.releaseHold();
+        },
+      });
+      if (timing === 'bootstrap receipt') remote.pauseBootstrapReply(() => { f.hold(); });
+      if (timing === 'account reply') remote.pauseAccount(() => { f.hold(); });
+      await f.pinHost();
+      assert.deepEqual(await f.prepareDaemon(), { ready: true });
+      assert.equal(remote.starts, 1);
+    });
+}
+
+for (const boundary of ['account reply', 'HTTP reply']) {
+  test(`Host explicit daemon preparation discards a success crossing A→B→A at the ${boundary}`, { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const wait = () => { entered.resolve(); return release.promise; };
+    if (boundary === 'account reply') remote.pauseAccount(wait);
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (boundary !== 'HTTP reply' || channel !== PREPARE_ENTRY.channel) return;
+        assert.equal(reply.body.ok, true);
+        await wait();
+      },
+    });
+    await f.pinHost();
+    const rejected = assert.rejects(f.prepareDaemon(), { code: 'OWNER_CHANGED' });
+    await entered.promise;
+    f.switchOwner();
+    f.switchOwner(OWNER.dataOwnerId);
+    release.resolve();
+    await rejected;
+    assert.equal(remote.starts, 0);
+  });
+}
+
+for (const [state, diagnostic] of [
+  ['permission-denied', 'Permission denied (os error 13)'],
+  ['invalid-socket-parent', 'Not a directory (os error 20)'],
+]) {
+  test(`Host explicit daemon preparation rejects ${state} at the first probe`, { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t);
+    remote.setState('daemon-down');
+    const f = await fixture(t, {
+      onRemoteExec(channel, command) {
+        if (command.endsWith("'app-server' 'daemon' 'version'") && remote.starts === 0) {
+          channel.stderr.write(diagnostic + '\n');
+          channel.exit(1);
+          channel.end();
+          return;
+        }
+        return remote.exec(channel, command);
+      },
+    });
+    await f.pinHost();
+    await assert.rejects(f.prepareDaemon(), {
+      code: 'SSH_EXEC_FAILED',
+      ...(state === 'permission-denied' ? { message: /permission/i } : {}),
+    });
+    assert.equal(remote.starts, 0);
+  });
+}
+
+for (const boundary of ['bootstrap receipt', 'account reply']) {
+  test(`Host explicit daemon preparation reports an unknown result when the alias is removed at ${boundary}`,
+    { timeout: 20_000 }, async t => {
+      const remote = await codexFixture(t);
+      remote.setState('daemon-down');
+      const f = await fixture(t, { onRemoteExec: remote.exec });
+      const removeAlias = async () => { await fs.writeFile(f.config, '# no saved aliases\n'); };
+      if (boundary === 'bootstrap receipt') remote.pauseBootstrapReply(removeAlias);
+      else remote.pauseAccount(removeAlias);
+      await f.pinHost();
+      await assert.rejects(f.prepareDaemon(), { code: 'RESULT_UNKNOWN' });
+      assert.equal(remote.starts, 1);
+      await assert.rejects(f.prepareDaemon(), { code: 'SSH_HOST_NOT_FOUND' });
+      assert.equal(remote.starts, 1);
+    });
+}
+
+test('Host explicit daemon preparation rechecks the target before delivering a post-start error',
+  { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t, { bootstrapState: 'signed-out' });
+    remote.setState('daemon-down');
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (channel === PREPARE_ENTRY.channel && reply.body.error?.code === 'REMOTE_CODEX_NOT_SIGNED_IN') {
+          await fs.writeFile(f.config, '# no saved aliases\n');
+        }
+      },
+    });
+    await f.pinHost();
+    await assert.rejects(f.prepareDaemon(), { code: 'RESULT_UNKNOWN' });
+    assert.equal(remote.starts, 1);
+  });
+
+async function isolatedDaemonShell(t, { linux = false } = {}) {
+  const bash = resolvePosixShell('bash');
+  assert.ok(bash);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-prepare-process-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const install = path.join(root, '.xdt-server', REMOTE_SERVER_SCHEMA_VERSION);
+  const current = path.join(install, 'codex-home', 'packages', 'standalone', 'current');
+  const starts = path.join(root, 'starts');
+  const simulateLinux = linux && process.platform === 'darwin';
+  let linuxPreamble = '';
+  if (simulateLinux) {
+    const boot = path.join(root, 'proc', 'sys', 'kernel', 'random');
+    const namespace = path.join(root, 'proc', 'self', 'ns');
+    const liveProcess = path.join(root, 'proc', String(process.pid));
+    for (const dir of [boot, namespace, liveProcess]) await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(boot, 'boot_id'), '25c56640-26f9-48ea-9938-4a81c946b6f6\n');
+    await fs.symlink('pid:[123]', path.join(namespace, 'pid'));
+    const stat = '(fixture) S ' + '0 '.repeat(18) + '123';
+    await fs.writeFile(path.join(liveProcess, 'stat'), process.pid + ' ' + stat + '\n');
+    linuxPreamble = [
+      'uname() { printf "Linux\\n"; }',
+      'flock() { lockf -s -t 0 "$2"; }',
+      'ln() { shift; command ln -h "$@"; }',
+      'mkdir "./proc/$$"',
+      'printf "%s %s\\n" "$$" ' + "'" + stat + "'" + ' > "./proc/$$/stat"',
+      '',
+    ].join('\n');
+  }
+  await fs.mkdir(current, { recursive: true });
+  await fs.writeFile(path.join(current, 'codex'), `#!/bin/sh
+case "$*" in
+  --version)
+    if [ "$PAUSE_AT" = version ]; then
+      printf 'version\\n' >&3
+      IFS= read -r line <&4
+    fi
+    printf 'codex-cli %s\\n' "$FIXTURE_VERSION"
+    ;;
+  'app-server daemon version')
+    if [ -f "$HOME/ready" ]; then exit 0; fi
+    printf '%s\\n' "$FIXTURE_STATUS" >&2
+    exit 1
+    ;;
+  'app-server daemon bootstrap --remote-control')
+    printf 'start\\n' >> "$HOME/starts"
+    printf '%s\\n' "${'$'}{LC_ALL-unset}" "${'$'}{TZ-unset}" > "$HOME/bootstrap-environment"
+    if [ "$PAUSE_AT" = bootstrap ]; then
+      printf 'bootstrap\\n' >&3
+      IFS= read -r line <&4
+    fi
+    touch "$HOME/ready"
+    ;;
+  *) exit 90 ;;
+esac
+`, { mode: 0o755 });
+
+  function start({ pause, status = 'No such file or directory (os error 2)' } = {}) {
+    let proc;
+    const entered = Promise.withResolvers();
+    const receipt = startSshCodexDaemonIfStopped({
+      exec(_command, options) {
+        return new Promise((resolve, reject) => {
+          proc = spawn(bash, ['-s', '--'], {
+            cwd: root,
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+              HOME: root, LANG: 'zh_CN.UTF-8', TZ: 'Pacific/Auckland',
+              FIXTURE_VERSION: PINNED_CODEX_RELEASE_VERSION, FIXTURE_STATUS: status,
+              PAUSE_AT: pause ?? '' },
+            stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
+          });
+          const output = [];
+          proc.stdout.on('data', chunk => output.push(chunk));
+          proc.stderr.resume();
+          proc.stdio[3].once('data', chunk => entered.resolve(chunk.toString().trim()));
+          proc.once('error', reject);
+          proc.once('close', (exitCode, signal) => resolve({
+            exitCode, signal, stdout: Buffer.concat(output).toString(), stderr: '',
+          }));
+          proc.stdin.end(simulateLinux ? linuxPreamble + options.input.replaceAll('/proc/', './proc/') : options.input);
+        });
+      },
+    });
+    t.after(async () => {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+      proc.stdio[4].end();
+      await receipt;
+    });
+    return {
+      entered: entered.promise,
+      receipt,
+      kill() { proc.kill('SIGKILL'); proc.stdio[4].end(); },
+      resume() { proc.stdio[4].end('continue\n'); },
+    };
+  }
+  const startCount = async () => (await fs.readFile(starts, 'utf8').catch(() => '')).split('start\n').length - 1;
+  return { start, startCount, install, bootstrapEnvironment: path.join(root, 'bootstrap-environment') };
+}
+
+test('Host explicit daemon preparation refuses an ambiguous status inside the remote lock', { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+  const fixture = await isolatedDaemonShell(t);
+  for (const [status, code] of [
+    ['Permission denied (os error 13)', 77],
+    ['Not a directory (os error 20)', 74],
+  ]) {
+    assert.equal((await fixture.start({ status }).receipt).exitCode, code);
+    assert.equal(await fixture.startCount(), 0);
+  }
+});
+
+test('Host explicit daemon preparation recovers an interrupted lock and starts at most once', { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+  const f = await isolatedDaemonShell(t);
+  const interrupted = f.start({ pause: 'version' });
+  assert.equal(await interrupted.entered, 'version');
+  assert.equal((await f.start().receipt).exitCode, 73);
+  interrupted.kill();
+  assert.equal((await interrupted.receipt).signal, 'SIGKILL');
+
+  const winner = f.start({ pause: 'bootstrap' });
+  const progress = await Promise.race([winner.entered, winner.receipt.then(value => value.exitCode)]);
+  assert.equal(progress, 'bootstrap', 'an interrupted probe must not strand the lock');
+  assert.equal((await f.start().receipt).exitCode, 73);
+  winner.resume();
+  assert.equal((await winner.receipt).exitCode, 0);
+  assert.equal((await f.start().receipt).exitCode, 0);
+  assert.equal(await f.startCount(), 1);
+  assert.equal(await fs.readFile(f.bootstrapEnvironment, 'utf8'), 'unset\nPacific/Auckland\n');
+});
+
+test('Host explicit daemon preparation reclaims a dead bootstrap owner before the next explicit start',
+  { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+    const f = await isolatedDaemonShell(t);
+    const interrupted = f.start({ pause: 'bootstrap' });
+    assert.equal(await interrupted.entered, 'bootstrap');
+    const owner = path.join(f.install, '.codex-daemon-prepare', 'owner');
+    assert.match(await fs.readFile(owner, 'utf8'), /^\d+\n\S.*\n\S.*\n$/);
+    assert.equal((await f.start().receipt).exitCode, 73);
+    interrupted.kill();
+    assert.equal((await interrupted.receipt).signal, 'SIGKILL');
+
+    const retry = await f.start().receipt;
+    assert.equal(retry.exitCode, 0);
+    assert.equal((await f.start().receipt).exitCode, 0);
+    assert.equal(await f.startCount(), 2, 'the interrupted and explicitly retried starts never overlapped');
+  });
+
+for (const recorded of ['another lock domain', 'unverified legacy owner']) {
+  test(`Host explicit daemon preparation preserves a live shared reservation from ${recorded}`,
+    { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+      const first = await isolatedDaemonShell(t);
+      const second = await isolatedDaemonShell(t);
+      const running = first.start({ pause: 'bootstrap' });
+      assert.equal(await running.entered, 'bootstrap');
+      const reservation = '.codex-daemon-prepare/owner';
+      const [pid] = (await fs.readFile(path.join(first.install, reservation), 'utf8')).split('\n');
+      const seenFromSecond = path.join(second.install, reservation);
+      await fs.mkdir(path.dirname(seenFromSecond));
+      const otherStart = process.platform === 'darwin' ? 'Sun Jan  1 00:00:00 2023' : 'foreign-boot:100';
+      const owner = `${pid}\n${otherStart}\n${recorded === 'another lock domain' ? 'foreign-domain\n' : ''}`;
+      await fs.writeFile(seenFromSecond, owner);
+      const outcome = await second.start().receipt;
+      const started = await second.startCount();
+      const preserved = await fs.readFile(seenFromSecond, 'utf8');
+      assert.equal(await first.startCount(), 1);
+      running.resume();
+      assert.equal((await running.receipt).exitCode, 0);
+      assert.equal(outcome.exitCode, 75);
+      assert.equal(started, 0);
+      assert.equal(preserved, owner);
+    });
+}
+
+test('Host explicit daemon preparation preserves a malformed start identity in its own lock domain',
+  { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+    const reference = await isolatedDaemonShell(t);
+    const f = await isolatedDaemonShell(t);
+    assert.equal((await reference.start().receipt).exitCode, 0);
+    const reservation = path.join('.codex-daemon-prepare', 'owner');
+    const [, start, domain] = (await fs.readFile(path.join(reference.install, reservation), 'utf8')).split('\n');
+    assert.ok(domain);
+    const owner = path.join(f.install, reservation);
+    await fs.mkdir(path.dirname(owner));
+    const invalid = `${process.pid}\n?\n${domain}\n`;
+    await fs.writeFile(owner, invalid);
+    const receipt = await f.start().receipt;
+    assert.deepEqual({
+      status: receipt.exitCode,
+      starts: await f.startCount(),
+      record: await fs.readFile(owner, 'utf8'),
+    }, { status: 73, starts: 0, record: invalid });
+
+    const oldStart = process.platform === 'darwin'
+      ? 'Sun Jan  1 00:00:00 2023' : start.replace(/:[0-9]+$/, ':0');
+    await fs.writeFile(owner, `${process.pid}\n${oldStart}\n${domain}\n`);
+    assert.equal((await f.start().receipt).exitCode, 0);
+    assert.equal(await f.startCount(), 1);
+  });
+
+for (const { tick, valid } of [
+  { tick: '18446744073709551616', valid: false },
+  { tick: '18446744073709551615', valid: true },
+  { tick: '0123', valid: false },
+]) {
+  test('Host explicit daemon preparation checks the Linux start tick ' + tick,
+    { timeout: 20_000, skip: !['darwin', 'linux'].includes(process.platform) }, async t => {
+      const reference = await isolatedDaemonShell(t, { linux: true });
+      const f = await isolatedDaemonShell(t, { linux: true });
+      assert.equal((await reference.start().receipt).exitCode, 0);
+      const reservation = path.join('.codex-daemon-prepare', 'owner');
+      const [, start, domain] = (await fs.readFile(path.join(reference.install, reservation), 'utf8')).split('\n');
+      const boot = start.slice(0, start.lastIndexOf(':'));
+      assert.ok(boot && domain);
+      const owner = path.join(f.install, reservation);
+      await fs.mkdir(path.dirname(owner));
+      const saved = [process.pid, boot + ':' + tick, domain, ''].join('\n');
+      await fs.writeFile(owner, saved);
+      const result = await f.start().receipt;
+      assert.deepEqual({
+        status: result.exitCode,
+        starts: await f.startCount(),
+        preserved: (await fs.readFile(owner, 'utf8')) === saved,
+      }, valid ? { status: 0, starts: 1, preserved: false } : { status: 73, starts: 0, preserved: true });
+    });
+}
+
+test('Host explicit daemon preparation shell rechecks remote races before bootstrap', { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+  const bash = resolvePosixShell('bash');
+  assert.ok(bash);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-prepare-shell-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const current = path.join(root, '.xdt-server', REMOTE_SERVER_SCHEMA_VERSION, 'codex-home', 'packages', 'standalone', 'current');
+  await fs.mkdir(current, { recursive: true });
+  const started = path.join(root, 'bootstrap-ran');
+  await fs.writeFile(path.join(current, 'codex'), `#!/bin/sh
+case "$*" in
+  --version) printf 'codex-cli %s\\n' "$FIXTURE_VERSION" ;;
+  'app-server daemon version')
+    [ "$FIXTURE_RUNNING" = "yes" ] && exit 0
+    printf 'No such file or directory (os error 2)\\n' >&2
+    exit 1
+    ;;
+  'app-server daemon bootstrap --remote-control') touch "$HOME/bootstrap-ran" ;;
+  *) exit 90 ;;
+esac
+`, { mode: 0o755 });
+  function run(version, running) {
+    return startSshCodexDaemonIfStopped({
+      async exec(command, options) {
+        assert.equal(command, 'bash -s --');
+        const result = spawnSync(bash, ['-s', '--'], {
+          cwd: root, encoding: 'utf8', timeout: 10_000,
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+            FIXTURE_VERSION: version, FIXTURE_RUNNING: running },
+          input: 'export HOME="$PWD"\n' + options.input,
+        });
+        assert.equal(result.error, undefined);
+        return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
+      },
+    });
+  }
+  assert.equal((await run(PINNED_CODEX_RELEASE_VERSION, 'yes')).exitCode, 0);
+  await assert.rejects(fs.access(started), { code: 'ENOENT' });
+  assert.equal((await run('0.0.1', 'no')).exitCode, 76);
+  await assert.rejects(fs.access(started), { code: 'ENOENT' });
+  assert.equal((await run(PINNED_CODEX_RELEASE_VERSION, 'no')).exitCode, 0);
+  await fs.access(started);
 });

@@ -14,7 +14,6 @@ import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/toke
 
 function first(value: string | string[] | undefined): string { return Array.isArray(value) ? value[0] ?? '' : value ?? ''; }
 
-/** Dedicated cloud Host Pi management screen; forms are intentionally scoped to this resource. */
 export function PiKernelResourceScreen() {
   const params = useLocalSearchParams<{ deviceId?: string; deviceName?: string; title?: string }>();
   const deviceId = first(params.deviceId);

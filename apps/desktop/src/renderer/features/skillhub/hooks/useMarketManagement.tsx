@@ -7,7 +7,7 @@ import { toast } from '@/lib/toast';
 import { MarketInfoEditDialog } from '../components/MarketInfoEditDialog';
 import { type MarketCardManageAction } from '../components/MarketCard';
 import { VisibilityEditorDialog, type VisibilityTier } from '../components/VisibilityEditorDialog';
-import { marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
+import { isMarketActionResultUnknown, marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 import { refresh as refreshSkillhub } from './useSkillhub';
 import type { MarketSkill } from './useMarketList';
 import { useSkillhubIdentityPolicy } from './useSkillhubIdentityPolicy';
@@ -19,11 +19,10 @@ export interface MarketManagementController {
   closeEdit: () => void;
   closeVisibility: () => void;
   editSaved: () => void;
-  visibilitySaved: () => void;
+  visibilityFinished: () => void;
   isReadOnly: (skill: MarketSkill) => boolean;
 }
 
-/** Shares the SkillHub ownership and mutation behavior between both market surfaces. */
 export function useMarketManagement(options: {
   active: boolean;
   reload: () => void;
@@ -57,16 +56,11 @@ export function useMarketManagement(options: {
       });
       if (!ok) return;
 
-      let res: Awaited<ReturnType<typeof window.electronAPI.skillhub.deletePublished>>;
-      try {
-        res = await window.electronAPI.skillhub.deletePublished(skill.name);
-      } catch (err) {
-        const failure = marketActionFailure(err);
-        toast.error(marketActionErrorMessage(failure.error, failure.errorCode, t));
-        return;
-      }
+      const res = await window.electronAPI.skillhub.deletePublished(skill.name)
+        .catch((err: unknown) => ({ success: false as const, ...marketActionFailure(err) }));
       if (!res.success) {
         toast.error(marketActionErrorMessage(res.error, res.errorCode, t));
+        if (isMarketActionResultUnknown(res.errorCode)) reload();
         return;
       }
       toast.success(t('skillhub.marketActions.deleteSuccess'));
@@ -109,7 +103,7 @@ export function useMarketManagement(options: {
       setEditTarget(null);
       reload();
     },
-    visibilitySaved: () => {
+    visibilityFinished: () => {
       setVisibilityTarget(null);
       reload();
       void refreshSkillhub();
@@ -150,7 +144,8 @@ export function MarketManagementDialogs({
           currentOwnerType={controller.visibilityTarget.ownerType}
           publicReview={controller.visibilityTarget.visibilityReview}
           readOnly={controller.isReadOnly(controller.visibilityTarget)}
-          onSaved={controller.visibilitySaved}
+          onSaved={controller.visibilityFinished}
+          onUnconfirmed={controller.visibilityFinished}
         />
       ) : null}
     </>

@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值：生产 TaskInbox 悬停生命周期，完成后恢复必须追加到末尾。
- * 规则：task-inbox.md；旧纯函数测试手动提交快照，漏掉组件没有更新快照。
- * 最小失败输入：悬停 A/B，完成 A，再恢复 A；unit，替代行内容与外部 store。
- */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +48,6 @@ import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarG
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
 beforeEach(() => following.clear());
-// #14665 (unit): the strip-only test cannot observe the asynchronous gap on Inbox re-entry.
 it('retains the dismissed worktree group until a successful snapshot changes it or the owner changes', async () => {
   const paused = ['one', 'two'].map((id) => ({
     id, generation: '1', name: id, path: id, state: 'paused' as const, failures: 1, reason: 'storage' as const,
@@ -117,10 +111,6 @@ function publishScheduleIndex(deviceId: string, index: ReadonlyMap<string, Autom
   }
 }
 
-// The controller still has a running flag when the host sends the unread result.
-// #11574: real Inbox placement and action dispatch, with a stub row. A copied DB
-// can have the same task ID locally and on two computers. A push and Done on one
-// remote row must keep the other rows unchanged and pass the clicked row to the owner.
 it('moves only the waiting or finished device’s task to Pending without a list refresh', async () => {
   const sharedId = 'same-id';
   const tasks = ['studio', 'other'].map(deviceLinkDeviceId => ({
@@ -147,17 +137,12 @@ it('moves only the waiting or finished device’s task to Pending without a list
   push('studio', 'completed', true);
   expect(rows(pending)).toEqual(['studio', null]);
   expect(rows(working)).toEqual(['other']);
-  push('studio', 'completed'); // Reading the result clears the remote activity entry.
+  push('studio', 'completed');
   expect(rows(pending)).toEqual(['studio', null]);
   push('studio', 'running');
   expect(rows(pending)).toEqual([null]);
 });
 
-// 2026-11-22 user report: a running task showing "waiting for your reply" sat in Working. The
-// local waiting dot is raised once per request and cleared once the task is viewed, but an
-// unanswered question is still the user's turn. Remote cases above use the host's live phase;
-// nothing covered a local pending request without the dot. Minimal input: running local task
-// with a pending question and no waiting dot. Unit: real ranks, chat status snapshot stubbed.
 it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
   let statuses = new Map<string, SessionStatusInfo>();
   const listeners = new Set<() => void>();
@@ -203,7 +188,6 @@ it('moves a remote task to Working immediately after sending, before its first h
   const starting = new Set([task.id]);
   view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext, runningSessionIds: starting }} />);
   expect(working.contains(screen.getByTestId('row'))).toBe(true);
-  // A fast turn may finish before the controller absorbs the optimistic starting flag.
   act(() => applyRemoteSessionActivity('studio', { sessionId: task.id, phase: 'completed', attention: true }));
   expect(pending.contains(screen.getByTestId('row'))).toBe(true);
   act(() => clearSessionStarting(task.id));
@@ -346,9 +330,6 @@ it('releases the layout when the hovered Done button disappears without a mouseo
   expect(await screen.findByRole('button', { name: 'complete:b' })).toBeTruthy();
 });
 
-// PR #10685, 2026-11-18: an opened task is already read, but its held unread rank
-// keeps it Pending. Earlier tests only replaced archived props; they never clicked
-// Done with no store changes. Unit: real component/rank/placement with a stub row.
 it.each([false, true])('settles an already-read open task without another data update (hover=%s)', async hovered => {
   const a = { id: 'a', status: 'active', title: 'A' } as Session;
   const b = { id: 'b', status: 'active', title: 'B' } as Session;
@@ -370,7 +351,6 @@ it.each([false, true])('settles an already-read open task without another data u
   expect(rows(1)).toEqual(['a']);
   expect(onAction).toHaveBeenCalledWith('a', 'complete', expect.objectContaining({ id: 'a' }));
   if (hovered) {
-    // A new question is a background change, not another explicit completion.
     view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext,
       attentionSessionIds: new Set(['a']), waitingSessionIds: new Set(['a']) }} />);
     expect(rows(1)).toEqual(['a']);
@@ -378,13 +358,11 @@ it.each([false, true])('settles an already-read open task without another data u
     expect(rows(0)).toContain('a');
     fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
     view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext, runningSessionIds: new Set(['a']) }} />);
-    // The previous completion marker was consumed and cannot release this new hover.
     expect(rows(0)).toContain('a');
   }
   fireEvent.mouseOut(screen.getByRole('button', { name: 'complete:b' }));
   view.rerender(<TaskInbox {...props} activeSessionId="b" />);
   view.rerender(<TaskInbox {...props} />);
-  // Returning later is a new viewing lifecycle, not the previous completion.
   expect(rows(0)).toContain('a');
 });
 
@@ -408,8 +386,6 @@ it('immediately removes a held task and restores it if the remote completion is 
   expect(view.container.querySelector('section')?.querySelector('[data-testid="row"]')?.textContent).toBe('a');
 });
 
-// A slow completion from the previously viewed task cannot undo the new task's
-// explicit completion when the two results return in reverse order.
 it('keeps the new viewed task settled when an older completion returns late', async () => {
   const a = { id: 'a', status: 'active', title: 'A' } as Session;
   const b = { id: 'b', status: 'active', title: 'B' } as Session;
@@ -434,10 +410,6 @@ it('keeps the new viewed task settled when an older completion returns late', as
   expect(pendingRows()).toHaveLength(0);
 });
 
-// 2026-11-25 user decision (task-inbox.md「分区与动作」): rows inside a section follow time alone.
-// Before, the inbox reused the list's priority sort, so week-old unread archives sat above a task
-// archived a minute ago. Unit: real grouping; minimal input is an older unread and a newer read
-// task in both Pending and Done.
 it('orders each section by latest activity, whether or not a task is unread', () => {
   const at = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
   const sessions = [
@@ -455,9 +427,6 @@ it('orders each section by latest activity, whether or not a task is unread', ()
     .toEqual([['new-read', 'old-unread'], [], [], ['new-read-done', 'old-unread-done']]);
 });
 
-// 2026-11-27 user decision (task-inbox.md「分区与动作」): Done rows sort by archivedAt
-// descending so a long-quiet task completed just now rises to the top, while legacy rows
-// without archivedAt fall back to regular activity time. Unit: real TaskInbox sorting.
 it('orders the archived section by archivedAt descending with activity fallback for legacy rows', () => {
   const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
   const sessions = [
@@ -495,8 +464,6 @@ it('keeps the entry green dot off for remote failures and on for a different dev
   expect(view.result.current.hasUnread).toBe(false);
 });
 
-// Unit: task-inbox.md. Row placement tests cannot see the closed inbox's indicator.
-// A snoozed remote result wakes on time and clears on read despite the open row's held rank.
 it('lights for a due remote result and clears as soon as the host acknowledges it', () => {
   vi.useFakeTimers();
   try {
@@ -519,9 +486,6 @@ it('lights for a due remote result and clears as soon as the host acknowledges i
   }
 });
 
-// Feature: Desktop Inbox aggregated environment health strip.
-// Unit tier: verifies zero footprint when healthy, collapsible multi-alert aggregation,
-// direct repair action callback, and per-alert dismissal without disturbing Inbox section DOM.
 it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {
   const onAction = vi.fn();
   const onDismiss = vi.fn();
@@ -569,7 +533,6 @@ it('renders EnvironmentHealthStrip only when alerts exist, supports expand, acti
   ];
 
   view.rerender(<TaskInbox {...baseProps} healthAlerts={alerts} />);
-  // Does not pollute Inbox <section> list.
   expect(view.container.querySelectorAll('section')).toHaveLength(4);
   const strip = screen.getByTestId('inbox-environment-health');
   const toggle = strip.querySelector('button[aria-expanded]')!;
@@ -585,8 +548,6 @@ it('renders EnvironmentHealthStrip only when alerts exist, supports expand, acti
   expect(onDismiss).toHaveBeenCalledWith('provider-auth:openai');
 });
 
-// Unit: verifies EnvironmentHealthStrip renders primary AI-resolve + secondary navigate actions
-// and invokes both callbacks cleanly.
 it('renders primary Resolve with AI and secondary View automations actions on stalled automation alerts', () => {
   const onAction = vi.fn();
   const alert = {
@@ -639,9 +600,6 @@ it('renders primary Resolve with AI and secondary View automations actions on st
   expect(onAction).toHaveBeenLastCalledWith(alert.secondaryAction, alert);
 });
 
-// task-inbox.md「清空待处理」: clearing Pending shows the encouraging cleared state
-// without firing confetti; cancelling Done restores the row, and re-entering Pending
-// pre-rolls a fresh cleared mood for the next clear cycle.
 describe('clearing Pending', () => {
   const task = (id: string, extra: Partial<Session> = {}) => ({ id, title: id, status: 'active', ...extra }) as Session;
   const base = (sessions: Session[], onAction: Parameters<typeof TaskInbox>[0]['onAction'] = () => {}): Parameters<typeof TaskInbox>[0] => ({
@@ -674,8 +632,6 @@ describe('clearing Pending', () => {
     expect(document.querySelector('[data-confetti-burst]')).toBeNull();
   });
 
-  // DESIGN.md §4, Greptile #4748354109: Enter on the focused close button only
-  // dismisses the picker. Existing snooze tests call the action directly (unit).
   it('dismisses the keyboard snooze picker without writing a reminder', async () => {
     const user = userEvent.setup();
     const snooze = vi.fn(async () => {});
@@ -708,9 +664,6 @@ describe('clearing Pending', () => {
   });
 });
 
-// Unit regression: clicking View on an automation-stalled alert navigates to the automation
-// and immediately dismisses the inbox banner, while ignoring app-restart interruptions,
-// transient upstream model overloads, and auto-resume failures superseded by a clean turn.
 it('dismisses the automation alert box after clicking View and skips restarts, overloads, and superseded auto-resume failures', async () => {
   mockNavigate.mockReset();
   const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
@@ -839,7 +792,6 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
     (row) => `${row.getAttribute('data-device') ?? 'local'}:${row.textContent}`,
   );
 
-  // 1. Startup window: silenced run is bound before isRunning turns true.
   act(() => markNextSessionDoneSilenced('run-quiet', localQuiet.id));
   const view = render(
     <TaskInbox
@@ -851,10 +803,8 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
   );
   const [pending, working, , archived] = view.container.querySelectorAll('section');
   expect(idsIn(working)).toEqual(['local:s-quiet']);
-  // Remote task sharing the same id is unaffected by local silencedSessionDoneStore.
   expect(idsIn(pending)).toEqual(['studio:s-quiet']);
 
-  // 2. Running, then done settles before status: 'archived' arrives: local task stays in Working (never flashes Pending).
   view.rerender(
     <TaskInbox
       {...baseProps}
@@ -877,7 +827,6 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
   expect(idsIn(working)).toEqual(['local:s-quiet']);
   expect(idsIn(pending)).toEqual([]);
 
-  // 3. Quiet archive commits directly to Handled; terminal linger releases without any Pending flash.
   view.rerender(
     <TaskInbox
       {...baseProps}
@@ -891,8 +840,6 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
   expect(idsIn(working)).toEqual([]);
   expect(idsIn(archived)).toEqual(['local:s-quiet']);
 
-  // 4. Waiting / attention still moves into Pending immediately even while a silenced run is in flight;
-  // and a silenced run kept active moves to Pending once terminal linger starts.
   const keptQuiet = { id: 's-kept', title: 'Kept Quiet', status: 'active' } as Session;
   act(() => markNextSessionDoneSilenced('run-kept', keptQuiet.id));
   view.rerender(
@@ -918,10 +865,6 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
   expect(idsIn(pending)).toEqual(['local:s-kept']);
 });
 
-// Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
-// Working-section tasks (running or quiet active-automation follow-up) suppress both
-// Done and Snooze via hideInboxActions=true and register in inboxWorkingRegistry so
-// header/shortcut handlers stay aligned; Pending/Snoozed/Handled keep hideInboxActions=false.
 it('hides inbox actions and tracks working row keys only for tasks in the Working section', () => {
   const pendingTask = { id: 'p', title: 'Pending', status: 'active' } as Session;
   const runningTask = { id: 'r', title: 'Running', status: 'active' } as Session;
@@ -987,8 +930,6 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
   expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBeNull();
 });
 
-// Unit: Project-level Do-Not-Disturb (Plan B) in Desktop TaskInbox keeps normal/unread
-// tasks out of Pending, keeps running tasks in Working, and still surfaces errors / waiting interactions in Pending.
 it('keeps muted-project tasks out of Pending unless they need user attention or error', async () => {
   const quietIdle = {
     id: 'quiet-idle',

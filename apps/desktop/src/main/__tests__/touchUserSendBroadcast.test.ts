@@ -1,27 +1,7 @@
-/**
- * touchUserSendBroadcast.test.ts
- * ---------------------------------------------------------------------------
- * device-link 回归(被控端把控制端新建的远程会话当草稿挂在项目外的根因)。
- *
- * touchUserSendInDb 写 userSendAt 后必须广播 sessions:patched —— 否则:
- *   - 本机会话靠 renderer 乐观 patchLocal 掩盖,看不出问题;
- *   - device-link 远程会话由控制端在**被控端** enqueue 时 bump userSendAt,被控端自己的
- *     renderer 不会乐观更新,没有这条广播就一直按草稿(userSendAt==null && messages==0 →
- *     未分类)把会话挂在项目外。广播经 device-link tap 同时推给控制端,两端收敛到项目下。
- *
- * userSendAt 按 renderer 约定(sessionToCamel 的 msToIso)用 ISO 字符串广播;DB 落 epoch ms。
- *
- * drizzle / electron / 副作用模块的 mock 方式对齐 patchMessageAgentMeta.test.ts。
- * 捕获用的 spy / 数组放进 vi.hoisted —— vi.mock 工厂被提升到文件顶,不能引用普通顶层变量。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => {
   const updateSetCalls: Array<Record<string, unknown>> = [];
-  // 验证读回结果队列。若队列为空，makeUpdateChain.set 会自动把"UPDATE 成功"行
-  // 填进来（userSendAt/updatedAt = 本次 ts），模拟正常路径。
-  // 需要非默认结果（no-op/MAX updatedAt）的测试先 push 目标行再调函数。
   const selectResults: Array<Array<Record<string, unknown>>> = [];
   const updateErrors: unknown[] = [];
   const route = { row: null as Record<string, unknown> | null };
@@ -32,8 +12,6 @@ const h = vi.hoisted(() => {
     chain.set = (payload: Record<string, unknown>) => {
       update = payload;
       updateSetCalls.push(payload);
-      // 自动填充"UPDATE 落地"场景（验证 SELECT 返回该行，广播触发）。
-      // 若测试预先 push 了结果，队列非空，跳过自动填充，使用预设值。
       if (selectResults.length === 0 && typeof payload.userSendAt === 'number') {
         selectResults.push([{ userSendAt: payload.userSendAt, lastActivityAt: payload.userSendAt, updatedAt: payload.userSendAt }]);
       }
@@ -93,7 +71,6 @@ vi.mock('electron', () => ({
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.webContentsSend } }],
   },
 }));
-// These broadcast fixtures represent mounted, trusted app windows.
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: (w: { isDestroyed: () => boolean }) => !w.isDestroyed(),
@@ -101,12 +78,9 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
-// Route admission is injected into the switch handler; this fixture exercises
-// persistence and projection without loading live provider credentials.
 vi.mock('../maker-host/model-route-guard-catalog.js', () => ({
   shouldApplyExclusiveProviderRerouteLive: vi.fn(() => false),
 }));
-// 被 sessions.ts 顶层 import 但与本测试无关的副作用模块,全部 stub 掉避免触碰 electron app 路径。
 vi.mock('../localDb/dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: vi.fn() }));
 vi.mock('../git-context/prRefsStore', () => ({
   recomputePrRefsForSession: vi.fn(() => Promise.resolve()),
@@ -225,7 +199,6 @@ describe('cross-agent committed model projection', () => {
       displays.push(resolveComposerModelSelection({
         current: { ...snapshot, agentKind: dbToMakerAgentKind(snapshot.agentKind) },
         effective: snapshot.runtimeEffective,
-        // This harness only stages built-in selections.
         intent: intent ? { ...intent, target: intent.targetAgentKind as SessionRuntimeProfile['agentKind'], effort: intent.effort as SessionRuntimeProfile['effort'] } : null,
       }));
       buffer.acknowledgeCommitted(id, snapshot);
@@ -249,7 +222,6 @@ describe('cross-agent committed model projection', () => {
       expect(h.snapshot()).toMatchObject({ model: to.model, runtimeEffective: to, agentSwitchIntent: null });
       expect(h.displays.at(-1)).toEqual({ current: to, display: to, pending: false });
       expect(h.displays.every((frame) => JSON.stringify(frame.display) === JSON.stringify(to))).toBe(true);
-      // Every frame after commit has the new profile, even before intent cleanup.
       const pushed = h.displays.find((frame) => frame.current.model === to.model);
       expect(pushed?.current).toEqual(to);
     },
@@ -389,21 +361,17 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
 
   it('显式 atMs:UPDATE 落地后广播 ISO userSendAt(本机窗口 + device-link tap)', async () => {
     const atMs = 1_700_000_000_000;
-    // auto-fill 默认行为（selectResults 为空，makeUpdateChain 自动填充 UPDATE 成功行）。
     await touchUserSendInDb('sess-1', atMs);
 
-    // UPDATE SET：userSendAt = atMs；updatedAt = MAX(updated_at, ts) SQL 表达式，非裸数字。
     expect(h.updateSetCalls).toHaveLength(1);
     expect(h.updateSetCalls[0].userSendAt).toBe(atMs);
     expect(typeof h.updateSetCalls[0].updatedAt).not.toBe('number');
 
     const iso = new Date(atMs).toISOString();
-    // 本机所有窗口都收到(被控端自己的 renderer 据此把会话重归项目下)。
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-1',
       patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso },
     });
-    // device-link tap:经 topic 路由把权威 userSendAt 推给订阅 sessions 的控制端。
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-1',
       patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso },
@@ -412,7 +380,6 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
 
   it('缺省 atMs:回落到当前时间(广播 patch 含 ISO userSendAt + updatedAt 字段)', async () => {
     const before = Date.now();
-    // auto-fill 自动填充 Date.now() 产生的 ts，无需预设。
     await touchUserSendInDb('sess-2');
     expect(h.updateSetCalls).toHaveLength(1);
     const ts = h.updateSetCalls[0].userSendAt as number;
@@ -423,17 +390,16 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     expect(tapArg?.[0]).toBe('local-db:sessions:patched');
     const payload = tapArg?.[1] as { sessionId: string; patch: Record<string, unknown> };
     expect(payload.sessionId).toBe('sess-2');
-    expect(typeof payload.patch.userSendAt).toBe('string'); // ISO
-    expect(typeof payload.patch.updatedAt).toBe('string'); // ISO
+    expect(typeof payload.patch.userSendAt).toBe('string');
+    expect(typeof payload.patch.updatedAt).toBe('string');
   });
 
   it('atomic guard: UPDATE no-op 时（RETURNING 返回空）跳过广播，不向 renderer 发送过时值', async () => {
     const atMs = 1_700_000_000_000;
-    // 预设空结果：WHERE 条件为假，UPDATE 为 no-op，RETURNING 没有行。
     h.selectResults.push([]);
     await touchUserSendInDb('sess-noop', atMs);
 
-    expect(h.updateSetCalls).toHaveLength(1); // UPDATE 调用了，但 WHERE 阻止了写入
+    expect(h.updateSetCalls).toHaveLength(1);
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
     expect(h.webContentsSend).not.toHaveBeenCalled();
     expect(h.touchRecentWorkdir).not.toHaveBeenCalled();
@@ -441,8 +407,7 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
 
   it('MAX updatedAt: 广播使用 RETURNING 读回的实际 updatedAt，防止 finishedAt 被 firedAt 回退', async () => {
     const firedAt = 1_700_000_000_000;
-    const finishedAt = firedAt + 5_000; // run 完成路径已将 updatedAt 推进到 finishedAt
-    // 模拟 MAX(updated_at, firedAt) = finishedAt 的 RETURNING 结果。
+    const finishedAt = firedAt + 5_000;
     h.selectResults.push([{ userSendAt: firedAt, lastActivityAt: firedAt, updatedAt: finishedAt }]);
     await touchUserSendInDb('sess-max', firedAt);
 
@@ -451,15 +416,13 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
       patch: {
         userSendAt: new Date(firedAt).toISOString(),
         lastActivityAt: new Date(firedAt).toISOString(),
-        updatedAt: new Date(finishedAt).toISOString(), // 广播 finishedAt，不回退到 firedAt
+        updatedAt: new Date(finishedAt).toISOString(),
       },
     });
   });
 });
 
 describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收敛)', () => {
-  // Value: /clear revokes the prior route explanation even if the DB write
-  // fails, while retaining the session's runtime selection. Tier: unit.
   it('removes in-memory route attribution before awaiting the clear write', async () => {
     const sessionId = 'sess-clear-route';
     recordSessionRuntimeRouteChange(sessionId, {
@@ -478,8 +441,6 @@ describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收
   });
   it('写 clearedAt + sdkSessionId=null,并用 ISO clearedAt 广播给本机窗口和控制端镜像', async () => {
     const atMs = 1_700_000_123_000;
-    // Drizzle's MAX/COALESCE expressions are not JavaScript numbers.  Mock the
-    // SELECT read-back with the effective values that SQLite would return.
     h.selectResults.push([{ clearedAt: atMs, updatedAt: atMs }]);
     await clearSessionContextInDb('sess-clear', atMs);
 
@@ -507,8 +468,6 @@ describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收
     noteSessionClearBoundary(sessionId, null);
     expect(backgroundTurnPredatesSessionClear(sessionId, effectiveAt - 1)).toBe(false);
 
-    // 并发的较新 clear 可能已经把 DB 边界推进到 requestedAt 之后；内存过滤器
-    // 必须采用 SELECT 读回的有效值，不能只记本次请求参数。
     h.selectResults.push([{ clearedAt: effectiveAt, updatedAt: effectiveAt }]);
     await clearSessionContextInDb(sessionId, requestedAt);
 
@@ -533,7 +492,6 @@ describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收
 });
 
 describe('persistSessionFields(远程 set-* 回流:字段白名单 + 广播)', () => {
-  /** 取最近一次 tap 广播的 patch(persistSessionFields 末尾 broadcastSessionPatched 用)。 */
   function lastTapPatch(): { sessionId: string; patch: Record<string, unknown> } | undefined {
     const call = h.tapWindowBroadcast.mock.calls.at(-1);
     if (!call || call[0] !== 'local-db:sessions:patched') return undefined;
@@ -544,20 +502,17 @@ describe('persistSessionFields(远程 set-* 回流:字段白名单 + 广播)', (
     await persistSessionFields('sess-1', {
       model: 'opus-4-8',
       effort: 'high',
-      // 以下非白名单 —— 远程不得借 set-* 回流改任意列,必须被丢弃:
       title: 'should-drop',
       status: 'archived',
       userSendAt: 123,
     } as Record<string, unknown>);
 
-    expect(h.updateSetCalls).toHaveLength(1); // 写了库
+    expect(h.updateSetCalls).toHaveLength(1);
     const tap = lastTapPatch()!;
     expect(tap.sessionId).toBe('sess-1');
-    expect(tap.patch).toEqual({ model: 'opus-4-8', effort: 'high' }); // 仅白名单子集
+    expect(tap.patch).toEqual({ model: 'opus-4-8', effort: 'high' });
   });
 
-  // 回归:providerId 曾漏入白名单 → 被控端不写 provider_id + 广播 patch 不带 providerId →
-  // 控制端 mirror 的 session.providerId 永不收敛、跨来源切换(GPT→Opus)模型选择器置灰吃满 5s。
   it('providerId(per-session 来源)随 set-model 一并写库 + 广播', async () => {
     await persistSessionFields('sess-p', {
       model: 'claude-opus-4-8',
@@ -602,12 +557,6 @@ describe('persistSessionFields(远程 set-* 回流:字段白名单 + 广播)', (
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
-  // 生产入口与可观察结果：persistSessionFields + applyAgentSwitchToSessionRow；插件引擎任务切到无思考档位模型时，
-  // 真实持久化入口必须把 sessions.effort 写回 '' 并广播 effort=''，而内置引擎仍省略空 effort 保留记忆。
-  // 规则依据：acp-plugin-bridge(插件引擎无档位模型以 '' 落库和回显)与内置引擎固定档位保留记忆不变量。
-  // 覆盖缺口：此前 persistSessionFieldsWith / applyAgentSwitchToSessionRow 经 persistableSessionEffort('') 得到 undefined，
-  // 丢弃了空串，导致数据库和广播仍保留上一个模型的旧思考档位。
-  // 最小失败输入与 tier：unit；传 { model: 'fixed', effort: '' } 时插件引擎未写库或广播漏掉 effort: ''。
   it('插件引擎切到无思考档位模型时显式清空 effort 并广播，内置引擎保持省略', async () => {
     await persistSessionFields('sess-builtin', { model: 'fixed-builtin', effort: '' });
     expect(h.updateSetCalls).toHaveLength(1);

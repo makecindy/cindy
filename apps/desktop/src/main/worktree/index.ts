@@ -1,11 +1,3 @@
-/**
- * worktree-parallel-sessions: 模块 barrel + IPC 注册。
- *
- * 在 main `index.ts` 的 IPC 注册阶段调用 `registerWorktreeIpc(ipcMain)`,
- * 常规 worktree:* channel 在此注册；通用删除路径**故意不暴露**。
- * 两步远程创建的窄补偿口由 maker-ipc 单独注册，并自行承担身份与 ownership 校验。
- */
-
 import path from 'node:path';
 import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
@@ -15,8 +7,6 @@ import originalFs from 'original-fs';
 import { readWorkspaceClutterSummary } from './workspaceClutter';
 import { configureWorktreeCleanupFs, configureWorktreeCleanupRuntimeGuard } from './idleWorktreeCleanup';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
-// Bind the Desktop-only policy store (electron-store) and the real-disk fs before any Worktree
-// operation runs; the shared core stays importable by the Node Host.
 import './autoCleanupPolicyStore.desktop.js';
 import {
   cleanupIdleWorktrees,
@@ -37,7 +27,6 @@ import { isDesktopPlatform } from '../device-link/controllerPlatform';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 
 import { ipcMain as ipcMainType, type IpcMain, shell } from 'electron';
-// Bind the Desktop platform ports before any Worktree operation runs.
 import './WorktreeManagerPorts.desktop.js';
 configureWorktreeCleanupFs(originalFs.promises);
 configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
@@ -61,7 +50,6 @@ import type {
 } from './types';
 import { isInSystemTemporaryDirectory } from './temporaryLocation';
 
-/** Lets the window that asked warn the user; the check runs on the machine holding the repository. */
 async function withTemporaryLocation(resp: CreateWorktreeResp): Promise<CreateWorktreeResp> {
   if (!resp.ok || !(await isInSystemTemporaryDirectory(resp.meta.baseRepo))) return resp;
   return { ...resp, temporaryLocation: true };
@@ -89,15 +77,12 @@ export {
   getManagedWorktreeReadinessForSession,
   restoreMissingManagedWorktreeForSession,
   restoreWorktreeForSession,
+  setWorktreeFreshStartListener,
   type WorktreeRestoreStatus,
   type WorktreeRestoreResult,
 } from './restore';
 export * from './types';
 
-/**
- * 注册所有 worktree 相关 IPC handler。重复调用会抛(ipcMain 不允许重复 handle)——
- * 调用方保证只调一次。
- */
 export function registerWorktreeIpc(
   ipcMain: IpcMain = ipcMainType,
   listActivity: () => Promise<CheckoutActivity[]> = async () => [],
@@ -146,7 +131,6 @@ export function registerWorktreeIpc(
     return readWorkspaceClutterSummary(baseRepo);
   });
 
-  // Local-only direct idle worktree cleanup & auto-cleanup storage controls (never exposed over device-link).
   ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
@@ -245,7 +229,6 @@ export function registerWorktreeIpc(
             });
           }
         : undefined;
-    // Experience routing only: mobile/unknown controllers keep using their local ref.
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
       ...(onProgress ? { onProgress } : {}),
@@ -256,8 +239,6 @@ export function registerWorktreeIpc(
     try {
       return await WorktreeManager.detectCwd(req.cwd);
     } catch {
-      // Keep probe failure distinct from a missing directory, without sending
-      // raw Git output or internal paths across the IPC boundary.
       throwIpcError('INTERNAL', 'Worktree directory probe failed');
     }
   });
@@ -275,8 +256,6 @@ export function registerWorktreeIpc(
         error: { kind: 'unknown', message: 'invalid reveal request' },
       };
     }
-    // 白名单校验: 只允许 reveal store 里登记过的 worktree 路径,
-    // 防止 renderer 构造任意路径调起 shell.showItemInFolder 探测系统目录。
     const requested = path.resolve(req.path);
     const managed = worktreeStore
       .getAllPaths()
@@ -309,20 +288,14 @@ export function registerWorktreeIpc(
     name: await WorktreeManager.suggestName(req.baseRepo),
   }));
 
-  // Opt-in model-written name for a new task's worktree. Local renderer only: it spends
-  // this computer's auxiliary model on the user's own first message. Remote creation gets
-  // the name from the controlling computer and passes it as an ordinary explicit name.
   ipcMain.handle('worktree:generate-name', async (event, req: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:generate-name is local only');
     assertTrustedAppRendererEvent(event);
     const taskText = (req as { taskText?: unknown } | null)?.taskText;
     if (typeof taskText !== 'string') return { name: null };
-    // Loaded on demand: maker-host imports this module, a static import would be a cycle.
     const { requestAuxiliaryText } = await import('../maker-host/auxiliary-title-one-shot.js');
     const name = await generateModelWorktreeName(taskText, (args) => requestAuxiliaryText({
       ...args,
-      // Only consulted by the session-agent fallback, which is off: a cold agent start
-      // cannot finish inside the naming budget while the user waits.
       agentKind: 'claude-code',
       sessionAgentFallback: false,
     }));
@@ -332,14 +305,9 @@ export function registerWorktreeIpc(
 
   ipcMain.handle('worktree:list-branches', async (_e, req: ListBranchesReq) => {
     const branches = await WorktreeManager.listBranches(req.baseRepo);
-    // Optional UI enrichment must never affect creation or the local branch list.
     const remoteDefaultBranch = await readOriginDefaultBranch(req.baseRepo).catch(() => undefined);
     return { ...branches, remoteDefaultBranch };
   });
-
-  // ── P1: 删除确认预检 + 回收后恢复 ──────────────────────────────────────────
-  // removal-preview 是只读查询，允许 device-link 控制端在被控端执行；restore 仍是
-  // 本机入口，远程会话未进 allowlist，控制端保持无恢复入口降级。
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) return { hasWorktree: false, dirty: false };

@@ -24,15 +24,13 @@ const COMPARE_API_FILE_CAP = 300;
 const SHA40 = /^[a-f0-9]{40}$/i;
 const MAX_TARGETED_DESKTOP_CHANGED_FILES = 25;
 
-// Cross-app reference allowlists (each direction is enforced against the real
-// repository by scripts/__tests__/dev-docs-contract.test.mjs so newly added
-// cross-app imports/reads fail CI unless registered here).
 export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/plugins/**",
 	"apps/mobile/src/device-link/**",
 	"apps/mobile/src/session/coldStartProjection.ts",
 	"apps/mobile/src/session/mobileColdStartCache.ts",
 	"apps/mobile/src/session/backgroundCacheFlushRegistry.ts",
+	"apps/mobile/src/session/sessionRightStatus.ts",
 	"apps/mobile/src/session/utf8ByteLength.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",
@@ -70,7 +68,6 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/vendor/drawio/**",
 ]);
 
-// Mobile paths loaded directly (or transitively at runtime) by apps/host tests.
 export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/tsconfig.json",
 	"apps/mobile/src/device-link/historyViewCapability.ts",
@@ -92,8 +89,6 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/i18n/locale.ts",
 ]);
 
-// Renderer paths referenced directly by apps/host or transitively through
-// apps/desktop/src/main/** (enforced by dev-docs-contract.test.mjs).
 export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/contexts/dataOwnerGeneration.ts",
 	"apps/desktop/src/renderer/vite-env.d.ts",
@@ -109,12 +104,10 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/assets/splash/**",
 ]);
 
-// Host paths read/imported directly by Mobile tests.
 export const CROSS_APP_HOST_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/host/src/test-support/**",
 ]);
 
-// Desktop paths imported directly or transitively by apps/remote-daemon.
 export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/remote-desktop/**",
 	"apps/desktop/native/remote-desktop/**",
@@ -127,7 +120,6 @@ export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/tsconfig.json",
 ]);
 
-// Reverse Desktop -> package/workspace test data & source dependencies.
 export const CROSS_APP_DESKTOP_TO_PACKAGE_RULES = Object.freeze([
 	{
 		workspace: "apps/remote-daemon",
@@ -160,14 +152,14 @@ export const CROSS_APP_DESKTOP_TO_PACKAGE_RULES = Object.freeze([
 	},
 ]);
 
-// Business/app paths directly loaded by root scripts/__tests__/* suites.
-// Changes here trigger full Linux + Windows test:runner coverage.
 export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/**",
 	"apps/desktop/package.json",
 	"apps/desktop/src/main/bootstrap-electron.ts",
 	"apps/desktop/src/shared/pluginPageManual.mjs",
 	"apps/mobile/eas.json",
+	"apps/host/scripts/host-regression-durations.tsv",
+	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",
@@ -318,7 +310,6 @@ export function classifyCiChanges(files, options = {}) {
 	const runtimeFiles = normalizedFiles.filter((file) => !isStaticOnlyPath(file));
 	if (runtimeFiles.length === 0) return docsOnlyCiChanges();
 
-	// Control characters or newlines in paths cannot be safely encoded or reasoned about.
 	if (runtimeFiles.some((file) => /[\r\n\0]/.test(file))) {
 		return fullCiChanges();
 	}
@@ -337,7 +328,6 @@ export function classifyCiChanges(files, options = {}) {
 			: loadDefaultWorkspaceGraph(root);
 
 	const { workspaces, packageJsonByCwd, dependentMap } = graph;
-	// Fail safe to full CI if workspace package manifests are missing (e.g. incomplete sparse checkout).
 	if (
 		!packageJsonByCwd["apps/desktop"] ||
 		!packageJsonByCwd["apps/mobile"] ||
@@ -418,7 +408,6 @@ export function classifyCiChanges(files, options = {}) {
 			runnerFull = true;
 		}
 
-		// 1. Mobile changes
 		if (file.startsWith("apps/mobile/")) {
 			requireMobileFull();
 			if (
@@ -437,7 +426,6 @@ export function classifyCiChanges(files, options = {}) {
 			continue;
 		}
 
-		// 2. Desktop changes
 		if (file.startsWith("apps/desktop/")) {
 			desktopChangedFiles.push(file);
 			const isPureUnitTest =
@@ -517,11 +505,9 @@ export function classifyCiChanges(files, options = {}) {
 			continue;
 		}
 
-		// 3. Host changes
 		if (file.startsWith("apps/host/")) {
 			host = true;
 			if (!isHostOnlyTestPath(file, deletedOrRenamedSet)) {
-				// Desktop parity and source-contract suites read/import apps/host/src/** and apps/host/scripts/** directly.
 				if (
 					file.startsWith("apps/host/src/") ||
 					file.startsWith("apps/host/scripts/") ||
@@ -533,16 +519,13 @@ export function classifyCiChanges(files, options = {}) {
 					requireMobileFull();
 				}
 			} else if (file.startsWith("apps/host/scripts/")) {
-				// hostDesktopSourceContracts.guard.test.ts traces all apps/host/scripts/*.e2e.mjs entrypoints.
 				guardWorkspacesNeeded.add("apps/desktop");
 			}
 			continue;
 		}
 
-		// 4. Shared packages and other registered workspaces (e.g. apps/cindy-headless)
 		const ownerCwd = workspaceForFile(file, workspaceCwds);
 		if (!ownerCwd) {
-			// Unknown top-level path or unregistered workspace: run full CI.
 			return fullCiChanges();
 		}
 		const ownerWorkspace = workspaceByCwd.get(ownerCwd);
@@ -550,12 +533,9 @@ export function classifyCiChanges(files, options = {}) {
 			packageWorkspacesNeeded.add(ownerCwd);
 		}
 		if (isPackageUnitTestOnly(file, ownerWorkspace, deletedOrRenamedSet)) {
-			// Pure unit-test edit inside a package cannot break other workspaces.
 			continue;
 		}
 		if (ownerCwd === "apps/remote-daemon") {
-			// Desktop main and Host import apps/remote-daemon/src/** directly without declaring
-			// @cindy/remote-daemon in their package.json manifests.
 			requireDesktopFull();
 			host = true;
 		}
@@ -566,8 +546,6 @@ export function classifyCiChanges(files, options = {}) {
 			guardWorkspacesNeeded.add("packages/maker-core");
 		}
 
-		// Public source / manifest / fixture / deletion inside a package: propagate via
-		// transitive workspace dependents.
 		const dependents = collectTransitiveDependents([ownerCwd], dependentMap);
 		if (
 			DEVICE_LINK_SMOKE_PACKAGES.has(ownerCwd) ||
@@ -582,8 +560,6 @@ export function classifyCiChanges(files, options = {}) {
 		for (const dep of dependents) {
 			if (dep === "apps/desktop") {
 				requireDesktopFull();
-				// Host directly loads apps/desktop/src/main/** (and its workspace dependencies)
-				// without declaring @cindy/desktop in apps/host/package.json.
 				host = true;
 			} else if (dep === "apps/mobile") {
 				requireMobileFull();
@@ -624,7 +600,6 @@ export function classifyCiChanges(files, options = {}) {
 		}
 	}
 
-	// Companion DB runs inside linux-unit-shards shard 1; ensure mode is never none/targeted if required.
 	if (desktopCompanionDb && (desktopUnitMode === "none" || desktopUnitMode === "targeted")) {
 		desktopUnitMode = "full";
 		desktopFilesJson = "[]";
@@ -718,8 +693,6 @@ async function fetchChangedFilesFromGitHubApi({
 		return null;
 	}
 
-	// Use the candidate SHA from this run. A PR's file list can change while
-	// the job is queued or paginating, especially when re-running an older head.
 	const url = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/compare/${base}...${head}`;
 	const response = await fetchImpl(url, {
 		headers: {
@@ -767,8 +740,6 @@ async function fetchChangedFilesFromGitHubApi({
 export async function detectCiChanges(options) {
 	const { eventName } = options;
 	const full = fullCiChanges();
-	// Concurrency can replace a pending main push with a newer one. Validate
-	// the entire resulting tip even when its last change is documentation.
 	if (eventName !== "pull_request" && eventName !== "merge_group") {
 		return { changes: full, reason: `${eventName}: run full CI` };
 	}
@@ -786,7 +757,6 @@ export async function detectCiChanges(options) {
 			};
 		}
 	} catch {
-		// Transport and response errors also require full CI.
 	}
 	return {
 		changes: full,

@@ -1,19 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * SshKeySetupDialog — the "Setup SSH key" wizard.
- *
- * Two-step UX:
- *   1. Pick a key (or generate new). Lists everything under ~/.ssh/,
- *      shows which are loaded in the system ssh-agent.
- *   2. Show the picked key's pubkey + the `ssh-copy-id` command the user
- *      should run from their terminal. After running it on their end,
- *      they close the dialog and retry connect.
- *
- * Why we don't run ssh-copy-id from xdt-maker: it needs interactive
- * password input on the remote, which means a PTY round-trip. Out of
- * scope for this iteration — surfacing the command verbatim is the next
- * best thing.
- */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,17 +10,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { Checkbox } from '@/components/ui/checkbox';
 
-/** ssh-add failure reasons mirrored from the main-side classification. Kept in
- *  sync with `AgentFailureReason` in vite-env.d.ts / ssh-keys.ts. */
 type AgentTroubleState = {
   reason: AgentFailureReason;
-  /** Short English hint from main — surfaced as the "Details" line. */
   errorHint: string | null;
 };
 
-/** Inline host info for the not-yet-saved case (typically the add/edit form
- *  in RemoteSection). When provided, the install command is rendered from
- *  these values via the inline IPC instead of looking the host up by id. */
 interface HostInline {
   user: string;
   hostname: string;
@@ -43,14 +22,10 @@ interface HostInline {
 }
 
 interface Props {
-  /** Host this wizard targets (saved, looked up via pool). Mutually exclusive
-   *  with `hostInline`. When neither is set, the install-command step is hidden. */
   hostId: string | null;
-  /** Host info for in-form usage where the host isn't saved to the pool yet. */
   hostInline?: HostInline | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Fired when user picks/generates a key — caller can prefill identityFile. */
   onKeyPicked?: (pubkeyPath: string, privateKeyPath: string) => void;
 }
 
@@ -63,9 +38,7 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
   const [selectedPub, setSelectedPub] = useState<string | null>(null);
   const [pubkeyContent, setPubkeyContent] = useState<string | null>(null);
   const [installCmd, setInstallCmd] = useState<string | null>(null);
-  /** When non-null, the Unlock dialog is open for this key's private path. */
   const [unlockingKeyPath, setUnlockingKeyPath] = useState<string | null>(null);
-  /** When non-null, the AgentTrouble dialog is open with this classification. */
   const [agentTrouble, setAgentTrouble] = useState<AgentTroubleState | null>(null);
 
   const refreshKeys = useCallback(async () => {
@@ -80,8 +53,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
     }
   }, [t]);
 
-  // Re-fetch keys every time the dialog opens (user may have edited ~/.ssh
-  // outside xdt-maker).
   useEffect(() => {
     if (!open) return;
     setSelectedPub(null);
@@ -93,13 +64,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
     void refreshKeys();
   }, [open, refreshKeys]);
 
-  // When user picks a key, load its pubkey + install command. Command source
-  // depends on context:
-  //   - hostId set     → look up the saved host via pool (BUILD_INSTALL_CMD)
-  //   - hostInline set → render from inline user/hostname/port (form not saved yet)
-  //   - neither        → skip install-command step entirely (pure local browse)
-  // hostInline is only consulted when hostInline.user AND hostInline.hostname
-  // are filled — half-typed forms shouldn't synthesise a broken command.
   useEffect(() => {
     if (!selectedPub) {
       setPubkeyContent(null);
@@ -142,7 +106,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
         name: params.name,
         passphrase: params.passphrase,
       });
-      // Re-list to include the new key, then auto-select it.
       await refreshKeys();
       setSelectedPub(res.result.pubkeyPath);
       setShowGenerateForm(false);
@@ -150,9 +113,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
       if (res.agentLoaded) {
         toast.success(t('settings.remote.keys.toast.generatedAndLoaded'));
       } else if (params.passphrase) {
-        // Key file landed but ssh-add couldn't load it. Surface the
-        // platform-specific recovery panel — key creation itself succeeded
-        // so we don't error-toast; the trouble dialog takes over.
         toast.success(t('settings.remote.keys.toast.generatedNotLoadedShort'));
         setAgentTrouble({
           reason: res.agentFailureReason ?? 'other',
@@ -175,8 +135,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
         passphrase,
       });
       if (!result.success) {
-        // Bad passphrase is a retry-in-place case (don't close the unlock
-        // dialog, just toast). Anything else needs the rich recovery panel.
         if (result.failureReason === 'bad_passphrase') {
           toast.error(t('settings.remote.keys.toast.unlockBadPassphrase'));
         } else {
@@ -215,7 +173,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
           onPointerDownOutside={(event) => event.preventDefault()}
           className="modal-panel fixed left-1/2 top-1/2 z-modal-raised w-[640px] max-w-[92vw] max-h-[88vh] -translate-x-1/2 -translate-y-1/2 overflow-hidden flex flex-col"
         >
-          {/* Header */}
           <div
             className="flex items-center justify-between px-5 py-4"
             style={{ borderBottom: '1px solid var(--border-default, #d4d4d4)' }}
@@ -239,7 +196,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
             </Dialog.Close>
           </div>
 
-          {/* Body */}
           <div className="flex-1 overflow-y-auto px-5 py-4">
             <KeyList
               keys={keys}
@@ -262,8 +218,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
 
             {selectedPub && pubkeyContent && (
               <InstallGuide
-                // InstallGuide only cares whether a target host exists, not
-                // which transport (pool vs inline) supplied the command.
                 hasTarget={hostId != null || !!(hostInline && hostInline.user && hostInline.hostname)}
                 pubkeyContent={pubkeyContent}
                 installCmd={installCmd}
@@ -271,7 +225,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
             )}
           </div>
 
-          {/* Footer */}
           <div
             className="flex justify-end gap-2 px-5 py-3"
             style={{ borderTop: '1px solid var(--border-default, #d4d4d4)' }}
@@ -286,8 +239,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
         </Dialog.Content>
       </Dialog.Portal>
 
-      {/* Nested unlock dialog. Sits at root level so its overlay paints
-          on top of the wizard's overlay. */}
       <UnlockDialog
         privateKeyPath={unlockingKeyPath}
         onClose={() => setUnlockingKeyPath(null)}
@@ -297,9 +248,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
         }}
       />
 
-      {/* Platform-specific recovery panel for ssh-add / ssh-agent failures.
-          Shown when key generation succeeded but ssh-add couldn't load it,
-          or when Unlock failed for a non-passphrase reason. */}
       <AgentTroubleDialog
         state={agentTrouble}
         onClose={() => setAgentTrouble(null)}
@@ -307,8 +255,6 @@ export function SshKeySetupDialog({ hostId, hostInline, open, onOpenChange, onKe
     </Dialog.Root>
   );
 }
-
-// ── key list ──────────────────────────────────────────────────────────────
 
 interface KeyListProps {
   keys: LocalSshKeyInfo[];
@@ -475,8 +421,6 @@ function KeyList({
   );
 }
 
-// ── generate form ─────────────────────────────────────────────────────────
-
 interface GenerateFormProps {
   generating: boolean;
   onSubmit: (params: { name?: string; passphrase?: string }) => void;
@@ -492,7 +436,6 @@ function GenerateForm({ generating, onSubmit, onCancel }: GenerateFormProps) {
   const [showPass, setShowPass] = useState(false);
 
   const mismatch = encrypt && pass.length > 0 && passConfirm.length > 0 && pass !== passConfirm;
-  // Min 4 chars to avoid trivially weak — same threshold ssh-keygen warns at.
   const tooShort = encrypt && pass.length > 0 && pass.length < 4;
   const canSubmit =
     !generating &&
@@ -612,10 +555,7 @@ function GenerateForm({ generating, onSubmit, onCancel }: GenerateFormProps) {
   );
 }
 
-// ── unlock dialog ─────────────────────────────────────────────────────────
-
 interface UnlockDialogProps {
-  /** Non-null = open the dialog targeted at this key. */
   privateKeyPath: string | null;
   onClose: () => void;
   onSubmit: (privateKeyPath: string, passphrase: string) => Promise<void>;
@@ -627,7 +567,6 @@ function UnlockDialog({ privateKeyPath, onClose, onSubmit }: UnlockDialogProps) 
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Wipe local state whenever the target key changes (or dialog closes).
   useEffect(() => {
     setPass('');
     setVisible(false);
@@ -714,8 +653,6 @@ function UnlockDialog({ privateKeyPath, onClose, onSubmit }: UnlockDialogProps) 
   );
 }
 
-// ── shared password input ─────────────────────────────────────────────────
-
 interface PasswordInputProps {
   label: string;
   value: string;
@@ -756,8 +693,6 @@ function PasswordInput({
               onSubmit();
             }
           }}
-          // 4-char min hint comes from caller; HTML minLength bypasses our
-          // own UI guard so we leave it off.
           autoComplete="new-password"
           className="h-8 flex-1 bg-transparent px-2 text-12 outline-none"
           style={{ color: 'var(--settings-section-title)' }}
@@ -784,11 +719,7 @@ function PasswordInput({
   );
 }
 
-// ── install guide ─────────────────────────────────────────────────────────
-
 interface InstallGuideProps {
-  /** True when a host context exists (pool host OR inline form host). When
-   *  false the install-command block is hidden — only the pubkey is shown. */
   hasTarget: boolean;
   pubkeyContent: string;
   installCmd: string | null;
@@ -806,9 +737,6 @@ function InstallGuide({ hasTarget, pubkeyContent, installCmd }: InstallGuideProp
     }
   }, [t]);
 
-  // Pick the right "run this in <terminal>" label per OS. On Windows the
-  // command is a PowerShell one-liner delegating to Git Bash, so the
-  // copy/paste target is PowerShell — call that out explicitly.
   const runFromLabel = platform === 'win32'
     ? t('settings.remote.keys.runFromPowerShell')
     : t('settings.remote.keys.runFromTerminal');
@@ -867,8 +795,6 @@ function InstallGuide({ hasTarget, pubkeyContent, installCmd }: InstallGuideProp
   );
 }
 
-// ── code block primitive ──────────────────────────────────────────────────
-
 function CodeBlock({
   label,
   content,
@@ -914,48 +840,26 @@ function CodeBlock({
   );
 }
 
-// ── agent trouble dialog ──────────────────────────────────────────────────
-//
-// Shown when ssh-add fails (ssh-agent down, ssh-add missing, etc). We
-// deliberately don't try to auto-install / auto-start the agent stack:
-//   - macOS: ssh-add is bundled — failure usually means GUI lost SSH_AUTH_SOCK.
-//   - Linux: install requires sudo, persistent agent start requires touching
-//     shell rc files (intrusive).
-//   - Windows: enabling the ssh-agent service needs admin (UAC).
-//
-// Instead we surface platform-specific commands the user can run themselves,
-// plus an explanation of the explicit "Identity file" option when adding a
-// host in Cindy. That mode reads an unencrypted private key into the process.
-
 interface AgentTroubleDialogProps {
   state: AgentTroubleState | null;
   onClose: () => void;
 }
 
-/** Build the list of (label, command) pairs to show for the current platform.
- *  Each command is a single shell line the user can copy verbatim. */
 function buildPlatformCommands(
   platform: 'darwin' | 'linux' | 'win32' | string,
   reason: AgentFailureReason,
   t: (k: string) => string,
 ): Array<{ label: string; command: string }> {
   if (reason === 'no_such_file') {
-    // Nothing platform-specific — the key file path itself is the problem.
     return [];
   }
   if (platform === 'darwin') {
-    // macOS ships ssh-add/ssh-agent. Almost always this is SSH_AUTH_SOCK
-    // missing from the GUI app's env. `launchctl getenv` confirms agent is
-    // up; relaunching from Terminal inherits env.
     return [
       { label: t('settings.remote.keys.agentTrouble.cmd.verifySock'), command: 'launchctl getenv SSH_AUTH_SOCK' },
       { label: t('settings.remote.keys.agentTrouble.cmd.listAgent'), command: 'ssh-add -l' },
     ];
   }
   if (platform === 'win32') {
-    // Windows ssh-agent is a service, disabled by default. Enabling needs
-    // admin — instruct user to open elevated PowerShell, don't try to
-    // launch the elevation ourselves.
     return [
       {
         label: t('settings.remote.keys.agentTrouble.cmd.win32Enable'),
@@ -964,7 +868,6 @@ function buildPlatformCommands(
       { label: t('settings.remote.keys.agentTrouble.cmd.listAgent'), command: 'ssh-add -l' },
     ];
   }
-  // Linux + everything else.
   return [
     { label: t('settings.remote.keys.agentTrouble.cmd.linuxStart'), command: 'eval "$(ssh-agent -s)"' },
     { label: t('settings.remote.keys.agentTrouble.cmd.listAgent'), command: 'ssh-add -l' },
@@ -1063,10 +966,6 @@ function AgentTroubleDialog({ state, onClose }: AgentTroubleDialogProps) {
               </div>
             )}
 
-            {/* Path problem (no_such_file): no platform commands help — the
-                configured key path itself is wrong. Give an explicit fix
-                direction (re-select the key / edit the host's Identity file
-                path) instead of the generic "use a terminal" fallback below. */}
             {state.reason === 'no_such_file' && (
               <p
                 className="text-12 leading-relaxed"
@@ -1076,8 +975,6 @@ function AgentTroubleDialog({ state, onClose }: AgentTroubleDialogProps) {
               </p>
             )}
 
-            {/* Direct-key mode reads an unencrypted private key into Cindy.
-                It does not prompt for encrypted-key passphrases. */}
             <div
               className="rounded-lg p-3 text-12 leading-relaxed flex flex-col gap-1"
               style={{

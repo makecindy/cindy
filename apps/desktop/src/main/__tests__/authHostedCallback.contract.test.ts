@@ -1,16 +1,7 @@
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. No new input or assertion is introduced here.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * 分流形态的源码守卫(同 authLoginFlowReset.test.ts 的既有做法):
- * openSystemBrowserAuthorization 未导出,且两条分支各自依赖 Electron 与网络,
- * 集成测试代价过高;而"清单为空必须回落 loopback"是本次改动对现网用户的核心
- * 承诺——写反方向会让所有人登录不了,值得单独钉住。
- */
 describe('openSystemBrowserAuthorization 分流', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8').replace(
     /\r\n/g,
@@ -28,7 +19,6 @@ describe('openSystemBrowserAuthorization 分流', () => {
     expect(body).toContain(
       "getClientEndpointForRealm(loginRealm, 'authDesktopCallbackUrl')",
     );
-    // 三元方向:非空 → hosted,空 → loopback。写反即所有存量用户登录中断。
     expect(body).toContain('? openHostedBrowserAuthorization(');
     expect(body).toContain(': openLoopbackBrowserAuthorization(');
   });
@@ -37,16 +27,15 @@ describe('openSystemBrowserAuthorization 分流', () => {
     const hostedStart = source.indexOf('async function openHostedBrowserAuthorization(');
     const hostedBody = source.slice(hostedStart, source.indexOf('\n}\n', hostedStart));
     const loopbackStart = source.indexOf('async function openLoopbackBrowserAuthorization(');
-    const loopbackBody = source.slice(
-      loopbackStart,
-      source.indexOf('\n}\n\n// ── Refresh scheduling', loopbackStart),
-    );
+    const loopbackEnd = source.indexOf('\n}\n\nfunction scheduleRefresh(', loopbackStart);
+    expect(loopbackStart).toBeGreaterThan(-1);
+    expect(loopbackEnd).toBeGreaterThan(loopbackStart);
+    const loopbackBody = source.slice(loopbackStart, loopbackEnd);
     const actionStart = source.indexOf('async function runLoginAction(');
+    const actionEnd = source.indexOf('\n}\n\nexport async function dispatchLoginAction', actionStart);
     expect(actionStart).toBeGreaterThan(-1);
-    const actionBody = source.slice(
-      actionStart,
-      source.indexOf('\n}\n\nexport async function dispatchLoginAction', actionStart),
-    );
+    expect(actionEnd).toBeGreaterThan(actionStart);
+    const actionBody = source.slice(actionStart, actionEnd);
 
     expect(hostedBody).toContain('client: CindyAuthClient');
     expect(hostedBody).toContain('client.buildAuthorizeUrl(');
@@ -61,14 +50,6 @@ describe('openSystemBrowserAuthorization 分流', () => {
     expect(actionBody).toContain('client.exchangeAuthorizationCode(');
   });
 
-  /**
-   * 取回凭据必须与走浏览器的 state 分离。写回 input.state 会让任何能读浏览历史的
-   * 扩展 / 同机进程抢先消费掉一次性结果,把真实客户端顶成 expired。
-   */
-  /**
-   * 唤起浏览器这一步发生在轮询开始之前,若只是 await 它,取消信号与五分钟预算都够
-   * 不着——shell.openExternal 在系统默认浏览器冷启动等情况下可能长时间不返回。
-   */
   it('唤起浏览器与取消/超时竞速,并从同一份预算里扣时间', () => {
     const hostedStart = source.indexOf('async function openHostedBrowserAuthorization(');
     const hostedBody = source.slice(hostedStart, source.indexOf('\n}\n', hostedStart));
@@ -79,9 +60,7 @@ describe('openSystemBrowserAuthorization 分流', () => {
     const loopbackBody = source.slice(loopbackStart, source.indexOf('\n}\n', loopbackStart));
     expect(loopbackBody).toContain('launchAuthBrowser(() => shell.openExternal(authUrl), launchCancellation.signal)');
     expect(loopbackBody).toContain('launchCancellation.abort();');
-    // 不能是裸 await:那样取消与超时都落不到这一步上
     expect(hostedBody).not.toMatch(/await shell\.openExternal\(authUrl\);/);
-    // 轮询预算要扣掉唤起已花的时间,整次尝试仍是一个五分钟
     expect(hostedBody).toContain('deadline - Date.now()');
   });
 
@@ -91,7 +70,6 @@ describe('openSystemBrowserAuthorization 分流', () => {
 
     expect(hostedBody).toContain('createDesktopPollCredentials()');
     expect(hostedBody).toContain('pollDesktopAuthorization(pollSecret');
-    // authorize 收到的必须是哈希后的 clientState,而不是原像
     expect(hostedBody).toContain('state: clientState');
     expect(hostedBody).not.toContain('pollDesktopAuthorization(input.state');
   });
@@ -100,14 +78,11 @@ describe('openSystemBrowserAuthorization 分流', () => {
     const hostedStart = source.indexOf('async function openHostedBrowserAuthorization(');
     expect(hostedStart).toBeGreaterThan(-1);
     const hostedBody = source.slice(hostedStart, source.indexOf('\n}\n', hostedStart));
-    // 先钉住切片真的取到了函数体,否则下面两条 not.toContain 会在空串上假通过。
     expect(hostedBody).toContain('runHostedCallbackPolling({');
     expect(hostedBody).toContain('shell.openExternal(authUrl)');
-    // 托管链路整个不碰本地 HTTP server —— 这正是它绕开 IP 暴露的前提。
     expect(hostedBody).not.toContain('createServer(');
     expect(hostedBody).not.toContain('127.0.0.1');
 
-    // loopback 链路仍是那台随机端口监听,回退路径没有被顺手改掉。
     const loopbackStart = source.indexOf('async function openLoopbackBrowserAuthorization(');
     expect(loopbackStart).toBeGreaterThan(-1);
     const loopbackBody = source.slice(loopbackStart);

@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths.js';
 
-/** Map a local cwd (including descendants) to its managed resource. SSH callers skip this helper. */
 export function managedWorktreeRoot(value: string): string | null {
   let current = path.resolve(value);
   for (;;) {

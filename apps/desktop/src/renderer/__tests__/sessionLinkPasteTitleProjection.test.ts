@@ -1,12 +1,3 @@
-/**
- * 粘贴会话深链时解析出来的标题,必须在**序列化进消息文本之前**过哨兵投影。
- *
- * 为什么这条洞比其它出口更硬:解析结果会被 serializeSessionChipText 写成
- * `[标题](href)` 进入消息正文,之后对消息侧 SessionLinkChip 来说它就是
- * `explicitLabel`(作者显式写的 label,渲染层理应原样尊重)。所以原始哨兵一旦被
- * 序列化进去就**永久**留在消息里,渲染时的投影救不回来(PR #1031 review P1)。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
@@ -54,7 +45,6 @@ describe('resolvePastedSessionTitle — 哨兵投影', () => {
   });
 
   it('本地库没有、走远程镜像降级时同样投影', async () => {
-    // 两条降级分支都要过投影 —— 只改一条就会在另一条上继续泄漏哨兵。
     sessionGet.mockRejectedValue(new Error('NOT_FOUND'));
     getMergedRemoteSessions.mockReturnValue([
       { id: SESSION_ID, title: DEFAULT_DRAFT_SESSION_TITLE },

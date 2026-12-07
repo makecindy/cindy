@@ -1,17 +1,6 @@
 import path from "node:path";
 
-/**
- * 解析「该怎么调用 pnpm」。
- *
- * `npm_execpath` 只保证是一个路径，不保证是脚本：corepack／npm 安装的 pnpm 指向 JS 入口
- * （`pnpm.cjs`），而原生二进制发行版（`get.pnpm.io` 的 standalone 安装，以及 pnpm 自管
- * `packageManager` 版本时下载的 `@pnpm/<platform>` 包）指向可执行文件本身。把后者交给
- * `node` 会让它按 JS 解析 Mach-O／PE，抛 `SyntaxError: Invalid or unexpected token`——
- * pnpm 根本没启动，调用方看到的却是命令的失败输出，极易误判成业务错误。
- */
 const JS_ENTRY_EXTENSIONS = new Set([".js", ".cjs", ".mjs"]);
-// Windows 上只有这两类扩展能被 spawn 直接拉起；.cmd／.bat 这类命令包装
-// 通过 cmd.exe 解析 PATH/PATHEXT，避免 shell:true 拼接参数数组。
 const WINDOWS_DIRECT_EXEC_EXTENSIONS = new Set([".exe", ".com"]);
 const WINDOWS_CMD_ARG_ENV_PREFIX = "CINDY_PNPM_CMD_ARG_";
 

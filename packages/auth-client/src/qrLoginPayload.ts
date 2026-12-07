@@ -1,26 +1,9 @@
 import { z } from "zod";
 import { authRegionSchema, type AuthRegion } from "./types.js";
 
-/**
- * 扫码登录二维码内容（桌面端出码、手机端解码共用）。只有一个方向：已登录的电脑出码，
- * 手机用系统相机或 Cindy App 扫码认领，电脑允许后手机登录同一个账号。
- *
- * 二维码是一条指向独立登录落地页的 https 链接：`<官网规范域名>/app/login?cindy_login=<base64url(JSON)>`。
- * - 已装 Cindy：iOS Universal Links / Android App Links 由系统相机直接提示打开 Cindy 并登录；
- *   未命中系统直连（如微信扫码或旧原生包）时，网页展示「打开 Cindy 登录」按钮经自定义 scheme 唤起；
- * - 未装 Cindy：落地页直接展示对应平台下载入口；
- * - App 内扫码与深链共用 `decodeQrLoginUrl` 解析，支持 https/http 与 Cindy 自定义 scheme。
- *
- * 内容只有随机 id、扫码凭据和设备展示名，不含账号信息；手机认领时自己生成轮询凭据，
- * 原像只留在手机进程内。
- */
 export const QR_LOGIN_QUERY_PARAM = "cindy_login";
 export const QR_LOGIN_PATH = "/app/login";
 
-/**
- * 官网 CN 主站是 `cindy.cn`，端点清单里的 `cindy.com.cn` 会 302 到 `cindy.cn`。
- * iOS Universal Links 在重定向前就按原始 URL 域名匹配 AASA，因此出码前先归一到主域名。
- */
 const QR_LOGIN_HOST_ALIASES: Record<string, string> = {
   "cindy.com.cn": "cindy.cn",
   "www.cindy.com.cn": "cindy.cn",
@@ -36,7 +19,6 @@ const ALLOWED_QR_LOGIN_PROTOCOLS = new Set([
   "cindydev:",
 ]);
 
-/** 由站点基址推导扫码登录落地页地址，并归一别名域名，避免 Universal Link 命中前发生 302。 */
 export function resolveQrLoginBaseUrl(websiteUrl: string): string {
   const url = new URL(QR_LOGIN_PATH, websiteUrl);
   const canonicalHost = QR_LOGIN_HOST_ALIASES[url.hostname.toLowerCase()];
@@ -45,7 +27,6 @@ export function resolveQrLoginBaseUrl(websiteUrl: string): string {
 }
 
 export interface QrLoginPayload {
-  /** 已登录的电脑出码，手机扫码认领后由电脑允许。 */
   kind: "handoff";
   region: AuthRegion;
   id: string;
@@ -103,7 +84,6 @@ function utf8Text(bytes: number[]): string {
   return out;
 }
 
-// 不依赖 Buffer / btoa：同一份实现要在 Electron main 与 React Native(Hermes) 里运行。
 function toBase64Url(bytes: number[]): string {
   let out = "";
   for (let index = 0; index < bytes.length; index += 3) {
@@ -135,7 +115,6 @@ function fromBase64Url(text: string): number[] | null {
   return bytes;
 }
 
-/** 生成二维码链接；`baseUrl` 为出码设备所属版本的扫码登录落地页（经 `resolveQrLoginBaseUrl` 推导）。 */
 export function encodeQrLoginUrl(baseUrl: string, payload: QrLoginPayload): string {
   const wire = {
     v: 1 as const,
@@ -151,7 +130,6 @@ export function encodeQrLoginUrl(baseUrl: string, payload: QrLoginPayload): stri
   return url.toString();
 }
 
-/** 解析扫到的文本或外部深链；不是 Cindy 登录码时返回 null（由调用方提示「不是 Cindy 登录码」）。 */
 export function decodeQrLoginUrl(text: string): QrLoginPayload | null {
   let encoded: string | null;
   try {

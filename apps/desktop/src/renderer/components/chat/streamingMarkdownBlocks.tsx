@@ -19,25 +19,14 @@ interface BlockProps extends BlockSnapshot {
   urlTransform?: UrlTransform;
 }
 
-/**
- * Keep the already-committed React subtree (including active animation refs and
- * selection anchors). The signature is taken AFTER document-wide plugins but
- * BEFORE word-fade timing, so late references/slug changes invalidate it while
- * the passage of time does not.
- */
 const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   tree,
   components,
   urlTransform,
 }: BlockProps) {
   const plugins = useMemo<PluggableList>(() => [
-    // ReactMarkdown's post-processing mutates URL properties. Keep the source
-    // intact so a later URL policy/components change starts from original URLs.
     (() => () => structuredClone(tree)) as Plugin<[], Root>,
   ], [tree]);
-  // Reuse ReactMarkdown's own HTML skipping and URL filtering, rather than
-  // creating a parallel HAST-to-DOM policy for cached blocks. No source is
-  // reparsed: the plugin supplies the block from the full-document parse.
   return (
     <ReactMarkdown rehypePlugins={plugins} components={components} urlTransform={urlTransform} skipHtml>
       {''}
@@ -49,7 +38,6 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   previous.urlTransform === next.urlTransform,
 );
 
-/** Candidate-local only; React.memo, not a mutable module cache, publishes reuse. */
 export function createStreamingMarkdownBlockCache() {
   const signatures = new WeakMap<Element, string>();
   const capture: Plugin<[], Root> = () => (tree) => {
@@ -62,8 +50,6 @@ export function createStreamingMarkdownBlockCache() {
       if (node.type !== 'element') return node;
       const signature = signatures.get(node);
       if (signature === undefined) return node;
-      // Content can move when earlier Markdown changes structure. Equal prose
-      // alone must not reuse a DOM tree whose logical fade identities changed.
       const keys: string[] = [];
       const collectKeys = (element: Element) => {
         const key = element.properties.dataWfKey;

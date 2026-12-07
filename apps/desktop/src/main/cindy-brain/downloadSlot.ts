@@ -9,12 +9,6 @@ import { PluginDownloadCache } from './downloadCache.js';
 
 const MAX_DOWNLOAD_BYTES = 8 * 1024 ** 3;
 
-/**
- * Whole-artifact size declared by a 200/206 response and the offset its body starts at, or
- * null. Used only when the plugin omits `bytes`: the size must be known before any byte is
- * written so the cache budget is reserved up front. Re-encoded bodies (the downloader asks
- * for identity) are rejected rather than guessed.
- */
 function declaredArtifactSize(response: Response): { total: number; start: number } | null {
   const encoding = response.headers.get('content-encoding')?.trim().toLowerCase();
   if (encoding && encoding !== 'identity') return null;
@@ -26,12 +20,6 @@ function declaredArtifactSize(response: Response): { total: number; start: numbe
   return /^\d+$/.test(length) ? { total: Number(length), start: 0 } : null;
 }
 
-/**
- * The downloader caps writes only by `expectedSize` / `maxBytes`, which an omitted size leaves
- * at 8 GiB. A response may omit Content-Length (a 206 relies on Content-Range alone) and keep
- * sending, so stop the body itself once it passes what the response declared: never write
- * more than was reserved.
- */
 function capResponseBody(response: Response, limit: number): Response {
   if (!response.body) return response;
   let seen = 0;
@@ -52,7 +40,6 @@ function capResponseBody(response: Response, limit: number): Response {
   });
 }
 
-/** Verified public artifacts, in the requesting plugin's host-managed cache only. */
 export interface PluginDownloadDeps {
   guardedFetch: ReturnType<typeof createOutboundTransport>['guardedOutboundFetch'];
   getGhost(id: string): InstalledGhost | null;
@@ -183,9 +170,6 @@ export class PluginDownloadSlot {
         Object.keys(p).some((k) => !['type', 'kind', 'id', 'url', 'sha256', 'bytes'].includes(k))
       )
         throw Error('Invalid download request');
-      // `bytes` is optional: publishers often sign only a SHA-256 (e.g. a release manifest),
-      // and looking the size up elsewhere can hit third-party rate limits. Without it the
-      // size comes from the response headers; the SHA-256 still decides what is accepted.
       if (
         typeof p.url !== 'string' ||
         p.url.length > 8192 ||
@@ -244,11 +228,7 @@ export class PluginDownloadSlot {
       }
       if (this.active.size >= 8) throw Error('Too many active downloads');
       const controller = new AbortController();
-      // Transport bytes may reset when a server ignores Range on retry. Keep
-      // display progress stable without changing the bytes used for validation.
       let displayedLoaded = 0;
-      // The exact size: declared by the plugin, or learned from the first full/partial
-      // response and then required to stay the same for every reconnection.
       let size = declaredBytes;
       const emit = (data: Record<string, unknown>) => {
         if (current())
@@ -259,10 +239,7 @@ export class PluginDownloadSlot {
           });
       };
       const promise = (async () => {
-        // Distinct operations cannot share the first caller's signal or progress callback.
         const suppliedRoot = this.deps.root(id);
-        // Host-selected ancestors may use aliases (e.g. /var on macOS). Resolve
-        // only that trusted parent; plugin/artifact entries still reject symlinks.
         await fs.mkdir(path.dirname(suppliedRoot), { recursive: true });
         const root = path.join(
             await fs.realpath(path.dirname(suppliedRoot)),
@@ -274,8 +251,6 @@ export class PluginDownloadSlot {
               .update(JSON.stringify([scope, p.id, fingerprint]))
               .digest('hex'),
           );
-        // An unknown size starts with the entry overhead only; the request hook reserves the
-        // real size once the response declares it, before the downloader writes any byte.
         await this.cache.reserve(path.dirname(root), dir, declaredBytes ?? 0);
         try {
           if ((await fs.realpath(dir)) !== path.resolve(dir))
@@ -305,23 +280,16 @@ export class PluginDownloadSlot {
               throw new DownloadError('SIZE', 'Download cache cannot reserve replacement space');
             }
           };
-          // Plugin-supplied URLs: one SSRF-guarded hop at a time (DNS pinning, HTTPS only,
-          // no ambient cookies), re-checking the owner before every connection.
           const request: DownloadRequest = async (url, init) => {
             controller.signal.throwIfAborted();
-            // Cache hits never reach this callback. On a miss, the old target
-            // remains beside the growing .part until the downloader publishes it.
             if (size !== undefined) await reserveReplacement(size);
             const sent = await this.deps.guardedFetch(url, { ...init, credentials: 'omit' }, () => {
               controller.signal.throwIfAborted();
-              // A revoked owner is final: do not let the downloader retry this hop.
               if (!isUrlAllowed(url))
                 throw new DownloadError('URL_POLICY', 'Download URL is not allowed');
             });
             const status = sent.response.status;
             if (declaredBytes !== undefined || (status !== 200 && status !== 206)) return sent;
-            // The downloader only writes after this returns, so a missing, oversized or
-            // changed size (the file was replaced between attempts) never reaches disk.
             try {
               const declared = declaredArtifactSize(sent.response);
               if (
@@ -378,7 +346,6 @@ export class PluginDownloadSlot {
               onRetry: (e) => emit({ phase: 'retrying', attempt: e.attempt, delayMs: e.delayMs }),
             });
             if (!current() || controller.signal.aborted) throw Error('Download cancelled');
-            // A verified cache hit never connects, so only a fresh transfer has a learned size.
             const expectedSize = declaredBytes ?? (result.fromCache ? undefined : size);
             if (expectedSize !== undefined && result.size !== expectedSize)
               throw Error('Downloaded size mismatch');

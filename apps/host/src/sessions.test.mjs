@@ -17,7 +17,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests, ghostCards } from '../../desktop/src/main/localDb/schema.ts';
 
 const row = (id, extra = {}) => ({ id, title: id, agentKind: 'claude-code', model: 'm', workDir: `/w/${id}`, updatedAt: 1, ...extra });
 
@@ -37,8 +37,6 @@ test('a storage without status support keeps every listed task', async () => {
   assert.deepEqual(sessions.map((s) => s.id), ['a']);
 });
 
-// PR #9246: refresh used persisted task rows, which have no live turn status.
-// Unit: the actual runtime projection must preserve both running and idle sessions.
 test('restores runtime state using session identities and the negotiated snapshot shape', () => {
   const maker = { listActiveSessions: () => [
     { id: 'running', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
@@ -52,9 +50,6 @@ test('restores runtime state using session identities and the negotiated snapsho
   assert.deepEqual(listRunningSessions(null), []);
 });
 
-// P1-1 unit: Node Host listRunningSessions must surface provisioning/failed worktree
-// sessions with mobile-compatible activityPhase plus additive worktreeProvisioning* fields,
-// without duplicating sessions already live in Maker.
 test('listRunningSessions surfaces worktree provisioning and failure entries without duplicating live sessions', () => {
   const maker = { listActiveSessions: () => [
     { id: 'live-1', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
@@ -94,8 +89,6 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
   });
 });
 
-// P1-1 unit: Node Host createInputQueue holds worktree-provisioning locks across commands,
-// refuses direct send/steer and external unlock attempts, and updates queued workingDir on ready.
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
   const owner = { userId: 'u1', clientEpoch: 1 };
   let blocked = true;
@@ -133,25 +126,21 @@ test('Host input queue enforces worktree-provisioning lock, blocks direct send, 
     getPersistedClientIds: async () => new Set(),
   });
 
-  // External unlock of worktree-provisioning must be refused.
   await assert.rejects(
     queue.setInteractionLock('prov-task', WORKTREE_PROVISIONING_LOCK_ID, false),
     /Worktree provisioning lock is managed by the host/,
   );
 
-  // Direct send while blocked must be refused before reaching the executor.
   await assert.rejects(
     queue.send('prov-task', 'hi', {}, {}),
     /Worktree is not ready yet/,
   );
 
-  // Enqueue holds the item without starting the agent while provisioning is blocked.
   const proj = await queue.enqueue('prov-task', { clientId: 'c1', text: 'first task prompt' });
   assert.equal(proj.pendingQueue.length, 1);
   assert.equal(proj.pendingQueue[0].workingDir, '/repo');
   assert.deepEqual(sent, []);
 
-  // Host updates workingDir on completion and lifts the provisioning lock cleanly.
   workingDir = '/repo/.cindy-worktrees/fresh-wt';
   queue.updateQueuedWorkingDir('prov-task', workingDir);
   const afterRewrite = queue.projection('prov-task');
@@ -174,9 +163,6 @@ function sessionListDb(t) {
   return { sqlite, db: drizzle(sqlite) };
 }
 
-// §3.2 integration: production HTTP service while held, with the session read
-// paused at the storage port. Switch only the generation (same owner and ID)
-// and verify the read result cannot cross that boundary.
 test('scoped session read works while held and returns 409 after an in-flight owner change', async t => {
   const { db, sqlite } = sessionListDb(t);
   sqlite.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at,hidden_at,title)
@@ -249,7 +235,6 @@ test('scoped session read works while held and returns 409 after an in-flight ow
   await assert.rejects(desktopGet({}, 'task', ingress), { code: 'OWNER_CHANGED' });
   owner = ingress;
   assert.deepEqual(await desktopGet({}, 'task', ingress), projection.session);
-  // The scoped route exposes the same ID visibility as the normal task list.
   for (const sessionId of ['background', 'private-lane', 'gone', 'missing']) {
     const response = await read({ owner: ingress, sessionId });
     assert.equal(response.status, 404, sessionId);
@@ -259,10 +244,6 @@ test('scoped session read works while held and returns 409 after an in-flight ow
   assert.equal(sqlite.prepare('SELECT total_changes() AS n').get().n, 4);
 });
 
-// Unit, real in-memory SQL: the Host list used to drop older pinned tasks even
-// when the renderer requested includePinned. Existing tests only cover the
-// maker-core active-list projection, not the sidebar's status/source filters.
-// Minimal regression: limit=1, one recent task and one older pinned task.
 test('Host lists older pins without duplicating recent pins or exposing hidden tasks', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   const insert = sqlite.prepare(`INSERT INTO sessions
@@ -283,17 +264,12 @@ test('Host lists older pins without duplicating recent pins or exposing hidden t
   assert.deepEqual((await readHostSessionList(db)).map(row => row.id), ['recent', 'archived-pin', 'older-pin']);
 });
 
-// Unit: an unavailable owner database must surface an error, not an apparently
-// successful active-only list that overwrites the user's archived view.
 test('Host list propagates a database failure instead of returning an empty list', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.close();
   await assert.rejects(readHostSessionList(db, { status: 'archived' }));
 });
 
-// Unit: get used to report zero messages and lose task attribution/tags while
-// list returned the actual projection. Two persisted messages expose the mismatch
-// without a model, account profile or full history import.
 test('Host detail preserves the task-list projection and rejects missing/deleted tasks', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at,list_preview)
@@ -302,7 +278,6 @@ test('Host detail preserves the task-list projection and rejects missing/deleted
     VALUES ('m1','task','user','"hello"',0),('m2','task','assistant','"reply"',1);`);
   const [listed] = await readHostSessionList(db);
   const detail = await readHostSession(db, 'task');
-  // Older controllers distinguish an explicit false from a missing field.
   assert.equal(listed.lastUserTurnFromAutomation, false);
   assert.equal(detail.lastUserTurnFromAutomation, false);
   assert.deepEqual(detail._count, { messages: 2 });
@@ -322,8 +297,6 @@ test('Host detail preserves the task-list projection and rejects missing/deleted
   await assert.rejects(readHostSession(db, 'task'), /session not found/);
 });
 
-// Real SQL regression: direct Host inserts bypassed message.insert and left
-// the sidebar's materialized count/preview pointing to the previous conversation.
 test('Host message writes invalidate the shared list cache and retain clear/idempotency guards', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
@@ -344,8 +317,6 @@ test('Host message writes invalidate the shared list cache and retain clear/idem
   assert.equal(current.clientId, 'after-clear');
 });
 
-// A byte/ledger failure can follow a committed message insert. Retrying that
-// insert must publish its original receipt once, without creating a new row.
 test('retry after media bookkeeping failure preserves one row and its publication', async t => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
@@ -365,9 +336,6 @@ test('retry after media bookkeeping failure preserves one row and its publicatio
   assert.equal(events.length, 1);
 });
 
-// Real storage, shared production event reducer: full tool output must update
-// one row and one notification; an authoritative empty assistant retracts it.
-// The old Host persisted neither tool history nor final-message corrections.
 test('Host event history updates and retracts the original rows without duplicate notifications', async t => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
@@ -430,16 +398,12 @@ test('Host event history updates and retracts the original rows without duplicat
     assert.equal(broker.pending('task').length, 0);
   }
 
-  // A queued old-owner write cannot land after a switch, even if both databases
-  // contain the same task id. No external account or profile is involved.
   emit('text', { text: 'old owner reply', isFinal: true });
   clearCurrentDbClient(client);
   await history.drain();
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 4);
 });
 
-// Real SQL, same task id under two owners: a write's asynchronous readback
-// must never fetch the newly selected account's row (unit).
 test('session storage readback stays with the owner that accepted the write', async t => {
   const old = sessionListDb(t), next = sessionListDb(t);
   for (const [database, title] of [[old, 'old'], [next, 'new']]) {
@@ -453,7 +417,6 @@ test('session storage readback stays with the owner that accepted the write', as
 });
 
 
-// #13218: delayed callbacks from a previous engine share the local task id.
 test('native session writes and clears belong to the engine which opened the task', async t => {
   const { sqlite, db } = sessionListDb(t);
   const providerId = 'acp-plugin:example:engine';
@@ -469,13 +432,10 @@ test('native session writes and clears belong to the engine which opened the tas
   assert.equal((await storage.get('task')).sdkSessionId, 'rotated');
 });
 
-// Unit with real in-memory SQL: Host previously left the shared recovery ports
-// disconnected. A persisted user row crossing clear must disappear once, retain
-// retry identity, and release only its own media refs (or discard a schedule row).
 for (const discard of [false, true]) {
   test(`Host clear recovery cleans user history and media (discard=${discard})`, async t => {
     const { sqlite, db } = sessionListDb(t);
-    for (const table of [mediaRefs, sessionPrRefs, migrationMeta]) {
+    for (const table of [mediaRefs, sessionPrRefs, migrationMeta, ghostCards]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -505,8 +465,6 @@ for (const discard of [false, true]) {
   });
 }
 
-// Unit: a clear rollback may finish after an account switch. Both accounts use
-// the same task/input identifiers; cleanup must not touch or notify the new one.
 test('Host clear recovery stops cleanup when the owner changes during the tombstone write', async t => {
   const old = sessionListDb(t), next = sessionListDb(t);
   for (const database of [old, next]) {
@@ -536,8 +494,6 @@ test('Host clear recovery stops cleanup when the owner changes during the tombst
   assert.deepEqual(events, []);
 });
 
-// Pi retry must reuse a native entry only while its Cindy row remains visible.
-// The old Host had neither linking nor lookup; same text cannot be a retry key.
 test('Host Pi recovery preserves message metadata and excludes cleared or rewound entries', async t => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
@@ -557,8 +513,6 @@ test('Host Pi recovery preserves message metadata and excludes cleared or rewoun
   assert.equal(await recovery.linkPiUserEntry('task', 'missing', 'pi-entry'), false);
 });
 
-// The Host history view as main.ts binds it (agent/history.ts createHostHistoryReader, the desktop's
-// localHistoryViewReader.ts) over a real in-memory owner database.
 function hostHistoryFixture(t, rows) {
   const { sqlite, db } = sessionListDb(t);
   sqlite.exec(rows);
@@ -568,13 +522,6 @@ function hostHistoryFixture(t, rows) {
   return { sqlite };
 }
 
-// Contract of the shared reader (historyViewReader.ts:55): `anchor` must reject anchors in cleared
-// or rewound history. The Host's own anchor once took a message from before the clear line: as a
-// work-details range it handed back the cleared body (the /api/messages/work-details route, main.ts
-// workDetails), as a page cursor it was taken instead of refused. The Host now uses the desktop's
-// anchor (localHistoryViewReader.ts), which answers NOT_FOUND. Minimal failing input: one message
-// before the task's clear line, one rewound message, each used as the anchor. Tier: unit, real
-// in-memory SQL through the reader main.ts binds.
 test('Host history refuses a message from before the clear line, or rewound, as an anchor', async t => {
   hostHistoryFixture(t, `INSERT INTO sessions(id,source,status,created_at,updated_at,cleared_at)
     VALUES ('task','desktop','active',0,300,200);
@@ -590,11 +537,6 @@ test('Host history refuses a message from before the clear line, or rewound, as 
   }
 });
 
-// A clear while the page is being read: the reader re-checks the page's endpoints after the scan
-// (historyViewReader.ts, "A clear/rewind during the scan invalidates the whole snapshot") and refuses
-// the page. The Host's own anchor once ignored the clear line, so the page went out with the rows
-// just cleared. Minimal failing input: the clear lands between the read and the projection (the
-// reader asks for the in-flight rows in between). Tier: unit, as above.
 test('Host history refuses a page whose rows were cleared while it was read', async t => {
   const { sqlite } = hostHistoryFixture(t, `INSERT INTO sessions(id,source,status,created_at,updated_at)
     VALUES ('task','desktop','active',0,300);
@@ -607,11 +549,6 @@ test('Host history refuses a page whose rows were cleared while it was read', as
   await assert.rejects(reader.page('task', undefined, true), { code: 'NOT_FOUND' });
 });
 
-// Release table section 6, Host history reader ②: the Host's reader had no outline and hydrate, so
-// a page scanned at most 2000 full rows (historyViewReader.ts MAX_HISTORY_SCAN_ROWS) and one long
-// turn answered UNSUPPORTED_CAPABILITY. The desktop reads bodies-free outlines (budget 100000) and
-// loads bodies on demand. Minimal failing input: one turn of 2100 thinking rows after its user row.
-// Tier: unit, real in-memory SQL through the reader main.ts binds.
 test('Host history reads a task longer than the full-row scan budget', async t => {
   const { sqlite } = hostHistoryFixture(t, `INSERT INTO sessions(id,source,status,created_at,updated_at)
     VALUES ('task','desktop','active',0,3000);
@@ -629,26 +566,9 @@ test('Host history reads a task longer than the full-row scan budget', async t =
   assert.equal(details.messages[0].content, 'step 0', 'the body is read when the work is opened');
 });
 
-/*
- * Task PR references (release table 甲, section 二 item 任务的 PR 关联).
- * Test value
- * - Production entries and observable results: createHostMessageStore (the Host's message write) and
- *   createHostEventPersistence's updateDbMessageContent / discardPersistedAssistantMessage, observed in the
- *   session_pr_refs rows of a real in-memory database.
- * - Rule, and which side is right: the desktop's message paths (localDb/ipc/messages.ts createMessage,
- *   updateMessageContent, discardPersistedAssistantMessage) record and recompute these rows through
- *   localDb/messagePrRefs.ts; the Host must keep the same rows for the same history.
- * - Coverage gap: the Host wrote messages without recording PR references and recomputed them only after a
- *   clear recovery, so a PR a Host task mentioned never reached session_pr_refs.
- * - Minimal failing input: one user message naming https://github.com/o/r/pull/7 gives no row; an
- *   assistant reply updated to name pull/9 gives none; a retracted reply keeps its PR.
- * - Tier: unit (node:test, in-memory SQL, the desktop PR store; no account, network or engine).
- * The comparison uses the two calls the desktop createMessage makes for PR references (writeMessageRow, then
- * trackMessagePrRefs): localDb/ipc/messages.ts itself imports Electron and does not load under Node.
- */
 function prRefsDb(t) {
   const database = sessionListDb(t);
-  for (const table of [sessionPrRefs, migrationMeta]) {
+  for (const table of [sessionPrRefs, migrationMeta, ghostCards]) {
     database.sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
       .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
@@ -660,7 +580,6 @@ function prRefsDb(t) {
     FROM session_pr_refs WHERE removed_at IS NULL ORDER BY provider,pr_number`).all();
   return { ...database, client, refs };
 }
-// The record is fire-and-forget, as on the desktop; better-sqlite3 settles it within a few turns.
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 const prText = 'see https://github.com/o/r/pull/7 and https://gitlab.com/g/p/-/merge_requests/3, again https://github.com/o/r/pull/7';
 
@@ -675,7 +594,6 @@ test('Host message writes record task PR references as the desktop does, only in
   const hostRows = host.refs();
   assert.deepEqual(hostRows.map(row => `${row.provider}:${row.owner}/${row.repo}#${row.pr}`), ['github:o/r#7', 'gitlab:g/p#3']);
 
-  // The desktop createMessage's PR steps on the same input, in another database.
   const desktop = prRefsDb(t);
   const { writeMessageRow } = await import('../../desktop/src/main/localDb/messageWrite.ts');
   const { messageToCamel } = await import('../../desktop/src/main/localDb/mapper.ts');
@@ -691,7 +609,6 @@ test('Host message writes record task PR references as the desktop does, only in
   await settle();
   assert.deepEqual(hostRows, desktop.refs());
 
-  // A switch right after the write: the record stays with the owner that wrote, never the next one.
   const next = prRefsDb(t);
   clearCurrentDbClient(desktop.client);
   setCurrentDbClient(host.client, 'isolated');
@@ -719,8 +636,6 @@ test('Host reply corrections and retractions recompute task PR references as the
   const emit = (type, data) => history.event(session, { type, data });
   const numbers = () => db.refs().map(row => row.pr);
 
-  // The streamed draft names no PR (a tool call stores it); the final full text does: a correction of
-  // the original row.
   emit('text', { text: 'working on it', agentMessageId: 'reply-1' });
   emit('tool_use', { toolUseId: 'read-1', toolName: 'Read', input: { path: 'file.txt' } });
   emit('tool_result', { toolUseIds: ['read-1'], summary: 'https://github.com/o/r/pull/99' });
@@ -732,7 +647,6 @@ test('Host reply corrections and retractions recompute task PR references as the
   await history.drain();
   assert.deepEqual(numbers(), [9]);
 
-  // An empty authoritative final retracts the reply, and with it the PR only it mentioned.
   emit('text', { text: '', isFinal: true, isFullText: true, agentMessageId: 'reply-1' });
   await history.drain();
   assert.equal(history.hasFailedWrites(), false);
@@ -740,11 +654,6 @@ test('Host reply corrections and retractions recompute task PR references as the
   assert.deepEqual(numbers(), []);
 });
 
-// Release table 甲 (the PR reference gap's family): the desktop updateMessageContent releases, on a final
-// correction, the images of the original content that no live message uses any more
-// (reconcileAssistantDerivedState → reconcileAssistantMediaRefs). The Host only committed the new content's
-// references, so a picture the correction removed stayed on the task until it was deleted. Same unit tier
-// and entry as above (the event stream); the image is a ledger row only, no blob is read.
 test('a Host reply correction releases the images it no longer shows, as the desktop does', async t => {
   const db = prRefsDb(t);
   db.sqlite.exec(`CREATE TABLE "${getTableName(mediaRefs)}" (${Object.values(getTableColumns(mediaRefs))

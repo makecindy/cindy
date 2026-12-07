@@ -1,19 +1,3 @@
-/**
- * usePickerPluginEngines — shared plugin engine source collector for model pickers outside the
- * composer (IM defaults, Feishu groups, Hook workspace prefs, Model Groups, Orca worker creation).
- *
- * Mirrors CCAgentSessionView / NewMakerDraftRoute:
- *  - On this computer (`hostDeviceId` omitted): combines local plugin engines, online same-account
- *    peer computers, received plugin-engine provider shares, and any remembered offline/selected
- *    device IDs so saved plugin engine routes always resolve their name/icon/modes.
- *  - On a remote host (`hostDeviceId` set): reads that host's own plugin engines (via Device Link),
- *    discovers its peer computers and received plugin-engine shares via `useControlledModelLocations`
- *    + `controlledPluginEngineSources`, and routes all non-host catalogue reads through
- *    `modelCatalogKey(id, hostDeviceId)` so the controlled computer resolves them with its own grants.
- *
- * When `enabled` is false, all remote location/share/catalogue reads are gated off so mounted
- * closed popovers emit zero Device Link traffic.
- */
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
@@ -42,26 +26,16 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 
 export interface UsePickerPluginEnginesOptions {
-  /** Whether plugin engines can be selected in this picker (e.g. false for SSH or closed modal). */
   enabled?: boolean;
-  /**
-   * When set, list plugin engines offered by that remote host computer rather than this computer
-   * + all peer computers (e.g. editing a remote computer's settings or spawning on a remote Lead).
-   */
   hostDeviceId?: string | null;
-  /** Currently saved/selected plugin engine device IDs to keep resolved even if offline. */
   rememberedDeviceIds?: readonly (string | null | undefined)[];
 }
 
 export interface PickerPluginEnginesResult {
   engines: readonly PluginEngineChoice[];
-  /** True when at least one engine or remote/shared source is available to browse. */
   hasSources: boolean;
-  /** Ask local/remote plugins to refresh/read catalogues when the picker opens. */
   readCatalogue: () => void;
-  /** Find a matching plugin engine choice by providerId and optional execution deviceId. */
   findEngine: (providerId: string | null | undefined, deviceId?: string | null) => PluginEngineChoice | null;
-  /** Whether the engine list for a target device (null = host computer) has settled. */
   isDeviceSettled?: (deviceId?: string | null) => boolean;
 }
 
@@ -92,8 +66,6 @@ export function usePickerPluginEngines(
     [rememberedKey],
   );
 
-  // Gate both share and controlled-location hooks on `enabled` so closed popovers issue zero
-  // Device Link requests (provider-sharing.md §5.1).
   const {
     pluginEngineDevices: sharedPluginEngineDevices = [],
     nameFor: providerShareDeviceName,

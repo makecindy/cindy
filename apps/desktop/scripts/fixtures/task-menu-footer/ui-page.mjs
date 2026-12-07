@@ -27,7 +27,6 @@ export default {
     const remove = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.delete'), exact: true });
     const pin = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.pin'), exact: true });
     await ui.capture('initial');
-    // Measure before Playwright can scroll an offscreen target into view.
     for (const target of [remove, pin]) {
       const box = await target.boundingBox();
       const bounds = await menu.boundingBox();
@@ -57,7 +56,6 @@ export default {
     const deleteLabel = await ui.t('ccAgent.sidebar.sessionMenu.delete');
     if (!(await menu.isVisible())) await trigger.click();
     await menu.waitFor();
-    // Archive and Delete form the footer; project settings is the task action just above it.
     const items = await menu.getByRole('menuitem').allTextContents();
     assert.equal(items.indexOf(settingsLabel), items.length - 3, `Project settings sits directly above the footer: ${JSON.stringify(items)}`);
     assert.equal(items.at(-1), deleteLabel);

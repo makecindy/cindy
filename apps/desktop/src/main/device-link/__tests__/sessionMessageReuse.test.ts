@@ -31,7 +31,6 @@ describe('list text reused by the actual history wire projection', () => {
     const packed = encodeMessageBodies(request.channel, read.payload.args, page(updated));
     expect(JSON.stringify(packed)).not.toContain(text);
     expect(JSON.stringify(packed).length).toBeLessThan(600);
-    // An intervening newer push cannot replace the body associated with this response.
     cache.receive('host', 'local-db:messages:created', {
       sessionId: 's1',
       message: versionMessageBody(message('newer')),
@@ -53,8 +52,8 @@ describe('list text reused by the actual history wire projection', () => {
     );
     expect(JSON.stringify(changed)).toContain('corrected');
     expect(second.decode(changed)).toMatchObject(page(message('corrected')));
-    expect(second.decode(page())).toEqual(page()); // old Host
-    expect(encodeMessageBodies(request.channel, request.args, page())).toEqual(page()); // old controller
+    expect(second.decode(page())).toEqual(page());
+    expect(encodeMessageBodies(request.channel, request.args, page())).toEqual(page());
   });
 
   it('isolates computers, tasks and logout; keeps a request usable after eviction', () => {

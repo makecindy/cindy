@@ -61,8 +61,6 @@ const mockState = vi.hoisted(() => {
 
 vi.mock('../pi-provider-transport.js', async importOriginal => ({ ...await importOriginal<typeof import('../pi-provider-transport.js')>(), createPiProviderFetch: mockState.createPiProviderFetch, handlePiProviderRequest: mockState.handlePiProviderRequest }));
 
-// Proxy routing does not perform standby-share cloud mutations. Keep this
-// external writer outside the test process rather than booting the whole app.
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: () => { throw new Error('Unexpected standby-share mutation in proxy test'); },
 }));
@@ -96,8 +94,6 @@ vi.mock('../../usageBroadcaster.js', () => ({
   recordXaiRateLimitSnapshot: mockState.recordXaiRateLimitSnapshot,
 }));
 
-// SUT 链(codex-gateway-config → runtime-configs)运行期读端点清单;单测里没有
-// initClientEndpoints,mock 成 fixture 直读(与 XD_GATEWAY_BASE_URL 断言值同源)。
 vi.mock('../../clientEndpointsService.js', async () => {
   const { TEST_CLIENT_ENDPOINTS } = await import('../../../test/vitest/clientEndpointsFixture');
   return {
@@ -105,7 +101,6 @@ vi.mock('../../clientEndpointsService.js', async () => {
   };
 });
 
-// 网关端点运行期来自 model-access 下发(effectiveXdGatewayBaseUrl),mock 成 fixture 值。
 vi.mock('../../model-access/effectiveEndpoint.js', async () => {
   const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
   return { effectiveXdGatewayBaseUrl: () => mockState.gatewayBaseUrl || TEST_XD_GATEWAY_BASE_URL };
@@ -165,8 +160,6 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
   };
 });
 
-// Media-store persistence is covered by oversized-attachment-recovery.test.ts; keep the
-// real request rewrite and replace only where the preserved file is published.
 vi.mock('../oversized-attachment-recovery.js', async () => {
   const { recoverInlineAttachments, controlRequestSize } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
   const createRequestSizeController: typeof import('../oversized-attachment-recovery.js').createRequestSizeController = (_resolveSession, preprocessor, resolveProvider) => mockState.requestSizeControllerFactory?.(_resolveSession, preprocessor, resolveProvider) ?? ({
@@ -190,11 +183,6 @@ vi.mock('@cindy/responses-anthropic-bridge', () => ({
   createResponsesAnthropicHandler: mockState.createResponsesAnthropicHandler,
 }));
 
-// The SUT module graph is loaded once. Each case starts from the production
-// shutdown path (disposeCodexProxy clears session maps, proxy handles and
-// generations) plus the boot-time injections a case may have overridden.
-// Re-importing the whole graph per case instead cost 105s for this file versus
-// ~7s (2026-10-16), and order-shuffled runs confirm cases stay independent.
 async function freshCodexProxyHost(realStripTransforms = false) {
   mockState.realStripTransforms = realStripTransforms;
   mockState.requestSizeControllerFactory = undefined;
@@ -220,17 +208,11 @@ async function freshCodexProxyHost(realStripTransforms = false) {
   return host;
 }
 
-// CI 忙时本文件首次 import SUT 要付 Vitest transform 整个模块图的冷启动钱:Linux 分片
-// 实测超默认 5s,Windows 分片超 15s。满载 Windows shard 2/2 曾在 60s 文件级 hook
-// 上超时(本文件不 import maker-host/index,与产品改动无关)。这笔成本属于环境
-// 冷启动,不属于任何断言 —— 文件级 beforeAll 先把模块图焐热(hook 超时独立计;
-// Windows 给 120s,其它平台仍 60s),之后各用例复用已加载的模块。
 beforeAll(async () => {
   await import('../codex-proxy-host.desktop.js');
 }, process.platform === 'win32' ? 120_000 : 60_000);
 
 
-/** 本地 403 拒绝的 localHandler:执行它并返回写出的状态码与响应体。 */
 async function runLocalRefusal(decision: unknown): Promise<{ status: number; body: { error?: { code?: string } } }> {
   const handler = (decision as { localHandler?: (args: { res: unknown }) => Promise<void> }).localHandler;
   if (typeof handler !== 'function') throw new Error('expected a local refusal handler');
@@ -246,9 +228,6 @@ async function runLocalRefusal(decision: unknown): Promise<{ status: number; bod
 }
 
 describe('standalone Codex web search routing', () => {
-  // #10747: exercise the production router with alpha/search's metadata-only
-  // identity. Existing routing cases use thread-id and cannot detect this fallthrough.
-  // Unit tier: one in-memory fixture, no upstream requests or user credentials.
   it('routes registered metadata threads without crossing providers or overriding explicit identities', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -293,7 +272,6 @@ describe('standalone Codex web search routing', () => {
       const route = host.createModelRoutingTransform();
       for (const [name, headers, expected] of cases) {
         const decision = await route({
-          // A child search can carry the root session id; it must not select a provider.
           id: 'search-thread-a', model, input: [], commands: { search_query: [{ q: 'public query' }] },
         }, { reqId: 1, method: 'POST', url: '/alpha/search', headers });
         expect(decision?.upstreamOverride ?? null, name).toBe(expected);
@@ -329,9 +307,7 @@ describe('withCodexUpstreamRecording', () => {
 
     await wrapped({}, ctxFor('t-xai'));
 
-    // 诊断必须报本次真正打的上游 —— 会话选了 xAI 就不能报 gateway。
     expect(host.getCodexThreadUpstreamOrigin('t-xai')).toBe('https://api.x.ai');
-    // 没记录过的 thread 不借用别人的结论。
     expect(host.getCodexThreadUpstreamOrigin('t-other')).toBe(null);
   });
 
@@ -346,7 +322,6 @@ describe('withCodexUpstreamRecording', () => {
   });
 
   it('records through an async decision and returns it unchanged', async () => {
-    // chat-bridge 分支返回 Promise;包装层必须同样记录,且不改变 decision。
     const host = await freshCodexProxyHost();
     host.resetCodexThreadUpstreamForTest();
     const decision = { upstreamOverride: 'https://custom.provider:8443/v1' };
@@ -363,7 +338,6 @@ describe('withCodexUpstreamRecording', () => {
     const host = await freshCodexProxyHost();
     host.resetCodexThreadUpstreamForTest();
 
-    // localHandler 与其余路由字段互斥,不发生上游转发 → 没有出口可记。
     const local = host.withCodexUpstreamRecording(
       () => ({ localHandler: { handle: async () => undefined } }) as never,
       () => DEFAULT_UPSTREAM,
@@ -371,17 +345,12 @@ describe('withCodexUpstreamRecording', () => {
     await local({}, ctxFor('t-local'));
     expect(host.getCodexThreadUpstreamOrigin('t-local')).toBe(null);
 
-    // 无 thread 的控制面请求(models 轮询)会被 selectedThreadIdFromHeaders 回落成
-    // 字面量 'unknown';那不是 thread,不该进桶。
     const plain = host.withCodexUpstreamRecording(() => null, () => DEFAULT_UPSTREAM);
     await plain({}, ctxFor(undefined));
     expect(host.getCodexThreadUpstreamOrigin('unknown')).toBe(null);
   });
 
   it('records the chat-bridge upstream even though it routes through a localHandler', async () => {
-    // localHandler 不等于「不出网」:chat bridge 的 handler 自己用 outboundFetch 打
-    // route.routing.upstream,照样产生出站路径快照。漏记会让该供应商不可达时诊断
-    // 查不到映射、静默退回通用猜测清单。
     const host = await freshCodexProxyHost();
     host.resetCodexThreadUpstreamForTest();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -472,7 +441,6 @@ describe('withCodexUpstreamRecording', () => {
   });
 
   it('never lets a recording failure affect forwarding', async () => {
-    // 诊断旁路:默认上游取值抛错也不能影响 decision。
     const host = await freshCodexProxyHost();
     host.resetCodexThreadUpstreamForTest();
     const decision = { upstreamOverride: 'https://api.x.ai/v1' };
@@ -505,8 +473,6 @@ describe('codex gateway config', () => {
     }
   });
 
-  // #11024 / #9871:update_plan 在 Codex 里默认关闭,网关/自定义供应商模型拿不到,
-  // 计划面板收不到结构化步骤;由宿主对每一种 spawn 统一开启。
   it('所有认证模式都开启 update_plan', async () => {
     const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
 
@@ -532,10 +498,7 @@ describe('codex gateway config', () => {
 
     const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', 'oauth-bearer');
 
-    // 默认 model_provider 仍是 cindy_gateway(本地压缩安全缺省);OpenAI 身份靠
-    // thread/start|resume 的 modelProvider 显式选入。
     expect(args).toContain('model_provider="cindy_gateway"');
-    // name 必须逐字 "OpenAI" —— codex supports_remote_compaction() 按 name 判定。
     expect(args).toContain('model_providers.cindy_openai.name="OpenAI"');
     expect(args).toContain('model_providers.cindy_openai.base_url="http://127.0.0.1:12345"');
     expect(args).toContain('model_providers.cindy_openai.wire_api="responses"');
@@ -544,7 +507,6 @@ describe('codex gateway config', () => {
     expect(args).toContain('model_providers.cindy_codex.name="OpenAI"');
     expect(args).toContain('model_providers.cindy_codex.requires_openai_auth=true');
     expect(args).toContain('model_providers.cindy_codex.supports_websockets=false');
-    // is_openai + OAuth 命中时 codex 默认 zstd 压缩请求体,loopback proxy 无法解析,必须关。
     expect(args).toContain('features.enable_request_compression=false');
   });
 
@@ -553,8 +515,6 @@ describe('codex gateway config', () => {
 
     for (const mode of ['env-key', 'provider-oauth'] as const) {
       const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode);
-      // 占位仅供引用 cindy_openai 的老 thread 通过原生配置校验、拿到结构化
-      // modelProviderMismatch;不带订阅身份,也绝不发起订阅 WS upgrade。
       expect(args).toContain('model_providers.cindy_openai.name="OpenAI"');
       expect(args).toContain('model_providers.cindy_openai.base_url="http://127.0.0.1:12345"');
       expect(args).toContain('model_providers.cindy_openai.wire_api="responses"');
@@ -670,7 +630,6 @@ describe('createCrossProviderCompactionCompatTransform', () => {
     expect(out.input[4]).toEqual(userMessage);
     expect(JSON.stringify(out.input)).not.toContain('AGENT_ENC');
     expect(JSON.stringify(out.input)).toContain('REASONING_ENC');
-    // transform 不得原地污染 Codex 持有的历史对象。
     expect(agentMessage.content).toHaveLength(2);
   });
 
@@ -830,8 +789,6 @@ describe('decideCodexRoute', () => {
     expect(decideCodexRoute({ model: 'codex/gpt-5.5', authInjection: 'env-key', gatewayKey: 'k' })).toBeNull();
   });
 
-  // Regression: a warm env-key process keeps its spawn key after rotation.
-  // Unit tier: routing must repair only recognized replaced keys, never grant a new credential.
   it.each([
     ['replaced', 'invalid-old', 'invalid-current', true],
     ['current', 'invalid-current', 'invalid-current', false],
@@ -977,9 +934,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     expect(capabilities.passthroughFields).not.toContain('top_logprobs');
   });
 
-  // #7906/#10176: real loopback proxy entry, with only the upstream faked. The old
-  // repeated-call case missed notify's one-call/multiple-output history and Nova's
-  // error dialect. Assert the transmitted results and bounded recovery, not regexes.
   it.each(['calls', 'notify-first', 'notify-last-sse', 'unrelated', 'valid', 'retry-fails'] as const)(
     'recovers duplicate Responses history without losing results or retrying unrelated errors: %s', async mode => {
     const host = await freshCodexProxyHost(true);
@@ -1126,16 +1080,11 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     ['my-custom-ollama', 'http://localhost:8080/v1'],
     ['my-custom-lmstudio', 'http://[::1]:1234/v1'],
   ])('coalesces leading system for loopback chat upstreams: %s / %s (#3531)', async (providerId, upstream) => {
-    // 本地模板运行器(Qwen3 系 Jinja 模板)硬校验 system 在首,消息中段的
-    // system/developer 直接 500;回环上游一律 coalesce,不再限 Qwen3.8 白名单。
     const { chatBridgeSystemMessagePolicyForRoute } = await freshCodexProxyHost();
     expect(chatBridgeSystemMessagePolicyForRoute(providerId, upstream)).toBe('coalesce-leading');
   });
 
   it.each([
-    // 远程供应商保持 preserve 缺省:coalesce 会把 developer 并成 system,对
-    // 原生区分 developer 的云端兼容层是语义变更。127.example.com 是合法公网
-    // 域名,不得按前缀误判为 loopback。
     ['my-custom-remote', 'https://api.example.com/v1'],
     ['my-custom-remote', 'https://127.example.com/v1'],
     ['my-custom-remote', 'not-a-url'],
@@ -1183,7 +1132,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     const { setActiveCatalog } = await import('../active-catalog.js');
     const imageUrl = 'data:image/png;base64,eA==';
     try {
-      // V5 servers cannot send interface bindings; existing image routes must survive negotiation.
       for (const modelRegistry of [BUNDLED_CATALOG.modelRegistry, {
         schemaVersion: 5 as const, updatedAt: BUNDLED_CATALOG.modelRegistry!.updatedAt, models: [],
       }]) {
@@ -1222,7 +1170,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     ['https://api.moonshot.cn/v1', 'kimi-k2.5'],
     ['https://api.kimi.com.evil.example/coding/v1', 'k3.1-pro'],
     ['https://api.deepseek.com/v1', 'kimi-k3.1-pro'],
-    // Kimi Code: non-HTTPS, spoofed subdomain, and models without verified image support stay closed.
     ['http://api.kimi.com/coding/v1', 'k3'],
     ['https://api.kimi.com.evil.example/coding/v1', 'k3'],
     ['https://api.kimi.com/coding/v1', 'kimi-k3'],
@@ -1237,12 +1184,10 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     ['https://api.deepseek.com/v1', 'doubao-seed-2-1-pro-260628'],
     ['https://ark.cn-beijing.volces.com.evil.example/api/v3', 'doubao-seed-2-1-pro-260628'],
     ['http://ark.cn-beijing.volces.com/api/v3', 'doubao-seed-2-1-pro-260628'],
-    // Seed 1.6 之前的版本号不放行(1.6 起才是原生多模态品牌线),锁死版本契约。
     ['https://ark.cn-beijing.volces.com/api/v3', 'doubao-seed-1-5-pro-260101'],
     ['https://ark.cn-beijing.volces.com/api/v3', 'doubao-seed-1-0'],
     ['https://ark.cn-beijing.volces.com/api/v3', 'doubao-seed-pro'],
     ['https://ark.cn-beijing.volces.com/api/v3', 'doubao-1-5-vision-pro'],
-    // Qwen: 非官方域名、非 HTTPS、未确认 model 均不放行。
     ['http://coding.dashscope.aliyuncs.com/v1', 'qwen3.7-plus'],
     ['https://coding.dashscope.aliyuncs.com.evil.example/v1', 'qwen3.7-plus'],
     ['https://example.com/v1', 'qwen3.7-plus'],
@@ -1332,10 +1277,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     setCustomProviders([]);
   });
 
-  // #10024: the local Chat handler bypasses transformRequest. Exercise the real
-  // routing/dispatch entry, not just the gateway transform. Unit tier, fake auth
-  // and transport only. Parallel results separated by an assistant message used
-  // to replace the second real result with an "unrecorded" Chat placeholder.
   it.each([
     { auth: 'oauth', model: 'k3' },
     { auth: 'oauth', model: 'k3[1m]' },
@@ -1422,9 +1363,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
-  // Unit regression: real routing -> native SDK -> outbound JSON. Kimi Code returned
-  // 400 "role 'developer' is not allowed"; existing native dispatch mocks never
-  // exercised that serialization. Minimal input is a reasoning model + instructions.
   it.each<{ model: string; upstream: string; role: string; oauth?: boolean }>([
     ...['k3', 'k3-256k', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
       .map(model => ({ model, upstream: 'https://api.kimi.com/coding/v1', role: 'system' })),
@@ -1705,8 +1643,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     setCustomProviders([]);
   });
 
-  // #10269: Carbon discovery has only an ID, unlike the existing explicit API cases.
-  // #11326, unit: a discovered Responses entry must enter the native bridge with the OAuth defaults enabled.
   it.each([
     ...['individual', 'business', 'enterprise'].flatMap(account => ['anthropic-messages', 'openai-responses', 'openai-completions']
       .map(api => ({ account, api, discovered: false, transparent: false }))),
@@ -1775,7 +1711,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
-  // #14313, unit: selecting an API alone doesn't give an uncatalogued model the SDK's Copilot identity.
   it.each([
     ['gemini-5-carbon', '/chat/completions', 'openai-completions', 'individual'],
     ['claude-opus-6', '/v1/messages', 'anthropic-messages', 'individual'],
@@ -1867,7 +1802,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         },
       ));
 
-      // 不回落 ChatGPT 订阅 / 网关等默认上游,本地明确拒绝。
       expect(decision).not.toHaveProperty('upstreamOverride');
       const refusal = await runLocalRefusal(decision);
       expect(refusal.status).toBe(403);
@@ -2202,8 +2136,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
       const forcedRouteTransform = transforms[4];
       if (!forcedRouteTransform) throw new Error('expected locked Subagent route transform');
       mockState.injectionTransform.mockImplementationOnce((body) => {
-        // 首个 collab_spawn 请求必须先懒登记血缘，同一轮 instructions transform 才能
-        // 读到继承的产品提示词。
         expect(mockState.capturedRegistry?.get('thread-gateway-child')).toBe('PRODUCT_PROMPT');
         return body;
       });
@@ -2397,7 +2329,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         reasoning: { effort: 'low' },
         input: [],
       });
-      // 身份记在整条出站链之后，单跑路由那一步还读不到。
       let observed: unknown = {
         model: 'smart/model-cheap',
         reasoning: { effort: 'low' },
@@ -2412,7 +2343,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         reasoningEffort: 'low',
       });
 
-      // 没盖父档位时，子请求自己没写 effort 也不得被代理填上一个更高的档。
       expect(forcedRouteTransform({
         model: 'smart/model-cheap',
         input: [],
@@ -2512,7 +2442,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         reasoning: { effort: 'xhigh' },
         input: [],
       });
-      // 该模型声明支持 xhigh，整条链收敛后观察值仍是发出去的 xhigh。
       let bare: unknown = { model: 'smart/model-cheap', input: [] };
       for (const transform of transforms) {
         const next = transform(bare, bareCtx);
@@ -2583,8 +2512,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
           'x-codex-parent-thread-id': 'thread-smart-parent-clamp',
         },
       };
-      // 路由步先盖上父任务的 xhigh；模型改写步才按能力收敛成 high。
-      // 卡片读的是链尾记下的身份，必须是真正发出去的 high。
       let current: unknown = {
         model: 'smart/model-limited',
         reasoning: { effort: 'low', summary: 'auto' },
@@ -2665,8 +2592,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         'x-openai-subagent': 'collab_spawn',
         'x-codex-parent-thread-id': 'thread-same-connection',
       };
-      // 父档位 ultra 不在目录声明里，按目标模型能力收敛成最高兼容档 max。
-      // 字面 ultra 不得写回请求。
       expect(forcedRouteTransform({
         model: 'gpt-6.1-sol',
         reasoning: { effort: 'xhigh', summary: 'auto' },
@@ -2676,7 +2601,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         reasoning: { effort: 'max', summary: 'auto' },
         input: [],
       });
-      // A different provider does not get that conversion, so the parent level still stamps.
       expect(forcedRouteTransform({
         model: 'other-model',
         reasoning: { effort: 'low', summary: 'auto' },
@@ -2752,7 +2676,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
           'x-codex-parent-thread-id': 'thread-same-provider-high',
         },
       };
-      // spawn_agent 选了 low，父任务存的是 high。同供应商也要盖上父档位。
       let current: unknown = {
         model: 'gpt-6.1-sol',
         reasoning: { effort: 'low', summary: 'auto' },
@@ -3390,7 +3313,6 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         },
       ));
 
-      // Claude 订阅不在 Codex 的来源里:不建 Anthropic 桥,也不读 Claude.ai token。
       expect(mockState.createResponsesAnthropicHandler).not.toHaveBeenCalled();
       expect(decision).not.toEqual(expect.objectContaining({ localHandler: expect.any(Function) }));
     } finally {
@@ -3484,7 +3406,6 @@ describe('createModelRoutingTransform —— session-less 控制面请求(桶③
     const host = await import('../codex-proxy-host.desktop.js');
     host.setCodexProxyAuthInjection('oauth-bearer');
     const transform = host.createModelRoutingTransform();
-    // GET /models: body=undefined, headers 无 thread-id → 解析不出 session。
     expect(transform(undefined, { reqId: 1, method: 'GET', url: '/models?client_version=0.135.0', headers: {} }))
       .toEqual({ upstreamOverride: CHATGPT });
   });
@@ -3535,8 +3456,6 @@ describe('createModelRoutingTransform —— session-less 控制面请求(桶③
     host.setCodexProxyAuthInjection('oauth-bearer');
     host.setCodexProxyGatewayKeyReader(() => 'gw');
     const transform = host.createModelRoutingTransform();
-    // codex/ 折扣模型 + 无 session: 若被桶③劫持会返回 { upstreamOverride: CHATGPT };
-    // 正确行为是落 ② decideCodexRoute → 换 gateway key。
     expect(transform({ model: 'codex/gpt-5.5', input: [] }, { reqId: 1, method: 'POST', url: '/responses', headers: {} }))
       .toEqual({ headerOverride: { authorization: 'Bearer gw' } });
   });
@@ -3587,8 +3506,6 @@ describe('createModelRoutingTransform —— session-less 控制面请求(桶③
   });
 
   it('provider-oauth spawn + xAI session + 非 xai/ 模型 → 换网关 key 的可用默认路由 (#890 review 第二轮)', async () => {
-    // scope 门放下来的请求在 provider-oauth spawn 下只带占位 env key,直落网关必 401 ——
-    // 必须换真网关 key 兜底(与 cc oauth-spawn 默认换 key 同语义)。
     const host = await import('../codex-proxy-host.desktop.js');
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
     host.registerComposed('session-xai-fallback', 'thread-xai-fallback', 'PRODUCT_PROMPT');
@@ -3602,7 +3519,6 @@ describe('createModelRoutingTransform —— session-less 控制面请求(桶③
       { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': 'thread-xai-fallback' } },
     )).toEqual({ headerOverride: { authorization: 'Bearer gw-key' } });
 
-    // 没网关 key → 保持 null(passthrough,预期 401),不额外兜底。
     host.setCodexProxyGatewayKeyReader(() => null);
     expect(transform(
       { model: 'gpt-5.5', input: [] },
@@ -3667,20 +3583,17 @@ describe('codex proxy host', () => {
     expect(host.getCodexProxyEndpoint()).toBe('http://127.0.0.1:43210');
     expect(mockState.createAnthropicCompatProxy).toHaveBeenCalledWith(
       expect.objectContaining({
-        // upstream 是函数形态(每请求现取,model-access 下发可运行期换 endpoint);
-        // 断言其当前求值 = 网关 base + /v1
         upstream: expect.any(Function),
-        // [armed HTTP recovery strip(WS 错误后落回 HTTP 即激活对应 strip), encrypted activeStrip, image generation activeStrip, provider-aware Guardian reviewer, locked Subagent route, instructions 注入, locked Subagent exec guard, Gateway 原生 web_search, 跨来源压缩块兼容, xAI ModelInput activeStrip, responses item id activeStrip(#4738), responses item id length activeStrip(#4227), DeepSeek V4.1 replay 兼容, exec function adapter, strict gateway history 兼容, xAI ModelInput sanitize, DeepSeek V4 custom tool 兼容, xAI Responses 兼容, XD Gateway Grok 兼容, ByteDance Seed tool 兼容, MiniMax effort 兼容, provider model rewrite, provider 参数归一, routed-model armed HTTP recovery strip, raw reasoning activeStrip, 工具 ID 校正, Responses 重复工具调用清理 activeStrip(#7906), stripNonAnthropicFields, 子代理身份观察]
         transformRequest: [
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
-          expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function), // frozen custom-provider effort
+          expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function),
-          expect.any(Function), // #11278: route-scoped tool audio recovery
-          expect.any(Function), // #11867: final Responses call_id projection
+          expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -3692,10 +3605,8 @@ describe('codex proxy host', () => {
           expect.objectContaining({ id: 'responses_item_id_length' }),
           expect.objectContaining({ id: 'responses_reasoning_content' }),
           expect.objectContaining({ id: 'responses_tool_audio', applyOnUnmatchedRetry: false, allowExtraRules: false }),
-          // #7906: 只去重工具 ID，不许在同一次透明重试里叠洗其它 strip。
           expect.objectContaining({ id: 'duplicate_responses_tool_call', allowExtraRules: false }),
           expect.objectContaining({ id: 'xai_model_input' }),
-          // A Responses gateway that routes Claude to Bedrock rejects hosted search; only that rejection is retried once.
           expect.objectContaining({ id: 'bedrock_unsupported_web_search', applyOnUnmatchedRetry: false, allowExtraRules: false }),
         ]),
       }),
@@ -3719,8 +3630,6 @@ describe('codex proxy host', () => {
     expect(mockState.stripNonAnthropicFields).toHaveBeenCalledWith(body, { url: '/responses' });
   });
 
-  // The shared Desktop/Node Host production assembly must use the approved
-  // 42 MiB HTTP fallback ceiling; scaled ingress behavior lives in proxy tests.
   it('configures the shared Codex HTTP fallback ceiling at 42 MiB', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
@@ -3730,8 +3639,6 @@ describe('codex proxy host', () => {
     expect(mockState.createAnthropicCompatProxy.mock.calls[0][0].maxRequestBodyBytes).toBe(42 * 1024 * 1024);
   });
 
-  // Actual Codex host options + actual size controller/proxy; only the upstream
-  // is local. A 33 MiB text history fits the 42 MiB ingress but must stop at 32.
   it('rejects a text-only Codex history between 32 and 42 MiB before upstream dispatch', async () => {
     const host = await freshCodexProxyHost();
     const realRecovery = await vi.importActual<typeof import('../oversized-attachment-recovery.js')>('../oversized-attachment-recovery.js');
@@ -3763,7 +3670,7 @@ describe('codex proxy host', () => {
       vi.stubEnv('XDT_REQUEST_SIZE_CONTROL_DISABLE', '1');
       const disabled = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
       expect(disabled.status).toBe(200); await disabled.text();
-      expect(upstreamRequests).toBe(1); // Disabled mode retains the production 42 MiB fallback.
+      expect(upstreamRequests).toBe(1);
     } finally {
       vi.unstubAllEnvs();
       await host.disposeCodexProxy(); mockState.requestSizeControllerFactory = undefined;
@@ -3980,7 +3887,6 @@ describe('codex proxy host', () => {
       expect(await unrelated.json()).toEqual(error);
       expect(attempts.slice(4)).toEqual([{ image: true, callId: long }, { image: false, callId: long }]);
 
-      // The terminal status must arrive before the provider finishes a large error.
       const streaming = await post('stream-thread', true);
       expect(streaming.status).toBe(400);
       expect(finishStream).toBeTypeOf('function');
@@ -3998,8 +3904,6 @@ describe('codex proxy host', () => {
     }
   });
 
-  // #7055: ChatGPT closes WebSocket messages over ~16 MiB with 1009. A reconnect resends the
-  // whole image-heavy history, so every retry was rejected until the turn timed out.
   it('fits an oversized WebSocket request under the upstream message limit before forwarding', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
@@ -4019,7 +3923,7 @@ describe('codex proxy host', () => {
       const forwarded: Buffer[] = [];
       outbound.on('data', chunk => forwarded.push(chunk));
       const ended = once(outbound, 'end');
-      outbound.end(Buffer.concat([header, payload])); // zero mask
+      outbound.end(Buffer.concat([header, payload]));
       await ended;
       let message: Buffer = Buffer.alloc(0);
       const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
@@ -4044,7 +3948,6 @@ describe('codex proxy host', () => {
     expect(input[0]).toMatchObject({ type: 'input_text', text: expect.stringContaining('/tmp/preserved.png') });
     expect(input.at(-1)).toEqual(image);
 
-    // Count crossings use the same replay even for frames below the byte limit.
     const tiny = { type: 'input_image', image_url: 'data:image/png;base64,YQ==' };
     const first = await send(Array.from({ length: 51 }, () => tiny));
     const extended = await send(Array.from({ length: 52 }, () => tiny));
@@ -4081,8 +3984,6 @@ describe('codex proxy host', () => {
     );
   });
 
-  // Review 4327641928 / unit: hosted OpenAI OAuth WS must bind live revocation and
-  // per-model checks, while non-OpenAI hosted providers and released grants fall back to HTTP.
   it('gates hosted owner OpenAI WebSockets with live revocation while declining non-OpenAI and revoked bindings', async () => {
     const host = await freshCodexProxyHost();
     const { bindHostedSessionProvider } = await import('../session-provider-store');
@@ -4112,7 +4013,6 @@ describe('codex proxy host', () => {
       binding.release();
       expect(prepared.signal.aborted).toBe(true);
       expect(prepared.authorize?.()).toBe(false);
-      // Revoked hosted owner must stay declined before unregister rather than falling back to local WS.
       expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-thread' } })).toBeNull();
     } finally {
       binding.release();
@@ -4198,8 +4098,6 @@ describe('codex proxy host', () => {
     expect(disconnectWebSocketsForThread).toHaveBeenCalledWith('thread-image');
   });
 
-  // #9645: extend the real loopback recovery path beyond fc_ to saved msg_ tool IDs.
-  // The upstream rejects the original ID; HTTP replay/compact must repair it without touching peers.
   it.each((['shared', 'custom-context', 'control-plane'] as const).flatMap(proxyKind =>
     ['fc', 'msg'].map(prefix => ({ proxyKind, prefix })),
   ))('repairs $prefix IDs after a WebSocket rejection on the $proxyKind proxy, preserving sibling connections', async ({ proxyKind, prefix }) => {
@@ -4270,7 +4168,7 @@ describe('codex proxy host', () => {
       const rejection = once(bad, 'message');
       bad.send(JSON.stringify(legacy));
       const [payload] = await rejection;
-      expect(wsBodies[0]).toEqual(legacy); // WS really bypassed the request transforms.
+      expect(wsBodies[0]).toEqual(legacy);
       expect(httpBodies).toHaveLength(0);
       const closed = once(bad, 'close');
       expect(host.armCodexHttpRecovery({ sessionId: 'session-bad-ids', threadId: 'thread-bad-ids', message: JSON.parse(payload.toString()).error.message })).toBe('tool_item_id');
@@ -4282,7 +4180,6 @@ describe('codex proxy host', () => {
         retry.once('error', reject);
       });
       expect(status).toBe(426);
-      // Native Codex falls back to HTTP after 426. Exercise both ordinary replay and unary compact.
       for (const endpoint of ['/v1/responses', '/v1/responses/compact']) {
         const code = await new Promise<number | undefined>((resolve, reject) => {
           const req = httpRequest(proxyUrl + endpoint, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-bad-ids' } }, res => {
@@ -4294,7 +4191,6 @@ describe('codex proxy host', () => {
       }
       expect(httpBodies).toHaveLength(2);
       for (const body of httpBodies) expect(body.input).toEqual([{ ...legacy.input[0], id: 'ctc_legacy' }, legacy.input[1]]);
-      // Unregister must clear the marker and each owning proxy's successful-WS proof.
       host.unregister('session-bad-ids');
       host.registerComposed('session-bad-ids', 'thread-bad-ids', 'PRODUCT_PROMPT');
       const resumed = await connect('thread-bad-ids');
@@ -4392,7 +4288,6 @@ describe('codex proxy host', () => {
       bad.send(original);
       const [payload] = await rejection;
       expect(wsBodies[0]).toEqual(history);
-      // Codex can close the rejected socket before delivering the error callback.
       const closed = once(bad, 'close'); bad.close(); await closed;
       expect(host.armCodexHttpRecovery({ sessionId: 'session-reasoning', threadId: 'thread-reasoning', message: 'Bad request', additionalDetails: JSON.parse(payload.toString()).error.message })).toBe('responses_reasoning_content');
       const retry = new WebSocket(proxyUrl.replace(/^http/, 'ws') + '/v1/responses', { headers: { 'thread-id': 'thread-reasoning' } });
@@ -4409,12 +4304,11 @@ describe('codex proxy host', () => {
         req.once('error', reject); req.end(original);
       });
       expect(await post()).toBe(200);
-      expect(httpBodies).toHaveLength(1); // WS rejection activates the strip before the first HTTP replay.
+      expect(httpBodies).toHaveLength(1);
       expect(httpBodies[0].input).toEqual(kept);
       expect(await post()).toBe(200);
-      expect(httpBodies).toHaveLength(2); // Subsequent turn pre-cleans without another 400.
+      expect(httpBodies).toHaveLength(2);
       expect(httpBodies[1].input).toEqual(kept);
-      // HTTP-only requests have no WS evidence: retain history until an explicit rejection.
       host.registerComposed('session-http-only', 'thread-http-only', 'PRODUCT_PROMPT');
       expect(await post('thread-http-only')).toBe(200);
       expect(httpBodies).toHaveLength(4);
@@ -4429,7 +4323,7 @@ describe('codex proxy host', () => {
       rejectRawReasoning = false;
       expect(await post()).toBe(200);
       expect(httpBodies).toHaveLength(5);
-      expect(httpBodies[4].input).toEqual(history.input); // Unregister cleared the pre-clean marker.
+      expect(httpBodies[4].input).toEqual(history.input);
     } finally {
       for (const client of clients) { client.on('error', () => {}); client.terminate(); }
       for (const ws of wss.clients) ws.terminate();
@@ -4442,9 +4336,6 @@ describe('codex proxy host', () => {
     }
   });
 
-  // The client keeps codex-auto-review while the parent changes its routed model.
-  // Exercise the real proxy so both retry callbacks and pre-cleaning must agree
-  // on the effective model (unit tier; the old constant alias deleted valid history).
   it('preserves Guardian reasoning after switching its routed model back', async () => {
     const host = await freshCodexProxyHost(true);
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -4499,7 +4390,7 @@ describe('codex proxy host', () => {
       expect(bodies.at(-1)?.input).toEqual(history.input.slice(1));
       const afterRecovery = bodies.length;
       expect(await post()).toBe(200);
-      expect(bodies).toHaveLength(afterRecovery + 1); // No repeated rejection for the same effective model.
+      expect(bodies).toHaveLength(afterRecovery + 1);
       expect(bodies.at(-1)?.input).toEqual(history.input.slice(1));
       host.registerReviewerRouteContext('guardian-reasoning-session', 'guardian-reasoning-parent', 'deepseek/deepseek-v4');
       expect(await post()).toBe(200);
@@ -4516,8 +4407,6 @@ describe('codex proxy host', () => {
     }
   });
 
-  // #9183 / #9220: real host request adaptation followed by actual proxy HTTP
-  // delivery, including its final guard after namespace restoration.
   it.each(['collaboration', 'multi_agent_v1', 'multi_agent_v2'])('marks restored %s collaboration calls after namespace lowering (#9183)', async namespace => {
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
@@ -4543,9 +4432,6 @@ describe('codex proxy host', () => {
       const events = calls.flatMap(item => [
         { type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
       ]).concat([{ type: 'response.completed', response: { output: calls } }] as any);
-      // The next request has the same thread but no conversion. Preserve native
-      // absence, explicit []/encrypted/null/invalid values and unrelated calls;
-      // neither the prior plaintext response nor an HTTP header supplies proof.
       const nativeCalls = names.flatMap(name => [
         { type: 'function_call', namespace, name, arguments: '{"message":"synthetic-opaque"}' },
         ...[[], ['message'], null, 'invalid'].map(encrypted_function_args => ({ type: 'function_call', namespace, name,
@@ -4566,8 +4452,6 @@ describe('codex proxy host', () => {
       let wire = '';
       try {
         delivery = await createAnthropicCompatProxy({ upstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
-          // Exercise adaptation on this HTTP request, sharing its real headers
-          // identity with the final guard. Only the synthetic upstream URL differs.
           transformRequest: config.transformRequest.map((transform: any) => (body: unknown, context: any) =>
             context.headers['x-synthetic-native'] ? null : transform(body, { ...context, upstreamBase: ctx.upstreamBase })),
           transformResponse: config.transformResponse, requestGuard: config.requestGuard });
@@ -4609,7 +4493,7 @@ describe('codex proxy host', () => {
       const guard = config.requestGuard(ctx);
       const request = { model: 'synthetic', tools: [{ type: 'function', name: 'spawn_agent' }] };
       expect(JSON.parse(guard.transformBody(Buffer.from(JSON.stringify(request))).toString())).toMatchObject({ tools: [], tool_choice: 'none' });
-      disabled = false; // A later permissive turn cannot relax this admitted response.
+      disabled = false;
       const stream = guard.response({ 'content-type': 'text/event-stream' });
       const read = (async () => { for await (const chunk of stream) void chunk; })();
       stream.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item: { type: 'function_call', namespace: 'collaboration', name: 'spawn_agent', arguments: '{"message":"task"}' } })}\n\n`);
@@ -4619,8 +4503,6 @@ describe('codex proxy host', () => {
 
   it('repairs null array fields in passthrough Responses SSE before Codex parses them (#4251)', async () => {
     const host = await freshCodexProxyHost();
-    // Minimal reproduction from #4251: a third-party model behind the Responses passthrough
-    // serializes `reasoning.summary` / `message.content` as null, which Codex 0.153 rejects.
     const upstreamEvents = [
       { type: 'response.output_item.added', output_index: 0, item: { id: 'rs_1', type: 'reasoning', status: 'in_progress', summary: null } },
       { type: 'response.output_item.added', output_index: 1, item: { id: 'msg_2', type: 'message', status: 'in_progress', role: 'assistant', content: null } },
@@ -4668,19 +4550,16 @@ describe('codex proxy host', () => {
           type: string; item?: Record<string, unknown>; response?: { output: Array<Record<string, unknown>> };
         });
 
-      // Plain passthrough: only the repair stage is active.
       const plain = parse(await post({ model: 'gpt-6', stream: true, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] }));
       expect(plain.map(event => event.type)).toEqual(upstreamEvents.map(event => event.type));
       expect(plain[0]?.item).toEqual({ id: 'rs_1', type: 'reasoning', status: 'in_progress', summary: [] });
       expect(plain[1]?.item).toEqual({ id: 'msg_2', type: 'message', status: 'in_progress', role: 'assistant', content: [] });
-      expect(plain[3]?.item).toEqual(upstreamEvents[3]!.item); // function_call passes through untouched
+      expect(plain[3]?.item).toEqual(upstreamEvents[3]!.item);
       expect(plain[6]?.response?.output).toEqual([
         { id: 'rs_1', type: 'reasoning', summary: [] },
         { id: 'msg_2', type: 'message', role: 'assistant', content: [] },
       ]);
 
-      // Wiring: the proxy-level transformResponse only wraps plain SSE bodies. Chaining with the
-      // exec custom-tool adapter is covered by the responses-chat-bridge unit tests.
       const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]![0] as {
         transformResponse: (ctx: Record<string, unknown>) => unknown;
       };
@@ -4710,7 +4589,6 @@ describe('codex proxy host', () => {
     ["Invalid 'input[2].call_id': 'fc_old'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[2].id': 'fc_old'. Expected an ID that begins with 'msg'.", null],
     ["Invalid 'input[2].id': 'unknown_old'. Expected an ID that begins with 'ctc'.", null],
-    // issue #4023: legacy call_ item ids are rewritten to whichever dialect the target asks for.
     ["Invalid 'input[5].id': 'call_00_nRi4LX3KqCkex4kDJqBo0978'. Expected an ID that begins with 'ctc'.", 'tool_item_id'],
     [JSON.stringify({ error: { message: "Invalid \"input[5].id\": \"call_fn\". Expected an ID that begins with \"fc\"." } }), 'tool_item_id'],
     ["Invalid 'input[5].call_id': 'call_fn'. Expected an ID that begins with 'ctc'.", null],
@@ -4727,8 +4605,6 @@ describe('codex proxy host', () => {
   });
 
   it('keeps the parent websocket while observing every subagent over HTTP', async () => {
-    // cindy_openai 保持父线程 WS 能力；collab_spawn child upgrade 一律回 null
-    //（426 → Codex 按子会话降到 HTTP），这样 proxy 才能按请求模型路由并记录真实身份。
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
@@ -4775,23 +4651,17 @@ describe('codex proxy host', () => {
       expect(proxyOpts.resolveWebSocketUpstream(ctxForThread('thread-ws-parent'))).toBe(
         'https://chatgpt.com/backend-api/codex',
       );
-      // 经血缘继承了 route 快照的已登记子线程拒绝 WS。
       host.registerChildThread('thread-ws-parent', 'thread-ws-child');
       expect(proxyOpts.resolveWebSocketUpstream(ctxForCodex145ChildPrewarm(
         'thread-ws-child',
         'session-ws-child',
         'thread-ws-parent',
       ))).toBeNull();
-      // 0.145.0 child startup prewarm 可能早于 thread/started；完整握手 metadata
-      // 通过显式 parent header 命中路由快照，null 由 proxy 映射为 426。
       expect(proxyOpts.resolveWebSocketUpstream(ctxForCodex145ChildPrewarm(
         'thread-ws-child-2',
         'session-ws-child-2',
         'thread-ws-parent',
       ))).toBeNull();
-      // Codex's HTTP fallback may only carry the child thread id. The WS
-      // handshake must have bound the child route before returning 426, or this
-      // request falls through as a normal ChatGPT OAuth request.
       await expect(Promise.resolve(host.createModelRoutingTransform()(
         { model: 'gpt-5.6-sol', input: [] },
         {
@@ -4803,7 +4673,6 @@ describe('codex proxy host', () => {
       ))).resolves.toEqual({
         headerOverride: { authorization: 'Bearer gateway-subagent-key' },
       });
-      // 即使没有额外路由，仍需从 HTTP 请求观察 Codex 原生实际选择的 Sol/Terra。
       expect(proxyOpts.resolveWebSocketUpstream(ctxForCodex145ChildPrewarm(
         'thread-openai-child',
         'session-openai-child',
@@ -4892,10 +4761,6 @@ describe('codex proxy host', () => {
   });
 
   it('arms recovery for a thread whose scoped socket codex already closed', async () => {
-    // #4773: Codex closes the thread WS itself on the upstream 400, so by the time
-    // maker-core arms recovery there is nothing left to disconnect. The proven
-    // thread handshake says the next upgrade will carry the same thread header,
-    // which is all the 426 decline needs.
     const host = await freshCodexProxyHost();
     const disconnectWebSocketsForThread = vi.fn(() => 0);
     const hasProvenWebSocketForThread = vi.fn((threadId: string) => threadId === 'thread-closed');
@@ -4926,12 +4791,9 @@ describe('codex proxy host', () => {
     })).toBe('encrypted_content');
     expect(disconnectWebSocketsForThread).toHaveBeenCalledWith('thread-closed');
     expect(hasProvenWebSocketForThread).toHaveBeenCalledWith('thread-closed');
-    // Next upgrade for that thread is declined; the transport falls back to HTTP.
     expect(upgrade('thread-closed')).toBeNull();
-    // Other threads keep their native websocket.
     expect(upgrade('thread-elsewhere')).toBe('https://chatgpt.com/backend-api/codex');
 
-    // A thread that never proved a scoped handshake still keeps native behaviour.
     expect(host.armCodexHttpRecovery({
       sessionId: 'session-anon',
       threadId: 'thread-anon',
@@ -4939,7 +4801,6 @@ describe('codex proxy host', () => {
     })).toBeNull();
     expect(upgrade('thread-anon')).toBe('https://chatgpt.com/backend-api/codex');
 
-    // Closing the session drops the pending recovery with the thread registration.
     host.unregister('session-closed');
     expect(upgrade('thread-closed')).toBe('https://chatgpt.com/backend-api/codex');
   });
@@ -5102,7 +4963,6 @@ describe('codex proxy host', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
     const catalog = structuredClone(BUNDLED_CATALOG);
     const oauth = structuredClone(catalog.providers.find(p => p.id === 'xai')!);
-    // Exercise explicit legacy rows; the bundled v4 registry otherwise projects over them.
     delete catalog.modelRegistry;
     oauth.id = 'oauth-fixture';
     if (destination === 'oauth-fixture') catalog.providers.unshift(oauth);
@@ -5122,7 +4982,6 @@ describe('codex proxy host', () => {
       await host.ensureCodexProxyReady();
       const original = { model: modelId, input: [], reasoning: { effort: 'max', summary: 'auto' } };
       for (const efforts of [['high'], [], null, ['high', 'max']] as const) {
-        // An implicit OAuth provider must advertise membership to be selected at all.
         if (efforts === null && destination === 'oauth-fixture') continue;
         target.efforts = [...(efforts ?? [])];
         catalog.providers.find(p => p.id === destination)!.models.codex = efforts === null ? [] : [target];
@@ -5183,7 +5042,6 @@ describe('codex proxy host', () => {
     setSessionProvider('session-openai-review', 'openai');
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    // armed HTTP recovery strip, active strips ×2, then provider-aware Guardian rewrite。
     const reviewerTransform = transforms[3];
     if (!reviewerTransform) throw new Error('expected Guardian reviewer transform');
     const body = { model: 'codex-auto-review', input: [{ role: 'user', content: 'review' }] };
@@ -5354,9 +5212,6 @@ describe('codex proxy host', () => {
     expect(secondDispose).toHaveBeenCalledOnce();
   });
 
-  // Unit regression for review 4326867248: a headerless custom request must use
-  // its proxy's guest binding. Existing proxy tests had no simultaneous members;
-  // one restricted member must not deny an unrestricted member or lend its identity.
   it('binds headerless custom requests to the scoped guest and checks live model grants', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -5505,8 +5360,6 @@ describe('codex proxy host', () => {
 
     const routingTransform = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.routingTransform;
     if (!routingTransform) throw new Error('expected routing transform');
-    // The proxy chooses the route from the raw JSON before running request
-    // transforms; routing must therefore resolve the same parent-aware model.
     await expect(Promise.resolve(routingTransform(rawGuardianBody, ctx))).resolves.toEqual({
       upstreamOverride: 'https://api.x.ai/v1',
       headerOverride: { authorization: 'Bearer xai-review-token', 'accept-encoding': 'identity' },
@@ -5836,7 +5689,6 @@ describe('codex proxy host', () => {
       ],
     });
 
-    // 未显式选择来源的 codex/ 模型仍由默认路由送往 Gateway。
     clearSessionProvider('session-gateway-search');
     current = { model: 'codex/gpt-5.6-sol' };
     for (const transform of transforms) {
@@ -5931,8 +5783,6 @@ describe('codex proxy host', () => {
       url: 'http://127.0.0.1:43210',
       dispose: vi.fn(async () => undefined),
     });
-    // 显式选 XD 来源（用户在模型选择器里选 codex/gpt-5.6-sol 的实际形态）。
-    // 目录必须声明该模型，provider 解析才能命中 xd。
     const catalog = structuredClone(BUNDLED_CATALOG);
     const xd = catalog.providers.find((provider) => provider.id === 'xd');
     if (!xd) throw new Error('expected bundled XD provider');
@@ -5953,11 +5803,8 @@ describe('codex proxy host', () => {
         const next = transform(current, ctx);
         if (next !== null && next !== undefined) current = next;
       }
-      // 前缀是网关折扣档标识：wire 上剥掉会把 budget 档静默改道到标准档
-      // openai/gpt-5.6-sol（价格数倍）。回归：#2834 曾借 modelIdRewrite 剥掉它。
       expect(current).toMatchObject({ model: 'codex/gpt-5.6-sol' });
 
-      // 路由同源回归：该请求仍应按网关折扣模型换 gateway key，而不是 override 到 ChatGPT。
       host.setCodexProxyAuthInjection('oauth-bearer');
       host.setCodexProxyGatewayKeyReader(() => 'gw-key');
       const routing = await Promise.resolve(host.createModelRoutingTransform()(
@@ -6021,7 +5868,6 @@ describe('codex proxy host', () => {
         const next = transform(current, ctx);
         if (next !== null && next !== undefined) current = next;
       }
-      // 子线程先继承父模型创建；首个请求必须强制切到锁定模型与 effort。
       expect(current).toEqual({
         model: 'codex/gpt-5.6-sol',
         reasoning: { effort: 'max' },
@@ -6116,8 +5962,6 @@ describe('codex proxy host', () => {
       codex: { baseUrl: 'https://api.xiaomimimo.com/v1', wireProtocol: 'openai-chat', supportsImageGeneration: true,
         models: [{ id: 'mimo-v2.6-pro', name: 'MiMo Pro' }] },
     } });
-    // Runtime config remains Chat, but the active catalog selects the native Responses
-    // interface (the safe provider projection observed in the failing local session).
     provider.models.codex![0] = { ...provider.models.codex![0]!, api: 'openai-responses',
       route: { baseUrl: 'https://api.xiaomimimo.com/v1', wireProtocol: 'openai-responses' } };
     setCustomProviders([provider]);
@@ -6238,16 +6082,12 @@ describe('codex proxy host', () => {
       reasoning: { effort: 'high', summary: 'auto' },
       tools: [
         { type: 'function', name: 'read_file' },
-        // Namespace tools now survive through OpenCodex's reversible flattening.
         { type: 'function', name: 'multi_agent_v1__close_agent' },
         { type: 'web_search', filters: { allowed_domains: ['docs.x.ai'] }, enable_image_search: true, user_location: { type: 'approximate', country: 'US' } },
-        // Codex 不知道 xAI 还有 x_search;由 host 恒定补在末尾,Grok 才有 X 的实时视野。
         { type: 'x_search' },
       ],
       input: [
         { type: 'message', role: 'system', content: 'BASE_PROMPT\n\nPRODUCT_PROMPT' },
-        // summary 恒定补齐(缺省 []):xAI 要求回放的 reasoning 始终带 summary,
-        // 与 anthropic-responses-bridge 的回放形状同口径。
         { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'gAAA' },
         {
           type: 'function_call',
@@ -6312,7 +6152,6 @@ describe('codex proxy host', () => {
         if (next !== null && next !== undefined) current = next;
       }
       if (expectedPrice) {
-        // Discovery changes after dispatch must not change the accepted execution price.
         const { setXaiDiscoveredModels } = await import('../active-catalog.js');
         setXaiDiscoveredModels(null);
         const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
@@ -6449,7 +6288,6 @@ describe('codex proxy host', () => {
         expect(resolveObserved({ threadId: 'codex-non-xai-thread', inputTokens: 40, outputTokens: 12, cacheReadTokens: 15 }))
           .toEqual({ model: 'gpt-5.4-codex' });
 
-        // WebSocket OpenAI subscription inbound response.completed frame must also confirm model.
         const wsTransform = options.webSocketTransforms({
           url: '/backend-api/codex/responses',
           headers: { 'thread-id': 'codex-non-xai-thread' },
@@ -6489,7 +6327,6 @@ describe('codex proxy host', () => {
       const host = await freshCodexProxyHost();
       const { buildUserProvider } = await import('@cindy/model-providers');
       const { setCustomProviders } = await import('../active-catalog.js');
-      // 目录里独立账号 provider 的 id 不是字面量 'xai',仅 auth.native 标记为 xAI 系。
       setCustomProviders([buildUserProvider({
         id: 'grok-second',
         name: 'Second Grok',
@@ -6521,11 +6358,9 @@ describe('codex proxy host', () => {
         }
         clearSessionProvider('session-xai-account');
         const out = current as Record<string, unknown>;
-        // 与 first-party 'xai' 会话同口径:补上 x_search,tool_choice 才有工具可选。
         expect(out.tools).toEqual([{ type: 'x_search' }]);
         expect(out.tool_choice).toBe('auto');
         expect(out.instructions).toBeUndefined();
-        // reasoning 能力按该账号目录(由 xai 根装配)解析:通用 Grok 保留 reasoning。
         expect(out.reasoning).toEqual({ effort: 'high', summary: 'auto' });
       } finally {
         setCustomProviders([]);
@@ -6537,18 +6372,12 @@ describe('codex proxy host', () => {
       const model = (id: string, efforts: string[]) => ({ id, name: id, efforts, defaultEffort: efforts[0] ?? 'medium' });
       const providers = [
         { id: 'xai', models: { codex: [model('xai/grok-4.5', ['low', 'medium', 'high']), model('xai/grok-code-fast', [])] } },
-        // 账号级发现快照落后:只含 grok-4.7,没有会话正在用的 grok-4.5。
         { id: 'grok-third', models: { codex: [model('xai/grok-4.7', ['low', 'medium', 'high', 'xhigh'])] } },
       ] as never;
-      // 账号命中自己的模型时不回退。
       expect(resolveXaiCodexCatalogModel(providers, 'grok-third', 'xai/grok-4.7')?.efforts).toHaveLength(4);
-      // 账号 provider 存在但该模型未命中 → 回退 first-party xai 的同名模型(保留 reasoning)。
       expect(resolveXaiCodexCatalogModel(providers, 'grok-third', 'xai/grok-4.5')?.efforts).toHaveLength(3);
-      // 编码系模型即使回退也仍是 0 档位,不会被误放行。
       expect(resolveXaiCodexCatalogModel(providers, 'grok-third', 'xai/grok-code-fast')?.efforts).toHaveLength(0);
-      // 两边都没有 → undefined(调用方按不支持 reasoning 处理)。
       expect(resolveXaiCodexCatalogModel(providers, 'grok-third', 'xai/grok-unknown')).toBeUndefined();
-      // first-party xai 自身不重复回退。
       expect(resolveXaiCodexCatalogModel(providers, 'xai', 'xai/grok-4.7')).toBeUndefined();
     });
 
@@ -6572,18 +6401,10 @@ describe('codex proxy host', () => {
 
       expect(out.tools).toEqual([{ type: 'x_search' }]);
       expect(out.tool_choice).toBe('none');
-      // x_search will be re-injected on this path, so preserve the serial
-      // tool-call setting to keep the injected search serial.
       expect(out.parallel_tool_calls).toBe(false);
     });
 
     it('全量过滤后,对象形态的强制 tool_choice 收敛为 none(不删除、不放宽)', async () => {
-      // Every declared tool is unsupported and filtered, while an object-form
-      // forced choice still references one of them. The empty-tools branch
-      // must collapse the now-dangling forced choice to 'none' (x_search is
-      // re-injected afterwards) rather than deleting it — a missing choice
-      // would let Grok auto-call the injected search and widen the caller's
-      // authorization (PR #2444 Codex P1).
       const out = (await runXaiTransforms('forced-choice-after-full-filter', {
         model: 'xai/grok-4.5',
         tools: [{ type: 'namespace', name: 'multi_agent_v1', tools: [] }],
@@ -6596,11 +6417,6 @@ describe('codex proxy host', () => {
     });
 
     it('全量过滤后保留 tool_choice:auto(不收敛为 none),让重新注入的 x_search 可被自动选择', async () => {
-      // 'auto' is a generic "choose any available tool" — it does not reference
-      // a specific (now-filtered) tool. Collapsing it to 'none' would
-      // wrongly prevent Grok from auto-calling the re-injected x_search.
-      // Distinguish it from forced choices that DO reference removed tools
-      // (PR #2444 Codex P2).
       const out = (await runXaiTransforms('auto-after-full-filter', {
         model: 'xai/grok-4.5',
         tools: [{ type: 'namespace', name: 'multi_agent_v1', tools: [] }],
@@ -6621,8 +6437,6 @@ describe('codex proxy host', () => {
         input: [{ role: 'user', content: 'hi' }],
       })) as Record<string, unknown>;
 
-      // cache-only prohibition means x_search must NOT be re-injected, and
-      // without re-injected tools the control fields must be cleaned.
       expect(out).not.toHaveProperty('tools');
       expect(out).not.toHaveProperty('tool_choice');
       expect(out).not.toHaveProperty('parallel_tool_calls');
@@ -6639,8 +6453,6 @@ describe('codex proxy host', () => {
     });
 
     it('tool_choice:required + 唯一 function tool → 收窄成指名该 function,x_search 仍照常声明', async () => {
-      // required 作用于整个 tools 数组,附加 x_search 后模型可能用搜索顶替被强制的 function
-      // call。与 bridge 侧同口径:收窄 tool_choice,不摘工具声明(摘了会让前缀中途变动)。
       const out = (await runXaiTransforms('forced-single', {
         model: 'xai/grok-4.5',
         tools: [{ type: 'function', name: 'read_file' }],
@@ -6693,9 +6505,6 @@ describe('codex proxy host', () => {
         input: [{ role: 'user', content: 'hi' }],
       }) as Record<string, unknown>;
 
-      // The forced namespace choice references a removed tool. Fail closed to
-      // 'none' even though x_search gets re-injected and exec_command survives —
-      // widening to 'auto' would let Grok call tools the caller never selected.
       expect(out.tools).toEqual([
         { type: 'function', name: 'exec_command' },
         { type: 'x_search' },
@@ -6717,10 +6526,6 @@ describe('codex proxy host', () => {
     );
   });
 
-  // codex 的结构体会把自己没用上的 Option 字段一并序列化(实测 `content: null`),
-  // 那是 xAI 从没发过的键;带着它回放,上游判定「blob 被改过」→ 整轮 400
-  // "Could not decode the compaction blob. Ensure it is unmodified from the compact response."
-  // (2026-08-02 实测:新会话里首个把 reasoning 回放进 input[] 的请求必挂,重试同样挂。)
   describe('xAI 加密 reasoning 回放形状', () => {
     async function runXaiReasoningTransforms(
       suffix: string,
@@ -6763,7 +6568,6 @@ describe('codex proxy host', () => {
             type: 'reasoning',
             id: 'rs_keep_me',
             summary: [{ type: 'summary_text', text: 'thinking' }],
-            // codex 实际发出来的形态:自己没用上的 Option 字段照样序列化。
             content: null,
             internal_chat_message_metadata_passthrough: { turn_id: 't1' },
             encrypted_content: 'BLOB-KEEP',
@@ -6773,14 +6577,11 @@ describe('codex proxy host', () => {
 
       const reasoning = reasoningItemFrom(out.input as unknown[]);
       expect(Object.keys(reasoning).sort()).toEqual(['encrypted_content', 'id', 'summary', 'type']);
-      // blob 必须逐字不动 —— 改一个字节上游就解不开。
       expect(reasoning.encrypted_content).toBe('BLOB-KEEP');
       expect(reasoning.summary).toEqual([{ type: 'summary_text', text: 'thinking' }]);
       expect(reasoning.id).toBe('rs_keep_me');
     });
 
-    // 键名都在允许列表里、但 id 的值是空串:只数键名会判定「没变」,把原对象原样
-    // 发出去 —— 等于算出了规范形状又扔掉。
     it('id 是空串时也要真的剥掉，而不是当作“没变”原样透传', async () => {
       const out = await runXaiReasoningTransforms('empty-id', {
         model: 'xai/grok-4.5',
@@ -6804,9 +6605,6 @@ describe('codex proxy host', () => {
     });
   });
 
-  // OpenAI/Codex collab 历史里的 agent_message 不是 xAI ModelInput 变体；跨源 resume
-  // 到 grok 时原样转发 → 422 "data did not match any variant of untagged enum ModelInput"。
-  // (2026-08-03 实测: gpt-5.6-sol collab 会话切 xai/grok-4.5 必挂;新建 grok 会话正常。)
   describe('xAI collab agent_message 跨源回放', () => {
     async function runXaiInputTransforms(
       suffix: string,
@@ -6871,7 +6669,6 @@ describe('codex proxy host', () => {
           },
         ],
       });
-      // 不得残留 collab 专有键或 OpenAI 密文 part。
       expect(JSON.stringify(input[1])).not.toContain('agent_message');
       expect(JSON.stringify(input[1])).not.toContain('encrypted_content');
       expect(JSON.stringify(input[1])).not.toContain('gAAAAA-openai-collab-blob');
@@ -6893,8 +6690,6 @@ describe('codex proxy host', () => {
     });
   });
 
-  // #9469: exercise the host's full transform chain, including the custom-tool
-  // adapter before ModelInput cleanup; earlier history fixtures contained no images.
   it('sanitizes ModelInput for gateway grok and preserves Codex tool images', async () => {
     const host = await freshCodexProxyHost();
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -7148,7 +6943,6 @@ describe('codex proxy host', () => {
       input: [
         { type: 'custom_tool_call', id: 'fc_legacy', name: 'exec', call_id: 'call_legacy', input: 'text(1)' },
         { type: 'custom_tool_call_output', id: 'ctco_result', call_id: 'call_legacy', output: '1' },
-        // #11371 P2: native-custom compact must not expand a valid 64-char msg_ result to 65.
         { type: 'custom_tool_call', id: `msg_${'x'.repeat(60)}`, name: 'exec', call_id: 'call_large', input: 'text(2)' },
         { type: 'custom_tool_call_output', id: `msg_${'x'.repeat(60)}`, call_id: 'call_large', output: '2' },
       ],
@@ -7167,8 +6961,6 @@ describe('codex proxy host', () => {
     expect(config.transformResponse({ reqId: 8001, responseHeaders: { 'content-type': 'application/json' } })).toBeNull();
   });
 
-  // Regression: a model-level Responses override must select the same adapter as
-  // a Responses runtime default; otherwise Kimi rejects the native exec tool.
   it.each(['openai-responses', 'openai-chat'] as const)('round-trips exec with a %s runtime default and an effective Responses model', async (wireProtocol) => {
     const host = await freshCodexProxyHost();
     const received: Array<{ path: string; body: Record<string, unknown> }> = [];
@@ -7252,8 +7044,6 @@ describe('codex proxy host', () => {
         ],
         tool_choice: { type: 'function', name: 'exec' },
         input: [
-          // `ctc_1` becomes `fc_1`: a Responses upstream validates an item's id prefix against
-          // its type, so flipping the dialect without flipping the prefix is rejected with 400.
           expect.objectContaining({
             type: 'function_call', id: 'fc_1', status: 'completed', name: 'exec',
             arguments: '{"input":"text(\\"old\\")"}',
@@ -7298,8 +7088,6 @@ describe('codex proxy host', () => {
         call_id: 'call_exec',
         input: 'text("local")',
       });
-      // Capture actual serialized HTTP bytes through the production proxy,
-      // including a resumed tool result and the upstream's following answer.
       const actualProxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
       const proxy = await actualProxy.createAnthropicCompatProxy(mockState.createAnthropicCompatProxy.mock.calls[0]![0]);
       try {
@@ -7692,8 +7480,6 @@ describe('codex proxy host', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
     const model = 'deepseek/deepseek-v4.1-flash';
     const readKey = vi.fn(() => 'synthetic-gateway-key');
-    // A model's perAgent display metadata does not change the provider's wire.
-    // Install an actual Chat route to exercise the protocol boundary.
     setActiveCatalog({
       ...BUNDLED_CATALOG,
       providers: BUNDLED_CATALOG.providers.map(provider => provider.id !== 'xd' ? provider : {
@@ -7752,8 +7538,6 @@ describe('codex proxy host', () => {
     ['x-ai-grok/grok-4.7', 'text/event-stream'],
     ['deepseek/deepseek-v4.1-flash', 'application/json'],
     ['deepseek/deepseek-v4.1-flash', 'text/event-stream'],
-  // #10085, unit: exercise the configured production route with a bare tool competing
-  // for the namespace's wire name; the previous non-colliding case could not catch 400s.
   ])('round-trips XD Gateway colliding namespace tools for %s (%s)', async (model, contentType) => {
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
@@ -8056,9 +7840,6 @@ describe('codex proxy host', () => {
           { type: 'function', name: 'exec_command' },
           { type: 'web_search' },
         ],
-        // The forced namespace choice references a removed tool; fail closed to
-        // 'none' rather than widening to 'auto' (which would let Grok call the
-        // surviving exec_command/web_search the caller never selected).
         tool_choice: 'none',
         parallel_tool_calls: false,
       });
@@ -8069,11 +7850,6 @@ describe('codex proxy host', () => {
   });
 
   it('still sanitizes implicit-session Grok namespace tools while the gateway catalog is non-authoritative', async () => {
-    // A pending/failed /models fetch leaves xdGatewayModelsAuthoritative=false
-    // with an empty list. The empty list must NOT be used as negative evidence
-    // for an implicit session (no explicit provider): the env-key default route
-    // still sends it to XD, so leaving namespace tools untouched would re-trigger
-    // the schema 400 (PR #2444 Codex P1).
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels, markXdGatewayModelAccessUnknown } = await import('../active-catalog.js');
     const { clearSessionProvider } = await import('../session-provider-store.js');
@@ -8117,12 +7893,6 @@ describe('codex proxy host', () => {
   });
 
   it('sanitizes out-of-scope x-ai/grok tools even when the session belongs to a non-xd provider', async () => {
-    // A provider-oauth xAI session that sends an `x-ai/grok*` request falls
-    // through the xAI scope gate (xAI modelPrefixes cover `xai/`, not the
-    // gateway's `x-ai/` namespace) and is routed back to the XD Gateway by
-    // gatewayDefaultRouteDecision. The compat transform must still clean the
-    // namespace tools; returning early just because providerId === 'xai' left
-    // them untouched and re-triggered the Grok schema 400 (PR #2444 Codex P2).
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -8165,13 +7935,6 @@ describe('codex proxy host', () => {
   });
 
   it('cleans Grok namespace tools for a built-in openai session under env-key (passthrough to XD)', async () => {
-    // Under env-key auth injection, a built-in session provider (e.g. the
-    // default `openai` catalog entry with universal routing) is NOT adopted by
-    // the router; an x-ai/grok* request passes through to the default XD
-    // Gateway. The compat transform must still clean namespace tools even
-    // though providerRoutingServesWireModel returns true for the universal
-    // openai routing — trusting it would leave the tools untouched and
-    // re-trigger the Grok schema 400 (PR #2444 Codex P2).
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -8251,9 +8014,6 @@ describe('codex proxy host', () => {
       expect(current).toEqual({
         model: 'x-ai/grok-4.5',
         tools: [{ type: 'function', name: 'exec_command' }],
-        // The forced web_search choice was dropped (cache-only prohibition);
-        // collapsing to 'none' keeps exec_command uncallable instead of
-        // silently widening the request to auto-selected tool calls.
         tool_choice: 'none',
         parallel_tool_calls: true,
       });
@@ -8356,9 +8116,6 @@ describe('codex proxy host', () => {
   });
 
   it('sanitizes XD Gateway Grok namespace tools when parent session is on a different provider', async () => {
-    // A subagent can be frozen to x-ai/grok via the catalog even though its
-    // parent session belongs to the default ChatGPT provider. The routing
-    // transform claims this request for xd; the compat transform must match.
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     const { clearSessionProvider } = await import('../session-provider-store.js');
@@ -8368,8 +8125,6 @@ describe('codex proxy host', () => {
       dispose: vi.fn(async () => undefined),
     });
     await host.ensureCodexProxyReady();
-    // Deliberately do NOT set session provider to xd — simulate parent on
-    // default provider while subagent targets Grok.
     host.registerComposed('session-default', 'thread-default', 'PRODUCT_PROMPT');
 
     try {
@@ -8392,8 +8147,6 @@ describe('codex proxy host', () => {
         if (next !== null && next !== undefined) current = next;
       }
 
-      // namespace tool must be stripped even though session provider is not xd,
-      // because the xd catalog claims this wire model.
       expect(current).toMatchObject({
         tools: [{ type: 'function', name: 'read_file' }],
       });
@@ -8404,12 +8157,6 @@ describe('codex proxy host', () => {
   });
 
   it('still cleans XD Gateway Grok tools on an implicit session even when a non-xd provider lists the same id', async () => {
-    // Regression: when providerId is null (implicit session) and a custom
-    // provider also declares x-ai/grok-* in its catalog, the old nonXdHandoff
-    // check skipped cleanup — but merely listing the id does not route THIS
-    // request there (an explicit selection would set a non-null providerId).
-    // The implicit default/env-key route still lands on the xd gateway, so the
-    // namespace tools must be stripped.
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
     const { setCustomProviders, setXdGatewayModels } = await import('../active-catalog.js');
@@ -9086,9 +8833,6 @@ describe('codex proxy host', () => {
 
     expect(current).toEqual({
       model: 'grok-future',
-      // reasoning 对未知模型保守剥掉(目录查不到能力),但 x_search 反过来按黑名单放行:
-      // 只排除 grok-code / grok-build,未知的新 Grok 通用模型默认当作能搜 X —— 否则每出一个
-      // 新模型都要等目录更新才恢复搜 X,而搜 X 正是选 Grok 的主要理由。
       tools: [{ type: 'x_search' }],
       input: [
         { type: 'message', role: 'system', content: 'BASE_PROMPT\n\nPRODUCT_PROMPT' },
@@ -9148,8 +8892,6 @@ describe('codex proxy host', () => {
   });
 
   it('leaves non-xai/ bodies untouched in explicit xAI sessions (transform 与路由 scope 门同源, #890 review)', async () => {
-    // xai 会话里非 xai/ 前缀的请求会被路由 scope 门放回默认上游(ChatGPT/网关),
-    // xAI 兼容改写(挪 instructions / 剥 reasoning)必须同步跳过,否则默认上游收到被改坏的 body。
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     setXdGatewayModels([{ id: 'gpt-5.5', name: 'Fixture', agents: ['codex'], efforts: ['high'] }]);
@@ -9180,7 +8922,6 @@ describe('codex proxy host', () => {
       if (next !== null && next !== undefined) current = next;
     }
 
-    // instructions 未被挪进 input、reasoning 未被剥、model 未被 rewrite。
     expect(current).toEqual(original);
     clearSessionProvider('session-xai-foreign');
     setXdGatewayModels([]);
@@ -9249,7 +8990,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(33); // Includes the dump and final call_id projection.
+    expect(transforms).toHaveLength(33);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
@@ -9276,8 +9017,6 @@ describe('codex proxy host', () => {
     });
   });
 
-  // Routing and response observation must identify the same rejected pre-turn request.
-  // A later sample on the root or a manual/child compaction cannot authorize handoff.
   it('attributes a downshift denial only to the latest rejected root request', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn() });
@@ -9305,7 +9044,7 @@ describe('codex proxy host', () => {
     expect(host.getRejectedCodexDownshiftModel('session', 'child', 'turn')).toBeUndefined();
     expect(observed()).toEqual({ model: 'old/large', transport: 'http' });
     (await request('root', 'turn'))(403);
-    compact(403); // a delayed response from the earlier HTTP request
+    compact(403);
     expect(observed()).toBeUndefined();
     (await request('root', 'compaction', 'manual'))(403);
     expect(observed()).toBeUndefined();
@@ -9320,8 +9059,6 @@ describe('codex proxy host', () => {
     expect(observed()).toBeUndefined();
   });
 
-  // Run the loopback proxy through its actual bridge and upstream error response.
-  // The transparent observer alone misses local handlers.
   it.each(['openai-chat', 'anthropic-messages', 'native-chat'] as const)(
     'attributes only an explicit model rejection through the %s bridge',
     async protocol => {
@@ -9783,7 +9520,6 @@ describe('codex proxy host', () => {
     incompleteSink?.onEnd?.();
     expect(mockState.logger.warn).not.toHaveBeenCalled();
 
-    // Compressed SSE is skipped by the plaintext observer (no false premature-close warning).
     mockState.logger.warn.mockClear();
     const gzSink = observer({
       reqId: 51,
@@ -9799,7 +9535,6 @@ describe('codex proxy host', () => {
     gzSink?.onEnd?.();
     expect(mockState.logger.warn).not.toHaveBeenCalled();
 
-    // Oversized stream logs skipped-oversized once and does not also warn premature close on end.
     mockState.logger.warn.mockClear();
     const bigSink = observer({
       reqId: 52,
@@ -9854,7 +9589,6 @@ describe('codex proxy host', () => {
 
     await host.ensureCodexProxyReady();
 
-    // The spawn materializer rejects this state; metadata getters may still fall back.
     expect(host.isCodexProxyHandleReady()).toBe(false);
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined),
@@ -9885,10 +9619,6 @@ describe('codex proxy host', () => {
   });
 });
 
-/**
- * 额度回调的安装门(#2626)。Claude 订阅已不经 Codex 桥,Codex 的 Anthropic 桥对任何形态都
- * 不装 Claude 订阅额度回调 —— 误装会把别的账号 / 别的上游的数据写进 Claude 订阅快照。
- */
 describe('createModelRoutingTransform —— Anthropic 桥的额度回调安装门', () => {
   it('does not install it for a custom anthropic-compatible provider on an API key', async () => {
     const host = await freshCodexProxyHost();
@@ -9929,7 +9659,6 @@ describe('createModelRoutingTransform —— Anthropic 桥的额度回调安装�
         { upstreamBase: string; onUpstreamResponse?: unknown },
       ]>).at(-1)?.[0];
       expect(config?.upstreamBase).toBe('https://messages.provider.example/v1');
-      // 非官方 hostname + 非订阅 OAuth:两道门任一不满足都不装
       expect(config?.onUpstreamResponse).toBeUndefined();
     } finally {
       host.unregister('session-quota-gate-custom');
@@ -10298,8 +10027,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     host.setCodexAppliedCustomProviderRoutes([route]);
 
     try {
-      // Settings is already ahead (last true cancelled and model list replaced),
-      // while a busy turn still runs on the old app-server snapshot.
       const changedProvider = buildUserProvider({
         id: 'busy-image-provider',
         name: 'Busy Image Provider',
@@ -10331,8 +10058,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         pathOverride: '/responses',
       }));
 
-      // Provider deletion is an irrecoverable boundary: retain the prefix
-      // ownership but reject locally, never fall through to Gateway/ChatGPT.
       setActiveCatalog(BUNDLED_CATALOG);
       const deletedDecision = await Promise.resolve(host.createModelRoutingTransform()(
         { model: 'gpt-image-2' },
@@ -10345,7 +10070,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       ));
       expect(deletedDecision).toEqual(expect.objectContaining({ localHandler: expect.any(Function) }));
 
-      // Once the hard cut applies the new Host snapshot, the old prefix stops selecting.
       host.setCodexAppliedCustomProviderRoutes([]);
       const afterRestartDecision = await Promise.resolve(host.createModelRoutingTransform()(
         { model: 'gpt-image-2' },
@@ -10604,7 +10328,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         },
         { path: '/_cindy/custom-provider', method: 'POST' },
         { path: '/_cindy/custom-provider/', method: 'POST' },
-        // Retired capability-specific prototype namespace must fail closed, never hit Gateway.
         { path: `/_cindy/imagegen/${route.routeId}/images/edits`, method: 'POST' },
         { path: '//_cindy//custom-provider//', method: 'GET' },
         { path: '/_cindy/custom-provider/../responses', method: 'POST', contentType: 'application/json', requestBody: '{}' },
@@ -10920,15 +10643,12 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     try {
       await host.ensureCodexProxyReady();
       await host.ensureCodexCustomContextProxyReady('byok-image-test', 'env-key', routes);
-      // A frozen Host must use its own binding even after the global snapshot changes.
       host.setCodexAppliedCustomProviderRoutes(routes.map((route) => ({ ...route,
         routing: { ...route.routing, imageModel: { ...route.routing.imageModel!, litellmModel: 'wrong-global-alias' } },
       })));
       for (const route of routes) {
         const endpoint = host.getCodexCustomContextProxyEndpoint('byok-image-test');
         for (const operation of ['generations', 'edits']) {
-          // Resumed Codex threads may retain another client's originator. The frozen
-          // BYOK route must replace it with Cindy's identity and strip account metadata.
           const response = await fetch(`${endpoint}/_cindy/custom-provider/${route.routeId}/images/${operation}`, {
             method: 'POST', headers: { 'content-type': 'application/json',
               originator: 'codex_cli_rs', 'chatgpt-account-id': 'fake-account' }, body: JSON.stringify(payload),
@@ -10986,16 +10706,9 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       await rejected.text();
       expect(received).toHaveLength(count);
 
-      // Unit regression for review 4328205904 / provider-sharing §12, through
-      // the real HTTP proxy. Existing image tests had no hosted grant: an
-      // allowed chat model silently authorized JSON and opaque image requests.
-      // Cover native wire IDs and frozen BYOK aliases without another server.
       const { bindHostedSessionProvider } = await import('../session-provider-store.js');
       const { registerGuestProviderRoute } = await import('../guest-provider-route-store.js');
       let allowedImage: string | undefined;
-      // Reviews 4328897464/4328897455 (unit): the old fixture only bound an owner.
-      // A catalog ID distinct from the native wire ID plus a headerless
-      // guest must permit its catalog grant and send no JSON/multipart on denial.
       for (const scope of ['owner', 'guest']) {
         const allowsModel = (model: string) => model === 'byok-a/chat' || model === allowedImage;
         const sessionId = `remote-image-${scope}`;
@@ -11092,8 +10805,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         models: [{ id: 'codex/native-model', name: 'Native model', reasoning: true, reasoningEfforts: [...efforts] }],
       } },
     });
-    // A local custom Provider must keep image requests opaque even if a stale or
-    // experimental config happens to carry the BYOK-only binding shape.
     provider.routing.codex!.imageModel = {
       wireModel: 'gpt-image-2',
       litellmModel: 'local/should-not-rewrite',
@@ -11107,7 +10818,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     try {
       await host.ensureCodexCustomContextProxyReady('frozen-effort', 'env-key', [route]);
       const endpoint = host.getCodexCustomContextProxyEndpoint('frozen-effort');
-      // A later catalog/global Host must not lend capabilities to this frozen route.
       provider.models.codex![0]!.efforts = efforts.length ? [] : ['max'];
       setActiveCatalog(catalog);
       host.setCodexAppliedCustomProviderRoutes(deriveCodexCustomProviderRoutes(catalog));
@@ -11137,7 +10847,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       const unchanged = JSON.stringify(repaired, null, 2);
       await post('responses', unchanged);
       expect(received[1]?.body).toBe(unchanged);
-      // Even an image JSON body containing tool-shaped input remains byte-identical.
       const imageBody = JSON.stringify({ ...body, model: 'gpt-image-2', prompt: 'draw' }, null, 2);
       await post('images/generations', imageBody);
       expect(received[2]?.body).toBe(imageBody);
@@ -11210,7 +10919,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         await response.text();
         return response.status;
       };
-      // Before any thread notification: the genuine first collab request selects its candidate.
       expect(await post('child-model', 'child', 'root')).toBe(200);
       expect(received.at(-1)).toMatchObject({ path: '/child/responses', key: 'Bearer synthetic-cprov-child',
         account: undefined, body: { model: 'child-model', vendor_field: 'retain', reasoning: { effort: 'high', summary: 'auto' } } });
@@ -11239,7 +10947,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(readKey).not.toHaveBeenCalled();
       host.unregister('smart-source');
       expect(await post('child-model', 'child', 'root')).toBe(403);
-      // A legacy locked route still overrides native inheritance, even with smart candidates present.
       register(true);
       expect(await post('parent-model', 'locked', 'root')).toBe(200);
       expect(received.at(-1)).toMatchObject({ path: '/child/responses', body: { model: 'child-model', reasoning: { effort: 'high' } } });
@@ -11260,8 +10967,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(await post('parent-model', 'same-provider-locked', 'root', 'collab_spawn', parent.routeId, history)).toBe(200);
       expect(received).toHaveLength(firstHit + 3);
       expect(received.slice(firstHit).map(entry => entry.body.model)).toEqual(Array(3).fill('second-parent-model'));
-      // A credential read is an await boundary in route resolution: neither a
-      // committed mutation nor unregister may dispatch the captured old decision.
       for (const change of ['mutation', 'unregister'] as const) {
         host.unregister('smart-source');
         register();
@@ -11310,7 +11015,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       baseUrl: endpoint, wireProtocol: 'openai-responses', supportsImageGeneration: true,
       models: [{ id: 'api-parent', name: 'Parent', reasoningEfforts: ['high'] }],
     } } });
-    // Use the bundled contract, changing only the network destination to loopback.
     const xai = structuredClone(BUNDLED_CATALOG.providers.find(provider => provider.id === 'xai')!);
     xai.routing.codex!.upstream = endpoint;
     catalog.setActiveCatalog({ ...BUNDLED_CATALOG, providers: [parent, xai] });
@@ -11354,15 +11058,12 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(received.at(-1)).toEqual(escaped);
       expect(readOAuth).toHaveBeenCalledTimes(2);
       expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
-      // Same-provider namespace children and parent requests must not inherit the
-      // previous request's authorization to run the ordinary outbound chain.
       const parentBody = { ...body, model: 'api-parent', reasoning: { effort: 'high' } };
       expect(await post(namespace, parentBody, 'wire-root', '')).toBe(200);
       expect(received.at(-1)?.body).toEqual(parentBody);
       expect(await post(namespace, parentBody, 'same-provider')).toBe(200);
       expect(received.at(-1)?.body).toEqual(parentBody);
       expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
-      // Changing ownership or routing during the token read must not enable the chain.
       for (const change of ['mutation', 'unregister'] as const) {
         host.unregister('wire-source'); register();
         let entered!: () => void;
@@ -11380,7 +11081,6 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         expect(received).toHaveLength(count);
         expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
       }
-      // Authorization remains checked after the newly enabled transform chain.
       host.unregister('wire-source'); register();
       mockState.injectionTransform.mockImplementationOnce(() => {
         const finish = routing.beginProviderRouteMutation('xai'); finish.commit(); finish();
@@ -11535,8 +11235,6 @@ describe('external host proxy isolation', () => {
   });
 });
 
-// Unit regression: route headers, rather than the process's stale bearer, identify
-// the rejected credential. The observer never refreshes unrelated upstreams.
 describe('Codex gateway rejection observer', () => {
   it.each([
     ['gateway outbound', 401, `${XD_GATEWAY_BASE_URL}/v1`, { authorization: 'Bearer invalid-current' }, 'invalid-current'],
@@ -11563,8 +11261,6 @@ describe('Codex gateway rejection observer', () => {
   });
 });
 
-// Loopback integration, sharing this file's existing proxy/server fixtures: a 401
-// starts synchronization; the next request from the same stale process succeeds.
 it('repairs stale gateway bearer on the next HTTP request after a 401', async () => {
   const host = await freshCodexProxyHost();
   const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
@@ -11618,9 +11314,6 @@ it('repairs stale gateway bearer on the next HTTP request after a 401', async ()
   }
 });
 
-// #7942 / PR review: the production Codex routing transform must refuse locally
-// when a bridge credential refresh fails or changes owner. Existing happy-path
-// bridge tests do not exercise rejected asynchronous readers. Unit tier, no sockets.
 it.each(['openai-chat', 'anthropic-messages'].flatMap(wireProtocol =>
   [false, true].flatMap(child => ['refresh-failed', 'connection-changed'].map(change => ({ wireProtocol, child, change }))),
 ))('keeps OAuth bridge failures local ($wireProtocol, child=$child, $change)', async ({ wireProtocol, child, change }) => {
@@ -11662,10 +11355,6 @@ it.each(['openai-chat', 'anthropic-messages'].flatMap(wireProtocol =>
   }
 });
 
-// Codex 0.166+ hides upstream "Selected model is at capacity" behind silent retry 1/5 and bare
-// "Reconnecting... 2/5". Verify proxy-level WebSocket + HTTP observation extracts structured,
-// secret-free capacity signals, notifies subscribers, ignores normal assistant text, and clears
-// on new outbound requests or session unregister (unit tier, no sockets).
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
   const host = await freshCodexProxyHost();
   const { extractCodexUpstreamCapacitySignal } = await import('../codex-proxy-host.js');
@@ -11675,7 +11364,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
   host.registerChildThread('cap-root', 'cap-child');
   const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
 
-  // Pure parser rejects normal text deltas mentioning "at capacity" and extracts retry_after_seconds.
   expect(extractCodexUpstreamCapacitySignal({
     type: 'response.output_text.delta',
     delta: 'Selected model is at capacity.',
@@ -11698,7 +11386,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     retryAfterMs: 340_000,
     observedAt: 10_000,
   });
-  // Codex 0.167+ wire code (`server_overloaded`) and phrasing ("Server overloaded; retry later.").
   expect(extractCodexUpstreamCapacitySignal(
     {
       type: 'response.failed',
@@ -11729,7 +11416,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     pushed.push(event);
   });
 
-  // Build an unmasked server->client RFC6455 text frame for webSocketTransforms.inbound.
   const makeServerWsFrame = (payload: string): Buffer => {
     const body = Buffer.from(payload, 'utf8');
     if (body.length < 126) return Buffer.concat([Buffer.from([0x81, body.length]), body]);
@@ -11757,7 +11443,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     transforms.inbound.resume();
     transforms.outbound.resume();
 
-    // Normal assistant delta mentioning capacity must NOT trigger a capacity signal.
     transforms.inbound.write(makeServerWsFrame(JSON.stringify({
       type: 'response.output_text.delta',
       delta: 'The cluster is at capacity',
@@ -11766,7 +11451,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
     expect(pushed).toHaveLength(0);
 
-    // Upstream WS error envelope triggers both pull getter and push subscriber.
     transforms.inbound.write(makeServerWsFrame(JSON.stringify({
       type: 'error',
       status: 503,
@@ -11783,12 +11467,10 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     expect(pushed).toHaveLength(1);
     expect(pushed[0]).toMatchObject({ threadId: 'cap-root', signal: { code: 'server_is_overloaded', status: 503 } });
 
-    // A subsequent outbound WS request clears the prior signal.
     transforms.outbound.write(makeClientWsFrame(JSON.stringify({ type: 'response.create', model: 'gpt-6.2-astra', input: [] })));
     await new Promise(resolve => setImmediate(resolve));
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
 
-    // HTTP 503 response with Retry-After also records capacity signal and pushes to subscriber.
     const startRequest = async (reqId: number) => {
       const requestHeaders = { 'thread-id': 'cap-root' };
       const ctx = { method: 'POST', url: '/v1/responses', reqId };
@@ -11809,12 +11491,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     });
     expect(pushed).toHaveLength(2);
 
-    // 测试价值
-    // - 生产入口与可观察结果：codex-proxy 的 responseObserver 对压缩的 200 SSE 与 503 响应解码后触发上游容量信号。
-    // - Bug／规则依据：供应商组实机复现 Codex 0.167.2 上游通过 200 SSE 返回 server_overloaded / 压缩响应时旧观测器失明。
-    // - 现有覆盖缺口：原用例仅覆盖明文 JSON 503 与明文 WS，未覆盖 200 SSE + gzip 及 503 + br 压缩流。
-    // - 最小失败输入：content-encoding: gzip 的 200 text/event-stream response.failed(code: server_overloaded) 与 br 压缩 503。
-    // - tier：unit；进程内直接调用 responseObserver，无网络与子进程。
     const compressedSsePayload = gzipSync(Buffer.from(
       `event: response.failed\ndata: ${JSON.stringify({
         type: 'response.failed',
@@ -11866,8 +11542,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     });
     expect(pushed).toHaveLength(4);
 
-    // Observe headers before supersession, then finish the old gzip stream after the
-    // new request starts. Wait for its real decoder so a late notification cannot escape the assertion.
     const stale = await startRequest(100);
     const response = { status: 200, responseHeaders: {
       'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'retry-after': '368',
@@ -11880,7 +11554,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     try {
       const prior = proxy.responseObserver({ ...stale, ...response });
       prior?.onData?.(frame.subarray(0, 2));
-      // Two proxy handles may assign the same numeric request ID.
       const current = await startRequest(100);
       prior?.onData?.(frame.subarray(2));
       prior?.onEnd?.();
@@ -11903,7 +11576,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     } });
 
 
-    // Unregister clears stored signal for the session.
     host.unregister('cap-session');
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
   } finally {
@@ -11912,8 +11584,6 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
   }
 });
 
-// Loopback integration: a proxy callback fixture cannot catch transport paths that skip
-// observers or transparently decode bodies. One request per turn, including unrelated errors.
 it('observes a compressed 200 SSE capacity error through the listening Codex proxy', async () => {
   const host = await freshCodexProxyHost(true);
   const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');

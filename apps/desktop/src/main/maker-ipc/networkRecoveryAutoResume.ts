@@ -1,17 +1,3 @@
-/**
- * 断网／连通性故障持久化自动恢复 —— 当任务在快速退避耗尽、模型组/供应商组全候选因断网失败，
- * 或发送前预检因离线／代理不可达／远端执行电脑离线失败时，不再直接停死，而是挂入「等待网络恢复」：
- *
- * - **全进程共享感知（零风暴）**：平时零后台请求；只有至少 1 个任务在等待时才运行单发共享探针
- *   （15s → 30s → 1m → 2m → 5m 封顶），并优先响应事件立即唤醒（网卡/系统代理变化、休眠唤醒、
- *   device-link 重连、任意上游成功信号）。
- * - **错峰拉起**：确认恢复连通后，按固定步长错峰唤醒所有等待任务，避免同时起进程或打爆代理/上游。
- * - **严格止损**：最长等待 24 小时（跨重启保留首次失败时刻，不无限重置）；且在连通已确认可用的前提下
- *   连续失败且无实质产出达到上限后停下，保留错误横幅与手动重试入口。
- * - **与现有机制互补**：不接管账号用量上限（交给 usageLimitAutoResume）、鉴权/余额/安全拒绝/参数错误
- *   或用户显式停止/取消/清空/改模型/共享访客回合。
- */
-
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import {
@@ -22,13 +8,10 @@ import {
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 
-/** 最长等待时长：24 小时（覆盖过夜与长时间断网，避免数天后拉起过期任务）。 */
 export const NETWORK_RECOVERY_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
-/** 确认网络连通后仍连续失败且无实质产出的上限：防止单点业务故障在 24 小时内反复重试。 */
 export const NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS = 3;
 
-/** 共享单发探针的指数退避阶梯（仅在有等待任务时运行）。 */
 export const NETWORK_RECOVERY_PROBE_BACKOFF_MS: readonly number[] = [
   15_000,
   30_000,
@@ -37,29 +20,19 @@ export const NETWORK_RECOVERY_PROBE_BACKOFF_MS: readonly number[] = [
   300_000,
 ];
 
-/** 事件触发（网卡变化 / 系统唤醒）后的短防抖窗口，等 DHCP 与本地代理完成就绪。 */
 export const NETWORK_RECOVERY_EVENT_DEBOUNCE_MS = 1_500;
 
-/** 连通恢复后多个等待任务的错峰步长与最大展开窗口。 */
 export const NETWORK_RECOVERY_STAGGER_STEP_MS = 1_500;
 export const NETWORK_RECOVERY_STAGGER_MAX_MS = 30_000;
 
-/** 最近一次外部连通成功信号的免探针复用窗口。 */
 const RECENT_CONNECTIVITY_GRACE_MS = 5_000;
 
-/** 一个断网周期内累计的恢复预算（首次失败时刻 / 24h 截止 / 已用在线尝试）。 */
 export interface NetworkRecoveryBudget {
   firstFailedAt: number;
   expiresAt: number;
   onlineAttempts: number;
 }
 
-/**
- * 退出时快照短退避任务要落盘的预算。
- * 已恢复过一次等待的任务在内存里保留原预算（持久化记录已被消费），复用它能防止
- * 反复重启刷新 24h 窗口与在线尝试上限；预算已过期或已用尽时返回 null，表示该
- * 中断轮次不应再被自动拉起。
- */
 export function resolveQuitSnapshotBudget(
   existing: NetworkRecoveryBudget | null,
   now: number,
@@ -79,9 +52,7 @@ export function resolveQuitSnapshotBudget(
 export type NetworkRecoveryContinueOutcome = 'resumed' | 'superseded' | 'no-progress' | 'capacity-wait';
 
 export interface NetworkRecoveryErrorSignals extends InterruptedTurnErrorSignals {
-  /** Pre-accept / host send code such as `REMOTE_AGENT_DEVICE_UNREACHABLE`, `MODEL_SELECTION_UNAVAILABLE`, `LAZY_CREATE_FAILED`. */
   code?: string;
-  /** True when the host already knows local outbound connectivity is currently down (e.g. `!net.isOnline()` or recent probe failure). */
   isOffline?: boolean;
 }
 
@@ -96,10 +67,6 @@ const NON_RECOVERABLE_AUTH_OR_REQUEST_RE =
 
 const OAUTH_POOL_UNAVAILABLE_RE = /\bno available oauth accounts\b/i;
 
-/**
- * Pure allowlist classifier: returns whether this failure is a connectivity/network outage
- * that can safely wait for connectivity recovery, or null when it must stop for the user.
- */
 export function classifyNetworkRecoveryReason(
   signals: NetworkRecoveryErrorSignals,
 ): AgentInputNetworkRecoveryReason | null {
@@ -148,7 +115,6 @@ export function classifyNetworkRecoveryReason(
   if (status !== undefined && status >= 400 && status < 500) return null;
   if (NON_RECOVERABLE_AUTH_OR_REQUEST_RE.test(message)) return null;
 
-  // Remote execution computer unreachable (device-link offline or peer restarted).
   if (
     code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||
     reason === 'remote_agent_lost' ||
@@ -158,7 +124,6 @@ export function classifyNetworkRecoveryReason(
     return 'remote-device';
   }
 
-  // Known deterministic non-network host/control reasons must stay out.
   const ALLOWED_REASONS = new Set([
     '',
     'acp-request-failed',
@@ -179,7 +144,6 @@ export function classifyNetworkRecoveryReason(
   if (status === 502 || status === 503 || status === 504) return 'network';
   if (message.length > 0 && isNetworkishErrorMessage(message)) return 'network';
 
-  // Stream truncation / idle timeout / reconnect stall are transport-layer interruptions.
   if (
     reason === 'upstream-stream-interrupted' ||
     reason === 'turn_no_event_timeout' ||
@@ -190,8 +154,6 @@ export function classifyNetworkRecoveryReason(
     return 'network';
   }
 
-  // Pre-accept startup/catalog errors (e.g. MODEL_SELECTION_UNAVAILABLE right after boot while offline)
-  // are only eligible when the host confirms we are currently offline or the message is networkish.
   if (
     signals.isOffline === true &&
     (code === 'MODEL_SELECTION_UNAVAILABLE' ||
@@ -208,10 +170,6 @@ export function classifyNetworkRecoveryReason(
   return null;
 }
 
-/**
- * True when the failure definitively indicates local network/proxy/remote-device unavailability
- * (as opposed to an upstream 502/timeout while local internet is working).
- */
 export function isHardOfflineFailure(signals: NetworkRecoveryErrorSignals): boolean {
   if (signals.isOffline === true) return true;
   const message = typeof signals.message === 'string' ? signals.message : '';
@@ -240,19 +198,12 @@ export interface NetworkRecoveryAutoResumeDeps {
   random(): number;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
-  /** Whether this session is eligible for network-recovery waiting (excludes shared tasks, goal mode, paused, etc.). */
   isEligible(sessionId: string): Promise<boolean>;
-  /** Read the persisted remote execution location for this session, if any. */
   getAgentDeviceId?(sessionId: string): Promise<string | null>;
-  /** Map a stored location to its current peer, without refreshing the directory. */
   resolveRemoteDevicePeer?(agentDeviceId: string): string | null;
-  /** Fast synchronous hint whether local OS/transport is known offline. */
   isLocallyOffline?(): boolean;
-  /** Single shared lightweight connectivity probe (returns true when outbound connectivity works). */
   probeConnectivity(): Promise<boolean>;
-  /** In-memory peer reachability check for `remote-device` waits (no network traffic). */
   isRemoteDeviceReachable?(agentDeviceId: string): boolean;
-  /** Arm the coordinator's visible networkRecoveryWait state with the candidate token. */
   arm(
     sessionId: string,
     token: number,
@@ -271,7 +222,6 @@ export interface NetworkRecoveryAutoResumeDeps {
       onlineAttempts: number;
     },
   ): Promise<boolean>;
-  /** Cancel wait on expiry or ineligibility (keeps original error and manual Retry). */
   cancel(sessionId: string, token: number): void;
   continueSession(
     sessionId: string,
@@ -286,7 +236,6 @@ export class NetworkRecoveryAutoResume {
   private readonly tracks = new Map<string, SessionAttemptTrack>();
   private readonly generations = new Map<string, number>();
   private probeTimer: unknown | null = null;
-  /** Earliest scheduled probe; later signals must not push it back. */
   private probeDueAt: number | null = null;
   private probeInFlight = false;
   private probeStep = 0;
@@ -305,7 +254,6 @@ export class NetworkRecoveryAutoResume {
     return this.waits.has(sessionId);
   }
 
-  /** 当前内存中的断网恢复预算；退出快照复用它，避免重启刷新窗口与次数。 */
   getRecoveryBudget(sessionId: string): NetworkRecoveryBudget | null {
     const track = this.tracks.get(sessionId);
     return track ? { ...track } : null;
@@ -319,8 +267,6 @@ export class NetworkRecoveryAutoResume {
     if (this.disposed) return false;
     let isOffline = signals.isOffline ?? this.deps.isLocallyOffline?.() ?? false;
     let reason = classifyNetworkRecoveryReason({ ...signals, isOffline });
-    // Pre-accept startup/catalog errors (e.g. MODEL_SELECTION_UNAVAILABLE when local proxy is down
-    // while OS Wi-Fi still reports online): verify via the shared probe before giving up.
     if (
       !reason &&
       !isOffline &&
@@ -459,7 +405,6 @@ export class NetworkRecoveryAutoResume {
     return true;
   }
 
-  /** Restore a persisted wait after app restart or owner switch. */
   restore(
     sessionId: string,
     token: number,
@@ -500,12 +445,10 @@ export class NetworkRecoveryAutoResume {
       expiresAt: entry.expiresAt,
       onlineAttempts: entry.onlineAttempts,
     });
-    // On restart, probe shortly after startup settles.
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     return true;
   }
 
-  /** Called on OS network/proxy change or system wake: reset backoff and probe after a short settle delay. */
   notifyNetworkChanged(source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change'): void {
     if (this.disposed) return;
     this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
@@ -516,7 +459,6 @@ export class NetworkRecoveryAutoResume {
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
   }
 
-  /** Called when a specific remote device comes back online on device-link. */
   notifyRemoteDeviceOnline(agentDeviceId: string): void {
     if (this.disposed || !agentDeviceId || this.waits.size === 0) return;
     let matched = false;
@@ -540,7 +482,6 @@ export class NetworkRecoveryAutoResume {
     return peer !== null && this.deps.isRemoteDeviceReachable?.(peer) === true;
   }
 
-  /** Called when any healthy outbound request succeeds (heartbeat, relay, model response). */
   notifyConnectivityConfirmed(): void {
     if (this.disposed) return;
     this.lastConfirmedOnlineAt = this.deps.now();
@@ -594,8 +535,6 @@ export class NetworkRecoveryAutoResume {
       return;
     }
     const dueAt = this.deps.now() + Math.max(0, delayMs);
-    // Continuous healthy output emits confirmations, but must never postpone an
-    // already scheduled earlier probe for other waiting sessions.
     if (this.probeTimer !== null && this.probeDueAt !== null && this.probeDueAt <= dueAt) {
       return;
     }
@@ -617,7 +556,6 @@ export class NetworkRecoveryAutoResume {
     this.probeRequestedDuringFlight = false;
     try {
       const now = this.deps.now();
-      // 1. Prune expired or superseded waits first.
       for (const [sessionId, wait] of [...this.waits]) {
         if (!this.deps.isCurrent(sessionId, wait.token)) {
           this.clearSessionWait(sessionId, wait);
@@ -636,7 +574,6 @@ export class NetworkRecoveryAutoResume {
       }
       if (this.disposed || this.waits.size === 0) return;
 
-      // 2. Partition remaining idle (not yet waking/firing) waits.
       const readyToWake: Array<{ sessionId: string; wait: PendingNetworkWait; countAsOnlineAttempt: boolean }> = [];
       let needsNetworkProbe = false;
       for (const [sessionId, wait] of this.waits) {
@@ -667,7 +604,6 @@ export class NetworkRecoveryAutoResume {
         }
       }
 
-      // 3. Stagger-wake all ready sessions so many tasks never stampede at once.
       readyToWake.forEach((entry, index) => {
         const { sessionId, wait } = entry;
         if (this.waits.get(sessionId) !== wait || wait.wakingTimer !== null || wait.firing) return;
@@ -734,7 +670,6 @@ export class NetworkRecoveryAutoResume {
           reason: NETWORK_RECOVERY_AUTO_RESUME_REASON,
           attempt: Math.max(1, nextAttempt),
           maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
-          // 0 is never a valid interrupted-turn attempt token (same convention as usage-limit-reset).
           sessionTotal: 0,
         });
       } catch (err) {
@@ -748,7 +683,6 @@ export class NetworkRecoveryAutoResume {
       }
 
       if (outcome === 'capacity-wait') {
-        // Scheduler concurrency is temporarily full: retain wait without burning an attempt.
         if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
           this.clearSessionWait(sessionId, wait);
           return;
@@ -773,25 +707,21 @@ export class NetworkRecoveryAutoResume {
     }
   }
 
-  /** Substantive output resets the consecutive online-attempt budget and failure window. */
   noteProgress(sessionId: string): void {
     this.tracks.delete(sessionId);
   }
 
-  /** Explicit user action (send, manual retry, cancel, clear, model switch) clears wait and budget. */
   noteUserAction(sessionId: string): void {
     this.tracks.delete(sessionId);
     this.bumpGeneration(sessionId);
     this.clearSessionWait(sessionId);
   }
 
-  /** Explicit session close tears down any waiting timer for that session. */
   noteSessionClosed(sessionId: string): void {
     this.bumpGeneration(sessionId);
     this.clearSessionWait(sessionId);
   }
 
-  /** App shutdown or account switch pauses memory timers while keeping durable records intact. */
   suspend(): void {
     for (const id of this.generations.keys()) this.bumpGeneration(id);
     for (const sessionId of [...this.waits.keys()]) this.clearSessionWait(sessionId);

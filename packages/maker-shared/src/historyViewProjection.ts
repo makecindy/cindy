@@ -29,9 +29,6 @@ function computeSingleRowHash(row: HistoryMessageSource): RowHashPair {
   return [forward >>> 0, backward >>> 0];
 }
 
-/** Content-sensitive range revision: outline rows carry a body stamp instead of the body.
- *  Caches per-row hashes within one synchronous projection pass so nested groups and
- *  active previews never re-serialize the same row multiple times. */
 function historyRowsHash(
   rows: readonly HistoryMessageSource[],
   cache?: Map<HistoryMessageSource, RowHashPair>,
@@ -49,7 +46,6 @@ function historyRowsHash(
   return hash >>> 0;
 }
 
-/** A tool can carry a durable card/interaction even before its result exists. */
 export function isHistoryDetailTool(name: string): boolean {
   return !!name && !isAgentTaskToolName(name) && !isAgentPlanToolName(name)
     && !isOrcaCommunicationTool(name)
@@ -70,27 +66,14 @@ export function hasVisibleHistoryResult(content: unknown): boolean {
     return false;
   }
   if (extractPayloadToolResultMedia(text).length > 0 || extractPayloadToolResultFiles(text).length > 0 || extractPayloadToolCardIds(text).length > 0 || /^(?:cindy-media|xdt-file):\/\/\S+$/.test(text.trim())) return true;
-  // Source listings often contain these field names and error markers. Only a
-  // real result object can claim a card; ordinary tool errors remain activities.
   try {
     const value = JSON.parse(text) as Record<string, unknown> | null;
     return !!value && !Array.isArray(value) && (typeof value.xdt_card_id === 'string'
       || typeof value.xdt_anchor_card_id === 'string'
-      // A send_to_session receipt: the teammate chat shows the task it started (BotStartedTasks).
       || (value.ok === true && typeof value.target_session_id === 'string' && typeof value.wake_kind === 'string'));
   } catch { return false; }
 }
 
-/**
- * The renderers' turn-end signal (desktop `isCompletedAssistantMessage`, mobile
- * `remoteMessageCompletesTurn`): cost and usage are stamped only when a turn ends,
- * including an interrupted one whose `turnCompleted` is false. Pages count the
- * items this projection folds, so a narrower seal here leaves every progress line
- * of a long interrupted turn as its own page item while clients fold them all.
- * The two renderers differ on usage without tokens (desktop seals, mobile does not);
- * this takes the union. Folding only regroups: every visible row is still delivered
- * and clients regroup it themselves, so an extra seal merely yields a larger page.
- */
 export function completesHistoryTurn(row: HistoryMessageSource): boolean {
   const meta = row.agentMeta as Record<string, unknown> | null | undefined;
   if (!meta) return false;
@@ -105,23 +88,12 @@ export function completesHistoryTurn(row: HistoryMessageSource): boolean {
 type RowFacts = { fileDelivery: boolean; visibleResult: boolean };
 const NO_FACTS: RowFacts = { fileDelivery: false, visibleResult: false };
 
-/**
- * A projection derives the same two facts from a tool row several times per pass,
- * and again on every refresh and page, so (id, role, body) is the key. The outline
- * stamp only covers length plus the last 96 bytes, which an equal-length rewrite of
- * the middle leaves unchanged; hashing the body is cheap next to the parse and regex
- * work it lets us skip. Bounded FIFO: a page works on a few thousand rows at most.
- * shortcut: hashing is linear in the body, so a multi-megabyte outline body costs
- * about what recomputing its facts costs; upgrade only if such bodies dominate.
- */
 const ROW_FACTS_LIMIT = 4096;
 const rowFacts = new Map<string, RowFacts>();
 
 function computeRowFacts(row: HistoryMessageSource): RowFacts {
   if (row.role === 'tool_use') {
     const tool = parseMessageToolUse(row);
-    // Only MCP tools can produce a `fileDelivery` fact; skip non-MCP tools
-    // (especially Bash/exec command intent parsing) entirely.
     if (parseToolName(tool.toolName).kind !== 'mcp') return NO_FACTS;
     const descriptor = describeToolUse(tool.toolName, tool.input, { includeCommandIntent: false });
     return { fileDelivery: descriptor.kind === 'mcp' && !!descriptor.createdPath, visibleResult: false };
@@ -130,15 +102,6 @@ function computeRowFacts(row: HistoryMessageSource): RowFacts {
   return NO_FACTS;
 }
 
-/**
- * Body identity for the row-fact cache. Two independent 32-bit FNV-1a runs over
- * the serialized body — one forward, one backward — because a single 32-bit
- * digest is forgeable: `<tool_use_error>` and `xdt-file:///Al乇坋` collide, and
- * the key decides whether a result stays visible. The outline stamp is mixed in
- * too, so a forged pair must also keep the length and the last 96 bytes.
- * shortcut: hashing is linear in the body, so a multi-MB outline body costs about
- * what recomputing the facts costs; upgrade only if such bodies dominate.
- */
 function contentDigest(content: unknown): string {
   const text = typeof content === 'string' ? content : JSON.stringify(content) ?? '';
   let forward = 2166136261;
@@ -153,8 +116,6 @@ function contentDigest(content: unknown): string {
 
 function factsFor(row: HistoryMessageSource): RowFacts {
   if (row.role === 'tool_use') {
-    // Non-MCP tool_use rows never produce RowFacts; avoid hashing their bodies
-    // and avoid evicting real tool_result / MCP entries from the bounded cache.
     const tool = parseMessageToolUse(row);
     if (parseToolName(tool.toolName).kind !== 'mcp') return NO_FACTS;
   } else if (row.role === 'tool_result') {
@@ -177,20 +138,12 @@ function factsFor(row: HistoryMessageSource): RowFacts {
   return facts;
 }
 
-/**
- * Uses the same turn/seal/delivery boundaries as both renderers. Unknown cards and
- * reference-bearing results stay as source rows, so platform presentation keeps
- * ownership of their rendering. Only contiguous, recoverable work ranges fold.
- */
 export function projectHistoryView<T extends HistoryMessageSource>(
   rows: readonly T[],
   streaming: boolean,
   lazyDetails = false,
 ): HistoryViewItem<T>[] {
   if (lazyDetails) {
-    // Several passes inspect the same row. Reuse its facts within this synchronous
-    // projection so even a hit in the content-keyed cache only hashes the body once.
-    // A new projection gets a new map: callers may mutate rows between reads.
     const facts = new Map<HistoryMessageSource, RowFacts>();
     const readFacts = (row: HistoryMessageSource): RowFacts => {
       if (row.role !== 'tool_use' && row.role !== 'tool_result') return NO_FACTS;
@@ -207,7 +160,6 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     const children = new Map<string, T[]>();
     const visible = rows.filter((row) => {
       const parent = scopes.get(row.id);
-      // Visible artifacts remain available to the desktop's media hoisting.
       const toolId = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : row.toolUseId;
       if (!parent || (toolId && visibleTools.has(toolId))) return true;
       const bucket = children.get(parent) ?? [];
@@ -279,8 +231,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const tool = row.role === 'tool_use' ? parseMessageToolUse(row) : null;
     const toolId = tool?.toolUseId ?? row.toolUseId;
     const toolName = tool?.toolName ?? (toolId ? names.get(toolId) : undefined);
-    // True child-agent trees are owned by the original platform renderer. A
-    // parentless placeholder must never lift their rows into the main timeline.
     const nested = (typeof meta?.parentUuid === 'string' && !!meta.parentUuid) || !!(toolId && nestedCalls.has(toolId));
     const thought = row.content as { text?: string; durationMs?: number; isRedacted?: boolean } | null;
     const visibleThinking = row.role === 'thinking' && (typeof row.content === 'string' ? !!row.content
@@ -289,8 +239,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       (row.role === 'tool_use' || row.role === 'tool_result')
       && (isHistoryDetailTool(toolName ?? '') || (!preserveMixedSegments && (
         ['Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName ?? '')
-        // Pending plugin calls may own an interaction. Once settled, ordinary
-        // results fold like other tools; media/cards remain source rows below.
         || (!!toolId && settledTools.has(toolId) && /(?:^|:|__)ghost_call$/.test(toolName ?? ''))
       )))
       && !(toolId && visibleResults.has(toolId))
@@ -302,9 +250,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       plainAssistant && !isDeliveryProseText(row.content as string)
     ) };
   });
-  // Media/card placement belongs to the original renderer's whole tool segment.
-  // Keep a mixed segment as source rather than inserting a thinking placeholder
-  // between its tools, which would move the media and create an extra work group.
   let toolSegment: SourceItem<T>[] = [];
   const flushToolSegment = () => {
     if ((preserveMixedSegments || toolSegment.some((item) => item.row.role === 'tool_result' && readFacts(item.row).visibleResult))
@@ -319,8 +264,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   }
   flushToolSegment();
   type Item = SourceItem<T> | GroupItem<T>;
-  // thinking 行按块起点落库,结束时刻只留在 content.finishedAt —— 组时长必须用它收口,
-  // 否则「用户 → 15s 思考 → 回答」会算成从思考起点就结束。
   const rowEndMs = (row: T): number => {
     const started = Date.parse(row.createdAt);
     if (row.role !== 'thinking') return started;
@@ -361,7 +304,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const startedAtMs = boundary !== null && (!Number.isFinite(firstMs) || boundary <= firstMs)
       ? boundary
       : firstMs;
-    // 并行的动作可能乱序完成:按起点排的行里,更早的 thinking 可能结束得比最后一行还晚。
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
     const hash = historyRowsHash(run.map((item) => item.row), rowHashCache);
     const pluginCalls = run.flatMap<HistoryPluginCall>(({ row }, index) => {
@@ -395,8 +337,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       revision: `${last.id}:${run.length}:${hash}`,
     } };
   };
-  // Consumers read artifacts from leaf summaries only (historyWorkSummaries), so
-  // an outer copy would repeat every child's list once per nesting level.
   const nest = (result: GroupItem<T>, children: HistoryViewItem<T>[]): GroupItem<T> => {
     const { artifacts: _leafOnly, pluginCalls: _leafCalls, ...summary } = result.summary;
     return { ...result, summary, children };
@@ -440,8 +380,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     isCompactBoundary: (item) => item.type === 'source' && item.row.role === 'system',
     isActivity: (item): item is SourceItem<T> => item.type === 'source' && item.activity,
     isArchivable: (item): item is SourceItem<T> => item.type === 'source' && item.archivable,
-    // 分页游标按消息 id 切:work 的行区间一旦延伸到紧随其后的回答之后,切点落在回答上时
-    // 尾随行两页都取不到。这里不并回,渲染端拿到行后自行重新分组。
     foldAnswerTail: false,
     startTimestamp: timestamp,
     endTimestamp,
@@ -470,7 +408,6 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   return grouped.map(toViewItem);
 }
 
-/** Resolve complete subagent trees without making orphan rows disappear. */
 export function historySubagentScopes(rows: readonly HistoryMessageSource[], rootToolUseId?: string): Map<string, string> {
   const parents = new Map<string, string>();
   const agents = new Set<string>(rootToolUseId ? [rootToolUseId] : []);

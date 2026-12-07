@@ -76,9 +76,6 @@ import ConnectionSettingsScreen from './settings/connection';
 import NotificationSettingsScreen from './settings/notifications';
 import VoiceSettingsScreen from './settings/voice';
 
-// 显示语言选项:「跟随系统」在前,英语作为第一个显式语言,其余语言按支持列表顺序排列;
-// 文言等古典版本在菜单里合为一项放最后,选中后下方出现简繁与文风两行。
-// 简体中文 / 繁體中文界面不占额外选项,只在下方多出一行「AI 作答文风」。
 const CLASSICAL_OPTION = 'classical';
 type LanguageOption = LocalePreference | typeof CLASSICAL_OPTION;
 const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
@@ -92,7 +89,6 @@ const CLASSICAL_SCRIPTS: readonly { locale: ClassicalLocale; key: 'hans' | 'hant
   { locale: 'zh-Hant-x-lzh', key: 'hant' },
 ];
 type ClassicalPicker = 'script' | 'style';
-/** Categories with their own page; in the wide-window split they open in the detail column. */
 type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'about';
 const CATEGORY_PAGES: Record<SettingsCategory, ComponentType> = {
   about: AboutSettingsScreen,
@@ -106,15 +102,6 @@ function hasRunningRemoteTasks(): boolean {
   return remoteSessionStore.getSessions().some((session) => remoteSessionStore.isSessionRunning(session.id));
 }
 
-/**
- * 设置首页。只放分类入口与最常改的一两项,具体设置在各自的二级页(app/settings/*):
- * 通知、外观、语音、连接、关于 Cindy;系统返回只退回这里。
- *
- * 卡片里只放「名称 + 取值 / 开关 / 箭头」;成句说明与操作结果写在分组下方的 footer。
- *
- * 宽屏(与任务列表常驻侧栏同一判断)分两栏:左栏是这一页,右栏显示选中的分类页;
- * 分类页里再往下的页面(壁纸、开发者等)照常整页打开,返回后回到原来的分类。
- */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors, mode, preference: themePreference } = useTheme();
@@ -142,7 +129,6 @@ export default function SettingsScreen() {
   const paneLayout = useSessionPaneLayout();
   const split = paneLayout.persistent;
 
-  // 首页只显示账号头部,不显示本机名称,所以不读设备清单;名称在「连接」页读取并修改。
   const deviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
     platform: Platform.OS,
@@ -159,7 +145,6 @@ export default function SettingsScreen() {
       userId: auth.user?.id,
       userName: auth.user?.name,
     }),
-    // t 依赖:buildMobileSettingsOverview 内部走 i18n.t,语言切换时(t 身份变化)重建展示模型。
     [auth.deviceId, auth.user?.email, auth.user?.id, auth.user?.name, deviceName, status, t],
   );
 
@@ -190,7 +175,6 @@ export default function SettingsScreen() {
       return;
     }
     if (classical) return;
-    // First switch keeps the script the user already reads.
     setLocale(effectiveLocale === 'zh-TW' ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh');
   }, [classical, effectiveLocale, setLocale]);
   const classicalScriptOptions = useMemo<readonly MobileChoiceOption[]>(
@@ -263,7 +247,6 @@ export default function SettingsScreen() {
     }
   }, [auth, loggingOut, router, t]);
 
-  // 退出登录先确认(与首页抽屉同一套 confirmLogout 文案):运行中任务要额外说明。
   const requestLogout = useCallback(() => {
     if (loggingOut) return;
     confirmLogout(t, hasRunningRemoteTasks(), () => void logout());
@@ -279,21 +262,18 @@ export default function SettingsScreen() {
     else push('/settings/voice');
   }, [push, split]);
 
-  // 掌机模式:只有带 cindy-handheld 原生模块的 Android 包显示入口。
   const handheldSupported = isHandheldModeSupported();
   const handheld = useHandheldSettings();
   const openHandheldSettings = useCallback(() => {
     push('/settings/handheld');
   }, [push]);
 
-  // 首页取值只做提示:具体开关都在二级页。
   const appVersion = APP_BINARY_VERSION || '0.0.0';
   const relayName = selfHostedRelay?.name ?? t('relay.settings.official');
   const notificationsAvailable = isPushSupported() || Boolean(agentActivityNative);
   const [selectedCategory, setSelectedCategory] = useState<SettingsCategory>(
     notificationsAvailable ? 'notifications' : 'appearance',
   );
-  // 窄屏进入二级页;宽屏只切换右栏,不改变导航栈。
   const openCategory = useCallback((category: SettingsCategory) => {
     if (split) setSelectedCategory(category);
     else push(`/settings/${category}`);
@@ -304,7 +284,6 @@ export default function SettingsScreen() {
 
   const homeContent = (
       <>
-        {/* 账号头部:身份 + 连接状态一次性呈现,下面分组不再重复 */}
         <View style={styles.headerCard} testID="settings.accountHeader">
           <MobileUserAvatar imageUrl={auth.user?.avatar} name={overview.header.name} size="large" />
           <View style={styles.headerTexts}>
@@ -321,8 +300,10 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* 常用:通知、外观、语音各有二级页;语言是单行选择器,放在组末直接改,说明紧接在下方。 */}
-        <SettingsGroup footer={t('settings.language.hint')} testID="settings.general">
+        <SettingsGroup
+          footer={`${t('settings.voice.entryHint')}\n${t('settings.language.hint')}`}
+          testID="settings.general"
+        >
           {notificationsAvailable ? (
             <ActionInfoRow
               accessibilityLabel={t('settings.notifications.sectionTitle')}
@@ -412,7 +393,6 @@ export default function SettingsScreen() {
 
         <PromptRecommendationSettings />
 
-        {/* 连接:中转服务、Agent-Net 与这台手机的名称都在二级页。 */}
         <SettingsGroup testID="settings.connectionGroup">
           <ActionInfoRow
             accessibilityLabel={t('settings.connection.title')}
@@ -424,8 +404,7 @@ export default function SettingsScreen() {
           />
         </SettingsGroup>
 
-        {/* 分享与兑换:共享任务、供应商分享各有管理页;礼品卡与外部链接共用根级兑换面板,这里只负责打开。 */}
-        <SettingsGroup testID="settings.sharing" title={t('settings.sharing.title')}>
+        <SettingsGroup footer={t('giftCard.settingsFooter')} testID="settings.sharing" title={t('settings.sharing.title')}>
           <ActionInfoRow
             accessibilityLabel={t('sharedTask.manageSharing')}
             label={t('sharedTask.title')}
@@ -447,7 +426,6 @@ export default function SettingsScreen() {
           />
         </SettingsGroup>
 
-        {/* 关于 Cindy:版本与更新、法律信息、使用统计、开发者都在二级页。 */}
         <SettingsGroup testID="settings.version">
           <ActionInfoRow
             accessibilityLabel={t('settings.aboutCindy.title')}
@@ -459,7 +437,6 @@ export default function SettingsScreen() {
           />
         </SettingsGroup>
 
-        {/* 账号操作:退出保持明确(先确认),说明写在按钮下方;注销账号仅保留低调的次要文字入口。 */}
         <View style={styles.dangerArea} testID="settings.accountActions">
           <MainWindowActionGroup
             dangerActions={[
@@ -554,9 +531,6 @@ export default function SettingsScreen() {
   );
 
   if (split) {
-    // 双栏:系统顶栏收起,两栏各自画标题行;整屏共用一张壁纸,两栏之间没有接缝。
-    // 与单栏同一套底边规则(iOS 由滚动视图自动避开底部安全区,其他平台连底边一起留出),
-    // 只是顶栏收起后由这里留出顶部;退出登录和右栏末行不会被导航栏挡住。
     const sideEdges = simpleScrollScreenSafeAreaEdges();
     return (
       <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
@@ -575,7 +549,6 @@ export default function SettingsScreen() {
                 {homeContent}
               </ScrollView>
             </View>
-            {/* 折叠屏的折痕本身就是分隔:留出等宽空白,不画线。 */}
             <View style={paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider} />
             <View style={styles.detail} testID="settings.detail">
               <SettingsPaneProvider value>
@@ -633,11 +606,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.lg,
   },
   singleColumn: { alignSelf: 'center', maxWidth: SETTINGS_CONTENT_MAX_WIDTH, width: '100%' },
-  // —— 双栏 ——
   split: { flex: 1, flexDirection: 'row' },
   splitDivider: { backgroundColor: colors.border, width: StyleSheet.hairlineWidth },
   detail: { flex: 1, minWidth: 0 },
-  // —— 账号头部 ——
   headerCard: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -650,7 +621,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   headerEmail: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   headerStatusRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs },
   headerStatusText: { color: colors.textSecondary, flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, minWidth: 0 },
-  // —— 退出 ——
   dangerArea: { gap: spacing.md, paddingTop: spacing.sm },
   dangerHint: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
   accountDeletionLink: {

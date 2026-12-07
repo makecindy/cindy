@@ -40,22 +40,15 @@ import { BrowserExperienceRecorder, suggestRecipes, type ExperienceAction } from
 import { BrowserResultCache, lintBrowserOutput } from './result-cache.js';
 import recipeAuthorRules from './prompts/rules/recipe-author.md?raw';
 
-// Layered registries: bundled L1 (Vite glob, parsed once) merged with the host's
-// optional L2 user layer. Cached and keyed by the L2 `version` fingerprint, so a
-// user/agent that writes a new recipe (which bumps version) sees it on the next
-// call even across the per-session MCP server instances that share this module.
 let recipeCache: { map: Map<string, MergedRecipe>; version: string } | null = null;
 let siteGuideCache: { map: Map<string, MergedSiteGuide>; version: string } | null = null;
 
 type UserLayer = Awaited<ReturnType<NonNullable<BrowserMcpDeps['getUserRecipes']>>> | undefined;
 
-/** Read the host's L2 user layer once (a disk scan); callers needing both
- *  registries pass the result into the `*From` builders to avoid scanning twice. */
 async function resolveUserLayer(deps: BrowserMcpDeps): Promise<UserLayer> {
   return (await deps.getUserRecipes?.()) ?? undefined;
 }
 
-/** Build (or reuse the version-cached) merged recipe registry from a resolved L2 layer. */
 function recipeRegistryFrom(user: UserLayer): Map<string, MergedRecipe> {
   const version = user?.version ?? '';
   if (recipeCache && recipeCache.version === version) return recipeCache.map;
@@ -64,7 +57,6 @@ function recipeRegistryFrom(user: UserLayer): Map<string, MergedRecipe> {
   return merged;
 }
 
-/** Build (or reuse the version-cached) merged siteguide registry from a resolved L2 layer. */
 function siteGuideRegistryFrom(user: UserLayer): Map<string, MergedSiteGuide> {
   const version = user?.version ?? '';
   if (siteGuideCache && siteGuideCache.version === version) return siteGuideCache.map;
@@ -109,18 +101,11 @@ const ACTIONS = [
   'read',
 ] as const;
 
-/**
- * Actions a `batch` step may be. Left out on purpose: `recipe`, `upload` and `setBackend` (each goes
- * through the task's approval as its own call, so a batch must not carry them), nesting, lifecycle
- * and the discovery/maintenance actions that never belong mid-sequence.
- */
 const BATCH_ACTIONS = new Set([
   'open', 'navigate', 'snapshot', 'screenshot', 'act', 'extract', 'requests', 'responseBody',
   'tabs', 'focus', 'close', 'dialog', 'console', 'cdp', 'read',
 ]);
-/** Batch steps that act on a tab and so follow the batch's current tab when they name none. */
 const BATCH_TAB_ACTIONS = new Set([...BATCH_ACTIONS].filter((action) => action !== 'open' && action !== 'tabs'));
-/** A `read` that names addresses opens its own tabs; only a `read` without them is about the current tab. */
 const stepUsesCurrentTab = (step: { action: string; url?: unknown; pages?: unknown }): boolean =>
   BATCH_TAB_ACTIONS.has(step.action) && !(step.action === 'read' && (step.url !== undefined || step.pages !== undefined));
 const READ_MAX_PAGES = 8;
@@ -145,7 +130,6 @@ const ACT_KINDS = [
   'close',
 ] as const;
 
-/** Tools that read page script state, network traffic or console output. */
 function readsPageState(request: BrowserControlRequest): boolean {
   if (request.action === 'recipeCommand') return request.recipeCommand?.method !== 'Cindy.end';
   if (request.action === 'console' || request.action === 'requests' || request.action === 'responseBody') return true;
@@ -157,7 +141,6 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
   const runtime = deps.getRuntime();
   const restricted = deps.pageReadsRestricted;
   if (!restricted && !onDispatch && !scopeIsCurrent) return runtime;
-  // Every path (tool actions, extract, recipes, hints) goes through this check.
   return {
     call: async (request, options) => {
       if (restricted && readsPageState(request)
@@ -169,12 +152,10 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
           ok: false,
           action: request.action,
           errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST',
-          message: 'The owner just entered a password on this page through Cindy. Script evaluation, network and console reads are paused here until the tab leaves this page. Use snapshot or screenshot, or navigate on.',
+          message: 'This page is a sign-in handed to the user through Cindy, so they may have typed a secret here. Script evaluation, network and console reads are paused here until the tab leaves this page. Use snapshot or screenshot, or navigate on.',
           data: { reason: 'secret_entered' },
         };
       }
-      // This is the sole boundary after host preflight and before execution;
-      // callers must count attempts here, including throws/timeouts afterwards.
       if (scopeIsCurrent && !scopeIsCurrent()) return {
         ok: false, action: request.action, errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST',
         message: '浏览器后端已切换；请重新观察当前页面后再操作，不要重放写操作。',
@@ -233,18 +214,8 @@ function elementQuerySchema(deps: BrowserMcpDeps) {
   });
 }
 
-// Server-enforced ceiling on a single tool result (~50k tokens). A huge page /
-// `extract` (multiple, no limit) / network dump would otherwise blow the
-// tool-result token budget with zero truncation — `responseBody.maxChars` and
-// `extract.limit` are optional + agent-controlled, so this is the backstop.
 const MAX_RESULT_BYTES = 200_000;
 
-/**
- * 代输入 hint on a page that asks for a password or a one-time code. The check
- * only reports the fields; whether the value is the owner's secret is the
- * agent's call (a device code a CLI it ran just printed is not). A cheap DOM
- * check after a snapshot; any failure means no hint.
- */
 async function detectLoginWall(runtime: BrowserControlRuntime, profile: unknown, targetId: unknown) {
   try {
     const checked = await runtime.call({
@@ -266,7 +237,6 @@ async function detectLoginWall(runtime: BrowserControlRuntime, profile: unknown,
   }
 }
 
-/** Other open tabs on the same site as a freshly opened page (any backend's tabs shape). */
 async function listSameSiteTabs(
   runtime: BrowserControlRuntime,
   profile: string | undefined,
@@ -308,40 +278,17 @@ function readTargetId(result: { data?: unknown }): string | undefined {
 
 const PAGE_CONTENT_TIMEOUT_MS = 5000;
 const PAGE_CONTENT_POLL_MS = 250;
-/**
- * A finished document with at least this much text is taken as is; less has to stop changing first. Measured:
- * a page that renders from scripts shows its header and footer (a few hundred characters) well before its
- * content, and a short finished page costs one more probe.
- */
 const PAGE_CONTENT_ENOUGH_CHARS = 1500;
-/**
- * In a document that is still loading, text shorter than this is usually a frame around content that has not
- * arrived (seen: 114 characters of menu on a search page 0.5 s before its results), so it has to hold still
- * for this many probes, not two. A finished document that short is simply a short page.
- */
 const PAGE_CONTENT_SPARSE_CHARS = 200;
 const PAGE_CONTENT_SPARSE_PROBES = 4;
-/** How long a finished document may stay without text before it is treated as a page that has none. */
 const PAGE_CONTENT_BLANK_MS = 2000;
-/**
- * A few words that say the content is still on its way ("Loading assignments…", "Just a moment..."). Such a
- * page is finished and holds still, so nothing else tells it from a short page; it is given this long to
- * turn into something else.
- */
 const PAGE_CONTENT_LOADING_TEXT = /loading|please wait|just a moment|redirecting|加载|載入|请稍|請稍|正在|読み込み|(?:…|\.\.\.)\s*$/i;
 const PAGE_CONTENT_LOADING_MS = 3000;
-/** What a new tab shows before the requested document arrives: finished, empty and not what was asked for. */
 const PAGE_CONTENT_PLACEHOLDER = /^(about|chrome|chrome-search|edge|brave|devtools):/;
-/** A probe fails while a navigation replaces the document; this many in a row is a page that cannot be probed. */
 const PAGE_CONTENT_MAX_PROBE_FAILURES = 6;
 
 type PageTextRead = { state: 'ok'; page: PageText } | { state: 'failed'; message: string } | { state: 'unsupported' };
 
-/**
- * One read of what a tab shows as text. It goes through the runtime's fixed DOM reader where the backend
- * has one (no interaction, so none of the waiting that follows a page script there) and is a plain page
- * script elsewhere. `unsupported` is a backend that can do neither (My browser with an older extension).
- */
 async function readPageText(
   runtime: BrowserControlRuntime,
   profile: string | undefined,
@@ -383,17 +330,6 @@ async function readPageText(
   } };
 }
 
-/**
- * `open` returns as soon as the tab exists and `navigate` as soon as the document loaded, which for a page
- * that renders from scripts is before it shows anything. A read in the same call then comes back empty and
- * costs the model another round. Wait, bounded, until the page shows text that has stopped growing.
- *
- * After `navigate` the requested document is already there, so any text settles it. A tab that was just
- * opened still shows its placeholder (the new tab page), whose snapshot is not empty and whose load state
- * is "complete" while the tab already reports the requested address; only the page itself can tell which
- * document it is, so the probe asks the page for its own address. Best effort: when the page cannot be
- * probed, or nothing appears in time, the caller reads what is there.
- */
 async function waitForPageContent(
   runtime: BrowserControlRuntime,
   profile: string | undefined,
@@ -408,7 +344,6 @@ async function waitForPageContent(
   let failures = 0;
   for (;;) {
     const probedAt = Date.now();
-    // A probe waits for the document it lands in; it must not outlast the whole wait (seen: 6 s on a slow page).
     const probe = await readPageText(runtime, profile, targetId, { maxChars: PAGE_CONTENT_SPARSE_CHARS }, Math.max(deadline - probedAt, PAGE_CONTENT_POLL_MS));
     if (probe.state === 'unsupported') return;
     if (probe.state === 'ok') {
@@ -416,7 +351,6 @@ async function waitForPageContent(
       const { url, readyState, length } = probe.page;
       const loading = length > 0 && length < PAGE_CONTENT_SPARSE_CHARS && PAGE_CONTENT_LOADING_TEXT.test(probe.page.text);
       if (loading && Date.now() - (loadingSince ??= Date.now()) < PAGE_CONTENT_LOADING_MS) {
-        // Still announcing its content: keep looking.
       } else if (!PAGE_CONTENT_PLACEHOLDER.test(url) && readyState !== 'loading') {
         if (!opened && length > 0) return;
         if (length >= PAGE_CONTENT_ENOUGH_CHARS) return;
@@ -430,7 +364,6 @@ async function waitForPageContent(
         }
         previousLength = length;
       } else {
-        // Not the requested document yet, or it is still arriving: nothing seen so far counts.
         previousLength = -1;
         sameLength = 0;
         blankSince = undefined;
@@ -444,7 +377,6 @@ async function waitForPageContent(
   }
 }
 
-/** Some runtime role snapshots ignore maxChars; bound the advertised observation here. */
 function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): BrowserControlResult {
   const data = result.data as { snapshot?: unknown; refs?: Record<string, unknown>; [key: string]: unknown } | undefined;
   if (!result.ok || typeof data?.snapshot !== 'string' || data.snapshot.length <= maxChars) return result;
@@ -458,7 +390,6 @@ function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): Bro
       ...data,
       snapshot,
       ...(data.refs ? { refs: Object.fromEntries(Object.entries(data.refs).filter(([id]) => visibleRefs.has(id))) } : {}),
-      // The original statistics describe the full page, not this bounded view.
       stats: undefined,
       truncated: true,
       originalChars: data.snapshot.length,
@@ -469,15 +400,8 @@ function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): Bro
 
 function resultText(value: unknown): string {
   const json = JSON.stringify(value);
-  // JSON.stringify returns undefined only for undefined/function inputs; callers
-  // here always pass objects, but guard so the return type stays string.
   if (json === undefined) return 'null';
   if (json.length <= MAX_RESULT_BYTES) return json;
-  // The preview is re-escaped by the OUTER JSON.stringify (every " / \ doubles),
-  // so slicing `json` to MAX_RESULT_BYTES and embedding it can yield a final
-  // string ~2x the cap for quote-heavy content — defeating this backstop. Size
-  // the preview against the FINAL serialized length instead: start optimistic,
-  // then shrink by the measured overflow until the whole result fits.
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const base = {
     ...(typeof record.ok === 'boolean' ? { ok: record.ok } : {}),
@@ -491,7 +415,6 @@ function resultText(value: unknown): string {
   const overhead = JSON.stringify({ ...base, preview: '' }).length;
   let take = MAX_RESULT_BYTES - overhead;
   let out = JSON.stringify({ ...base, preview: json.slice(0, Math.max(0, take)) });
-  // Converges in 1–2 passes: cutting N escaped chars removes ≥ N from the output.
   while (out.length > MAX_RESULT_BYTES && take > 0) {
     take -= out.length - MAX_RESULT_BYTES;
     out = JSON.stringify({ ...base, preview: json.slice(0, Math.max(0, take)) });
@@ -499,7 +422,6 @@ function resultText(value: unknown): string {
   return out;
 }
 
-/** Build an MCP error response for an MCP-only action (recipe/siteguide/extract). */
 function errorResult(action: string, message: string): {
   content: Array<{ type: 'text'; text: string }>;
   isError: true;
@@ -601,10 +523,6 @@ async function screenshotToolResult(
   try {
     resolved = await deps.resolveScreenshot(result);
   } catch (err) {
-    // resolver 抛错(路径越界 / Base64 损坏 / MIME 不匹配等)是截图内容校验
-    // 失败,不是 runtime 动作失败:映射到稳定的 BROWSER_SCREENSHOT_INVALID,
-    // 不能穿透到外层被泛化成 BROWSER_RUNTIME_ACTION_FAILED。原始 error 可能
-    // 含文件路径,只进 host 日志,不进模型可见的错误信封。
     deps.logger?.warn('browser screenshot resolve failed', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -624,16 +542,11 @@ async function screenshotToolResult(
         targetBytes: INLINE_IMAGE_TARGET_BYTES,
       })) ?? null;
     } catch (err) {
-      // CompressInlineImageFn 契约是永不 throw;真 throw 了按"压缩器不可用"
-      // 降级处理,不让异常穿透成 BROWSER_RUNTIME_ACTION_FAILED。
       deps.logger?.warn('browser screenshot compression threw, treating as unavailable', {
         error: err instanceof Error ? err.message : String(err),
       });
       compressed = null;
     }
-    // null 是压缩器的契约降级值(sharp 缺失 / 解码失败 / 超时,见
-    // CompressInlineImageFn):不是图片本身超标,不能报 TOO_LARGE。截图仍
-    // 超过内联预算所以必须 fail-closed,但错误码和文案要说真话。
     if (!compressed) {
       return browserScreenshotError(
         'BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE',
@@ -673,12 +586,6 @@ async function screenshotToolResult(
   };
 }
 
-/**
- * Refuse what the active backend cannot do before dispatch. The user's own
- * browser is driven by a fixed-function extension (no scripts, screenshots,
- * network reads, uploads, dialogs or trusted input); the hint tells the model
- * to involve the user rather than switch targets on its own.
- */
 const BACKEND_SWITCH_HINT = '当前浏览器后端不支持此操作。请明确告知用户，由用户决定是否在设置中改用 Cindy 专用浏览器；不要自行切换，也不要在 shell 中自行启动 Playwright 或 Chrome 绕过当前浏览器。';
 function unsupportedByBackend(args: Record<string, unknown>, deps: BrowserMcpDeps): string | undefined {
   const caps = deps.backendCapabilities?.();
@@ -700,7 +607,6 @@ function unsupportedByBackend(args: Record<string, unknown>, deps: BrowserMcpDep
   return undefined;
 }
 
-/** Recipes that need scripting (guard / evaluate / wait.fn / adapters) or network capture the backend lacks. */
 function recipeUnsupportedByBackend(recipe: Recipe, deps: BrowserMcpDeps): string | undefined {
   const caps = deps.backendCapabilities?.();
   if (!caps) return undefined;
@@ -713,12 +619,8 @@ function recipeUnsupportedByBackend(recipe: Recipe, deps: BrowserMcpDeps): strin
   return undefined;
 }
 
-/** Discovery marks, once per listing, why a recipe flagged `runnable:false` would be refused. */
 const RECIPE_NOT_RUNNABLE_HINT = `标 runnable:false 的配方需要当前浏览器没有的能力(调试协议、页面脚本或读取网络请求),调用会被拒绝;改用普通浏览器操作完成。${BACKEND_SWITCH_HINT}`;
 
-// Forwards validated MCP args straight to the runtime. `extract` (MCP-only
-// sugar) is rewritten in the handler before this is reached, so every `action`
-// arriving here is a real BrowserControlAction.
 function toRuntimeRequest(args: Record<string, unknown>): BrowserControlRequest {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
@@ -732,12 +634,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const results = new BrowserResultCache();
   const discovered = new Map<string, string>();
   const learningHints = new Set<string>();
-  // Suggestions and discovery follow the same gate `recipe` applies before running one.
   const runnable = (recipe: Recipe) => !recipeUnsupportedByBackend(recipe, deps);
   const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }, previewSmallSnapshots = true) =>
     resultText(results.digest(value, source, previewSmallSnapshots));
-  // Session-local evidence and repair budget: never share successful trials
-  // between agents, and never retain caller inputs or page contents here.
   const verifiedDrafts = new Map<string, { site: string; content: string; profile: string }>();
   const failedRecipes = new Set<string>();
   const repairUsed = new Set<string>();
@@ -783,10 +682,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const elementQuery = elementQuerySchema(deps);
   registry.register({
     name: 'browser',
-    // Agents of every backend often write extract's fields/from/multiple next to it instead of inside it.
     normalizeArgs: (raw) => {
-      // A wait that names a condition and gives `timeMs` means "until then, at most this long" (seen: 20 s
-      // spent standing still before the condition was looked at). `timeMs` alone stays a fixed pause.
       const request = raw.request as Record<string, unknown> | undefined;
       if (raw.action === 'act' && request && typeof request === 'object' && request.kind === 'wait'
         && request.timeMs !== undefined && request.timeoutMs === undefined
@@ -838,7 +734,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         'action=start 且启用代理时允许导航的公网 DNS 名称或 *.example.com 模式；代理模式默认禁止导航',
       ),
       profile: z.string().optional().describe('浏览器 profile 名;省略则使用默认隔离 profile'),
-      // Agents often read "my browser" as this field; backend names are accepted and ignored here.
       target: z.enum(['sandbox', 'host', 'node', 'user-browser', 'external', 'rsb-webview']).optional().describe(
         '运行位置(高级,通常省略)。不是浏览器选择:当前浏览器模式看 status.data.backend,切换浏览器用 setBackend',
       ),
@@ -942,10 +837,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         .optional()
         .describe('action=act 时的具体动作请求'),
     },
-    // Named so a batch can run each step through this same path (same checks, hints and bounds).
-    // `checkOnly` stops right before anything is dispatched: a batch uses it to ask every step the very
-    // question the real call would ask, so the two can never disagree about what is a bad step.
-    // `readFollows` is set by a batch for a step that has more steps after it.
     handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, batchStep?: { readFollows: boolean }): Promise<BrowserToolResult> {
       try {
         if (args.target === 'user-browser' || args.target === 'external' || args.target === 'rsb-webview') {
@@ -957,15 +848,11 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'batch') {
           if (!args.steps?.length) return errorResult('batch', 'batch requires steps:[{action,...}, ...]');
           if (args.afterSnapshot) return errorResult('batch', 'afterSnapshot 写在需要观察的那一步里,不写在 batch 外层');
-          // Validate every step before running any: a typo in step 3 must not leave steps 1-2 done.
-          // Each step goes through the real handler up to the point of dispatch (`checkOnly`), so schema,
-          // protocol, backend and per-action argument checks are the same predicates the call itself uses.
           const messageOf = (ran: BrowserToolResult): string => {
             const text = ran.content.find((block): block is { type: 'text'; text: string } => block.type === 'text')?.text;
             try { return String((JSON.parse(text ?? '{}') as { message?: unknown }).message ?? text ?? ''); } catch { return text ?? ''; }
           };
           const steps: Array<typeof args> = [];
-          // Whether some step before this one can have produced a tab by the time this one runs.
           let hasTarget = args.targetId !== undefined;
           for (const [index, raw] of args.steps.entries()) {
             const action = typeof raw.action === 'string' ? raw.action : '';
@@ -974,7 +861,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
             const checked = registry.check('browser', {
               ...(args.profile !== undefined && raw.profile === undefined ? { profile: args.profile } : {}),
-              // A snapshot inside a batch shares one result with the other steps; keep it bounded.
               ...(action === 'snapshot' && raw.maxChars === undefined ? { maxChars: 6000 } : {}),
               ...raw,
             });
@@ -986,13 +872,10 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             steps.push(stepArgs);
             if (action !== 'tabs') hasTarget = true;
           }
-          // Images are returned whole or not at all: refuse up front what could not be returned.
           const screenshots = steps.filter((step) => step.action === 'screenshot').length;
           if (screenshots > BATCH_MAX_IMAGES) {
             return errorResult('batch', `一批最多 ${BATCH_MAX_IMAGES} 个 screenshot 步骤(收到 ${screenshots} 个),多出的图片无法随结果返回。把多出的截图拆到另一次调用。整批未执行。`);
           }
-          // One backend for the whole batch: a switch in the middle (the user, or another task) would
-          // leave later steps on a different browser with stale tabs and refs, so they do not run.
           const batchScope = syncBackendScope();
           let current = args.targetId;
           const done: unknown[] = [];
@@ -1010,7 +893,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, { readFollows: index < steps.length - 1 });
             const text = ran.content.find((block): block is { type: 'text'; text: string } => block.type === 'text')?.text;
             let parsed: unknown = text ?? null;
-            try { if (text !== undefined) parsed = JSON.parse(text); } catch { /* Keep the raw text. */ }
+            try { if (text !== undefined) parsed = JSON.parse(text); } catch { }
             done.push(parsed);
             for (const block of ran.content) if (block.type === 'image') images.push(block);
             if (ran.isError) { failed = true; break; }
@@ -1044,14 +927,14 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             results.clear();
             return errorResult(args.action, '该页面处于代输入保护期，已清除缓存；请离开敏感页面后重新只读获取');
           }
-          scopeIsCurrent(); // A switch during the async restriction check expires originals too.
+          scopeIsCurrent();
           const value = results.read(args.resultId, args.offset ?? 0, Math.max(1, Math.min(args.maxChars ?? 12_000, 24_000)));
           return { content: [{ type: 'text', text: resultText(value) }], isError: !value.ok };
         }
         if (args.action === 'recipeHelp') {
           let observations: unknown[] = [];
           if (args.site && deps.experienceStore) {
-            try { observations = await deps.experienceStore.list(args.site); } catch { /* Learning is optional. */ }
+            try { observations = await deps.experienceStore.list(args.site); } catch { }
           }
           return { content: [{ type: 'text', text: resultText({ ok: true, action: 'recipeHelp', rules: recipeAuthorRules, observations }) }] };
         }
@@ -1060,8 +943,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           || (args.action === 'act' && args.request?.kind === 'close'))) {
           return errorResult(args.action, 'afterSnapshot 仅用于 act（不含 close）、open、navigate、upload、cdp');
         }
-        // Host configuration is not a vendored browser action. Await the same
-        // lifecycle transition as Settings before issuing any new page actions.
         if (args.action === 'setBackend') {
           if (!args.backend) {
             return errorResult(args.action, 'setBackend requires backend: external、rsb-webview 或 user-browser');
@@ -1111,16 +992,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         }
         let onRecipeDispatch: (() => void) | undefined;
         const runtime = getRuntime(deps, () => onRecipeDispatch?.(), scopeIsCurrent);
-        // Block non-web schemes at the boundary: navigate/open to file:// /
-        // chrome:// / data: would let the agent reach local files or browser
-        // internals. Only the scheme is constrained — localhost/private HTTP
-        // hosts stay reachable by design (see browser.ts SSRF note).
-        //
-        // `responseBody` is intentionally NOT guarded here: its `url` is a
-        // request-URL *match pattern* (substring / wildcard like `api/quotes`
-        // or `*​/api/*`), not a navigable URL, so requiring it to parse as
-        // http(s) would break ad-hoc body reads. It only reads already-captured
-        // responses, so it is not a navigation/file-read vector.
         if (args.action === 'navigate' || args.action === 'open') {
           const u =
             typeof args.url === 'string'
@@ -1159,8 +1030,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           );
         }
 
-        // recipe: run a declarative per-site flow (composition over primitives).
-        // Merged L1 (bundled) + L2 (user); user version shadows builtin by id.
         if (args.action === 'recipe') {
           experiences.clear(args.targetId ? JSON.stringify([args.profile ?? '', args.targetId]) : undefined);
           let entry: MergedRecipe | undefined;
@@ -1198,19 +1067,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           if (!candidate && suspended) return errorResult('recipe', `配方已暂停复用。${recovery}`);
           if (candidate && repairUsed.has(id)) return errorResult('recipe', `本任务的修复验证次数已用完。${recovery}`);
           verifiedDrafts.delete(id);
-          // Thread the caller's tab/profile routing into every recipe step:
-          // step requests from stepToRequest carry no profile/targetId, so
-          // without this each navigate/extract would fall back to the runtime's
-          // default profile + last-selected tab — operating a different tab than
-          // the agent explicitly selected.
-          //
-          // A `navigate` that swaps the Chromium target returns a replacement
-          // `targetId` (the runtime resolves it post-navigation). We adopt that
-          // returned id for later steps so extract/act run on the live tab — both
-          // when the caller pinned a tab (the original id would go stale) AND when
-          // no tab was pinned (otherwise later steps fall back to "last-selected",
-          // which is ambiguous with multiple tabs open). Once a navigate hands back
-          // a target, the whole recipe stays pinned to it.
           let activeTargetId = args.targetId;
           let lastCallDispatched = false;
           onRecipeDispatch = () => {
@@ -1241,23 +1097,12 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           if (runResult.ok && !contextCurrent) {
             maintenanceMessage = '本次执行成功，但浏览器后端已切换；未保留试跑凭证或更新配方状态，不要重放动作。';
           } else if (runResult.ok && verifyingDraft) {
-            // Reuse explicit saveRecipe after validation. Successful execution
-            // must not write an old snapshot over another task's newer revision.
             const { validation, ...draft } = entry.recipe;
             verifiedDrafts.set(id, { site: args.site ?? validation!.site, content: JSON.stringify(draft), profile: args.profile ?? '' });
           } else if (contextCurrent && !runResult.ok && lastCallDispatched && runResult.failureKind !== 'input' && runResult.failedStep !== undefined) {
-            // A failed draft is not evidence that the saved active version is
-            // stale. Keep its state, while limiting new/previously failed drafts.
             if (!candidate || !persisted || suspended) failedRecipes.add(id);
-            // Unenabled candidates only pause this task. Preserve the existing
-            // disk suspension of active/legacy recipes, never write a candidate
-            // snapshot back after either success or failure.
             if (!verifyingDraft && persisted && deps.saveUserRecipe) {
               try {
-                // Bundled recipes predate validation metadata; their guide
-                // supplies the owning site. Never guess from a host substring.
-                // A recipe listed under several guides for discovery keeps its
-                // first `match` host as the single persistence owner.
                 let sites = persisted.validation ? [persisted.validation.site] :
                   [...siteGuideRegistryFrom(await resolveUserLayer(deps)).values()]
                     .filter((g) => g.guide.recipes?.includes(id)).map((g) => g.guide.site);
@@ -1283,17 +1128,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           };
         }
 
-        // siteguide: return compact, on-demand site knowledge (entry URLs / key
-        // pages / available recipes). Named to avoid colliding with a website's
-        // own /sitemap.xml. Kept out of the always-present rules so the
-        // prompt-cache prefix stays small. `provenance` tells the agent whether
-        // this is the shipped builtin or the user's own optimized version.
         if (args.action === 'siteguide') {
-          // Read the L2 user layer ONCE (one disk scan), then build both the
-          // siteguide and recipe registries from it — siteguide needs the recipe
-          // registry too (to expose each recipe's input schema for discovery, so
-          // the agent passes required inputs first-try instead of failing into
-          // "missing required input").
           let registry: Map<string, MergedSiteGuide>;
           let recipeReg: Map<string, MergedRecipe>;
           try {
@@ -1312,7 +1147,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             (ids ?? []).map((id) => {
               const r = recipeReg.get(id);
               const spec = r?.recipe.inputs ?? {};
-              // Listed for discovery, but marked: the current browser would refuse to run it.
               const blocked = !!r && !runnable(r.recipe);
               if (blocked) blockedCount++;
               if (compact && id.startsWith('opencli:')) return {
@@ -1323,9 +1157,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               return {
                 id,
                 ...(blocked ? { runnable: false } : {}),
-                // Surface the author's description at discovery time — it carries
-                // input constraints (e.g. "id must be passed as a string") that the
-                // bare input-name list cannot express.
                 description: r?.recipe.description,
                 ...(r?.recipe.validation ? { state: r.recipe.validation.state } : {}),
                 ...(r?.recipe.access ? { access: r.recipe.access } : {}),
@@ -1337,10 +1168,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               };
             });
 
-          // Discovery: `siteguide` with no `site` lists the whole built-in
-          // catalog (site → recipes with their input schema + auth) so the agent
-          // knows which sites have recipes AND what to pass, WITHOUT guessing a
-          // host or discovering inputs via trial-and-error. Compact by design.
           if (!args.site) {
             const sites = [...registry.values()]
               .map((e) => ({
@@ -1350,11 +1177,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
                 recipes: recipeInputsOf(e.guide.recipes, true),
               }))
               .sort((a, b) => a.site.localeCompare(b.site));
-            // Also surface recipes that exist in the registry but aren't listed by
-            // ANY site guide — e.g. an agent saved one via `saveRecipe` without a
-            // guide. Without this they'd be undiscoverable (the agent would have to
-            // remember the exact recipeId). `match` hints which host(s) they apply
-            // to. Run them the same way: `recipe` with the listed id.
             const guided = new Set([...registry.values()].flatMap((e) => e.guide.recipes ?? []));
             const recipesWithoutGuide = recipeInputsOf([...recipeReg.keys()].filter((id) => !guided.has(id)))
               .map((r) => {
@@ -1405,10 +1227,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           };
         }
 
-        // saveRecipe: self-grow — persist an authored recipe into the L2 user
-        // layer. The draft is schema-validated here (rule 9: code-enforced format,
-        // teach-via-error) before the host writes it; on success the merged
-        // registry cache is invalidated so the new recipe is immediately live.
         if (args.action === 'saveRecipe') {
           if (!deps.saveUserRecipe) return errorResult('saveRecipe', 'saveRecipe 在当前 host 不可用');
           if (!args.site) return errorResult('saveRecipe', 'saveRecipe requires `site`(站点 host)');
@@ -1420,9 +1238,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               `recipeDraft 不合法:${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
             );
           }
-          // Code-enforce interpolation safety (rule 9): a bare `{{var}}` inside an
-          // `evaluate` step's JS source can break out of the string literal — reject
-          // with a teach-via-error message instead of relying on recipe-author prompt.
           const unsafeInterp = findUnsafeEvaluateInterpolations(parsed.data);
           if (unsafeInterp.length > 0) {
             return errorResult('saveRecipe', `recipeDraft 插值不安全:${unsafeInterp.join('; ')}`);
@@ -1437,10 +1252,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               );
             }
             guide = g.data;
-            // The guide is WRITTEN under `args.site`'s folder but the loader
-            // INDEXES it by its embedded `site` field. A mismatch would shadow
-            // another site's guide and couldn't be reset by deleting the folder.
-            // Code-enforce that they agree (rule 9).
             if (guide.site !== args.site) {
               return errorResult(
                 'saveRecipe',
@@ -1464,8 +1275,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           if (saved.ok) {
             verifiedDrafts.delete(parsed.data.id);
             failedRecipes.delete(parsed.data.id);
-            // invalidate so this session sees it now (cross-session is covered by
-            // the content-derived version check in the registry).
             recipeCache = null;
             siteGuideCache = null;
           }
@@ -1477,24 +1286,14 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           };
         }
 
-        // Everything that can be refused without touching the page is refused here, for the real call and for
-        // a batch's pre-check alike.
         if (args.action === 'extract') {
           if (!args.extract) {
             return errorResult('extract', 'extract requires an `extract` spec ({ from?, multiple?, fields, limit? })');
           }
-          // Teach-via-error (upstream idiom): the observed model mistake is
-          // putting an attribute in the selector ("h3 a@title"). Catch it before
-          // running and show the correct field shape instead of failing in-page.
           const attrMistake = collectSelectors(args.extract as ExtractSpec).find((s) => s.includes('@'));
           if (attrMistake) {
             return errorResult('extract', `选择器 "${attrMistake}" 含 "@"。${EXTRACT_FIELD_HINT}`);
           }
-          // Reject frame-scoped extract instead of silently ignoring it: extract
-          // compiles to act:evaluate, and the vendored /act route has no frame
-          // handling, so a `frame` would run against the main document and
-          // return wrong/empty data with no signal. (snapshot DOES support
-          // `frame`; use it to locate, then extract on the main document.)
           if (args.frame) {
             return errorResult(
               'extract',
@@ -1515,7 +1314,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           if (bad !== undefined) return errorResult('read', `url 必须是 http(s);不支持 file:// / chrome:// / data: 等协议(收到 "${bad}")`);
           if (!addresses.length && (args.keep !== undefined || args.label !== undefined)) return errorResult('read', 'keep / label 只在 read 带 url 或 pages 时有意义');
           if (args.label !== undefined && addresses.length > 1) return errorResult('read', 'label 只能配一个 url;多个地址用返回的 targetId');
-          // Like extract: a frame would silently read the main document and report success.
           if (args.frame) return errorResult('read', 'read 暂不支持 frame:它读的是主文档的文字。要看嵌入页面里的内容,先用 snapshot 的 frame 参数。');
         } else if (args.pages !== undefined || args.keep !== undefined) {
           return errorResult(args.action, 'pages / keep 仅用于 action=read');
@@ -1534,8 +1332,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             await waitForPageContent(runtime, args.profile, targetId, opened);
             let read = await readPageText(runtime, args.profile, targetId, spec, args.timeoutMs);
             if (read.state === 'unsupported') {
-              // No page scripts on this backend: its declarative extract returns textContent, which also
-              // carries what the page hides. Still the page's text, cut the same way.
               const extract: ExtractSpec = { fields: { text: spec.selector ?? 'body' } };
               const fallback = await runtime.call({
                 action: 'act', profile: args.profile, targetId,
@@ -1552,8 +1348,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
                   text: text.slice(spec.offset ?? 0, (spec.offset ?? 0) + (spec.maxChars ?? READ_DEFAULT_CHARS)) } };
               }
             }
-            // A selector that matches nothing is a guess about the page: answer with the page instead of
-            // an empty read that costs another round.
             let unmatched = false;
             if (read.state === 'ok' && read.page.ok && !read.page.found && spec.selector) {
               unmatched = true;
@@ -1572,7 +1366,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               ...(loginWall ? { loginWall } : {}),
               text: page.text,
               chars: page.length,
-              // `capped`: the backend could only fetch a prefix and has nothing past it, so no nextOffset.
               ...(end < page.length ? { truncated: true, nextOffset: end } : page.capped ? { truncated: true } : {}),
               ...(unmatched || page.capped || page.length === 0
                 ? { hint: [
@@ -1587,8 +1380,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             out.push({ targetId: args.targetId, ...await readTab(args.targetId, false, true) });
             if (args.targetId) onTarget?.(args.targetId);
           } else {
-            // Open every tab first so the pages load side by side; the whole read then costs about as long
-            // as the slowest one, not their sum.
             const opened: Array<{ url: string; targetId?: string; message?: string }> = [];
             for (const address of addresses) {
               const tab = await runtime.call({ action: 'open', profile: args.profile, url: address, ...(args.label ? { label: args.label } : {}) })
@@ -1597,7 +1388,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               opened.push(targetId ? { url: address, targetId } : { url: address, message: tab.message ?? 'the page could not be opened' });
             }
             try {
-              // Each tab is waited for and read on its own; none of them holds up another.
               out.push(...await Promise.all(opened.map(async (tab): Promise<ReadPage> => {
                 if (!tab.targetId) return { ok: false, requested: tab.url, message: tab.message };
                 const page = await readTab(tab.targetId, true, args.keep === true)
@@ -1634,8 +1424,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
 
         let result;
         if (args.action === 'extract') {
-          // Supply the fixed read spec for the runtime's isolated DOM reader,
-          // plus the generated fn for backends using the legacy evaluate path.
           const spec = args.extract as ExtractSpec;
           result = await runtime.call({
             action: 'act',
@@ -1649,7 +1437,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             },
           } as BrowserControlRequest);
         } else if (args.action === 'cdp') {
-          // Same guarded runtime as every other action: paused on a page where the owner just typed a secret.
           const ran = await runCdpCommands(runtime, { profile: args.profile, targetId: args.targetId! }, args.commands!, {
             ...(typeof args.maxChars === 'number' && args.maxChars > 0 ? { maxChars: args.maxChars } : {}),
           });
@@ -1668,13 +1455,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'screenshot') {
           return await screenshotToolResult(result, deps);
         }
-        // Every backend: an explicit maxChars bounds the whole snapshot (some runtime snapshots exceed it).
         if (args.action === 'snapshot' && result.ok && typeof args.maxChars === 'number') {
           result = limitAfterSnapshot(result, args.maxChars);
         }
-        // Every backend: a new page on a site that already has open tabs is usually a detour — those tabs are
-        // often already signed in to the right account and place. Point them out (best effort, never fails open).
-        // The user's own tabs (My browser) are not taken over: their address carries the account and place.
         if (args.action === 'open' && result.ok) {
           const sameSiteTabs = await listSameSiteTabs(runtime, args.profile, result).catch(() => []);
           if (sameSiteTabs.length) {
@@ -1687,19 +1470,14 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             } as typeof result;
           }
         }
-        // Every backend: whatever reads the page next in this same call (the snapshot asked for below, or the
-        // next step of a batch) must not find a page that has not shown anything yet.
         if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || batchStep?.readFollows)) {
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
           const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(result) ?? args.targetId);
-          // First key, so it survives truncation of a large snapshot.
           if (loginWall) result = { loginWall, ...result } as typeof result;
         }
         if (args.afterSnapshot && result.ok) {
-          // Keep observation separate: a successful upload/click must never be
-          // reported as failed (and replayed) because its follow-up read failed.
           const snapshotOptions = args.afterSnapshot;
           const targetId = readTargetId(result) ?? args.request?.targetId ?? args.targetId;
           let afterSnapshot: BrowserControlResult;
@@ -1729,13 +1507,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           }
           result = { ...result, afterSnapshot } as typeof result;
         }
-        // For extract, the runtime call may succeed (evaluate ran) while the
-        // in-page extract reports ok:false (invalid selector); surface that as an
-        // error so the agent sees + acts on the embedded hint.
         const inner = (result.data as { result?: { ok?: boolean } } | undefined)?.result;
         const extractFailed = args.action === 'extract' && inner?.ok === false;
-        // Optional experience work must never turn a completed action into a
-        // failure (especially a write that the agent might otherwise replay).
         const targetId = readTargetId(result) ?? args.request?.targetId ?? args.targetId;
         if (targetId && result.ok && args.action !== 'close' && args.request?.kind !== 'close') onTarget?.(targetId);
         const targetKey = targetId && JSON.stringify([args.profile ?? '', targetId]);
@@ -1754,8 +1527,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               if (targetKey && args.action !== 'snapshot') experiences.start(targetKey, url);
               const user = await resolveUserLayer(deps);
               const suggestions = suggestRecipes(recipeRegistryFrom(user), site, args.intent, args.profile, url, runnable);
-              // A homepage must not consume the later post-specific suggestion.
-              // Deduplicate by suggested capabilities, not every individual URL.
               const key = JSON.stringify([site, args.profile ?? '', args.intent ?? '', suggestions.map(s => s.id)]);
               const version = user?.version ?? '';
               if (discovered.get(key) !== version) {
@@ -1780,8 +1551,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               }
             }
           }
-        } catch { /* Structural hints are best effort; the operation result wins. */ }
-        // The rules this session read were tailored to another target (the user or another task switched it).
+        } catch { }
         const rulesBackend = registry.rulesBackend;
         const activeBackend = deps.getBackendKind?.();
         if (args.action === 'status' && result.ok && activeBackend && rulesBackend && rulesBackend !== 'all' && rulesBackend !== activeBackend) {

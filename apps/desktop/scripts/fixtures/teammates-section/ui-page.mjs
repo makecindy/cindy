@@ -104,7 +104,6 @@ export default {
         serverUnread: { count: index === 0 ? 3 : 12, mentioned: false }, createdAt: 1, updatedAt: Date.now() - (index + 1) * 60000,
       })) },
     },
-    // 副标题横贯整行（时间在名称行），未读角标必须自己占列，不能压住预览文字。
     'topic-reply-unread': {
       about: 'Topic-reply preview truncates before the unread count instead of running under it',
       data: { profiles: [], remoteBots: [], route: '/bots', groups: [{
@@ -226,7 +225,6 @@ export default {
       about: withMentions
         ? 'Collapsed strip: running stays orange, group mentions blue, ordinary group unread blue'
         : 'Collapsed strip: ordinary group unread stays blue and selection uses an outline',
-      // Real preset portraits and a selected group, so captures match the shipped strip.
       data: { profiles: profiles.slice(0, 2).map((bot, index) => ({ ...bot, avatar: `cindy://avatar/preset/${['dash', 'lizi'][index]}` })),
         remoteBots: [], route: '/bots/groups/group-0', groups: ['周末出游', '设计评审', '读书会'].map((name, index) => ({
         id: `group-${index}`, name, replyMode: 'all', speakingMode: 'auto',
@@ -374,7 +372,6 @@ export default {
       const row = page.locator('[data-bot-group-id="topic-unread"]');
       await row.getByText('Cindy Plugin For VSCode', { exact: true }).waitFor();
       assert.equal((await row.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
-      // 预览与角标各占一列：预览（包括可点的话题回复行）右缘必须停在角标左边。
       const [previewRight, badgeLeft] = await row.evaluate(el => {
         const badge = el.querySelector('[data-teammate-unread-count]').getBoundingClientRect();
         const preview = el.querySelector('button[title]').getBoundingClientRect();
@@ -430,7 +427,6 @@ export default {
       await header.click();
       await showIcons();
       await ui.capture('expanded-icons');
-      // Leave the published final capture on the list-mode collapsed-avatars option and strip.
       await openDisplayMenu();
       await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
@@ -440,10 +436,6 @@ export default {
       return;
     }
     if (ui.case === 'group-avatar-hover') {
-      // Regression from the reported hover screenshots: translucent hover paint was
-      // reused as a separating border. jsdom's member-order tests cannot see pixels.
-      // UI tier: real rows, minimum 2 overlapping avatars, sample the foreground rim
-      // against the real row backdrop, including during its color transition.
       await page.locator('[data-bot-group-id] img').first().waitFor();
       await page.waitForFunction(() => [...document.querySelectorAll('[data-bot-group-id] img')].every(image => image.complete && image.naturalWidth > 0));
       const assertGap = async (row, backdrop = row) => {
@@ -498,9 +490,6 @@ export default {
       await page.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
       const section = page.locator('[data-sidebar-section="teammates"]');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-sidebar-section="teammates"] img')].every(image => image.complete && image.naturalWidth > 0));
-      // The compact two-member layout has its own dimensions. Screenshots and
-      // expanded checks alone miss a misplaced compact cutout or enlarged portrait.
-      // Reuse the real-row pixel assertion for each composition in this UI tier.
       for (const [count, diameter] of [[2, 26], [3, 17.6], [4, 15.8], [5, 14]]) {
         const name = count === 4 ? 'Agent群聊' : `Group ${count}`;
         const button = section.getByRole('button', { name, exact: true });
@@ -531,7 +520,6 @@ export default {
       await ui.capture('compact');
       return;
     }
-    // Time and status coexist in the existing trailing column, without overlap.
     for (const time of await page.locator('[data-teammate-timestamp]:visible').all()) {
       assert.equal(await time.evaluate(node => getComputedStyle(node).visibility), 'visible');
       const row = time.locator('xpath=ancestor::*[@data-testid="cindy-device-row" or self::button][1]');
@@ -556,7 +544,6 @@ export default {
     if (ui.case === 'running-preview-parity') {
       const expand = page.getByRole('button', { name: /Show all|显示全部|查看全部/ });
       if (await expand.count()) await expand.click();
-      // A draggable attribute alone cannot override the global native drag reset.
       const chatSources = page.locator('[data-sidebar-section="teammates"] button[draggable=true]');
       assert.equal(await chatSources.count(), 4);
       for (const source of await chatSources.all()) {
@@ -564,7 +551,6 @@ export default {
       }
       const previews = page.locator('[data-teammate-running-preview]');
       assert.equal(await previews.count(), 3);
-      // The screenshot runner defaults to reduced motion. Verify both modes explicitly.
       for (const preview of await previews.all()) {
         assert.equal(await preview.locator('.session-status-breathing').evaluate(node => getComputedStyle(node).animationName), 'none');
       }
@@ -684,7 +670,6 @@ export default {
       }
       return;
     }
-    // Read the painted selection, including the wrapper used by local/Cindy rows.
     const selectedRow = page.locator('[data-sidebar-section="teammates"] [aria-current="page"]').first();
     if (await selectedRow.count()) {
       const colors = await selectedRow.evaluate(node => {
@@ -699,7 +684,6 @@ export default {
           expectedBackground: expected.backgroundColor, expectedForeground: expected.color };
         probe.remove(); return result;
       });
-      // 2026-11-06: same selected pill as list-mode task rows (fill, text and 1px inset outline).
       assert.equal(colors.background, colors.expectedBackground, 'selection uses the task row fill');
       assert.equal(colors.foreground, colors.expectedForeground, 'selection uses the task row text color');
       assert.match(colors.shadow, /inset/, 'selection draws the task row inset outline');
@@ -720,8 +704,6 @@ export default {
       const selected = page.locator('[data-sidebar-section="teammates"]').first().locator('button[aria-current="page"]').first();
       const dot = selected.locator('[data-teammate-status="awaiting"]');
       assert.equal(await dot.count(), 1, 'selection preserves the pending point');
-      // Regression: collapsing enlarged the portrait to meet touch-target sizing.
-      // Measure the real rendered portrait and corner dot, independently of its button.
       const portrait = await selected.locator('[aria-hidden="true"]:not([data-teammate-selected])').first().boundingBox();
       const target = await selected.boundingBox();
       const dotBox = await dot.boundingBox();

@@ -20,7 +20,6 @@ import { dispatchCindyMakeMergeTask } from './taskRuntime.js';
 import { mergeError, mergeWorktree } from './upstreamMerge.js';
 import { t } from '../i18n.desktop.js';
 
-/** What to do about personal changes the check found missing from the result. */
 export function missingChangesPrompt(state: CindyMakeMergeState): string {
   const missing = state.missing;
   if (!missing) return '';
@@ -37,7 +36,6 @@ ${state.feature.action === 'revert' ? '目标是撤销本次制作的个人功�
 解决后可以 git add 标记完成，不要自行提交；运行受影响的测试与类型检查，并说明结果。Cindy 会在正常结束后核验原个人目录未变化，创建本地提交；若本次撤销还有后续改动需要处理，将由 Cindy 继续应用。此任务不生成个人版。`;
   if (state.remote && state.strategy === 'combine') {
     const github = state.remote.commit ?? state.upstreamCommit;
-    // This computer is on the newer official version: GitHub's own changes go onto it.
     const ontoLocal = github !== state.upstreamCommit;
     return (
       missing +
@@ -123,12 +121,10 @@ export async function ensureUpstreamMergeSession(
         normalizeWorkingDirForStorage(workingDir))
   )
     throw mergeError('unavailable');
-  // An explicit Resolve click can continue retained work after the old task was removed.
   if (existing && existing.status !== 'active') {
     id = createBusinessSessionId();
     existing = undefined;
   }
-  // Bind the ID before INSERT, so retries after a crash never create a second task.
   bind(id);
   const createdAt = Date.now();
   const row =
@@ -161,8 +157,6 @@ export async function ensureUpstreamMergeSession(
     check();
     emitSessionCreated(id);
   }
-  // Keep the original first-step key for restored tasks. A later delta gets
-  // one new message in this same task, not another task borrowing its worktree.
   const step = state.feature?.nextStep ?? 0;
   const clientId = `cindy-make-merge-first-${state.id}${step > 0 ? `-step-${step}` : ''}`;
   const [first] = await db
@@ -171,7 +165,6 @@ export async function ensureUpstreamMergeSession(
     .where(and(eq(messages.sessionId, id), eq(messages.clientId, clientId)))
     .limit(1);
   check();
-  // A persisted first message belongs to the ordinary retry/continue UI, not another dispatch.
   if (
     !first &&
     row.status === 'active' &&
@@ -200,7 +193,6 @@ export async function ensureUpstreamMergeSession(
   return id;
 }
 
-/** One follow-up message in the resolver's own task; never a second task. */
 export async function remindUpstreamMergeSession(
   state: CindyMakeMergeState,
   isCurrent: () => boolean,

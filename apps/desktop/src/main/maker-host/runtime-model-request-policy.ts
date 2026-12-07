@@ -1,4 +1,3 @@
-/** Desktop platform assembly for cross-Harness `will-model-request` proxy policy. */
 import { createLogger } from '../logger.js';
 import { hasCompanionPayloadPlugins, readRuntimePluginSettings } from './runtime-plugin-settings.js';
 import { getGhostRuntimePluginControl } from '../cindy-brain/index.js';
