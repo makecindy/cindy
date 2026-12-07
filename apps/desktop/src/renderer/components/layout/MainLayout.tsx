@@ -5,6 +5,7 @@ import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
 import { DeliveryReceiptHost } from '@/features/cc-agent/sidebar/DeliveryReceiptHost';
 import { requestOpenDeliveryReceipt } from '@/features/cc-agent/sidebar/deliveryReceiptRequest';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
@@ -1037,7 +1038,11 @@ export function MainLayout() {
       }
       if (payload.type === 'session') {
         navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
-        if (payload.openDeliveryReceipt && !payload.deviceId) requestOpenDeliveryReceipt(payload.id);
+        if (
+          payload.openDeliveryReceipt
+          && !payload.deviceId
+          && !getStickySessionDeviceId(payload.id)
+        ) requestOpenDeliveryReceipt(payload.id);
         return;
       }
       if (payload.type === 'project') {
