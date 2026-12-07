@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, settleSystemRouteSwitchIntent, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock';
 import { takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions';
@@ -26,6 +26,7 @@ let terminalGuard = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let agentRouteSelectionLandedAdapter = '';
+let applySystemRouteAdapter = '';
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'acquirePendingAgentSwitchForDirectSend' && node.body) {
     directSendEntry = node.getText(source).replace(/^export /, '');
@@ -47,6 +48,9 @@ function visit(node: ts.Node) {
         && property.name.getText(source) === 'isBusy');
       if (busy && ts.isPropertyAssignment(busy)) scheduledScopeBusyAdapter = busy.initializer.getText(source);
     }
+  }
+  if (ts.isBinaryExpression(node) && node.left.getText(source) === 'applySessionRouteUnderSendLockHolder') {
+    applySystemRouteAdapter = node.right.getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'canStageArchivedSelection') {
     archivedAdmission = node.initializer!.getText(source);
@@ -397,6 +401,35 @@ describe('complete selection commit boundaries', () => {
         expect(pending.get('s1')).toBeUndefined();
         expect(row).toMatchObject({ model: 'target', effort: 'high', fastMode: true });
       }
+  });
+});
+
+describe('system route apply failure', () => {
+  it('withdraws a failed idle configuration intent and blocks the send', async () => {
+    const sessionId = 'failed-system-route';
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true,
+      targetAgentKind: 'codex', model: 'unavailable-model', providerId: 'provider',
+    };
+    pending.set(sessionId, intent);
+    const cancel = vi.fn((id: string) => pending.clear(id));
+    const apply = compile(applySystemRouteAdapter, {
+      agentSwitchPending: pending,
+      isSessionIdleForRouteApply: () => true,
+      applyPendingAgentSwitchIfIdle: vi.fn(async () => {
+        // Production keeps a config-staged intent when its cross-Harness apply
+        // fails under the legacy fail-continue rule. The send-boundary adapter
+        // must detect that an idle intent remains and stop this send.
+      }),
+      agentSwitchDeps: {},
+      settleSystemRouteSwitchIntent,
+      cancelPendingAgentSwitchHolder: cancel,
+    }) as (id: string, route: null, currentAgentKind: string) => Promise<string>;
+
+    await expect(apply(sessionId, null, 'pi')).rejects.toThrow('session route switch did not apply');
+    expect(cancel).toHaveBeenCalledWith(sessionId);
+    expect(pending.get(sessionId)).toBeUndefined();
   });
 });
 
