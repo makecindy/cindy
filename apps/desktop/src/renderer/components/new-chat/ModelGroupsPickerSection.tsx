@@ -137,7 +137,7 @@ export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunctio
   return config.routes.filter((route) => !route.hidden).map((route) => {
     const effort = modelGroupRouteEffort(route);
     const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
-    const baseParts = [
+    const baseParts = route.magpie ? [t('modelGroups.magpie.managed')] : [
       t('modelGroups.sourceCount', { count: route.candidates.length }),
       t(`modelGroups.strategy.${route.strategy}.title`),
     ];

@@ -180,6 +180,22 @@ function openSourceRoute(id: string) {
 }
 
 describe('ModelGroupsSection route type selector', () => {
+  it('discovers Magpie only after an explicit click on a new route and submits the exact selected groups', async () => {
+    const groups = [{ id: 'group/daily', name: 'Daily' }, { id: 'auto/daily', name: 'Daily' }];
+    const scanMagpie = vi.fn().mockResolvedValue({ token: 'scan', groups });
+    const importMagpie = vi.fn().mockResolvedValue(undefined);
+    Object.assign(window.electronAPI.modelGroups, { scanMagpie, importMagpie });
+    render(<ModelGroupsSection />);
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
+    const detect = await screen.findByText('modelGroups.magpie.use');
+    expect(scanMagpie).not.toHaveBeenCalled();
+    fireEvent.click(detect);
+    const choices = await screen.findAllByRole('checkbox', { name: 'Daily' });
+    choices.forEach(choice => fireEvent.click(choice));
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.magpie.apply' }));
+    await waitFor(() => expect(importMagpie).toHaveBeenCalledWith('scan', ['group/daily', 'auto/daily'], h.config.routes[0].id));
+  });
+
   it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
     const route = { id: 'r-1', name: 'New route', strategy: 'order' as const };
     h.config = from === 'model'

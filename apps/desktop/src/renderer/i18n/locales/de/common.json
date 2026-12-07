@@ -26424,6 +26424,14 @@
     "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen."
   },
   "modelGroups": {
+    "magpie": {
+      "use": "Vorhandene Magpie-Gruppen verwenden",
+      "apply": "Ausgewählte Gruppen verwenden",
+      "managed": "Routing durch Magpie",
+      "empty": "Keine Routinggruppen in Magpie verfügbar.",
+      "failed": "Gruppen konnten nicht geladen oder gespeichert werden. Prüfe, ob Magpie läuft, und versuche es erneut.",
+      "remove": "Aus Cindy entfernen"
+    },
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",

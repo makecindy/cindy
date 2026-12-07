@@ -26277,6 +26277,14 @@
     "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理"
   },
   "modelGroups": {
+    "magpie": {
+      "use": "使用 Magpie 現有群組",
+      "apply": "使用所選群組",
+      "managed": "由 Magpie 選擇路由",
+      "empty": "Magpie 尚無可用的路由群組。",
+      "failed": "無法讀取或儲存群組。請確認 Magpie 已啟動後再試一次。",
+      "remove": "從 Cindy 移除"
+    },
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",

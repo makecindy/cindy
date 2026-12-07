@@ -119,6 +119,16 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
 });
 
 export function registerModelGroupsIpc(): void {
+  ipcMain.handle('model-groups:magpie-scan', async (event, draftId) => {
+    assertTrustedAppRendererEvent(event);
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local settings only');
+    return (await import('./magpieImport.js')).scanMagpieRoutes(draftId);
+  });
+  ipcMain.handle('model-groups:magpie-import', async (event, token, ids, draftId) => {
+    assertTrustedAppRendererEvent(event);
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local settings only');
+    return (await import('./magpieImport.js')).importMagpieRoutes(token, ids, draftId);
+  });
   // 启动后先读一次目录：重启前就在用供应商路由的任务，第一条消息之前就要认得它的路由。
   void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   // 后台异步预热近 14 天本机用量画像，不阻塞启动和首次选模型。

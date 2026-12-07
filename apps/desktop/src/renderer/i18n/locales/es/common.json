@@ -26729,6 +26729,14 @@
     "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia."
   },
   "modelGroups": {
+    "magpie": {
+      "use": "Usar grupos existentes de Magpie",
+      "apply": "Usar los grupos seleccionados",
+      "managed": "Enrutamiento de Magpie",
+      "empty": "No hay grupos de enrutamiento disponibles en Magpie.",
+      "failed": "No se pudieron cargar o guardar los grupos. Comprueba que Magpie esté en ejecución e inténtalo de nuevo.",
+      "remove": "Quitar de Cindy"
+    },
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",

@@ -26277,6 +26277,14 @@
     "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理"
   },
   "modelGroups": {
+    "magpie": {
+      "use": "用 Magpie 既有之组",
+      "apply": "用所选之组",
+      "managed": "循 Magpie 之选",
+      "empty": "Magpie 尚无可用之组。",
+      "failed": "未能读取或存组。请启 Magpie 再试。",
+      "remove": "自 Cindy 移除此组"
+    },
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",

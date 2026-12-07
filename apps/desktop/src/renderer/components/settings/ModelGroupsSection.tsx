@@ -64,6 +64,7 @@ import {
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
+import { MagpieRouteImport } from './MagpieRouteImport';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
@@ -409,7 +410,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     ],
     [effortOptions, t],
   );
-  const routeSummary = (route: ModelGroupRoute) => [
+  const routeSummary = (route: ModelGroupRoute) => route.magpie ? t('modelGroups.magpie.managed') : [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
     (() => {
@@ -425,6 +426,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     captureScroll();
     setView({ kind: 'route', id });
   };
+  const freshRouteId = useRef<string | null>(null);
   const addRoute = async () => {
     const route: ModelGroupRoute = {
       id: crypto.randomUUID(),
@@ -433,7 +435,10 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
       effort: DEFAULT_MODEL_GROUP_EFFORT,
       candidates: [],
     };
-    if (await save((latest) => ({ ...latest, routes: [...latest.routes, route] }))) openRoute(route.id);
+    if (await save((latest) => ({ ...latest, routes: [...latest.routes, route] }))) {
+      freshRouteId.current = route.id;
+      openRoute(route.id);
+    }
   };
   const switchRouteKind = useCallback(async (id: string, fromKind: RouteKind, toKind: RouteKind, fromKeyboard: boolean) => {
     if (fromKind === toKind || switchingKindRef.current) return;
@@ -564,6 +569,17 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
         onSwitchToModel={sourceRoute.auto ? undefined : (fromKeyboard) => void switchRouteKind(sourceRoute.id, 'provider', 'model', fromKeyboard)}
       />
     );
+  } else if (route?.magpie) {
+    detail = <SettingsPageScope>
+      <SettingsPageHeader title={route.name} onBack={back} backLabel={t('modelGroups.settings.back')} />
+      <SettingsSection>
+        <SettingsCard><SettingsRow title={t('modelGroups.magpie.managed')} hint={route.candidates[0]?.model} /></SettingsCard>
+        <SettingsCard><SettingsRow danger title={t('modelGroups.magpie.remove')} onClick={async () => {
+          if (await confirm({ title: t('modelGroups.magpie.remove'), description: route.name, confirmText: t('modelGroups.settings.delete'), confirmVariant: 'destructive' })
+            && await save(latest => ({ ...latest, routes: latest.routes.filter(item => item.id !== route.id) }))) back();
+        }} /></SettingsCard>
+      </SettingsSection>
+    </SettingsPageScope>;
   } else if (route) {
     // 按来源本身找、不按界面上的序号：连点或另一处刚改过时，改的仍是点的那一行(2026-11-26 排查)。
     // 引用合并的供应商的那一行(candidate.merged)：是哪条合并的供应商、它在这个模型上展开的那一条。
@@ -730,6 +746,11 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                 focusSelected={view.kind === 'route' && view.focusType}
                 onSelect={(next, fromKeyboard) => { if (next === 'provider') void switchRouteKind(route.id, 'model', 'provider', fromKeyboard); }}
               />
+            )}
+            {!hasSources && freshRouteId.current === route.id && route.name === t('modelGroups.settings.newRouteName')
+              && route.strategy === 'expiring' && route.effort === DEFAULT_MODEL_GROUP_EFFORT && route.autoSwitch !== false
+              && !route.note && !route.exceptions?.length && (
+              <MagpieRouteImport key={`magpie:${route.id}`} draftId={route.id} onDone={back} />
             )}
             <SettingsSection>
               <SettingsCard>

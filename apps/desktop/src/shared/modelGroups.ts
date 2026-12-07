@@ -314,6 +314,8 @@ export type ModelGroupException =
   | { when: { type: 'hours'; from: number; to: number; days?: number[] }; use: { type: 'route'; routeId: string } };
 
 export interface ModelGroupRoute {
+  /** The candidate is an opaque group handled by the local Magpie gateway. */
+  magpie?: true;
   id: string;
   name: string;
   /** 用户写的用途说明（仅自定义路由）：让用户和 AI 在选模型时知道这条路由适合干什么。 */
@@ -764,8 +766,9 @@ export function sanitizeModelGroupRouteEffort(value: string | null | undefined):
  *   否则落 `DEFAULT_MODEL_GROUP_EFFORT`（`'medium'`）。
  */
 export function modelGroupRouteEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent' | 'candidates'>,
 ): string | null {
+  if (route.magpie) return null;
   if (route.parent) return route.effort || null;
   const direct = sanitizeModelGroupRouteEffort(route.effort);
   if (direct) return direct;
@@ -787,9 +790,10 @@ export function modelGroupRouteEffort(
  * - 自定义路由优先取该来源单独配置的合法 5 档强度（`candidate.effort`），未设时跟随路由默认强度（`modelGroupRouteEffort`）。
  */
 export function modelGroupCandidateEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
   candidate: Pick<ModelGroupCandidate, 'effort'>,
 ): string | null {
+  if (route.magpie) return null;
   if (route.parent) return candidate.effort || route.effort || null;
   const direct = sanitizeModelGroupRouteEffort(candidate.effort);
   if (direct) return direct;
@@ -805,8 +809,9 @@ export function modelGroupCandidateEffort(
  * - 自定义路由看全部启用来源的有效强度：完全一致（或暂无启用来源）时返回该唯一档位；存在不同自定义档位时返回 `null`。
  */
 export function modelGroupUniformEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent' | 'candidates'>,
 ): string | null {
+  if (route.magpie) return null;
   if (route.parent) return route.effort || null;
   const enabled = route.candidates.filter((item) => !item.off);
   if (enabled.length === 0) return modelGroupRouteEffort(route);
@@ -821,10 +826,11 @@ export function modelGroupUniformEffort(
  * → 路由默认的(自定义路由未设合法 effort 时回落 DEFAULT_MODEL_GROUP_EFFORT)；供应商路由展开出来的路由最后再看用户在模型行上选的(context.effort)。
  */
 export function modelGroupEffortChain(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent'>,
   candidate: Pick<ModelGroupCandidate, 'effort'>,
   context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
 ): string[] {
+  if (route.magpie) return context?.taskEffort && context.effort ? [context.effort] : [];
   const candidateTarget = !route.parent ? sanitizeModelGroupRouteEffort(candidate.effort) : null;
   const routeTarget = route.parent
     ? route.effort
@@ -856,7 +862,7 @@ function clampEffortForTarget(target: string, supportedEfforts: readonly string[
  * - 合并供应商展开路由（带 `parent`）沿用精确匹配（路由档 → 用户在模型行上所选）。
  */
 export function resolveModelGroupCandidateEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
   candidate: Pick<ModelGroupCandidate, 'effort'>,
   supportedEfforts: readonly string[],
   context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
@@ -866,6 +872,7 @@ export function resolveModelGroupCandidateEffort(
     const clamped = clampEffortForTarget(context.effort, supportedEfforts);
     if (clamped) return clamped;
   }
+  if (route.magpie) return undefined;
   if (!route.parent) {
     const target = modelGroupCandidateEffort(route, candidate) ?? DEFAULT_MODEL_GROUP_EFFORT;
     return clampEffortForTarget(target, supportedEfforts);
@@ -977,7 +984,10 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
     && legacyEnabledEfforts.every((item): item is ModelGroupEffort => item !== null && item === legacyEnabledEfforts[0])
     ? legacyEnabledEfforts[0]
     : null;
-  const resolvedEffort = isExpanded ? effort : (sanitizedRouteEffort ?? legacyUniformEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
+  const magpie = !isExpanded && value.magpie === true && candidates.length > 0
+    && candidates.every(item => item.providerId === candidates[0].providerId && item.model === candidates[0].model
+      && !item.merged && /^(group|auto)\/.+/.test(item.model));
+  const resolvedEffort = magpie ? null : isExpanded ? effort : (sanitizedRouteEffort ?? legacyUniformEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
   const normalizedCandidates = isExpanded
     ? candidates
     : candidates.map((item) => {
@@ -993,6 +1003,7 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
   const note = !isExpanded ? sanitizeModelGroupNote(value.note) : undefined;
   return {
     id, name, ...(note ? { note } : {}), strategy, candidates: normalizedCandidates,
+    ...(magpie ? { magpie: true as const, autoSwitch: false as const } : {}),
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),

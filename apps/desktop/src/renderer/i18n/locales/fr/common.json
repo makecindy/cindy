@@ -26729,6 +26729,14 @@
     "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence."
   },
   "modelGroups": {
+    "magpie": {
+      "use": "Utiliser les groupes Magpie existants",
+      "apply": "Utiliser les groupes sélectionnés",
+      "managed": "Routage géré par Magpie",
+      "empty": "Aucun groupe de routage disponible dans Magpie.",
+      "failed": "Impossible de charger ou d’enregistrer les groupes. Vérifiez que Magpie est lancé et réessayez.",
+      "remove": "Retirer de Cindy"
+    },
     "title": "Routage intelligent",
     "description": "Regroupez des sources déjà présentes dans Fournisseurs de modèles en un seul choix. Sélectionnez-le sous « Routage intelligent » dans le sélecteur de modèles et Cindy décide quelle source utiliser.",
     "routes": "Routes",

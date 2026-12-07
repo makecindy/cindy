@@ -26422,6 +26422,14 @@
     "refreshFailed": "Theme installed, but the list could not refresh. Refresh it in Appearance settings."
   },
   "modelGroups": {
+    "magpie": {
+      "use": "Use existing Magpie groups",
+      "apply": "Use selected groups",
+      "managed": "Managed by Magpie",
+      "empty": "No routing groups are available in Magpie.",
+      "failed": "Could not load or save the groups. Check that Magpie is running and try again.",
+      "remove": "Remove from Cindy"
+    },
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",

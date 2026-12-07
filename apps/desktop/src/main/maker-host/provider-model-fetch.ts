@@ -344,7 +344,7 @@ export function buildModelsFetchRequest(spec: ProviderModelsFetchSpec): {
 
 
 /** Count decoded stream bytes before buffering/parsing, including missing or false length headers. */
-async function readLimitedBody(res: Response, limit: number): Promise<string> {
+export async function readLimitedBody(res: Response, limit: number): Promise<string> {
   if (Number(res.headers.get('content-length')) > limit) {
     await res.body?.cancel().catch(() => undefined);
     throw new Error('models response exceeds byte limit');

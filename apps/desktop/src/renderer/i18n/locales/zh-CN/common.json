@@ -26277,6 +26277,14 @@
     "refreshFailed": "主题已装入，但列表未能刷新，请在外观设置中刷新"
   },
   "modelGroups": {
+    "magpie": {
+      "use": "使用 Magpie 已有分组",
+      "apply": "使用所选分组",
+      "managed": "由 Magpie 选路",
+      "empty": "Magpie 中还没有可用的路由分组。",
+      "failed": "未能读取或保存分组。请确认 Magpie 已启动后重试。",
+      "remove": "从 Cindy 移除"
+    },
     "title": "智能路由",
     "description": "把模型供应商里已有的几个来源合成一个可选项。选模型时在「智能路由」里选它，由 Cindy 决定这次用哪个来源。",
     "routes": "路由",
