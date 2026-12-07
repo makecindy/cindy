@@ -21,10 +21,10 @@ export default {
     },
     list: { about: 'Default list-row presentation with inbox actions at narrow width' },
     default: {
-      about: 'Read task stays in inbox, waiting task above running, snoozed and processed sections',
+      about: 'Switch between the four Inbox tabs and keep the existing task actions',
     },
     reply: {
-      about: 'Replying to the open task moves it to Working at once without scrolling the sidebar',
+      about: 'Tabs stay visible during scrolling; replying moves the task without scrolling the sidebar',
     },
     pinned: {
       about: 'Pinned items in inbox mode share inbox display rules without Snooze or Done buttons',
@@ -56,6 +56,12 @@ export default {
     },
   },
   async check(page, ui) {
+    const tab = async (section) => {
+      const label = await ui.t('ccAgent.sidebar.inbox.' + section);
+      return page.getByRole('tab', { name: new RegExp('^' + label + ' [0-9]+$') });
+    };
+    const panel = (section) => page.locator('[data-task-inbox-section="' + section + '"]');
+    const select = async (section) => (await tab(section)).click();
     if (ui.case === 'worktree-roundtrip') {
       const toggle = page.locator('[data-task-list-mode-toggle]');
       const strip = page.getByTestId('inbox-environment-health');
@@ -89,10 +95,9 @@ export default {
       await page.locator('[data-inbox-cleared]').waitFor();
       assert.equal(await page.evaluate(() => window.__confettiSeen), false);
       const mood = await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared');
-      const pendingHeader = page.locator('[data-task-inbox-section="inbox"] > button');
-      await pendingHeader.click();
+      await select('archived');
       await page.locator('[data-inbox-cleared]').waitFor({ state: 'detached' });
-      await pendingHeader.click();
+      await select('inbox');
       await page.locator('[data-inbox-cleared]').waitFor();
       assert.equal(await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared'), mood);
       assert.equal(await page.evaluate(() => window.__confettiSeen), false);
@@ -166,29 +171,28 @@ export default {
 
       // Queue offline Complete -> moves to Archived with pending-archive subtitle
       await doneTarget.getByRole('button', { name: completeLabel, exact: true }).click();
-      const archivedSection = page.locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') }).locator('..');
-      await archivedSection.locator('> button').click();
+      const archivedSection = panel('archived');
+      await select('archived');
       await archivedSection.locator('[data-session-id="offline-done-target"]').waitFor();
       await archivedSection.getByText(await ui.t('ccAgent.sidebar.inbox.pendingArchiveSync')).waitFor();
 
       // Queue offline Snooze -> moves to Snoozed with pending-sync indicator
+      await select('inbox');
       await snoozeTarget.hover();
       await snoozeTarget.getByRole('button', { name: snoozeLabel, exact: true }).click();
       await page.getByRole('menuitem').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.tomorrow') }).click();
-      const snoozedSection = page.locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.snoozed') }).locator('..');
-      await snoozedSection.locator('> button').click();
+      const snoozedSection = panel('snoozed');
+      await select('snoozed');
       await snoozedSection.locator('[data-session-id="offline-snooze-target"]').waitFor();
       await snoozedSection.getByText(new RegExp(await ui.t('ccAgent.sidebar.inbox.pendingSync'))).waitFor();
       await ui.capture('offline-queued-states');
 
       // Offline Undo on queued Complete restores it back to Pending
+      await select('archived');
       await doneTarget.hover();
       await doneTarget.getByRole('button', { name: unarchiveLabel, exact: true }).click();
-      const pendingSection = page.locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.inbox') }).locator('..');
-      await pendingSection.locator('[data-session-id="offline-done-target"]').waitFor();
+      await select('inbox');
+      await panel('inbox').locator('[data-session-id="offline-done-target"]').waitFor();
       await ui.capture('offline-undo');
       return;
     }
@@ -226,16 +230,39 @@ export default {
     }
     if (ui.case === 'reply') {
       const scroller = page.locator('[data-inbox-scroller]');
-      const working = page.locator('section').filter({ has: page.locator('button', { hasText: await ui.t('ccAgent.sidebar.inbox.working') }) });
-      await working.locator('> button').click();
+      const tabList = page.getByRole('tablist');
+      const tabs = tabList.getByRole('tab');
+      await tabs.last().waitFor();
+      assert.equal(await tabs.count(), 4);
+      const viewport = await scroller.boundingBox();
+      const scrolled = await scroller.evaluate((node) => {
+        node.scrollTop = node.clientHeight;
+        return node.scrollTop;
+      });
+      assert.ok(viewport && scrolled >= viewport.height, 'The pending list scrolls at least one viewport');
+      const stuck = await tabList.boundingBox();
+      const stickyHeader = await tabList.locator('..').boundingBox();
+      assert.ok(stickyHeader && Math.abs(viewport.y - stickyHeader.y) <= 1,
+        'The tab row sticks to the top of the scroller: ' + JSON.stringify({ viewport, stickyHeader, scrolled }));
+      const boxes = await Promise.all((await tabs.all()).map((item) => item.boundingBox()));
+      assert.ok(stuck && boxes[0] && boxes.every((box) => box && Math.abs(box.y - boxes[0].y) <= 1
+        && box.x >= stuck.x && box.x + box.width <= stuck.x + stuck.width + 1), 'All four tabs fit in one row');
+      await ui.capture('long-pending-scrolled');
+      await select('archived');
+      assert.equal(await (await tab('archived')).getAttribute('aria-selected'), 'true');
+      await panel('archived').locator('[data-session-id="done"]').waitFor();
+      await ui.capture('archived-from-long-list');
+      await (await tab('archived')).press('Home');
+      assert.equal(await (await tab('inbox')).getAttribute('aria-selected'), 'true');
       await page.locator('[data-session-id="ready"]').click();
       await scroller.evaluate((node) => { node.scrollTop = 0; });
       // Reading a row inside the list must allow it to change sections.
       await page.locator('[data-session-id="ready"]').hover({ position: { x: 30, y: 10 } });
       await page.evaluate(() => window.__replyToReady());
-      await working.locator('[data-session-id="ready"]').waitFor();
-      await page.waitForTimeout(400);
+      await page.locator('[data-session-id="ready"]').waitFor({ state: 'detached' });
       assert.equal(await scroller.evaluate((node) => node.scrollTop), 0, 'The sidebar does not scroll after the moved row');
+      await select('working');
+      await panel('working').locator('[data-session-id="ready"]').waitFor();
       await ui.capture('replied');
       return;
     }
@@ -258,7 +285,7 @@ export default {
     }
     if (ui.case === 'structure') {
       const project = page.locator('[data-project-header]').first();
-      const inbox = page.locator('section > button').first();
+      const inbox = panel('inbox');
       await project.waitFor();
       await project.click();
       assert.equal(await inbox.count(), 0);
@@ -278,15 +305,13 @@ export default {
       await inbox.waitFor();
       assert.equal(await project.count(), 0);
       assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
-      await page
-        .locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') })
-        .click();
+      await select('archived');
       await page.locator('[data-session-id="done"]').waitFor();
       // The project icon is enough: no project name beside inbox titles (2026-11-18 user decision).
       assert.equal(await page.locator('[data-project-source]').count(), 0, 'No project name beside inbox titles');
       await ui.capture('inbox-mode');
-      const pending = page.locator('section > button').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.inbox') });
+      await select('inbox');
+      const pending = await tab('inbox');
       const report = page.locator('[data-session-id="report"]');
       await report.waitFor();
       const count = Number(await pending.locator('span').last().innerText());
@@ -388,7 +413,7 @@ export default {
     // Check a non-hovered row after focusing a different task so keyboard actions remain covered.
     await page.mouse.move(1, 639);
     const ready = page.locator('[data-session-id="ready"]');
-    const sectionHeader = page.locator('section > button').first();
+    const sectionHeader = panel('inbox');
     const rowBox = await ready.boundingBox();
     const headerBox = await sectionHeader.boundingBox();
     assert.ok(rowBox && headerBox);
@@ -398,15 +423,11 @@ export default {
     );
     await page.locator('[data-session-id="ready"]').click();
     assert.equal(await page.locator('[data-session-id="ready"]').count(), 1);
-    for (const section of ['working', 'snoozed', 'archived']) {
-      await page
-        .locator('section > button')
-        .filter({ hasText: await ui.t(`ccAgent.sidebar.inbox.${section}`) })
-        .first()
-        .click();
-    }
+    await ui.capture('pending');
+    await select('archived');
     await page.locator('[data-session-id="done"]').waitFor();
-    const workingSection = page.locator('section > button').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.working') }).locator('..');
+    await select('working');
+    const workingSection = panel('working');
     await workingSection.locator('[data-session-id="following"]').waitFor();
     assert.equal(await workingSection.locator('[data-session-id="running"]').count(), 1);
     assert.equal(await workingSection.locator('[data-session-id="waiting"]').count(), 0);
@@ -415,7 +436,8 @@ export default {
     for (const key of ['ccAgent.sidebar.scheduleBinding.viewTask', 'ccAgent.sidebar.scheduleBinding.label']) {
       assert.equal(await page.locator(`[aria-label="${await ui.t(key)}"]`).count(), 0, 'No automation mark in inbox rows');
     }
-    await ui.capture('all-sections');
+    await ui.capture('working');
+    await select('inbox');
     await ready.hover();
     // Inbox shows a one-click Done instead of the two-step archive.
     const archiveLabel = await ui.t('ccAgent.sidebar.inbox.complete');
@@ -438,8 +460,8 @@ export default {
     // hovered, but an explicit Done leaves its slot immediately; restore brings it back.
     await ready.hover();
     await ready.getByRole('button', { name: archiveLabel, exact: true }).click();
-    const archivedSection = page.locator('section > button')
-      .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') }).locator('..');
+    await select('archived');
+    const archivedSection = panel('archived');
     await archivedSection.locator('[data-session-id="ready"]').waitFor();
     assert.equal(await ready.getByRole('button', {
       name: await ui.t('ccAgent.sidebar.sessionMenu.archived'), exact: true,
@@ -455,7 +477,9 @@ export default {
         exact: true,
       })
       .click();
+    await select('inbox');
     await ready.getByRole('button', { name: archiveLabel, exact: true }).waitFor();
+    await select('snoozed');
     await page.locator('[data-session-id="later"]').hover();
     await page
       .locator('[data-session-id="later"]')
@@ -514,6 +538,7 @@ export default {
     );
     assert.equal(await dialog.count(), 0);
     // A pinned task snoozes like any other; the write carries only the snooze, so it stays pinned.
+    await select('inbox');
     const pinnedTask = page.locator('[data-session-id="waiting"]');
     await pinnedTask.hover();
     await pinnedTask.getByRole('button', { name: snoozeLabel, exact: true }).click();

@@ -76,10 +76,12 @@ const priorityContext = {
 declare global {
   interface Window { __replyToReady?: () => void }
 }
-// The reply case has more pending tasks, so Working starts below the fold.
+// The reply case has enough pending tasks to scroll past the initial viewport.
 // The cleared case starts with one pending task, so its Done empties Pending.
 const replySessions = ctx.case === 'reply'
-  ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
+  ? [...sessions, ...Array.from({ length: 16 }, (_, index) => ({
+    ...sessions[0], id: `note-${index + 1}`, title: `待看的结果 ${index + 1}`,
+  }))]
   : ctx.case === 'cleared'
     ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
     : sessions;
@@ -97,7 +99,7 @@ function Specimen() {
     // The reply case scrolls inside a short sidebar, so a scroll after the moved row would show.
     <div
       data-inbox-scroller=""
-      className={ctx.case === 'reply' ? 'h-[260px] overflow-y-auto bg-sidebar text-foreground p-2' : 'min-h-screen bg-sidebar text-foreground p-2'}
+      className={ctx.case === 'reply' ? 'h-[260px] overflow-y-auto bg-sidebar text-foreground px-2' : 'min-h-screen bg-sidebar text-foreground p-2'}
     >
       <TaskInbox
         sessionVariant={ctx.case === 'list' ? 'list' : 'text'}
