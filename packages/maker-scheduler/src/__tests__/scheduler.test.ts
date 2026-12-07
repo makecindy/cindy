@@ -4989,7 +4989,7 @@ describe('Scheduler', () => {
 
   // PR #8470: automatic Webhook calls used manual admission. Unit: one occupied
   // slot, then two simultaneous Webhook calls; only explicit manual calls bypass.
-  it('gates webhook runs with the shared slots while manual runs bypass admission', async () => {
+  it('gates webhook runs with the shared slots before the first storage await', async () => {
     const gated = makeHarness({ maxConcurrentRuns: 1 });
     const a = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
     const b = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
@@ -10349,52 +10349,184 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     await h.scheduler.stop();
   });
 
-  it.each(['precheck', 'agent'] as const)('reserves the last %s slot when concurrent schedule reads complete together', async (pool) => {
+  it.each([
+    { pool: 'precheck' as const, cache: 'warm' as const },
+    { pool: 'agent' as const, cache: 'warm' as const },
+    { pool: 'precheck' as const, cache: 'cold' as const },
+    { pool: 'agent' as const, cache: 'cold' as const },
+  ])('caps N simultaneous automatic runNow arrivals for $pool pool ($cache cache)', async ({ pool, cache }) => {
+    const cap = 2;
+    const total = 6;
+    const runGate = Promise.withResolvers<void>();
     const readGate = Promise.withResolvers<void>();
-    const bothReadsStarted = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    let startedCount = 0;
+    const capReached = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: cap,
+      maxConcurrentPrechecks: cap,
+      runnerImpl: async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        startedCount += 1;
+        if (startedCount === cap) capReached.resolve();
+        await runGate.promise;
+        active -= 1;
+        return { sessionId: '', skipped: true };
+      },
+    });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const schedules: Schedule[] = [];
+    for (let i = 0; i < total; i++) {
+      const created = await h.scheduler.create({ ...input, name: `task-${i}` });
+      if (cache === 'cold') {
+        // Simulate cold cache (schedule present in storage but absent from activeSchedules).
+        (h.scheduler as unknown as { activeSchedules: Map<string, Schedule> }).activeSchedules.delete(created.id);
+      }
+      schedules.push(created);
+    }
+    const get = h.storage.get.bind(h.storage);
+    let storageReads = 0;
+    const coldReadsStarted = Promise.withResolvers<void>();
+    vi.spyOn(h.storage, 'get').mockImplementation(async (id) => {
+      storageReads += 1;
+      const schedule = await get(id);
+      if (cache === 'cold') {
+        // In cold mode both pools (cap + cap = 4) can reserve provisionally before storage.get resolves.
+        if (storageReads === cap * 2) coldReadsStarted.resolve();
+        await readGate.promise;
+      }
+      return schedule;
+    });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const watch = { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' } as const;
+    const runs = schedules.map((sch, idx) =>
+      h.scheduler.runNow(sch.id, idx % 2 === 0
+        ? { webhook, deferToCaller: true }
+        : { trigger: watch, deferToCaller: true }),
+    );
+    try {
+      if (cache === 'warm') {
+        // Synchronously reserved before the first storage await.
+        const immediate = h.scheduler.getRuntimeSnapshot();
+        expect(immediate.prechecksInUse).toBe(pool === 'precheck' ? cap : 0);
+        expect(immediate.slotsInUse).toBe(pool === 'agent' ? cap : 0);
+        expect(storageReads).toBe(cap);
+      } else {
+        await coldReadsStarted.promise;
+        readGate.resolve();
+      }
+      await capReached.promise;
+      const snap = h.scheduler.getRuntimeSnapshot();
+      expect(snap.prechecksInUse).toBe(pool === 'precheck' ? cap : 0);
+      expect(snap.slotsInUse).toBe(pool === 'agent' ? cap : 0);
+      runGate.resolve();
+      const results = await Promise.all(runs);
+      const deferredCount = results.filter((r) => r.deferred === true).length;
+      const startedResults = results.filter((r) => !r.deferred);
+      expect(deferredCount).toBe(total - cap);
+      expect(startedResults).toHaveLength(cap);
+      expect(peak).toBe(cap);
+      expect(h.runner.fire).toHaveBeenCalledTimes(cap);
+      let persistedRunSchedules = 0;
+      for (const sch of schedules) {
+        if ((await h.storage.listRuns(sch.id)).length > 0) persistedRunSchedules += 1;
+      }
+      expect(persistedRunSchedules).toBe(cap);
+    } finally {
+      readGate.resolve();
+      runGate.resolve();
+      await Promise.all(runs);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['precheck', 'agent'] as const)('starts the same %s schedule strictly once when N automatic runNow calls arrive together', async (pool) => {
     const runGate = Promise.withResolvers<void>();
     const runnerStarted = Promise.withResolvers<void>();
     const h = makeHarness({
-      maxConcurrentRuns: 1,
-      maxConcurrentPrechecks: 1,
+      maxConcurrentRuns: 4,
+      maxConcurrentPrechecks: 4,
       runnerImpl: async () => {
         runnerStarted.resolve();
         await runGate.promise;
         return { sessionId: '', skipped: true };
       },
     });
-    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
-    const first = await h.scheduler.create(input);
-    const second = await h.scheduler.create(input);
-    const get = h.storage.get.bind(h.storage);
-    let reads = 0;
-    vi.spyOn(h.storage, 'get').mockImplementation(async (id) => {
-      const schedule = await get(id);
-      reads += 1;
-      if (reads === 2) bothReadsStarted.resolve();
-      await readGate.promise;
-      return schedule;
+    const schedule = await h.scheduler.create({
+      ...baseInput,
+      ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}),
     });
+    const getSpy = vi.spyOn(h.storage, 'get');
     const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
     const watch = { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' } as const;
     const runs = [
-      h.scheduler.runNow(first.id, { webhook, deferToCaller: true }),
-      h.scheduler.runNow(second.id, { trigger: watch, deferToCaller: true }),
+      h.scheduler.runNow(schedule.id, { webhook, deferToCaller: true }),
+      h.scheduler.runNow(schedule.id, { trigger: watch, deferToCaller: true }),
+      h.scheduler.runNow(schedule.id, { webhook, deferToCaller: true }),
+      h.scheduler.runNow(schedule.id, { trigger: watch, deferToCaller: true }),
     ];
     try {
-      await bothReadsStarted.promise;
-      readGate.resolve();
+      // Only the winning caller reads storage; duplicates defer synchronously before storage.get.
+      expect(getSpy).toHaveBeenCalledTimes(1);
       await runnerStarted.promise;
-      expect(await Promise.race(runs)).toMatchObject({ deferred: true });
-      const snapshot = h.scheduler.getRuntimeSnapshot();
-      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? 1 : 0);
-      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? 1 : 0);
+      runGate.resolve();
+      const results = await Promise.all(runs);
+      expect(results.filter((r) => !r.deferred)).toHaveLength(1);
+      expect(results.filter((r) => r.deferred === true)).toHaveLength(3);
       expect(h.runner.fire).toHaveBeenCalledOnce();
-      expect(await h.storage.listRuns(second.id)).toEqual([]);
+      expect(await h.storage.listRuns(schedule.id)).toHaveLength(1);
     } finally {
-      readGate.resolve();
       runGate.resolve();
       await Promise.all(runs);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([false, true] as const)('preserves manual runNow bypass on precheck promotion when Agent pool is full (passive=%s)', async (passive) => {
+    const blockerStarted = Promise.withResolvers<void>();
+    const blockerGate = Promise.withResolvers<void>();
+    const promotionResults: Array<boolean | undefined> = [];
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 4,
+      passive,
+      runnerImpl: async (schedule, ctx) => {
+        if (!schedule.preRunHook) {
+          blockerStarted.resolve();
+          await blockerGate.promise;
+          return { sessionId: 'blocker-session' };
+        }
+        const acquired = ctx.acquireExecutionSlot?.();
+        promotionResults.push(acquired);
+        return acquired
+          ? { sessionId: 'manual-promoted-session' }
+          : { sessionId: '', deferred: true, deferReason: 'concurrency-gate' };
+      },
+    });
+    const blocker = await h.scheduler.create(baseInput);
+    const hooked = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const blockerRun = h.scheduler.runNow(blocker.id);
+    try {
+      await blockerStarted.promise;
+      expect(h.scheduler.hasFreeSlot()).toBe(false);
+
+      // Automatic PR-watch trigger is still gated on promotion while Agent slots are full.
+      const autoWatch = await h.scheduler.runNow(hooked.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' },
+        deferToCaller: true,
+      });
+      expect(autoWatch.deferred).toBe(true);
+      expect(promotionResults).toEqual([false]);
+
+      // Explicit manual runNow bypasses the Agent slot cap upon promotion (even on a passive scheduler).
+      const manual = await h.scheduler.runNow(hooked.id);
+      expect(manual.deferred).toBeUndefined();
+      expect(promotionResults).toEqual([false, true]);
+    } finally {
+      blockerGate.resolve();
+      await blockerRun;
       await h.scheduler.stop();
     }
   });
@@ -10450,7 +10582,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     }
   });
 
-  it('does not extend the fallback timer when webhook delivery degrades during a precheck', async () => {
+  it.each(['timer', 'pr-watch'] as const)('publishes the pulled-back %s skip nextFireAt when webhook delivery degrades during a precheck', async (source) => {
     const started = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const h = makeHarness({
@@ -10469,16 +10601,76 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       preRunHook: { command: 'gate' },
     });
     h.clock.setTo(schedule.nextFireAt!);
-    const ticking = h.scheduler.tick();
+    const normalNextAt = h.clock.now() + 300_000;
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = source === 'timer'
+      ? h.scheduler.tick()
+      : h.scheduler.runNow(schedule.id, {
+          trigger: { kind: 'watch', source: 'pr-status', detail: url },
+          deferToCaller: true,
+        });
     try {
       await started.promise;
       expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
       gate.resolve();
-      await ticking;
-      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(h.clock.now() + 300_000);
+      await running;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id,
+        nextFireAt: normalNextAt,
+      }));
     } finally {
       gate.resolve();
-      await ticking;
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('restores nextFireAt when a stretched hint exceeded expireAt and webhook degrades during persistence', async () => {
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    const url = 'https://github.com/example/project/pull/1';
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 }),
+    });
+    await h.scheduler.start();
+    const baseNow = h.clock.now();
+    const schedule = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      expireAt: baseNow + 2 * 3_600_000,
+      prTrigger: { url, change: 'any' },
+      preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const normalNextAt = h.clock.now() + 300_000;
+    const update = h.storage.update.bind(h.storage);
+    let intercepted = false;
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (!intercepted && 'nextFireAt' in patch && patch.nextFireAt === undefined) {
+        intercepted = true;
+        writeStarted.resolve();
+        await writeGate.promise;
+      }
+      return update(id, patch, expected);
+    });
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = h.scheduler.tick();
+    try {
+      await writeStarted.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      writeGate.resolve();
+      await running;
+      expect((await h.scheduler.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id,
+        nextFireAt: normalNextAt,
+      }));
+    } finally {
+      writeGate.resolve();
+      await running;
       await h.scheduler.stop();
     }
   });
@@ -10596,12 +10788,12 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     };
     await h.scheduler.start();
 
-    // First tick triggers prune immediately.
+    // First tick triggers prune immediately (8-day full retention + 50 per-schedule floor beyond it).
     await h.scheduler.tick();
     await vi.waitFor(() => expect(pruneCalls.length).toBe(1));
     expect(pruneCalls[0]).toEqual({
-      olderThanMs: t0 - 48 * 3_600_000,
-      keepPerSchedule: 10,
+      olderThanMs: t0 - 8 * 24 * 60 * 60_000,
+      keepPerSchedule: 50,
     });
 
     // Within 6h throttle window, does not re-run.

@@ -514,7 +514,10 @@ export class ScheduleWebhookRemote {
     const isCurrent = this.githubGuard(socket);
     if (!this.deps.onGithubPrs) throw new Error('GITHUB_RECEIVER_UNAVAILABLE');
     await this.deps.onGithubPrs(missing, isCurrent, { reason: 'reconnect', notify: missing });
-    if (isCurrent()) for (const url of missing) this.githubVerified.add(url.toLowerCase());
+    if (isCurrent()) {
+      for (const url of missing) this.githubVerified.add(url.toLowerCase());
+      this.deps.onChanged?.();
+    }
   }
 
   private refreshGithubHealth(): void {

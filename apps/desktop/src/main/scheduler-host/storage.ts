@@ -1736,11 +1736,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   /**
-   * Prune old skipped runs (`fired_at < olderThanMs`) while retaining the latest
-   * `keepPerSchedule` skipped runs and the newest recovery marker per schedule,
-   * and preserving every non-skipped run.
+   * Prune old skipped runs (`fired_at < olderThanMs`) while preserving every skipped
+   * run inside the retention window, retaining the latest `keepPerSchedule` skipped
+   * runs and the newest recovery marker per schedule beyond it, and preserving every
+   * non-skipped run.
    */
-  async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 10): Promise<number> {
+  async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 50): Promise<number> {
     const db = this.getDb();
     const keep = Math.max(0, Math.floor(keepPerSchedule));
     this.admitWrite();

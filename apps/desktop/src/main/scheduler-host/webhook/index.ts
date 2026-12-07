@@ -327,7 +327,12 @@ export class ScheduleWebhookHost {
   }
 
   githubEventsHealthy(url: string): boolean {
-    return this.remote?.githubEventsHealthy(url) ?? false;
+    const healthy = this.remote?.githubEventsHealthy(url) ?? false;
+    const normalized = url.toLowerCase();
+    if (healthy && !this.stopped && this.trackedGithubPrUrls.has(normalized)) {
+      this.healthyGithubPrUrls.add(normalized);
+    }
+    return healthy;
   }
 
   async connectGithub(): Promise<string> {

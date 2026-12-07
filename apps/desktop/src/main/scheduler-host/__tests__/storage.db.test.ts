@@ -3375,16 +3375,17 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
   }
 });
 
-it('pruneOldSkippedRuns deletes old skipped runs beyond keepPerSchedule while preserving recent and non-skipped runs', async () => {
+it('pruneOldSkippedRuns preserves all skipped runs within the retention window and trims older rows beyond keepPerSchedule', async () => {
   const h = createStorageHarness();
   try {
     const storage = h.storage;
     const now = Date.UTC(2026, 6, 10, 12, 0, 0);
-    const cutoff = now - 48 * 3_600_000;
-    await storage.insert(baseSchedule({ id: 'sch-a', createdAt: now - 100 * 3_600_000, updatedAt: now }));
-    await storage.insert(baseSchedule({ id: 'sch-b', createdAt: now - 100 * 3_600_000, updatedAt: now }));
+    const cutoff = now - 8 * 24 * 3_600_000;
+    await storage.insert(baseSchedule({ id: 'sch-a', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+    await storage.insert(baseSchedule({ id: 'sch-b', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
 
-    // sch-a: 4 old skipped runs (only latest 2 should survive), 1 recent skipped run, 1 old success run.
+    // sch-a: 4 old skipped runs (older than 8d), 3 recent skipped runs (within 8d, exceeding keepPerSchedule=2),
+    // and 1 old success run. Every recent skipped run inside the 8d window must survive for 7-day audits.
     for (let i = 1; i <= 4; i++) {
       await storage.insertRun({
         id: `a-old-skip-${i}`,
@@ -3394,13 +3395,15 @@ it('pruneOldSkippedRuns deletes old skipped runs beyond keepPerSchedule while pr
         status: 'skipped',
       });
     }
-    await storage.insertRun({
-      id: 'a-recent-skip',
-      scheduleId: 'sch-a',
-      firedAt: cutoff + 60_000,
-      finishedAt: cutoff + 60_050,
-      status: 'skipped',
-    });
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `a-recent-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff + i * 60_000,
+        finishedAt: cutoff + i * 60_000 + 50,
+        status: 'skipped',
+      });
+    }
     await storage.insertRun({
       id: 'a-old-success',
       scheduleId: 'sch-a',
@@ -3421,12 +3424,12 @@ it('pruneOldSkippedRuns deletes old skipped runs beyond keepPerSchedule while pr
     }
 
     const removed = await storage.pruneOldSkippedRuns(cutoff, 2);
-    // sch-a has 5 skipped total; latest 2 are a-recent-skip + a-old-skip-4 -> a-old-skip-1..3 deleted (3).
-    // sch-b has 3 skipped total; latest 2 are b-old-skip-2..3 -> b-old-skip-1 deleted (1).
-    expect(removed).toBe(4);
+    // sch-a: all 3 recent skipped runs survive (firedAt >= cutoff); all 4 old skipped runs rank > 2 and are deleted (4).
+    // sch-b: has 3 skipped total; latest 2 are b-old-skip-2..3 -> b-old-skip-1 deleted (1).
+    expect(removed).toBe(5);
 
     const aRuns = (await storage.listRuns('sch-a', 20)).map((r) => r.id).sort();
-    expect(aRuns).toEqual(['a-old-skip-4', 'a-old-success', 'a-recent-skip']);
+    expect(aRuns).toEqual(['a-old-success', 'a-recent-skip-1', 'a-recent-skip-2', 'a-recent-skip-3']);
 
     const bRuns = (await storage.listRuns('sch-b', 20)).map((r) => r.id).sort();
     expect(bRuns).toEqual(['b-old-skip-2', 'b-old-skip-3']);
