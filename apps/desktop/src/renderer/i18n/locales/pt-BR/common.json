@@ -15931,6 +15931,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tarefa"
         },
+        "remoteAgent": {
+          "offlineNamed": "O computador que executa o Agent (“{{device}}”) está offline, portanto esta tarefa não pode continuar no momento.",
+          "accessDeniedNamed": "O acesso remoto a “{{device}}” foi negado, portanto esta tarefa não pode continuar no momento.",
+          "unresponsiveNamed": "O computador que executa o Agent (“{{device}}”) não respondeu repetidamente, portanto as chamadas foram pausadas temporariamente.",
+          "recoveryModelCommand": "Envie /model para trocar o modelo desta tarefa e depois reenvie esta mensagem.",
+          "recoveryOpenTaskOrNew": "Abra esta tarefa no Cindy para trocar o modelo ou envie /new para iniciar uma nova tarefa.",
+          "recoveryOpenTask": "Abra esta tarefa no Cindy para trocar o modelo e depois volte aqui para reenviar esta mensagem."
+        },
         "outputLimit": {
           "usage": "Esta solicitação ao modelo gerou {{outputTokens}} tokens.",
           "usageWithReasoning": "Esta solicitação ao modelo gerou {{outputTokens}} tokens, dos quais {{reasoningTokens}} para raciocínio.",

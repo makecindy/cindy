@@ -447,8 +447,9 @@ describe('turnRunner: connection handed to a companion bot', () => {
         steerWhileBusy: (bot, chat) => isIMessageSteeringEnabled(connection, bot, chat),
       }, fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
       mocks.persistUserMessage.mockImplementation(async ({ text }) => ({ clientId: 'receipt-' + text }));
-      const receive = (chat: string, text: string, owner = chat === OWNER, respondent = chat) => runner.dispatchAgentTurn({
-        queueMode: 'external', beforeProviderStart: async () => {}, botContextId: BOT_CONTEXT,
+      const receive = (chat: string, text: string, owner = chat === OWNER, respondent = chat,
+        beforeProviderStart = async () => {}, isInputCurrent?: () => boolean) => runner.dispatchAgentTurn({
+        queueMode: 'external', beforeProviderStart, isInputCurrent, botContextId: BOT_CONTEXT,
         userId: chat, text, attachments: [], userMessageId: chat + text, requesterIsOwner: owner, questionRespondentId: respondent,
         channelToolScope: { channel: 'imessage', botId: BOT_CONTEXT, laneUserId: chat, chatId: chat,
           im: mocks.im as unknown as IMessageToolScope['im'], requesterIsOwner: owner,
@@ -501,6 +502,13 @@ describe('turnRunner: connection handed to a companion bot', () => {
         if (chat === OWNER) expect((await receive(chat, 'changed authority', false)).kind).toBe('busy');
         expect(h.send).toHaveBeenCalledOnce();
         if (chat === OWNER) {
+          let inputCurrent = true;
+          const cancelled = await receive(chat, 'cancelled follow-up', true, chat, async () => {
+            inputCurrent = false;
+          }, () => inputCurrent);
+          expect(cancelled).toMatchObject({ kind: 'rejected', reason: 'aborted' });
+          expect(readChannelToolScope({ sessionId: first.sessionId, sessionInstanceId: h.session.instanceId })?.inputClientId)
+            .toBe('receipt-follow ' + chat);
           h.emit({ type: 'done', data: {} } as AgentEvent);
           await first.terminal;
           // Desktop now occupies the same canonical session, with no IM lease.

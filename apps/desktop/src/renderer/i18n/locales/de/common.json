@@ -15789,6 +15789,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Aufgabe"
         },
+        "remoteAgent": {
+          "offlineNamed": "Der Computer, auf dem der Agent läuft („{{device}}“), ist offline, sodass diese Aufgabe vorerst nicht fortgesetzt werden kann.",
+          "accessDeniedNamed": "Der Fernzugriff auf „{{device}}“ wurde verweigert, sodass diese Aufgabe vorerst nicht fortgesetzt werden kann.",
+          "unresponsiveNamed": "Der Computer, auf dem der Agent läuft („{{device}}“), hat wiederholt nicht geantwortet, sodass Aufrufe vorübergehend pausiert wurden.",
+          "recoveryModelCommand": "Sende /model, um das Modell für diese Aufgabe zu wechseln, und sende diese Nachricht dann erneut.",
+          "recoveryOpenTaskOrNew": "Öffne diese Aufgabe in Cindy, um das Modell zu wechseln, oder sende /new, um eine neue Aufgabe zu starten.",
+          "recoveryOpenTask": "Öffne diese Aufgabe in Cindy, wechsle das Modell und sende diese Nachricht dann hier erneut."
+        },
         "outputLimit": {
           "usage": "Diese Modellanfrage hat {{outputTokens}} Tokens ausgegeben.",
           "usageWithReasoning": "Diese Modellanfrage hat {{outputTokens}} Tokens ausgegeben, davon {{reasoningTokens}} fürs Nachdenken.",
