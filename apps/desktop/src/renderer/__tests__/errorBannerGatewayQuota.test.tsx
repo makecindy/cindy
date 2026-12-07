@@ -98,6 +98,22 @@ describe('ErrorBanner — Cindy AI 余额不足导流', () => {
     expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
   });
 
+  it('共享任务中的辅助审核额度失败也保留审核提示，不覆盖成共享机器恢复建议', () => {
+    const error = '[AUTO_REVIEW_UNAVAILABLE] budget_exceeded for the automatic review model; check usage or billing.';
+    render(createElement(ErrorBanner, {
+      error,
+      onRetry: vi.fn(),
+      agentKind: 'cc',
+      providerId: 'xd',
+      errorSourceProviderId: 'xd',
+      agentDeviceId: 'share:remote-device',
+      onChooseComputer: vi.fn(),
+    }));
+
+    expect(screen.queryByText('sharedTaskRecovery.reason.budget')).toBeNull();
+    expect(screen.queryByText('sharedTaskRecovery.choose')).toBeNull();
+  });
+
   it('recognizes the reported structured error type without its English message', () => {
     render(createElement(ErrorBanner, { error: '{"type":"insufficient_balance_error"}',
       providerId: 'custom', errorSourceProviderId: 'custom', onRetry: vi.fn() }));

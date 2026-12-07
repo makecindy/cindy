@@ -472,7 +472,9 @@ export function ErrorBanner({
 
   // hasSpecialGuidance: 是否命中下面任一「有专属可操作指引」的特殊分支。用一个在
   // else 兜底里翻转的标志, 而不是另写一遍条件取反，保证原始错误只在通用回退时展开。
-  const sharedRecoveryReason = isCodexUsageLimitError ? undefined : sharedTaskRecoveryFor(error, agentDeviceId);
+  const sharedRecoveryReason = isCodexUsageLimitError || autoReviewQuotaExhausted
+    ? undefined
+    : sharedTaskRecoveryFor(error, agentDeviceId);
   let displayError: string;
   let hasSpecialGuidance = true;
   if (isResponsesLiteParallelToolCallsError(error)) {
