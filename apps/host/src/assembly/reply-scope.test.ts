@@ -118,3 +118,20 @@ test('a channel claimed twice, outside its family, or a scope and channels not d
   assert.equal(createHostReplyScopes(ctx, [plain], [])('builtin-api-key-has'), undefined);
   assert.doesNotThrow(() => createHostReplyScopes(ctx));
 });
+
+test('provider-group:command enters HOST_IPC_FAMILIES only together with its registered reply scope', async () => {
+  const { PROVIDER_GROUP_COMMAND_CHANNEL, PROVIDER_GROUP_REPLY_SCOPE } = await import('../ipc-bindings/provider-group.ts');
+  assert.deepEqual(PROVIDER_GROUP_REPLY_SCOPE.replyChannels, [PROVIDER_GROUP_COMMAND_CHANNEL]);
+  const family = Object.entries(HOST_IPC_FAMILIES)
+    .find(([, entries]) => entries.some(entry => entry.channel === PROVIDER_GROUP_COMMAND_CHANNEL))?.[0];
+  const scope = createHostReplyScopes(testAssemblyContext())(PROVIDER_GROUP_COMMAND_CHANNEL);
+  if (family === undefined) {
+    assert.equal(scope, undefined, 'not served by the production Host yet, so nothing claims it');
+    return;
+  }
+  assert.equal(PROVIDER_GROUP_REPLY_SCOPE.family, family, 'the claim names the family the channel joined');
+  assert.ok(scope, `${PROVIDER_GROUP_COMMAND_CHANNEL} joined ${family}: register PROVIDER_GROUP_REPLY_SCOPE with it`);
+  const claims = [...HOST_INLINE_REPLY_SCOPES, ...HOST_FAMILY_ASSEMBLY]
+    .filter(claim => claim.replyChannels?.includes(PROVIDER_GROUP_COMMAND_CHANNEL));
+  assert.deepEqual(claims.map(claim => claim.replyScope), [PROVIDER_GROUP_REPLY_SCOPE.replyScope], 'the provider group claim itself');
+});

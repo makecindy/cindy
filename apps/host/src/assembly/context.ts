@@ -17,6 +17,10 @@ export type HostOwnerIngressPorts = AgentResourceSettingsIpcDeps['agentResourceS
 
 import type { CompanionCloudReadPort } from '../ipc-bindings/companion-cloud.js';
 
+export interface HostProviderGroupReplyPorts {
+  readonly replySources: readonly [() => unknown, ...(() => unknown)[]];
+}
+
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
@@ -37,6 +41,7 @@ export interface HostAssemblyContext {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly providerGroup: () => HostProviderGroupReplyPorts | null;
   readonly profileHoldGeneration: () => number;
   readonly ownerIngress: HostOwnerIngressPorts;
   readonly providerCatalog: HostProviderCatalogAssemblyPorts;
@@ -60,6 +65,7 @@ export interface HostAssemblySources {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly providerGroup?: () => HostProviderGroupReplyPorts | null;
   readonly profileHoldGeneration: () => number;
   readonly ownerIngress: HostOwnerIngressPorts;
   readonly providerCatalog: HostProviderCatalogAssemblyPorts;
@@ -76,6 +82,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     imBindings: sources.imBindings,
     remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    providerGroup: () => sources.providerGroup?.() ?? null,
     ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
     companionCloudReads: () => sources.companionCloudReads?.(),
