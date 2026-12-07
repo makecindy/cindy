@@ -188,6 +188,10 @@ export function startHostCompanionRuntime(ports: {
       const proof = authority.rooms.get(key);
       if (!proof) return;
       if (denied) {
+        if (guard && !guard.isCurrent()) {
+          guard.isCurrent = captureReplyIdentity(() => proof.revision);
+          return;
+        }
         proof.denialEpoch++;
         if (!proof.denied) {
           proof.denied = true;

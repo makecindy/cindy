@@ -77,6 +77,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let holdGeneration = 0;
   let pauseDispatch: (() => Promise<void>) | undefined;
   let pauseRoomReply: (() => Promise<void>) | undefined;
+  let pauseMessageReply: (() => Promise<void>) | undefined;
   let pauseFinalReply: (() => Promise<void>) | undefined;
   let roomCount = 0;
   const cloudTraffic: string[] = [];
@@ -105,6 +106,9 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
         ? { url: 'https://fixture.invalid/signed-file', size: 10, type: 'text/plain', name: '../note.txt' } : {};
     } else if (req.url?.includes('/messages?')) {
       status = messageStatus;
+      const release = pauseMessageReply;
+      pauseMessageReply = undefined;
+      await release?.();
       body = status === 200 ? [{ id: 'message', seq: '1', authorId: known.id, createdAt: '2026-01-01T00:00:00Z',
         content: [{ type: 'text', text: 'earlier message' }] }] : {};
     } else if (req.url?.startsWith('/preferences?')) {
@@ -260,6 +264,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     roomCount: () => roomCount,
     beforeDispatch() { const gate = latch(t); pauseDispatch = gate.wait; return gate; },
     beforeRoomReply() { const gate = latch(t); pauseRoomReply = gate.wait; return gate; },
+    beforeMessageReply() { const gate = latch(t); pauseMessageReply = gate.wait; return gate; },
     beforeFinalReply() { const gate = latch(t); pauseFinalReply = gate.wait; return gate; },
   };
 }
@@ -644,12 +649,16 @@ for (const held of [false, true]) {
 
 test('a repeated denial fences a successful reply started after the first denial', async t => {
   const f = await fixture(t);
+  const hold = f.beforeMessageReply();
+  const held = Promise.allSettled([f.request('transcript', 'known')]);
+  await hold.entered;
+
   f.setMessageStatus(403);
   await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
 
   f.setMessageStatus(200);
-  const gate = f.beforeFinalReply();
-  const pending = assert.rejects(f.request('transcript', 'known'), /OWNER_CHANGED/);
+  const gate = f.beforeMessageReply();
+  const pending = Promise.allSettled([f.request('transcript', 'known')]);
   await gate.entered;
 
   f.setMessageStatus(403);
@@ -657,8 +666,36 @@ test('a repeated denial fences a successful reply started after the first denial
   assert.equal(f.replies.at(-1), 403);
 
   gate.release();
-  await pending;
+  const [settled] = await pending;
+  assert.equal(settled?.status, 'rejected');
+  assert.match(String(settled?.reason), /OWNER_CHANGED/);
   assert.equal(f.replies.at(-1), 409);
+
+  hold.release();
+  await held;
+});
+
+test('a stale denial does not fence a newer granted reply', async t => {
+  const f = await fixture(t);
+  f.setMessageStatus(403);
+  const denial = f.beforeMessageReply();
+  const old = assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  await denial.entered;
+
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  f.replies.length = 0;
+
+  f.setMessageStatus(200);
+  const final = f.beforeFinalReply();
+  const newer = f.request('transcript', 'known');
+  await final.entered;
+
+  denial.release();
+  await old;
+
+  final.release();
+  assert.equal(((await newer) as { messages: Array<{ text: string }> }).messages[0]?.text, 'earlier message');
+  assert.deepEqual([...f.replies].sort(), [200, 403]);
 });
 
 for (const change of ['changeDb', 'disableCloud'] as const) {
