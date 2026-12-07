@@ -3924,4 +3924,87 @@ describe('cross-window tuple sync for exclusive model selections', () => {
     expect(store.getDraft().deviceLinkDeviceId).toBe('other-pc');
     expect(store.applyRemoteDraftModelGroupPreference(null)).toBe(false);
   });
+
+  // 依据：控制端选择插件引擎（或切换回内置模型）需与被控端草稿同步，同时不能误触发
+  // pendingLocalPluginEngineNavigation 或污染被控端自己窗口正在看的目标电脑；
+  // 预热备用窗口调用 rebaseDraftFromStorage 时也必须同步 worktree 与默认模型 tuple 偏好。
+  it('applies remote plugin engine preference, clears it on selectVendor built-in switch, and rebases both worktree and tuple preferences', async () => {
+    const store = await loadModule();
+    store.__resetForTest();
+    store.patchVendorPrefs('cc', { model: 'claude-opus-4-6', providerId: 'anthropic', effort: 'high' });
+    store.switchVendor('cc', { userSelected: true });
+    store.patchDraft({
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      modelGroup: { type: 'route', id: 'route-fast' },
+      pluginModel: { pluginId: 'p1', modelId: 'm1' },
+    });
+
+    expect(store.applyRemoteDraftPluginEnginePreference({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    })).toBe(true);
+    expect(store.getDraft()).toMatchObject({
+      pluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        effort: 'high',
+      },
+      modelGroup: null,
+      pluginModel: null,
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+    });
+    // Does not trigger local menu-bar plugin engine navigation redirect.
+    expect(store.consumePendingLocalPluginEngineNavigation()).toBe(false);
+    // Idempotent repeat returns false.
+    expect(store.applyRemoteDraftPluginEnginePreference({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    })).toBe(false);
+
+    // Switching the controlled host back to a built-in model with selectVendor: true clears pluginEngine.
+    store.patchVendorPrefs(
+      'codex',
+      { model: 'gpt-5.4', providerId: 'openai', effort: 'medium' },
+      { selectVendor: true },
+    );
+    expect(store.getDraft()).toMatchObject({
+      vendor: 'codex',
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+      pluginModel: null,
+      deviceLinkDeviceId: 'other-pc',
+    });
+
+    // Simulate another window writing a newer worktree + model tuple directly to localStorage
+    // without delivering a storage event to this prewarmed window.
+    const stored = JSON.parse(memStorage.getItem(store.__STORAGE_KEY) ?? '{}');
+    memStorage.setItem(
+      store.__STORAGE_KEY,
+      JSON.stringify({
+        ...stored,
+        vendor: 'pi',
+        localBuiltinVendor: 'pi',
+        lastByVendor: {
+          ...stored.lastByVendor,
+          pi: { model: 'qwen3-max', effort: 'medium', permissionMode: 'default', providerId: 'bailian' },
+        },
+        worktreeEnabled: true,
+        worktreePreferenceCustomized: true,
+        defaultTupleCustomized: true,
+        defaultTupleSelectionCustomized: true,
+      }),
+    );
+
+    const rebased = store.rebaseDraftFromStorage();
+    expect(rebased.worktreeEnabled).toBe(true);
+    expect(rebased.vendor).toBe('pi');
+    expect(rebased.lastByVendor.pi.model).toBe('qwen3-max');
+    expect(rebased.deviceLinkDeviceId).toBe('other-pc');
+  });
 });

@@ -5,7 +5,12 @@ import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLin
 import { extractIpcError } from '@/utils/ipcError';
 import type { AgentCapabilities, AgentKind } from '@/hooks/useAgentCapabilities';
 import type { ProviderView } from '@cindy/model-providers';
-import { getRemoteDraftDefaults, rememberRemoteDraftDefaults } from './remoteDraftDefaultsCache';
+import {
+  getCachedRemoteSelectedAgentKind,
+  getRemoteDraftDefaults,
+  rememberRemoteDraftDefaults,
+} from './remoteDraftDefaultsCache';
+import { isRemoteDraftEngineManuallySelected } from './remoteDraftEngineFollow';
 import { resolveDeviceLinkDraftDefaults, shouldReseedDeviceLinkDraftDefaults, type RemoteDraftDefaults, type DeviceLinkDraftSelection } from './deviceLinkDraftDefaults';
 import { isCloudDeviceId } from '@cindy/device-link';
 
@@ -19,19 +24,34 @@ export function useRemoteDraftDefaults({
   dataOwnerId: string | null;
   dataOwnerGeneration: number;
 }) {
+  const cachedInitialForActiveEngine = (deviceId: string | undefined): RemoteDraftDefaults | null | undefined => {
+    if (!isDeviceLinkDraft || !deviceId) return undefined;
+    const cached = getRemoteDraftDefaults(deviceId, capabilityAgentKind);
+    if (cached === undefined) return undefined;
+    const cachedSelectedEngine = cached?.selectedAgentKind ?? getCachedRemoteSelectedAgentKind(deviceId);
+    // Do not preview a non-active engine's cached defaults while automatic engine follow
+    // is about to switch us to the host's active engine.
+    if (
+      cachedSelectedEngine &&
+      cachedSelectedEngine !== capabilityAgentKind &&
+      !isRemoteDraftEngineManuallySelected(dataOwnerId, deviceId)
+    ) {
+      return undefined;
+    }
+    return cached;
+  };
   const [remoteDraftState, setRemoteDraftState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
     value: RemoteDraftDefaults | null;
   }>(() => {
-    const cached = isDeviceLinkDraft && effectiveDeviceLinkDeviceId
-      ? getRemoteDraftDefaults(effectiveDeviceLinkDeviceId, capabilityAgentKind)
-      : undefined;
+    const cached = cachedInitialForActiveEngine(effectiveDeviceLinkDeviceId);
     return cached !== undefined
       ? { status: 'ready', value: cached }
       : { status: 'idle', value: null };
   });
   // 本次请求确认的引擎，不能使用上一轮缓存结束自动跟随。
   const confirmedEngineRef = useRef<{ deviceId: string; selectedAgentKind: AgentKind | undefined } | null>(null);
+  const [confirmedEngine, setConfirmedEngine] = useState<{ deviceId: string; selectedAgentKind: AgentKind | undefined } | null>(null);
   const [remoteDraftRetryEpoch, setRemoteDraftRetryEpoch] = useState(0);
   const [dlSel, setDlSel] = useState<DeviceLinkDraftSelection | null>(null);
   const dlSeedKeyRef = useRef<string | null>(null);
@@ -56,9 +76,11 @@ export function useRemoteDraftDefaults({
   // 拉被控端当前草稿值。切 device/vendor 时清旧镜像；同一目标重连时后台重拉，
   // 但保留已知值直到新结果落下，避免一次瞬态失败把工作端拥有的 true 压成 false。
   useEffect(() => {
-    confirmedEngineRef.current = null;
     if (!isDeviceLinkDraft || !effectiveDeviceLinkDeviceId) {
+      confirmedEngineRef.current = null;
+      setConfirmedEngine(null);
       remoteDraftIdentityRef.current = null;
+      skipDefaultsRefetchRef.current = false;
       setRemoteDraftState({ status: 'idle', value: null });
       return;
     }
@@ -70,6 +92,8 @@ export function useRemoteDraftDefaults({
       skipDefaultsRefetchRef.current = false;
       return;
     }
+    confirmedEngineRef.current = null;
+    setConfirmedEngine(null);
     let cancelled = false;
     const owner = getDataOwnerGeneration();
     const requestRevision = remoteDraftRevisionRef.current;
@@ -77,8 +101,15 @@ export function useRemoteDraftDefaults({
     const transaction = wtPreferenceTransactionRef.current;
     const confirmingWrite = transaction?.deviceId === effectiveDeviceLinkDeviceId
       && transaction.status !== 'committed';
-    const cached = confirmingWrite ? undefined
+    const rawCached = confirmingWrite ? undefined
       : getRemoteDraftDefaults(effectiveDeviceLinkDeviceId, capabilityAgentKind);
+    const cachedSelectedEngine =
+      rawCached?.selectedAgentKind ?? getCachedRemoteSelectedAgentKind(effectiveDeviceLinkDeviceId);
+    const engineMismatchPending =
+      !confirmingWrite &&
+      Boolean(cachedSelectedEngine && cachedSelectedEngine !== capabilityAgentKind) &&
+      !isRemoteDraftEngineManuallySelected(dataOwnerId, effectiveDeviceLinkDeviceId);
+    const cached = engineMismatchPending ? undefined : rawCached;
     setRemoteDraftState((previous) => ({
       status: cached !== undefined ? 'ready' : 'loading',
       value: cached !== undefined ? cached : sameIdentity ? previous.value : null,
@@ -88,9 +119,11 @@ export function useRemoteDraftDefaults({
       .then((v) => {
         if (!cancelled && isDataOwnerGenerationCurrent(owner) && remoteDraftRevisionRef.current === requestRevision) {
           const received = (v as RemoteDraftDefaults | null) ?? null;
-          const value = received && Object.keys(received).length === 0 && cached !== undefined
-            ? cached : received;
-          confirmedEngineRef.current = { deviceId: effectiveDeviceLinkDeviceId, selectedAgentKind: received?.selectedAgentKind };
+          const value = received && Object.keys(received).length === 0 && rawCached !== undefined
+            ? rawCached : received;
+          const confirmed = { deviceId: effectiveDeviceLinkDeviceId, selectedAgentKind: received?.selectedAgentKind };
+          confirmedEngineRef.current = confirmed;
+          setConfirmedEngine(confirmed);
           rememberRemoteDraftDefaults(effectiveDeviceLinkDeviceId, capabilityAgentKind, value, wtPreferenceTransactionRef.current);
           setRemoteDraftState({
             status: 'ready',
@@ -101,6 +134,11 @@ export function useRemoteDraftDefaults({
       .catch((error) => {
         if (cancelled || !isDataOwnerGenerationCurrent(owner) || remoteDraftRevisionRef.current !== requestRevision) return;
         const unsupported = extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
+        if (unsupported) {
+          const confirmed = { deviceId: effectiveDeviceLinkDeviceId, selectedAgentKind: undefined };
+          confirmedEngineRef.current = confirmed;
+          setConfirmedEngine(confirmed);
+        }
         // A failed background refresh must not discard a previously usable default.
         // Without one (or while confirming a write), keep the original error gate.
         setRemoteDraftState((previous) => ({
@@ -123,6 +161,8 @@ export function useRemoteDraftDefaults({
 
   return {
     confirmedEngineRef,
+    confirmedEngine,
+    setConfirmedEngine,
     remoteDraftState,
     setRemoteDraftState,
     setRemoteDraftRetryEpoch,
@@ -287,7 +327,7 @@ export function useRemoteDraftPush({
   agentCatalogProviders: ProviderView[];
   wtPreferenceTransactionRef: MutableRefObject<Parameters<typeof rememberRemoteDraftDefaults>[3]>;
 }) {
-  const { confirmedEngineRef, remoteDraftRevisionRef, setRemoteDraftState, setDlSel } = remoteDefaults;
+  const { confirmedEngineRef, setConfirmedEngine, remoteDraftRevisionRef, setRemoteDraftState, setDlSel } = remoteDefaults;
   useEffect(() => {
     if (!isDeviceLinkDraft || !effectiveDeviceLinkDeviceId) return;
     const vendorSlot = capabilityAgentKind === 'claude-code' ? 'claudeCode' : capabilityAgentKind;
@@ -296,8 +336,29 @@ export function useRemoteDraftPush({
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
       if (push.channel !== 'maker:new-maker-draft:changed') return;
       const payload = push.payload as Record<string, RemoteDraftDefaults | undefined> | null;
+      // Push carries all three vendor slots: warm the cache for all of them so subsequent
+      // engine follows or vendor switches resolve immediately without waiting for another pull.
+      if (payload) {
+        const slots: ReadonlyArray<readonly [string, AgentKind]> = [
+          ['claudeCode', 'claude-code'],
+          ['codex', 'codex'],
+          ['pi', 'pi'],
+        ];
+        for (const [slotKey, slotAgent] of slots) {
+          if (slotKey in payload) {
+            rememberRemoteDraftDefaults(
+              effectiveDeviceLinkDeviceId,
+              slotAgent,
+              payload[slotKey] ?? null,
+              wtPreferenceTransactionRef.current,
+            );
+          }
+        }
+      }
       const next = payload?.[vendorSlot] ?? null;
-      confirmedEngineRef.current = { deviceId: effectiveDeviceLinkDeviceId, selectedAgentKind: next?.selectedAgentKind };
+      const confirmed = { deviceId: effectiveDeviceLinkDeviceId, selectedAgentKind: next?.selectedAgentKind };
+      confirmedEngineRef.current = confirmed;
+      setConfirmedEngine(confirmed);
       remoteDraftRevisionRef.current += 1;
       rememberRemoteDraftDefaults(effectiveDeviceLinkDeviceId, capabilityAgentKind, next, wtPreferenceTransactionRef.current);
       setRemoteDraftState({ status: 'ready', value: next });

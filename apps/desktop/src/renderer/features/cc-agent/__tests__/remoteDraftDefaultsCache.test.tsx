@@ -7,7 +7,12 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { forgetRemoteDraftDefaults, getRemoteDraftDefaults, rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
+import {
+  forgetRemoteDraftDefaults,
+  getCachedRemoteSelectedAgentKind,
+  getRemoteDraftDefaults,
+  rememberRemoteDraftDefaults,
+} from '../remoteDraftDefaultsCache';
 
 // Unit regression: mount the production read/selection/push hooks, with only
 // the Electron transport replaced. Covers cache reuse and authoritative writes.
@@ -53,7 +58,13 @@ function mount(deviceId = 'host', agent: AgentKind = 'codex', catalog: ProviderC
   root = createRoot(document.createElement('div'));
   const render = () => act(() => root!.render(createElement(Harness)));
   render();
-  return { bindings, render, invoke, resolveRead, rejectRead, reconnect: () => act(() => statusChanged({ status: 'online' })), push: (value: unknown) => act(() => push({ deviceId, channel: 'maker:new-maker-draft:changed', payload: { [agent === 'claude-code' ? 'claudeCode' : agent]: value } }, { dataOwnerId: getDataOwnerGeneration().dataOwnerId, ownerGeneration: getDataOwnerGeneration().generation })), get state() { return state; } };
+  return {
+    bindings, render, invoke, resolveRead, rejectRead,
+    reconnect: () => act(() => statusChanged({ status: 'online' })),
+    push: (value: unknown) => act(() => push({ deviceId, channel: 'maker:new-maker-draft:changed', payload: { [agent === 'claude-code' ? 'claudeCode' : agent]: value } }, { dataOwnerId: getDataOwnerGeneration().dataOwnerId, ownerGeneration: getDataOwnerGeneration().generation })),
+    pushAll: (payload: Record<string, unknown>) => act(() => push({ deviceId, channel: 'maker:new-maker-draft:changed', payload }, { dataOwnerId: getDataOwnerGeneration().dataOwnerId, ownerGeneration: getDataOwnerGeneration().generation })),
+    get state() { return state; },
+  };
 }
 const defaults = (model: string) => ({ model, modelChosenByUser: true, worktreeEnabled: false });
 
@@ -199,4 +210,38 @@ it.each([
   page.bindings.providers = codexCatalog('manual');
   page.render();
   expect(page.state.dlSel?.model).toBe(after);
+});
+
+// 依据：进入已知使用其他引擎的被控电脑时，不能把错误引擎槽的缓存标成 ready 抢先渲染，
+// 同时推送到达应预热全部三个引擎槽，旧主机返回 CHANNEL_NOT_ALLOWED 时也应收敛 confirmedEngine。
+it('suppresses a wrong-vendor cached preview while engine follow is pending and warms all three vendor slots on push', async () => {
+  resetRemoteDraftEngineFollow();
+  rememberRemoteDraftDefaults('host', 'pi', { ...defaults('old-pi-model'), selectedAgentKind: 'codex' });
+  expect(getCachedRemoteSelectedAgentKind('host')).toBe('codex');
+
+  const page = mount('host', 'pi');
+  expect(page.state.remoteDraftState.status).toBe('loading');
+  expect(page.state.dlSel).toBeNull();
+
+  // Push carrying all three vendor slots warms every slot in cache.
+  page.pushAll({
+    claudeCode: { ...defaults('claude-sonnet-4-6'), selectedAgentKind: 'claude-code' },
+    codex: { ...defaults('gpt-5.4'), selectedAgentKind: 'claude-code' },
+    pi: { ...defaults('qwen3'), selectedAgentKind: 'claude-code' },
+  });
+
+  expect(getRemoteDraftDefaults('host', 'claude-code')?.model).toBe('claude-sonnet-4-6');
+  expect(getRemoteDraftDefaults('host', 'codex')?.model).toBe('gpt-5.4');
+  expect(getRemoteDraftDefaults('host', 'pi')?.model).toBe('qwen3');
+  expect(getCachedRemoteSelectedAgentKind('host')).toBe('claude-code');
+  expect(page.state.confirmedEngine).toEqual({ deviceId: 'host', selectedAgentKind: 'claude-code' });
+  resetRemoteDraftEngineFollow();
+});
+
+it('confirms engine follow as unsupported on legacy hosts returning DEVICE_LINK_CHANNEL_NOT_ALLOWED', async () => {
+  const legacy = mount('legacy-host', 'pi');
+  expect(legacy.state.confirmedEngine).toBeNull();
+  await act(async () => legacy.rejectRead(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported')));
+  expect(legacy.state.remoteDraftState.status).toBe('ready');
+  expect(legacy.state.confirmedEngine).toEqual({ deviceId: 'legacy-host', selectedAgentKind: undefined });
 });

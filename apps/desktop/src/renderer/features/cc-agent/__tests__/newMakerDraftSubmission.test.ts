@@ -544,6 +544,7 @@ async function submit(options: {
       activePluginModel: options.pluginRoute ? { pluginId: 'router' } : null,
       sourcePinnedForRouting: runInNewContext(executable('sourcePinnedForRouting'), {
         dlPluginEngine: options.dlPluginEngine ?? null,
+        activeDraftModelGroupSelection: options.activeModelGroup ?? null,
         isDraftSourcePinned: draftStore.isDraftSourcePinned,
         draft: options.sourcePinnedDraft ?? {
           deviceLinkDeviceId: options.deviceId ?? null,
@@ -572,6 +573,7 @@ async function submit(options: {
     activePluginEngine: options.activePluginEngine ?? null,
     dlPluginEngine: options.dlPluginEngine ?? null,
     setRemoteDraftPluginEngine: vi.fn(),
+    setRemoteDraftModelGroup: vi.fn(),
     pluginEngineSessionCreateFields,
     pluginEnginePermissionMode,
     isPluginEngineEffort,
@@ -654,7 +656,7 @@ async function submit(options: {
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
-    createSession, rememberCreatedWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
+    createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
     clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
@@ -3383,25 +3385,38 @@ describe('controlled-computer plugin engine submission', () => {
     expect(localDraft.modelGroup).toBeNull();
     expect(localDraft.sourcePinned).toBe(true);
 
-    // 2. 被控电脑草稿（含合并路由）
-    let remoteDraft = {
-      modelGroup: { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' },
+    // 2. 被控电脑草稿（含合并路由）：modelGroup 与 pluginEngine 均隔离在按设备区分的远控状态中，
+    // 不污染本机持久草稿的 modelGroup / sourcePinned，并将插件引擎与自定义模型组写穿至被控端。
+    let localDraftCopy = {
+      modelGroup: { type: 'route' as const, id: 'local-only-group' },
       sourcePinned: false,
       agentDeviceId: null,
       agentDeviceName: null,
     };
-    let remoteSel: { deviceId: string; selection: PluginEngineSelection } | null = {
+    let remoteSel: { deviceId: string; selection: PluginEngineSelection; manual?: boolean } | null = {
       deviceId: 'task-b',
       selection: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'medium' },
     };
+    let remoteModelGroup: { deviceId: string; selection: { type: 'route'; id: string } | null; manual?: boolean } | null = {
+      deviceId: 'task-b',
+      selection: { type: 'route', id: 'src:antigravity|gemini-3-pro' },
+    };
     const remotePatchDraft = vi.fn((patch: Record<string, unknown>) => {
-      remoteDraft = { ...remoteDraft, ...patch };
+      localDraftCopy = { ...localDraftCopy, ...patch };
     });
     const setRemoteDraftPluginEngine = vi.fn(
-      (updater: (prev: typeof remoteSel) => typeof remoteSel) => {
-        remoteSel = updater(remoteSel);
+      (next: typeof remoteSel | ((prev: typeof remoteSel) => typeof remoteSel)) => {
+        remoteSel = typeof next === 'function' ? next(remoteSel) : next;
       },
     );
+    const setRemoteDraftModelGroup = vi.fn(
+      (next: typeof remoteModelGroup | ((prev: typeof remoteModelGroup) => typeof remoteModelGroup)) => {
+        remoteModelGroup = typeof next === 'function' ? next(remoteModelGroup) : next;
+      },
+    );
+    const remoteInvoke = vi.fn(async () => undefined);
+    const forgetRemoteDraftDefaults = vi.fn();
+    const dlRuntimeTouchedRef = { current: false };
     const buildControlledProps = runInNewContext(executable('pluginEnginesProps'), {
       pluginEnginesAllowed: false,
       controlledPluginEnginesAllowed: true,
@@ -3414,16 +3429,19 @@ describe('controlled-computer plugin engine submission', () => {
       readPluginEngineCatalogues: vi.fn(),
       setAlternateModel: vi.fn(),
       forgetRemoteAlternateDraftModel: vi.fn(),
-      rebaseDraftFromStorage: () => remoteDraft,
+      forgetRemoteDraftDefaults,
+      window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
+      rebaseDraftFromStorage: () => localDraftCopy,
       patchDraft: remotePatchDraft,
       getDraftPermissionPreference: () => 'default',
       isPluginEnginePermissionModeId: () => true,
       setDlSel: vi.fn(),
       dlSeedKeyRef: { current: null },
       dlSeedCapabilitiesRef: { current: null },
-      dlRuntimeTouchedRef: { current: false },
+      dlRuntimeTouchedRef,
       dlExplicitChoiceRef: { current: false },
       setRemoteDraftPluginEngine,
+      setRemoteDraftModelGroup,
       remoteDraftPermissionForDevice: null,
       remoteDraftPermissionRef: { current: null },
       localModelGroupsRef: { current: { allowed: false, config: { routes: [], sourceRoutes: [] } } },
@@ -3440,58 +3458,79 @@ describe('controlled-computer plugin engine submission', () => {
       effort: 'high',
     });
     expect(remoteSel?.selection.effort).toBe('high');
-    expect(remoteDraft.modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
-    expect(remoteDraft.sourcePinned).toBe(false);
+    expect(remoteModelGroup?.selection).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
+    expect(localDraftCopy.modelGroup).toEqual({ type: 'route', id: 'local-only-group' });
+    expect(localDraftCopy.sourcePinned).toBe(false);
     expect(remotePatchDraft).not.toHaveBeenCalled();
+    expect(remoteInvoke).toHaveBeenCalledWith('task-b', 'maker:apply-new-maker-draft-pref', [{
+      agent: 'acp',
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      active: true,
+      effort: 'high',
+    }]);
 
-    // 3. 远控选择具体插件模型不污染本机持久草稿的 sourcePinned；切回本机后仍保留未钉选态，
-    // 远控期间按插件引擎与路由附挂状态推导钉选。
+    // 3. 远控选择具体插件模型只清远控 modelGroup，不污染本机持久草稿的 modelGroup 与 sourcePinned，
+    // 远控期间按插件引擎与远控路由附挂状态推导钉选。
+    remoteInvoke.mockClear();
     controlledProps.onSelect({
       providerId: 'acp-plugin:agy-plugin:agy',
       modelId: 'gemini-3-pro',
       effort: 'low',
     });
-    expect(remoteDraft.modelGroup).toBeNull();
-    expect(remoteDraft.sourcePinned).toBe(false);
-    remotePatchDraft.mockClear();
-    controlledProps.onSelect({
+    expect(remoteModelGroup?.selection).toBeNull();
+    expect(localDraftCopy.modelGroup).toEqual({ type: 'route', id: 'local-only-group' });
+    expect(localDraftCopy.sourcePinned).toBe(false);
+    expect(remotePatchDraft).not.toHaveBeenCalled();
+    expect(remoteInvoke).toHaveBeenCalledWith('task-b', 'maker:apply-new-maker-draft-pref', [{
+      agent: 'acp',
       providerId: 'acp-plugin:agy-plugin:agy',
       modelId: 'gemini-3-pro',
-      effort: 'high',
-    });
-    expect(remotePatchDraft).not.toHaveBeenCalled();
-    expect(remoteDraft.sourcePinned).toBe(false);
+      active: true,
+      effort: 'low',
+    }]);
 
-    const buildModelGroupsProps = (dlPluginEngine: PluginEngineSelection | null) =>
+    const buildModelGroupsProps = (
+      dlPluginEngine: PluginEngineSelection | null,
+      dlGroup: { type: 'route'; id: string } | null = null,
+    ) =>
       runInNewContext(executable('modelGroupsProps'), {
         modelGroupsAllowed: true,
         modelGroupsConfig: { routes: [], sourceRoutes: [] },
         effectiveDisplayModelGroup: null,
         navigate: vi.fn(),
         isDeviceLinkDraft: Boolean(dlPluginEngine),
+        effectiveDeviceLinkDeviceId: dlPluginEngine ? 'task-b' : undefined,
         effectiveRemoteHostId: null,
         modelGroupDevices: [],
         setAlternateModel: vi.fn(),
         forgetRemoteAlternateDraftModel: vi.fn(),
+        forgetRemoteDraftDefaults,
+        sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+        window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
+        dlRuntimeTouchedRef,
         setRemoteDraftPluginEngine,
+        setRemoteDraftModelGroup,
         attachAlternateModelGroup: vi.fn(() => false),
         routeTaskEffortKey: null,
         routeTaskEffortValue: null,
         setRouteTaskEffort: vi.fn(),
-        getDraft: () => remoteDraft,
+        getDraft: () => localDraftCopy,
         patchDraft: remotePatchDraft,
         pluginEngineChoices: [],
         rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
         sourcePinnedForRouting: runInNewContext(executable('sourcePinnedForRouting'), {
-          draft: remoteDraft,
+          draft: localDraftCopy,
           dlPluginEngine,
+          activeDraftModelGroupSelection: dlPluginEngine ? dlGroup : localDraftCopy.modelGroup,
           isDraftSourcePinned: draftStore.isDraftSourcePinned,
         }),
         unresolvedDraftPluginEngine: false,
         rememberLocalWorkdirModelChoice: vi.fn(),
         clearPendingLocalWorkdirModelRestore: vi.fn(),
       })();
-    expect(buildModelGroupsProps(remoteSel?.selection ?? null)?.memberPinned).toBe(true);
+    expect(buildModelGroupsProps(remoteSel?.selection ?? null, null)?.memberPinned).toBe(true);
+    expect(buildModelGroupsProps(remoteSel?.selection ?? null, { type: 'route', id: 'src:antigravity|gemini-3-pro' })?.memberPinned).toBe(false);
     expect(buildModelGroupsProps(null)?.memberPinned).toBe(false);
   });
 
@@ -3885,6 +3924,7 @@ describe('controlled-computer plugin engine submission', () => {
           sourcePinnedForRouting: runInNewContext(executable('sourcePinnedForRouting'), {
             draft: current,
             dlPluginEngine: null,
+            activeDraftModelGroupSelection: current.modelGroup,
             isDraftSourcePinned: store.isDraftSourcePinned,
           }),
           unresolvedDraftPluginEngine: false,
@@ -4299,6 +4339,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         workdirModelSelectabilityContext: selectabilityCtx,
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         pendingWorkdirRestoreRef,
+        setPendingWorkdirModelRestore: vi.fn(),
         getDataOwnerGeneration: () => ownerGen,
         dirPickBeforeSignatureRef,
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
@@ -4418,6 +4459,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         workdirModelSelectabilityContext: loadingCtx,
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         pendingWorkdirRestoreRef,
+        setPendingWorkdirModelRestore: vi.fn(),
         getDataOwnerGeneration: () => ownerGen,
         dirPickBeforeSignatureRef,
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
@@ -4440,8 +4482,10 @@ describe('per-workdir model memory end-to-end linkage', () => {
 
       // 2. 目录与账号一致且用户未手动改选，列表加载完成后补做恢复到项目叠加层并记录提示前签名，不改写全局草稿
       const readyCtx = makeCtx(true);
+      const setPendingWorkdirModelRestore = vi.fn();
       runInNewContext(executable('deferredWorkdirRestore'), {
         pendingWorkdirRestoreRef,
+        setPendingWorkdirModelRestore,
         isDeviceLinkDraft: false,
         effectiveRemoteHostId: null,
         effectiveAgentDeviceId: undefined,
@@ -4461,6 +4505,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       expect(draftStore.getDraft().pluginModel).toBeNull();
       expect(dirPickBeforeSignatureRef.current).toBe('builtin:cc:anthropic:claude-sonnet-4-6:high:false');
       expect(pendingWorkdirRestoreRef.current).toBeNull();
+      expect(setPendingWorkdirModelRestore).toHaveBeenCalledWith(false);
 
       // 3. 若在加载期间用户已手动改选，则取消补恢复，绝不回滚用户选择
       setRestoredWorkdirModel(null);
@@ -4472,6 +4517,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       clearPendingLocalWorkdirModelRestore();
       runInNewContext(executable('deferredWorkdirRestore'), {
         pendingWorkdirRestoreRef,
+        setPendingWorkdirModelRestore,
         isDeviceLinkDraft: false,
         effectiveRemoteHostId: null,
         effectiveAgentDeviceId: undefined,
@@ -4586,6 +4632,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         workdirModelSelectabilityContext: ctx,
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         pendingWorkdirRestoreRef,
+        setPendingWorkdirModelRestore: vi.fn(),
         getDataOwnerGeneration: () => ownerGen,
         dirPickBeforeSignatureRef,
         shownModelSignature: 'builtin:cc::claude-sonnet-4-6:medium:false',

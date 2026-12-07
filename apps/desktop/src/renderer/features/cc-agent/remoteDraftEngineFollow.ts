@@ -23,8 +23,10 @@ interface FollowEntry {
   localVendor: MakerVendor;
   /** 进入这台电脑时的引擎；拿到默认值前用户换过引擎就不再自动切。 */
   vendorAtEntry: MakerVendor;
-  /** 这次自动切到的引擎；null = 没切过。 */
+  /** 已经生效的自动切到的引擎；null = 没切过。 */
   followedVendor: MakerVendor | null;
+  /** 刚发出、等待下一帧草稿 vendor 提交的自动切换目标（避免 StrictMode 双调误判为手动改选）。 */
+  pendingFollowedVendor: MakerVendor | null;
   manuallySelected: boolean;
   settled: boolean;
 }
@@ -52,6 +54,8 @@ export function nextRemoteDraftEngine(args: {
   /** 本次请求/推送已确认默认值；旧缓存不算就绪，旧端无字段仍算确认。 */
   defaultsReady: boolean;
   selectedAgentKind: AgentKind | undefined;
+  /** 上一次访问该设备缓存的引擎：在本次确认到达前用于预切减少二次往返，但不提前结算。 */
+  cachedSelectedAgentKind?: AgentKind;
 }): MakerVendor | null {
   const { ownerId, deviceId, currentVendor } = args;
   if (entry && entry.ownerId !== ownerId) entry = null;
@@ -65,31 +69,81 @@ export function nextRemoteDraftEngine(args: {
 
   if (!entry || entry.deviceId !== deviceId) {
     const previous = entry;
-    const stillFollowed = previous?.followedVendor != null && previous.followedVendor === currentVendor;
+    const previousFollowed = previous?.followedVendor ?? previous?.pendingFollowedVendor ?? null;
+    const stillFollowed = previousFollowed != null && previousFollowed === currentVendor;
     entry = {
       ownerId,
       deviceId,
       // 远程 A → 远程 B：本机引擎仍是最初离开本机时的那个，不被 A 上的选择改写。
       localVendor: previous ? previous.localVendor : currentVendor,
       vendorAtEntry: currentVendor,
-      followedVendor: stillFollowed ? previous!.followedVendor : null,
+      followedVendor: stillFollowed ? previousFollowed : null,
+      pendingFollowedVendor: null,
       manuallySelected: false,
       settled: false,
     };
   }
 
-  if (entry.settled || entry.manuallySelected || !args.defaultsReady) return null;
-  entry.settled = true;
-  // 默认值到之前用户自己换了引擎：尊重他的选择。
-  if (currentVendor !== (entry.followedVendor ?? entry.vendorAtEntry)) {
+  if (entry.pendingFollowedVendor !== null && currentVendor === entry.pendingFollowedVendor) {
+    entry.followedVendor = entry.pendingFollowedVendor;
+    entry.pendingFollowedVendor = null;
+  }
+
+  if (entry.settled || entry.manuallySelected) return null;
+
+  const expectedVendor = entry.followedVendor ?? entry.vendorAtEntry;
+  if (currentVendor !== expectedVendor) {
+    // 还没等到系统预切提交，用户就自己切到了别的引擎（或预切已生效后用户手动改选）：
+    // 立刻记为手动选择并结束自动跟随。
+    entry.pendingFollowedVendor = null;
     entry.manuallySelected = true;
+    entry.settled = true;
     return null;
   }
+
+  if (!args.defaultsReady) {
+    if (entry.pendingFollowedVendor !== null) {
+      return entry.pendingFollowedVendor;
+    }
+    // 尚未拿到本次确认前，如果上次访问这台设备已缓存了其默认引擎，先预切过去，
+    // 避免先拿控制端旧引擎发一轮隧道请求并闪现旧模型；但不置 settled，本次确认若换了引擎仍会跟过去。
+    if (args.cachedSelectedAgentKind && !sameEngine(currentVendor, args.cachedSelectedAgentKind)) {
+      const next = vendorForAgentKind(args.cachedSelectedAgentKind);
+      entry.pendingFollowedVendor = next;
+      return next;
+    }
+    return null;
+  }
+
+  entry.settled = true;
+  entry.pendingFollowedVendor = null;
   const target = args.selectedAgentKind;
   if (!target || sameEngine(currentVendor, target)) return null;
   const next = vendorForAgentKind(target);
-  entry.followedVendor = next;
+  entry.pendingFollowedVendor = next;
   return next;
+}
+
+/** 当前远程设备是否由用户手动切换过引擎（手动切过则不再自动跟随或抑制该引擎缓存）。 */
+export function isRemoteDraftEngineManuallySelected(
+  ownerId: string | null,
+  deviceId: string | null | undefined,
+): boolean {
+  return Boolean(deviceId && entry && entry.ownerId === ownerId && entry.deviceId === deviceId && entry.manuallySelected);
+}
+
+/** 当前远程设备是否已完成本次自动引擎跟随（已确认或用户已手动选择）。 */
+export function isRemoteDraftEngineFollowSettled(
+  ownerId: string | null,
+  deviceId: string | null | undefined,
+): boolean {
+  return Boolean(
+    deviceId &&
+    entry &&
+    entry.ownerId === ownerId &&
+    entry.deviceId === deviceId &&
+    (entry.settled || entry.manuallySelected),
+  );
 }
 
 /** 手动选择是事件，即使切回自动跟随值也不能恢复自动资格。 */
