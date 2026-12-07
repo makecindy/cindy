@@ -372,9 +372,6 @@ describe('trusted-only SSH connections (#8403)', () => {
       expect(store.set).not.toHaveBeenCalled();
     } finally { await host.disconnect(); }
   });
-  // #8403 / #12236, unit: connect() must enforce trusted-only for callers
-  // joining an automatic retry, beyond the initial-handshake coverage above.
-  // Start from a ready host and remove its fingerprint before the retry.
   it('does not let a trusted-only caller consume a reconnect that creates first trust', async () => {
     vi.useFakeTimers();
     let value: string | null = matching;

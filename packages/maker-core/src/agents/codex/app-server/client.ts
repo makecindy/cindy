@@ -18,13 +18,9 @@ import type { Transport, TransportCloseInfo } from './transport.js';
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
 const MAX_STDERR_LOG_CHARS = 2_000;
-// Covers the SSH host's five 20 s attempts plus 31 s of backoff. The host
-// normally supplies the terminal result; this cap also covers wedged auth I/O.
 const SSH_RECONNECT_WAIT_TIMEOUT_MS = 150_000;
 const SSH_TURN_RESTORE_TIMEOUT_MS = 12_000;
 const MAX_RECOVERY_THREADS = 16;
-// Fresh task startup (including pre-thread discovery) and cleanup share one
-// dispatch gate. Requests already sent on the old transport are never reissued.
 const SSH_RECOVERY_DEFERRED_METHODS: ReadonlySet<string> = new Set([
   Method.SkillsList, Method.ConfigRead,
   Method.ThreadStart, Method.ThreadResume, Method.ThreadFork, Method.TurnStart,
@@ -208,11 +204,6 @@ export function isExactThreadLookupError(error: unknown, message: string): boole
     && candidate.message === message;
 }
 
-/**
- * Match the app-server's canonical missing-rollout response. This alone does
- * not prove a thread was unused; indexed history also needs a metadata check.
- * Wrapped messages, other JSON-RPC codes, or populated data are not equivalent.
- */
 export function isExactNoRolloutThreadResumeError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
     `codex app-server thread/resume error -32600: no rollout found for thread id ${threadId}`);
@@ -398,7 +389,6 @@ export function detectAuthInvalidationReason(
 }
 
 export interface AppServerClientOptions {
-  /** Live thread owners to reattach when a reconnectable transport is replaced. */
   getSubscribedThreadIds?: () => string[];
   getRecoveryRootThreadId?: (threadId: string) => string | undefined;
   createTransport: () => Transport;
@@ -424,7 +414,6 @@ export interface AppServerRequestOptions {
   timeoutMs?: number;
   extendWhileProgress?: RequestProgressDeadline;
   beforeDispatch?: () => void;
-  /** Cancels a request before it is sent. */
   signal?: AbortSignal;
 }
 
@@ -590,8 +579,6 @@ export class AppServerClient {
     if (SSH_RECOVERY_DEFERRED_METHODS.has(method)) return this.requestAfterRecovery<R>(method, params, opts);
     if (recovery.replaying) return this.sendRequest<R>(method, params, opts);
 
-    // Stop is a new user intent, not a replay of an uncertain write. Keep it
-    // only for the acknowledged turn this recovery is already tracking.
     if (method === Method.TurnInterrupt && params && typeof params === 'object') {
       if (opts?.signal?.aborted) return Promise.reject(opts.signal.reason);
       const { threadId, turnId } = params as Partial<TurnInterruptParams>;
@@ -912,8 +899,6 @@ export class AppServerClient {
       this.handleTransportFailure(failure);
       return;
     }
-    // Only a uniquely matched start notification can account for a missing
-    // response. Every other pending operation still prevents recovery.
     const acknowledgedStarts: TransportRecovery['acknowledgedStarts'] = [];
     for (const [id, request] of this.pending) {
       const start = request.start;
@@ -945,7 +930,6 @@ export class AppServerClient {
     });
   }
 
-  /** Suppress duplicates only for item snapshots emitted during SSH recovery. */
   private observeTurn(method: string, raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
     const { threadId, turnId, turn, item, itemId } = raw as {
@@ -1029,8 +1013,6 @@ export class AppServerClient {
         if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
           throw new Error('SSH recovery could not prove thread identity');
         }
-        // Capture every observed turn before deciding whether an interaction
-        // blocks recovery. Its Stop may arrive while looking up another thread.
         if (thread.status.activeFlags?.length) interactiveThreads.add(threadId);
         if (!observed) continue;
         const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
@@ -1049,8 +1031,6 @@ export class AppServerClient {
         recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
       }
     }
-    // A failed lookup or Stop must leave any independently verified terminal
-    // snapshots eligible for delivery, even when the live transport cannot resume.
     const settledStops = new Map<string, string>();
     for (const { params, result } of recovery.interrupts.values()) {
       if (signal.aborted) break;
@@ -1106,7 +1086,6 @@ export class AppServerClient {
         liveTerminals.set(params.threadId, params.turn.id);
       }
     }
-    // Persisted and buffered terminal evidence both survive a sibling failure.
     const deliverable = recoveryFailure ? snapshots.filter(({ threadId, turn }) =>
       turn.status !== 'inProgress' || liveTerminals.get(threadId) === turn.id) : snapshots;
     const replayMessages = recoveryFailure ? replayableMessages.filter(({ message }) => {
@@ -1129,9 +1108,6 @@ export class AppServerClient {
       const aliases = new Map<string, string>();
       if (!messages.length || !messages.every(({ id }) => /^item-\d+$/.test(id))) return aliases;
       const snapshotIds = new Set(messages.map(({ id }) => id));
-      // Legacy snapshots number reconstructed items. The completions seen on
-      // the original connection form an ordered prefix of the turn's messages.
-      // Match each occurrence in that prefix, even when two texts are identical.
       let next = 0;
       for (const [id, text] of delivered) {
         const item = messages[next++];
@@ -1141,8 +1117,6 @@ export class AppServerClient {
         }
         aliases.set(item.id, id);
       }
-      // The replacement stream can start after a gap. A buffered completion
-      // only matches a reconstructed ID when it has one possible position.
       const seen = new Set(observed.completedItems.keys());
       for (const { message } of replayMessages) {
         if (message.method !== 'item/completed') continue;
@@ -1167,12 +1141,8 @@ export class AppServerClient {
       }
       return aliases;
     });
-    // Synchronous notification handlers can start work too. Keep the startup
-    // gate closed while delivering the recovered items and terminal events.
     recovery.replaying = true;
     for (const [index, { threadId, turn, observed }] of deliverable.entries()) {
-      // Persisted order includes items also seen live. Restoring them here
-      // suppresses their buffered copies without moving earlier items to the end.
       for (const item of turn.items) {
         if (item.type === 'userMessage') continue;
         const id = itemAliases[index].get(item.id) ?? item.id;

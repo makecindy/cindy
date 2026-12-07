@@ -828,9 +828,6 @@ describe('AppServerClient oversized lines', () => {
   });
 });
 
-// Unit regression for #7393: an acknowledged turn lost its transport and Cindy
-// emitted a terminal failure. Drive AppServerClient with only the close frame
-// and a daemon snapshot; assert the original turn and delivery are preserved.
 describe('AppServerClient SSH recovery', () => {
   const threadId = 'remote-thread';
   const turnId = 'original-turn';
@@ -1248,8 +1245,6 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
-  // PR #12236 P2. Going through request() with the replacement blocked by
-  // an outstanding interaction verifies a queued start never reaches either transport.
   it('rejects a waiting task without dispatching it when recovery fails', async () => {
     const { client, transport, replacement, fail } = await startCase('inProgress', { waitingOnApproval: true });
     const beforeDispatch = vi.fn();
@@ -1283,7 +1278,6 @@ describe('AppServerClient SSH recovery', () => {
 
   it('does not reattach while the outcome of a write is unknown', async () => {
     const { client, transport, fail } = await startCase('inProgress');
-    // The old channel has not acknowledged an interrupt.
     const unknown = client.request(Method.TurnInterrupt, { threadId, turnId });
     const rejected = expect(unknown).rejects.toThrow('transport failure');
     transport.emitClose({ reason: 'proxy channel closed (exit code=null)', reconnectable: true });
@@ -1294,7 +1288,6 @@ describe('AppServerClient SSH recovery', () => {
   });
 });
 
-// 测试价值：依据 Codex stderr 告警噪音审计（核实 orphan output 与 rmcp close 哪些是真错误）；此前 classifyStderrLine
 describe('AppServerClient stderr classification', () => {
   it.each([
     '2026-11-25T02:00:00Z  WARN codex_core::context_manager::normalize: Orphan function call output for call id: call_abc123',

@@ -1,15 +1,3 @@
-/**
- * Manual E2E for #7393. A real sshd and the Desktop transport carry a native
- * Codex turn. The smallest failing input is an acknowledged turn and a short
- * TCP disconnect while the daemon stays up. Unit tests cannot establish what
- * an actual SSH channel close reports or whether the original turn survives.
- *
- * From the repository root (use Codex 0.167+ and an unprivileged SSH user):
- *   CINDY_TEST_CODEX_BINARY="$(command -v codex)" \
- *     pnpm --dir apps/desktop exec vitest run --pool=forks \
- *     src/main/maker-host/__tests__/codexSshReconnect.e2e.test.ts
- * CINDY_TEST_SSHD_BINARY overrides /usr/sbin/sshd.
- */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { statSync } from 'node:fs';
@@ -121,7 +109,6 @@ it.skipIf(!codexBinary).each([
   const missingAck = mode === 'neither start signal arrives';
   const filterStartSignals = missingAck || mode === 'only the turn/start response arrives' ||
     mode === 'only the turn/started notification arrives';
-  // A short path also fits macOS's Unix-domain socket path limit.
   const root = await mkdtemp('/tmp/cindy-ssh-e2e-');
   const home = join(root, 'codex-home');
   const socket = join(root, 'codex.sock');
@@ -167,7 +154,6 @@ it.skipIf(!codexBinary).each([
     const providerPort = await listen(provider);
     const standalone = join(home, 'packages', 'standalone', 'current');
     await mkdir(standalone, { recursive: true });
-    // sshd uses a minimal PATH. Preserve the interpreter for npm-installed Codex.
     const binPath = process.env.PATH ?? '/usr/bin:/bin';
     await writeFile(join(standalone, 'codex'), [
       '#!/bin/sh', `export PATH=${shellQuote(binPath)}`, `export HOME=${shellQuote(root)}`,
@@ -198,7 +184,6 @@ it.skipIf(!codexBinary).each([
     sshd = startProcess(sshdBinary, ['-D', '-e', '-f', sshConfig]);
     await waitFor('sshd to listen', () => sshd?.diagnostics().includes('Server listening') || undefined, sshd.child);
 
-    // The relay only cuts TCP sockets. It does not implement SSH or reconnect.
     let offline = false;
     let acceptedConnections = 0;
     tunnel = createServer((incoming) => {
@@ -229,7 +214,6 @@ it.skipIf(!codexBinary).each([
     remoteHost.onStatus(({ status }) => { statuses.push(status); });
     await remoteHost.connect();
 
-    // Wait for the separately managed app-server before invoking the production proxy.
     await waitFor('Codex Unix socket', () => statSync(socket, { throwIfNoEntry: false })?.isSocket() || undefined, daemon.child);
     const host = remoteHost;
     let threadId: string | undefined;
@@ -240,8 +224,6 @@ it.skipIf(!codexBinary).each([
     const requestsWritten: string[] = [];
     const snapshotGate = Promise.withResolvers<void>();
     let snapshotHeld = false;
-    // Control JSON-RPC delivery at the client boundary while keeping the
-    // actual daemon, SSH transport, and TCP disconnect in the test.
     const instrument = (transport: Transport, replacement = false): Transport => ({
       ...transport,
       async writeLine(line) {
@@ -332,15 +314,12 @@ it.skipIf(!codexBinary).each([
       expect(requestsWritten).not.toContain('thread/turns/list');
       return;
     }
-    // A second task on the same host joins the outstanding reconnect round.
     const newTaskConnection = lateReconnect
       ? remoteHost.connect().then(() => ({}), (error: unknown) => ({ error }))
       : undefined;
     if (finishWhileDisconnected) completeModelRequest(response);
     let stop: Promise<{ error?: unknown }> | undefined;
     if (stopWhileDisconnected) {
-      // Capture both outcomes immediately so an early rejection cannot become
-      // an unhandled promise while the fixture waits for the SSH reconnect.
       stop = client.request('turn/interrupt', { threadId, turnId: rawTurnId }).then(() => ({}), (error) => ({ error }));
     }
     if (lateReconnect) {
@@ -394,7 +373,6 @@ it.skipIf(!codexBinary).each([
       turn: expect.objectContaining({ id: rawTurnId, status: stopWhileDisconnected ? 'interrupted' : 'completed' }),
     }];
     if (secondTask) {
-      // A separate SSH channel can still access files on the same host.
       const probe = join(root, 'ssh-reconnect-probe');
       await writeFile(probe, 'file available after reconnect');
       expect(await host.exec(`cat ${shellQuote(probe)}`)).toMatchObject({

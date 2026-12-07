@@ -303,8 +303,6 @@ describe('RemoteHost arm/disconnect race', () => {
     }
   });
 
-  // Unit regression for PR #12236: a second connect during backoff used to
-  // replace the automatic round and orphan the original task's waiter.
   it.each(['success', 'exhaustion', 'disconnect'] as const)(
     'shares an automatic reconnect round with a new task until %s', async (outcome) => {
       vi.useFakeTimers();
@@ -345,8 +343,6 @@ describe('RemoteHost arm/disconnect race', () => {
           return;
         }
 
-        // A task joining inside the transient failed notification must also
-        // share the round, before the next backoff is scheduled.
         let lateJoiner: Promise<void> | undefined;
         const duringFailureResult = vi.fn();
         host.onStatus(({ status }) => {

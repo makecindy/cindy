@@ -476,7 +476,6 @@ export class RemoteHost {
     return () => this.events.off('status', listener);
   }
 
-  /** Wait for the current automatic round. A failed individual attempt is not its terminal result. */
   waitForReconnect(previousReadyAt: number, signal: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const settle = (error?: unknown) => {
@@ -503,7 +502,6 @@ export class RemoteHost {
 
   async connect(options: ConnectOpts = {}): Promise<void> {
     if (this.disposed) throw cancelledError();
-    // The round spans retry delays, handshakes, and intermediate failed statuses.
     if (this.reconnectRound) {
       const { promise } = this.reconnectRound;
       const { signal } = options;
@@ -522,7 +520,6 @@ export class RemoteHost {
       if (error) throw error;
       if (this.getStatus() !== 'ready') throw new Error(this.lastError ?? 'SSH host was disconnected');
       if (options.allowFirstTrust === false && this.connectionTrust.trustedOnFirstUse) throw unverifiedHostError();
-      // This round already verified the host key during its handshake.
       return;
     }
     if (this.getStatus() === 'ready') {
@@ -1453,9 +1450,7 @@ export class RemoteHost {
           return;
         }
         if (settled) {
-          // Late errors from a failed attempt must not overwrite its diagnosis.
           if (!reachedReady) return;
-          // Post-ready error — feed into reconnect path, not the connect promise.
           this.handlePostReadyError(err);
           return;
         }
@@ -1508,9 +1503,6 @@ export class RemoteHost {
           reject(new Error(msg));
           return;
         }
-        // A failed attempt can emit both error and close. Its rejection
-        // already advances the reconnect round; only a ready connection's
-        // close can start a new one.
         if (!reachedReady) return;
         this.handlePostReadyClose();
       };
@@ -1594,7 +1586,6 @@ export class RemoteHost {
     this.clearReconnectTimer();
     this.reconnectFailure = undefined;
     if (!this.reconnectRound) {
-      // A round may have no connect() callers. Resolve with its failure, if any.
       let finish!: (error?: Error) => void;
       const promise = new Promise<Error | undefined>((resolve) => { finish = resolve; });
       this.reconnectRound = { promise, finish };
@@ -1613,10 +1604,8 @@ export class RemoteHost {
       this.reconnectTimer = null;
       const round = this.reconnectRound;
       const attempt = this.startConnectAttempt();
-      // Admission can reject before doConnect advances the epoch.
       const attemptEpoch = this.connectionEpoch;
       void attempt.catch((err) => {
-        // A later explicit connection owns the host now.
         if (this.reconnectRound !== round || this.connectionEpoch !== attemptEpoch || this.userDisconnected) return;
         if (this.hostKeyError) {
           this.finishReconnectFailure(this.hostKeyRejection() ?? new Error(this.hostKeyError));
@@ -1632,8 +1621,6 @@ export class RemoteHost {
           this.scheduleReconnect();
           return;
         }
-        // Stay failed without a background loop. Network-change handling can
-        // start a separate round without reviving finished task recovery.
         if (!(this.lastError && isAuthFailure(this.lastError))) this.networkRecoveryArmed = this.readySinceConnect;
         this.log.warn('ssh reconnect exhausted', {
           id: this.id, error: (err as Error).message, ...connectFailureHint(err),
@@ -1654,8 +1641,6 @@ export class RemoteHost {
     this.reconnectFailure = error;
     this.finishReconnectRound(error);
     this.setStatus('failed');
-    // The last attempt may already have emitted failed, so status alone
-    // cannot tell task recovery when the round actually ends.
     this.events.emit('reconnect-failed', error);
   }
 

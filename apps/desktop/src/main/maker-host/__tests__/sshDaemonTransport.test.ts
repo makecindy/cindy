@@ -108,8 +108,6 @@ describe('ws/lib internals (round-trip via require)', () => {
 });
 
 
-// Unit regression for #7393. Only a new SSH-ready generation may open another
-// proxy to the same daemon socket; reconnecting must never restart that daemon.
 describe('SSH daemon proxy recovery', () => {
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: () => logger };
 
