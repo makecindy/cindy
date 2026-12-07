@@ -114,7 +114,11 @@ import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
-import { groupHomeTeammateTasks, omitClaimedTeammateTasks } from './teammateWorkspaceTasks';
+import {
+  createMobileTeammateKeyResolver,
+  groupHomeTeammateTasks,
+  omitClaimedTeammateTasks,
+} from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
 import { DisclosureChevron, StatusSwap } from './listMotion';
@@ -3194,6 +3198,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       inboxNow,
     ],
   );
+  const teammateKeyResolver = useMemo(
+    () =>
+      createMobileTeammateKeyResolver({
+        teammates: visibleTeammateRows,
+        cloudIds: cloudTeammateIds,
+        cindyIds: cindyTeammateIds,
+      }),
+    [visibleTeammateRows, cloudTeammateIds, cindyTeammateIds],
+  );
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
     hideIm,
@@ -3204,11 +3217,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     teammates: effectiveTeammateFilter,
     teammateKey: item => {
       const session = item.session as RemoteSession;
+      const resolved = teammateKeyResolver.resolveKey(session);
+      if (resolved) return resolved;
       const id = taskTeammateId(session);
-      return id ? taskTeammateKey(id, session.deviceLinkDeviceId ?? '', cloudTeammateIds, cindyTeammateIds) : undefined;
+      if (!id) return undefined;
+      const ownerDeviceId = session.createdBySession?.deviceId ?? session.deviceLinkDeviceId ?? '';
+      return taskTeammateKey(id, ownerDeviceId, cloudTeammateIds, cindyTeammateIds);
     },
     vendor: vendorFilter,
-  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
+  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
   // 「最近活跃」按当前时间截断:列表没有新数据时也要让越过截止线的任务按时移出。
   const filterTick = useHomeFilterClock(lastActivityFilter !== 'all' && screenFocused);
   const filteredSharedRows = useMemo(

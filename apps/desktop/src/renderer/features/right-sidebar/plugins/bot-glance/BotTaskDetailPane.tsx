@@ -134,7 +134,7 @@ export function BotTaskDetailPane({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId);
-  const status: BotTaskVisualStatus = taskItem?.status ?? 'planned';
+  const status: BotTaskVisualStatus = taskItem?.status ?? 'pending';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
   const { runSessionAction, unarchiveSession } = useSessionLifecycleActions({
@@ -179,11 +179,12 @@ export function BotTaskDetailPane({
     }
   }, [effectiveDeviceId, isRemoteHost, selectedTaskId, taskOriginKey]);
 
-  // Clear passive 'done' unread dot when the user inspects the completed task in Level-2.
-  // Never clear 'awaiting' (must be answered) or 'error' (must be explicitly handled).
+  // Clear passive 'done' unread dot when the user inspects a completed task in Level-2.
+  // Never clear 'awaiting' (must be answered), 'error' (must be handled), or 'running'.
   useEffect(() => {
     if (!viewVisible || !selectedTaskId) return;
-    if (status !== 'done' || (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done')) return;
+    if (status === 'awaiting' || status === 'error' || status === 'running') return;
+    if (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done') return;
     if (!clearSessionAttention(selectedTaskId, { intent: 'passive' }) && isRemoteHost) {
       clearSystemSessionAttention(selectedTaskId);
     }
@@ -260,9 +261,9 @@ export function BotTaskDetailPane({
   const startRename = useCallback(() => {
     if (!taskItem?.session || remoteWritesBlocked) return;
     committedTitleRef.current = false;
-    setEditTitleValue(taskItem.session.title ?? '');
+    setEditTitleValue(taskItem.session.title?.trim() || t('bots.collab.backgroundTask'));
     setIsEditingTitle(true);
-  }, [remoteWritesBlocked, taskItem?.session]);
+  }, [remoteWritesBlocked, t, taskItem?.session]);
 
   const commitRename = useCallback(
     async (raw: string) => {
@@ -368,12 +369,14 @@ export function BotTaskDetailPane({
     : status === 'error'
       ? t('bots.collab.status.failed')
       : status === 'awaiting'
-        ? t('bots.workspace.needsYou')
+        ? t('bots.avatarStatus.awaiting')
         : status === 'running'
-          ? t('bots.workspace.inProgress')
-          : status === 'planned'
-            ? t('bots.workspace.planned')
-            : t('bots.workspace.done');
+          ? t('ccAgent.sidebar.inbox.working')
+          : status === 'snoozed'
+            ? t('ccAgent.sidebar.inbox.snoozed')
+            : status === 'pending'
+              ? t('ccAgent.sidebar.inbox.inbox')
+              : t('ccAgent.sidebar.inbox.archived');
 
   return (
     <div
@@ -505,7 +508,7 @@ export function BotTaskDetailPane({
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-11 leading-[1.4] text-[var(--text-tertiary)]">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
             {taskItem ? (
-              <BotTaskStatusIcon status={status} size={12} />
+              <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
             ) : (
               <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
             )}

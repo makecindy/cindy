@@ -1862,11 +1862,28 @@ function ExpandedView({
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
   const inboxFilter = filter.inbox;
-  const inboxSourceSessions = useMemo(
+  const baseInboxSourceSessions = useMemo(
     () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
     [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
   );
+  const inboxSourceSessions = useMemo(() => {
+    // Mirror list-mode partner deduplication so tasks already rendered under an expanded partner row
+    // (or visible icon strip) do not appear twice in the default Inbox view.
+    if (dedupeNestedTasks) {
+      let anyOmitted = false;
+      for (const session of baseInboxSourceSessions) {
+        if (alreadyShownWithPartner(session)) {
+          anyOmitted = true;
+          break;
+        }
+      }
+      if (anyOmitted) {
+        return baseInboxSourceSessions.filter((session) => !alreadyShownWithPartner(session));
+      }
+    }
+    return baseInboxSourceSessions;
+  }, [baseInboxSourceSessions, alreadyShownWithPartner, dedupeNestedTasks]);
   // A teammate's own conversations and its project's tasks stay out of the inbox until they need the
   // owner; a task it opened elsewhere is ordinary work (shared with the phone).
   const isInboxTeammateTask = isTeammateOwnInboxTask;

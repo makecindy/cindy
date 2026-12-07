@@ -654,9 +654,9 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
   ): TeammateStatus => {
     if (!summary || summary.sidebarTasks.length === 0) return base;
     const taskStatuses: TeammateStatus[] = [];
-    if (summary.needsYou.some((item) => item.status === 'error')) taskStatuses.push('error');
-    if (summary.needsYou.some((item) => item.status === 'awaiting')) taskStatuses.push('awaiting');
-    if (summary.inProgressCount > 0) taskStatuses.push('running');
+    if (summary.errorCount > 0) taskStatuses.push('error');
+    if (summary.awaitingCount > 0) taskStatuses.push('awaiting');
+    if (summary.workingCount > 0) taskStatuses.push('running');
     if (summary.unreadDoneCount > 0) taskStatuses.push('done');
     if (taskStatuses.length === 0) return base;
     return aggregateTeammateStatus([base, ...taskStatuses]);
@@ -676,6 +676,11 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
   const isCloudHomeBot = (id: string) =>
     cloud.enabled && cloud.actors.some((actor) => actor.externalId === id && Boolean(actor.homeDeviceId));
   const isNestedExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;
+  const hasActiveNestedTask = (rowKey: string, selected: boolean): boolean => {
+    if (!selected || !activeGlanceTaskId || !isNestedExpanded(rowKey)) return false;
+    const summary = nestedTasksByPartner.get(rowKey);
+    return Boolean(summary?.sidebarTasks.some((item) => item.session.id === activeGlanceTaskId));
+  };
   const resetPartnerGlanceToOverview = (identity: {
     id: string;
     name: string;
@@ -1260,11 +1265,11 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
               // 与展开行的「@」同口径:群(含话题)里有未读且 @ 了本人。
               const mentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
               const taskHints: string[] = [];
-              if (nestedSummary && nestedSummary.needsYouCount > 0) {
-                taskHints.push(t('bots.workspace.summaryNeedsYou', { count: nestedSummary.needsYouCount }));
+              if (nestedSummary && nestedSummary.inboxCount > 0) {
+                taskHints.push(`${t('ccAgent.sidebar.inbox.inbox')} ${nestedSummary.inboxCount}`);
               }
-              if (nestedSummary && nestedSummary.inProgressCount > 0) {
-                taskHints.push(t('bots.workspace.summaryInProgress', { count: nestedSummary.inProgressCount }));
+              if (nestedSummary && nestedSummary.workingCount > 0) {
+                taskHints.push(`${t('ccAgent.sidebar.inbox.working')} ${nestedSummary.workingCount}`);
               }
               const label = [name, ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
                 ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
@@ -1523,8 +1528,9 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                       startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
                       remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
                     /></>
-                  : cindyNestedSummary && cindyNestedSummary.needsYouCount > 0 ? t('bots.workspace.summaryNeedsYou', { count: cindyNestedSummary.needsYouCount })
+                  : cindyNestedSummary && cindyNestedSummary.inboxCount > 0 ? `${t('ccAgent.sidebar.inbox.inbox')} ${cindyNestedSummary.inboxCount}`
                   : botListSubtitleText(bot, t('bots.list.startChat'));
+                const cindyRowActive = selected && !hasActiveNestedTask('cindy-devices', selected);
                 const cindyIdentity = {
                   id: bot.id,
                   name: bot.name,
@@ -1540,7 +1546,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                   <Fragment key="cindy-devices">
                     <CindyDeviceRow current={currentCindy} options={cindyOptions}
                       status={mergeWithNestedStatus(cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus, cindyNestedSummary)}
-                      selected={selected} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
+                      selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                       timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampText)}
                       trailingAction={renderNestedToggle('cindy-devices')}
                       onIntent={() => {
@@ -1597,7 +1603,16 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                   && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
                 const remoteKey = remoteBotKey(bot);
                 const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
+                const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
+                const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
                 const remoteTimestampText = formatBotListTimestamp(bot.activityAt, now, t);
+                const remoteSubtitleText = status === 'awaiting'
+                  ? t('bots.avatarStatus.awaiting')
+                  : showRunning
+                    ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview>
+                    : remoteNestedSummary && remoteNestedSummary.inboxCount > 0
+                      ? `${t('ccAgent.sidebar.inbox.inbox')} ${remoteNestedSummary.inboxCount}`
+                      : botListSubtitleText(bot, t('bots.list.startChat'));
                 const remoteIdentity = {
                   id: bot.id,
                   name: bot.name,
@@ -1608,10 +1623,11 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                   avatar: bot.avatar,
                   avatarColor: bot.avatarColor,
                 };
+                const remoteHasNested = Boolean(remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0);
                 return (
                   <Fragment key={remoteKey}>
-                    <div className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', selected ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
-                      <button type="button" aria-current={selected ? 'page' : undefined}
+                    <div className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', remoteRowActive ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
+                      <button type="button" aria-current={remoteRowActive ? 'page' : undefined}
                         {...companionDragProps(chatRoute(entry), bot.name)}
                         {...remoteBotMenuProps(bot)}
                         onMouseEnter={() => preloadRemoteBotIntent(selected)}
@@ -1639,28 +1655,29 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                           if (route) void openTargetInNewWindow(route);
                         }}
                         className={cn(
-                          'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
                         )}>
                         <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="flex min-w-0 items-baseline gap-2">
+                        <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
+                          <span className="flex min-w-0 items-baseline gap-1.5">
                             <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
-                            <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'} />
+                            <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[40%] shrink-[2]', remoteMutedClass)} />
                           </span>
-                          <span className="flex min-w-0 items-center">
-                            <span className={cn('min-w-0 truncate text-12 leading-4', !showRunning && (selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'))}>{status === 'awaiting' ? t('bots.avatarStatus.awaiting') : showRunning ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview> : remoteNestedSummary && remoteNestedSummary.needsYouCount > 0 ? t('bots.workspace.summaryNeedsYou', { count: remoteNestedSummary.needsYouCount }) : botListSubtitleText(bot, t('bots.list.startChat'))}</span>
+                          <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', remoteMutedClass)}>{renderNestedWorkingBadge(remoteKey, remoteTimestampText)}</span>
+                          <span
+                            className={cn('min-w-0 truncate text-12 leading-4', !showRunning && remoteMutedClass)}
+                            title={typeof remoteSubtitleText === 'string' ? remoteSubtitleText : undefined}
+                          >
+                            {remoteSubtitleText}
                           </span>
-                        </span>
-                        <span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">
-                          <span data-teammate-timestamp className={cn('min-h-4 text-right text-11 tabular-nums', selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]')}>{renderNestedWorkingBadge(remoteKey, remoteTimestampText)}</span>
-                          <span className="flex min-h-4 items-center justify-end gap-1">
+                          <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
                             <TeammateRowStatus status={mergeWithNestedStatus(status, remoteNestedSummary)} inline />
                           </span>
                         </span>
                       </button>
-                      {remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0 ? (
-                        <span className="mr-1.5 flex shrink-0 items-center">{renderNestedToggle(remoteKey)}</span>
+                      {remoteHasNested ? (
+                        <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(remoteKey)}</span>
                       ) : null}
                     </div>
                     {renderNestedTasks(
@@ -1681,10 +1698,11 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
               const showRunning = typing && status !== 'awaiting';
               const localRowKey = `local:${bot.id}`;
               const localNestedSummary = nestedTasksByPartner.get(localRowKey);
+              const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
-                : localNestedSummary && localNestedSummary.needsYouCount > 0
-                  ? t('bots.workspace.summaryNeedsYou', { count: localNestedSummary.needsYouCount })
+                : localNestedSummary && localNestedSummary.inboxCount > 0
+                  ? `${t('ccAgent.sidebar.inbox.inbox')} ${localNestedSummary.inboxCount}`
                   : botListSubtitleText(bot, t('bots.list.startChat'));
               // 正在干活时取此刻 —— 委派/定时任务跑着不产生消息,只看
               // lastMessageAt 会让一个正忙的伙伴显示成「20 分钟前」,
@@ -1698,22 +1716,24 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
               // so muted text on it would sit at a far lower contrast than on
               // the sidebar background. Dim by opacity there, use the sidebar's
               // tertiary token everywhere else.
-              const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
+              const mutedClass = localRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
+              const localName = botRosterLabel(bot, bots);
               const localIdentity = {
                 id: bot.id,
-                name: botRosterLabel(bot, bots),
+                name: localName,
                 templateId: bot.templateId,
                 sessionId: canonicalBotSessionId(bot) ?? null,
                 avatar: bot.avatar,
                 avatarColor: bot.avatarColor,
               };
               const localDirect = botOpenRoute(bot);
+              const localHasNested = Boolean(localNestedSummary && localNestedSummary.sidebarTasks.length > 0);
               return (
                 <Fragment key={bot.id}>
                 <div
                   className={cn(
-                    'group relative flex w-full items-center rounded-lg transition-colors',
-                    selected
+                    'group relative flex w-full min-w-0 items-center rounded-lg transition-colors',
+                    localRowActive
                       ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
                       : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
                   )}
@@ -1742,7 +1762,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                       event.stopPropagation();
                       void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
                     }}
-                    aria-current={selected ? 'page' : undefined}
+                    aria-current={localRowActive ? 'page' : undefined}
                     onContextMenu={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -1759,8 +1779,8 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                     className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
                   >
                     <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="flex items-baseline gap-2">
+                    <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
+                      <span className="flex min-w-0 items-baseline gap-1.5">
                         {bot.pinnedAt ? (
                           <Pin
                             size={11}
@@ -1773,38 +1793,32 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                             'min-w-0 flex-1 truncate text-14 leading-5',
                             unread > 0 ? 'font-medium' : 'font-normal',
                           )}
-                          title={botRosterLabel(bot, bots)}
+                          title={localName}
                         >
-                          {botRosterLabel(bot, bots)}
+                          {localName}
                         </span>
-                        {!typing && <BotConnectionStatus inline className={selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]'} />}
+                        {!typing && <BotConnectionStatus inline className={mutedClass} />}
                       </span>
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={cn(
-                            'min-w-0 flex-1 truncate text-12 leading-4',
-                            !showRunning && mutedClass,
-                          )}
-                          title={typeof subtitleText === 'string' ? subtitleText : undefined}
-                        >
-                          {showRunning ? <TeammateRunningPreview>{subtitleText}</TeammateRunningPreview> : subtitleText}
-                        </span>
-                        {!localNestedSummary?.sidebarTasks.length && <TeammateRowStatus status={status} />}
+                      <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{renderNestedWorkingBadge(localRowKey, timestamp)}</span>
+                      <span
+                        className={cn(
+                          'min-w-0 truncate text-12 leading-4',
+                          !showRunning && mutedClass,
+                        )}
+                        title={typeof subtitleText === 'string' ? subtitleText : undefined}
+                      >
+                        {showRunning ? <TeammateRunningPreview>{subtitleText}</TeammateRunningPreview> : subtitleText}
                       </span>
-                    </span>
-                    {/* Reserve the timestamp column so status changes do not shift the preview. */}
-                    <span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">
-                      <span data-teammate-timestamp className={cn('min-h-4 text-11 tabular-nums', mutedClass)}>{renderNestedWorkingBadge(localRowKey, timestamp)}</span>
-                      <span className="flex min-h-4 items-center justify-end gap-1">
+                      <span className={cn('flex min-h-4 items-center justify-end gap-1', localHasNested && 'pr-5')}>
                         {duplicatingBotId === bot.id ? (
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
-                        {localNestedSummary?.sidebarTasks.length ? <TeammateRowStatus status={mergeWithNestedStatus(status, localNestedSummary)} inline /> : null}
+                        <TeammateRowStatus status={mergeWithNestedStatus(status, localNestedSummary)} inline />
                       </span>
                     </span>
                   </button>
-                  {localNestedSummary && localNestedSummary.sidebarTasks.length > 0 ? (
-                    <span className="mr-1.5 flex shrink-0 items-center">{renderNestedToggle(localRowKey)}</span>
+                  {localHasNested ? (
+                    <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(localRowKey)}</span>
                   ) : null}
                   {renderBotContextMenu(bot, selected)}
                 </div>

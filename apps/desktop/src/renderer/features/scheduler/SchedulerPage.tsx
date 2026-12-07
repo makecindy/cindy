@@ -310,22 +310,22 @@ export function SchedulerPage() {
   }, []);
 
   const handleCreate = useCallback(() => {
-    setCreatePrefillWorkingDir(null);
+    setCreatePrefillWorkingDir(filterWorkingDir || null);
     setCreateInitialTemplate(null);
     setCreateInitialValues(null);
     setPluginScheduleOrigin(null);
     setEditing(null);
     setFormOpen(true);
-  }, []);
+  }, [filterWorkingDir]);
 
   const handleCreateFromTemplate = useCallback((template: ScheduleTemplate) => {
-    setCreatePrefillWorkingDir(null);
+    setCreatePrefillWorkingDir(filterWorkingDir || null);
     setCreateInitialTemplate(template);
     setCreateInitialValues(null);
     setPluginScheduleOrigin(null);
     setEditing(null);
     setFormOpen(true);
-  }, []);
+  }, [filterWorkingDir]);
 
   const handleEdit = useCallback((s: Schedule) => {
     setCreatePrefillWorkingDir(null);

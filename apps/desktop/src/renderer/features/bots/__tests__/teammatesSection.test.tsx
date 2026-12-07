@@ -71,6 +71,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
+  useLocalTurnInboxPolicies: () => new Map(),
 }));
 // The section must never observe session transitions: the task sidebar is the only
 // notification owner (CCAgentSidebarUpper), also on /bots routes.

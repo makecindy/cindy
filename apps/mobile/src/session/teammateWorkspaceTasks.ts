@@ -108,24 +108,24 @@ export interface MobileHomeTeammateTasksGrouping {
 }
 
 /**
- * Group home sessions under their visible owning teammates using the same attribution rules
- * as Desktop (`botFollowScopes`) and Home filtering:
+ * Build a reusable teammate-key resolver shared between `groupHomeTeammateTasks` and Home's
+ *「筛选 → 伙伴」filter so both cover all four attribution sources identically:
  * 1. Explicit teammate lane (`isTeammateTask` -> `companion.id`)
  * 2. Task running inside a teammate's own project folder (`teammateFolderOfProjectPath`)
- * 3. Task delegated by a teammate (`taskTeammate.id`, honoring `createdBySession.deviceId` for cross-device delegation)
+ * 3. `rel === 'following'` links advertised on the `teammates` remote collection (modern V2 `send_to_session`)
+ * 4. `taskTeammate.id` / `createdBySession.botId` (honoring `createdBySession.deviceId` for cross-device delegation)
  */
-export function groupHomeTeammateTasks(input: {
-  sessions: readonly RemoteSession[];
+export function createMobileTeammateKeyResolver(input: {
   teammates: readonly HostedRemoteCollectionItem[];
   cloudIds: ReadonlySet<string>;
   cindyIds: ReadonlySet<string>;
-  signals: MobileTeammateTaskSignals;
-  nowMs: number;
-}): MobileHomeTeammateTasksGrouping {
-  const { sessions, teammates, cloudIds, cindyIds, signals, nowMs } = input;
+}) {
+  const { teammates, cloudIds, cindyIds } = input;
   const visibleKeys = new Set<string>();
   const mainSessionKeys = new Set<string>();
   const folderToKey = new Map<string, string>();
+  const followingToKey = new Map<string, string>();
+  const anyDeviceFollowingToKey = new Map<string, string>();
   const keysByBotId = new Map<string, Set<string>>();
 
   for (const row of teammates) {
@@ -137,16 +137,16 @@ export function groupHomeTeammateTasks(input: {
     const idKeys = keysByBotId.get(botId) ?? new Set<string>();
     idKeys.add(tmKey);
     keysByBotId.set(botId, idKeys);
-    const conv = row.item.links.find(
-      (link) => link.rel === 'conversation' && link.target.kind === 'session',
-    )?.target;
-    if (conv?.kind === 'session') {
-      mainSessionKeys.add(`${row.host.deviceId}:${conv.sessionId}`);
+    for (const link of row.item.links) {
+      if (link.rel === 'conversation' && link.target.kind === 'session') {
+        mainSessionKeys.add(`${row.host.deviceId}:${link.target.sessionId}`);
+      } else if (link.rel === 'following' && link.target.kind === 'session' && link.target.sessionId) {
+        followingToKey.set(JSON.stringify([row.host.deviceId, link.target.sessionId]), tmKey);
+        if (!anyDeviceFollowingToKey.has(link.target.sessionId)) {
+          anyDeviceFollowingToKey.set(link.target.sessionId, tmKey);
+        }
+      }
     }
-  }
-
-  if (visibleKeys.size === 0) {
-    return { byTeammateKey: new Map(), claimedSessionKeys: new Set() };
   }
 
   const resolveKey = (session: RemoteSession): string | undefined => {
@@ -160,6 +160,11 @@ export function groupHomeTeammateTasks(input: {
       const folderKey = folderToKey.get(JSON.stringify([taskDeviceId, folder]));
       if (folderKey && visibleKeys.has(folderKey)) return folderKey;
     }
+    const followedKey =
+      followingToKey.get(JSON.stringify([taskDeviceId, session.id])) ??
+      anyDeviceFollowingToKey.get(session.id);
+    if (followedKey && visibleKeys.has(followedKey)) return followedKey;
+
     const creatorId = taskTeammateId(session);
     if (!creatorId) return undefined;
     // Prefer the originating partner's computer on cross-device delegations before falling back
@@ -177,6 +182,32 @@ export function groupHomeTeammateTasks(input: {
     }
     return undefined;
   };
+
+  return { visibleKeys, mainSessionKeys, resolveKey };
+}
+
+/**
+ * Group home sessions under their visible owning teammates using the same attribution rules
+ * as Desktop (`botFollowScopes`) and Home filtering.
+ */
+export function groupHomeTeammateTasks(input: {
+  sessions: readonly RemoteSession[];
+  teammates: readonly HostedRemoteCollectionItem[];
+  cloudIds: ReadonlySet<string>;
+  cindyIds: ReadonlySet<string>;
+  signals: MobileTeammateTaskSignals;
+  nowMs: number;
+}): MobileHomeTeammateTasksGrouping {
+  const { sessions, teammates, cloudIds, cindyIds, signals, nowMs } = input;
+  const { visibleKeys, mainSessionKeys, resolveKey } = createMobileTeammateKeyResolver({
+    teammates,
+    cloudIds,
+    cindyIds,
+  });
+
+  if (visibleKeys.size === 0) {
+    return { byTeammateKey: new Map(), claimedSessionKeys: new Set() };
+  }
 
   const sessionsByKey = new Map<string, RemoteSession[]>();
   for (const session of sessions) {
@@ -212,9 +243,9 @@ export function mergeMobileTeammateStatus(
 ): TeammateStatus {
   if (!summary || summary.sidebarTasks.length === 0) return base;
   const statuses: TeammateStatus[] = [];
-  if (summary.needsYou.some((item) => item.status === 'error')) statuses.push('error');
-  if (summary.needsYou.some((item) => item.status === 'awaiting')) statuses.push('awaiting');
-  if (summary.inProgressCount > 0) statuses.push('running');
+  if (summary.errorCount > 0) statuses.push('error');
+  if (summary.awaitingCount > 0) statuses.push('awaiting');
+  if (summary.workingCount > 0) statuses.push('running');
   if (summary.unreadDoneCount > 0) statuses.push('done');
   if (statuses.length === 0) return base;
   return aggregateTeammateStatus([base, ...statuses]);

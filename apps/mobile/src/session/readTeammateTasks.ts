@@ -117,7 +117,10 @@ export async function readTeammateTasks(input: {
   return [...rows.values()].filter(row => row.source !== 'bot' || isTeammateTask(row)).map(row => {
     const old = previous.get(row.id)?.taskTeammate;
     const ownerId = isTeammateTask(row) ? row.companion!.id : undefined;
-    const found = ownerId ? owners.get(ownerId) : creators.get(row.id);
+    const createdByBotId = row.createdBySession?.botId;
+    const found = ownerId
+      ? owners.get(ownerId)
+      : (creators.get(row.id) ?? (createdByBotId ? owners.get(createdByBotId) : undefined));
     // Successful absence clears attribution; transient failure retains it on the same host.
     const retained = old && (!rosterRead || (owners.has(old.id) && !checked.has(old.id))) ? old : undefined;
     return { ...row, taskTeammate: found ?? retained ?? null };

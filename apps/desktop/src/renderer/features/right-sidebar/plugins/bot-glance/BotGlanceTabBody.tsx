@@ -1,11 +1,10 @@
 /**
  * Right-sidebar「近况」partner workspace tab body.
  *
- * Matches the approved Orca-distilled 4-tab partner workspace design while aligning
- * strictly with Cindy's product terminology:
- * - Top 4-tab strip: 近况 (badge) | 消息平台 | 记忆 | 输出内容
+ * Strictly aligned with Cindy's native Inbox model and terminology:
+ * - Top 3-tab strip: 近况 (badge) | 消息平台 | 记忆
  * - Level 1 (近况): Partner header + borderless 电脑 switcher ->
- *   等你处理 / 进行中 / 待开始 / 输出内容 (PR + 文件) / 已完成 (green CircleCheck + muted closed style) / 自动化
+ *   待处理 / 进行中 / 输出内容 (5-item fold/expand) / 稍后处理 (5-item fold/expand) / 已处理 (5-item fold/expand) / 自动化
  * - Level 2: Clicking any task drills in-place into `BotTaskDetailPane` without leaving
  *   the partner's main chat.
  */
@@ -19,18 +18,16 @@ import {
   ArrowUpRight,
   BookOpen,
   ChevronDown,
-  FileText,
   GitPullRequest,
   Home,
   Monitor,
   Radio,
   Settings2,
 } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { prNumberLabel, prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 
-import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
@@ -68,12 +65,10 @@ import {
   BotPanelAutomationsSection,
   BotPanelChannelsTab,
   BotPanelMemoryTab,
-  BotPanelOutputsTab,
 } from './BotGlanceSubTabs';
 import { BotTaskDetailPane } from './BotTaskDetailPane';
 
-const DONE_PREVIEW = 5;
-const OUTPUT_PREVIEW = 3;
+const PREVIEW_LIMIT = 5;
 
 function ActivitySection({
   label,
@@ -135,7 +130,7 @@ function TaskRow({
   const { t } = useTranslation();
   const age = formatBotListTimestamp(item.activityAt, now, t);
   const title = item.session.title?.trim() || t('bots.collab.backgroundTask');
-  const isClosed = item.bucket === 'done';
+  const isClosed = item.bucket === 'archived';
 
   return (
     <div
@@ -149,7 +144,7 @@ function TaskRow({
         onClick={onDrillIn}
         className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
       >
-        <BotTaskStatusIcon status={item.status} size={13} />
+        <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={13} />
         <span
           title={title}
           className={cn(
@@ -160,15 +155,6 @@ function TaskRow({
           {title}
         </span>
         <span className="flex shrink-0 items-center gap-1.5 pl-1">
-          {item.status === 'done' && item.attention === 'done' ? (
-            <span
-              role="img"
-              aria-label={t('bots.glance.unread')}
-              className="inline-flex shrink-0 items-center"
-            >
-              <AttentionDot tone="done" size={5} />
-            </span>
-          ) : null}
           {age ? (
             <span className="text-11 tabular-nums text-[var(--text-tertiary)] transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
               {age}
@@ -308,7 +294,7 @@ function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
   return <Settings target={result} botId={botId} botName={bot.name} onOpenSettings={onOpenSettings} />;
 }
 
-export function BotGlanceTabBody({
+function BotGlanceTabBodyInner({
   state: rawState,
   ctx,
   active = true,
@@ -324,7 +310,9 @@ export function BotGlanceTabBody({
   const devices = useDeviceLinkDeviceList();
 
   const [computersOpen, setComputersOpen] = useState(false);
-  const [showAllDone, setShowAllDone] = useState(false);
+  const [showAllOutputs, setShowAllOutputs] = useState(false);
+  const [showAllSnoozed, setShowAllSnoozed] = useState(false);
+  const [showAllArchived, setShowAllArchived] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const matchedLocalProfile = useMemo(
@@ -494,7 +482,7 @@ export function BotGlanceTabBody({
       id: 'overview',
       label: t('bots.glance.tabTitle'),
       icon: <Home size={13} aria-hidden />,
-      badge: data.needsYouCount > 0 ? data.needsYouCount : undefined,
+      badge: data.inboxCount > 0 ? data.inboxCount : undefined,
       badgeAccent: true,
     },
     {
@@ -506,12 +494,6 @@ export function BotGlanceTabBody({
       id: 'memory',
       label: t('bots.memory.title'),
       icon: <BookOpen size={13} aria-hidden />,
-    },
-    {
-      id: 'outputs',
-      label: t('bots.glance.outputs'),
-      icon: <FileText size={13} aria-hidden />,
-      badge: outputTotal > 0 ? outputTotal : undefined,
     },
   ];
 
@@ -642,20 +624,6 @@ export function BotGlanceTabBody({
     );
   }
 
-  if (activeSubTab === 'outputs') {
-    return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
-        {topTabStrip}
-        <BotPanelOutputsTab
-          prs={data.prs}
-          files={data.files}
-          onOpenFile={(file) => void openOutputFile(file)}
-          onOpenTask={(sessionId) => selectTask(sessionId, remoteProjectsStore.getSessionDeviceId(sessionId) ?? null)}
-        />
-      </div>
-    );
-  }
-
   // Level-1: partner「近况」overview.
   const selfName = devices?.find((device) => device.isSelf)?.name?.trim();
   const currentComputerName = cloudHome
@@ -665,23 +633,24 @@ export function BotGlanceTabBody({
       : selfName || t('bots.cloud.thisComputer');
 
   const summaryParts: string[] = [];
-  if (data.needsYouCount > 0) {
-    summaryParts.push(t('bots.workspace.summaryNeedsYou', { count: data.needsYouCount }));
+  if (data.inboxCount > 0) {
+    summaryParts.push(`${t('ccAgent.sidebar.inbox.inbox')} ${data.inboxCount}`);
   }
-  if (data.inProgressCount > 0) {
-    summaryParts.push(t('bots.workspace.summaryInProgress', { count: data.inProgressCount }));
+  if (data.workingCount > 0) {
+    summaryParts.push(`${t('ccAgent.sidebar.inbox.working')} ${data.workingCount}`);
   }
   const summaryLine =
     summaryParts.length > 0
       ? summaryParts.join(' · ')
-      : data.doneCount > 0
-        ? t('bots.workspace.summaryDone', { count: data.doneCount })
-        : data.plannedCount > 0
-          ? t('bots.workspace.summaryTotal', { count: data.plannedCount })
+      : data.snoozedCount > 0
+        ? `${t('ccAgent.sidebar.inbox.snoozed')} ${data.snoozedCount}`
+        : data.archivedCount > 0
+          ? `${t('ccAgent.sidebar.inbox.archived')} ${data.archivedCount}`
           : t('bots.workspace.summaryIdle');
 
-  const visibleDone = showAllDone ? data.done : data.done.slice(0, DONE_PREVIEW);
-  const previewOutputs = combinedOutputs.slice(0, OUTPUT_PREVIEW);
+  const visibleOutputs = showAllOutputs ? combinedOutputs : combinedOutputs.slice(0, PREVIEW_LIMIT);
+  const visibleSnoozed = showAllSnoozed ? data.snoozed : data.snoozed.slice(0, PREVIEW_LIMIT);
+  const visibleArchived = showAllArchived ? data.archived : data.archived.slice(0, PREVIEW_LIMIT);
 
   return (
     <div
@@ -749,17 +718,17 @@ export function BotGlanceTabBody({
           </div>
         </div>
 
-        {/* 1. Needs you (error + awaiting) */}
-        {data.needsYou.length > 0 ? (
+        {/* 1. 待处理 (Inbox pending: awaiting / error / unread / unhandled project results) */}
+        {data.inbox.length > 0 ? (
           <ActivitySection
-            sectionId="needs-you"
-            label={t('bots.workspace.needsYou')}
-            count={data.needsYou.length}
+            sectionId="inbox"
+            label={t('ccAgent.sidebar.inbox.inbox')}
+            count={data.inbox.length}
             defaultOpen
           >
-            {data.needsYou.map((item) => (
+            {data.inbox.map((item) => (
               <TaskRow
-                key={`needs:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                key={`inbox:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 item={item}
                 now={now}
                 onDrillIn={() =>
@@ -771,17 +740,17 @@ export function BotGlanceTabBody({
           </ActivitySection>
         ) : null}
 
-        {/* 2. In progress (live across Claude Code / Codex / Pi / ACP) */}
-        {data.inProgress.length > 0 ? (
+        {/* 2. 进行中 (Inbox working: live across Claude Code / Codex / Pi / ACP) */}
+        {data.working.length > 0 ? (
           <ActivitySection
-            sectionId="in-progress"
-            label={t('bots.workspace.inProgress')}
-            count={data.inProgress.length}
+            sectionId="working"
+            label={t('ccAgent.sidebar.inbox.working')}
+            count={data.working.length}
             defaultOpen
           >
-            {data.inProgress.map((item) => (
+            {data.working.map((item) => (
               <TaskRow
-                key={`run:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                key={`working:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 item={item}
                 now={now}
                 onDrillIn={() =>
@@ -793,48 +762,15 @@ export function BotGlanceTabBody({
           </ActivitySection>
         ) : null}
 
-        {/* 3. Planned / unstarted tasks (only shown when present) */}
-        {data.planned.length > 0 ? (
-          <ActivitySection
-            sectionId="planned"
-            label={t('bots.workspace.planned')}
-            count={data.planned.length}
-            defaultOpen
-          >
-            {data.planned.map((item) => (
-              <TaskRow
-                key={`planned:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                item={item}
-                now={now}
-                onDrillIn={() =>
-                  selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)
-                }
-                onOpenInMain={() => void openTaskInMain(item)}
-              />
-            ))}
-          </ActivitySection>
-        ) : null}
-
-        {/* 4. Outputs preview (PRs with mono #num + generated files, matching design.html placement) */}
-        {previewOutputs.length > 0 ? (
+        {/* 3. 输出内容 (PRs + generated files, unified 5-item fold/expand inside overview) */}
+        {visibleOutputs.length > 0 ? (
           <ActivitySection
             sectionId="outputs"
             label={t('bots.glance.outputs')}
             count={outputTotal}
             defaultOpen
-            action={
-              outputTotal > OUTPUT_PREVIEW ? (
-                <button
-                  type="button"
-                  onClick={() => switchSubTab('outputs')}
-                  className="rounded-full px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
-                >
-                  {t('bots.workspace.viewAllShort')}
-                </button>
-              ) : null
-            }
           >
-            {previewOutputs.map((output) =>
+            {visibleOutputs.map((output) =>
               output.kind === 'pr' ? (
                 <PrOutputRow key={output.key} pr={output.pr} />
               ) : (
@@ -845,20 +781,36 @@ export function BotGlanceTabBody({
                 />
               ),
             )}
+            {combinedOutputs.length > PREVIEW_LIMIT ? (
+              <button
+                type="button"
+                aria-expanded={showAllOutputs}
+                onClick={() => setShowAllOutputs((value) => !value)}
+                className="flex min-h-7 w-full items-center gap-1 rounded-lg px-2 pl-8 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+              >
+                <span>
+                  {showAllOutputs
+                    ? t('bots.glance.showLess')
+                    : t('bots.workspace.showMoreCount', {
+                        count: combinedOutputs.length - PREVIEW_LIMIT,
+                      })}
+                </span>
+              </button>
+            ) : null}
           </ActivitySection>
         ) : null}
 
-        {/* 5. Completed tasks (green CircleCheck + muted closed row styling + fold-out) */}
-        {data.done.length > 0 ? (
+        {/* 4. 稍后处理 (Inbox snoozed, unified 5-item fold/expand) */}
+        {data.snoozed.length > 0 ? (
           <ActivitySection
-            sectionId="done"
-            label={t('bots.workspace.done')}
-            count={data.done.length}
+            sectionId="snoozed"
+            label={t('ccAgent.sidebar.inbox.snoozed')}
+            count={data.snoozed.length}
             defaultOpen
           >
-            {visibleDone.map((item) => (
+            {visibleSnoozed.map((item) => (
               <TaskRow
-                key={`done:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                key={`snoozed:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 item={item}
                 now={now}
                 onDrillIn={() =>
@@ -867,26 +819,64 @@ export function BotGlanceTabBody({
                 onOpenInMain={() => void openTaskInMain(item)}
               />
             ))}
-            {data.done.length > DONE_PREVIEW ? (
+            {data.snoozed.length > PREVIEW_LIMIT ? (
               <button
                 type="button"
-                aria-expanded={showAllDone}
-                onClick={() => setShowAllDone((value) => !value)}
+                aria-expanded={showAllSnoozed}
+                onClick={() => setShowAllSnoozed((value) => !value)}
                 className="flex min-h-7 w-full items-center gap-1 rounded-lg px-2 pl-8 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
               >
                 <span>
-                  {showAllDone
+                  {showAllSnoozed
                     ? t('bots.glance.showLess')
                     : t('bots.workspace.showMoreCount', {
-                        count: data.done.length - DONE_PREVIEW,
+                        count: data.snoozed.length - PREVIEW_LIMIT,
                       })}
                 </span>
               </button>
             ) : null}
           </ActivitySection>
-        ) : data.needsYou.length === 0 &&
-          data.inProgress.length === 0 &&
-          data.planned.length === 0 ? (
+        ) : null}
+
+        {/* 5. 已处理 (Inbox archived / settled, unified 5-item fold/expand) */}
+        {data.archived.length > 0 ? (
+          <ActivitySection
+            sectionId="archived"
+            label={t('ccAgent.sidebar.inbox.archived')}
+            count={data.archived.length}
+            defaultOpen
+          >
+            {visibleArchived.map((item) => (
+              <TaskRow
+                key={`archived:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                item={item}
+                now={now}
+                onDrillIn={() =>
+                  selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)
+                }
+                onOpenInMain={() => void openTaskInMain(item)}
+              />
+            ))}
+            {data.archived.length > PREVIEW_LIMIT ? (
+              <button
+                type="button"
+                aria-expanded={showAllArchived}
+                onClick={() => setShowAllArchived((value) => !value)}
+                className="flex min-h-7 w-full items-center gap-1 rounded-lg px-2 pl-8 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+              >
+                <span>
+                  {showAllArchived
+                    ? t('bots.glance.showLess')
+                    : t('bots.workspace.showMoreCount', {
+                        count: data.archived.length - PREVIEW_LIMIT,
+                      })}
+                </span>
+              </button>
+            ) : null}
+          </ActivitySection>
+        ) : data.inbox.length === 0 &&
+          data.working.length === 0 &&
+          data.snoozed.length === 0 ? (
           <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
             <p className="text-13 font-medium text-[var(--text-secondary)]">
               {t('bots.workspace.emptyTitle')}
@@ -897,7 +887,7 @@ export function BotGlanceTabBody({
           </div>
         ) : null}
 
-        {/* 6. Automations (real project schedules with live toggle) */}
+        {/* 6. 自动化 (real project schedules with live toggle) */}
         {!liveBot.deviceId ? (
           <BotPanelAutomationsSection
             botId={liveBot.id}
@@ -911,4 +901,21 @@ export function BotGlanceTabBody({
       ) : null}
     </div>
   );
+}
+
+/**
+ * Detached pop-out sidebar windows (`#/sidebar-window`) do not mount a React Router.
+ * Supply an isolated MemoryRouter when rendered outside a Router so `useNavigate` / `useLocation`
+ * in overview, sub-tabs, and Level-2 task detail never crash on pop-out.
+ */
+export function BotGlanceTabBody(props: TabKindBodyProps<BotGlanceTabState>) {
+  const inRouter = useInRouterContext();
+  if (!inRouter) {
+    return (
+      <MemoryRouter initialEntries={['/bots']}>
+        <BotGlanceTabBodyInner {...props} />
+      </MemoryRouter>
+    );
+  }
+  return <BotGlanceTabBodyInner {...props} />;
 }

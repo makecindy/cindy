@@ -252,14 +252,15 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       if (folder !== null && folder === expectedFolder) {
         if (taskTeammateKey(botId, taskDeviceId, cloudIds, cindyIds) === target) return true;
       }
-      const creator = task.taskTeammate?.id;
+      const creator = task.taskTeammate?.id ?? task.createdBySession?.botId;
       if (!creator) return false;
       const ownerDeviceId = task.createdBySession?.deviceId ?? taskDeviceId;
       return taskTeammateKey(creator, ownerDeviceId, cloudIds, cindyIds) === target
         || taskTeammateKey(creator, taskDeviceId, cloudIds, cindyIds) === target;
     }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? '')).slice(0, 30);
   }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId]);
-  const [allTasks, setAllTasks] = useState(false);
+  const [allSnoozed, setAllSnoozed] = useState(false);
+  const [allArchived, setAllArchived] = useState(false);
   const statusVersion = useSyncExternalStore(
     remoteSessionStore.subscribeHomeStatus,
     () => (remoteSessionStore as { getHomeStatusVersion?: () => number }).getHomeStatusVersion?.() ?? 0,
@@ -309,33 +310,48 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       onOpen={() => onOpenTask(item.session.id, item.session.deviceLinkDeviceId)}
     />
   );
-  const needsYouRows = taskSummary.needsYou.map(renderTaskRow);
-  const inProgressRows = taskSummary.inProgress.map(renderTaskRow);
-  const settledItems = [...taskSummary.planned, ...taskSummary.done];
-  const doneVisible = allTasks ? settledItems : settledItems.slice(0, TASK_PREVIEW);
-  const doneRows = doneVisible.map(renderTaskRow);
+  const inboxRows = taskSummary.inbox.map(renderTaskRow);
+  const workingRows = taskSummary.working.map(renderTaskRow);
+  const snoozedVisible = allSnoozed ? taskSummary.snoozed : taskSummary.snoozed.slice(0, TASK_PREVIEW);
+  const snoozedRows = snoozedVisible.map(renderTaskRow);
+  const archivedVisible = allArchived ? taskSummary.archived : taskSummary.archived.slice(0, TASK_PREVIEW);
+  const archivedRows = archivedVisible.map(renderTaskRow);
   return <>
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
     {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
-    {needsYouRows.length ? (
+    {inboxRows.length ? (
       <Section label={t('devices.list.menu.inbox.inbox')}>
-        {joinRows(needsYouRows, true, styles)}
+        {joinRows(inboxRows, true, styles)}
       </Section>
     ) : null}
-    {inProgressRows.length ? (
+    {workingRows.length ? (
       <Section label={t('devices.list.menu.inbox.working')}>
-        {joinRows(inProgressRows, true, styles)}
+        {joinRows(workingRows, true, styles)}
       </Section>
     ) : null}
-    {doneRows.length ? (
-      <Section label={t('devices.glance.recentTasks')}>
-        {joinRows(doneRows, true, styles)}
-        {settledItems.length > TASK_PREVIEW ? (
+    {snoozedRows.length ? (
+      <Section label={t('devices.list.menu.inbox.snoozed')}>
+        {joinRows(snoozedRows, true, styles)}
+        {taskSummary.snoozed.length > TASK_PREVIEW ? (
           <FoldRow
             inset
-            label={t(allTasks ? 'devices.glance.showLess' : 'devices.glance.showMore')}
-            open={allTasks}
-            onPress={() => setAllTasks(value => !value)}
+            label={t(allSnoozed ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allSnoozed}
+            onPress={() => setAllSnoozed(value => !value)}
+            testID="companion.glance.snoozed.more"
+          />
+        ) : null}
+      </Section>
+    ) : null}
+    {archivedRows.length ? (
+      <Section label={t('devices.list.menu.inbox.archived')}>
+        {joinRows(archivedRows, true, styles)}
+        {taskSummary.archived.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allArchived ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allArchived}
+            onPress={() => setAllArchived(value => !value)}
             testID="companion.glance.tasks.more"
           />
         ) : null}
@@ -383,19 +399,13 @@ function PrReader({ task, receive }: { task: RemoteSession; receive(id: string, 
 
 function RecentTask({ item, onOpen }: { item: MobileTeammateTaskItem; onOpen(): void }) {
   const { t } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
   return (
     <Row
-      icon={<MobileTaskStatusGlyph status={item.status} size={iconSize.md} />}
+      icon={<MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} size={iconSize.md} />}
       title={item.session.title?.trim() || t('devices.list.unnamedTitle')}
       inlineMeta
       onPress={onOpen}
       testID="companion.glance.task"
-      trailing={
-        item.unreadDone ? (
-          <View accessibilityLabel={t('devices.glance.unread')} style={styles.unreadDot} />
-        ) : undefined
-      }
     />
   );
 }

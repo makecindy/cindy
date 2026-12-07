@@ -9,7 +9,7 @@
  */
 import { memo, useState } from 'react';
 import { LayoutAnimation, Pressable, StyleSheet, View } from 'react-native';
-import { ChevronDown, ChevronRight, CircleCheck, CircleDashed } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, Circle, CircleCheck, Clock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { formatRemoteSessionSidebarTime } from '@cindy/maker-shared/session-list';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
@@ -54,11 +54,14 @@ function animateExpandToggle() {
 /** Crisp status glyph shared by Home nested partner tasks and CompanionGlanceSheet. */
 export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
   status,
+  unread = false,
   size = iconSize.sm,
 }: {
   status: MobileTeammateTaskStatus;
+  unread?: boolean;
   size?: number;
 }) {
+  const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   if (status === 'error') {
@@ -82,10 +85,31 @@ export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
       </View>
     );
   }
-  if (status === 'planned') {
+  if (status === 'pending') {
+    if (unread) {
+      return (
+        <View style={styles.glyphSlot} testID="mobile.taskGlyph.pendingUnread">
+          <View
+            accessibilityLabel={t('devices.glance.unread')}
+            style={[styles.statusDot, { backgroundColor: colors.statusDone }]}
+          />
+        </View>
+      );
+    }
     return (
-      <View style={styles.glyphSlot} testID="mobile.taskGlyph.planned">
-        <CircleDashed
+      <View style={styles.glyphSlot} testID="mobile.taskGlyph.pending">
+        <Circle
+          size={size}
+          color={colors.textTertiary}
+          strokeWidth={iconStroke.regular}
+        />
+      </View>
+    );
+  }
+  if (status === 'snoozed') {
+    return (
+      <View style={styles.glyphSlot} testID="mobile.taskGlyph.snoozed">
+        <Clock
           size={size}
           color={colors.textTertiary}
           strokeWidth={iconStroke.regular}
@@ -165,14 +189,13 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
             style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
             testID={`home.teammateTask.${item.session.id}`}
           >
-            <MobileTaskStatusGlyph status={item.status} />
+            <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
             <Text
               numberOfLines={1}
-              style={[styles.taskTitle, item.status === 'done' && styles.taskTitleDone]}
+              style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
             >
               {title}
             </Text>
-            {item.unreadDone ? <View style={styles.unreadDot} /> : null}
             <TaskRowAge timestampMs={item.activityAtMs} />
           </Pressable>
         );
@@ -235,23 +258,23 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   if (entries.length === 0) return null;
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
-  const needsYouCount = entries.filter((entry) => entry.item.bucket === 'needsYou').length;
-  const inProgressCount = entries.filter((entry) => entry.item.bucket === 'inProgress').length;
+  const inboxCount = entries.filter((entry) => entry.item.bucket === 'inbox').length;
+  const workingCount = entries.filter((entry) => entry.item.bucket === 'working').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
   const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
   const summaryParts: string[] = [];
-  if (needsYouCount > 0) {
-    summaryParts.push(`${t('devices.list.menu.inbox.inbox')} ${needsYouCount}`);
+  if (inboxCount > 0) {
+    summaryParts.push(`${t('devices.list.menu.inbox.inbox')} ${inboxCount}`);
   }
-  if (inProgressCount > 0) {
-    summaryParts.push(`${t('devices.list.menu.inbox.working')} ${inProgressCount}`);
+  if (workingCount > 0) {
+    summaryParts.push(`${t('devices.list.menu.inbox.working')} ${workingCount}`);
   }
   const summaryLabel =
     summaryParts.length > 0
       ? summaryParts.join(' · ')
-      : `${t('devices.glance.recentTasks')} ${entries.length}`;
+      : `${t('devices.list.menu.inbox.inbox')} ${entries.length}`;
 
   const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
   const visibleEntries = entries.slice(0, limit);
@@ -282,7 +305,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
           <View style={styles.collapsedDots}>
             {hasError ? <View style={[styles.statusDot, { backgroundColor: colors.statusError }]} /> : null}
             {hasAwaiting ? <View style={[styles.statusDot, { backgroundColor: colors.statusAwaiting }]} /> : null}
-            {inProgressCount > 0 ? (
+            {workingCount > 0 ? (
               <SessionRightSpinner testID="home.teammatesStripTasksSpinner" />
             ) : null}
             {hasUnreadDone ? <View style={styles.unreadDot} /> : null}
@@ -304,7 +327,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                 style={({ pressed }) => [styles.stripTaskRow, pressed && mobileInteractionStyles.pressed]}
                 testID={`home.teammatesStripTask.${item.session.id}`}
               >
-                <MobileTaskStatusGlyph status={item.status} />
+                <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
                 {uniquePartnerCount > 1 ? (
                   <RemoteCompanionAvatar
                     avatar={entry.avatar}
@@ -316,11 +339,10 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                 ) : null}
                 <Text
                   numberOfLines={1}
-                  style={[styles.taskTitle, item.status === 'done' && styles.taskTitleDone]}
+                  style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
                 >
                   {title}
                 </Text>
-                {item.unreadDone ? <View style={styles.unreadDot} /> : null}
                 <TaskRowAge timestampMs={item.activityAtMs} />
               </Pressable>
             );

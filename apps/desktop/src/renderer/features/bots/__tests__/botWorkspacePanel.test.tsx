@@ -43,7 +43,8 @@ vi.mock('@/features/scheduler/hooks/useSchedules', () => ({
 vi.mock('../botImConnectionClient', () => ({
   useBotImConnections: () => ({ payload: { connections: [] }, loading: false, apply: vi.fn() }),
 }));
-vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/cc-agent/hooks/workerProjectionStore')>()),
   useWorkerProjectionOwner: () => {},
   useWorkerProjection: () => ({ workers: [] }),
 }));
@@ -53,6 +54,8 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 vi.mock('react-router-dom', () => ({
   useNavigate: () => h.navigate,
   useLocation: () => ({ pathname: '/bots/bot-1/session/root-s1', search: '', hash: '' }),
+  useInRouterContext: () => true,
+  MemoryRouter: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'local-device' }));
 vi.mock('@/hooks/useCCSessions', () => ({
@@ -83,6 +86,8 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     getSessionDeviceId: (id: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,
     pinSessionOrigin: h.pin,
+    subscribe: () => () => undefined,
+    getSnapshot: () => ({}),
   },
 }));
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
@@ -107,6 +112,7 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,
+  useLocalTurnInboxPolicies: () => new Map(),
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ registerPrConsumer: () => () => undefined }),
@@ -197,10 +203,10 @@ afterEach(() => {
 });
 
 describe('classifyBotWorkspaceTasks', () => {
-  it('limits settled history without losing older active tasks or remote unread completions', () => {
+  it('limits archived history without losing older active inbox/working tasks or remote unread project completions', () => {
     const old = '2026-12-01T09:00:00Z';
     const running = makeSession({ id: 'old-running', title: 'Running', userSendAt: old, updatedAt: old });
-    const remote = makeSession({ id: 'remote-done', title: 'Remote done', deviceLinkDeviceId: 'mac-2', workingDir: '/fixture/owners/owner-1/bots/bot-1/workspace', userSendAt: old, updatedAt: old, lastTurnEndedAt: Date.parse(old) });
+    const remote = makeSession({ id: 'remote-done', title: 'Remote done', deviceLinkDeviceId: 'mac-2', workingDir: '/repo/project', userSendAt: old, updatedAt: old, lastTurnEndedAt: Date.parse(old) });
     const history = ['one', 'two'].map(id => makeSession({ id, title: id, status: 'archived', userSendAt: old, updatedAt: '2026-12-05T09:00:00Z' }));
     const classify = (attention: boolean) => classifyBotWorkspaceTasks(
       [...history, running, remote], new Set([running.id]), new Map(), new Map(),
@@ -209,80 +215,79 @@ describe('classifyBotWorkspaceTasks', () => {
       undefined, 1,
     );
     const fresh = classify(true);
-    expect(fresh.sidebarTasks.map(({ session }) => session.id)).toEqual([running.id, remote.id]);
-    expect(fresh.done.map(({ session }) => session.id)).toContain(remote.id);
-    expect(fresh.done).toHaveLength(2);
-    expect(classify(false).sidebarTasks.map(({ session }) => session.id)).toEqual([running.id]);
+    expect(fresh.sidebarTasks.map(({ session }) => session.id)).toEqual([remote.id, running.id]);
+    expect(fresh.inbox.map(({ session }) => session.id)).toEqual([remote.id]);
+    expect(fresh.inbox[0]?.unreadDone).toBe(true);
+    expect(fresh.archived).toHaveLength(1);
+    expect(classify(false).inbox[0]?.unreadDone).toBe(false);
   });
 
-  it('groups tasks across CC / Codex / Pi into needsYou, inProgress, planned, and done with exact status semantics', () => {
+  it('groups tasks across CC / Codex / Pi into native Inbox buckets (inbox, working, snoozed, archived)', () => {
+    const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
     const errTask = makeSession({ id: 't-err', title: 'Fix CI', agentKind: 'codex', userSendAt: '2026-12-06T09:30:00Z', updatedAt: '2026-12-06T09:30:00Z' });
     const waitTask = makeSession({ id: 't-wait', title: 'Confirm migration', agentKind: 'cc', userSendAt: '2026-12-06T09:50:00Z', updatedAt: '2026-12-06T09:50:00Z' });
     const runTask = makeSession({ id: 't-run', title: 'Run Pi analysis', agentKind: 'pi', userSendAt: '2026-12-06T09:45:00Z', updatedAt: '2026-12-06T09:45:00Z' });
-    const plannedTask = makeSession({ id: 't-plan', title: 'Upcoming cleanup', agentKind: 'cc', userSendAt: null, lastTurnEndedAt: null, updatedAt: '2026-12-06T09:10:00Z' });
-    const doneTask = makeSession({ id: 't-done', title: 'Draft notes', agentKind: 'cc', userSendAt: '2026-12-06T09:20:00Z', lastTurnEndedAt: 1765012800000, updatedAt: '2026-12-06T09:20:00Z' });
+    const pendingTask = makeSession({ id: 't-pending', title: 'Draft notes', agentKind: 'cc', workingDir: '/repo/cindy', userSendAt: '2026-12-06T09:20:00Z', lastTurnEndedAt: 1765012800000, updatedAt: '2026-12-06T09:20:00Z' });
+    const snoozedTask = makeSession({ id: 't-snooze', title: 'Later follow-up', agentKind: 'cc', snoozedUntil: '2099-12-07T00:00:00Z', snoozedAt: '2026-12-06T09:10:00Z', updatedAt: '2026-12-06T09:10:00Z' });
+    const ownSettledTask = makeSession({ id: 't-own-settled', title: 'Bot workspace summary', agentKind: 'cc', workingDir: botWorkspace, userSendAt: '2026-12-06T09:05:00Z', updatedAt: '2026-12-06T09:05:00Z' });
     const archivedTask = makeSession({ id: 't-arch', title: 'Old sync', status: 'archived', userSendAt: '2026-12-06T10:05:00Z', updatedAt: '2026-12-06T10:05:00Z' });
 
     const summary = classifyBotWorkspaceTasks(
-      [archivedTask, doneTask, plannedTask, runTask, waitTask, errTask],
+      [archivedTask, ownSettledTask, snoozedTask, pendingTask, runTask, waitTask, errTask],
       new Set(['t-run']),
       new Map([
         ['t-err', 'error'],
         ['t-wait', 'awaiting'],
-        ['t-done', 'done'],
+        ['t-pending', 'done'],
       ]),
       new Map([['t-run', { sessionId: 't-run', phase: 'running', compactDetail: 'Running vitest' } as never]]),
       () => null,
     );
 
-    expect(summary.needsYou.map((item) => [item.session.id, item.status])).toEqual([
-      ['t-err', 'error'],
+    expect(summary.inbox.map((item) => [item.session.id, item.status])).toEqual([
       ['t-wait', 'awaiting'],
+      ['t-err', 'error'],
+      ['t-pending', 'pending'],
     ]);
-    expect(summary.inProgress.map((item) => [item.session.id, item.status])).toEqual([
+    expect(summary.working.map((item) => [item.session.id, item.status])).toEqual([
       ['t-run', 'running'],
     ]);
-    expect(summary.inProgress[0]?.compactDetail).toBe('Running vitest');
-    expect(summary.planned.map((item) => [item.session.id, item.status])).toEqual([
-      ['t-plan', 'planned'],
+    expect(summary.working[0]?.compactDetail).toBe('Running vitest');
+    expect(summary.snoozed.map((item) => [item.session.id, item.status])).toEqual([
+      ['t-snooze', 'snoozed'],
     ]);
-    expect(summary.done.map((item) => [item.session.id, item.status])).toEqual([
-      ['t-done', 'done'],
+    expect(summary.archived.map((item) => [item.session.id, item.status])).toEqual([
       ['t-arch', 'done'],
+      ['t-own-settled', 'done'],
     ]);
     expect(summary.unreadDoneCount).toBe(1);
   });
 
-  it('derives sidebarTasks using Cindy Inbox 待处理/进行中 rules so settled teammate tasks automatically recede from the left sidebar', () => {
-    const botWorkspace = '/Users/chris/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
+  it('derives sidebarTasks strictly from Inbox 待处理 + 进行中 so settled teammate tasks and archived tasks recede from the left sidebar', () => {
+    const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
     const runningTask = makeSession({ id: 't-run', title: 'Running check', workingDir: botWorkspace, userSendAt: '2026-12-06T09:50:00Z' });
     const waitingTask = makeSession({ id: 't-wait', title: 'Waiting confirmation', workingDir: botWorkspace, userSendAt: '2026-12-06T09:48:00Z' });
-    const unreadDoneTask = makeSession({ id: 't-unread', title: 'Freshly finished', workingDir: botWorkspace, userSendAt: '2026-12-06T09:45:00Z', lastTurnEndedAt: 1765012800000 });
     const settledTeammateTask = makeSession({ id: 't-settled', title: 'Old read summary', workingDir: botWorkspace, userSendAt: '2026-12-01T09:00:00Z', lastTurnEndedAt: 1764580000000 });
-    const userProjectTask = makeSession({ id: 't-proj', title: 'Repo PR task', workingDir: '/Users/chris/Code/cindy', userSendAt: '2026-12-05T09:00:00Z', lastTurnEndedAt: 1764920000000 });
-    const archivedProjectTask = makeSession({ id: 't-arch', title: 'Archived repo task', status: 'archived', workingDir: '/Users/chris/Code/cindy', userSendAt: '2026-12-04T09:00:00Z' });
+    const userProjectTask = makeSession({ id: 't-proj', title: 'Repo PR task', workingDir: '/Users/alice/projects/cindy', userSendAt: '2026-12-05T09:00:00Z', lastTurnEndedAt: 1764920000000 });
+    const archivedProjectTask = makeSession({ id: 't-arch', title: 'Archived repo task', status: 'archived', workingDir: '/Users/alice/projects/cindy', userSendAt: '2026-12-04T09:00:00Z' });
 
     const summary = classifyBotWorkspaceTasks(
-      [runningTask, waitingTask, unreadDoneTask, settledTeammateTask, userProjectTask, archivedProjectTask],
+      [runningTask, waitingTask, settledTeammateTask, userProjectTask, archivedProjectTask],
       new Set(['t-run']),
-      new Map([
-        ['t-wait', 'awaiting'],
-        ['t-unread', 'done'],
-      ]),
+      new Map([['t-wait', 'awaiting']]),
       new Map(),
       () => null,
     );
 
     // Settled teammate-workspace task & archived task recede out of sidebarTasks,
-    // while remaining visible in Right Panel `done`.
+    // while remaining visible in Right Panel `archived`.
     expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
       't-wait',
-      't-run',
-      't-unread',
       't-proj',
+      't-run',
     ]);
-    expect(summary.done.map((item) => item.session.id)).toContain('t-settled');
-    expect(summary.done.map((item) => item.session.id)).toContain('t-arch');
+    expect(summary.archived.map((item) => item.session.id)).toContain('t-settled');
+    expect(summary.archived.map((item) => item.session.id)).toContain('t-arch');
   });
 
   it('classifies live local pending interactions (AskUser / Permission / PlanReview / local needs-interaction) as awaiting even while running or without attention store entry', () => {
@@ -309,16 +314,16 @@ describe('classifyBotWorkspaceTasks', () => {
       ]),
     );
 
-    expect(summary.needsYou.map((item) => [item.session.id, item.status])).toEqual([
-      ['t-interrupted', 'error'],
+    expect(summary.inbox.map((item) => [item.session.id, item.status])).toEqual([
       ['t-ask', 'awaiting'],
       ['t-perm', 'awaiting'],
       ['t-island-wait', 'awaiting'],
+      ['t-interrupted', 'error'],
     ]);
-    expect(summary.inProgress).toHaveLength(0);
+    expect(summary.working).toHaveLength(0);
     // Awaiting tasks must not display a contradictory "processing..." live detail even while isRunning=true.
     const tMock = ((key: string) => key) as never;
-    expect(botTaskLiveDetail(summary.needsYou[1]!, tMock)).toBeNull();
+    expect(botTaskLiveDetail(summary.inbox[0]!, tMock)).toBeNull();
     expect(botTaskLiveDetail({ status: 'running', workingPhase: 'thinking' }, tMock)).toBeTruthy();
   });
 });
@@ -335,12 +340,12 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     setCloseInterceptor: () => () => {},
   };
 
-  it('renders needsYou, inProgress, and done sections with distinct status glyphs and drills into Level-2', () => {
+  it('renders native Inbox sections (inbox, working, archived) with distinct status glyphs and drills into Level-2', () => {
     h.sessions = [
       makeSession({ id: 't-err', title: 'Fix failing CI', agentKind: 'codex', userSendAt: '2026-12-06T09:50:00Z' }),
       makeSession({ id: 't-1', title: 'Investigate Safari tap', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' }),
       makeSession({ id: 't-2', title: 'Write regression test', agentKind: 'pi', userSendAt: '2026-12-06T09:30:00Z' }),
-      makeSession({ id: 't-3', title: 'Fix dark mode border', agentKind: 'cc', userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 1765012000000 }),
+      makeSession({ id: 't-3', title: 'Fix dark mode border', agentKind: 'cc', status: 'archived', userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 1765012000000 }),
     ];
     h.attention.set('t-err', 'error');
     h.attention.set('t-1', 'awaiting');
@@ -356,9 +361,9 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     );
 
     expect(screen.getByTestId('bot-glance-panel')).toBeTruthy();
-    expect(screen.getByTestId('bot-glance-section-needs-you')).toBeTruthy();
-    expect(screen.getByTestId('bot-glance-section-in-progress')).toBeTruthy();
-    expect(screen.getByTestId('bot-glance-section-done')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-section-inbox')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-section-working')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-section-archived')).toBeTruthy();
 
     const rows = screen.getAllByTestId('bot-glance-panel-task');
     expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual([
@@ -462,7 +467,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(h.clearSessionAttention).not.toHaveBeenCalled();
   });
 
-  it('switches cleanly between the 4 in-panel sub-tabs', () => {
+  it('switches cleanly between the 3 in-panel sub-tabs without a duplicate outputs tab', () => {
     render(
       <BotGlanceTabBody
         state={{ botId: 'bot-1', botName: 'Cindy', activeSubTab: 'overview', selectedTaskId: null }}
@@ -474,24 +479,22 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 
     expect(screen.getByTestId('bot-glance-subtabs')).toBeTruthy();
     expect(screen.getByTestId('bot-glance-automations')).toBeTruthy();
+    expect(screen.queryByTestId('bot-glance-subtab-outputs')).toBeNull();
 
     fireEvent.click(screen.getByTestId('bot-glance-subtab-channels'));
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ activeSubTab: 'channels' }));
 
     fireEvent.click(screen.getByTestId('bot-glance-subtab-memory'));
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ activeSubTab: 'memory' }));
-
-    fireEvent.click(screen.getByTestId('bot-glance-subtab-outputs'));
-    expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ activeSubTab: 'outputs' }));
   });
 });
 
 describe('BotSidebarNestedTasks', () => {
-  it('renders only active sidebarTasks without a redundant home-chat row or vertical border line, and opens tasks in Level-2', () => {
-    const botWorkspace = '/Users/chris/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
+  it('renders only active Inbox sidebarTasks (inbox + working) without a redundant home-chat row, and opens tasks in Level-2', () => {
+    const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
     const t1 = makeSession({ id: 't-1', title: 'Fix checkout button', agentKind: 'cc', workingDir: botWorkspace, userSendAt: '2026-12-06T09:40:00Z' });
     const t2 = makeSession({ id: 't-2', title: 'Settled summary', agentKind: 'codex', workingDir: botWorkspace, userSendAt: '2026-12-06T09:10:00Z', lastTurnEndedAt: 1765012000000 });
-    const t3 = makeSession({ id: 't-3', title: 'Fresh unread report', agentKind: 'codex', workingDir: botWorkspace, userSendAt: '2026-12-06T09:20:00Z', lastTurnEndedAt: 1765012500000 });
+    const t3 = makeSession({ id: 't-3', title: 'Fresh unread report', agentKind: 'codex', workingDir: '/Users/alice/projects/app', userSendAt: '2026-12-06T09:20:00Z', lastTurnEndedAt: 1765012500000 });
     const summary = classifyBotWorkspaceTasks(
       [t1, t2, t3],
       new Set(['t-1']),
@@ -516,9 +519,9 @@ describe('BotSidebarNestedTasks', () => {
     expect(screen.queryByTestId('bot-nested-home-chat')).toBeNull();
     expect(container.innerHTML).not.toContain('border-l');
 
-    // Settled t-2 recedes out of the left sidebar; active t-1 & unread t-3 stay visible.
+    // Settled bot-workspace t-2 recedes out of the left sidebar; Inbox pending t-3 & running t-1 stay visible.
     const rows = screen.getAllByTestId('bot-nested-task-row');
-    expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['running', 'done']);
+    expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['pending', 'running']);
     expect(screen.queryByText('Settled summary')).toBeNull();
 
     fireEvent.click(screen.getByText('Fix checkout button'));

@@ -15,23 +15,31 @@ import {
   classifyPartnerTaskList,
   type PartnerTaskBucket,
 } from '@cindy/maker-shared/partner-workspace-tasks';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 
 import { usePrActions, usePrRefsForSessions } from '@/contexts/PrRefsContext';
+import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
+  getRemoteTurnInboxPolicy,
   isRemoteSessionActivityActive,
   useRemoteSessionActivityRevision,
   type RemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import {
+  getInflightSilencedSessionIdsSnapshot,
+  subscribeInflightSilencedSessionIds,
+} from '@/lib/silencedSessionDoneStore';
+import { useAgentIslandActivityMap, useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 
 type LocalSessionActivity = ReturnType<typeof useAgentIslandActivityMap> extends ReadonlyMap<
   string,
@@ -59,9 +67,10 @@ export interface BotWorkspaceTaskItem {
   session: Session;
   bucket: BotTaskBucket;
   status: BotTaskVisualStatus;
-  /** Shared Inbox section (`inbox` = 待处理, `working` = 进行中, `archived`/`snoozed`/`null` = 已处理). */
+  /** Shared Inbox section (`inbox` = 待处理, `working` = 进行中, `snoozed` = 稍后处理, `archived`/`null` = 已处理). */
   inboxSection: TaskInboxSection | null;
   attention: AttentionKind | null;
+  unreadDone: boolean;
   isRunning: boolean;
   automatic: boolean;
   activityAt: number;
@@ -81,17 +90,26 @@ export interface BotWorkspaceOutputFile {
 
 export interface BotWorkspaceTasksSummary {
   allTasks: BotWorkspaceTaskItem[];
-  /** Active sidebar tasks using Cindy's native Inbox 待处理 + 进行中 definition (已处理 recedes to right panel). */
+  /** Live sidebar tasks: strictly Inbox 待处理 (`inbox`) + 进行中 (`working`). */
   sidebarTasks: BotWorkspaceTaskItem[];
-  needsYou: BotWorkspaceTaskItem[];
-  inProgress: BotWorkspaceTaskItem[];
-  planned: BotWorkspaceTaskItem[];
-  done: BotWorkspaceTaskItem[];
-  needsYouCount: number;
-  inProgressCount: number;
-  plannedCount: number;
-  doneCount: number;
+  inbox: BotWorkspaceTaskItem[];
+  working: BotWorkspaceTaskItem[];
+  snoozed: BotWorkspaceTaskItem[];
+  archived: BotWorkspaceTaskItem[];
+  inboxCount: number;
+  workingCount: number;
+  snoozedCount: number;
+  archivedCount: number;
+  awaitingCount: number;
+  errorCount: number;
   unreadDoneCount: number;
+}
+
+export interface BotWorkspaceInboxContext {
+  isFollowing?: (session: Session) => boolean;
+  isQuietRun?: (session: Session) => boolean;
+  isProjectMuted?: (session: Session) => boolean;
+  getTurnInboxPolicy?: (session: Session) => 'silent' | 'notify' | undefined;
 }
 
 export type BotWorkspaceIdentity = Pick<
@@ -143,6 +161,7 @@ function buildTaskInput(
   localActivityMap: ReadonlyMap<string, LocalSessionActivity>,
   getRemoteActivity: (sessionId: string, deviceId: string) => RemoteSessionActivity | null | undefined,
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
+  inboxContext?: BotWorkspaceInboxContext,
 ) {
   const isRemote = Boolean(session.deviceLinkDeviceId);
   const remoteActivity = session.deviceLinkDeviceId
@@ -195,7 +214,11 @@ function buildTaskInput(
         hasError,
         isRunning,
         hasUnreadCompletion,
-        turnInboxPolicy: remoteActivity?.turnInboxPolicy,
+        following: inboxContext?.isFollowing?.(session),
+        quietRun: inboxContext?.isQuietRun?.(session),
+        projectMuted: inboxContext?.isProjectMuted?.(session),
+        turnInboxPolicy:
+          inboxContext?.getTurnInboxPolicy?.(session) ?? remoteActivity?.turnInboxPolicy,
       },
     },
     meta: {
@@ -209,14 +232,9 @@ function buildTaskInput(
 
 /**
  * Pure classification and ordering for partner-attributed tasks, backed by
- * `@cindy/maker-shared/partner-workspace-tasks` for Desktop/Mobile parity:
- * - `needsYou`: errors first, then awaiting input, sorted newest first.
- * - `inProgress`: actively running tasks across all harnesses, newest first.
- * - `planned`: unstarted draft tasks, newest first.
- * - `done`: completed / settled / archived tasks (unread results first, then newest first).
- * - `sidebarTasks`: active left-sidebar projection using Cindy's shared Inbox 待处理 (`inbox`) +
- *   进行中 (`working`) definition (plus freshly completed unread items); settled (`已处理`) items
- *   recede automatically to the right panel.
+ * `@cindy/maker-shared/partner-workspace-tasks` for exact Desktop/Mobile/Inbox parity:
+ * - Four native Inbox buckets: `inbox` (待处理) / `working` (进行中) / `snoozed` (稍后处理) / `archived` (已处理)
+ * - `sidebarTasks`: strictly Inbox `inbox` (待处理) + `working` (进行中)
  */
 export function classifyBotWorkspaceTasks(
   sessions: readonly Session[],
@@ -229,6 +247,7 @@ export function classifyBotWorkspaceTasks(
   ) => RemoteSessionActivity | null | undefined = getRemoteSessionActivity,
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
   historyLimit = Infinity,
+  inboxContext?: BotWorkspaceInboxContext,
 ): BotWorkspaceTasksSummary {
   const metaBySession = new Map<
     Session,
@@ -242,6 +261,7 @@ export function classifyBotWorkspaceTasks(
       localActivityMap,
       getRemoteActivity,
       localRunningSnapshot,
+      inboxContext,
     );
     metaBySession.set(session, built.meta);
     return built.input;
@@ -266,6 +286,7 @@ export function classifyBotWorkspaceTasks(
       status: classified.status,
       inboxSection: classified.inboxSection,
       attention,
+      unreadDone: classified.unreadDone,
       isRunning: classified.isRunning,
       automatic: meta.automatic,
       activityAt: classified.activityAtMs,
@@ -275,27 +296,62 @@ export function classifyBotWorkspaceTasks(
     };
   };
 
-  const needsYou = shared.needsYou.map(toDesktopItem);
-  const inProgress = shared.inProgress.map(toDesktopItem);
-  const planned = shared.planned.map(toDesktopItem);
-  const done = shared.done.map(toDesktopItem);
-  const allTasks = [...needsYou, ...inProgress, ...planned, ...done];
+  const inbox = shared.inbox.map(toDesktopItem);
+  const working = shared.working.map(toDesktopItem);
+  const snoozed = shared.snoozed.map(toDesktopItem);
+  const archived = shared.archived.map(toDesktopItem);
+  const allTasks = [...inbox, ...working, ...snoozed, ...archived];
   const sidebarSessionSet = new Set(shared.sidebarTasks.map((item) => item.session));
   const sidebarTasks = allTasks.filter((item) => sidebarSessionSet.has(item.session));
 
   return {
     allTasks,
     sidebarTasks,
-    needsYou,
-    inProgress,
-    planned,
-    done,
-    needsYouCount: shared.needsYouCount,
-    inProgressCount: shared.inProgressCount,
-    plannedCount: shared.plannedCount,
-    doneCount: shared.doneCount,
+    inbox,
+    working,
+    snoozed,
+    archived,
+    inboxCount: shared.inboxCount,
+    workingCount: shared.workingCount,
+    snoozedCount: shared.snoozedCount,
+    archivedCount: shared.archivedCount,
+    awaitingCount: shared.awaitingCount,
+    errorCount: shared.errorCount,
     unreadDoneCount: shared.unreadDoneCount,
   };
+}
+
+function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspaceInboxContext {
+  const followingSessions = useActiveFollowUpSessions(sessions);
+  const inflightSilencedSessions = useSyncExternalStore(
+    subscribeInflightSilencedSessionIds,
+    getInflightSilencedSessionIdsSnapshot,
+  );
+  const localInboxPolicies = useLocalTurnInboxPolicies();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+
+  return useMemo(
+    () => ({
+      isFollowing: (session) => followingSessions.has(session),
+      isQuietRun: (session) =>
+        !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
+      isProjectMuted: (session) =>
+        isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
+          localSnapshot: localProjectInfo,
+        }),
+      getTurnInboxPolicy: (session) =>
+        session.deviceLinkDeviceId
+          ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
+          : localInboxPolicies.get(session.id),
+    }),
+    [
+      followingSessions,
+      inflightSilencedSessions,
+      localInboxPolicies,
+      localProjectInfo,
+      remoteProjectInfo,
+    ],
+  );
 }
 
 function useLocalRunningSnapshot(): ReadonlyMap<string, SessionStatusInfo> {
@@ -419,6 +475,7 @@ export function useBotWorkspaceData(
   const attentionKinds = useSessionAttentionKinds();
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const inboxContext = useBotWorkspaceInboxContext(rawTasks);
 
   const summary = useMemo(
     () => {
@@ -431,6 +488,7 @@ export function useBotWorkspaceData(
         getRemoteSessionActivity,
         localRunningSnapshot,
         BOT_WORKSPACE_TASK_LIMIT,
+        inboxContext,
       );
     },
     [
@@ -440,6 +498,7 @@ export function useBotWorkspaceData(
       localActivityMap,
       remoteActivityRevision,
       localRunningSnapshot,
+      inboxContext,
     ],
   );
 
@@ -531,6 +590,7 @@ export function useBotNestedTasksMap(
   const attentionKinds = useSessionAttentionKinds();
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const inboxContext = useBotWorkspaceInboxContext(allSessions);
 
   return useMemo(() => {
     void remoteActivityRevision;
@@ -562,6 +622,8 @@ export function useBotNestedTasksMap(
           localActivityMap,
           getRemoteSessionActivity,
           localRunningSnapshot,
+          Infinity,
+          inboxContext,
         ),
       );
     }
@@ -575,5 +637,6 @@ export function useBotNestedTasksMap(
     localActivityMap,
     remoteActivityRevision,
     localRunningSnapshot,
+    inboxContext,
   ]);
 }

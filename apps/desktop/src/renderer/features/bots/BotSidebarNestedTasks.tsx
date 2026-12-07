@@ -93,7 +93,7 @@ function NestedTaskContextMenu({
       session.deviceLinkConnectionStatus &&
       session.deviceLinkConnectionStatus !== 'connected',
   );
-  const canMarkRead = item.status === 'done' && item.attention === 'done';
+  const canMarkRead = item.unreadDone && item.attention === 'done';
 
   const handlePin = async () => {
     onClose();
@@ -206,7 +206,7 @@ export function BotNestedExpandToggle({
           event.stopPropagation();
           onToggle();
         }}
-        className="pointer-events-auto relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--sidebar-list-muted)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="pointer-events-auto relative z-10 -mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--sidebar-list-muted)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ChevronDown
           size={12}
@@ -318,13 +318,13 @@ export function BotSidebarNestedTasks({
   const hiddenCount = activeTasks.length - visibleTasks.length;
 
   return (
-    <div className="pl-3.5" data-testid="bot-nested-container">
+    <div className="pl-2.5" data-testid="bot-nested-container">
       <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-1 pb-1">
         <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5">
           {visibleTasks.map((item) => {
             const task = item.session;
             const isActive = activeTaskId === task.id;
-            const isDone = item.bucket === 'done';
+            const isDone = item.bucket === 'archived';
             const title = task.title?.trim() || t('bots.collab.backgroundTask');
             const age = formatBotListTimestamp(item.activityAt, now, t);
 
@@ -371,9 +371,9 @@ export function BotSidebarNestedTasks({
                     event.stopPropagation();
                     void openTaskInMain(item, true);
                   }}
-                  className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg pl-3.5 pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <BotTaskStatusIcon status={item.status} size={12} />
+                  <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} />
                   <span
                     title={title}
                     className={cn(
@@ -388,9 +388,6 @@ export function BotSidebarNestedTasks({
                     {title}
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
-                    {item.status === 'done' && item.attention === 'done' ? (
-                      <AttentionDot tone="done" size={5} />
-                    ) : null}
                     {age ? (
                       <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] transition-opacity group-hover/nested:opacity-0 group-focus-within/nested:opacity-0">
                         {age}
@@ -479,17 +476,15 @@ export function BotIconStripActiveTasks({
   if (entries.length === 0) return null;
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.partnerKey)).size;
-  const needsYouCount = entries.filter((e) => e.item.bucket === 'needsYou').length;
-  const inProgressCount = entries.filter((e) => e.item.bucket === 'inProgress').length;
+  const inboxCount = entries.filter((e) => e.item.bucket === 'inbox').length;
+  const workingCount = entries.filter((e) => e.item.bucket === 'working').length;
   const hasError = entries.some((e) => e.item.status === 'error');
   const hasAwaiting = entries.some((e) => e.item.status === 'awaiting');
-  const hasUnreadDone = entries.some(
-    (e) => e.item.status === 'done' && e.item.attention === 'done',
-  );
+  const hasUnreadDone = entries.some((e) => e.item.unreadDone);
 
   const summaryParts: string[] = [];
-  if (needsYouCount > 0) summaryParts.push(t('bots.workspace.summaryNeedsYou', { count: needsYouCount }));
-  if (inProgressCount > 0) summaryParts.push(t('bots.workspace.summaryInProgress', { count: inProgressCount }));
+  if (inboxCount > 0) summaryParts.push(`${t('ccAgent.sidebar.inbox.inbox')} ${inboxCount}`);
+  if (workingCount > 0) summaryParts.push(`${t('ccAgent.sidebar.inbox.working')} ${workingCount}`);
   const summaryLabel =
     summaryParts.length > 0
       ? summaryParts.join(' · ')
@@ -555,7 +550,7 @@ export function BotIconStripActiveTasks({
           <span className="flex shrink-0 items-center gap-1.5">
             {hasError ? <BotTaskStatusIcon status="error" size={11} /> : null}
             {hasAwaiting ? <BotTaskStatusIcon status="awaiting" size={11} /> : null}
-            {inProgressCount > 0 ? <BotTaskStatusIcon status="running" size={11} /> : null}
+            {workingCount > 0 ? <BotTaskStatusIcon status="running" size={11} /> : null}
             {hasUnreadDone ? <AttentionDot tone="done" size={5} /> : null}
           </span>
         ) : null}
@@ -618,7 +613,7 @@ export function BotIconStripActiveTasks({
                 }}
                 className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                <BotTaskStatusIcon status={item.status} size={12} />
+                <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} />
                 {uniquePartnerCount > 1 ? <BotAvatar bot={bot} size="xs" /> : null}
                 <span
                   title={title}
@@ -632,9 +627,6 @@ export function BotIconStripActiveTasks({
                   {title}
                 </span>
                 <span className="flex shrink-0 items-center gap-1">
-                  {item.status === 'done' && item.attention === 'done' ? (
-                    <AttentionDot tone="done" size={5} />
-                  ) : null}
                   {age ? (
                     <span className="text-11 tabular-nums text-[var(--sidebar-list-muted)] transition-opacity group-hover/nested:opacity-0 group-focus-within/nested:opacity-0">
                       {age}

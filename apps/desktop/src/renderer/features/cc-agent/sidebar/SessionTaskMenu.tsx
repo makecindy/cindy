@@ -312,6 +312,13 @@ function ActiveSessionTaskMenu({
         return undefined;
     }
   };
+  const suppressCloseAutoFocusRef = useRef(false);
+  const handleRenameSelect = () => {
+    // Prevent Radix DropdownMenu onCloseAutoFocus from pulling focus back to the trigger button
+    // after SessionRenameInput mounts and focuses (otherwise onBlur immediately exits rename).
+    suppressCloseAutoFocusRef.current = true;
+    onRename();
+  };
   const item = (key: string, action: () => void, disabled = false) => {
     const shortcut = shortcutForKey(key);
     return (
@@ -336,7 +343,10 @@ function ActiveSessionTaskMenu({
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
-          if (dialog) event.preventDefault();
+          if (dialog || suppressCloseAutoFocusRef.current) {
+            event.preventDefault();
+            suppressCloseAutoFocusRef.current = false;
+          }
         }}
       >
         {/* -mx-1 px-1 + overflow-x-hidden: 下拉面板有 p-1，里面的 DropdownMenuSeparator
@@ -356,7 +366,7 @@ function ActiveSessionTaskMenu({
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
-              {item('rename', onRename, ownerActionsBlocked)}
+              {item('rename', handleRenameSelect, ownerActionsBlocked)}
               {/* 提醒归任务所在的那台设备发，device-link 任务（别人的任务）在这里设不了。 */}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem

@@ -11,7 +11,7 @@ import {
   subscribe as subscribeSidebarTabs,
 } from '../store';
 
-export type BotGlanceSubTab = 'overview' | 'channels' | 'memory' | 'outputs';
+export type BotGlanceSubTab = 'overview' | 'channels' | 'memory';
 
 export interface BotGlanceTabState {
   botId: string;
@@ -30,7 +30,7 @@ export interface BotGlanceTabState {
 }
 
 function hydrateSubTab(value: unknown): BotGlanceSubTab {
-  if (value === 'channels' || value === 'memory' || value === 'outputs') return value;
+  if (value === 'channels' || value === 'memory') return value;
   return 'overview';
 }
 

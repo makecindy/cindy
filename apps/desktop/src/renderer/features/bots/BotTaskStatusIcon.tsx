@@ -1,26 +1,30 @@
 /**
  * Unified task status glyph shared across Left Sidebar nested tasks, Right Panel
- * Level-1 task groups, and Right Panel Level-2 task header.
+ * Level-1 Inbox groups, and Right Panel Level-2 task header.
  *
- * Visual language aligned strictly with the approved Orca-distilled partner workspace
- * design and Cindy semantic tokens:
+ * Strictly aligned with Cindy's native Inbox semantics:
  * - error    -> red static AttentionDot (--card-status-error)
  * - awaiting -> teal static AttentionDot (--card-status-awaiting)
  * - running  -> neutral gray spinning ring (--text-tertiary, matching main task list & mobile)
- * - done     -> green CircleCheck (--card-status-done)
- * - planned  -> muted CircleDashed (--text-tertiary)
+ * - pending  -> unread green AttentionDot (--card-status-done) when unread; subtle muted Circle
+ *               (--text-tertiary) when read-but-still-in-Inbox Pending (never a green checkmark)
+ * - snoozed  -> muted Clock (--text-tertiary)
+ * - done     -> green CircleCheck (--card-status-done) — ONLY for settled/archived (已处理) tasks
  */
-import { CircleCheck, CircleDashed } from 'lucide-react';
+import { Circle, CircleCheck, Clock } from 'lucide-react';
+import type { PartnerTaskStatus } from '@cindy/maker-shared/partner-workspace-tasks';
 
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 
-export type BotTaskVisualStatus = 'error' | 'awaiting' | 'running' | 'planned' | 'done';
+export type BotTaskVisualStatus = PartnerTaskStatus;
 
 export interface BotTaskStatusIconProps {
   status: BotTaskVisualStatus;
-  /** Icon pixel size for ring / check / dashed glyphs. Defaults to 13. */
+  /** Whether a pending Inbox task still carries an unread completion dot. */
+  unread?: boolean;
+  /** Icon pixel size for ring / check / circle glyphs. Defaults to 13. */
   size?: number;
   className?: string;
   label?: string;
@@ -28,6 +32,7 @@ export interface BotTaskStatusIconProps {
 
 export function BotTaskStatusIcon({
   status,
+  unread = false,
   size = 13,
   className,
   label,
@@ -50,18 +55,29 @@ export function BotTaskStatusIcon({
         <AttentionDot tone="awaiting" size={dotSize} />
       ) : status === 'running' ? (
         <Spinner size={size} className="text-[var(--text-tertiary)]" aria-hidden />
-      ) : status === 'done' ? (
+      ) : status === 'pending' ? (
+        unread ? (
+          <AttentionDot tone="done" size={dotSize} />
+        ) : (
+          <Circle
+            size={size - 1}
+            strokeWidth={1.8}
+            className="text-[var(--text-tertiary)]"
+            aria-hidden
+          />
+        )
+      ) : status === 'snoozed' ? (
+        <Clock
+          size={size}
+          strokeWidth={1.8}
+          className="text-[var(--text-tertiary)]"
+          aria-hidden
+        />
+      ) : (
         <CircleCheck
           size={size}
           strokeWidth={2}
           className="text-[var(--card-status-done)]"
-          aria-hidden
-        />
-      ) : (
-        <CircleDashed
-          size={size}
-          strokeWidth={1.8}
-          className="text-[var(--text-tertiary)]"
           aria-hidden
         />
       )}

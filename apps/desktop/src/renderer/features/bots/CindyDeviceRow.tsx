@@ -111,7 +111,7 @@ export function CindyDeviceRow({
             )}
           />
         </span>
-        <span data-teammate-timestamp className={cn('min-h-4 min-w-10 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{timestamp}</span>
+        <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{timestamp}</span>
         <span
           className={cn('min-w-0 truncate text-12 leading-4', !showRunning && mutedClass)}
           title={typeof subtitle === 'string' ? subtitle : undefined}

@@ -198,11 +198,6 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
         const creators = index.get(key) ?? new Set<string>();
         creators.add(fKey);
         index.set(key, creators);
-        // Cross-device delegations execute on another machine while the session ID stays globally unique.
-        const anyDeviceKey = taskCreatorAnyDeviceSessionKey(id);
-        const anyCreators = index.get(anyDeviceKey) ?? new Set<string>();
-        anyCreators.add(fKey);
-        index.set(anyDeviceKey, anyCreators);
       }
     };
     for (const bot of [...profiles, ...remote]) {
@@ -211,17 +206,16 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
     }
     const localById = new Map(profiles.map(bot => [bot.id, bot]));
     for (const scope of scopes) add(localById.get(scope.botId) ?? { id: scope.botId }, scope.delegatedSessionIds);
-    for (const bot of remote) add(bot, bot.delegatedSessionIds);
+    for (const bot of remote) {
+      add(bot, bot.delegatedSessionIds);
+      add(bot, bot.followingSessionIds);
+    }
     return index;
   }, [scopes, profiles, remote, cloud, cindyIds]);
 }
 
 function taskCreatorSessionKey(id: string, deviceId?: string): string {
   return JSON.stringify([deviceId ?? null, id]);
-}
-
-function taskCreatorAnyDeviceSessionKey(id: string): string {
-  return JSON.stringify(['delegated-session', id]);
 }
 
 function taskCreatorProjectKey(folder: string, deviceId?: string | null): string {
@@ -241,12 +235,17 @@ export function matchesTaskCreators(
   if (selected === 'all') return true;
   // A task belongs to a teammate when it runs in the teammate's project, the teammate leads it, or the teammate opened it.
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
+  const createdByBotId = session.createdBySession?.botId;
+  const createdByCreators = createdByBotId
+    ? (index.get(`creator:${taskBotKey({ id: createdByBotId, deviceId: session.createdBySession?.deviceId ?? session.deviceLinkDeviceId })}`)
+      ?? index.get(`creator:${taskBotKey({ id: createdByBotId, deviceId: session.deviceLinkDeviceId })}`))
+    : undefined;
   const creators = (isTeammateTaskSession(session) || isCompanionCollabLead(session)) && session.companion
     ? index.get(`creator:${taskBotKey({ id: session.companion.id, deviceId: session.deviceLinkDeviceId })}`)
     : folder !== null
       ? index.get(taskCreatorProjectKey(folder, session.deviceLinkDeviceId))
       : (index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId))
-        ?? index.get(taskCreatorAnyDeviceSessionKey(session.id)));
+        ?? createdByCreators);
   if (selected === 'none') {
     return !isTeammateTaskSession(session) && !isCompanionCollabLead(session) && folder === null && !creators?.size;
   }

@@ -2,22 +2,22 @@
  * Cross-platform partner workspace task classification & Inbox bucketing
  * shared between Desktop (`useBotWorkspaceData`) and Mobile (`teammateWorkspaceTasks` / `CompanionGlanceSheet`).
  *
- * Single source of truth for:
- * - Visual status priority: `awaiting` > `error` > `running` > `planned` > `done`
- * - Settled gating: archived and snoozed tasks never surface in `needsYou`, `inProgress`,
- *   `unreadDoneCount`, or `sidebarTasks` (preventing ghost attention dots and Inbox drift)
- * - Shared Inbox rules via `taskInboxSection` + `isTeammateOwnInboxTask` (including optional
- *   `following`, `quietRun`, `projectMuted`, and `turnInboxPolicy` signals)
+ * Strictly aligned with Cindy's native Inbox (`taskInboxSection`) — zero invented buckets or rules:
+ * - Four Inbox buckets: `inbox` (待处理) / `working` (进行中) / `snoozed` (稍后处理) / `archived` (已处理)
+ * - Sidebar / Home nested tasks: strictly the two live Inbox buckets (`inbox` + `working`)
+ * - Settled tasks (`snoozed` / `archived` / idle teammate-own `null`) never surface in nested rows
+ *   or active attention dots
  */
 import {
   isTeammateOwnInboxTask,
   taskInboxSection,
+  taskSnoozeUntil,
   type TaskInboxSection,
   type TaskInboxState,
 } from './liveTaskPriority';
 
-export type PartnerTaskStatus = 'awaiting' | 'error' | 'running' | 'planned' | 'done';
-export type PartnerTaskBucket = 'needsYou' | 'inProgress' | 'planned' | 'done';
+export type PartnerTaskStatus = 'awaiting' | 'error' | 'running' | 'pending' | 'snoozed' | 'done';
+export type PartnerTaskBucket = TaskInboxSection;
 
 export interface PartnerTaskSessionLike extends TaskInboxState {
   id: string;
@@ -68,16 +68,18 @@ export interface ClassifiedPartnerTask<T extends PartnerTaskSessionLike> {
 
 export interface PartnerTasksSummary<T extends PartnerTaskSessionLike> {
   allTasks: ClassifiedPartnerTask<T>[];
-  /** Active sidebar / home nested tasks (待处理 + 进行中 + 未读完成; 已处理/已暂缓/已归档自动退场). */
+  /** Live sidebar / home nested tasks: strictly Inbox `inbox` (待处理) + `working` (进行中). */
   sidebarTasks: ClassifiedPartnerTask<T>[];
-  needsYou: ClassifiedPartnerTask<T>[];
-  inProgress: ClassifiedPartnerTask<T>[];
-  planned: ClassifiedPartnerTask<T>[];
-  done: ClassifiedPartnerTask<T>[];
-  needsYouCount: number;
-  inProgressCount: number;
-  plannedCount: number;
-  doneCount: number;
+  inbox: ClassifiedPartnerTask<T>[];
+  working: ClassifiedPartnerTask<T>[];
+  snoozed: ClassifiedPartnerTask<T>[];
+  archived: ClassifiedPartnerTask<T>[];
+  inboxCount: number;
+  workingCount: number;
+  snoozedCount: number;
+  archivedCount: number;
+  awaitingCount: number;
+  errorCount: number;
   unreadDoneCount: number;
 }
 
@@ -85,6 +87,11 @@ export function partnerSessionIdentityKey(
   session: Pick<PartnerTaskSessionLike, 'id' | 'deviceLinkDeviceId'>,
 ): string {
   return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+}
+
+function archivedSortMs<T extends PartnerTaskSessionLike>(item: ClassifiedPartnerTask<T>): number {
+  const archivedAt = Date.parse(item.session.archivedAt ?? '');
+  return Number.isFinite(archivedAt) ? archivedAt : item.activityAtMs;
 }
 
 export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
@@ -101,23 +108,15 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
   const hasErrorRaw = signals.hasError || hasInterruptedTurn;
   const isRunningRaw = signals.isRunning || session.autoContinuePending === true;
 
-  const provisionalStatus: PartnerTaskStatus = isAwaitingRaw
-    ? 'awaiting'
-    : hasErrorRaw
-      ? 'error'
-      : isRunningRaw
-        ? 'running'
-        : 'done';
-
-  const provisionalUnreadDone =
-    provisionalStatus === 'done' && signals.hasUnreadCompletion;
+  const waiting = isAwaitingRaw || hasErrorRaw;
+  const unreadRaw = !waiting && !isRunningRaw && signals.hasUnreadCompletion;
 
   const inboxSection = taskInboxSection(
     session,
     {
-      waiting: provisionalStatus === 'awaiting' || provisionalStatus === 'error',
-      running: provisionalStatus === 'running',
-      unread: provisionalUnreadDone,
+      waiting,
+      running: isRunningRaw,
+      unread: unreadRaw,
       teammate: isTeammateOwnInboxTask(session),
       following: signals.following,
       quietRun: signals.quietRun,
@@ -127,18 +126,11 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
     nowMs,
   );
 
-  // Archived or snoozed tasks are explicitly settled by the user: never surface them
-  // in active attention buckets, unread counts, or sidebar nested rows.
-  const isSettled =
-    session.status === 'archived' ||
-    inboxSection === 'archived' ||
-    inboxSection === 'snoozed';
-
-  if (isSettled) {
+  if (inboxSection === 'snoozed') {
     return {
       session,
-      status: 'done',
-      bucket: 'done',
+      status: 'snoozed',
+      bucket: 'snoozed',
       inboxSection,
       unreadDone: false,
       isRunning: false,
@@ -147,42 +139,48 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
     };
   }
 
-  const hasObservedUsage =
-    typeof session.totalTokenUsage === 'number' && session.totalTokenUsage > 0;
-  const isUnstartedDraft =
-    provisionalStatus === 'done' &&
-    !provisionalUnreadDone &&
-    !hasObservedUsage &&
-    session.status === 'active' &&
-    !session.userSendAt &&
-    !session.lastTurnEndedAt &&
-    !session.archivedAt &&
-    !session.inboxHandledAt &&
-    !session.lastActivityAt;
+  if (session.status === 'archived' || inboxSection === 'archived' || inboxSection === null) {
+    return {
+      session,
+      status: 'done',
+      bucket: 'archived',
+      inboxSection,
+      unreadDone: false,
+      isRunning: false,
+      isSidebarTask: false,
+      activityAtMs: safeActivityAtMs,
+    };
+  }
 
-  const status: PartnerTaskStatus = isUnstartedDraft ? 'planned' : provisionalStatus;
-  const bucket: PartnerTaskBucket =
-    status === 'awaiting' || status === 'error'
-      ? 'needsYou'
-      : status === 'running'
-        ? 'inProgress'
-        : status === 'planned'
-          ? 'planned'
-          : 'done';
-  const unreadDone = status === 'done' && provisionalUnreadDone;
-  const isRunning = status === 'running';
-  const isSidebarTask =
-    session.status === 'active' &&
-    (inboxSection === 'inbox' || inboxSection === 'working' || unreadDone);
+  if (inboxSection === 'working') {
+    return {
+      session,
+      status: 'running',
+      bucket: 'working',
+      inboxSection,
+      unreadDone: false,
+      isRunning: true,
+      isSidebarTask: session.status === 'active',
+      activityAtMs: safeActivityAtMs,
+    };
+  }
+
+  // inboxSection === 'inbox' (待处理)
+  const status: PartnerTaskStatus = isAwaitingRaw
+    ? 'awaiting'
+    : hasErrorRaw
+      ? 'error'
+      : 'pending';
+  const unreadDone = status === 'pending' && unreadRaw;
 
   return {
     session,
     status,
-    bucket,
+    bucket: 'inbox',
     inboxSection,
     unreadDone,
-    isRunning,
-    isSidebarTask,
+    isRunning: false,
+    isSidebarTask: session.status === 'active',
     activityAtMs: safeActivityAtMs,
   };
 }
@@ -193,53 +191,57 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
   options?: { historyLimit?: number },
 ): PartnerTasksSummary<T> {
   const historyLimit = options?.historyLimit ?? Infinity;
-  const needsYou: ClassifiedPartnerTask<T>[] = [];
-  const inProgress: ClassifiedPartnerTask<T>[] = [];
-  const planned: ClassifiedPartnerTask<T>[] = [];
-  const done: ClassifiedPartnerTask<T>[] = [];
+  const inbox: ClassifiedPartnerTask<T>[] = [];
+  const working: ClassifiedPartnerTask<T>[] = [];
+  const snoozed: ClassifiedPartnerTask<T>[] = [];
+  const archived: ClassifiedPartnerTask<T>[] = [];
 
   for (const entry of entries) {
     if (entry.session.status === 'deleted' || entry.session.orcaRole === 'worker') continue;
     const item = classifyPartnerTaskItem(entry, nowMs);
-    if (item.bucket === 'needsYou') needsYou.push(item);
-    else if (item.bucket === 'inProgress') inProgress.push(item);
-    else if (item.bucket === 'planned') planned.push(item);
-    else done.push(item);
+    if (item.bucket === 'inbox') inbox.push(item);
+    else if (item.bucket === 'working') working.push(item);
+    else if (item.bucket === 'snoozed') snoozed.push(item);
+    else archived.push(item);
   }
 
-  needsYou.sort((a, b) => {
-    const aErr = a.status === 'error' ? 1 : 0;
-    const bErr = b.status === 'error' ? 1 : 0;
-    if (aErr !== bErr) return bErr - aErr;
-    return b.activityAtMs - a.activityAtMs;
-  });
-  inProgress.sort((a, b) => b.activityAtMs - a.activityAtMs);
-  planned.sort((a, b) => b.activityAtMs - a.activityAtMs);
-  done.sort((a, b) => {
-    const aUnread = a.unreadDone ? 1 : 0;
-    const bUnread = b.unreadDone ? 1 : 0;
-    if (aUnread !== bUnread) return bUnread - aUnread;
-    return b.activityAtMs - a.activityAtMs;
-  });
+  // Match TaskInbox / Mobile Inbox ordering strictly:
+  // - inbox & working: newest activity first
+  // - snoozed: soonest wake-up first
+  // - archived: newest handle/activity time first
+  inbox.sort((a, b) => b.activityAtMs - a.activityAtMs);
+  working.sort((a, b) => b.activityAtMs - a.activityAtMs);
+  snoozed.sort((a, b) => taskSnoozeUntil(a.session) - taskSnoozeUntil(b.session));
+  archived.sort((a, b) => archivedSortMs(b) - archivedSortMs(a));
 
-  const history = done.filter((item) => !item.unreadDone && item.inboxSection !== 'inbox');
-  const omitted = Number.isFinite(historyLimit) ? new Set(history.slice(historyLimit)) : null;
-  const recentDone = omitted ? done.filter((item) => !omitted.has(item)) : done;
-  const allTasks = [...needsYou, ...inProgress, ...planned, ...recentDone];
-  const sidebarTasks = allTasks.filter((item) => item.isSidebarTask);
-  const unreadDoneCount = recentDone.filter((item) => item.unreadDone).length;
+  const recentArchived = Number.isFinite(historyLimit)
+    ? archived.slice(0, historyLimit)
+    : archived;
+  const allTasks = [...inbox, ...working, ...snoozed, ...recentArchived];
+  const sidebarTasks = [...inbox, ...working].filter((item) => item.isSidebarTask);
+
+  let awaitingCount = 0;
+  let errorCount = 0;
+  let unreadDoneCount = 0;
+  for (const item of inbox) {
+    if (item.status === 'awaiting') awaitingCount += 1;
+    else if (item.status === 'error') errorCount += 1;
+    else if (item.unreadDone) unreadDoneCount += 1;
+  }
 
   return {
     allTasks,
     sidebarTasks,
-    needsYou,
-    inProgress,
-    planned,
-    done: recentDone,
-    needsYouCount: needsYou.length,
-    inProgressCount: inProgress.length,
-    plannedCount: planned.length,
-    doneCount: recentDone.length,
+    inbox,
+    working,
+    snoozed,
+    archived: recentArchived,
+    inboxCount: inbox.length,
+    workingCount: working.length,
+    snoozedCount: snoozed.length,
+    archivedCount: recentArchived.length,
+    awaitingCount,
+    errorCount,
     unreadDoneCount,
   };
 }

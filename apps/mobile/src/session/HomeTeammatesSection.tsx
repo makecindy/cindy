@@ -596,9 +596,9 @@ function useAttentionSummary(
     const summary = kind === 'bot' && activeTasksByTeammate && teammateKeyForRow
       ? activeTasksByTeammate.get(teammateKeyForRow(row))
       : undefined;
-    if (summary?.needsYou.some(item => item.status === 'awaiting')) return { unread, waiting: true, errorLabel: '' };
+    if (summary && summary.awaitingCount > 0) return { unread, waiting: true, errorLabel: '' };
     const hasError = (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
-      || Boolean(summary?.needsYou.some(item => item.status === 'error'));
+      || Boolean(summary && summary.errorCount > 0);
     errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
   return { unread, waiting: false, errorLabel };

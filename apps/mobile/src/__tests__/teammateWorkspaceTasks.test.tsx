@@ -117,7 +117,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
   it('groups active partner tasks using shared Inbox rules, recedes settled teammate tasks, and deduplicates lower Home list without touching pinned tasks', () => {
     const errTask = makeSession({ id: 't-err', title: 'Fix CI timeout', updatedAt: '2026-12-06T09:40:00Z' });
     const runTask = makeSession({ id: 't-run', title: 'Run OIDC tests', updatedAt: '2026-12-06T09:45:00Z' });
-    const unreadDone = makeSession({ id: 't-unread', title: 'Fresh summary', updatedAt: '2026-12-06T09:35:00Z' });
+    const unreadDone = makeSession({ id: 't-unread', title: 'Fresh summary', workingDir: '/repo/app', projectDir: '/repo/app', updatedAt: '2026-12-06T09:35:00Z' });
     const settledTask = makeSession({ id: 't-settled', title: 'Old read summary', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T09:00:00Z', lastActivityAt: '2026-12-01T09:00:00Z' });
     const pinnedTask = makeSession({ id: 't-pinned', title: 'Pinned active task', pinnedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:50:00Z' });
     const mainChat = makeSession({ id: 'main-s1', title: 'Cindy' });
@@ -143,14 +143,14 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     const cindyKey = JSON.stringify(['teammate', 'cindy']);
     const summary = grouping.byTeammateKey.get(cindyKey)!;
     expect(summary).toBeDefined();
-    // Main conversation & standalone user task excluded; settled task recedes out of sidebarTasks.
+    // Main conversation & standalone user task excluded; settled bot-workspace task recedes out of sidebarTasks.
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
       't-err',
+      't-unread',
       't-pinned',
       't-run',
-      't-unread',
     ]);
-    expect(summary.done.map((t) => t.session.id)).toContain('t-settled');
+    expect(summary.archived.map((t) => t.session.id)).toContain('t-settled');
     expect(mergeMobileTeammateStatus('idle', summary)).toBe('error');
 
     // Claimed keys exclude pinned tasks so explicit pins stay in Pinned.
@@ -226,15 +226,51 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     });
 
     const cindySummary = grouping.byTeammateKey.get(JSON.stringify(['teammate', 'cindy']))!;
-    expect(cindySummary.needsYou).toHaveLength(0);
+    expect(cindySummary.inbox).toHaveLength(0);
+    expect(cindySummary.snoozed.map((t) => t.session.id)).toEqual(['t-snooze']);
+    expect(cindySummary.archived.map((t) => t.session.id)).toEqual(['t-arch']);
     expect(cindySummary.sidebarTasks).toHaveLength(0);
     expect(mergeMobileTeammateStatus('idle', cindySummary)).toBe('idle');
 
     const botASummary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-a']))!;
     expect(botASummary).toBeDefined();
-    expect(botASummary.needsYou.map((t) => t.session.id)).toEqual(['t-orca']);
-    expect(botASummary.inProgress).toHaveLength(0);
+    expect(botASummary.inbox.map((t) => t.session.id)).toEqual(['t-orca']);
+    expect(botASummary.working).toHaveLength(0);
     expect(mergeMobileTeammateStatus('idle', botASummary)).toBe('awaiting');
+  });
+
+  it('attributes modern V2 send_to_session tasks via teammates following links even without legacy taskTeammate', () => {
+    const now = Date.parse('2026-12-06T10:00:00Z');
+    const v2Task = makeSession({
+      id: 'v2-project-task',
+      title: 'Project task via send_to_session',
+      workingDir: '/Users/alice/projects/app',
+      projectDir: '/Users/alice/projects/app',
+      taskTeammate: null,
+      createdBySession: null,
+    });
+    const teammateWithFollowing = makeTeammateRow('bot-v2', 'mac-1', 'main-v2');
+    teammateWithFollowing.item.links.push({
+      rel: 'following',
+      target: { kind: 'session', sessionId: 'v2-project-task' },
+    });
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [v2Task],
+      teammates: [teammateWithFollowing],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+      signals: {
+        runningSessionIds: new Set(['v2-project-task']),
+        getLiveActivity: () => null,
+      },
+      nowMs: now,
+    });
+
+    const summary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-v2']))!;
+    expect(summary).toBeDefined();
+    expect(summary.working.map((t) => t.session.id)).toEqual(['v2-project-task']);
+    expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual(['v2-project-task']);
   });
 });
 
