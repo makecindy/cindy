@@ -2,7 +2,10 @@ import { useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
-import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
+import {
+  focusAnnotationPreviewBeforeSessionRemoval,
+  isSessionRemovalRouteCurrent,
+} from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
 import { queueOfflineArchiveForSession } from '../lib/offlineSessionArchive';
 import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
@@ -122,6 +125,9 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const deviceId = statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined;
       if (action === 'archive' && archiveBlockedByRunning(sessionId, deviceId)) return;
+      const blockedByPreview = () =>
+        focusAnnotationPreviewBeforeSessionRemoval([sessionId], activeSessionId);
+      if (blockedByPreview()) return;
       let statusTransition: SessionStatusTransitionToken | null = null;
       let remoteStatus: RemotePendingStatusToken | null = null;
       let discardWorktreeChanges: true | undefined;
@@ -137,7 +143,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
               () => !remoteStatus || remoteProjectsStore.isPendingStatusCurrent(remoteStatus),
             ),
           );
-          if (!confirmation.confirmed || archiveBlockedByRunning(sessionId, deviceId)) {
+          if (!confirmation.confirmed || archiveBlockedByRunning(sessionId, deviceId) || blockedByPreview()) {
             if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
             return;
           }
@@ -173,7 +179,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
             archivedAt: new Date().toISOString(),
           },
           (begin) => {
-            if (archiveBlockedByRunning(sessionId, deviceId)) return null;
+            if (archiveBlockedByRunning(sessionId, deviceId) || blockedByPreview()) return null;
             if (archivedRowStaysInList) flushSync(leaveArchivedSession);
             let transition: SessionStatusTransitionToken | null = null;
             flushSync(() => {
@@ -336,6 +342,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       activeSessionId: string | null | undefined,
     ): Promise<boolean> => {
       if (archiveBlockedByRunning(session.id, session.deviceLinkDeviceId)) return false;
+      if (focusAnnotationPreviewBeforeSessionRemoval([session.id], activeSessionId)) return false;
       const result = await queueOfflineArchiveForSession(session);
       if (result === 'automation') {
         toast.warning(t('ccAgent.sidebar.offlineArchive.automationNeedsOnline'));

@@ -230,6 +230,7 @@ import {
 import { advanceViewedPriorityHold, partitionCindyMakeSessions, sortSessionsForMainList } from './lib/mainListModel';
 import { toStoredSessionTitle } from './lib/sessionDisplayTitle';
 import {
+  focusAnnotationPreviewBeforeSessionRemoval,
   getVisibleInboxTargets,
   getVisibleSidebarSessionIds,
   isSessionRemovalRouteCurrent,
@@ -3331,7 +3332,7 @@ function ExpandedView({
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
       confirmVariant: 'destructive',
     });
-    if (!ok) return;
+    if (!ok || focusAnnotationPreviewBeforeSessionRemoval(candidates.map((session) => session.id), viewedSessionId)) return;
 
     const orderedSessionIdsBeforeDelete = getVisibleSidebarSessionIds(sidebarScrollRef.current);
     setBulkActionPending('delete');
@@ -3340,9 +3341,13 @@ function ExpandedView({
     let localTaskDeleted = false;
     try {
       for (const session of candidates) {
-        makerChatStore.closeSessionQuery(session.id);
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
+          if (focusAnnotationPreviewBeforeSessionRemoval([session.id], viewedSessionId)) {
+            failed.add(session.id);
+            continue;
+          }
+          makerChatStore.closeSessionQuery(session.id);
           await sessionService.setStatus(session.id, 'deleted', statusWriteTarget, undefined,
             session.sideChatPromoted ? 'task' : undefined);
           if (statusWriteTarget.kind === 'device-link') {

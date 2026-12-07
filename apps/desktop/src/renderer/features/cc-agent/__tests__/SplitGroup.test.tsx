@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useLayoutEffect } from 'react';
+import { useContext, useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { ApiError } from '@/lib/httpClient';
+import { WorkGroupPreviewAncestors } from '@/components/chat/AttachmentCollectionContext';
 import { SplitGroup } from '../SplitGroup';
 import { getSplitPanes, splitGroupStore } from '../splitGroupStore';
 
@@ -136,13 +137,30 @@ vi.mock('../CCAgentSessionView', () => ({
   },
 }));
 
-function renderSplitGroup(activeSessionId: string) {
+function renderSplitGroup(activeSessionId: string, children: ReactNode = <div data-testid="route-outlet" />) {
   return render(
     <MemoryRouter>
       <SplitGroup activeSessionId={activeSessionId}>
-        <div data-testid="route-outlet" />
+        {children}
       </SplitGroup>
     </MemoryRouter>,
+  );
+}
+
+function UnsavedSinglePaneOutlet({ sessionId }: { sessionId: string }) {
+  const ancestors = useContext(WorkGroupPreviewAncestors);
+  return (
+    <div data-testid="route-outlet">
+      <button
+        type="button"
+        data-testid="unsaved-pane-preview"
+        data-preview-host={sessionId}
+        data-preview-annotation-unsaved="true"
+        data-preview-ancestor-hosts={JSON.stringify(ancestors)}
+      >
+        Unsaved image
+      </button>
+    </div>
   );
 }
 
@@ -187,8 +205,12 @@ describe('SplitGroup', () => {
     expect(view.container.querySelector('[data-split-drop-target="single"]')).toBeTruthy();
   });
 
-  it('首次拖入分栏前保留单栏会话的未保存标注预览', async () => {
-    const view = renderSplitGroup('session-a');
+  it.each([
+    ['session-a', 'session-a'],
+    ['/bots/teammate-a', 'teammate-task'],
+    ['/bots/groups/team-a?conversationKind=direct', 'group-task'],
+  ])('首次拖入分栏前保留 %s 的未保存标注预览', async (activeRouteOwner, sessionId) => {
+    const view = renderSplitGroup(activeRouteOwner, <UnsavedSinglePaneOutlet sessionId={sessionId} />);
     const dropTarget = view.container.querySelector('[data-split-drop-target="single"]');
     if (!(dropTarget instanceof HTMLElement)) throw new Error('single drop target missing');
     vi.spyOn(dropTarget, 'getBoundingClientRect').mockReturnValue({
@@ -202,11 +224,7 @@ describe('SplitGroup', () => {
       y: 50,
       toJSON: () => ({}),
     });
-    const marker = document.body.appendChild(document.createElement('div'));
-    marker.dataset.testid = 'unsaved-pane-preview';
-    marker.dataset.previewAnnotationUnsaved = 'true';
-    marker.dataset.previewHost = 'session-a';
-    marker.tabIndex = -1;
+    const marker = screen.getByTestId('unsaved-pane-preview');
     const dataTransfer = {
       types: ['application/x-cindy-session-id'],
       dropEffect: 'none',

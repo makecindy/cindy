@@ -1,14 +1,47 @@
-import { useEffect } from 'react';
-import { Outlet, useLocation, matchPath, useOutletContext } from 'react-router-dom';
+import { useContext, useEffect } from 'react';
+import { matchPath, Outlet, UNSAFE_DataRouterContext, useBlocker, useLocation, useOutletContext, type Location } from 'react-router-dom';
 
+import { focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVisibleSessionRoute';
 import { companionChatTarget } from '../bots/companionChatTarget';
 import { SplitGroup } from './SplitGroup';
+import { getSplitPanes, useSplitGroup } from './splitGroupStore';
 import { useRegisterCCAgentSidebar } from './useRegisterCCAgentSidebar';
 import { saveLastChatView, saveLastDocView } from './lib/lastViewStore';
 
+function splitRouteOwner({ pathname, search }: Pick<Location, 'pathname' | 'search'>) {
+  return resolveAgentIslandVisibleSessionIdFromPath(pathname) ?? companionChatTarget(pathname, search);
+}
+
+function RouteAnnotationBlocker({
+  hostIds,
+  split,
+}: {
+  hostIds: readonly string[];
+  split: boolean;
+}) {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    const retainsLayout = split
+      ? splitRouteOwner(nextLocation) !== null
+      : currentLocation.pathname === nextLocation.pathname;
+    return !retainsLayout && focusAnnotationPreviewForHosts(hostIds);
+  });
+  useEffect(() => {
+    if (blocker.state === 'blocked') blocker.reset();
+  }, [blocker]);
+  return null;
+}
+
 export function CCAgentFeatureLayout() {
   const location = useLocation();
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
+  const activeSessionId = splitRouteOwner(location);
+  const panes = getSplitPanes(useSplitGroup().root);
+  const split = activeSessionId !== null && panes.length > 1;
+  const taskHostId = resolveAgentIslandVisibleSessionIdFromPath(location.pathname) ??
+    matchPath('/cc-agent/files/:sessionId', location.pathname)?.params.sessionId ??
+    matchPath('/cc-agent/orca/:sessionId', location.pathname)?.params.sessionId;
+  const previewHostIds = split ? panes.map((pane) => pane.key) : taskHostId ? [taskHostId] : [];
   useRegisterCCAgentSidebar();
 
   useTrackLastView();
@@ -27,11 +60,12 @@ export function CCAgentFeatureLayout() {
     ) => void;
   } | null>();
   return (
-    <SplitGroup
-      activeSessionId={resolveAgentIslandVisibleSessionIdFromPath(location.pathname) ?? companionChatTarget(location.pathname, location.search) ?? undefined}
-    >
-      <Outlet context={shellContext} />
-    </SplitGroup>
+    <>
+      {dataRouter && previewHostIds.length > 0 && <RouteAnnotationBlocker hostIds={previewHostIds} split={split} />}
+      <SplitGroup activeSessionId={activeSessionId ?? undefined}>
+        <Outlet context={shellContext} />
+      </SplitGroup>
+    </>
   );
 }
 

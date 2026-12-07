@@ -11,7 +11,10 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
-import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
+import {
+  focusAnnotationPreviewBeforeSessionRemoval,
+  isSessionRemovalRouteCurrent,
+} from '../lib/sessionRemovalNavigation';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { NavigateFunction } from 'react-router-dom';
@@ -370,6 +373,7 @@ export function useSessionGroupArchive({
         if (!ok) return;
       }
 
+      if (focusAnnotationPreviewBeforeSessionRemoval(candidates.map((session) => session.id), viewedSessionId)) return;
       const failed: string[] = [];
       const succeededIds = new Set<string>();
       let newlyRunning = 0;
@@ -390,6 +394,10 @@ export function useSessionGroupArchive({
             }
           }
           if (project) {
+            if (focusAnnotationPreviewBeforeSessionRemoval([s.id], viewedSessionId)) {
+              failed.push(s.id);
+              continue;
+            }
             const receipt = await applyProject(s.id);
             if (receipt === 'updated') succeededIds.add(s.id);
             else if (receipt === 'attached') newlyAttached++;
@@ -412,6 +420,10 @@ export function useSessionGroupArchive({
           }
           if (makerChatStore.getRunningSnapshot().get(s.id)?.isRunning) {
             newlyRunning++;
+            continue;
+          }
+          if (focusAnnotationPreviewBeforeSessionRemoval([s.id], viewedSessionId)) {
+            failed.push(s.id);
             continue;
           }
           await sessionService.setStatus(s.id, 'archived', statusWriteTarget);

@@ -153,7 +153,7 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
           }
         }}
       >
-        {children}
+        <PreviewAncestorScope hostId={activeSessionId}>{children}</PreviewAncestorScope>
       </SplitDropTarget>
     );
   }
@@ -635,22 +635,28 @@ function resolveSplitLayout(
   resolveSplitLayout(node.second, secondRect, liveResize, paneLayouts, branchLayouts);
 }
 
-function SplitPanePreviewScope({
-  paneKey,
+function PreviewAncestorScope({
+  hostId,
   children,
 }: {
-  paneKey: string;
+  hostId: string;
   children: ReactNode;
 }) {
   const parentAncestors = useContext(WorkGroupPreviewAncestors);
   const ancestors = useMemo(
-    () => [...parentAncestors, paneKey],
-    [parentAncestors, paneKey],
+    () => [...parentAncestors, hostId],
+    [parentAncestors, hostId],
   );
   return (
-    <WorkGroupPreviewAncestors.Provider value={ancestors}>
+    <WorkGroupPreviewAncestors.Provider value={ancestors}>{children}</WorkGroupPreviewAncestors.Provider>
+  );
+}
+
+function SplitPanePreviewScope({ paneKey, children }: { paneKey: string; children: ReactNode }) {
+  return (
+    <PreviewAncestorScope hostId={paneKey}>
       <PreviewHostScope.Provider value={paneKey}>{children}</PreviewHostScope.Provider>
-    </WorkGroupPreviewAncestors.Provider>
+    </PreviewAncestorScope>
   );
 }
 
