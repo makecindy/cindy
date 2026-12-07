@@ -192,7 +192,6 @@ describe('NotificationSection', () => {
     await waitFor(() => expect((resetBtn as HTMLButtonElement).disabled).toBe(false));
     unmount();
 
-    // On Headless Host (browser client), desktop=false without notify.cindy is the host default ('inherit').
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.hostConnection = {
       client: 'browser',
     };

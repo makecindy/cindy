@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { FormField } from '@/components/ui/form-field';
 import { SettingsTextInput } from './SettingsTextInput';
 
-/** Shared native field; local and cloud callers own storage and save semantics. */
 export function McpTokenField({
   id,
   value,

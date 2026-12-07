@@ -62,10 +62,6 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
-  /**
-   * While a Cindy desktop app uses this profile, the expansion of an auxiliary-model route keeps its last
-   * pick: the pick's dry run reads the full provider views, which repair sign-in bindings.
-   */
   isProfileHeld?(): boolean;
 }
 
@@ -87,10 +83,6 @@ async function readUserMessageAt(sessionId: string, clientId: string): Promise<n
   return parseCreatedAtMs(row?.createdAt);
 }
 
-/**
- * Node Host assembly of Smart Routing (`model-groups`), built over the exact same
- * pure-Node cores as Desktop (`runtimeCore`, `handlersCore`, `sessionStart`, `auxiliaryRouteRefsCore`).
- */
 export function createHostModelGroups(ports: HostModelGroupsPorts) {
   const locale = () => Intl.DateTimeFormat().resolvedOptions().locale;
   const i18n = createMainI18n(() => [locale()]);
@@ -159,7 +151,6 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
-    // Node Host 不承载本机 ACP 插件引擎任务(plugin-engines-and-models §4)。
     localPluginEngineAvailable: () => false,
     harnessInstalled: async (agent, agentDeviceId) => {
       if (agentDeviceId) return false;

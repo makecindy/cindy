@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-// GitLab MR URL fixture(边界/截断逻辑对 gitlab.com 适用)
 const GITLAB_MR_URL = `https://gitlab.com/acme/app/-/merge_requests/42`;
 
 import { findLinkifyMatches } from '../components/chat/userMessageLinkify';
@@ -386,7 +385,6 @@ describe('userMessageLinkify', () => {
         label: '修复 ] 白屏',
       },
     ]);
-    // 锚点 `]` 自身被转义 → 整段不按 markdown 链接识别,内部 href 裸链接降级。
     const escapedClose = `[标题\\](${sessionUrl})`;
     expect(findLinkifyMatches(escapedClose)).toEqual([
       {
@@ -403,8 +401,6 @@ describe('userMessageLinkify', () => {
     const sessionUrl = 'xdt-maker://session/abc-123';
     expect(findLinkifyMatches(`[](${sessionUrl})`)[0]).not.toHaveProperty('label');
     expect(findLinkifyMatches(`[${sessionUrl}](${sessionUrl})`)[0]).not.toHaveProperty('label');
-    // 无论 label 形态,整段 markdown 只产出一个 session 匹配(内部裸链接被
-    // 重叠过滤丢弃,不重复渲染 chip)。
     expect(findLinkifyMatches(`[${sessionUrl}](${sessionUrl})`)).toHaveLength(1);
   });
 
@@ -454,8 +450,6 @@ describe('userMessageLinkify', () => {
   });
 
   it('rejects legacy project links with raw delimiters instead of prefix-matching (review P2)', () => {
-    // 旧编码放行 `'()`,历史链接可能含裸字符;白名单截断出的前缀会让 chip
-    // 聚焦到错误项目——整段降级纯文本。
     expect(findLinkifyMatches('xdt-maker://project/%2Ftmp%2Ffoo(copy)')).toEqual([]);
     expect(findLinkifyMatches("xdt-maker://project/%2FJohn's%20Repo")).toEqual([]);
   });
@@ -468,8 +462,6 @@ describe('userMessageLinkify', () => {
     });
   });
 
-  // 双 scheme 收敛:主 scheme cindy:// 与历史 xdt-maker://(上方全部用例)
-  // 同一口径匹配;长度切片按实际命中的前缀(两 scheme 长度不同)。
   it('matches primary-scheme cindy:// session links (bare + markdown form)', () => {
     const sessionUrl = 'cindy://session/03e0c22d-19db-4ac5-814f-1ea04040b471';
     expect(findLinkifyMatches(`看这个 ${sessionUrl} 的会话`)).toEqual([

@@ -180,31 +180,26 @@ describe('KeyboardShortcutsSection redesign', () => {
     expect(screen.getByRole('heading', { name: /settings\.shortcuts\.groups\.document/ })).toBeTruthy();
     expect(screen.getByRole('heading', { name: /settings\.shortcuts\.groups\.browser/ })).toBeTruthy();
 
-    // Unset advanced commands start collapsed under each group's disclosure toggle.
     expect(document.getElementById('settings-shortcut-rename-task')).toBeNull();
     const taskSection = document.getElementById('settings-shortcuts-group-task')!;
     fireEvent.click(taskSection.querySelector('button[aria-expanded="false"]')!);
     expect(document.getElementById('settings-shortcut-rename-task')).toBeTruthy();
-    // Quiet-by-default: an unset row renders only its edit trigger, not a disabled trash button.
     expect(
       document
         .getElementById('settings-shortcut-rename-task')!
         .querySelectorAll('button[data-setting-id]'),
     ).toHaveLength(1);
 
-    // Quick switch 1-9 starts collapsed and expands on click.
     expect(document.getElementById('settings-shortcut-switch-session-1')).toBeNull();
     fireEvent.click(screen.getByText('settings.shortcuts.quickSwitchRange.label'));
     expect(document.getElementById('settings-shortcut-switch-session-1')).toBeTruthy();
     expect(document.getElementById('settings-shortcut-switch-session-9')).toBeTruthy();
 
-    // Filtering by unset hides bound shortcuts like command-palette and keeps unset ones like rename-task.
     fireEvent.click(screen.getByRole('radio', { name: 'settings.shortcuts.filter.unset' }));
     expect(document.getElementById('settings-shortcut-command-palette')).toBeNull();
     expect(document.getElementById('settings-shortcut-rename-task')).toBeTruthy();
   });
 
-  // #16501: a search matching the range label alone used to expand an empty grid.
   it('shows all quick switch slots for a range search and narrows a slot search', () => {
     render(<KeyboardShortcutsSection />);
 
@@ -224,8 +219,6 @@ describe('KeyboardShortcutsSection redesign', () => {
     expect(screen.queryByText('settings.shortcuts.quickSwitchRange.label')).toBeNull();
   });
 
-  // #15768, unit. Real recording rows must preserve two independent Buddy bindings
-  // when the user cancels a collision with an existing visible-task shortcut.
   it('records two Windows Buddy shortcuts in their dedicated group and keeps both after cancelling a task-slot conflict', async () => {
     storeState.platform = 'win32';
     render(<KeyboardShortcutsSection />);
@@ -246,8 +239,6 @@ describe('KeyboardShortcutsSection redesign', () => {
       .toEqual([expect.objectContaining({ ctrl: true, code: 'Digit1' })]);
   });
 
-  // #15778, unit. Unavailable targets must still release their saved keys from
-  // the customized list, including keys reserved by the voice recorder.
   it('clears paused and deleted Buddies separately and keeps other bindings', () => {
     storeState.platform = 'win32';
     const combo = (code: string) => ({ code, ctrl: true, alt: true, meta: false, shift: false });
@@ -276,7 +267,6 @@ describe('KeyboardShortcutsSection redesign', () => {
   it('offers one-click conflict replacement when recording collides with another rebindable shortcut', async () => {
     render(<KeyboardShortcutsSection />);
 
-    // Expand unset task commands, click rename-task to record, then press ⌘E (bound to archive-or-complete-task).
     const taskSection = document.getElementById('settings-shortcuts-group-task')!;
     fireEvent.click(taskSection.querySelector('button[aria-expanded="false"]')!);
     const renameRow = document.getElementById('settings-shortcut-rename-task')!;
@@ -306,8 +296,6 @@ describe('KeyboardShortcutsSection redesign', () => {
     );
   });
 
-  // A yielding default must never offer to replace an active voice binding, even if
-  // voice was rebound after the replacement prompt appeared.
   it.each([false, true])('rejects a voice collision (voice rebound after recording: %s)', (rebindAfterRecording) => {
     const voiceShortcut = {
       trigger: 'keyboard' as const,
@@ -342,13 +330,11 @@ describe('KeyboardShortcutsSection redesign', () => {
     );
     await waitFor(() => expect(document.body.dataset.appShortcutRecording).toBe('1'));
 
-    // Holding Shift+Meta renders live modifier keycap preview.
     fireEvent.keyDown(window, { code: 'MetaLeft', key: 'Meta', metaKey: true, shiftKey: true });
     expect(screen.getByText('settings.shortcuts.recordingWaitKey')).toBeTruthy();
     const status = screen.getByRole('status');
     expect(Array.from(status.querySelectorAll('kbd')).map((el) => el.textContent)).toEqual(['⇧', '⌘']);
 
-    // Pressing bare Backspace clears the active binding directly.
     fireEvent.keyDown(window, { code: 'Backspace', key: 'Backspace' });
     await waitFor(() => expect(setOverride).toHaveBeenCalledWith('command-palette', null));
   });
@@ -361,7 +347,6 @@ describe('KeyboardShortcutsSection redesign', () => {
     expect(document.getElementById('settings-shortcut-command-palette')).toBeTruthy();
     expect(document.getElementById('settings-shortcut-toggle-sidebar')).toBeNull();
 
-    // Keystroke capture fills the search bar directly and filters to matching shortcuts.
     fireEvent.click(screen.getByRole('button', { name: 'settings.shortcuts.captureSearch.enable' }));
     await waitFor(() => expect(document.body.dataset.appShortcutRecording).toBe('1'));
     fireEvent.keyDown(window, { code: 'KeyB', key: 'b', metaKey: true });
@@ -399,7 +384,6 @@ describe('KeyboardShortcutsSection redesign', () => {
       fireEvent.click(screen.getByRole('button', { name: /settings\.shortcuts\.cheatsheetButton/ }));
       expect(dispatched).toEqual(['open-shortcut-cheatsheet']);
 
-      // Clicking Reset all opens ConfirmDialog without calling resetAll immediately.
       fireEvent.click(screen.getByRole('button', { name: 'settings.shortcuts.resetAll' }));
       expect(resetAll).not.toHaveBeenCalled();
       expect(screen.getByText('settings.shortcuts.resetAllConfirm.heading')).toBeTruthy();
@@ -429,7 +413,6 @@ describe('KeyboardShortcutsSection redesign', () => {
     fireEvent.click(terminalSwitch);
     expect(getTerminalPreferCtrlShortcuts()).toBe(false);
 
-    // Related rows preview current voice & message send shortcuts as discrete keycaps.
     const sendRow = document.getElementById('settings-shortcut-related-message-send')!;
     expect(Array.from(sendRow.querySelectorAll('kbd')).map((el) => el.textContent)).toEqual(['Enter']);
     const voiceRow = document.getElementById('settings-shortcut-related-voice-input')!;
@@ -447,14 +430,12 @@ describe('KeyboardShortcutsSection redesign', () => {
       name: 'settings.shortcuts.captureSearch.enable',
     });
 
-    // Enter keystroke-to-search capture mode.
     fireEvent.click(captureBtn);
     await waitFor(() => {
       expect(captureBtn.getAttribute('aria-pressed')).toBe('true');
       expect(document.body.dataset.appShortcutRecording).toBe('1');
     });
 
-    // Starting row recording while capture-search is active must turn capture-search off immediately.
     const paletteRow = document.getElementById('settings-shortcut-command-palette')!;
     fireEvent.click(paletteRow.querySelector('button[aria-label^="settings.shortcuts.editAria"]')!);
     await waitFor(() => {
@@ -462,7 +443,6 @@ describe('KeyboardShortcutsSection redesign', () => {
       expect(document.body.dataset.appShortcutRecording).toBe('1');
     });
 
-    // Trigger conflict, re-enable capture-search, then click conflict "rerecord": capture-search must yield.
     fireEvent.keyDown(window, { code: 'KeyE', key: 'e', metaKey: true });
     const rerecordBtn = await screen.findByRole('button', {
       name: 'settings.shortcuts.conflictBar.rerecord',
@@ -476,7 +456,6 @@ describe('KeyboardShortcutsSection redesign', () => {
       expect(document.body.dataset.appShortcutRecording).toBe('1');
     });
 
-    // Escape exits cleanly and releases the global recording lock.
     fireEvent.keyDown(window, { code: 'Escape', key: 'Escape' });
     await waitFor(() => expect(document.body.dataset.appShortcutRecording).toBeUndefined());
   });
@@ -505,18 +484,15 @@ describe('KeyboardShortcutsSection redesign', () => {
     };
     render(<KeyboardShortcutsSection />);
 
-    // Voice shortcut preview must preserve "/" as a discrete keycap rather than splitting it away.
     const voiceRow = document.getElementById('settings-shortcut-related-voice-input')!;
     const voiceCaps = Array.from(voiceRow.querySelectorAll('kbd')).map((el) => el.textContent);
     expect(voiceCaps[voiceCaps.length - 1]).toBe('/');
 
-    // Secondary shortcut combos must use opaque semantic tone classes rather than opacity-70.
     const prevTabRow = document.getElementById('settings-shortcut-right-tab-prev')!;
     expect(prevTabRow).not.toBeNull();
     expect(prevTabRow.innerHTML).not.toContain('opacity-70');
     expect(prevTabRow.querySelectorAll('kbd').length).toBeGreaterThanOrEqual(5);
 
-    // Searching "cmd m" must not falsely match ⌘K (command-palette) via "command"/"meta" alias letters.
     const searchInput = screen.getByPlaceholderText('settings.shortcuts.searchPlaceholder');
     fireEvent.change(searchInput, { target: { value: 'cmd m' } });
     expect(document.getElementById('settings-shortcut-command-palette')).toBeNull();

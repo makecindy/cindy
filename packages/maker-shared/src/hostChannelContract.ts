@@ -1,32 +1,15 @@
-/**
- * Shared contract for channels proxied to cindy-host.
- * Used by both desktop host delegation (IPC main) and web client (browser shim).
- */
-
-// SkillHub is native-only. Its generic IPC manifest is separate from the HTTP/Web map below.
 export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 export interface HostChannelDef {
-  /** IPC channel name used by desktop main / preload (e.g. 'local-db:sessions:list') */
   readonly desktopChannel: string;
-  /** Browser shim dot-notation path (e.g. 'localDb.sessions.list') */
   readonly webPath: string;
-  /** Host HTTP API path */
   readonly hostPath: string;
-  /** HTTP method */
   readonly method?: 'POST' | 'GET';
-  /** How arguments from client invoke map to request body */
   readonly body?: (args: unknown[]) => unknown;
-  /** How host response maps to client expected format */
   readonly map?: (response: unknown) => unknown;
-  /** Desktop-only settings: preserve trusted-renderer admission; no web shim. */
   readonly trustedRenderer?: boolean;
-  /**
-   * Carries the authoritative owner id and generation on the request and refuses a reply
-   * that lands after an account switch. Used for account-scoped reads such as the composer list.
-   */
   readonly ownerBound?: boolean;
 }
 
@@ -62,7 +45,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: `/api/right-sidebar-tabs/${action}`,
     body: ([payload]: unknown[]) => payload ?? {},
   })),
-  // --- Sessions ---
   { desktopChannel: 'maker:runtime-plugins', webPath: 'maker.runtimePlugins', hostPath: '/api/runtime-plugins',
     trustedRenderer: true, body: ([sessionId, value]) => ({ sessionId, value }) },
   {
@@ -215,7 +197,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     map: (response) => response ?? undefined,
   },
 
-  // --- Messages ---
   {
     desktopChannel: 'local-db:messages:around-client-id',
     webPath: 'localDb.messages.aroundClientId',
@@ -270,14 +251,12 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId, message]) => ({ sessionId, message }),
   },
   {
-    // Note: corrected from P3 dead channel name 'local-db:messages:estimated-value'
     desktopChannel: 'local-db:messages:estimatedSessionValue',
     webPath: 'localDb.messages.estimatedSessionValue',
     hostPath: '/api/messages/estimated-value',
     body: ([sessionId]) => ({ sessionId }),
   },
 
-  // --- Durable Subagent work ---
   ...(['list', 'detail', 'transcript'] as const).map(action => ({
     desktopChannel: `local-db:subagent-runs:${action}`,
     webPath: `localDb.subagentRuns.${action}`,
@@ -285,7 +264,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([input]: unknown[]) => input ?? {},
   })),
 
-  // --- Maker & Agents ---
   {
     desktopChannel: 'maker:list-active',
     webPath: 'maker.listActive',
@@ -403,7 +381,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId]) => ({ sessionId }),
   },
 
-  // --- Input Queue ---
   {
     desktopChannel: 'maker:input:get-projection',
     webPath: 'maker.input.getProjection',
@@ -448,8 +425,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:set-hold',
     webPath: 'maker.input.setHold',
     hostPath: '/api/input/set-hold',
-    // clientId 有值 = 在该条设置停点, null = 解除停点(同一处入口的两个方向)。
-    // options 带远程控制端的清空边界前置条件,与 remove 一致地转给 Host 核对。
     body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
@@ -479,7 +454,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId]) => ({ sessionId }),
   },
 
-  // --- Interactions ---
   {
     desktopChannel: 'maker:get-pending-interactions',
     webPath: 'maker.getPendingInteractions',
@@ -494,7 +468,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     map: (response) => ({ accepted: (response as { accepted?: boolean } | null)?.accepted === true }),
   },
 
-  // --- Usage & Pricing ---
   {
     desktopChannel: 'maker:usage:model-pricing',
     webPath: 'maker.usage.getModelPricing',
@@ -532,7 +505,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
 
-  // --- Project Aliases ---
   { desktopChannel: 'sidebar-settings:get-project-auto-icon', webPath: 'localDb.projectAliases.autoIcon', hostPath: '/api/project-info/auto-icon', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: ([input]) => input ?? null },
@@ -562,7 +534,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
 
-  // --- Settings ---
   {
     desktopChannel: 'appearance-settings:set-patch',
     webPath: 'appearanceSettings.setPatch',
@@ -590,7 +561,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     map: (response) => ({ layout: response, persisted: true }),
   },
 
-  // --- Auth (Single Writer) ---
   {
     desktopChannel: 'auth:logout',
     webPath: 'auth.logout',
@@ -677,7 +647,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     trustedRenderer: true,
   },
 
-  // --- Smart Routing / Model Groups ---
   {
     desktopChannel: 'model-groups:get',
     webPath: 'modelGroups.get',
@@ -733,7 +702,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => ({}),
   },
 
-  // --- Plugins / Ghosts ---
   {
     desktopChannel: 'plugin-market:list-installed',
     webPath: 'pluginMarket.listInstalled',
@@ -811,7 +779,6 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 ];
 
-/** Transport stays with the caller: web uses its paired cookie, main its token. */
 export function createHostChannelHandlers(
   request: (path: string, body: unknown, method: 'POST' | 'GET') => Promise<unknown>,
 ): Record<string, (args?: unknown[]) => Promise<unknown>> {
@@ -824,7 +791,6 @@ export function createHostChannelHandlers(
   ]));
 }
 
-/** Stable code for the browser adapter; never includes arguments or secrets. */
 export function unsupportedHostChannel(path: string): Error & { code: string } {
   return Object.assign(new Error(`HOST_CHANNEL_UNSUPPORTED: ${path}`), {
     code: 'HOST_CHANNEL_UNSUPPORTED',

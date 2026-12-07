@@ -1,12 +1,3 @@
-/**
- * useAutomationNotificationSettings — Global Cindy completion alert toggle for automations.
- *
- * Persisted in the main process (`<userData>/automation-notification-settings.json`) so
- * cold-start automations (before renderer mount) and Headless Host share one source of truth.
- * Caches the latest value in module scope to avoid flicker when opening settings or dialogs,
- * and subscribes to main-process broadcasts for cross-component / cindy_helper updates.
- */
-
 import { useCallback, useEffect, useState } from 'react';
 
 const DEFAULT_ENABLED = true;
@@ -36,9 +27,6 @@ function ensureIpcSubscription(): void {
   ipcUnsubscribe = subscribe((payload) => {
     if (typeof payload?.enabled !== 'boolean') return;
     if (pendingWrites > 0) {
-      // Do not overwrite optimistic local state mid-write, but remember if any broadcast
-      // diverged (e.g. another window or cindy_helper toggled concurrently) so we reconcile
-      // with main-process truth as soon as in-flight writes settle.
       if (payload.enabled !== cachedEnabled) {
         sawDivergentBroadcastDuringWrite = true;
       }
@@ -67,7 +55,6 @@ function hydrateFromMain(options?: { force?: boolean }): Promise<boolean> {
   const request = getter()
     .then((res) => {
       const enabled = typeof res?.enabled === 'boolean' ? res.enabled : DEFAULT_ENABLED;
-      // Discard slow reads if a newer local write or IPC broadcast already advanced state.
       if (stateVersion === startVersion) {
         notifyListeners(enabled);
       }

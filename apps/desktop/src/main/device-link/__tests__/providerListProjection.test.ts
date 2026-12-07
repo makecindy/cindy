@@ -1,25 +1,8 @@
-/**
- * providerListProjection.test.ts — 被控端隧道 `maker:provider:list` 返回投影契约。
- * -------------------------------------------------------------------------------------
- * 背景:控制端远程会话曾靠 `provider.routing[agent].supportsFastMode` 决定显隐 Fast 开关,
- * 故投影需保留该字段。**现 Fast 能力已收归 per-(provider, agent) 的 `models[agent].supportsFastMode`
- * (唯一真相)**,控制端从隧道带来的 `models` 现查、不再读 routing,于是投影把 routing 的
- * 执行字段整条剥掉，只保留跨端可用性需要的 `disabled:true` 与可选 wireProtocol。
- * 本测试锁住五件事:
- *   1. 执行细节字段(upstream / authStrategy / headerDelete / headerOverride / modelIdRewrite /
- *      adapter) → 投影后全部消失(安全边界 D3)。
- *   2. 即便输入里残留 supportsFastMode → 也一并剥掉(routing 不再承载任何 Fast 信息)。
- *   3. models[agent] 只投影可执行模型并保持旧 Mobile 结构；可用模型的 Fast 字段照常透传。
- *   4. disabled runtime 在控制端仍保持禁用，不会被共享 registry 重新列为可选。
- *   5. 品牌只以非敏感 logoKind 透传;重命名 preset 仍可识别,upstream 绝不泄漏。
- * 只 mock electron(app)+ logger,与同目录 dispatchSendSafety.test 同范式。
- */
 import { describe, it, expect, vi } from 'vitest';
 import { connectedProvidersForAgent, pickRecommendedAgent, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
 import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
-// The projection never reads persistence; avoid loading Electron through transitive stores.
 vi.mock('electron-store', () => ({ default: class {} }));
 vi.mock('electron', () => ({
   app: {
@@ -28,8 +11,6 @@ vi.mock('electron', () => ({
     getVersion: () => '0.0.0-test',
   },
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
-  // notificationService.ts 顶层 IIFE 在 !isPackaged 时调 nativeImage.createFromPath
-  // (经 scheduler-host 传递性 import 被拉进来),补桩避免 collect 阶段报 mock 未定义
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
 vi.mock('../../logger', () => ({
@@ -52,10 +33,6 @@ const projectForCurrentController = (result: unknown) =>
     modelVisibilityOverrides?: Record<string, boolean>;
   };
 
-// 2026-11-18 (Dash): remote control and the phone listed the pool plus the old connections merged into
-// it, which the computer's own Settings hides. Only the provider switch decides remote use now, and a
-// merged connection follows its pool, so the catalog keeps it behind the pool whatever the switches or
-// models are. Only same-account readers learn which pool it belongs to.
 it.each([
   { pool: false, old: true, sameAccount: true },
   { pool: true, old: true, sameAccount: true },
@@ -89,7 +66,6 @@ describe('schedule binding list projection', () => {
       { ...fields, id: 'unknown-source', source: 'unexpected' },
       { ...fields, id: 'expired', status: 'expired' },
       { ...fields, id: 'unbound', targetSessionId: undefined },
-      // The pre-run command never crosses the tunnel.
       { ...fields, id: 'pr', preRunHook: { command: "node gate.mjs 'https://github.com/o/r/pull/9'" } },
     ];
     const projected = __testing.projectInvokeResultForTunnel(
@@ -116,10 +92,6 @@ describe('schedule binding list projection', () => {
     }
   });
 
-  // Basis: thousands of automations with multi-KB prompts exceed the 4 MiB transport frame ceiling.
-  // Gap: existing tests only exercised `sessionBindings: true`, leaving `summaryOnly: true` unverified.
-  // Minimal failing input: a schedule carrying a >4 MiB prompt + preRunHook requested with `[null, { summaryOnly: true }]`.
-  // Tier: unit (real `projectInvokeResultForTunnel` production entry).
   it('projects compact directory summaries when `{ summaryOnly: true }` is requested, dropping prompts and hooks', () => {
     const full = [
       {
@@ -202,7 +174,6 @@ describe('controller capability metadata', () => {
   });
 });
 
-/** 一个带完整 routing(含执行机密 + 残留 supportsFastMode)+ per-provider models 的被控端 provider。仿 XD 网关。 */
 function xdProviderWithFullRouting() {
   return {
     id: 'xd',
@@ -217,7 +188,7 @@ function xdProviderWithFullRouting() {
         headerOverride: { 'x-secret': 'leak-me' },
         modelIdRewrite: { stripPrefix: 'codex/' },
         adapter: 'someAdapter',
-        supportsFastMode: false, // 残留旧字段,投影应一并剥掉(routing 不再承载 Fast 信息)
+        supportsFastMode: false,
       },
       codex: {
         upstream: `${XD_GATEWAY_BASE_URL}/v1`,
@@ -262,8 +233,6 @@ describe('allowed object-form read stamps', () => {
 });
 
 describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
-  // #9501 unit: the actual tunnel projection must preserve the host-only budget
-  // for Remote Agent selection while remote-control/settings keep the default.
   it('preserves separate context overrides across tunnel serialization', () => {
     const provider = xdProviderWithFullRouting();
     const model = { ...provider.models['claude-code'][0], contextWindow: 200_000, contextWindowOverride: 1_000_000 };
@@ -324,7 +293,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     }));
     const input = { providers: [{ id: 'large', models: { codex: [...enabled, ...hidden] } }] };
     expect(Buffer.byteLength(JSON.stringify(input))).toBeGreaterThan(4 * 1024 * 1024);
-    const output = project(input); // No capability negotiation, same path as an old phone.
+    const output = project(input);
     expect(output.providers[0].models).toEqual({ codex: enabled });
     expect(Buffer.byteLength(JSON.stringify(output))).toBeLessThan(64 * 1024);
     expect(output).not.toHaveProperty('format');
@@ -379,7 +348,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     ]) {
       expect(cc).not.toHaveProperty(secret);
     }
-    // 保留协议证据；执行字段和残留的 supportsFastMode 都被剥掉。
     expect(cc).toEqual({ wireProtocol: 'anthropic-messages' });
   });
 
@@ -463,13 +431,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(models['claude-code'].every((model) => model.availability === undefined)).toBe(true);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：buildByokProvider 产出的组织供应商经隧道投影后，手机 / 远控端只拿到
-  //   可执行模型；上游要求本人申请的锁定模型与 upstreamAccess 都不出被控端，控制端选不到必失败的模型。
-  // - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md（Mobile 展示延后）。
-  // - 现有覆盖缺口：上一条只覆盖 Cindy AI 的 requires_payment 行。
-  // - 最小失败输入：一个带 upstreamAccess 的 BYOK 供应商与一个可用 BYOK 供应商。
-  // - tier：unit（纯投影，进程内）。
   it('不向控制端投影组织供应商里需上游申请的锁定模型', () => {
     const credential = { providerId: 'byok-a', connectionRevision: 1, status: 'ready' as const,
       endpoint: 'https://gateway.example.invalid/v1', apiKey: 'invalid-test-key' };
@@ -576,9 +537,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(providers[0].routing).toEqual({ codex: {} });
   });
 
-  // PR #9941 review, unit: the enterprise artwork set by the host reaches this account's
-  // current controllers only. Other accounts (shared-task / provider-share guests), legacy
-  // controllers and non-organization sources never receive it.
   it('企业专属图标只透传给同账号的当前控制端，且只认企业来源', () => {
     const enterprise = {
       ...xdProviderWithFullRouting(),
@@ -604,8 +562,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(projectFor(false, true)[0]).not.toHaveProperty('logoKind');
   });
 
-  // Unit: the real tunnel projection only exposes the optional v2 directory SVG to the same
-  // account. A foreign controller or a user provider with the same field must get no SVG.
   it('restricts custom artwork to same-account organization suppliers', () => {
     const customIcon = '<svg/>';
     const enterprise = { ...xdProviderWithFullRouting(), id: 'byok-test', source: 'organization', customIcon };
@@ -617,7 +573,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       .toMatchObject({ providers: [expect.not.objectContaining({ customIcon }), expect.not.objectContaining({ customIcon })] });
   });
 
-  // Unit: an uploaded thumbnail belongs to this owner, including for shared GLM models.
   it('projects a user PNG only to the owner with artwork support', () => {
     const customIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
     const view = { providers: [{ id: 'glm', source: 'user', customIcon }] };
@@ -726,8 +681,6 @@ describe('active runtime summary projection', () => {
     ]);
   });
 
-  // Wire contract: only a same-account opted-in Lead receives the optional display
-  // metadata for requested session rows; legacy/scoped summaries remain unchanged.
   it('preserves Worker source metadata only for requested rows in same-account summaries', () => {
     const workerModelIdentity = { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai', modelGroupRouteName: 'Route' };
     const result = { format: 'active-sessions-v2', sessions: rows.map(row => ({ ...row, workerModelIdentity })) };
@@ -812,13 +765,6 @@ describe('schedule sidebar index tunnel cap', () => {
     )).toEqual({ runs: [] });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：projectInvokeResultForTunnel('maker:schedule:list-sidebar-index-runs', result, false, args)。
-  //   仅在显式携带 `{ compact: true }` 时剥离侧栏不消费字段、截断超长 errorMsg 并清空 inflightRunIds；无该选项保持全量快照兼容旧端。
-  // - Bug／规则依据：航班弱网实测单次索引 1.5–2 MiB；protocol-compatibility.md append-only 可选投影契约。
-  // - 现有覆盖缺口：原有用例仅测试 2 MiB 尾部硬截断，未覆盖 `{ compact: true }` 字段投影与旧端无参数直通。
-  // - 最小失败输入：含 workingDir / canSwitchPluginEngine / 4 KiB errorMsg / 已恢复失败的快照分别以 `[{ compact: true }]` 与 `[]` 投影。
-  // - tier：unit（纯函数，<5ms）。
   it('applies opt-in compact projection only when requested while keeping full payload for legacy callers', () => {
     const full = {
       runs: [

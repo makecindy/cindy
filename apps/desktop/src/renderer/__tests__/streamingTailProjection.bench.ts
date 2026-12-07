@@ -1,14 +1,3 @@
-/**
- * Per-flush cost of the chat view's projection pipeline while the live tail
- * streams. The store flushes deltas every 32ms; each flush hands MessageStream a
- * new `messages` array whose last row grew. Plain assistant text already has a
- * fast path; this bench also covers a streaming thinking tail (extended
- * thinking / Codex reasoning), which is the common shape of long agent turns.
- * The last group measures the composer's pinned plan capsule, which receives
- * the same live list on every flush.
- *
- * Run: pnpm --dir apps/desktop exec vitest bench --run src/renderer/__tests__/streamingTailProjection.bench.ts
- */
 import { getLatestMessageTodoState, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import { bench, describe } from 'vitest';
 
@@ -62,7 +51,7 @@ function pipeline(turns: number, tailRole: 'assistant' | 'thinking') {
     );
     return groups(projected.items, true);
   };
-  frame(); // first build is not a streaming flush
+  frame();
   return frame;
 }
 
@@ -75,11 +64,6 @@ for (const turns of [50, 200]) {
   });
 }
 
-/**
- * Same history where each turn plans with Claude Code's Task tools: two
- * TaskCreate calls (session-wide increasing ids) and a TaskUpdate completing
- * the first, each with its result row.
- */
 function planHistory(turns: number): ChatMessage[] {
   const rows: ChatMessage[] = [];
   let nextTaskId = 1;
@@ -106,7 +90,6 @@ function planHistory(turns: number): ChatMessage[] {
   return rows;
 }
 
-/** What PinnedPlanPanel derived on every render before the projection existed. */
 function derivePlanEveryFlush(messages: readonly ChatMessage[]) {
   let boundary = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {

@@ -1,8 +1,3 @@
-/**
- * Integration. Real Desktop proxy, Host HTTP route and Hub adapter. A dropped
- * reply must leave one outbound command, no new journal and an unknown result.
- * Settlement controls use explicit HTTP and reply latches, not wall-clock waits.
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -243,7 +238,6 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const row = { authorId, version: '1.0.0', folderHash: 'a'.repeat(64), installedAt: 1, updatedAt: 1, origin: 'published' as const };
 
-/** Receipt shape emitted by pre-4D-5 Host (no previousVisibility or dispatch timestamp). */
 function oldVisibilityReceipt(f: Fixture, { ownerId = authorId, suffix = 'legacy' } = {}) {
   const dir = path.join(f.work, 'publish-' + suffix);
   fs.mkdirSync(dir, { recursive: true });

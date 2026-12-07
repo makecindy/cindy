@@ -1,13 +1,3 @@
-/**
- * 测试价值：
- * - 生产入口与可观察结果：createHostQuietRunArchive().deleteUnusedIfUntouched（Host 侧清理未派发的
- *   每轮新建空会话），验证事务写 `unusedOnly: true`、发布 deleted 事件与释放 worktree/runtime，
- *   以及 profileHold 期间零写入与 PRECONDITION_FAILED 静默保留。
- * - 规则依据：archive-pauses-automations.md & architecture-invariants.md §5（Desktop 与 Host 共用主体双端对齐）。
- * - 现有覆盖缺口：Host 此前无 scheduler-quiet-archive 单元测试。
- * - 最小失败输入：profileHold 置位或 `unusedOnly` 竞态抛出 PRECONDITION_FAILED。
- * - tier：unit（内存 DB 替身，无文件 I/O 或子进程）。
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 

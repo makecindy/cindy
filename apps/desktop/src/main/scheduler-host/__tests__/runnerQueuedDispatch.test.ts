@@ -1,22 +1,4 @@
 import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
-/**
- * 心跳撞忙排队派发(fireHeartbeatViaQueue)单测。
- *
- * 背景(2026-07-14 实踩,会话 0686cfa0):心跳 fire 撞上绑定会话正忙时,旧路径
- * 要么盲发(遇 maker-core isTurnRunning 误报空闲会把 prompt 注入运行中的 turn),
- * 要么只静默顺延。新路径把 prompt 作为排队消息入 coordinator 队列(UI 可见、
- * 可删除),drain 派发(onAccepted)后沿用既有 run 结果捕获/通知链路。
- *
- * 覆盖:
- *  - 撞忙 → enqueuePrompt(text 带 firedAt 上下文和静默协议后缀 /
- *    persistedContent 是原始 prompt / origin=scheduler),不直发 session.send、
- *    不自行 createMessage
- *  - accepted → 等 turn done → success run 带 resultText
- *  - 同 schedule 已有排队项 → 顺延(deferred),不重复入队
- *  - 排队项被丢弃(用户删除)→ run 以含 aborted 的错误收尾
- *  - pause/delete abort → removeQueuedPrompt 撤项
- *  - 会话空闲也走 coordinator，和普通聊天共享恢复生命周期
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
@@ -71,7 +53,6 @@ const sharedProduction = vi.hoisted(() => ({
   backfill: undefined as typeof import('../runners/_shared').backfillSessionMeta | undefined,
 }));
 
-// 只有声明了 preRunHook 的用例会走到这里；其它用例不调用。
 vi.mock('../pre-run-hook', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../pre-run-hook')>()),
   executePreRunHook: mocks.executePreRunHook,
@@ -278,8 +259,6 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     cancelPendingSend,
     vendorOptions,
     emit(event: AgentEvent) {
-      // 生产 Session 会给当前 schedule turn 的每个事件补 turnOrigin；fake 默认
-      // 复刻该边界，个别归属测试可在 event 上显式覆盖为 user / 其它 run。
       const emitted = { turnOrigin: SCHEDULER_TURN_ORIGIN, ...event };
       for (const listener of [...listeners]) listener(emitted);
     },
@@ -356,14 +335,9 @@ interface QueueHarness {
   enqueueCalls: Array<Parameters<SchedulerQueueDeps['enqueuePrompt']>[0]>;
   removeCalls: Array<{ sessionId: string; clientId: string }>;
   cancelAutoResumeCalls: Array<{ sessionId: string; runId: string }>;
-  /** 模拟 drain 派发:触发最近一次入队项的 onAccepted。取消异常按生产 coordinator 的
-   * 回滚分支吞掉(见 acceptedCallbackRunner),让用例继续观察 run 结局。 */
   accept(permissions?: { permissionMode?: string; planMode?: boolean }): Promise<void>;
-  /** 同上但不吞 AcceptedCallbackDispatchCancelled,供取消语义的回归用例断言。 */
   acceptRaw(permissions?: { permissionMode?: string; planMode?: boolean }): Promise<void>;
-  /** 模拟排队项被丢弃(用户删除 / abort 撤项)。 */
   discard(): void;
-  /** 模拟普通自动续跑最终仍失败。 */
   failAutoResume(error?: string): void;
   startQuotaWait(): void;
   resumeQuotaWait(): boolean;
@@ -372,22 +346,12 @@ interface QueueHarness {
 function createQueueHarness(opts: {
   busy: boolean;
   hasQueued?: boolean;
-  /** enqueuePrompt 返回 duplicate(权威去重命中,如恢复快照后发现同任务项)。 */
   enqueueDuplicate?: boolean;
-  /** enqueuePrompt 返回 retry(崩溃恢复快照未成功读回,去重做不了)。 */
   enqueueRetry?: boolean;
-  /** remove 时是否触发 onDiscarded(默认 true;false 模拟项已转 recovery 的 no-op)。 */
   removeTriggersDiscard?: boolean;
-  /** isPromptTracked 的返回(默认 true)。 */
   tracked?: () => boolean;
-  /**
-   * true = coordinator 在 enqueuePrompt **resolve 之前**就 drain 并调用 onAccepted。
-   * 复刻「目标会话在入队前的 await 期间恰好空闲」这条既有注释明确允许的顺序。
-   */
   acceptBeforeEnqueueResolves?: boolean;
-  /** runner 收到 terminal error 时，普通自动续跑是否已接管。 */
   autoResumePending?: () => boolean;
-  /** shared reconnect replacement is in flight for this scheduler item. */
   sharedReconnectPending?: () => boolean;
 }): QueueHarness {
   const enqueueCalls: QueueHarness['enqueueCalls'] = [];
@@ -415,8 +379,6 @@ function createQueueHarness(opts: {
       }),
       removeQueuedPrompt: (sessionId, clientId) => {
         removeCalls.push({ sessionId, clientId });
-        // 与真实 coordinator.remove 对齐:pending 项被移除触发 onDiscarded;
-        // 项已转 activeTurn/recovery 时 remove 是 no-op(removeTriggersDiscard=false)。
         if (opts.removeTriggersDiscard !== false) {
           enqueueCalls.at(-1)?.onDiscarded?.();
         }
@@ -466,13 +428,9 @@ function createRunnerHarness(
       efforts?: readonly string[];
       defaultEffort?: string | null;
     }>;
-    /** 绑定会话 meta 里的 effort(= 排队路径的 baseline.effort);默认 undefined。 */
     metaEffort?: string;
-    /** 绑定会话 meta 里的 Fast 状态(= Pi bridge 派发前应同步的值)。 */
     metaFastMode?: boolean;
-    /** 绑定会话 meta 里的 model；默认沿用 Claude fixture。 */
     metaModel?: string;
-    /** 停用轴裁决桩(缺省 = 不裁决,与生产未接线时一致)。 */
     checkModelRoute?: MakerScheduleRunnerDeps['checkModelRoute'];
     acquirePendingAgentSwitch?: MakerScheduleRunnerDeps['acquirePendingAgentSwitch'];
     prepareModelPreferences?: MakerScheduleRunnerDeps['prepareModelPreferences'];
@@ -506,7 +464,6 @@ function createRunnerHarness(
       makerListeners.add(listener);
       return () => makerListeners.delete(listener);
     }),
-    // issue #456:排队派发路径也按所选模型 efforts reconcile effort;测试经 availableModels 注入能力。
     getCapabilities: vi.fn((_agent: string) => ({ availableModels: opts.availableModels ?? [] })),
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
@@ -599,7 +556,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 
-  // Unit: a terminal agent event alone used to mark the automation successful even when delivery failed.
   it.each(['refusal', 'silent-completion', 'silent-run', 'prepare-error', 'desktop'] as const)(
     'settles the queued model turn separately from Feishu delivery: %s', async mode => {
     const delivery = await import('../feishuDelivery.js');
@@ -670,12 +626,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally { beginCindy.mockRestore(); beginFeishu.mockRestore(); match.mockRestore(); }
   });
 
-  // #10802 / unit: before accept there is no Session event listener. The
-  // scheduler must settle from the queued failure callback, not its later poll.
-  // Only the real typed snapshot deadline is handed to #10834's backoff recovery;
-  // its resend and exhaustion are covered by the persisted-recovery tests below.
-  // #10161 / unit: with recovery disabled, the same stalled journal receipt
-  // must reach the run's failure details as an unsent message.
   it.each(['deadline', 'deadline-without-recovery', 'permission', 'stop', 'clear', 'pause', 'delete', 'unknown-send'] as const)(
     'settles pre-accept snapshot preparation through the real queue: %s', async (outcome) => {
     vi.useFakeTimers();
@@ -697,7 +647,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     });
     const vendorSend = vi.fn();
     const persisted = vi.fn();
-    // Mirrors the production hook: only the local preparation reason is eligible.
     const takeOver = vi.fn(() => ({ sessionTotal: 1, attempt: 1, maxAttempts: 3 }));
     const coordinator = new AgentInputCoordinator({
       sendToAgent: async (_sid, _message, _opts, sendOpts) => {
@@ -738,7 +687,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     });
     const { runner } = createRunnerHarness(h.session, queue);
     const fire = runner.fire(heartbeatSchedule(), ctx);
-    // Observe the thrown result consumed by the engine to persist this same run.
     const settled = fire.then(result => ({ result, error: undefined }), error => ({ result: undefined, error }));
     try {
       await vi.advanceTimersByTimeAsync(0);
@@ -749,7 +697,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(recordTurnAttempt).toHaveBeenCalledOnce();
       if (outcome === 'deadline') {
-        // The same run waits for the backoff resend; nothing reached the vendor.
         expect(takeOver).toHaveBeenCalledOnce();
         expect(coordinator.isAutoResumePending(SESSION_ID)).toBe(true);
         expect(vendorSend).not.toHaveBeenCalled();
@@ -759,7 +706,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(coordinator.isAutoResumePending(SESSION_ID)).toBe(false);
       expect(takeOver).not.toHaveBeenCalled();
       if (outcome === 'unknown-send') h.emit({ type: 'error', data: { message: 'Snapshot operation deadline exceeded' }, source: 'claude-code' });
-      // Existing liveness fallback also settles a session cleared by the user.
       await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
       const result = await settled;
       expect(vendorSend).toHaveBeenCalledTimes(outcome === 'unknown-send' ? 1 : 0);
@@ -780,9 +726,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
-  // #10802 / #10658 merge regression, unit: runner.fire must keep either error
-  // source, prefer the explicit recovery cause, and redact the final run history.
-  // Existing tests covered each source separately, without fallback redaction.
   it.each(['callback', 'terminal', 'both'] as const)('preserves the quota cause from %s when recovery fails', async (source) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, autoResumePending: () => true });
@@ -805,8 +748,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(h.listenerCount()).toBe(0);
   });
 
-  // #10803 / unit: unlike the synthetic queue below, this crosses persistence,
-  // the failing hook, the real recovery timer, callback transfer and runner gates.
   function persistedFailureRun(options: { enabled?: boolean; progress?: boolean; replacementFails?: boolean } = {}) {
     const session = createSessionHarness(async () => ({ accepted: true }));
     const accepted = createQueuedAcceptedCallbacks();
@@ -842,7 +783,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         } catch (error) { await accepted.rollback(id, clientId); throw error; }
       },
       beforeDispatchUserTurn: async () => {
-        // Production budgets throw the typed error; plain text never authorizes recovery.
         if (++attempts === 1) throw new SnapshotOperationDeadlineError();
         if (options.replacementFails) throw new Error('[MODEL_SELECTION_UNAVAILABLE] Replacement unavailable');
       },
@@ -963,11 +903,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  // Review P1 / unit: the real IPC Continue input starts with planMode=false.
-  // Connect that handler and coordinator to the real runner so the accepted
-  // permission gate, rather than a mocked enqueue, decides vendor dispatch.
-  // #10802 merge regression: manual Continue bypasses enqueuePrompt, but a
-  // persisted snapshot failure must still settle its original run immediately.
   it.each([false, true, 'snapshot-failed'] as const)('continues a saved plan-mode task through the input handler and real runner (busy=%s)', async (mode) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const planState = { enabled: true, generation: 0 };
@@ -1039,8 +974,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
-  // Review P1: a resumed old run must serialize with the same schedule's
-  // ordinary runner; cancellation while queued must never create a turn.
   it.each(['release', 'cancel'] as const)('shares the schedule lock for manual continuation: %s', async (action) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
@@ -1082,8 +1015,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
-  // App-exit regression / unit: a passed precheck may become idle after partial
-  // effects. Recovery must continue the saved conversation and keep its run id.
   it('resumes the original task without replaying its initial prompt or precheck', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
@@ -1104,8 +1035,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
   });
 
-  // PR #7104 / unit: retrying an old message must still yield to the human,
-  // even though its persisted send-time sorting key no longer advances.
   it('defers a heartbeat after recent human recovery instead of enqueueing it', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
@@ -1135,9 +1064,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('defer fire (user-active)'));
   });
 
-  // #7044 / unit: the backing schedule is manual, but its caller (deferToCaller) owns its
-  // retries. Unlike existing queue-busy cases, a recent user turn must yield
-  // after a passed precheck without queuing a prompt or starting the model.
   it('defers a routine with a passed precheck while its canonical user turn is active', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
@@ -1159,9 +1085,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 
-  // 2026-10-23 regression, unit tier: a follow-owner run queued behind an
-  // override must refresh its route at dispatch, not keep the enqueue-time
-  // automation model. Earlier queue cases had no deferred owner preference.
   it('uses the restored owner route when a queued run follows the task model', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
@@ -1190,8 +1113,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(1);
   });
 
-  // #9642 / PR #11375 P1, unit: effort/Fast-only overrides still inherit the
-  // owner's route after preparation lands a pending choice, not its queue snapshot.
   it.each([
     { effort: 'high' as const },
     { fastMode: false },
@@ -1228,8 +1149,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(opts.prepareModelPreferences).toHaveBeenCalledOnce();
   });
 
-  // #9642 / unit: queued preparation precedes the send transaction's route apply.
-  // Direct-send Busy coverage did not exercise this dispatchGate consumer.
   it.each([
     { name: 'recurring', overrides: {}, deferToCaller: false, deferred: true },
     { name: 'manual', overrides: { manual: true }, deferToCaller: false, deferred: false },
@@ -1262,10 +1181,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(h.listenerCount()).toBe(0);
   });
 
-  // Standard regression for PR #11549: exercise fire and the real dispatch callbacks.
-  // The direct-send fixture bypassed both queue admission points for a fresh ACP task.
-  // #15587: an admitted explicit model may be missing from a fresh session.
-  // Assert the run's failure reason and lack of dispatch through runner.fire (unit).
   it.each(['enabled', 'disabled', 'model not applied'] as const)('checks a fresh ACP run before dispatch (%s)', async (scenario) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: scenario === 'model not applied' ? undefined : 'plugin-model' });
@@ -1299,11 +1214,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
   });
 
-  // User report 2026-11-25: the GitHub plugin's PR follow-up (bindToCurrentSession, no model)
-  // failed every round on an Antigravity task with PLUGIN_ENGINE_UNSUPPORTED. Through runner.fire
-  // and the real dispatch callbacks, the run must become a queued message in that task on its own
-  // engine and model, idle or busy. Minimal input: target row agent_kind='acp', schedule saved with
-  // agentKind='claude-code' as the plugin skill writes it. Unit tier.
   it.each([false, true])('runs a linked plugin-engine task as a queued message on its own model (busy=%s)', async (busy) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
@@ -1328,16 +1238,12 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(maker.createSession).not.toHaveBeenCalled();
     expect(h.session.setModel).not.toHaveBeenCalled();
     expect(prepareModelPreferences).toHaveBeenCalledWith(SESSION_ID, false);
-    // Admitted on the task's own route before queueing and again at dispatch.
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
     expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({
       providerId: 'acp-plugin:test:engine', model: 'plugin-model',
     }));
   });
 
-  // Review on #12734: each run is a new paid turn, so an engine or model the user turned off while
-  // the run was queued must stop it before dispatch, without changing the task's model, and the
-  // failure must reach the user's configured notifications.
   it.each(['before queueing', 'while queued'] as const)('fails a linked plugin-engine run whose engine was turned off %s', async (when) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
@@ -1357,15 +1263,12 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
     expect(await outcome).toMatchObject({ error: { message: expect.stringContaining('model turned off') } });
     expect(queue.enqueueCalls).toHaveLength(when === 'before queueing' ? 0 : 1);
-    // Review on #12734: the engine's ordinary failure path does not notify, so the runner must.
     expect(notifier.notify).toHaveBeenCalledOnce();
     expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: expect.stringContaining('model turned off') });
     expect(ctx.onTurnActive).not.toHaveBeenCalled();
     expect(h.session.setModel).not.toHaveBeenCalled();
   });
 
-  // Same entry: a legacy model-only choice (without modelAgentKind) cannot guess a harness on a
-  // plugin-engine task and still fails visibly before anything is queued.
   it('refuses a linked plugin-engine task when the automation has a legacy model-only override', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
@@ -1379,10 +1282,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed' });
   });
 
-  // 2026-11-26 (方案 B + Greptile P1): a bound automation with explicit modelAgentKind='acp'
-  // closes the previous live session during performSessionAgentSwitch and leaves the target plugin
-  // to lazy-start at send time. onPreparing must verify the persisted route while live is absent,
-  // then onAccepted verifies the newly started live plugin session before vendor dispatch. Unit tier.
   it.each(['builtin-to-plugin', 'plugin-to-plugin'] as const)(
     'dispatches a bound plugin-engine switch when %s closes the old live session before lazy-create',
     async (transition) => {
@@ -1415,7 +1314,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
             fastMode: false,
             agentDeviceId: null,
           });
-          // Simulate performSessionAgentSwitch closing the old session and deferring plugin startup to send.
           liveSession = undefined;
           currentKind = 'acp';
           currentProviderId = 'acp-plugin:agy:agy';
@@ -1440,9 +1338,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const outcome = fire.then(result => ({ result }), error => ({ error }));
       await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
       const req = enqueueLast(queue);
-      // onPreparing runs BEFORE sendTransaction lazy-creates the plugin session (liveSession is still undefined).
       await req.onPreparing?.();
-      // Simulate sendTransaction lazy-creating the plugin session from DB before onAccepted.
       Object.assign(h.session, { agentKind: 'acp', model: 'gemini-4' });
       liveSession = h.session;
       await req.onAccepted({ permissionMode: 'ask', planMode: false });
@@ -1454,8 +1350,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  // Discriminating test: if the persisted route changes while the plugin session is closed before
-  // onPreparing, preparation must still fail closed before lazy-create. Unit tier.
   it.each(['engine', 'provider', 'model'] as const)(
     'rejects a lazy-started plugin-engine switch in onPreparing when the persisted %s changed',
     async (drift) => {
@@ -1505,8 +1399,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  // Symmetric path: a follow-task queued run on a session temporarily running on 'acp' must still
-  // invoke prepareModelPreferences(sessionId, false) in onPreparing so the saved baseline restores.
   it('restores saved model preferences in onPreparing for a follow-task run queued while on acp', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'gemini-4' });
@@ -1550,8 +1442,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(await fire).toMatchObject({ sessionId: SESSION_ID });
   });
 
-  // 2026-11-26: follow-task queued runs on a remote plugin-engine task admit against that computer's
-  // catalog before enqueue and again onAccepted, and fail closed if the task moved to another computer.
   it('queues and dispatches a follow-task run on a remote plugin-engine task and rejects device drift', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'gemini-3-pro', agentDeviceId: 'studio' });
@@ -1594,7 +1484,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       agentDeviceId: 'studio',
     }));
 
-    // Device drift while queued must fail closed before vendor dispatch.
     const queue2 = createQueueHarness({ busy: true });
     const { runner: runner2 } = createRunnerHarness(h.session, queue2.deps, { admitPluginEngine });
     const drifted = runner2.fire(heartbeatSchedule({ model: undefined, modelAgentKind: undefined }), createFireContext())
@@ -1605,8 +1494,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(String(await drifted)).toContain('Scheduled model route changed');
   });
 
-  // 2026-11-26: a bound automation switching an ordinary task onto a remote plugin engine passes
-  // modelAgentDeviceId through selection, onPreparing, onAccepted, and admission.
   it('dispatches a bound switch onto a remote plugin engine with its agentDeviceId intact', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     let currentKind: 'codex' | 'acp' = 'codex';
@@ -1670,10 +1557,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(admitPluginEngine).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'studio' }));
   });
 
-  // 2026-11-26 (#13003 / PR #13254): a PR follow-up bound to a scheduler-created
-  // plugin-engine task (source='scheduler', agent_kind='acp') must run both when
-  // following the task's own model and when overriding to an explicit built-in or
-  // plugin model, while persistentSession=true targeting an ACP task stays refused.
   it('runs a bound follow-up on a scheduler-created plugin-engine task and refuses persistentSession', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     let currentKind: 'acp' | 'codex' = 'acp';
@@ -1710,7 +1593,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       effort: 'high',
     }) as never);
 
-    // 1. Follow-task run on source='scheduler' ACP task succeeds.
     const followTask = runner.fire(
       heartbeatSchedule({ model: undefined, modelAgentKind: undefined }),
       createFireContext(),
@@ -1721,7 +1603,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     h.emit({ type: 'done', data: {} });
     expect(await followTask).toMatchObject({ sessionId: SESSION_ID });
 
-    // 2. Persistent schedule targeting an ACP task runs on the same plugin engine via queue.
     const persistentTask = runner.fire(
       heartbeatSchedule({ persistentSession: true, model: undefined, modelAgentKind: undefined }),
       createFireContext(),
@@ -1733,7 +1614,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(await persistentTask).toMatchObject({ sessionId: SESSION_ID });
     expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
 
-    // 3. Explicit built-in override on source='scheduler' ACP task switches and dispatches.
     const overrideQueue = createQueueHarness({ busy: false });
     const acquireOverrideSwitch = vi.fn(async (
       _id: string,
@@ -1854,8 +1734,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         fastMode: false,
       }),
     );
-    // A fresh handle was already created on this route. The store and queue
-    // baseline must agree before acceptance checks for credential changes.
     expect(mocks.setSessionProvider).toHaveBeenLastCalledWith(SESSION_ID, 'selected');
     expect(mocks.setSessionProvider.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(queue.deps.enqueuePrompt).mock.invocationCallOrder[0],
@@ -1875,10 +1753,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(schedule).toEqual(saved);
   });
 
-  // Unit regression (2026-11-16): fire -> host bootstrap -> both queue callbacks.
-  // Existing group tests only exercised direct sends; a fresh local group picking
-  // a remote member failed before dispatch. Assert the run outcome and stored
-  // source, including different member provider IDs, without changing preferences.
   describe('fresh provider-group startup receipt', () => {
     function setup(groupDeviceId: string | null, memberDeviceId: string | null, memberProviderId: string,
       agentKind: 'codex' | 'pi' = 'codex', unexpectedStartupDevice?: string) {
@@ -1891,8 +1765,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         assertCurrent();
         expect(options.agentDeviceId ?? null).toBe(groupDeviceId);
         expect(options.providerId).toBe('group-source');
-        // The trusted startup funnel returns the final route, after allocation
-        // and any startup failover, through its caller-owned options.
         options.agentDeviceId = memberDeviceId ?? undefined;
         options.providerId = memberProviderId;
         Object.assign(h.session, { agentDeviceId: unexpectedStartupDevice ?? memberDeviceId });
@@ -2032,7 +1904,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(schedule).toEqual(saved);
   });
 
-  // Exercise the real fire and both queue boundaries after releasing a bound model lease.
   it.each([
     { boundary: 'preparing', recurring: true, manual: false },
     { boundary: 'accepted', recurring: true, manual: false },
@@ -2083,8 +1954,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(latestNotifiedRun(notifier).status).toBe('success');
   });
 
-  // Reproduce a local Codex thread relink between enqueue and lazy startup.
-  // The queue prepares before the send transaction recreates the missing handle.
   it.each(['same route', 'changed saved provider', 'changed replacement model', 'SSH replacement'] as const)(
     'dispatches the queued Codex turn after a relink only on its selected route: %s', async (scenario) => {
       const selection = { agentKind: 'codex' as const, model: 'selected-model',
@@ -2130,9 +1999,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  // Review regression (integration): the previous matrix only kept the same live
-  // location. An identical provider/model on another device must never receive
-  // this run. Exercise both preparation and accepted-before-vendor boundaries.
   it.each([
     { agentKind: 'pi' as const, boundary: 'preparing', nextDevice: 'shared:other' },
     { agentKind: 'codex' as const, boundary: 'preparing', nextDevice: null },
@@ -2163,8 +2029,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       await expect(request.onAccepted({ permissionMode: 'ask', planMode: false }))
         .rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
     } else await queue.accept();
-    // Let an incorrectly accepted send finish so the assertion reports success
-    // vs failure instead of merely timing out on the pre-fix implementation.
     changed.emit({ type: 'done', data: {}, source: agentKind });
     expect(await result).toBeInstanceOf(Error);
     expect(String(await result)).toContain('Scheduled model route changed');
@@ -2325,8 +2189,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
       const firePromise = runner.fire(heartbeatSchedule({ source }), createFireContext());
 
-      // 入队参数:发送正文带 firedAt 上下文与静默协议后缀,落库/展示用原始
-      // prompt，不隐藏普通任务的自动指令，origin=scheduler。
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
       const req = queue.enqueueCalls[0]!;
       expect(req.sessionId).toBe(SESSION_ID);
@@ -2353,22 +2215,17 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         scheduleName: 'PR #971 心跳',
         runId: 'run-q1',
       });
-      // 不直发、不自行落库(coordinator drain 负责)。
       expect(harness.send).not.toHaveBeenCalled();
       expect(mocks.createMessage).not.toHaveBeenCalled();
-      // 排队等待仍属于当前 Desktop turn，不能被未来的 scheduler turn
-      // 提前标成 headless，否则当前 turn 的插件设置卡会被错误抑制。
       expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(false);
       expect(isUnattendedTurn(SESSION_ID)).toBe(false);
 
-      // drain 派发 → runner 挂 turn 监听 → done 收尾。
       await queue.accept();
       expect(harness.setVendorOptions).toHaveBeenCalledWith({
         [SCHEDULER_RUN_ID_VENDOR_OPTION]: 'run-q1',
       });
       await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
       expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(true);
-      // 无人值守标记与 headless 同时生效：本轮的任何提问都按系统收口处理。
       expect(isUnattendedTurn(SESSION_ID)).toBe(true);
       harness.emit({
         type: 'text',
@@ -2380,7 +2237,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const result = await firePromise;
       expect(result.sessionId).toBe(SESSION_ID);
       expect(result.resultText).toBe('heartbeat summary');
-      // listener 已摘干净,不泄漏。
       expect(harness.listenerCount()).toBe(0);
       expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(false);
       expect(isUnattendedTurn(SESSION_ID)).toBe(false);
@@ -2388,7 +2244,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         [SCHEDULER_RUN_ID_VENDOR_OPTION]: undefined,
       });
       expect(harness.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBeUndefined();
-      // 收尾通知照常(未静默场景)。
       expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
     },
   );
@@ -2402,7 +2257,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
     await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
-    // 这轮在 plan 模式下被自动拒绝了一次计划审批。
     noteUnattendedPlanReviewDeclined(SESSION_ID);
     harness.emit({
       type: 'text',
@@ -2437,7 +2291,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
     expect(isUnattendedTurn(SESSION_ID)).toBe(true);
 
-    // First async question unsilences the run; a second question in the same turn is a no-op.
     noteUnattendedAsyncQuestionOpened(SESSION_ID);
     noteUnattendedAsyncQuestionOpened(SESSION_ID);
     expect(notifyRun).toHaveBeenCalledTimes(1);
@@ -2469,10 +2322,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
     expect(isUnattendedTurn(SESSION_ID)).toBe(true);
 
-    // turn 结束(done)后会话立刻可接用户下一条消息,而 run 还在等通知落地。
     harness.emit({ type: 'done', data: {}, source: 'claude-code' });
     await vi.waitFor(() => expect(isUnattendedTurn(SESSION_ID)).toBe(false));
-    // ghost-setup 标记仍按 fire 生命周期存在,两者互不影响。
     expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(true);
 
     releaseNotify();
@@ -2547,8 +2398,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         runId: 'other-run',
       },
     });
-    // Session 在上一 turn 终态后会清 origin；此时 standalone 用户/compact 事件
-    // 不能被仍在等待的 schedule waiter 误收。
     harness.emit({
       type: 'text',
       data: { text: 'originless standalone output', isFinal: true },
@@ -2588,11 +2437,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       data: { message: 'Selected model is at capacity.', isTerminal: true },
       source: 'claude-code',
     });
-    // 同一失败 turn 的配对 done 不能把 schedule run 提前收成成功。
     harness.emit({ type: 'done', data: {}, source: 'claude-code' });
     await Promise.resolve();
     expect(harness.listenerCount()).toBe(1);
-    // autoResume 尚未结束时，权威 run context 必须继续留在 session 上。
     expect(harness.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBe('run-q1');
 
     autoResumePending = false;
@@ -2637,9 +2484,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(replacement.listenerCount()).toBe(0);
   });
 
-  // Unit regression: runner.fire + the registered terminal handler. The old
-  // reconnect test never exercised a usage-limit from a still-live direct run.
-  // Minimal input: one accepted Schedule turn, terminal quota error, usable group.
   it.each([
     { outcome: 'switch', target: 'bound-busy' },
     { outcome: 'switch', target: 'bound-idle' },
@@ -2708,8 +2552,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     releaseGroup();
     await vi.waitFor(() => expect(onTurnError.mock.settledResults[0]?.type).toBe('fulfilled'));
     if (budgetLimit) {
-      // The registered callback must consume the real shared guard: progress
-      // resets consecutive failures, but cannot reset the human episode cap.
       for (let attempt = 2; attempt <= budgetLimit + 1; attempt += 1) {
         if (outcome === 'episode-budget') guard.noteProgress(SESSION_ID);
         handler(SESSION_ID, signals, item, attempt);
@@ -2738,8 +2580,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(waiting).toBe(1);
   });
 
-  // Unit, PR #12569: an old group/reset lookup must not fail a later run on
-  // the same session. Single-run quota tests could not expose this ownership race.
   it.each(['late-group', 'same-token', 'abandoned', 'late-reset'] as const)(
     'fences a scheduled quota fallback to its original run: %s', async mode => {
     const gate = () => {
@@ -2803,7 +2643,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       oldGroup.release();
       await vi.waitFor(() => expect(waitForReset).toHaveBeenCalledOnce());
     }
-    pending.delete(SESSION_ID); // Original run cancelled/taken over while its lookup was in flight.
+    pending.delete(SESSION_ID);
     const { runner } = createRunnerHarness(session.session, queue.deps);
     const fire = runner.fire(heartbeatSchedule(), createFireContext());
     const settled = fire.then(result => result.resultText, () => 'failed');
@@ -2829,7 +2669,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     newGroup.release();
     await onTurnError.mock.results[1]!.value;
     expect(waitB).toHaveBeenCalledOnce();
-    expect(current?.usageLimitToken).toBe(tokenB + 1); // The owning entry still accepts its rearmed token.
+    expect(current?.usageLimitToken).toBe(tokenB + 1);
     pending.delete(SESSION_ID);
     session.emit({ type: 'text', source: 'codex', data: { text: 'new run result', isFinal: true } });
     session.emit({ type: 'done', source: 'codex', data: {} });
@@ -2851,8 +2691,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  // Quota waits may last days: use the engine's existing queue-wait contract,
-  // which releases capacity and excludes the run from the no-progress watchdog.
   it.each(['resume', 'cancel', 'no-slot'] as const)('settles a scheduled quota wait on %s', async (outcome) => {
     let pending = true;
     const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -2880,7 +2718,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       ctx.endQueueWait.mockReturnValue(false);
       expect(queue.resumeQuotaWait()).toBe(false);
       expect(ctx.endQueueWait).toHaveBeenCalledExactlyOnceWith(true);
-      // The same run remains queued until capacity is actually available.
       ctx.endQueueWait.mockReturnValue(true);
       expect(queue.resumeQuotaWait()).toBe(true);
       pending = false;
@@ -2933,8 +2770,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(original.statusListenerCount()).toBe(0);
       expect(makerListenerCount()).toBe(1);
 
-      // 真实 auto-resume 的最短退避远大于配对 done 窗口；替代 Session 由 Maker
-      // 用同一业务 id lazy rebuild，runner 只跟随既有生命周期。
       await vi.advanceTimersByTimeAsync(251);
       replaceLiveSession(replacement.session);
       expect(replacement.listenerCount()).toBe(1);
@@ -3020,15 +2855,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       });
       await Promise.resolve();
 
-      // 配对 done 晚于优化窗口到达时，仍应以 run claim 为准，不得提前 finish。
       await vi.advanceTimersByTimeAsync(251);
       harness.emit({ type: 'done', data: {}, source: 'claude-code' });
       expect(harness.listenerCount()).toBe(1);
 
-      // 生产路径在恢复 turn 的 pre-vendor 边界清除旧 claim。
       autoResumePending = false;
-      // terminal error 后 Session 已清 origin；旧 attempt 的配对 done 即使迟到到
-      // pre-vendor 窗口，也不能被当成新续跑的完成事件。
       harness.emit({
         type: 'done',
         data: {},
@@ -3052,8 +2883,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
-  // #10658: exercise fire -> accepted queue -> production waiter and its failure
-  // notification. Existing recovery tests checked only the generic prefix.
   it.each([false, true])('retains provider failure details with auto-resume pending=%s', async (pending) => {
     const detail = 'API Error: Request rejected (429) · [1308][已达到 5 小时的使用上限。您的限额将在 2026-11-06 18:54:03 重置。]';
     const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -3088,7 +2917,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       replacement.emit({ type: 'error', source: 'claude-code', data: { message: 'retry overloaded 503', isTerminal: true } });
       await Promise.resolve();
     }
-    // Detached instances and other turns must not replace this run's detail.
     original.emit({ type: 'error', source: 'claude-code', data: { message: 'stale instance', isTerminal: true } });
     for (const turnOrigin of [undefined, { kind: 'user' } as const, { ...SCHEDULER_TURN_ORIGIN, runId: 'other-run' }]) {
       replacement.emit({ type: 'error', source: 'claude-code', turnOrigin, data: { message: 'unrelated error', isTerminal: true } });
@@ -3158,7 +2986,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     });
     await Promise.resolve();
 
-    // 退避中没有活动 vendor turn；abort 必须直接撤销接管并结束 waiter。
     ctx.abortController.abort();
 
     await expect(firePromise).rejects.toThrow(/abort/i);
@@ -3224,8 +3051,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await Promise.resolve();
     expect(harness.listenerCount()).toBe(1);
 
-    // Production clears the previous claim at the resumed turn's pre-vendor
-    // boundary. A synchronous deterministic error does not create a new claim.
     autoResumePending = false;
     harness.emit({
       type: 'error',
@@ -3265,7 +3090,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
   });
 
-  // A host deferral can also arrive during the final route check, after preparation.
   it('cancels queued acceptance when the final route check requests deferral', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'pi', model: 'bound-model' });
@@ -3290,7 +3114,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     try {
       await expect(queue.acceptRaw()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
     } finally {
-      // Let the negative case settle, too, so its runner cannot leak across tests.
       h.emit({ type: 'done', data: {}, source: 'pi' });
     }
     expect(await outcome).toBe(deferred);
@@ -3309,8 +3132,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
 
-    // provider-thread-relink closes the old instance before the replacement
-    // is visible to the scheduler. The replacement is ready by acceptance.
     vi.mocked(maker.getSession).mockReturnValueOnce(undefined);
     await queue.accept();
     h.emit({ type: 'done', data: {}, source: 'codex' });
@@ -3417,7 +3238,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await expect(firePromise).rejects.toThrow(
       'set_model rejected',
     );
-    // Preparation failed before a send reservation existed; do not abort another turn.
     expect(harness.session.abort).not.toHaveBeenCalled();
     expect(harness.send).not.toHaveBeenCalled();
     expect(mocks.setSessionProvider).not.toHaveBeenCalled();
@@ -3645,24 +3465,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(queue.enqueueCalls).toHaveLength(0);
   });
 
-  // #12544 / unit: 一次性自动触发绑定忙碌的本机会话并显式指定模型时,旧实现十几毫秒
-  // 就记 SESSION_RUNNING 失败、把 schedule 标成 expired —— 提示词从未派发,用户也补跑
-  // 不了。修复:本轮保留,走现有排队窗口(30 分钟);会话空闲后由排队派发在取得发送锁
-  // 时应用本轮的来源/模型/强度,恰好投递一次。
-  //
-  // - 生产入口与可观察结果:MakerScheduleRunner.fire(一次性 heartbeat)—— 运行历史里
-  //   这一轮不是 failed,而是会话空闲后照常送达(会话里出现这条提示词)。
-  // - Bug 依据:#12544(一次性自动化 + 显式模型 + 目标会话在跑 turn)。
-  // - 现有覆盖缺口:runnerDefer.test.ts 覆盖「能顺延」与「send 阶段抛 SESSION_RUNNING」;
-  //   「入队前的撞忙预检 + 不能顺延」这条分支没有用例(上面那条只钉了 recurring 的顺延)。
-  // - 最小失败输入:recurring:false + modelAgentKind/model 齐全 + 会话正忙。
-  // - tier:unit(内存 host + 假 session + 假队列);等待用假时钟推进,不真实睡。
   it('一次性触发撞上忙碌会话:保留本轮进排队窗口,空闲后按本轮模型恰好投递一次', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
     const queue = createQueueHarness({ busy: true });
     const acquirePendingAgentSwitch = vi.fn(async () => {
-      // 会话正忙 → 任务切换流程按设计不抢占当前回合(绑定自动化遇忙顺延的规则)。
       throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
     });
     const { runner } = createRunnerHarness(h.session, queue.deps, {
@@ -3672,7 +3479,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
     const firePromise = runner.fire(
       heartbeatSchedule({
-        recurring: false, // 一次性:引擎不会重试这一轮 → 不能顺延
+        recurring: false,
         agentKind: 'codex',
         modelAgentKind: 'codex',
         model: 'gpt-6.2-astra',
@@ -3682,14 +3489,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       createFireContext(),
     );
 
-    // 保留本轮:提示词进会话队列,恰好一次(旧实现这里是十几毫秒就记 failed)。
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     expect(acquirePendingAgentSwitch).toHaveBeenCalled();
-    // 等待期间不改用户回合的配置,也不发送。
     expect(h.setModel).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
 
-    // 会话空闲后由排队派发在取得发送锁时应用本轮的来源/模型/强度。
     await queue.accept();
     expect(h.setModel).toHaveBeenCalledWith('gpt-6.2-astra');
     expect(h.setEffort).toHaveBeenCalledWith('high');
@@ -3697,7 +3501,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
     h.emit({ type: 'done', data: {}, source: 'codex' });
     await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
-    // 仅投递一次。
     expect(queue.enqueueCalls).toHaveLength(1);
   });
 
@@ -3730,13 +3533,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         QUEUED_DISPATCH_MAX_WAIT_MS + QUEUED_DISPATCH_TRACK_POLL_MS,
       );
 
-      // 窗口耗尽:历史里说明是等待超时、提示词未派发(可用「立即运行」补跑)。
       await expect(firePromise).resolves.toMatchObject({
         sessionId: SESSION_ID,
         skipped: true,
         resultText: expect.stringContaining('[QUEUE_WAIT_TIMEOUT]'),
       });
-      // 超时后即使会话恢复空闲也不迟发。
       await queue.accept();
       expect(h.send).not.toHaveBeenCalled();
       expect(h.setModel).not.toHaveBeenCalled();
@@ -3746,9 +3547,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('跨引擎的显式选择排队路径应用不了:维持原语义(可见失败,不排队)', async () => {
-    // 排队派发只热同步来源/模型/强度,跨引擎切换只有任务切换流程做得了 ——
-    // 那种情况不排队,避免用错引擎把提示词发出去。
-    const h = createSessionHarness(async () => ({ accepted: true })); // 会话是 claude-code
+    const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
       acquirePendingAgentSwitch: async () => {
@@ -3770,17 +3569,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(notifier.notify).toHaveBeenCalled();
   });
 
-  // #12544 review / unit: 本轮显式配了速度但没配 Fast 时,「标准速度」也是一个
-  // 显式选择(与构造 selection.fastMode 同口径):留空不是「不变」。漏下发就会按
-  // 会话原来的 Fast 跑 —— 成本与行为都跟配置对不上。
-  //
-  // - 生产入口与可观察结果:MakerScheduleRunner.fire(一次性 heartbeat)—— 排队派发
-  //   在取得发送锁时把本轮的速度下发到会话(会话的 Fast 开关被真的关掉)。
-  // - 依据:本轮显式选了模型/来源(Fast 的归一化与直发路径同口径:false = 标准速度)。
-  // - 现有覆盖缺口:租约路径的 Fast 下发有覆盖(keep the resolved selection 矩阵),
-  //   「租约没拿到、排队窗口热同步」这条没有 —— 修复前它把 false 折成 undefined。
-  // - 最小失败输入:一次性 + modelAgentKind/model + 会话正忙 + schedule 不带 fastMode。
-  // - tier:unit(内存 host + 假 session + 假队列);不真实睡。
   it('一次性排队派发:本轮没配 Fast 也要把会话的 Fast 关掉(标准速度)', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const setFastMode = vi.fn(async () => {});
@@ -3803,22 +3591,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
-    // 标准速度(false)也要显式下发。
     expect(setFastMode).toHaveBeenCalledWith(false);
     h.emit({ type: 'done', data: {}, source: 'codex' });
     await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
   });
 
-  // #12544 review / unit: Fast 应用失败时不能照旧速度发出去,更不能把没生效的值
-  // 回填进落库的任务信息(运行态与落库对不上)。
-  //
-  // - 生产入口与可观察结果:MakerScheduleRunner.fire(一次性 heartbeat)—— 这一轮
-  //   明确失败(run 拒绝),没有落到会话上的 Fast 值也不进落库。
-  // - 依据:本轮显式配了速度,应用不上就是「没按配置跑」;落库回填必须与运行态一致。
-  // - 现有覆盖缺口:租约路径的 Fast 失败有覆盖(blocks queued dispatch … fast-failed),
-  //   排队热同步这条没有 —— 修复前它只记日志就继续,还把没生效的值回填了。
-  // - 最小失败输入:一次性 + 显式模型 + 会话正忙 + setFastMode 抛错。
-  // - tier:unit(内存 host + 假 session + 假队列)。
   it('一次性排队派发:本轮的 Fast 应用失败就不发出去,也不回填 Fast', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const setFastMode = vi.fn(async () => {
@@ -3844,7 +3621,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
     await expect(firePromise).rejects.toThrow(/Fast selection could not be applied/);
-    // 没生效的值不许回填:落库的任务信息不能与运行态对不上。
     expect(
       mocks.backfillSessionMeta.mock.calls.some(
         call => (call[2] as { fastMode?: unknown } | undefined)?.fastMode !== undefined,
@@ -3852,17 +3628,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     ).toBe(false);
   });
 
-  // #12544 review / unit: 排队窗口最长 30 分钟,期间用户可能把会话迁到另一台电脑 ——
-  // 那样排队派发会把提示词发到本轮没选的位置上。派发前必须重新核对引擎与位置。
-  //
-  // - 生产入口与可观察结果:MakerScheduleRunner.fire(一次性 heartbeat)—— 排队派发
-  //   在准备边界核对出位置变了,这一轮明确失败,提示词没有发到另一台电脑。
-  // - 依据:本轮显式选了本机的引擎/位置,租约路径用 resolvedSelection 围栏守着,
-  //   排队热同步这条没有围栏 —— 修复前会用新的 live 照发。
-  // - 现有覆盖缺口:租约路径的「位置变了」有覆盖(rejects a changed Agent location),
-  //   排队热同步这条没有。
-  // - 最小失败输入:一次性 + 显式模型 + 会话正忙 + 等待期间 live.agentDeviceId 变化。
-  // - tier:unit(内存 host + 假 session + 假队列)。
   it('一次性排队派发:等待期间会话迁到别的电脑就不发出去', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
@@ -3883,7 +3648,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       createFireContext(),
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
-    // 等待期间用户把会话迁到了另一台电脑。
     const moved = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(moved.session, {
       agentKind: 'codex',
@@ -3897,17 +3661,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(moved.setModel).not.toHaveBeenCalled();
   });
 
-  // #12544 review / unit: 本轮显式选的模型应用不上时不能照旧模型发出去 ——
-  // 用户选的是本轮的模型,静默换成会话当前模型就是「没按配置跑」。
-  //
-  // - 生产入口与可观察结果:MakerScheduleRunner.fire(一次性 heartbeat)—— 这一轮
-  //   明确失败,没有按会话当前模型把提示词发出去。
-  // - 依据:本轮显式选了模型;租约路径有 resolvedSelection 围栏(应用不上就失败),
-  //   排队热同步这条修复前只记日志就按 live.model 继续发。
-  // - 现有覆盖缺口:租约路径的「应用不上」有覆盖(blocks queued dispatch …),
-  //   排队热同步这条没有。
-  // - 最小失败输入:一次性 + 显式模型 + 会话正忙 + setModel 抛错。
-  // - tier:unit(内存 host + 假 session + 假队列)。
   it('一次性排队派发:本轮的模型应用失败就不发出去(不按会话当前模型跑)', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
@@ -3933,17 +3686,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await expect(firePromise).rejects.toThrow(/model selection could not be applied/i);
   });
 
-  // #12544 review / unit: 租约因会话繁忙被拒后,会话可能在等待期间空闲下来 ——
-  // 这时本轮的显式选择还没落到会话上,不能带着它掉进直发路径(那会丢掉本轮解析出的
-  // 路由,拿 schedule 的原始值去跑)。修复:重新取一次租约,拿到就按本轮路由直发。
-  //
-  // - 生产入口与可观察结果:MakerScheduleRunner.fire(一次性 heartbeat)—— 直发用的是
-  //   租约解析出的本轮路由(含 Fast),不是 schedule 的原始值。
-  // - 依据:租约被拒时本轮选择尚未落到会话上;租约路径的围栏依赖 resolvedSelection,
-  //   修复前这一轮带着未应用的选择直发(丢掉本轮解析出的路由)。
-  // - 现有覆盖缺口:「租约被拒 → 会话空闲 → 重新取租约」这条分支没有用例。
-  // - 最小失败输入:一次性 + 显式模型 + 首次取租约抛忙错 + 之后会话空闲。
-  // - tier:unit(内存 host + 假 session + 假队列)。
   it('一次性触发:租约被拒后会话空闲下来时重新取租约,按本轮解析出的路由直发', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
@@ -3959,10 +3701,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     };
     const acquirePendingAgentSwitch = vi.fn(async () => {
       if (busy) {
-        busy = false; // 会话在等待租约期间空闲下来
+        busy = false;
         throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
       }
-      // 真实租约会把这轮路由落到会话上(这里复刻这一半)。
       Object.assign(h.session, { model: selection.model });
       return { release: vi.fn(), selection };
     });
@@ -3981,9 +3722,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       }),
       createFireContext(),
     );
-    // 租约被拒后会话空闲 → 重取租约(而不是带着未应用的选择直发)。
     await vi.waitFor(() => expect(acquirePendingAgentSwitch).toHaveBeenCalledTimes(2));
-    // 直发路径用的是租约解析出的本轮路由(含 Fast),不是 schedule 的原始值。
     expect(maker.createSession).toHaveBeenCalledWith(
       expect.objectContaining({ agentKind: 'codex', model: 'gpt-6.2-astra', fastMode: true }),
     );
@@ -4068,10 +3807,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.send).not.toHaveBeenCalled();
   });
 
-  // Unit: run a real busy heartbeat through the queue bridge, coordinator and
-  // accepted callback before the vendor boundary. Former mixed-pool sessions
-  // compared their logical OpenAI provider against the API thread's identity.
-  // The same fix must not authorize a revoked reservation or a changed route.
   it.each(['valid', 'revoked', 'changed-group', 'independent-source'] as const)(
     'dispatches a mixed-pool heartbeat exactly once only on a valid reservation (%s)', async mode => {
       vi.useFakeTimers();
@@ -4292,8 +4027,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('defers when enqueuePrompt reports an authoritative duplicate (restored snapshot)', async () => {
-    // 快路径 hasQueuedPrompt 没看到(重启后内存队列空),恢复快照后 enqueuePrompt
-    // 权威去重命中 → 与快路径同语义顺延,不留双份排队项(review P1)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, enqueueDuplicate: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
@@ -4304,8 +4037,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('unblocks the dispatch wait on abort even when remove cannot trigger onDiscarded', async () => {
-    // 排队项已转入 activeTurn/recovery 时 removeQueuedPrompt 是 no-op(无 onDiscarded
-    // 回调),abort 必须直接解锁派发等待,否则 pause/delete 后 run 永久挂 running。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, removeTriggersDiscard: false });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
@@ -4320,9 +4051,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('settles the run as interrupted when the queued prompt silently disappears from the coordinator', async () => {
-    // 存活探测:coordinator 的静默放弃路径(新输入顶掉 recovery / 清会话)不发
-    // onDiscarded,靠轮询发现项消失后收口,防 run 永久挂起(review P1)。这是用户自己的
-    // 输入或停止接管了队列，与 onDiscarded 一样按中断（错误文案含 aborted）记，不记成失败。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -4346,7 +4074,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('defers when the crash-recovery snapshot has not been restored yet (retry result)', async () => {
-    // 恢复快照读回失败期间不能做持久化去重 → 不入队,顺延本次 fire(review P1)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, enqueueRetry: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
@@ -4358,9 +4085,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('cancels the late accepted dispatch after schedule pause/delete without aborting the session', async () => {
-    // pause/delete 撞上"项已转 activeTurn、尚未 accept"的窗口时,removeQueuedPrompt 是
-    // no-op,coordinator 仍可能调用 onAccepted —— 此时抛取消信号,本轮在 vendor dispatch
-    // 前收口,不需要也不应该用 Session.abort() 关闭用户会话(review P2 / #6931)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, removeTriggersDiscard: false });
     const { runner, maker } = createRunnerHarness(harness.session, queue.deps);
@@ -4371,20 +4095,16 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     ctx.abortController.abort();
     await expect(firePromise).rejects.toThrow(/abort/i);
 
-    // coordinator 稍后仍调用了 onAccepted(晚到)→ 取消这次派发,但不 abort 会话。
     await expect(queue.acceptRaw()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
     expect((maker as unknown as { getSession: () => Session }).getSession).toBeDefined();
     expect(
       (harness.session as unknown as { abort: ReturnType<typeof vi.fn> }).abort,
     ).not.toHaveBeenCalled();
-    // 不再挂 turn 监听(run 已收口)。
     expect(harness.listenerCount()).toBe(0);
     expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(false);
   });
 
   it('applies schedule model override to the live session at dispatch-accept time', async () => {
-    // 任务编辑器选的模型在排队派发时刻热同步(accept 回调运行于 vendor dispatch
-    // 之前,setModel 对本 turn 生效),不再被排队轮静默忽略(review P2)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
@@ -4480,7 +4200,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       heartbeatSchedule({
         targetSessionId: fresh ? undefined : SESSION_ID,
         workingDir: '/work',
-        // 新建会话的任务没接默认模型解析;显式给模型,本用例只关心 Stop 收口。
         ...(fresh ? { model: 'claude-opus-5-5' } : {}),
       }),
       ctx,
@@ -4501,9 +4220,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('fails the run (no hang) when dispatch is rolled back after accept', async () => {
-    // accepted 之后未派发，但没有明确取消原因：保留技术失败处理。
-    // register 的 sendToAgent 包装层保证调用 onAcceptedRollback —— runner 经
-    // postAcceptFailed 通道收口为失败,不会挂在 turnFinished 上(review P1 佐证)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
@@ -4519,19 +4235,15 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('re-applies the schedule model when the live session model drifted while queued', async () => {
-    // 排队等待期间用户在聊天里切了模型:路由比较必须以派发时刻的 live.model 为
-    // 基准,schedule 显式选择仍要覆盖回来(review P2)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
 
-    // schedule.model 与 fire 时刻的 meta.model 相同(claude-opus-4-6)……
     const firePromise = runner.fire(
       heartbeatSchedule({ model: 'claude-opus-4-6' }),
       createFireContext(),
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
-    // ……但排队期间用户把会话切到了别的模型。
     (harness.session as unknown as { model: string }).model = 'claude-sonnet-5';
     await queue.accept();
     expect(harness.setModel).toHaveBeenCalledWith('claude-opus-4-6');
@@ -4541,9 +4253,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('clamps the queued heartbeat effort to model capability before setEffort / backfill (issue #456)', async () => {
-    // 忙会话最常走的排队分支:schedule.effort=max 但绑定模型仅到 xhigh → 派发时刻
-    // 必须 clamp 到 xhigh 再 setEffort,不把模型不支持的档透给上游(直发路径的 reconcile
-    // 在此分支之前 return、覆盖不到,#456 回归点)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps, {
@@ -4556,7 +4265,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       ],
     });
 
-    // model 与 baseline(meta.model=claude-opus-4-6)相同 → 不触发 setModel,隔离 effort 断言。
     const firePromise = runner.fire(
       heartbeatSchedule({ model: 'claude-opus-4-6', effort: 'max' }),
       createFireContext(),
@@ -4597,7 +4305,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
 
-    // high 受支持 → 原样下发,不被 clamp 改动。
     expect(harness.setEffort).toHaveBeenCalledWith('high');
 
     harness.emit({ type: 'done', data: {}, source: 'claude-code' });
@@ -4605,8 +4312,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('clamps queued effort to the running model when setModel fails (PR #479 review)', async () => {
-    // 排队派发时 setModel 被拒 → turn 仍停在 live.model(claude-opus-4-6,桩里支持 max);
-    // effort 必须按 live.model clamp = max,而不是按没切成功的 targetModel(仅到 xhigh)。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     harness.setModel.mockRejectedValue(new Error('switchModel rejected'));
     const queue = createQueueHarness({ busy: true });
@@ -4632,8 +4337,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
 
-    expect(harness.setModel).toHaveBeenCalledWith('capped-xhigh-model'); // 尝试切(被拒)
-    // live.model 仍是 claude-opus-4-6(支持 max)→ effort 按它 clamp = max,不套用 targetModel 的 xhigh。
+    expect(harness.setModel).toHaveBeenCalledWith('capped-xhigh-model');
     expect(harness.setEffort).toHaveBeenCalledWith('max');
     expect(harness.setEffort).not.toHaveBeenCalledWith('xhigh');
 
@@ -4642,8 +4346,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('停用轴终检:setModel 失败回退 live.model 且它已被停用 → 派发前失败收口(PR #744 R22)', async () => {
-    // 上方裁决对象是 targetModel(启用),但 setModel 被拒后 turn 实际跑在 live.model
-    // (claude-opus-4-6,期间被停用)。缺终检时该 turn 照发 = 继续经停用路由扣费。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     harness.setModel.mockRejectedValue(new Error('switchModel rejected'));
     const queue = createQueueHarness({ busy: true });
@@ -4668,11 +4370,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
 
-    expect(harness.setModel).toHaveBeenCalledWith('claude-opus-4-8'); // 尝试切(被拒)
-    // 终检按实际运行路由 (live.model, 落地来源) 裁决 → reject → run 失败收口,turn 被中断。
+    expect(harness.setModel).toHaveBeenCalledWith('claude-opus-4-8');
     await expect(firePromise).rejects.toThrow(/disabled in settings/);
     expect(checkModelRoute).toHaveBeenCalledWith('claude-code', 'claude-opus-4-6', null);
-    expect(harness.setEffort).not.toHaveBeenCalled(); // 终检在 effort 下发之前拦截
+    expect(harness.setEffort).not.toHaveBeenCalled();
   });
 
   it('exclusive grok 无 SuperGrok 且未钉自定义源时,失败原因说清缺来源而不是「设置里停用」(#3884)', async () => {
@@ -4708,10 +4409,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('clamps follow-session queued effort to the drifted live model, not the stale baseline (PR #479 review)', async () => {
-    // follow-session:schedule 无显式 model(沿用会话模型)但覆盖 effort=max。排队等待期间用户
-    // 把会话切到只到 xhigh 的模型 → 本轮不 setModel、turn 跑在 live.model。effort 必须按 live.model
-    // clamp(=xhigh),而不是按 enqueue 时的陈旧 baseline 模型(仍支持 max)—— 否则 max 透给已 capped
-    // 的实际运行模型被上游拒。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps, {
@@ -4729,15 +4426,12 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       ],
     });
 
-    // 无显式 model(follow-session),仅覆盖 effort=max。
     const firePromise = runner.fire(heartbeatSchedule({ effort: 'max' }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
-    // 排队期间用户把会话切到 capped 模型。
     (harness.session as unknown as { model: string }).model = 'capped-xhigh-model';
     await queue.accept();
 
-    expect(harness.setModel).not.toHaveBeenCalled(); // 无显式 model → 不切
-    // runtimeModel 取 live.model(capped-xhigh-model)→ max clamp 到 xhigh,不套用陈旧 baseline 的 max。
+    expect(harness.setModel).not.toHaveBeenCalled();
     expect(harness.setEffort).toHaveBeenCalledWith('xhigh');
     expect(harness.setEffort).not.toHaveBeenCalledWith('max');
 
@@ -4746,13 +4440,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('does not clamp/apply a followed effort from the stale enqueue-time baseline (PR #479 review)', async () => {
-    // follow-effort(schedule.effort 留空)+ 显式换 model 到 capped:排队路径不能拿 enqueue 时刻的
-    // baseline.effort(可能已被用户在等待期改过)去 clamp 后 setEffort —— 会覆盖用户的新选择。
-    // 无 live effort getter 拿不到当前真实值 → 遵循「follow 且当前值不可知 → 不动 effort」→ 不 setEffort。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps, {
-      metaEffort: 'max', // enqueue 时刻 baseline.effort = max(陈旧)
+      metaEffort: 'max',
       availableModels: [
         {
           id: 'claude-opus-4-6',
@@ -4767,7 +4458,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       ],
     });
 
-    // 换 model(显式)到 capped,但 effort 留空(follow)。
     const firePromise = runner.fire(
       heartbeatSchedule({ model: 'capped-xhigh-model' }),
       createFireContext(),
@@ -4775,8 +4465,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
 
-    expect(harness.setModel).toHaveBeenCalledWith('capped-xhigh-model'); // 显式 model 照常切
-    // effort 留空(follow)→ 不拿陈旧 baseline(max)clamp 出 xhigh 硬塞给会话,setEffort 完全不调。
+    expect(harness.setModel).toHaveBeenCalledWith('capped-xhigh-model');
     expect(harness.setEffort).not.toHaveBeenCalled();
 
     harness.emit({ type: 'done', data: {}, source: 'claude-code' });
@@ -4784,13 +4473,10 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 
   it('reapplies explicit queued effort even when the clamp equals the stale baseline (PR #479 review)', async () => {
-    // 显式 effort=max 在 capped 模型上 clamp 成 xhigh,恰好 == 上一次 fire 已 backfill 的 baseline.effort。
-    // 不能因「== baseline」就 skip:baseline 是 enqueue 时刻快照,用户可能在排队期把 live effort 调低;
-    // 显式档必须每次派发都重申(setEffort 幂等),否则这一 turn 会跑用户的低档而非 schedule 的显式档。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps, {
-      metaEffort: 'xhigh', // baseline.effort = 上次 fire backfill 的 clamp 值
+      metaEffort: 'xhigh',
       availableModels: [
         {
           id: 'claude-opus-4-6',
@@ -4806,14 +4492,13 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     });
 
     const firePromise = runner.fire(
-      heartbeatSchedule({ model: 'capped-xhigh-model', effort: 'max' }), // 显式 model + 显式 effort
+      heartbeatSchedule({ model: 'capped-xhigh-model', effort: 'max' }),
       createFireContext(),
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
 
     expect(harness.setModel).toHaveBeenCalledWith('capped-xhigh-model');
-    // 显式 effort clamp 成 xhigh,即便 == baseline 也重申一遍,不被陈旧比较 skip。
     expect(harness.setEffort).toHaveBeenCalledWith('xhigh');
 
     harness.emit({ type: 'done', data: {}, source: 'claude-code' });
@@ -4837,10 +4522,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   });
 });
 
-// ── 排队等待:不占执行槽 + 有上限 ────────────────────────────────────────────
-// 2026-07-29 事故:目标会话长时间不空闲(用户在长对话里 / 那个任务自己卡死),队列
-// 永不 drain,`await dispatchGate` 永不 settle —— 4 个心跳 run 各挂 3.5 小时,占满
-// 全部执行槽,其余定时任务全部停摆。
 describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', () => {
   it('入队即让出执行槽,派发被接受时向引擎要回槽位', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -4854,7 +4535,7 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     };
     (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = (r) => {
       ends.push(r);
-      return true; // 有空槽
+      return true;
     };
 
     const firePromise = runner.fire(heartbeatSchedule(), ctx);
@@ -4877,24 +4558,18 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     (ctx as { onQueueWaitStart?: () => void }).onQueueWaitStart = () => {};
     (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = (r) => {
       ends.push(r);
-      return r ? false : true; // 要槽被拒；站下时正常复位
+      return r ? false : true;
     };
 
     const firePromise = runner.fire(heartbeatSchedule(), ctx);
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
 
-    // 与撞忙顺延同语义:不留可见失败,下次到点重新排队
     await expect(firePromise).resolves.toMatchObject({ deferred: true });
-    // 被拒后必须补一次 reclaimSlot=false 复位记账，否则引擎侧永远算它「不占槽」
     expect(ends).toEqual([true, false]);
-    // turn 在 vendor dispatch 之前就被掐掉
     expect(harness.session.abort).not.toHaveBeenCalled();
   });
 
-  // 2026-12-04 线上回归：每轮新建的独立会话与空闲绑定会话刚走入 coordinator 异步 drain 时
-  // 若误调 onQueueWaitStart 让出槽位，并发打满瞬间会被其它任务抢走槽位并在几十毫秒后因
-  // slot unavailable 被取消顺延，留下 0 消息孤儿会话进收件箱「待处理」。
   it.each([
     { label: '新建独立每轮会话', schedule: () => heartbeatSchedule({ targetSessionId: undefined, persistentSession: false, workingDir: '/work', model: 'claude-opus-4-6' }) },
     { label: '空闲绑定心跳会话', schedule: () => heartbeatSchedule() },
@@ -4904,7 +4579,7 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     const { runner } = createRunnerHarness(harness.session, queue.deps);
     const ctx = createFireContext();
     const onQueueWaitStart = vi.fn();
-    const endQueueWait = vi.fn(() => false); // 模拟并发槽已满，若错放槽位将无法抢回
+    const endQueueWait = vi.fn(() => false);
     (ctx as { onQueueWaitStart?: () => void }).onQueueWaitStart = onQueueWaitStart;
     (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = endQueueWait;
 
@@ -4922,11 +4597,9 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 
   it('排队超时后迟到的 onAccepted 被补杀,不产生未跟踪的执行', async () => {
-    // 撤项对已转 activeTurn 的项是 no-op，coordinator 仍可能之后调 onAccepted。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
-      // removeTriggersDiscard=false 模拟「项已转 activeTurn，remove 是 no-op」
       const queue = createQueueHarness({ busy: true, removeTriggersDiscard: false });
       const { runner } = createRunnerHarness(harness.session, queue.deps);
 
@@ -4937,10 +4610,8 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       );
       await expect(firePromise).resolves.toMatchObject({ deferred: true });
 
-      // 超时之后 coordinator 才 drain 到它
       await queue.accept();
       expect(harness.session.abort).not.toHaveBeenCalled();
-      // 迟到派发不得真的发出 prompt
       expect(harness.send).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
@@ -4966,14 +4637,12 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
 
       const firePromise = runner.fire(heartbeatSchedule(), ctx);
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
-      // 走到上限:轮询在下一拍发现超时 → 撤项 + 顺延
       await vi.advanceTimersByTimeAsync(
         QUEUED_DISPATCH_MAX_WAIT_MS + QUEUED_DISPATCH_TRACK_POLL_MS,
       );
 
       await expect(firePromise).resolves.toMatchObject({ deferred: true });
       expect(queue.removeCalls).toEqual([{ sessionId: SESSION_ID, clientId: 'client-1' }]);
-      // 离开等待必须配对上报(reclaimSlot=false),否则引擎侧的槽位记账会漏
       expect(started).toBe(1);
       expect(ends).toEqual([false]);
       expect(harness.send).not.toHaveBeenCalled();
@@ -4983,18 +4652,12 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 
   it('pause/delete during onAccepted cancels the pending send without aborting the session', async () => {
-    // onAccepted 第一行就把 dispatched 置 true；pause/delete 若在之后的
-    // bind/routing/权限快照 await 中到达，onAbort 必须只取消 send reservation，
-    // 不能走整会话 abort。这里让第一次权限快照读取（onAccepted 内部）触发 abort，
-    // 精确复刻该窗口，而不是在进入 fireHeartbeatViaQueue 之前就 abort。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, removeTriggersDiscard: false });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
     const ctx = createFireContext();
 
     const firePromise = runner.fire(heartbeatSchedule(), ctx);
-    // 这条拒绝会在 queue.acceptRaw() 内同步触发。先登记消费方，避免测试自己把
-    // 预期错误留到下一拍才观察，造成 PromiseRejectionHandledWarning。
     const fireRejected = expect(firePromise).rejects.toThrow(/abort/i);
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
 
@@ -5007,7 +4670,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
 
     await queue.acceptRaw();
 
-    // 修复前这里永不 settle(fire 挂死);修复后以"用户中断"收口
     await fireRejected;
     expect(snapshotCalls).toBeGreaterThan(0);
     expect(harness.cancelPendingSend).toHaveBeenCalled();
@@ -5035,8 +4697,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 
   it('排队期间系统挂起:睡着的时间不计入等待额度', async () => {
-    // 排队上限用壁钟量"等了多久",而机器睡觉时定时器不跑、壁钟照走:睡够 30 分钟醒来
-    // 第一拍就会撤掉一条完全健康的排队 prompt(review #944 第十六轮 P1)。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -5046,15 +4706,11 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
 
-      // 先正常等一拍,建立轮询基准
       await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
-      // 合盖睡 8 小时:壁钟跳,定时器没有按比例推进
       vi.setSystemTime(Date.now() + 8 * 3_600_000);
       await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
-      // 睡着的时间不算数 → 不得撤项
       expect(queue.removeCalls).toEqual([]);
 
-      // 醒来后正常派发,照常跑完
       await queue.accept();
       harness.emit({ type: 'done', data: {}, source: 'claude-code' });
       await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
@@ -5075,7 +4731,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       const settled = expect(firePromise).resolves.toMatchObject({ deferred: true });
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
 
-      // 一路清醒:每拍的真实间隔都等于轮询间隔,额度正常累加
       await vi.advanceTimersByTimeAsync(
         QUEUED_DISPATCH_MAX_WAIT_MS + QUEUED_DISPATCH_TRACK_POLL_MS,
       );
@@ -5086,8 +4741,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     }
   });
 
-  // #8351: unit, real runner.fire; existing coverage only required an arbitrary failure.
-  // A never-accepted once prompt must retain timeout/cause/recovery, not an Agent failure.
   it('一次性排队超时 → 保留未派发原因和补跑指引,不报 Agent 失败', async () => {
     vi.useFakeTimers();
     try {
@@ -5109,7 +4762,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       expect(queue.removeCalls).toEqual([{ sessionId: SESSION_ID, clientId: 'client-1' }]);
       expect(harness.send).not.toHaveBeenCalled();
       expect(notifier.notify).not.toHaveBeenCalled();
-      // Withdrawal must also prevent a late coordinator acceptance from dispatching.
       await queue.accept();
       expect(harness.send).not.toHaveBeenCalled();
     } finally {
@@ -5126,12 +4778,10 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
 
       const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
       await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
-      // 快到上限时派发被接受
       await vi.advanceTimersByTimeAsync(
         QUEUED_DISPATCH_MAX_WAIT_MS - QUEUED_DISPATCH_TRACK_POLL_MS,
       );
       await queue.accept();
-      // 再跨过上限:已 dispatched,轮询早退,不得撤项
       await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_MAX_WAIT_MS);
       harness.emit({ type: 'done', data: {}, source: 'claude-code' });
 
@@ -5143,10 +4793,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 
   it('排队超时后迟到的 accept:有 live 会话时取消这次派发且不 abort 会话', async () => {
-    // 取消通道是 AcceptedCallbackDispatchCancelled:它运行在 Session.send 的 onAccepted
-    // 链里,被 runAcceptedCallback 原样上抛,send 在 vendor dispatch 前收场,coordinator
-    // 干净回滚。Session.abort() 会走用户 Stop 的整会话中断链,不能用来撤销单次派发
-    // (#6931)。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -5161,7 +4807,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       );
       await settled;
 
-      // 迟到的 accept 通过取消信号回滚,但不得关闭用户会话
       await expect(queue.acceptRaw()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
       expect(harness.session.abort).not.toHaveBeenCalled();
     } finally {
@@ -5170,9 +4815,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 
   it('排队超时后迟到的 accept:拿不到 live 会话时抛错让 coordinator 回滚', async () => {
-    // 没有 live 就没有"取消 send reservation"这个手段,正常返回等于放行 —— coordinator
-    // 紧接着把 turn 交给 vendor,产生一次没人跟踪、还可能与顺延重试重叠的执行
-    // (review #944 第八轮 P1)。此时只能抛错。
     vi.useFakeTimers();
     try {
       const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -5187,10 +4829,7 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       );
       await settled;
 
-      // 会话此刻已不在内存里(ephemeral 关闭 / 进程重建)
       (maker.getSession as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
-      // 必须是 AcceptedCallbackDispatchCancelled:普通 Error 会被 runAcceptedCallback
-      // 当成副作用失败吞掉,turn 照样发出去(review #944 第十一轮 P1)。
       await expect(queue.acceptRaw()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
       await expect(queue.acceptRaw()).rejects.toThrow(/SEND_CANCELLED_BEFORE_DISPATCH/);
     } finally {
@@ -5199,9 +4838,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 
   it('accept 早于入队 resolve 时,不得把已在执行的 run 标成 queued(review 第四轮)', async () => {
-    // 目标会话在 metadata / 崩溃恢复 await 期间恰好空闲 → coordinator 可以在
-    // enqueuePrompt resolve 之前就 drain 并 onAccepted。此时 run 已经在执行,若还
-    // 无条件切进 'queued',它会永久不计入 maxConcurrentRuns、也被排除在卡死守卫外。
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, acceptBeforeEnqueueResolves: true });
     const { runner } = createRunnerHarness(harness.session, queue.deps);
@@ -5221,7 +4857,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     harness.emit({ type: 'done', data: {}, source: 'claude-code' });
     await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
 
-    // 关键断言:从未进入纯等待 —— run 全程占着槽（它确实一直在执行）
     expect(startCalls).toBe(0);
   });
 
@@ -5243,12 +4878,6 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
   });
 });
 
-/**
- * 2026-10-13 真机：伙伴后台任务会话按发起时的 Auto 落库，但首次派发经 lazy-resume 以
- * bypass 启动。绑定它的 PR 心跳在排队受理时读到「落库 Auto ≠ 运行态 Full access」，
- * 每轮按 routine-dispatch-invalidated 顺延并撤销派发，9 个心跳共顺延四千余次。
- * 运行态权限用真实 maker-core Session 的稳定快照，库内值与排队项沿用生产形态。
- */
 describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
   const persisted = { permissionMode: 'auto', planModeEnabled: false } as const;
   const queuedFromRow = { permissionMode: 'auto', planMode: false } as const;
@@ -5305,9 +4934,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     mocks.getSessionFsSnapshot.mockResolvedValue(persisted);
   });
 
-  // Replaces the renderer's signature-text scan: a real fresh runner must not
-  // broadcast until production backfill has persisted the sidebar metadata.
-  // Unit: hold one in-memory DB write, observe the public session-bound callback.
   it('persists fresh schedule metadata before broadcasting session-bound', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const saved: Record<string, unknown> = { source: 'desktop' };
@@ -5349,10 +4975,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     expect(String(await settled)).toMatch(/abort/i);
   });
 
-  // Local QA 2026-10-21: an explicit model on an ordinary bound schedule caused
-  // routing backfill to overwrite Auto with Full Access, then cancel dispatch.
-  // Existing queue tests stubbed the backfill and missed its persisted result.
-  // Unit tier: real runner.fire + production backfill, minimal in-memory DB sink.
   it('preserves saved Auto when applying a queued scheduled model', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const runtime = withRuntimePermission(harness, 'auto');
@@ -5378,7 +5000,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     await runtime.close();
   });
 
-  /** 触发一次排队心跳并按落库值受理；返回 fire 的结局（resolve 值或 reject 原因）。 */
   async function fireAndAccept(
     runner: MakerScheduleRunner,
     queue: QueueHarness,
@@ -5401,7 +5022,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     const queue = createQueueHarness({ busy: true });
     const { runner, notifier, logger } = createRunnerHarness(harness.session, queue.deps);
 
-    // 前两次可能只是落库与运行态之间的先后差：照旧静默顺延。
     for (let round = 1; round <= 2; round += 1) {
       const { result, ctx } = await fireAndAccept(runner, queue);
       expect(result).toMatchObject({ sessionId: SESSION_ID, deferred: true });
@@ -5419,7 +5039,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       }),
     );
 
-    // 第三次起：可见失败，走既有失败通知；文案逐次一致，通知侧才能去重。
     const third = await fireAndAccept(runner, queue);
     const fourth = await fireAndAccept(runner, queue);
     for (const { error, ctx } of [third, fourth]) {
@@ -5435,7 +5054,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       status: 'failed',
       errorMsg: fourth.error?.message,
     });
-    // 每次都在 vendor dispatch 前取消，从未真正执行。
     expect(harness.session.abort).not.toHaveBeenCalled();
     expect(harness.listenerCount()).toBe(0);
     expect(runtimeMode(runtime)).toBe('bypassPermissions');
@@ -5450,7 +5068,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     for (let round = 1; round <= 3; round += 1) await fireAndAccept(runner, queue);
     expect(notifier.notify).toHaveBeenCalledTimes(1);
 
-    // 真实恢复：运行态被改回落库的 Auto（等同按保存档位重建后的会话）。
     await runtime.setPermissionMode('auto');
     const ctx = createFireContext();
     const fire = runner.fire(heartbeatSchedule(), ctx);
@@ -5470,7 +5087,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       expect.objectContaining({ scheduleId: 'schedule-hb', previousConsecutiveMismatches: 3 }),
     );
 
-    // 再次失配从头计数：重新出现的第一次仍是静默顺延。
     await runtime.setPermissionMode('bypassPermissions');
     expect((await fireAndAccept(runner, queue)).result).toMatchObject({ deferred: true });
     expect(notifier.notify).toHaveBeenCalledTimes(2);
@@ -5506,14 +5122,12 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       await fireAndAccept(runner, queue, ctx, schedule);
     }
     expect(notifier.notify).toHaveBeenCalledOnce();
-    // 引擎写进 run 行的就是 onPreRunHookCompleted 收到的对象；通知带的必须是同一份。
     expect(latestNotifiedRun(notifier).preRunHookResult).toBe(recorded.at(-1));
     expect(latestNotifiedRun(notifier).preRunHookResult).toMatchObject({
       stderr: 'gate warning on stderr',
     });
   });
 
-  // 「连续」只算同一运行实例上、同一组落库 / 运行态取值的稳定失配；中间夹着别的结论就重新计数。
   it('restarts the count when a transient invalidation interrupts the streak', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     withRuntimePermission(harness, 'bypassPermissions');
@@ -5522,7 +5136,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     const stable = Object.getOwnPropertyDescriptor(harness.session, 'stablePermissionModeState')!;
 
     for (let round = 1; round <= 2; round += 1) await fireAndAccept(runner, queue);
-    // 一次切换在途：读不到稳定快照，不是同一个失配结论。
     Object.defineProperty(harness.session, 'stablePermissionModeState', { get: () => null });
     expect((await fireAndAccept(runner, queue)).result).toMatchObject({ deferred: true });
     Object.defineProperty(harness.session, 'stablePermissionModeState', stable);
@@ -5575,7 +5188,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
   it('never escalates an in-flight permission switch, however long it lasts', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     withRuntimePermission(harness, 'auto');
-    // 切换在途：会话给不出稳定快照，属于会自行收敛的临时状态。
     Object.defineProperty(harness.session, 'stablePermissionModeState', { get: () => null });
     const queue = createQueueHarness({ busy: true });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
@@ -5637,7 +5249,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     expect(runtimeMode(runtime)).toBe('auto');
   });
 
-  // 修复只让「本来一致」的任务能派发；排队期间真实发生的变化仍必须在 vendor dispatch 前拦下。
   it.each([
     'runtime-widened',
     'durable-narrowed',
@@ -5666,7 +5277,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       mocks.getSessionFsSnapshot.mockResolvedValue({ ...persisted, planModeEnabled: true });
     }
     if (change === 'instance-replaced') {
-      // 受理途中（读取权限快照时）Maker 换了运行实例：本次受理拿到的旧实例不能再派发。
       const replacement = createSessionHarness(async () => ({ accepted: true }));
       withRuntimePermission(replacement, 'auto');
       mocks.getSessionFsSnapshot.mockImplementationOnce(async () => {
@@ -5674,7 +5284,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
         return persisted;
       });
     }
-    // 排队项仍是入队时从库里读出的 auto / false。
     await queue.accept(queuedFromRow);
 
     expect(await fire).toMatchObject({ sessionId: SESSION_ID, deferred: true });
@@ -5684,11 +5293,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     expect(harness.listenerCount()).toBe(0);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：MakerScheduleRunner.fire 在绑定会话已存在同 schedule 的排队消息时，直接顺延并带上 deferReason='already-queued'，不再重复启动 preRunHook 子进程。
-  // - Bug／规则依据：修复绑定任务排队期间每 90 秒重复跑 preRunHook（如 PR gate 轮询 GitHub API）随后立即 already-queued 顺延的无效空转。
-  // - 现有覆盖缺口：既有 already-queued 用例未声明 preRunHook，无法拦截 preRunHook 先于排队去重执行的顺序回归。
-  // - 最小失败输入与 tier：unit，hasQueued=true + preRunHook 的普通绑定定时任务调用 runner.fire，断言 deferred=true、deferReason='already-queued' 且 executePreRunHook 0 次调用。
   it('skips preRunHook and defers with already-queued when the schedule already has a queued prompt', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true, hasQueued: true });
@@ -5706,13 +5310,6 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     expect(queue.enqueueCalls).toHaveLength(0);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：MakerScheduleRunner.fire 在绑定目标会话正在运行 turn、或 pr-status watch / 显式模型选择撞忙时，
-  //   在执行 preRunHook 之前直接返回 deferred(session-running / user-active / queue-restore-pending)，executePreRunHook 0 次调用。
-  // - Bug／规则依据：修复 prFollowWatch 忙态顺延每 60s 重复执行 pr-heartbeat-gate.mjs 全量快照打爆 GitHub GraphQL 配额；
-  //   docs/dev-rules/server-channel-review.md。
-  // - 现有覆盖缺口：既有测试仅覆盖 already-queued 在 preRunHook 之前短路，未覆盖目标会话 running turn 与 pr-status/显式模型撞忙路径。
-  // - 最小失败输入与 tier：unit，isSessionInTurn=true / pr-status trigger + busy queue / explicit model + busy queue，断言 deferred=true 且 preRunHook 0 次调用。
   it.each([
     {
       label: 'bound session in active turn (timed cron)',

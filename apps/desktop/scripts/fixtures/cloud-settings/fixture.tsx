@@ -26,16 +26,12 @@ const targetProvider = {
   models: { 'claude-code': [targetModel] },
 };
 
-// The instance's own catalog for the shown page: one connected provider, the unconnected
-// built-ins it leaves out of the rail, and one received share.
 const catalogProviders = [
   targetProvider,
   ...BUNDLED_CATALOG.providers
     .filter((p) => p.id === 'openai' || p.id === 'anthropic')
     .map((p) => ({ ...p, connected: false })),
 ];
-// A current instance answers every read of the new providers page; its list can wait for the
-// check to let it through, to show the page while it reads.
 const current = () => window.__uiPage?.ctx?.data?.currentInstance === true;
 let releaseList = () => {};
 const listHeld = new Promise<void>((resolve) => {
@@ -44,7 +40,6 @@ const listHeld = new Promise<void>((resolve) => {
 Object.assign(window, { __uiReleaseProviderList: () => releaseList() });
 const receipt = (value: unknown) => ({ ok: true, ownerGeneration: 1, catalogChanged: false, value });
 const providerSettings = async (request: { op: string; action?: string; command?: { action: string } }) => {
-  // The instance does not answer the provider list.
   if (request.op === 'list' && window.__uiPage?.ctx?.data?.providersUnreadable)
     throw Error('[DEVICE_LINK_TIMEOUT] timeout');
   if (request.op === 'list') {
@@ -55,8 +50,6 @@ const providerSettings = async (request: { op: string; action?: string; command?
       providers: catalogProviders,
       providerOrder: [],
       visibility: { status: 'ready', revision: 'r1', overrides: {} },
-      // An older instance lists none of the new providers page's reads, so the settings page
-      // keeps the previous one for it.
       supportedOps: current()
         ? ['list', 'cli-scan', ...REMOTE_PROVIDERS_PAGE_READS]
         : ['list', 'share', 'cli-scan'],
@@ -88,7 +81,6 @@ const providerSettings = async (request: { op: string; action?: string; command?
         },
       ],
     };
-  // The instance's own Claude Code CLI, signed in: the suggestion row names Cloud Cindy, not this computer.
   if (request.op === 'cli-scan')
     return {
       ok: true,
@@ -103,7 +95,6 @@ const providerSettings = async (request: { op: string; action?: string; command?
   return forbid(`cloudProviderSettings.${request.op}`)();
 };
 
-// Fixture-only IDs: the isolated HTTP origin has no secure-context randomUUID.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -126,13 +117,11 @@ function Fixture({
   offline: boolean;
   defaultName: boolean;
   readBroken: boolean;
-  /** A real session rather than the trial, whose notice always says it is one. */
   live: boolean;
 }) {
   const { t } = useTranslation();
   const client = useMemo(() => {
     const client = createTrialCloudSettingsClient();
-    // No authorization service is exercised by this display fixture.
     const connect = client.connect;
     client.connect = async () => ({
       ...(await connect()),
@@ -140,7 +129,6 @@ function Fixture({
       botAuthorization: bots || shown ? 1 : undefined,
       mcpAuthorization: undefined,
     });
-    // One group of General is never answered; the rest of the page reads as usual.
     if (window.__uiPage?.ctx?.data?.domainUnreadable) {
       const read = client.read;
       client.read = async (domains) =>
@@ -150,14 +138,11 @@ function Fixture({
             : state,
         );
     }
-    // The settings session keeps failing: every reconnect works, every read does not.
     if (readBroken)
       client.read = async () => {
         throw Error('CLOUD_SETTINGS_SCOPE_CHANGED');
       };
     if (imReadFailure) {
-      // The IM groups stay unreadable through the page's three automatic re-reads, so the card's
-      // own notice and its reload are what recover them.
       let failures = 0;
       const read = client.read;
       client.read = async (domains) => {
@@ -180,8 +165,6 @@ function Fixture({
       const read = client.read;
       client.read = async (domains) =>
         (await read(domains)).map((state) =>
-          // The cloud page has no Contacts; the unavailable group is chat embedding, beside a
-          // tips row that stays usable.
           state.domain === 'chatEmbedding'
             ? { domain: state.domain, status: 'unavailable', revision: null }
             : state.domain === 'terminal'
@@ -214,10 +197,7 @@ mountPage({
   host: {
     maker: new Proxy({}, { get: (_, name) => forbid(`maker.${String(name)}`) }),
     hostSettings: { update: forbid('hostSettings.update'), get: forbid('hostSettings.get') },
-    // Read-only target catalog for the real native picker. Local maker writes
-    // remain forbidden; this is synthetic UI data, not DeviceLink acceptance.
     deviceLink: {
-      // Route pickers list other devices for cross-device models; this fixture has none.
       getState: async () => ({ status: 'disconnected' }),
       listDevices: async () => [],
       onPresenceChanged: () => () => undefined,
@@ -229,7 +209,6 @@ mountPage({
         if (channel === 'maker:model-catalog:read' && (args[0] as { op?: string })?.op === 'locations')
           return { status: 'ready', locations: [] };
         if (channel === CLOUD_PROVIDER_SETTINGS_CHANNEL) return providerSettings(request);
-        // A runtime without these private channels; the page keeps its settings-domain values.
         if (channel.startsWith('cloud:') || channel === 'maker:model-catalog:read')
           throw Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed');
         if (channel === 'maker:provider:list') return { providers: [targetProvider] };

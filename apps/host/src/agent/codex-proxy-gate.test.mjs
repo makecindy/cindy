@@ -1,14 +1,3 @@
-/*
- * 测试价值（放行表第 24 行，Host 的 Codex 回环代理要求入站凭据）
- * - 可观察结果：经生产的 Host Codex 运行时（真实代理、真实启动配置）：主代理、控制面代理、自定义
- *   上下文代理三种，启动参数里指向它们的每个 provider 都带上令牌头（只写环境变量名），令牌在环境
- *   变量里；带令牌的请求照常路由到网关、自定义供应商（直连转发），以及经 Responses 转 Anthropic 的
- *   本地处理（buildProviderHeaders）到 Anthropic 协议的供应商，上游收到的请求头里都没有令牌头；不带
- *   令牌、只带网关 key、只带公开占位常量的请求一律 403，上游一次都收不到；WebSocket 握手不带令牌也是 403。
- * - 规则依据：评审批准的 Codex 入站门清单。
- * - 最小失败输入：某一种代理没过门；令牌头被转发到上游；本地处理那条路径漏删；回 401。
- * - tier：integration（真实代理与本机模拟上游；假 key，不调模型，不起 Codex 进程，HOME 隔离）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -76,7 +65,6 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   const savedEnv = { ...process.env };
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key]; Object.assign(process.env, savedEnv); });
   process.env.HOME = process.env.USERPROFILE = path.join(root, 'home');
-  // In-process reads go through os.homedir(), which reads USERPROFILE on Windows.
   const fixtureHome = process.env.HOME;
   t.mock.method(os, 'homedir', () => fixtureHome);
   await fs.mkdir(process.env.HOME);
@@ -146,7 +134,6 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   const token = runtime.inboundToken();
   const codexHome = path.join(profile, 'codex-home');
 
-  // The real spawn config of each kind of Codex host.
   const spawns = {
     main: await runtime.deps.prepareCodexExtraSpawnConfig([], { credentialMode: 'gateway-key', codexHome }),
     controlPlane: await runtime.deps.prepareCodexExtraSpawnConfig([], { hostPurpose: 'control-plane', credentialMode: 'gateway-key', codexHome }),
@@ -179,7 +166,6 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
     headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const tokenFree = list => list.every(request => !(CODEX_PROXY_TOKEN_HEADER in request.headers) && !JSON.stringify(request.headers).includes(token));
 
-  // Refused without the token, before anything reaches the upstream.
   for (const [kind, base] of Object.entries(proxies)) {
     for (const headers of [{}, { authorization: `Bearer ${GATEWAY_KEY}` }, { authorization: `Bearer ${CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY}` },
       { [CODEX_PROXY_TOKEN_HEADER]: `${token}x` }]) {
@@ -192,7 +178,6 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   assert.equal(requests.length, 0);
   assert.equal(upgrades, 0);
 
-  // Admitted with the token: gateway passthrough on every proxy, token never forwarded.
   for (const [kind, base] of Object.entries(proxies)) {
     const before = requests.length;
     const res = await post(base, { authorization: `Bearer ${GATEWAY_KEY}`, [CODEX_PROXY_TOKEN_HEADER]: token },
@@ -204,9 +189,6 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
     assert.ok(tokenFree(sent), `${kind}: the token header never reaches the upstream`);
   }
 
-  // A task's own provider through the main proxy (Codex names its thread in thread-id): a
-  // Responses provider is forwarded, an Anthropic one goes through the Responses-to-Anthropic
-  // local handler, whose upstream headers buildProviderHeaders builds.
   for (const [providerId, model, upstreamPath, key] of [
     ['cprov-responses', 'fixture-model', '/custom-openai/', 'synthetic-responses-key'],
     ['cprov-anthropic', 'fixture-claude', '/anthropic/', 'synthetic-anthropic-key'],
@@ -225,7 +207,6 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
       assert.ok(sent.filter(r => r.url.startsWith(upstreamPath)).every(r => r.headers['x-api-key'] === key || r.headers.authorization === `Bearer ${key}`),
         `${providerId} carries its own key`);
       assert.ok(tokenFree(sent), `${providerId}: the token header never reaches the upstream`);
-      // Without the token the same task is refused before routing.
       const refused = await post(proxies.main, { authorization: `Bearer ${GATEWAY_KEY}`, 'thread-id': threadId }, { model, input: 'hi', stream: true });
       assert.equal(refused.status, 403);
       await refused.text();

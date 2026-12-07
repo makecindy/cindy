@@ -99,7 +99,6 @@ describe('PluginBackgroundTasksSection', () => {
     listBackgroundTasks.mockResolvedValue({ items: [] });
     renderSection();
     expect(await screen.findByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
-    // Unit / DESIGN.md §14.6: the empty state still offers a refresh action with a keyboard hint.
     const refresh = screen.getByRole('button', { name: 'settings.ghosts.backgroundTasks.refresh' });
     fireEvent.keyDown(document.body, { key: 'Tab' });
     act(() => refresh.focus());

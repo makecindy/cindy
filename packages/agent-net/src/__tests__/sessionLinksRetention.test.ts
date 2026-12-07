@@ -74,7 +74,6 @@ describe('AgentNetSessionLinks background cache retention', () => {
     await links.invoke('desktop', { channel: 'local-db:messages:view', args: ['s1', { lazyDetails: true }] });
     await links.invoke('desktop', { channel: 'local-db:messages:list', args: ['s1', {}] });
 
-    // Background suspend: retainResultCache keeps delta bases and known bodies alive.
     links.stop({ retainResultCache: true });
     links.start();
     await links.openLink('desktop', {});
@@ -86,7 +85,6 @@ describe('AgentNetSessionLinks background cache retention', () => {
       ['m1', versionA],
     ]);
 
-    // Full stop (logout / account switch): clears all retained bases and bodies.
     links.stop();
     links.start();
     await links.openLink('desktop', {});

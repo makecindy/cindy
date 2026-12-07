@@ -30,9 +30,7 @@ interface AvatarRead {
   latestUri: string | null;
 }
 
-/** Synchronous memory mirror of disk-cached `file://` URIs to prevent remount/scroll flicker. */
 const resolvedAvatarUriCache = new Map<string, string>();
-/** In-flight deduplication so sibling rows with the same avatar trigger one disk/network read. */
 const inflightAvatarReads = new Map<string, AvatarRead>();
 
 subscribeMobileAuthOwner(() => {
@@ -129,7 +127,6 @@ export function useCachedRemoteAvatarUri({
           emitUri(hit.uri);
           return hit.uri;
         }
-        // Only a cache miss needs a live computer. Public URLs do not depend on it.
         if (!imageUrl && !online) return null;
         const maker = createMobileMakerTransport({
           deviceId,
@@ -203,7 +200,6 @@ export function useCachedRemoteAvatarUri({
   };
 }
 
-/** `framed` draws its own circle for callers without an avatar container (inline rows and status lines). */
 export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online, size = 40, framed = false }: { avatar?: RemoteResourceAvatar; imageUrl?: string | null; deviceId: string; name: string; online: boolean; size?: number; framed?: boolean }) {
   const { colors } = useTheme();
   const value = avatar?.value || '';

@@ -22,7 +22,6 @@ export function readManifest(manifestPath: string): Manifest {
 export function writeManifest(manifestPath: string, entries: ManifestEntry[]): void {
   const sorted = entries.sort((a, b) => a.id.localeCompare(b.id));
 
-  // Preserve generated_at when entries haven't changed to avoid metadata-only diffs.
   let generatedAt = new Date().toISOString();
   if (fs.existsSync(manifestPath)) {
     const old = readManifest(manifestPath);
@@ -47,10 +46,6 @@ export function writeManifest(manifestPath: string, entries: ManifestEntry[]): v
   fs.writeFileSync(manifestPath, yamlText, 'utf8');
 }
 
-/**
- * Rebuild manifest by scanning all knowledge files in modules/ and concerns/.
- * Used after init / update to keep manifest in sync with on-disk truth.
- */
 export function rebuildManifestFromDisk(paths: ResolvedPaths): ManifestEntry[] {
   const entries: ManifestEntry[] = [];
   for (const [subdir, type] of [
@@ -79,10 +74,6 @@ export function rebuildManifestFromDisk(paths: ResolvedPaths): ManifestEntry[] {
   return entries;
 }
 
-/**
- * Return the IDs of knowledge entries whose `covers` glob matches the given file path.
- * `relFile` should be repo-root-relative with forward slashes.
- */
 export function findKnowledgeIdsForFile(relFile: string, manifest: Manifest): string[] {
   const normalized = relFile.replace(/\\/g, '/');
   const matched: string[] = [];

@@ -204,8 +204,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
 
     const schedule = await scheduler.create(baseInput({ notify: { desktop: true, feishu: false, cindy: 'inherit' } }));
 
-    // 1. Automatic cron fire under global OFF -> born-read + silenced completed event,
-    //    but isRunSilenced remains false (IM relays & quietRunArchive stay untouched).
     now = Date.UTC(2026, 0, 1, 9, 0, 0);
     await scheduler.tick();
     expect(observedInflight).toEqual({
@@ -219,14 +217,12 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(autoRun.readAt).toBe(now);
     expect(events.some((e) => e.type === 'completed' && e.runId === autoRun.id && e.silenced === true)).toBe(true);
 
-    // 2. Manual runNow follows the exact same policy under global OFF.
     events.length = 0;
     const manual = await scheduler.runNow(schedule.id);
     const manualRun = storage.runs.get(manual.runId)!;
     expect(manualRun.readAt).toBe(now);
     expect(events.some((e) => e.type === 'completed' && e.runId === manual.runId && e.silenced === true)).toBe(true);
 
-    // 3. Failure under global OFF remains unread and unsilenced (fail-safe).
     events.length = 0;
     shouldFail = true;
     const failed = await scheduler.runNow(schedule.id);
@@ -235,7 +231,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(failedRun.readAt).toBeUndefined();
     expect(events.some((e) => e.type === 'failed' && e.runId === failed.runId && !e.silenced)).toBe(true);
 
-    // 4. Single-schedule 'on' override still alerts under global OFF.
     shouldFail = false;
     events.length = 0;
     await scheduler.update(schedule.id, { notify: { desktop: true, feishu: false, cindy: 'on' } });
@@ -244,11 +239,9 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(forcedOnRun.readAt).toBeUndefined();
     expect(events.some((e) => e.type === 'completed' && e.runId === forcedOn.runId && !e.silenced)).toBe(true);
 
-    // 5. Partial legacy update omitting notify.cindy preserves existing 'on' override.
     const updated = await scheduler.update(schedule.id, { notify: { desktop: true, feishu: true } });
     expect(updated.notify.cindy).toBe('on');
 
-    // 6. Flipping global ON while schedule is 'off' still suppresses Cindy alerts.
     globalEnabled = true;
     events.length = 0;
     await scheduler.update(schedule.id, { notify: { desktop: true, feishu: false, cindy: 'off' } });
@@ -287,7 +280,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     scheduler.on('failed', (ev) => events.push(ev));
     await scheduler.start();
 
-    // Inherit + silentWhenIdle + global OFF + AI explicit report -> alerts in Cindy!
     const inheritSch = await scheduler.create(
       baseInput({ silentWhenIdle: true, notify: { desktop: true, feishu: false, cindy: 'inherit' } }),
     );
@@ -297,8 +289,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(events.some((e) => e.type === 'notified' && e.runId === reportRun.runId)).toBe(true);
     expect(events.some((e) => e.type === 'completed' && e.runId === reportRun.runId && !e.silenced)).toBe(true);
 
-    // Inherit + silentWhenIdle + global OFF + async-question -> unsilences idle archive,
-    // but final completion still stays quiet in Cindy!
     events.length = 0;
     action = 'async-question';
     const questionRun = await scheduler.runNow(inheritSch.id);
@@ -306,7 +296,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(events.some((e) => e.type === 'notified' && e.runId === questionRun.runId)).toBe(false);
     expect(events.some((e) => e.type === 'completed' && e.runId === questionRun.runId && e.silenced === true)).toBe(true);
 
-    // Explicit cindy='off' + AI explicit report -> still stays quiet in Cindy!
     events.length = 0;
     const offSch = await scheduler.create(
       baseInput({ silentWhenIdle: true, notify: { desktop: true, feishu: false, cindy: 'off' } }),
@@ -379,17 +368,14 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     await waitBound;
     expect(events.map((e) => e.type)).toEqual(['silenced']);
 
-    // Flip global ON mid-run -> emits 'notified' so Agent Island / sidebar clear stale silencedSessionRunIds.
     globalEnabled = true;
     scheduler.syncInflightCindyCompletionPolicy();
     expect(events.map((e) => e.type)).toEqual(['silenced', 'notified']);
 
-    // Flip global OFF again mid-run -> re-emits 'silenced'.
     globalEnabled = false;
     scheduler.syncInflightCindyCompletionPolicy();
     expect(events.map((e) => e.type)).toEqual(['silenced', 'notified', 'silenced']);
 
-    // Flip global ON before completion -> settles unread & unsilenced.
     globalEnabled = true;
     scheduler.syncInflightCindyCompletionPolicy();
     releaseRun();
@@ -397,7 +383,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(storage.runs.get(res.runId)?.readAt).toBeUndefined();
     expect(events.some((e) => e.type === 'completed' && e.runId === res.runId && !e.silenced)).toBe(true);
 
-    // Explicit cindy='off' is NOT unsilenced when global flips ON mid-run.
     events.length = 0;
     globalEnabled = false;
     const waitBoundOff = new Promise<void>((resolve) => { boundRun = resolve; });
@@ -469,7 +454,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     const legacy = await desktopScheduler.create(baseInput({ notify: { desktop: false, feishu: false } }));
     const runPromise = desktopScheduler.runNow(legacy.id);
     await waitBound;
-    // Flipping global ON mid-run must NOT emit 'notified' for a Desktop legacy desktop=false schedule.
     globalEnabled = true;
     desktopScheduler.syncInflightCindyCompletionPolicy();
     releaseRun();
@@ -479,8 +463,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(events.some((e) => e.type === 'notified' && e.runId === res.runId)).toBe(false);
     expect(events.some((e) => e.type === 'completed' && e.runId === res.runId && e.silenced === true)).toBe(true);
 
-    // Explicit cindy='on' overrides legacy desktop=false, and passing null clears it with an own undefined key
-    // so DB patch mappers (`hasKey(n, 'cindy')`) write SQL NULL instead of skipping the column.
     await desktopScheduler.update(legacy.id, { notify: { desktop: false, feishu: false, cindy: 'on' } });
     updatePatches.length = 0;
     const cleared = await desktopScheduler.update(legacy.id, {
@@ -492,7 +474,6 @@ describe('Scheduler Cindy completion notification lifecycle', () => {
     expect(Object.prototype.hasOwnProperty.call(lastPatch?.notify, 'cindy')).toBe(true);
     expect(lastPatch?.notify?.cindy).toBeUndefined();
 
-    // After clearing notify.cindy and enabling desktop, helper reflects inherit on Desktop again.
     expect(effectiveScheduleCindyNotifyMode(cleared.notify, { legacyDesktopFalseAsOff: true })).toBe('inherit');
     expect(isScheduleCindyNotifyOverridden({ desktop: false, feishu: false }, { legacyDesktopFalseAsOff: true })).toBe(true);
     expect(isScheduleCindyNotifyOverridden({ desktop: false, feishu: false }, { legacyDesktopFalseAsOff: false })).toBe(false);

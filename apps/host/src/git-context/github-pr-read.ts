@@ -152,14 +152,11 @@ export function createHostPullRequestReader(deps: {
       }),
       staleTtlMs: 0,
     });
-    // Concurrent GitHub and GitLab requests can have different credential scopes.
     statusServices.delete(cacheKey);
     statusServices.set(cacheKey, service);
     if (statusServices.size > 8) statusServices.delete(statusServices.keys().next().value!);
     return service;
   }
-  // Held profiles can observe changes in memory. Their cursors resync after
-  // release or a Host restart rather than writing to the profile during hold.
   const heldJournals = new Map<string, Journal>();
   const read = new GithubReadService(async () => {
     const request = active();

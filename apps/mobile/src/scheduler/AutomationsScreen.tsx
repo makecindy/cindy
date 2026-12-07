@@ -128,7 +128,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const lastRunsEventVersionRef = useRef<number | null>(null);
   const runsEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Invalidate any in-flight edit open request whenever detail selection changes, closes, or unmounts.
   useEffect(() => {
     openEditRequestIdRef.current += 1;
     return () => {
@@ -136,12 +135,10 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     };
   }, [selectedKey]);
 
-  // Reset progressive list window whenever filters or search query change.
   useEffect(() => {
     setVisibleLimit(LIST_INITIAL_VISIBLE_COUNT);
   }, [deviceFilter, statusFilter, deferredQuery]);
 
-  // Refresh relative timestamps on a calm 30s cadence only while focused.
   useEffect(() => {
     if (!focused) return;
     setNowMs(Date.now());
@@ -149,12 +146,10 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     return () => clearInterval(timer);
   }, [focused]);
 
-  // Sync device filter if initialDeviceId changes (e.g., navigating from a deep link).
   useEffect(() => {
     if (initialDeviceId) setDeviceFilter(initialDeviceId);
   }, [initialDeviceId]);
 
-  // Clear stale device filter if the selected device disappears after roster refresh.
   useEffect(() => {
     if (
       deviceFilter &&
@@ -199,8 +194,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     [rawSelectedItem, selectedDetailState?.schedule],
   );
 
-  // Keep the last selected item mounted while iOS native BottomSheet runs its dismiss animation
-  // so `onClosed` (`onDismiss`) fires reliably and hands off to queued sheets cleanly.
   useEffect(() => {
     if (selectedItem) {
       setModalDetailItem(selectedItem);
@@ -209,7 +202,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     }
   }, [selectedItem]);
 
-  // Auto-select first item on wide layouts when selection is empty or deleted.
   useEffect(() => {
     if (!wide) return;
     if (rawSelectedItem) return;
@@ -220,16 +212,12 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const selectedScheduleId = rawSelectedItem?.schedule.id ?? null;
   const selectedOnline = Boolean(rawSelectedItem?.online);
 
-  // Subscribe only to the currently selected computer's runsVersion so events on other
-  // computers (or timing patches on the same item) never cancel a pending runs refresh.
   const selectedDeviceRunsVersion = useSyncExternalStore(
     subscribeScheduleStore,
     () => (selectedDeviceId ? remoteScheduleEventStore.getSnapshot(selectedDeviceId).runsVersion : 0),
     () => 0,
   );
 
-  // Hydrate full schedule config (`prompt`, `preRunHook`, `notify`, model routing) on demand
-  // whenever opening a `summaryOnly` item or when cached detail lags behind the list `updatedAt`.
   useEffect(() => {
     if (!rawSelectedItem || !rawSelectedItem.online || !rawSelectedItem.schedule.summaryOnly) return;
     const cached = data.detailByKey[rawSelectedItem.key]?.schedule;
@@ -238,8 +226,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawSelectedItem?.key, rawSelectedItem?.online, rawSelectedItem?.schedule.summaryOnly, rawSelectedItem?.schedule.updatedAt]);
 
-  // Load initial page of run history on demand when selection changes and own the debounce
-  // timer's cancellation lifecycle (cancelling only on selection change, offline, or unmount).
   useEffect(() => {
     if (!selectedDeviceId || !selectedScheduleId || !selectedOnline) {
       lastRunsEventVersionRef.current = null;
@@ -258,8 +244,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDeviceId, selectedScheduleId, selectedOnline]);
 
-  // Coalesce real-time run events strictly for the selected computer without cancelling
-  // pending timers when unrelated devices emit events or `rawSelectedItem` re-projects.
   useEffect(() => {
     if (!selectedDeviceId || !selectedScheduleId || !selectedOnline) return;
     if (lastRunsEventVersionRef.current === selectedDeviceRunsVersion) return;

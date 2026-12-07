@@ -1,14 +1,3 @@
-/**
- * automation-notification-settings-store —— Scheduled automation completion notification settings.
- *
- * File: <userData>/automation-notification-settings.json
- *   { "completionNotificationsEnabled": false }
- *
- * Main-process persisted (using userDataPath without importing electron) so both Desktop cold-start
- * automations (before renderer mount) and Headless Host read the exact same setting.
- * The override file stores only customized fields so future defaults flow to uncustomized installs.
- */
-
 import path from 'node:path';
 
 import { getUserDataDir } from '../userDataPath.js';
@@ -21,13 +10,6 @@ import {
 const log = desktopMakerLogger.child('automation-notification-settings-store');
 
 export interface AutomationNotificationSettings {
-  /**
-   * Whether routine scheduled automation completions alert inside Cindy
-   * (desktop toast, Agent Notch, mobile push, sidebar unread green dot, and app icon badges)
-   * for schedules whose `notify.cindy` follows the global setting (`'inherit'`).
-   * Failures, interactive prompts, external IM channels, and explicit single-schedule overrides
-   * are unaffected.
-   */
   completionNotificationsEnabled: boolean;
 }
 

@@ -16,20 +16,15 @@ function echo(body = BODY, close = '</function>'): string {
 }
 
 describe('reconcileSerializedToolCalls', () => {
-  // Preserve an unfinished or unknown enclosing response, even if its child
-  // invoke is complete. This is a different result from a complete root block.
   it.each(['function_calls', 'unknown_wrapper'])('preserves incomplete %s wrappers', wrapper => {
     const raw = `<|DSML|${wrapper}><|DSML|invoke name="read"><|DSML|parameter name="path" string="true">a</|DSML|parameter></|DSML|invoke>`;
     expect(reconcileToolCallMarkup(raw, [], true)).toEqual({ text: raw, unexecuted: false });
   });
 
-  // #10651 review: list-container fences are examples, not attempted tools.
-  // Unit tier through production reconciliation/buffer; bare-fence coverage missed lists.
   it.each(['- ', '1. ', '12. ', '  - '])('preserves list fences (%s) and still rejects following raw calls', marker => {
     const indent = ' '.repeat(marker.length);
     const literal = marker + '~~~xml\n' + indent + echo() + '\n' + indent + '~~~';
     expect(reconcileToolCallMarkup(literal, [], true)).toEqual({ text: literal, unexecuted: false });
-    // Both a close fence and leaving an unfinished list fence restore root parsing.
     for (const example of [literal, marker + '~~~xml\n' + indent + echo()]) {
       const input = example + '\n\n' + echo();
       const guard = new SerializedToolCallEcho();
@@ -88,7 +83,6 @@ describe('reconcileSerializedToolCalls', () => {
 });
 
 describe('SerializedToolCallEcho', () => {
-  // #6545: a prose mention must not release a later real call in the same delta.
   it.each([false, true])('rescans after a pseudo-opener (executed=%s)', executed => {
     const prose = 'Use <tool_call> to call tools. ';
     const input = prose + echo() + 'after';
@@ -194,8 +188,6 @@ describe('SerializedToolCallEcho', () => {
   });
 });
 
-// #6531 unit: each real model grammar is reconciled against typed structured arguments.
-// Existing MiMo freeform tests did not protect DSML, CodeBuddy, Hermes or GLM.
 describe('grammar registry', () => {
   const args = { command: 'echo ok' };
   const calls = [{ name: 'shell', arguments: args }];

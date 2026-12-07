@@ -2,7 +2,6 @@ import path from 'node:path';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import { createHostWindowTerminal, type HostWindowTerminalDeps } from '../ipc-bindings/terminal.js';
 
-/** The window terminal is served by the dedicated HTTP routes in ipc-bindings/terminal.ts. */
 export function assembleWindowTerminal(ports: {
   profileDir: string;
   readOwnerStamp: () => DataOwnerPushStamp;

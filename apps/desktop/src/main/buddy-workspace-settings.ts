@@ -13,7 +13,6 @@ export const BUDDY_WORKSPACE_SETTINGS_FILENAME = 'buddy-workspace-settings.json'
 
 interface Settings {
   directory: string | null;
-  /** Retained on reset for auditability; existing buddies remain in their prior locations. */
   previousDirectories: string[];
 }
 
@@ -59,10 +58,6 @@ export function customBuddyWorkspaceRoot(
   return paths.join(selected, 'buddy-workspaces', ownerKey);
 }
 
-/**
- * Pure owner-scoped reader usable by `ensureBotWorkspaceDir` in both Desktop and headless hosts.
- * Returns null when no custom buddy workspace root is configured (or the file is absent/invalid).
- */
 export async function readBuddyWorkspaceRootForOwner(ownerRoot: string): Promise<string | null> {
   const filePath = path.join(ownerRoot, BUDDY_WORKSPACE_SETTINGS_FILENAME);
   const bytes = await readBoundedFileNoFollow(filePath, 1024 * 1024).catch(() => null);
@@ -84,7 +79,6 @@ export function readBuddyWorkspaceSettings(): BuddyWorkspaceSettingsState {
   };
 }
 
-/** Validate a user-selected custom buddy workspace root before persisting it. */
 export async function checkBuddyWorkspaceDirectoryWritable(
   ownerRoot: string,
   directory: string,
@@ -107,7 +101,6 @@ export async function checkBuddyWorkspaceDirectoryWritable(
   }
 }
 
-/** Only Main's native folder picker calls this; no arbitrary Renderer path input. */
 export async function writeBuddyWorkspaceDirectory(directory: string | null): Promise<void> {
   if (directory !== null && !validDirectory(directory)) {
     throw new Error('Invalid buddy workspace directory');

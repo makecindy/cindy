@@ -12,7 +12,6 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** Same ephemeral request/wait/resolve pattern as the other Desktop confirmations. */
 export class McpSetupBridge {
   private readonly pending = new Map<string, Pending>();
 

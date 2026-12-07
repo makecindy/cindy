@@ -58,7 +58,6 @@ describe('useAutomationNotificationSettings', () => {
     });
     expect(screen.getByTestId('val-a').textContent).toBe('false');
 
-    // Late initial read returning true must NOT clobber the user's false toggle.
     await act(async () => {
       resolveInitialRead({ enabled: true });
       await Promise.resolve();
@@ -104,14 +103,12 @@ describe('useAutomationNotificationSettings', () => {
     render(<Harness id="b" />);
     await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1));
 
-    // Rapid toggle OFF -> ON before first write rejects.
     await act(async () => {
       screen.getByTestId('off-b').click();
       screen.getByTestId('on-b').click();
     });
     expect(screen.getByTestId('val-b').textContent).toBe('true');
 
-    // First write rejects after second write superseded it -> must NOT roll back or re-hydrate.
     await act(async () => {
       rejectFirst(new Error('stale failure'));
       await Promise.resolve();
@@ -124,7 +121,6 @@ describe('useAutomationNotificationSettings', () => {
       await Promise.resolve();
     });
 
-    // Latest write rejects -> rolls back and re-hydrates from main truth.
     await act(async () => {
       screen.getByTestId('off-b').click();
     });
@@ -196,21 +192,17 @@ describe('useAutomationNotificationSettings', () => {
     render(<Harness id="c" />);
     await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1));
 
-    // Local window starts disabling notifications.
     await act(async () => {
       screen.getByTestId('off-c').click();
     });
     expect(screen.getByTestId('val-c').textContent).toBe('false');
 
-    // While the local disable IPC reply is still in flight, another window / cindy_helper enables it,
-    // followed by a local echo of false (e.g. web shim emitting before resolving).
     await act(async () => {
       broadcastHandler?.({ enabled: true });
       broadcastHandler?.({ enabled: false });
     });
     expect(screen.getByTestId('val-c').textContent).toBe('false');
 
-    // Once the local write resolves with its stale false response, the hook re-hydrates from main truth (true).
     await act(async () => {
       resolveWrite({ ok: true, enabled: false });
       await Promise.resolve();

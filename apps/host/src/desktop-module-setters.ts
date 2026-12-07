@@ -1,31 +1,3 @@
-/**
- * Module-level port setters in the desktop and shared modules the Host loads, and what the Host does
- * about each.
- *
- * A shared module can keep a port in a module variable that the desktop fills once at startup
- * (setX(impl)). Unlike a factory port, nothing fails when the Host does not call the setter: the
- * module quietly falls back (null, a no-op, an empty table, a refusal). The desktop guard
- * (hostDesktopSourceContracts.guard.test.ts, "module-level port setters the Host loads") collects
- * these setters from the Host's import graph and compares them with this table both ways: a new
- * setter missing here, or an entry whose setter is gone, fails it.
- * Not covered here: the ports the Host hands the shared device-link dispatch. HOST_DISPATCH_PORTS_WHILE_HELD
- * (apps/host/src/device-link.ts) lists each of them with what it does while the profile gate is held,
- * pinned as `Record<keyof InboundDispatchPorts, …>`; this table only answers whether a module-level setter
- * the Host loads is bound. The two do not overlap.
- * A not-applicable entry whose reason is a task kind the Host refuses at admission (Orca, remote
- * hosting, teammates) is revisited when that kind opens; the release table rows of those kinds say so.
- *
- * Key: `<file>#<name>`, sorted, one entry per line. Status:
- * - bound: the Host binds it; `where` is the Host file that does, or `<file>#<function>` (the guard checks
- *   that file or function calls it, mutates the container, or hands it over as a port value).
- * - pending: the Host has to bind it, now or in a later stage (M2, M3); `reason` names the release table
- *   row or 甲/乙 gap it goes with, never an id still to be given.
- * - not-applicable: by design the Host never needs it (window only, Electron only, or a task kind the
- *   Host refuses at admission); `reason` cites the code or release table row.
- * - internal: called by shared code itself when that code runs, or not a port in practice.
- * Release table (docs/host/personal-migration-release-table.md) references are stable ids only: `row N`
- * (section 一), `甲 N` / `乙 N` (section 五 gaps), or a section and item name as written there. Never file lines; they drift.
- */
 export type DesktopModuleSetterStatus = 'bound' | 'pending' | 'not-applicable' | 'internal';
 export interface DesktopModuleSetterEntry { status: DesktopModuleSetterStatus; where?: string; reason?: string }
 

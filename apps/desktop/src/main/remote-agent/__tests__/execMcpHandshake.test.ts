@@ -1,12 +1,3 @@
-/**
- * 启动期 MCP 握手「哪些服务算未就绪」的判定（#15525）。
- *
- * 语义边界：
- *  - 必需服务（默认 `cindy_exec`）只看「是否成功初始化」，缺失或没初始化一律算未就绪，且排在最前；
- *  - 其它服务只拦「引擎没等到答复」——`unanswered > 0` 且之后没有成功的 `tools/list` 兜底；
- *  - 很快答复了错误（JSON-RPC 错误 / 4xx / 坏正文）的可选服务，引擎会跳过它，不该拖垮整个任务；
- *  - 诊断用的 `skippedStartupMcpServerCount` 统计「答复了错误被跳过」的可选服务，不含必需服务与卡住的。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

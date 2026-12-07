@@ -42,9 +42,6 @@ import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
 
-// 依据：Host IPC owner/hold 与 GitHub 凭证隔离。缺口：原来只测了嵌入进程的
-// GitHub handler。最小输入：一次带旧 owner、非法 options 或 token 读取后 hold 的调用。
-// tier: unit，走生产 HTTP、合同和适配器。上游走回环，工具与凭证用替身。
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
 const ipcToken = 'fixture-local-api';
@@ -102,7 +99,6 @@ async function fixture(t: TestContext, options: {
   const ipcRoute = createSkillhubHostIpcRoute({
     instanceId: 'fixture-host', bindings: gitGithubIpcBindings({ github }), entries,
     readOwnerStamp: () => owner, assertWritable,
-    // The same registry main.ts passes, with the claim bound to this fixture's service.
     captureReplyScope: createHostReplyScopes(testAssemblyContext(), [], [gitGithubReplyClaim(() => github)]),
     log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.detail ?? 'unknown'); },
   });
@@ -809,8 +805,6 @@ test('an accepted recovery receipt settles for the original owner during account
   assert.equal(records.size, 1);
 });
 
-// Production HTTP bindings: a held profile still reads PR/MR state, and a
-// retired owner cannot receive a late credential-scoped result.
 test('PR reads and item identification stay available under hold', deadline, async t => {
   const paths: string[] = [];
   const host = await fixture(t, { github: {
@@ -1174,7 +1168,6 @@ test('a PR result waits for the final owner check at HTTP delivery', deadline, a
     },
   });
   const pending = host.invoke('git-context:github-item:resolve', ['fixture/demo', 1]);
-  // A missing registration should fail promptly when run against the parent.
   await Promise.race([handled.promise, pending.then(() => assert.fail('reply delivered before latch'))]);
   host.setOwner(ownerB);
   reply.resolve();
@@ -1208,8 +1201,6 @@ test('a PR result cannot be delivered after the configured endpoint changes', de
   assert.equal((await pending).status, 409);
 });
 
-// 6G-2 review: a second launcher can replace or unlink an encrypted record
-// during hold. Exercise both HTTP fences with a real file-backed test codec.
 test('App reads fence independent credential replacements at dispatch and HTTP delivery', deadline, async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-github-revision-'));
   t.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -1402,7 +1393,6 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   beforeReply = async () => {};
   assert.equal((await read()).result[0].ok, true);
   assert.deepEqual(tokens.slice(-2), ['Bearer fixture-replaced', 'Bearer fixture-replaced']);
-  // A second launcher may persist only the legacy disabled marker.
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
 });

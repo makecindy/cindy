@@ -1,11 +1,3 @@
-/**
- * Server smoke tests: hello handshake + unknown method + initialized gate.
- *
- * Uses an in-memory pair of net.Socket via net.createServer + net.connect to a
- * Unix socket in OS temp dir. Skipped if the platform can't create unix sockets
- * (rare; Windows since build 17063 supports them).
- */
-
 import * as net from 'node:net';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -24,13 +16,6 @@ interface Ctx {
 
 let ctx: Ctx | null = null;
 
-/**
- * Cross-platform IPC path:
- *   - posix: unix socket file under os.tmpdir()
- *   - win32: named pipe under \\.\pipe\ (unix sockets in tmpdir get EACCES)
- *
- * Node's net.createServer.listen() accepts both formats transparently.
- */
 function makeIpcPath(): string {
   const uniq = `cc-mgr-test-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   if (process.platform === 'win32') {

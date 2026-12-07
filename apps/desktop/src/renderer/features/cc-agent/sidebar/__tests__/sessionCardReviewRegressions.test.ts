@@ -40,9 +40,6 @@ const globalsSource = readFileSync(
 
 describe('SessionCard review regressions', () => {
   it('only draws the list top divider on the first overall entry', () => {
-    // 顶线只认「本列表的整体首行」,不因中间夹了非 session 条目就重画。
-    // 2026-08-12 起额外受 showFirstDivider 约束:混排主列表把每条散排对话各渲染成
-    // 一个单条列表,若都补顶线会与上一行的底线叠成两根横线,那条路径传 false。
     expect(sessionEntryListSource).toContain('isFirst={showFirstDivider && index === 0}');
     expect(sessionEntryListSource).not.toContain(
       "isFirst={index === 0 || entries[index - 1]?.kind !== 'session'}",
@@ -122,7 +119,6 @@ describe('SessionCard review regressions', () => {
     );
   });
 
-  // 2026-11-09 用户定:置顶卡片标题单行,悬停时与列表行同一个跑马灯展示全名。
   it('keeps card titles on the shared list marquee with shared inline prefix alignment', () => {
     expect(sessionCardSource.match(/<SidebarTitleMarquee\b/g)).toHaveLength(2);
     expect(sessionCardSource).not.toContain(
@@ -136,7 +132,6 @@ describe('SessionCard review regressions', () => {
   });
 
   it('projects local and remote activity through the shared session status model', () => {
-    // 左侧运行标记和右侧状态槽必须消费同一投影，避免各自组合本地/远程状态源。
     expect(sessionItemSource).toContain('projectSidebarSessionActivity({');
     expect(sessionItemSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
@@ -157,7 +152,6 @@ describe('SessionCard review regressions', () => {
     expect(sessionItemSource).not.toContain('isRemoteSessionActivityActive');
   });
 
-  // 置顶卡片等高(2026-11-08 用户定稿):正文区不论有无内容都占 2 行;失效后两列卡片底边错开。
   it('keeps card preview at a fixed two-line height across content sources', () => {
     expect(sessionCardSource).toContain("'mt-1 h-[2.8em] text-11 leading-[1.4]'");
     expect(sessionCardSource).toContain(
@@ -173,7 +167,6 @@ describe('SessionCard review regressions', () => {
     expect(sessionCardSource).toContain(
       'const showAutomationTimer = showAutomation && !showScheduleBindingBadge && isAutomationGenerated',
     );
-    // schedule 绑定与普通自动化都复用 AutomationTimerIcon;绑定态优先承载更多状态。
     expect(sessionCardSource).toMatch(
       /const renderAutomationMeta = \(iconSize: number\) =>[\s\S]*?showScheduleBindingBadge \? \([\s\S]*?<ScheduleBindingBadge[\s\S]*?schedules=\{boundSchedules\}[\s\S]*?size=\{iconSize\}[\s\S]*?activeForeground=\{isActive\}[\s\S]*?\) : showAutomationTimer \? \([\s\S]*?<AutomationSessionButton[\s\S]*?size=\{iconSize\}/,
     );
@@ -184,7 +177,6 @@ describe('SessionCard review regressions', () => {
   });
 
   it('keeps running cards free of the removed progress bar', () => {
-    // 评审:Running 卡片不再渲染扫动进度条(w-[52px] 一并移除)。
     expect(sessionCardSource).not.toContain('w-[52px]');
     expect(sessionCardSource).not.toContain('session-card-progress');
   });
@@ -227,11 +219,9 @@ describe('SessionCard review regressions', () => {
   });
 
   it('keeps card info anchored to the bottom meta row instead of the overlay layout', () => {
-    // 时间/信息槽固定在底部 meta 行右端(ml-auto),不再依赖 overlay/block 双态测量。
-    // C 期起时间渲染并入 SessionInfoMeta(任务信息复选),锚点与让位语义不变。
     expect(sessionCardSource).not.toContain('cardTimeLayout');
     expect(sessionCardSource).toContain('pieces={cardInfoPieces}');
-    expect(sessionCardSource).toContain('ml-auto shrink-0'); // E1D 侧栏层级:info 槽 ml-auto shrink-0 保留
+    expect(sessionCardSource).toContain('ml-auto shrink-0');
   });
 
   it('keeps archive confirmation pills clear of time and ordinal overlays', () => {
@@ -276,17 +266,12 @@ describe('SessionCard review regressions', () => {
   it('E1D 任务C: SessionCard active 反白链完整且运行态不降级文字颜色', () => {
     const re = /isActive \? 'text-sidebar-item-active-foreground'/g;
     const count = (sessionCardSource.match(re) || []).length;
-    // C 期起两个时间槽的 isActive 分支并入 SessionInfoMeta(经 isActive prop 传递,
-    // 组件内应用 active-foreground),SessionCard 本体剩 title×2 + RemoteProjectIcon 等。
     expect(
       count,
       'isActive conditional active-foreground ≥5(title×2+RemoteProjectIcon 等;时间槽已并入 SessionInfoMeta)',
     ).toBeGreaterThanOrEqual(5);
-    // 信息槽的反白链由 SessionInfoMeta 承担:isActive 必须透传。
     expect(sessionCardSource).toMatch(/<SessionInfoMeta[\s\S]{0,200}isActive=\{isActive\}/);
 
-    // Running is already expressed by the status indicator, so its text keeps
-    // the same semantic colors as other non-active tasks.
     expect(sessionCardSource).not.toContain('const isMuted = isRunning && !isActive');
     expect(sessionCardSource).not.toContain("isMuted ? 'text-[var(--text-disabled)]'");
     expect(sessionCardSource).not.toContain('transition-[color] duration-500');
@@ -334,9 +319,8 @@ describe('SessionCard review regressions', () => {
 
   it('keeps selected running-session icons and spinner on the active foreground color', () => {
     expect(sessionStatusIconSource).toContain(
-      "colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}" /* colorClassName 覆盖口:选中态前景优先于 running 强调态 */,
+      "colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}" ,
     );
-    // 用户拍板 2026-07-20:running 橙(status-bar-accent)优先于选中态反相前景。
     expect(sessionStatusIconSource).toMatch(
       /isRunning\s*\? 'text-\[var\(--status-bar-accent\)\]'\s*:\s*isActive/,
     );
@@ -415,8 +399,6 @@ describe('SessionCard review regressions', () => {
   });
 
   it('PR-123 greptile: card 路径的绑定徽章与 Timer 进反白体系', () => {
-    // P1:renderAutomationMeta 卡片/列表两路都要把选中态透传给 ScheduleBindingBadge,
-    // 否则红胶囊上 Timer 仍是 meta 灰;普通自动化分支也必须透传 activeForeground。
     expect(sessionCardSource).toContain('activeForeground={isActive}');
     expect(sessionCardSource).toMatch(
       /showAutomationTimer \? \([\s\S]*?<AutomationSessionButton[\s\S]*?activeForeground=\{isActive\}/,
@@ -427,8 +409,6 @@ describe('SessionCard review regressions', () => {
   });
 
   it('PR-123 greptile: 暂停角标随反白态切换红胶囊配色', () => {
-    // P2:allPaused mini-badge 在 activeForeground 下改用选中态三 token,
-    // 不再把页面级 chip 灰底灰字嵌进红胶囊。
     expect(scheduleBindingBadgeSource).toContain('paused={allPaused}');
     expect(automationTimerIconSource).toMatch(
       /activeForeground[\s\S]*?\? 'border border-\[var\(--sidebar-item-active-border\)\] bg-sidebar-item-active text-\[var\(--sidebar-item-active-foreground\)\]'[\s\S]*?: 'border border-\[var\(--cmd-palette-border\)\] bg-\[var\(--chat-input-chip-bg\)\] text-\[var\(--cmd-palette-item-meta\)\]'/,
@@ -436,16 +416,13 @@ describe('SessionCard review regressions', () => {
   });
 
   it('keeps selected automation group icons, spinner, and actions in the active color system', () => {
-    // 用正则容忍 prettier 折行(三元在一行还是拆成多行都算通过)。
     expect(automationGroupSource).toMatch(
       /colorClassName=\{\s*hasActiveHidden \? 'text-\[var\(--sidebar-item-active-foreground\)\]' : undefined\s*\}/,
     );
-    // running 语义下沉到统一 Timer；组头必须透传，图标组件保持橙色优先级。
     expect(automationGroupSource).toContain('running={isRunning}');
     expect(automationTimerIconSource).toMatch(
       /isActivelyRunning[\s\S]*?\? 'text-\[var\(--status-bar-accent\)\]'/,
     );
-    // 用正则容忍 prettier 折行(三元在一行还是拆成多行都算通过)。
     expect(automationGroupSource).toMatch(
       /hasActiveHidden\s*\?\s*'text-sidebar-item-active-foreground'\s*:\s*'text-sidebar-action-icon'/,
     );

@@ -1,5 +1,3 @@
-// Hermes does not retain function source. Generate its inline viewer from the
-// same static module that Electron imports, without runtime eval or new CSP rights.
 import fs from 'node:fs/promises';
 const root = new URL('../packages/maker-shared/src/remote-desktop/', import.meta.url);
 const source = (await fs.readFile(new URL('viewerRuntime.js', root), 'utf8')).replace(/\r\n/g, '\n');

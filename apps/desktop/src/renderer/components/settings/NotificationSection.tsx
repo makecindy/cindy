@@ -21,15 +21,6 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { notificationSettings } from './NotificationSection.settings-search';
 
-/**
- * NotificationSection — Settings 页"通知"区块。
- *
- * 1. 系统通知 — CC Agent session 完成 / 待回复时弹系统 toast（默认开）。
- * 2. 自动化完成提醒 — 定时自动化成功完成时是否在 Cindy 内提醒（默认开，main 持久化）。
- *    当存在单独覆盖了 Cindy 提醒的自动化任务时，底部提供默认折叠的汇总列表，
- *    支持一键跳转编辑或恢复跟随全局。
- * 飞书通知与企业微信群通知已迁移至「IM 机器人」页各自对应的渠道卡片内。
- */
 export function NotificationSection() {
   const { enabled, setEnabled } = useNotificationSettings();
   const {
@@ -44,8 +35,6 @@ export function NotificationSection() {
   const [resettingIds, setResettingIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useRef(true);
   const refreshSeqRef = useRef(0);
-  // Desktop hosts treat legacy schedules with omitted notify.cindy + desktop=false as opted out;
-  // Headless Host defaults notify.desktop to false and inherits the global setting instead.
   const legacyDesktopFalseAsOff = window.electronAPI?.hostConnection?.client !== 'browser';
 
   const refreshSchedules = useCallback(async () => {
@@ -57,7 +46,6 @@ export function NotificationSection() {
       if (!mountedRef.current || refreshSeqRef.current !== seq) return;
       setSchedules(Array.isArray(items) ? (items as Schedule[]) : []);
     } catch {
-      // Non-fatal: settings remain usable if scheduler is still starting up.
     }
   }, []);
 
