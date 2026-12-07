@@ -15361,12 +15361,19 @@ describe('bounded ordinary direct continuity', () => {
       const recovery = () => log.info.mock.calls.map(([line]) => String(line)).filter(line => line.includes('stalled peer recovery'));
       let allowConfirmation = mode === 'healthy';
       let resets = 0;
+      let firstReadSettled = false;
+      let pendingAtRecovery = false;
       let firstRequest: string | undefined;
       let releaseOldAck: (() => void) | undefined;
       let deliveredOldAck = false;
       const writes: string[] = [];
       const route = relay.route.bind(relay);
       vi.spyOn(relay, 'route').mockImplementation((src, ws, env) => {
+        // A bare result can normally finish the read before the link recovers.
+        // Model that first delivery being lost, so the original caller must
+        // either receive its retained reply or observe its documented failure.
+        if ((mode === 'confirm' || mode === 'down') && !allowConfirmation
+          && src === 'mac' && env.dst === 'windows' && env.kind === 'invoke-result' && !parseTransportPayload(env.payload)) return;
         const request = parseTransportAck(env)?.linkRequestId;
         if (src === 'windows' && env.dst === 'mac' && request && !allowConfirmation) {
           if (mode === 'permanent' && !firstRequest) {
@@ -15384,7 +15391,10 @@ describe('bounded ordinary direct continuity', () => {
       });
       mac.onPeerTransportReset(() => {
         resets++;
-        if ((mode === 'confirm' || mode === 'down') && recovery().length) allowConfirmation = true;
+        if ((mode === 'confirm' || mode === 'down') && recovery().length) {
+          pendingAtRecovery = !firstReadSettled;
+          allowConfirmation = true;
+        }
       });
       for (const [peer, id] of [[mac, 'mac'], [windows, 'windows'], [third, 'third']] as const) {
         peer.onFrame(env => {
@@ -15408,13 +15418,15 @@ describe('bounded ordinary direct continuity', () => {
         }
         const initial = Promise.all([open(windows, 'mac'), open(windows, 'third')]);
         await pump(); await initial;
+        let firstRead: Promise<unknown> | undefined;
         if (mode !== 'idle') {
-          void read(windows, 'mac').catch(() => {});
+          firstRead = read(windows, 'mac').catch(error => ({ code: error.code })).finally(() => { firstReadSettled = true; });
           if (mode === 'confirm' || mode === 'down') {
             void windows.invoke('mac', { channel: 'maker:send', args: ['synthetic'] }).catch(() => {});
           }
           await pump();
         }
+        if (mode === 'confirm' || mode === 'down') expect(firstReadSettled).toBe(false);
         await advance(750);
         if (mode === 'offline') sockets.mock.results.find(({ value }) => value.ownerId === 'mac')!.value.push(presence('windows', false));
         if (mode === 'closed') mac.closeLink('windows', 'user');
@@ -15423,7 +15435,12 @@ describe('bounded ordinary direct continuity', () => {
         await advance(24_000);
         const control = read(windows, 'third'); await pump();
         await expect(control).resolves.toEqual({ ok: true, result: 'third' });
+        const opensToMac = () => (relay.deliveredTo.get('mac') ?? []).filter(env => env.kind === 'link-open' && env.src === 'windows').length;
+        if (mode === 'idle') expect(opensToMac()).toBe(1);
         if (mode === 'permanent') {
+          expect(opensToMac()).toBe(4);
+          await advance(10_000);
+          expect(opensToMac()).toBe(4);
           expect(deliveredOldAck).toBe(true);
           expect(resets).toBe(3);
           expect(recovery()).toHaveLength(2);
@@ -15443,6 +15460,8 @@ describe('bounded ordinary direct continuity', () => {
           allowConfirmation = true;
           const finish = open(windows, 'mac'); await pump(); await finish;
         } else if (mode === 'confirm' || mode === 'down') {
+          expect(pendingAtRecovery).toBe(true);
+          await expect(firstRead).resolves.toEqual({ ok: true, result: 'mac' });
           expect(writes).toHaveLength(1);
           expect(resets).toBe(2);
           expect(recovery()).toHaveLength(1);
