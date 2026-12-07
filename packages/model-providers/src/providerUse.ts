@@ -16,10 +16,13 @@
  *   1. 读:`parse*` 给出本版本看得懂的部分。更新的版本写的整条记录(`v` 更大)读不了,
  *      返回 `unsupported`,这台设备不显示也不改写它。
  *   2. 写:一次修改是一个「意图」(`ProviderSyncIntent`),用 `applyProviderSyncIntent` 套到
- *      服务器上最新的原始值上,只动它自己那一格/那一条,其余内容(包括本版本不认识的字段)原样保留。
+ *      服务器上最新的原始值上,只换它那一格/那一条里本版本负责的字段。其余内容原样保留——别的格子
+ *      和条目,以及它要改的那一格/那一条里本版本不认识的字段(更新的版本加的)。唯一的例外:重新
+ *      添加一个已删除的供应商是一条新的条目,不带回删除前的任何内容。
  *      带版本号写入冲突时重读、重套即可,同一个意图套两次结果不变。
  *   3. 同一格被两台设备改:后改的为准(`at` 更大);在看到对方的值之后改的(`base` 对得上)总是生效,
- *      不受两台电脑时钟差的影响。
+ *      不受两台电脑时钟差的影响。清单里的条目、左栏顺序、电脑的名字、每台的默认和每个格子都按这
+ *      一条来,没有哪种修改会不看先后就盖掉现有的值。输了的修改返回 `superseded`,不写、也不算成功。
  */
 
 // ─── 键 ──────────────────────────────────────────────────────────────────────
@@ -247,6 +250,8 @@ export interface ProviderUseDevice {
   platform: string;
   /** 登记进表的时间;「自动」候选按它排先后。 */
   addedAt: number;
+  /** 名字最近一次改动的时间(登记之后没改过就没有);旧的登记晚到时靠它不盖掉新名字。 */
+  updatedAt?: number;
   /** 升级前就在用的电脑:别的电脑带进来的供应商在它上面先「待确认」。 */
   legacy?: true;
   migratedAt?: number;
@@ -302,8 +307,14 @@ function parseDevice(raw: unknown): ProviderUseDevice | null {
   const platform = text(raw.platform, 32);
   const addedAt = time(raw.addedAt);
   if (!name || !platform || !addedAt) return null;
+  const updatedAt = time(raw.updatedAt);
   const migratedAt = time(raw.migratedAt);
-  return { name, platform, addedAt, ...(raw.legacy === true ? { legacy: true as const } : {}), ...(migratedAt ? { migratedAt } : {}) };
+  return {
+    name, platform, addedAt,
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(raw.legacy === true ? { legacy: true as const } : {}),
+    ...(migratedAt ? { migratedAt } : {}),
+  };
 }
 
 export function parseProviderUseHeader(raw: unknown): ParsedProviderDoc<ProviderUseHeader> {
@@ -651,8 +662,8 @@ export type ProviderSyncIntent =
   | ({ type: 'device.register'; deviceId: string; name: string; platform: string; legacy?: true; migratedAt?: number } & IntentStamp)
   | ({ type: 'deviceDefault.set'; deviceId: string; choice: ProviderUseChoice; by: string } & IntentStamp)
   | ({ type: 'cell.set'; entryKey: string; deviceId: string; choice: ProviderUseChoice; by: string } & IntentStamp)
-  /** 清掉这台电脑那一列里已删除供应商留下的格子。 */
-  | { type: 'cells.prune'; deviceId: string; entryKeys: string[] };
+  /** 清掉这台电脑那一列里已删除供应商留下的格子;这次清理发出之后才选的格子不动。 */
+  | ({ type: 'cells.prune'; deviceId: string; entryKeys: string[] } & IntentStamp);
 
 /**
  * 界面或后台要做的一次修改。发生时间、在哪台设备上改的、改之前看到的版本,由同步层在提交时
@@ -726,11 +737,6 @@ function parsePatchField(raw: unknown, valid: (value: unknown) => boolean): stri
  */
 export function parseProviderSyncIntent(raw: unknown): ProviderSyncIntent | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
-  if (raw.type === 'cells.prune') {
-    if (!isProviderDeviceId(raw.deviceId) || !Array.isArray(raw.entryKeys)) return null;
-    const entryKeys = [...new Set(raw.entryKeys.filter(isProviderEntryKey))];
-    return entryKeys.length > 0 ? { type: 'cells.prune', deviceId: raw.deviceId, entryKeys } : null;
-  }
   const at = time(raw.at);
   if (!at) return null;
   const base = time(raw.base);
@@ -785,6 +791,11 @@ export function parseProviderSyncIntent(raw: unknown): ProviderSyncIntent | null
       if (!choice || !isProviderDeviceId(raw.deviceId) || !isProviderEntryKey(raw.entryKey) || !isProviderDeviceId(raw.by)) return null;
       return { type: 'cell.set', entryKey: raw.entryKey, deviceId: raw.deviceId, choice, by: raw.by, ...stamp };
     }
+    case 'cells.prune': {
+      if (!isProviderDeviceId(raw.deviceId) || !Array.isArray(raw.entryKeys)) return null;
+      const entryKeys = [...new Set(raw.entryKeys.filter(isProviderEntryKey))];
+      return entryKeys.length > 0 ? { type: 'cells.prune', deviceId: raw.deviceId, entryKeys, ...stamp } : null;
+    }
     default:
       return null;
   }
@@ -808,6 +819,7 @@ export function stampProviderSyncChange(
   if (doc && doc !== 'unsupported') {
     if (change.type === 'entry.add' || change.type === 'entry.update' || change.type === 'entry.remove') base = stampOf(doc.entries, change.entryKey);
     else if (change.type === 'order.set') base = time(doc.orderUpdatedAt);
+    else if (change.type === 'device.register') base = deviceStamp(own(records(doc.devices), change.deviceId));
     else if (change.type === 'deviceDefault.set') base = stampOf(doc.deviceDefaults, change.deviceId);
     else if (change.type === 'cell.set') base = stampOf(doc.cells, change.entryKey);
   }
@@ -825,14 +837,20 @@ export function stampProviderSyncChange(
 
 export type ProviderSyncApplyResult =
   | { status: 'changed'; value: Record<string, unknown> }
-  /** 已经是这个结果,或者被更晚的修改盖过了:不用写。 */
+  /** 已经是这次修改要的结果:不用写。 */
   | { status: 'unchanged' }
+  /**
+   * 没有生效,记录保持原样:被更晚的修改盖过了,或者它要改的那一条已经不在了(比如升级合并带来
+   * 的旧副本碰上已删除的供应商)。不用写,也不该算成功。
+   */
+  | { status: 'superseded' }
   /** 这条记录是更新的版本写的,这个版本不能改。 */
   | { status: 'unsupported' }
   /** 意图本身不成形,丢弃。 */
   | { status: 'invalid' };
 
 const UNCHANGED: ProviderSyncApplyResult = { status: 'unchanged' };
+const SUPERSEDED: ProviderSyncApplyResult = { status: 'superseded' };
 
 /** 现有的值是否该让位给这次修改:还不存在、修改是在看到它之后做的,或者修改更晚。 */
 function supersedes(stamp: IntentStamp, current: number | undefined): boolean {
@@ -868,6 +886,9 @@ function cellValue(choice: ProviderUseChoice, updatedAt: number, updatedBy: stri
 /**
  * 写一个格子(某列里的一格,或表头里某台的默认)。值没变也照写:时间戳要跟着走,
  * 否则一个更早的修改晚到时会盖过这一次。
+ *
+ * 只换本版本负责的那几个字段(`mode`、`via`、`updatedAt`、`updatedBy`);格子里更新的版本加的
+ * 字段原样留着,不因为这台设备改了一次用法就丢掉。
  */
 function setCell(
   cells: Record<string, unknown>,
@@ -877,7 +898,9 @@ function setCell(
   const existing = own(cells, key);
   const current = isRecord(existing) ? time(existing.updatedAt) : undefined;
   if (!supersedes(intent, current)) return null;
-  return { ...cells, [key]: cellValue(intent.choice, nextStamp(intent, current), intent.by) };
+  // 新的选择不带候选时,原来的 `via` 要去掉,所以先拿掉再放。
+  const kept = isRecord(existing) ? withoutKey(existing, 'via') : {};
+  return { ...cells, [key]: { ...kept, ...cellValue(intent.choice, nextStamp(intent, current), intent.by) } };
 }
 
 function liveKeysOf(entries: Record<string, unknown>): string[] {
@@ -885,6 +908,20 @@ function liveKeysOf(entries: Record<string, unknown>): string[] {
     const entry = entries[key];
     return isProviderEntryKey(key) && isRecord(entry) && !isRecord(entry.deleted);
   });
+}
+
+/** 按 `wanted` 排左栏:它提到的排前面,没提到的保持原来的先后,顺序里漏掉的按键名排在最后。 */
+function reorder(entries: Record<string, unknown>, order: readonly string[], wanted: readonly string[]): string[] {
+  const live = new Set(liveKeysOf(entries));
+  const next = wanted.filter((key) => live.delete(key));
+  next.push(...order.filter((key) => live.delete(key)), ...[...live].sort());
+  return next;
+}
+
+/** 一台电脑的名字是什么时候定的:改过名看改名时间,没改过看登记时间;没登记过为 undefined。 */
+function deviceStamp(device: unknown): number | undefined {
+  if (!isRecord(device) || time(device.addedAt) === undefined) return undefined;
+  return time(device.updatedAt) ?? time(device.addedAt);
 }
 
 function applyToIndex(
@@ -906,10 +943,7 @@ function applyToIndex(
 
   if (intent.type === 'order.set') {
     if (!supersedes(intent, time(doc.orderUpdatedAt))) return null;
-    const live = new Set(liveKeysOf(entries));
-    const next = intent.order.filter((key) => live.delete(key));
-    next.push(...order.filter((key) => live.delete(key)), ...[...live].sort());
-    return finish(entries, next, { orderUpdatedAt: nextStamp(intent, time(doc.orderUpdatedAt)) });
+    return finish(entries, reorder(entries, order, intent.order), { orderUpdatedAt: nextStamp(intent, time(doc.orderUpdatedAt)) });
   }
 
   const existing = own(entries, intent.entryKey);
@@ -923,6 +957,7 @@ function applyToIndex(
       // 是看到它被删之后加的,或者比删除晚。
       if (intent.origin.migrated || !(intent.base === current || intent.at > deletedAt)) return null;
     }
+    // 重新添加的是一条新的条目:删除前的内容(包括更新的版本加在上面的字段)不带回来。
     const entry = { ...intent.entry, origin: intent.origin, updatedAt: nextStamp(intent, current) };
     return finish({ ...entries, [intent.entryKey]: entry }, [...order.filter((key) => key !== intent.entryKey), intent.entryKey]);
   }
@@ -956,17 +991,22 @@ function applyToHeader(
   }
   const devices = records(doc.devices);
   const existing = own(devices, intent.deviceId);
-  const registered = isRecord(existing) && time(existing.addedAt) !== undefined;
-  if (registered && existing.name === intent.name && existing.platform === intent.platform) return null;
-  const device = registered
-    ? { ...existing, name: intent.name, platform: intent.platform }
-    : {
-        name: intent.name,
-        platform: intent.platform,
-        addedAt: intent.at,
-        ...(intent.legacy ? { legacy: true } : {}),
-        ...(intent.migratedAt ? { migratedAt: intent.migratedAt } : {}),
-      };
+  const current = deviceStamp(existing);
+  let device: Record<string, unknown>;
+  if (isRecord(existing) && current !== undefined) {
+    if (existing.name === intent.name && existing.platform === intent.platform) return null;
+    // 改名和别的修改一样,后改的为准:排了很久才发出去的旧登记不能盖掉后来改的名字。
+    if (!supersedes(intent, current)) return null;
+    device = { ...existing, name: intent.name, platform: intent.platform, updatedAt: nextStamp(intent, current) };
+  } else {
+    device = {
+      name: intent.name,
+      platform: intent.platform,
+      addedAt: intent.at,
+      ...(intent.legacy ? { legacy: true } : {}),
+      ...(intent.migratedAt ? { migratedAt: intent.migratedAt } : {}),
+    };
+  }
   return { ...doc, v: 1, devices: { ...devices, [intent.deviceId]: device }, deviceDefaults: records(doc.deviceDefaults) };
 }
 
@@ -979,17 +1019,72 @@ function applyToColumn(
     const next = setCell(cells, intent.entryKey, intent);
     return next ? { ...doc, v: 1, cells: next } : null;
   }
-  const drop = intent.entryKeys.filter((key) => own(cells, key) !== undefined);
+  // 只清这次清理发出之前就在的格子。之后才选的留着:那个供应商又被加回来了,这是新的选择。
+  const drop = intent.entryKeys.filter((key) => {
+    const cell = own(cells, key);
+    if (cell === undefined) return false;
+    const current = isRecord(cell) ? time(cell.updatedAt) : undefined;
+    return current === undefined || intent.at > current;
+  });
   if (drop.length === 0) return null;
   let next = cells;
   for (const key of drop) next = withoutKey(next, key);
   return { ...doc, v: 1, cells: next };
 }
 
+function sameChoice(cell: unknown, choice: ProviderUseChoice): boolean {
+  if (!isRecord(cell) || cell.mode !== choice.mode) return false;
+  if (choice.mode !== 'via') return true;
+  const wanted = choice.via ?? [];
+  const listed = Array.isArray(cell.via) ? cell.via : [];
+  return listed.length === wanted.length && wanted.every((deviceId, at) => listed[at] === deviceId);
+}
+
 /**
- * 把一个意图套到一条设置项的原始值上(`raw` 是服务器返回的值,没写过为 null)。只动意图指向的
- * 那一格/那一条,其余内容(包括本版本不认识的字段和条目)原样保留。同一个意图套两次,第二次
- * 一定是 `unchanged`。`now` 用来清理过期的删除记录。
+ * 这条记录现在是不是已经是这个意图要的结果(不看时间戳,也不看是谁改的)。意图没有写进去时用它
+ * 分清两种情况:本来就是这个结果(`unchanged`),还是输给了别的修改、没有生效(`superseded`)。
+ */
+function intentHolds(doc: Record<string, unknown>, intent: ProviderSyncIntent): boolean {
+  switch (intent.type) {
+    case 'entry.add': {
+      // 清单里有这一条就算:同键的条目已经在了不覆盖,这是约定好的结果。
+      const entry = own(records(doc.entries), intent.entryKey);
+      return isRecord(entry) && !isRecord(entry.deleted);
+    }
+    case 'entry.update': {
+      const entry = own(records(doc.entries), intent.entryKey);
+      if (!isRecord(entry) || isRecord(entry.deleted)) return false;
+      return Object.entries(intent.patch).every(([field, value]) =>
+        value === undefined || (value === null ? own(entry, field) === undefined : own(entry, field) === value));
+    }
+    case 'entry.remove': {
+      const entry = own(records(doc.entries), intent.entryKey);
+      return !isRecord(entry) || isRecord(entry.deleted);
+    }
+    case 'order.set': {
+      const order = Array.isArray(doc.order) ? doc.order : [];
+      const wanted = reorder(records(doc.entries), order.filter((key): key is string => typeof key === 'string'), intent.order);
+      return wanted.length === order.length && wanted.every((key, at) => order[at] === key);
+    }
+    case 'device.register': {
+      const device = own(records(doc.devices), intent.deviceId);
+      return isRecord(device) && device.name === intent.name && device.platform === intent.platform;
+    }
+    case 'deviceDefault.set':
+      return sameChoice(own(records(doc.deviceDefaults), intent.deviceId), intent.choice);
+    case 'cell.set':
+      return sameChoice(own(records(doc.cells), intent.entryKey), intent.choice);
+    case 'cells.prune':
+      // 清理是顺手做的事:没有可清的,或者剩下的都是之后才选的,都算做完了。
+      return true;
+  }
+}
+
+/**
+ * 把一个意图套到一条设置项的原始值上(`raw` 是服务器返回的值,没写过为 null)。只换意图指向的
+ * 那一格/那一条里本版本负责的字段,其余内容(包括本版本不认识的字段和条目)原样保留,例外见
+ * 头注第 2 条。写进去的意图再套一次,一定是 `unchanged`。没写进去时分两种:本来就是这个结果
+ * (`unchanged`),或者输给了别的修改、没有生效(`superseded`)。`now` 用来清理过期的删除记录。
  */
 export function applyProviderSyncIntent(raw: unknown, input: ProviderSyncIntent, now: number): ProviderSyncApplyResult {
   const intent = parseProviderSyncIntent(input);
@@ -1014,5 +1109,6 @@ export function applyProviderSyncIntent(raw: unknown, input: ProviderSyncIntent,
       next = applyToColumn(doc, intent);
       break;
   }
-  return next ? { status: 'changed', value: next } : UNCHANGED;
+  if (next) return { status: 'changed', value: next };
+  return intentHolds(doc, intent) ? UNCHANGED : SUPERSEDED;
 }

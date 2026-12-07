@@ -95,6 +95,24 @@ describe('provider sync file storage', () => {
     await expect(open(session).load('alice')).resolves.toEqual(EMPTY);
   });
 
+  it('hands over the file as it is, and leaves it untouched when the change is abandoned', async () => {
+    const session = { account: 'alice' };
+    // Written by a newer version: another format number, a queued change this version cannot read.
+    const newer = { v: 2, rows: { later: { shape: true } }, queue: [{ id: 'theirs', intent: { type: 'future' } }] };
+    fs.mkdirSync(path.dirname(fileOf('alice')), { recursive: true });
+    fs.writeFileSync(fileOf('alice'), JSON.stringify({ ...newer, extra: 'kept' }));
+    const before = fs.readFileSync(fileOf('alice'), 'utf-8');
+    await expect(open(session).update('alice', (current) => {
+      // The caller sees the format number and every queued change as they are, and decides.
+      expect(current).toEqual(newer);
+      throw new Error('not mine to rewrite');
+    })).rejects.toThrow('not mine to rewrite');
+    expect(fs.readFileSync(fileOf('alice'), 'utf-8')).toBe(before);
+    // The lock is free again: the next write goes through.
+    await open(session).update('alice', (current) => ({ ...(current as object), queue: [] }));
+    expect(JSON.parse(fs.readFileSync(fileOf('alice'), 'utf-8'))).toEqual({ v: 2, rows: newer.rows, extra: 'kept' });
+  });
+
   it('does not write while this process is not allowed to', async () => {
     const session = { account: 'alice' };
     let held = true;

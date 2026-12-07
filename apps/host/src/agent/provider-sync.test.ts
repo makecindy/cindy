@@ -108,11 +108,14 @@ test('does not write its file while the profile is held for the desktop', async 
   p.state.held = true;
   const sync = p.host();
   sync.start();
-  assert.deepEqual(await sync.submit(addApi), { status: 'queued' });
+  // It can be neither sent nor saved here, so it is not reported as waiting, and it is not kept.
+  assert.deepEqual(await sync.submit(addApi), { status: 'rejected', reason: 'storage-failed' });
+  assert.equal(sync.snapshot().pending, 0);
   assert.deepEqual(p.files(), []);
   p.state.held = false;
   assert.deepEqual(await sync.submit(register), { status: 'queued' });
   assert.equal(p.files().length, 1);
+  assert.equal(sync.snapshot().pending, 1);
 });
 
 test('asks the chat server the way the shared core expects', async () => {

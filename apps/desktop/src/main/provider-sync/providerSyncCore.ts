@@ -7,7 +7,12 @@
  *     变化的那一条(2 秒内的多次推送合成一次,同一条同时只有一个请求)。不轮询,失败不自动重试。
  *   - 写:一次修改先记进本机队列并立刻反映在 `snapshot()` 里,再带版本号写到服务器;别的设备先写了
  *     就重读、把修改重新套上去(最多 4 次)。没发出去的留在队列里,下次提交、`sync()` 或收到推送时再发。
+ *     套上去时输给了别处更晚的修改的,不写,也不说成「已保存」:`submit()` 回 `superseded`,
+ *     `snapshot()` 里是服务器上现在的值。
  *   - 存:服务器上的值和还没发出去的修改按账号存在本机,离线时照常可读,重启后队列还在。
+ *     `submit()` 说「排上了队」,指的是已经存进了这份文件;发不出去、本机又存不上的修改如实拒绝,
+ *     不留在内存里。这份文件由同一台电脑上的几个进程共用:存进去的修改只有发掉(或确定用不上)
+ *     才会从里面去掉,放不下时挡在外面的只会是新修改。
  *
  * 换账号(或换了连的服务)时,上一个账号的内容整个丢掉:`snapshot()` 不会给出另一个账号的数据,
  * 还在路上的请求回来后作废,排队的修改也不会用新账号的身份发出去。
@@ -46,7 +51,7 @@ import {
 
 /** 变更推送后等这么久再读:一次修改常常连着推几条。 */
 export const PROVIDER_SYNC_CHANGE_DEBOUNCE_MS = 2_000;
-/** 本机最多攒这么多条没发出去的修改。 */
+/** 本机最多攒这么多条没发出去的修改(这台电脑上共用同一份文件的进程合起来算)。 */
 export const PROVIDER_SYNC_MAX_QUEUED_CHANGES = 256;
 const MAX_WRITE_ATTEMPTS = 4;
 const MAX_TRACKED_DEVICES = 64;
@@ -57,7 +62,8 @@ export interface ProviderSyncStorage {
   load(account: string): Promise<unknown>;
   /**
    * 基于盘上最新的内容改写(同一台电脑上可能还有另一个进程在写)。当前账号不是 `account` 时
-   * 必须拒绝,不能把一个账号的内容写进另一个账号的文件。
+   * 必须拒绝,不能把一个账号的内容写进另一个账号的文件。没写成(包括 `change` 抛错)时要
+   * 抛出来,盘上的内容保持原样。
    */
   update(account: string, change: (current: unknown) => unknown): Promise<void>;
 }
@@ -106,13 +112,20 @@ export type ProviderSyncRejection =
   | 'unsupported'
   /** 那条记录放不下了。 */
   | 'too-large'
-  /** 没发出去的修改攒得太多,先等它们发完。 */
-  | 'backlog';
+  /** 现在发不出去,而本机没发出去的修改已经攒满了(这台电脑上的进程合起来算):先等它们发完。 */
+  | 'backlog'
+  /** 现在发不出去,本机也没存上:这次修改没有留下来,可以再试。 */
+  | 'storage-failed'
+  /**
+   * 没有生效:别处有更晚的修改,或者要改的那一条已经不在了。这次修改没有写到服务器,
+   * `snapshot()` 里是服务器上现在的值。
+   */
+  | 'superseded';
 
 export type ProviderSyncSubmitResult =
-  /** 已经写到服务器(或者本来就是这个结果)。 */
+  /** 已经写到服务器,或者服务器上本来就是这次修改要的结果。 */
   | { status: 'saved' }
-  /** 记在本机了,之后再发。 */
+  /** 已经存在本机了,之后再发;重启后还在。 */
   | { status: 'queued' }
   | { status: 'rejected'; reason: ProviderSyncRejection };
 
@@ -199,6 +212,64 @@ function parseStored(raw: unknown): StoredState {
   return { rows, queue };
 }
 
+/** 这份文件是更新的版本写的:这个版本读不了,也不改写它(里面可能有那个版本排队的修改)。 */
+function isNewerStored(raw: unknown): boolean {
+  return isRecord(raw) && typeof raw.v === 'number' && raw.v > 1;
+}
+
+/** 盘上队列里一条修改的 ID。没有 ID 的认不出是谁排的,也没人能把它去掉,不算数。 */
+function storedChangeId(item: unknown): string | null {
+  return isRecord(item) && typeof item.id === 'string' && item.id !== '' ? item.id : null;
+}
+
+interface QueueMerge {
+  /** 写回盘上的队列。 */
+  queue: unknown[];
+  /** 这个进程的修改里,这次写进了文件的。 */
+  written: string[];
+  /** 这个进程还没存过的新修改里,放不下、没有写的。 */
+  refused: string[];
+}
+
+/**
+ * 持有文件锁时,把这个进程的队列并进盘上的队列。规则只有一条:已经存进文件的修改,不为了腾地方
+ * 去掉任何一条。
+ *   - 别的进程排的修改原样留着,包括这个版本看不懂的(更新的版本排的);
+ *   - 这个进程已经在盘上的照旧,发完了的(`finished`)去掉;
+ *   - 这个进程不在盘上的,只在合起来不超过上限时才写进去。放不下的新修改交回去(`refused`);
+ *     以前存过、现在不在盘上的,是别的进程替它发掉后去掉的,留在内存里由这个进程照常发完。
+ */
+function mergeStoredQueue(
+  disk: readonly unknown[],
+  mine: readonly QueuedChange[],
+  finished: ReadonlySet<string>,
+  stored: ReadonlySet<string>,
+): QueueMerge {
+  const own = new Set(mine.map((item) => item.id));
+  const onDisk = new Set<string>();
+  const others: unknown[] = [];
+  for (const item of disk) {
+    const id = storedChangeId(item);
+    if (id === null || onDisk.has(id)) continue;
+    onDisk.add(id);
+    if (!own.has(id) && !finished.has(id)) others.push(item);
+  }
+  let room = PROVIDER_SYNC_MAX_QUEUED_CHANGES - others.length - mine.filter((item) => onDisk.has(item.id)).length;
+  const kept: QueuedChange[] = [];
+  const refused: string[] = [];
+  for (const item of mine) {
+    if (onDisk.has(item.id)) {
+      kept.push(item);
+    } else if (room > 0) {
+      room -= 1;
+      kept.push(item);
+    } else if (!stored.has(item.id)) {
+      refused.push(item.id);
+    }
+  }
+  return { queue: [...others, ...kept], written: kept.map((item) => item.id), refused };
+}
+
 /** 只进日志:服务器的错误码,或者本机这边大致出了什么事。 */
 function errorCode(error: unknown): string {
   if (error instanceof AccountPreferenceError) return error.code;
@@ -217,6 +288,8 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   let fresh = new Set<string>();
   let fullyRead = false;
   let queue: QueuedChange[] = [];
+  /** 队列里已经存进本机文件的修改(从文件里读回来的,或这个进程写成功的)。 */
+  let stored = new Set<string>();
   /** 这个进程已经发完、还要从本机文件里去掉的修改。 */
   let finished = new Set<string>();
   let unsaved = false;
@@ -232,6 +305,8 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   /** 正在等结果的 `submit`,以及它们当中被丢弃的修改和原因。 */
   const waiting = new Set<string>();
   const rejections = new Map<string, ProviderSyncRejection>();
+  /** 正在等结果的 `submit` 里,最近一次存盘没存上的修改和原因(存上了就拿掉)。 */
+  const unstored = new Map<string, 'backlog' | 'storage-failed'>();
 
   function emit(): void {
     cached = null;
@@ -246,6 +321,7 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     fresh = new Set();
     fullyRead = false;
     queue = [];
+    stored = new Set();
     finished = new Set();
     unsaved = false;
     loaded = Promise.resolve();
@@ -257,6 +333,7 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     timers.clear();
     reading.clear();
     rejections.clear();
+    unstored.clear();
   }
 
   /** 认领当前账号。账号变了(登出、换账号、换了服务)就丢掉上一个账号的全部内容,重新读。 */
@@ -287,18 +364,19 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   }
 
   async function loadStored(owner: string, at: number): Promise<void> {
-    let stored: unknown = null;
+    let raw: unknown = null;
     try {
-      stored = await ports.storage.load(owner);
+      raw = await ports.storage.load(owner);
     } catch {
       if (at === epoch) ports.log.warn('provider sync cache unreadable');
     }
     if (!current(at)) return;
-    const state = parseStored(stored);
+    const state = parseStored(raw);
     if (state.rows.size === 0 && state.queue.length === 0) return;
     // 读写都排在这次装载之后,这时内存里还是空的。
     rows = state.rows;
     queue = state.queue;
+    stored = new Set(queue.map((item) => item.id));
     emit();
   }
 
@@ -448,7 +526,8 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
 
   /**
    * 把排队的修改依次套到 `value` 上。`fit` 为 true 时逐个看大小,放不下的那一个跳过、其余照常;
-   * 平时整批一起算,不用每一步都量一遍。
+   * 平时整批一起算,不用每一步都量一遍。没用上的(输给了更晚的修改、记录读不了、放不下)连同
+   * 原因放在 `dropped` 里;`unchanged` 是服务器上已经是这个结果,算做完了。
    */
   function applyQueued(value: unknown, items: readonly QueuedChange[], fit: boolean) {
     let next = value;
@@ -487,15 +566,22 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
           acceptRow(key, { value: batch.value, revision });
         }
         if (batch.dropped.length > 0) {
-          // 用不上的修改不留在队列里反复重试:记录是更新的版本写的,或者放不下了。
-          ports.log.warn('provider sync changes dropped', { record, count: batch.dropped.length, reason: batch.dropped[0]?.reason });
+          // 用不上的修改不留在队列里反复重试,等着结果的 `submit` 会被如实告知。输给别处更晚的修改
+          // 是正常情况,不算出错;其余的是记录由更新的版本写的,或者放不下了。
+          const failed = batch.dropped.filter(({ reason }) => reason !== 'superseded');
+          const lost = batch.dropped.length - failed.length;
+          if (failed.length > 0) ports.log.warn('provider sync changes dropped', { record, count: failed.length, reason: failed[0]?.reason });
+          if (lost > 0) ports.log.info('provider sync changes superseded', { record, count: lost });
           for (const { id, reason } of batch.dropped) {
             if (waiting.has(id)) rejections.set(id, reason);
           }
         }
         const done = new Set(pending.map((item) => item.id));
         queue = queue.filter((item) => !done.has(item.id));
-        for (const id of done) finished.add(id);
+        for (const id of done) {
+          finished.add(id);
+          stored.delete(id);
+        }
         unsaved = true;
         emit();
         return true;
@@ -546,7 +632,10 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
 
   /**
    * 把服务器上的值和队列存到本机。盘上可能有同一台电脑另一个进程写的内容,所以是合并而不是覆盖:
-   * 只写这个进程自己向服务器核对过的值,别的进程排队的修改原样留着。存不成不重试,下次有变化再存。
+   * 只写这个进程自己向服务器核对过的值,队列按 `mergeStoredQueue` 的规则并进去。
+   *
+   * 存不成不在这里重试,但记着还有没存的:下次存盘(又有修改、`sync()`、收到推送)时一起存。
+   * 哪些修改存上了记在 `stored` 里,没存上的原因记在 `unstored` 里,由 `submit()` 据此回话。
    */
   function persist(): Promise<void> {
     if (persisting) return persisting;
@@ -562,23 +651,44 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
         const mine = {
           rows: [...rows].filter(([key]) => fresh.has(key)),
           queue: [...queue],
-          finished: [...finished],
+          finished: new Set(finished),
+          stored: new Set(stored),
         };
+        const result: { merge?: QueueMerge } = {};
         try {
-          await ports.storage.update(owner, (stored) => {
-            const disk = parseStored(stored);
+          await ports.storage.update(owner, (raw) => {
+            if (isNewerStored(raw)) throw new Error('provider sync cache was written by a newer version');
+            const disk = parseStored(raw);
             for (const [key, row] of mine.rows) disk.rows.set(key, row);
-            const settled = new Set([...mine.finished, ...mine.queue.map((item) => item.id)]);
-            const others = disk.queue.filter((item) => !settled.has(item.id));
+            const merge = mergeStoredQueue(
+              isRecord(raw) && Array.isArray(raw.queue) ? raw.queue : [], mine.queue, mine.finished, mine.stored,
+            );
+            result.merge = merge;
             return {
               v: 1,
               rows: Object.fromEntries([...disk.rows].filter(([key]) => !prune || tracked.has(key))),
-              queue: [...others, ...mine.queue].slice(-PROVIDER_SYNC_MAX_QUEUED_CHANGES),
+              queue: merge.queue,
             };
           });
-          if (at === epoch) for (const id of mine.finished) finished.delete(id);
         } catch {
-          if (at === epoch) ports.log.warn('provider sync cache write failed');
+          if (at !== epoch) return;
+          unsaved = true;
+          for (const item of mine.queue) {
+            if (waiting.has(item.id) && !stored.has(item.id)) unstored.set(item.id, 'storage-failed');
+          }
+          ports.log.warn('provider sync cache write failed');
+          return;
+        }
+        if (at !== epoch || !result.merge) return;
+        for (const id of mine.finished) finished.delete(id);
+        // 写的这一会儿里已经发掉的,不再算作「存着」:下一圈会把它从文件里去掉。
+        const live = new Set(queue.map((item) => item.id));
+        for (const id of result.merge.written) {
+          unstored.delete(id);
+          if (live.has(id)) stored.add(id);
+        }
+        for (const id of result.merge.refused) {
+          if (waiting.has(id)) unstored.set(id, 'backlog');
         }
       }
     })().finally(() => {
@@ -601,12 +711,18 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     const intent = stampProviderSyncChange(change, { at: ports.now(), deviceId, raw: value });
     if (!intent) return rejected('invalid');
     const result = applyProviderSyncIntent(value, intent, ports.now());
+    // 其余几种结果(不成形、记录读不了、要改的那一条已经不在了)当场如实拒绝,不排队。
     if (result.status === 'unchanged') {
-      // 本来就是这个结果。它要是来自还没发出去的修改,那就还在排队。
-      return { status: queue.some((item) => providerSyncIntentKey(item.intent) === key) ? 'queued' : 'saved' };
+      // 本来就是这个结果。服务器上已经是了,就是已保存。
+      if (applyProviderSyncIntent(rows.get(key)?.value ?? null, intent, ports.now()).status === 'unchanged') return { status: 'saved' };
+      // 否则它来自本机还没发出去的修改:那些修改都存好了,这一条也就算排上了队。
+      if (queue.every((item) => providerSyncIntentKey(item.intent) !== key || stored.has(item.id))) return { status: 'queued' };
+      // 那些修改自己还没有着落(正在存、正在发):这一条也排进去,跟它们一个结果。
+    } else if (result.status !== 'changed') {
+      return rejected(result.status);
+    } else if (outgrows(value, result.value)) {
+      return rejected('too-large');
     }
-    if (result.status !== 'changed') return rejected(result.status);
-    if (outgrows(value, result.value)) return rejected('too-large');
     if (queue.length >= PROVIDER_SYNC_MAX_QUEUED_CHANGES) return rejected('backlog');
     const id = randomUUID();
     queue.push({ id, intent });
@@ -617,13 +733,37 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
       // 先存盘再发:发到一半退出,重启后还能接着发。
       await persist();
       await flush();
-      if (!current(at)) return rejected('signed-out');
-      const reason = rejections.get(id);
-      if (reason) return rejected(reason);
-      return { status: queue.some((item) => item.id === id) ? 'queued' : 'saved' };
+      let retried = false;
+      for (;;) {
+        if (!current(at)) return rejected('signed-out');
+        const reason = rejections.get(id);
+        if (reason) return rejected(reason);
+        if (!queue.some((item) => item.id === id)) return { status: 'saved' };
+        // 没发出去:只有本机存上了,才算排上了队。
+        if (stored.has(id)) return { status: 'queued' };
+        if (flushing) {
+          // 另一轮发送可能正带着它:等那一轮有了结果再看。
+          await flushing;
+        } else if (persisting) {
+          // 正在存的那一次可能带着它。
+          await persisting;
+        } else if (!retried && unstored.get(id) !== 'backlog') {
+          // 上一次没存上(或者没赶上那一次存盘):再存一次。队列满了是确定的答复,不用再问。
+          retried = true;
+          unsaved = true;
+          await persist();
+        } else {
+          // 发不出去,本机也存不上:从内存里拿掉并如实拒绝。留着的话,退出后它就没了,而调用方
+          // 以为它排着队。此刻没有在途的发送和存盘,不会有谁还带着它。
+          queue = queue.filter((item) => item.id !== id);
+          emit();
+          return rejected(unstored.get(id) ?? 'storage-failed');
+        }
+      }
     } finally {
       waiting.delete(id);
       rejections.delete(id);
+      unstored.delete(id);
     }
   }
 

@@ -99,8 +99,18 @@ function chatServer() {
 function disk() {
   const files = new Map<string, string>();
   let touched = 0;
+  let writable = true;
   return {
     touched: () => touched,
+    /** While broken, nothing can be written (the disk is full, the profile is held by another process). */
+    breakWrites(broken = true) { writable = !broken; },
+    /** What is in the account's file right now. */
+    peek(account = 'alice'): { queue: unknown[]; [part: string]: unknown } {
+      const text = files.get(account);
+      return { queue: [], ...(text ? (JSON.parse(text) as Record<string, unknown>) : {}) };
+    },
+    /** Leaves a file there the way another program on this computer would have written it. */
+    seed(value: unknown, account = 'alice') { files.set(account, JSON.stringify(value)); },
     open(session: Session): ProviderSyncStorage {
       const check = (account: string) => {
         touched += 1;
@@ -117,6 +127,7 @@ function disk() {
         },
         async update(account, change) {
           check(account);
+          if (!writable) throw new Error('disk is not writable');
           files.set(account, JSON.stringify(change(read(account))));
         },
       };
@@ -389,9 +400,73 @@ describe('provider sync', () => {
     expect(laptop.sync.snapshot().pending).toBe(0);
     expect(liveKeys(laptop)).toEqual([]);
     expect(posts(server).filter((line) => line === 'POST list')).toHaveLength(2);
+    // Offered again by the upgrade now that the laptop knows: turned away, and told so.
+    server.log.length = 0;
+    await expect(laptop.sync.submit(addApi('old-api', true))).resolves.toEqual(rejected('superseded'));
+    expect(liveKeys(laptop)).toEqual([]);
+    expect(server.log).toEqual([]);
     // Adding it again on purpose does bring it back.
     await expect(laptop.sync.submit(addApi('old-api'))).resolves.toEqual(SAVED);
     expect(liveKeys(laptop)).toEqual(['old-api']);
+  });
+
+  it('says that a change lost to a later one instead of calling it saved', async () => {
+    const { server, studio, laptop } = await pair();
+    const column = providerUseColumnKey(LAPTOP);
+    const chosenElsewhere = (mode: string, at: number) => server.put(column, { v: 1, cells: { api: { mode, updatedAt: at, updatedBy: STUDIO } } });
+    // Another computer set this cell a moment later by its own clock. The laptop has not heard, and its write arrives second.
+    chosenElsewhere('off', START + 5_000);
+    // Asking for what the record already says is saved, and needs no second write.
+    await expect(laptop.sync.submit(setCell('api', LAPTOP, 'off'))).resolves.toEqual(SAVED);
+    expect(posts(server)).toEqual([`POST column:${LAPTOP}`]);
+    expect(savedCells(server, LAPTOP).api).toMatchObject({ mode: 'off', updatedBy: STUDIO });
+
+    // Asking for something else loses: it is not written, and it is not reported as saved.
+    chosenElsewhere('direct', START + 9_000);
+    server.log.length = 0;
+    await expect(laptop.sync.submit(setCell('api', LAPTOP, 'off'))).resolves.toEqual(rejected('superseded'));
+    expect(posts(server)).toEqual([`POST column:${LAPTOP}`]);
+    expect(savedCells(server, LAPTOP).api).toMatchObject({ mode: 'direct', updatedBy: STUDIO });
+    // This computer shows what the server has, with nothing left waiting. Losing to a later change is not a fault.
+    expect(laptop.sync.snapshot().pending).toBe(0);
+    expect(shownCell(laptop, 'api', LAPTOP)).toMatchObject({ mode: 'direct', updatedBy: STUDIO });
+    expect(laptop.warnings).toEqual([]);
+
+    // The same for the list: a rename of a provider that another computer removed in the meantime did not happen.
+    await expect(studio.sync.submit({ type: 'entry.remove', entryKey: 'api' })).resolves.toEqual(SAVED);
+    const rename: ProviderSyncChange = { type: 'entry.update', entryKey: 'api', patch: { name: 'renamed' } };
+    await expect(laptop.sync.submit(rename)).resolves.toEqual(rejected('superseded'));
+    expect(liveKeys(laptop)).toEqual([]);
+    // Once the laptop knows, it does not even ask the server.
+    server.log.length = 0;
+    await expect(laptop.sync.submit(rename)).resolves.toEqual(rejected('superseded'));
+    expect(server.log).toEqual([]);
+    expect(laptop.sync.snapshot().pending).toBe(0);
+  });
+
+  it('keeps the newer name of a computer when an older registration is sent late', async () => {
+    const server = chatServer();
+    const files = disk();
+    const named = (name: string): ProviderSyncChange => ({ type: 'device.register', deviceId: LAPTOP, name, platform: 'darwin' });
+    const desktop = device(server, { id: LAPTOP, disk: files });
+    desktop.sync.start();
+    await expect(desktop.sync.submit(named('Laptop'))).resolves.toEqual(SAVED);
+    await settle();
+    // Another process on this computer still has the old name and registers with it while it cannot reach the server.
+    const host = device(server, { id: LAPTOP, disk: files });
+    host.session.online = false;
+    host.sync.start();
+    await settle();
+    await expect(host.sync.submit(named('Old name'))).resolves.toEqual(QUEUED);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(desktop.sync.submit(named('Work laptop'))).resolves.toEqual(SAVED);
+
+    host.session.online = true;
+    await host.sync.sync();
+    const saved = (server.value(HEADER) as { devices: Record<string, { name: string; addedAt: number }> }).devices[LAPTOP];
+    expect(saved).toMatchObject({ name: 'Work laptop', addedAt: START });
+    expect(host.sync.snapshot().pending).toBe(0);
+    expect(host.sync.snapshot().table.devices[LAPTOP]).toMatchObject({ name: 'Work laptop' });
   });
 
   it('reads a changed record once for a burst of notifications and ignores records that are not its own', async () => {
@@ -463,6 +538,8 @@ describe('provider sync', () => {
     expect(providerSyncValueBytes(crowded)).toBeGreaterThan(PROVIDER_SYNC_VALUE_MAX_BYTES);
     server.put(column, crowded);
     await laptop.sync.sync();
+    // The clean-up comes after the cells it clears were written (it leaves alone anything chosen since).
+    await vi.advanceTimersByTimeAsync(1_000);
     await expect(laptop.sync.submit({ type: 'cells.prune', deviceId: LAPTOP, entryKeys: ['extra-0'] })).resolves.toEqual(SAVED);
     expect(savedCells(server, LAPTOP)['extra-0']).toBeUndefined();
     expect(savedCells(server, LAPTOP)['extra-1']).toBeDefined();
@@ -712,6 +789,166 @@ describe('provider sync', () => {
     await laptop.sync.sync();
     expect(laptop.sync.snapshot().pending).toBe(0);
     expect(shownCell(laptop, 'api', LAPTOP)).toMatchObject({ mode: 'direct' });
+  });
+
+  it('counts the waiting changes of every process on the computer and never drops one to make room', async () => {
+    const server = chatServer();
+    const files = disk();
+    const offline = (target: Device) => {
+      target.session.online = false;
+      target.sync.start();
+      return target;
+    };
+    const desktop = offline(device(server, { id: LAPTOP, disk: files }));
+    const host = offline(device(server, { id: LAPTOP, disk: files }));
+    await settle();
+    const flip = (i: number) => setCell('api', LAPTOP, i % 2 ? 'direct' : 'off');
+    for (let i = 0; i < 150; i += 1) await expect(desktop.sync.submit(flip(i))).resolves.toEqual(QUEUED);
+    const fromDesktop = files.peek().queue;
+    expect(fromDesktop).toHaveLength(150);
+
+    // Each process is far below the limit on its own; together they reach it.
+    const room = PROVIDER_SYNC_MAX_QUEUED_CHANGES - 150;
+    for (let i = 0; i < room; i += 1) await expect(host.sync.submit(flip(i))).resolves.toEqual(QUEUED);
+    await expect(host.sync.submit(addApi('one-too-many'))).resolves.toEqual(rejected('backlog'));
+    expect(host.sync.snapshot().pending).toBe(room);
+    expect(liveKeys(host)).toEqual([]);
+    // Everything the desktop was told is waiting is still in the file, in front of the host's own.
+    expect(files.peek().queue).toHaveLength(PROVIDER_SYNC_MAX_QUEUED_CHANGES);
+    expect(files.peek().queue.slice(0, 150)).toEqual(fromDesktop);
+
+    // A full file does not stand in the way of a change that can simply be sent.
+    host.session.online = true;
+    await expect(host.sync.submit(addApi('sent-at-once'))).resolves.toEqual(SAVED);
+    await settle();
+    expect(host.sync.snapshot().pending).toBe(0);
+    // The host took out what it sent; what the desktop still has to send stays.
+    expect(files.peek().queue).toEqual(fromDesktop);
+  });
+
+  it('neither writes back nor turns away a change that another process already sent for it', async () => {
+    const server = chatServer();
+    const files = disk();
+    const desktop = device(server, { id: LAPTOP, disk: files });
+    desktop.session.online = false;
+    desktop.sync.start();
+    await settle();
+    await expect(desktop.sync.submit(addApi('early'))).resolves.toEqual(QUEUED);
+    // Another process starts, finds the change in the file, sends it and takes it out.
+    const host = device(server, { id: LAPTOP, disk: files });
+    host.sync.start();
+    await host.sync.sync();
+    await settle();
+    expect(Object.keys((server.value(LIST) as { entries: object }).entries)).toEqual(['early']);
+    expect(files.peek().queue).toEqual([]);
+    // Then the file fills up with what that process has waiting.
+    host.session.online = false;
+    for (let i = 0; i < PROVIDER_SYNC_MAX_QUEUED_CHANGES; i += 1) {
+      await expect(host.sync.submit(setCell('early', LAPTOP, i % 2 ? 'direct' : 'off'))).resolves.toEqual(QUEUED);
+    }
+    const full = files.peek().queue;
+    expect(full).toHaveLength(PROVIDER_SYNC_MAX_QUEUED_CHANGES);
+
+    // The desktop still has its change in hand: it is not squeezed into the full file, and it is not lost.
+    await expect(desktop.sync.submit(addApi('late'))).resolves.toEqual(rejected('backlog'));
+    expect(desktop.sync.snapshot().pending).toBe(1);
+    expect(liveKeys(desktop)).toEqual(['early']);
+    expect(files.peek().queue).toEqual(full);
+    desktop.session.online = true;
+    await desktop.sync.sync();
+    expect(desktop.sync.snapshot().pending).toBe(0);
+    expect(liveKeys(desktop)).toEqual(['early']);
+  });
+
+  it('leaves alone what another version of Cindy left in the shared file', async () => {
+    const server = chatServer();
+    const files = disk();
+    // A newer version on this computer has a kind of change waiting that this version cannot read.
+    const theirs = { id: 'from-a-newer-version', intent: { type: 'cell.rotate', at: START, weights: [1, 2] }, note: 'as written' };
+    files.seed({ v: 1, rows: {}, queue: [theirs, 'nobody can claim this'] });
+    const laptop = device(server, { id: LAPTOP, disk: files });
+    laptop.session.online = false;
+    laptop.sync.start();
+    await settle();
+    expect(laptop.sync.snapshot().pending).toBe(0);
+    await expect(laptop.sync.submit(addApi('api'))).resolves.toEqual(QUEUED);
+    expect(files.peek().queue).toEqual([theirs, expect.objectContaining({ intent: expect.objectContaining({ type: 'entry.add' }) })]);
+    // This version sends and takes out only its own.
+    laptop.session.online = true;
+    await laptop.sync.sync();
+    await settle();
+    expect(laptop.sync.snapshot().pending).toBe(0);
+    expect(files.peek().queue).toEqual([theirs]);
+
+    // A whole file in a newer format is not this version's to rewrite: it works without the file.
+    const newer = { v: 2, state: { rows: 'in another shape' }, queue: [theirs] };
+    files.seed(newer, 'bob');
+    const other = device(server, { id: LAPTOP, disk: files });
+    other.session.account = 'bob';
+    other.session.online = false;
+    other.sync.start();
+    await settle();
+    expect(other.sync.snapshot()).toMatchObject({ phase: 'waiting', pending: 0 });
+    await expect(other.sync.submit(addApi('api'))).resolves.toEqual(rejected('storage-failed'));
+    other.session.online = true;
+    await expect(other.sync.submit(addApi('api'))).resolves.toEqual(SAVED);
+    await settle();
+    expect(files.peek('bob')).toEqual(newer);
+  });
+
+  it('does not say a change is waiting when it could be neither sent nor saved on this computer', async () => {
+    const { server, laptop } = await pair();
+    laptop.session.online = false;
+    laptop.files.breakWrites();
+    await expect(laptop.sync.submit(setCell('api', LAPTOP, 'off'))).resolves.toEqual(rejected('storage-failed'));
+    // It is gone from what this computer shows, not kept where a restart would silently lose it.
+    expect(laptop.sync.snapshot().pending).toBe(0);
+    expect(shownCell(laptop, 'api', LAPTOP)).toBeUndefined();
+    expect(laptop.warnings).toContain('provider sync cache write failed');
+
+    // Reaching the server is enough: the change is saved there even though the disk still fails.
+    laptop.session.online = true;
+    await expect(laptop.sync.submit(setCell('api', LAPTOP, 'off'))).resolves.toEqual(SAVED);
+    expect(savedCells(server, LAPTOP).api).toMatchObject({ mode: 'off' });
+    await settle();
+
+    // What could not be written then is written the next time anything is saved; no new change is needed for it.
+    laptop.files.breakWrites(false);
+    laptop.session.online = false;
+    await laptop.sync.sync();
+    await settle();
+    const restarted = device(server, { id: LAPTOP, disk: laptop.files });
+    restarted.session.online = false;
+    restarted.sync.start();
+    await settle();
+    expect(shownCell(restarted, 'api', LAPTOP)).toMatchObject({ mode: 'off' });
+  });
+
+  it('answers a repeated change the way the change it repeats turns out', async () => {
+    const { server, laptop } = await pair();
+    laptop.session.online = false;
+    // What the server already has is saved, whatever else is waiting for the same record.
+    await expect(laptop.sync.submit({ type: 'deviceDefault.set', deviceId: LAPTOP, choice: { mode: 'off' } })).resolves.toEqual(QUEUED);
+    await expect(laptop.sync.submit(register(LAPTOP))).resolves.toEqual(SAVED);
+    // Saved on this computer and waiting: saying it again adds nothing.
+    await expect(laptop.sync.submit(addApi('more'))).resolves.toEqual(QUEUED);
+    await expect(laptop.sync.submit(addApi('more'))).resolves.toEqual(QUEUED);
+    expect(laptop.sync.snapshot().pending).toBe(2);
+    // The same after a restart: what was read back from the file is already saved here.
+    const restarted = device(server, { id: LAPTOP, disk: laptop.files });
+    restarted.session.online = false;
+    restarted.sync.start();
+    await settle();
+    await expect(restarted.sync.submit(addApi('more'))).resolves.toEqual(QUEUED);
+    expect(restarted.sync.snapshot().pending).toBe(2);
+    restarted.sync.stop();
+
+    // Offered twice at once while it can be neither sent nor saved: both are told so, and nothing is left behind.
+    laptop.files.breakWrites();
+    await expect(Promise.all([laptop.sync.submit(addApi('twice')), laptop.sync.submit(addApi('twice'))]))
+      .resolves.toEqual([rejected('storage-failed'), rejected('storage-failed')]);
+    expect(laptop.sync.snapshot().pending).toBe(2);
+    expect(liveKeys(laptop)).toEqual(['api', 'more']);
   });
 
   it('rejects a change that is not well formed, and any change before this device has an id', async () => {
