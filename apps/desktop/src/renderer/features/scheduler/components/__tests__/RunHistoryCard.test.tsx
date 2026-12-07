@@ -289,6 +289,34 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.getByText('captured stderr')).toBeTruthy();
     expect(screen.getByText(/scheduler\.runs\.preRun\.truncated/)).toBeTruthy();
   });
+
+  it('跳过结果默认折叠且隐藏零开销提示', () => {
+    const { container } = renderRun({
+      id: 'run-skipped',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 213,
+      status: 'skipped',
+      readAt: 213,
+      costAttribution: 'zero',
+      costUsd: 0,
+      preRunHookResult: {
+        status: 'skipped',
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 209,
+        stdout: 'CINDY_PRECHECK_OK',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+      },
+    });
+
+    expect(container.querySelector('details')?.open).toBe(false);
+    expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
+  });
 });
 
 describe('RunHistoryCard 费用展示', () => {

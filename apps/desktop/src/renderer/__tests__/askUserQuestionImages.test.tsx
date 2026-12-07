@@ -252,7 +252,7 @@ describe('AskUserQuestionBubble answer image rendering', () => {
       content: 'Which option?',
       isStreaming: false,
       askUserStatus: 'answered',
-      askUserQuestions: [{ question: 'Which option?' }],
+      askUserQuestions: [{ question: 'Which option?', options: [{ label: 'Plan B' }] }],
       askUserAnswers: { 'Which option?': JSON.stringify(['Plan B', 'Keep header compact']) },
       askUserImages: [{ url: BLOB_URL_2, mimeType: 'image/png', originalName: 'marked.png' }],
     };

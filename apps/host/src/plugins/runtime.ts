@@ -28,6 +28,7 @@ import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkS
 import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
 import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
@@ -227,8 +228,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   // reconciles the identity registry and may quarantine malformed bytes.
   // One scan serves every lookup of a display query, so they agree with each other.
   // `readFacts` runs the manager's registry readers (first-party facts) over the same projection.
-  const readOnlyRoster = () => {
-    const roster = current() ? options.manager.readOnlyRoster() : null;
+  const readOnlyRoster = (locale?: SupportedLocale) => {
+    const roster = current() ? options.manager.readOnlyRoster(locale) : null;
     return {
       lookup: (id: string): InstalledGhost | null => {
         if (!current() || !roster) return null;
@@ -352,6 +353,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     persist: async row => {
       if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
       await upsertGhostCard(row);
+      // Same as the desktop card write: a card that declares a PR joins its task's PR list.
+      if (current()) trackCardPrRefs(row);
     },
     broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
   });

@@ -262,10 +262,10 @@ import {
   type ProviderGroupRemoteSessionRow,
   type ProviderGroupRoute,
   type ProviderGroupService,
-  type ProviderGroupSessionRow,
   type ProviderGroupStartContext,
   type ProviderGroupTurnErrorHooks,
 } from '../provider-group/service.js';
+import { providerGroupSessionRowReader } from '../provider-group/sessionGroupCore.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
@@ -352,6 +352,7 @@ import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPlugi
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
+  isPluginEngineEffort,
   isPluginEngineKind,
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
@@ -474,8 +475,10 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
+import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
+import { desktopProviderSync } from '../provider-sync/providerSync.desktop.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
   deriveAutoTitleSeed,
@@ -663,7 +666,7 @@ import {
   isDbClientNotReadyError,
   tryGetDbClient,
 } from '../localDb/client/current.js';
-import { isUnavailableFilesystemError } from './workingDirectoryRecovery.js';
+import { isUnavailableFilesystemError, worktreeFreshStartNote } from './workingDirectoryRecovery.js';
 import { workingDirectoryRecovery } from './workingDirectoryRecovery.desktop.js';
 import { createWorkingDirectoryPreflight } from './workingDirectoryPreflight.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
@@ -1305,6 +1308,7 @@ import {
   resolveExplicitSourceRef,
   resolveFreshSourceBranch,
   getManagedWorktreeReadinessForSession,
+  setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
   worktreeStore,
 } from '../worktree/index.js';
@@ -1371,7 +1375,7 @@ import {
   createOrcaUiAssignmentDispatchClaims,
   createOrcaUiAssignmentHistoryGate,
 } from './orcaUiAssignmentHistoryGate.js';
-import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from './orcaServiceFailure.js';
+import { orcaModelDiscoveryFailure, revokedWorkerModelAccess, throwOrcaServiceFailure } from './orcaServiceFailure.js';
 import {
   captureOrcaDeliveryBaselines,
   createOrcaTeamService,
@@ -1466,6 +1470,7 @@ import { onQuit } from '../lifecycle.js';
 import { isInputHandoffDisabledForSession } from '../input-handoff/botPolicy.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { createMacHandoffDriver, readPictureQr } from '../input-handoff/macDriver.js';
+import { clearTransientPaste } from '../remote-desktop/clipboard.js';
 import { supportsRemotePluginOauth } from '../plugin-oauth/runtime.js';
 import {
   parseOrcaRemoteLead,
@@ -1985,7 +1990,7 @@ import {
   shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
-import { modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
+import { isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
 
 import {
@@ -5314,6 +5319,7 @@ initInputHandoffService({
   },
   captureWakeRoute: captureHostWakeRoute,
   continueAgent: async (sessionId, requestId, message, route) => {
+    clearTransientPaste();
     if (!inputHandoffContinuation) throw new Error('INPUT_HANDOFF_CONTINUATION_UNAVAILABLE');
     await inputHandoffContinuation(sessionId, requestId, message, route);
   },
@@ -9476,6 +9482,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
       modelGroup?: unknown;
+      deviceId?: unknown;
     };
     const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
     let modelGroup: { type: 'route'; id: string } | null | undefined;
@@ -9500,8 +9507,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return;
     }
+    if (p.agent === 'acp') {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'acp requires active draft without taskProviderId');
+      }
+      if (typeof p.providerId !== 'string' || !pluginEngineKeyFromProviderId(p.providerId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'acp requires a valid plugin engine providerId');
+      }
+      if (typeof p.modelId !== 'string' || !p.modelId.trim()) {
+        throwIpcError('INVALID_PARAMS', 'modelId required');
+      }
+      if (p.effort !== undefined && (typeof p.effort !== 'string' || !isPluginEngineEffort(p.effort))) {
+        throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
+      }
+      let deviceId: string | undefined;
+      if (p.deviceId !== undefined) {
+        if (typeof p.deviceId !== 'string' || !p.deviceId.trim() || p.deviceId.trim().length > 256) {
+          throwIpcError('INVALID_PARAMS', 'deviceId must be a non-empty string of at most 256 chars');
+        }
+        deviceId = p.deviceId.trim();
+      }
+      broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
+        agent: 'acp',
+        providerId: p.providerId.trim(),
+        modelId: p.modelId.trim(),
+        active: true,
+        selectDraftAgent: true,
+        ...(p.effort !== undefined ? { effort: p.effort } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      });
+      return;
+    }
     if (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') {
-      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi');
+      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi|acp');
     }
     if (p.providerId !== undefined && typeof p.providerId !== 'string') {
       throwIpcError('INVALID_PARAMS', 'providerId must be string');
@@ -11028,19 +11066,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null;
     agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast';
   }) {
-    try {
-      if (target.fastMode) throw new Error('Plugin engines do not support Fast');
-      const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
-      const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
-      const admitted = admitDispatchedPluginEngineTarget(
-        target,
-        engines,
-        agentDeviceId ? undefined : readModelDisableOverrides(),
-      );
-      return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
-    } catch (error) {
-      throw Object.assign(error instanceof Error ? error : new Error('Plugin engine unavailable'), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
-    }
+    if (target.fastMode) throw new Error('Plugin engines do not support Fast');
+    const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
+    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
+    const admitted = admitDispatchedPluginEngineTarget(
+      target,
+      engines,
+      agentDeviceId ? undefined : readModelDisableOverrides(),
+    );
+    return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
   }
 
   async function readUsableAgentDeviceProviders(
@@ -11237,31 +11271,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 供应商组(docs/product-rules/provider-groups.md)：在 agentSwitchDeps 就绪后装配。
   let providerGroupService: ProviderGroupService | null = null;
 
-  async function readProviderGroupSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null> {
-    const [row] = await getDbClient()
-      .drizzle.select({
-        agentKind: sessions.agentKind,
-        model: sessions.model,
-        providerId: sessions.providerId,
-        agentDeviceId: sessions.agentDeviceId,
-        remoteHostId: sessions.remoteHostId,
-        sdkSessionId: sessions.sdkSessionId,
-        source: sessions.source,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-    // 审查任务的设置固定跟随源任务，不归供应商组分配；插件引擎任务不归内置供应商组管理。协同的 Lead 与 Worker 与普通任务一样归组(2026-10-10)。
-    if (!row || row.source === 'review' || isPluginEngineKind(row.agentKind)) return null;
-    return {
-      agentKind: dbToMakerAgentKind(row.agentKind),
-      model: row.model ?? null,
-      providerId: row.providerId ?? null,
-      agentDeviceId: row.agentDeviceId ?? null,
-      remoteHostId: row.remoteHostId ?? null,
-      sdkSessionId: row.sdkSessionId ?? null,
-    };
-  }
+  const readProviderGroupSessionRow = providerGroupSessionRowReader(() => getDbClient().drizzle);
 
   /**
    * Like `readProviderGroupSessionRow`, but includes remote plugin-engine (`acp`)
@@ -12870,6 +12880,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     promise: ReturnType<typeof readWorkerAgentLocations>;
   } | undefined;
   const readControlledCatalog = createControlledModelCatalogReader({
+    isAccessRevokedByPeer,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask) throwIpcError('PRECONDITION_FAILED', 'Same-account remote control required');
@@ -13104,6 +13115,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             return { ...request, ...selected, permissionMode: request.permissionMode };
           } catch (error) {
+            if (request.agentDeviceId && revokedWorkerModelAccess(error)) throw error;
             throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
           }
         }
@@ -15483,7 +15495,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertCurrent();
     if (!reply.ok) {
       // Catalog tools distinguish an unsupported or failed read from a successful empty catalog.
-      throw new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+      const error = new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+      throw Object.assign(error, { code: reply.error?.code });
     }
     return parseOfferedPluginEngines(reply.result);
   }
@@ -17493,6 +17506,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // A turn is running or queued in a companion's main task: no context rebuild, no hand-over.
   const companionTurnActive = (sessionId: string) => !!maker.getSession(sessionId)?.isTurnRunning?.()
     || inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.length > 0;
+  // 同账号中转目录(自建中转):另一台设备列出或申请加入这台电脑的中转。
+  desktopAccountPreferenceChanges.subscribe(notifyRelayAccountPreferenceChanged);
+  // 供应商清单与使用方式表:别的设备改了就重读变化的那一条(同步启动之前这里什么都不做)。
+  desktopAccountPreferenceChanges.subscribe((key) => desktopProviderSync.notifyPreferenceChanged(key));
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
@@ -17806,8 +17823,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onChatGroupAttention: (groupId, input, current) => {
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
-    // 同账号中转目录(自建中转):另一台设备列出或申请加入这台电脑的中转。
-    onAccountPreferenceChanged: notifyRelayAccountPreferenceChanged,
+    // 账号私有的设置项有变(这台或同账号其他设备写的):分发给登记过的使用方,各自只重读自己的键。
+    onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -19966,6 +19983,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);
   setPluginModelPickerPluginEnginesProvider(listPluginEngineViews);
   setGhostAgentModelLocationSources({
+    peerAccessRevision: getPeerAccessRevision,
     listLocations: readWorkerAgentLocations,
     readRemoteViews: (agentDeviceId) => readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId),
     readRemotePluginEngines,
@@ -21887,6 +21905,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     current: FallbackRouteProfile,
     controlSessionId = sessionId,
     eligibleForSchedule?: (route: BotModelRoute) => boolean,
+    unavailableDeviceId?: string,
   ): Promise<{ isBot: boolean; candidate: FallbackRouteProfile | null; routeLocked?: boolean }> => {
     const [row] = await getDbClient()
       .drizzle.select({
@@ -21938,6 +21957,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // A route that failed this task a few minutes ago is tried last (model-groups.md §4.2).
     const select = (visited: readonly string[]) => selectBotFallbackRoute(
       chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
+      unavailableDeviceId,
     );
     const fresh = control.coolingRoutes.length > 0 ? select([...control.visitedRoutes, ...control.coolingRoutes]) : null;
     const { route, routeLocked } = fresh?.route ? fresh : select(control.visitedRoutes);
@@ -22193,7 +22213,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     maker,
     readSessionRuntimeProfiles: (sessionId) => readSessionRuntimeProfiles(sessionId),
     canApplyAutomaticRuntimeSelection: (sessionId, generation) => canApplyAutomaticRuntimeSelection(sessionId, generation),
-    readBotFallbackCandidate: (sessionId, current) => readBotFallbackCandidate(sessionId, current),
+    readBotFallbackCandidate: (sessionId, current, unavailableDeviceId) =>
+      readBotFallbackCandidate(sessionId, current, sessionId, undefined, unavailableDeviceId),
     readModelGroupFallbackCandidate: async (sessionId, current, visited, recovery, generation) => {
       const row = await getSessionRowSnapshot(sessionId);
       const binding = row && await activeModelGroupBinding(sessionId, row);
@@ -22331,6 +22352,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         accountUnavailable,
         hasImages: false,
         ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
+        ...(isRemoteLocationUnavailableError(normalizedSignals) ? { locationUnavailable: true as const } : {}),
       },
       cause,
     );
@@ -29800,6 +29822,9 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   workdirLog,
   log,
 });
+// 发送期自愈把已合并的任务分支移到最新默认分支后，下一条消息带上说明（与目录恢复说明同一通道）。
+setWorktreeFreshStartListener((sessionId, workingDir, notice) =>
+  workingDirectoryRecovery.attachNote(sessionId, workingDir, worktreeFreshStartNote(notice)));
 /**
  * ENOENT 兜底:扫一下 parent 目录,找一个 trim/大小写 后等于目标 basename 的真实条目。
  * 命中的最典型场景是 macOS Finder 里目录名末尾带了不可见空格,而 sessions.ts 写库时

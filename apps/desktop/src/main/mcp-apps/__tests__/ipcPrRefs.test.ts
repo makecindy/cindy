@@ -68,7 +68,7 @@ vi.mock('../../maker-ipc/botRemoteResourceInvalidation', () => ({
 }));
 
 import * as schema from '../../localDb/schema.js';
-import { messages, migrationMeta, sessionPrRefs, sessions } from '../../localDb/schema.js';
+import { ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../../localDb/schema.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { tx } from '../../localDb/worker/opHandlers/tx.js';
 import { createMessage } from '../../localDb/ipc/messages.js';
@@ -79,7 +79,8 @@ import { registerMcpAppsIpc } from '../ipc.js';
 
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite, { schema });
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta] as SQLiteTable[]) {
+// PR recomputation also reads plugin cards (data-ghost-pr-status), so the card table is part of the store.
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c =>
     `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);

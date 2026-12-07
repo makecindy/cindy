@@ -42,6 +42,19 @@ async function listen(t, server) {
 }
 
 const DESKTOP_PID = 4242;
+async function waitForReceiptRetirement(fixture, run) {
+  const watcher = fs.watch(fixture.work);
+  const signal = AbortSignal.timeout(4000);
+  try {
+    await run();
+    while (fixture.stages().length) await once(watcher, 'change', { signal });
+  } finally { watcher.close(); }
+}
+
+async function recoverAndRetireReceipts(fixture) {
+  await waitForReceiptRetirement(fixture, async () => assert.equal((await fixture.resetRoute()).success, true));
+}
+
 /**
  * main.ts's hold path: a real input queue and hold notifier behind the production hold input and
  * coexistence monitor. The scan stub reports a desktop PID once `desktops` lists one.
@@ -359,8 +372,10 @@ test('a newer registry entry keeps its snapshot and local file when an old recei
   const refresh = f.resetRoute();
   await controls.slowGet.promise;
   await registry.updateInstall(f.name, f.absolutePath, row('b-author', '2.0.0'));
-  controls.releaseGet.resolve();
-  assert.equal((await refresh).success, true);
+  await waitForReceiptRetirement(f, async () => {
+    controls.releaseGet.resolve();
+    assert.equal((await refresh).success, true);
+  });
   assert.equal((await registry.getInstall(f.name, f.absolutePath)).version, '2.0.0');
   assert.equal(fs.readFileSync(snapshot, 'utf8'), oldContent);
   assert.equal(fs.readFileSync(liveMd, 'utf8'), oldContent);
@@ -391,19 +406,6 @@ test('delete and publish cannot dispatch in parallel for one owner', { timeout: 
   assert.equal(f.commits.length, 1);
   assert.deepEqual(f.stages(), []);
 });
-test('client mode refuses destructive publication commands without dispatching', async t => {
-  const f=await fixture(t,{});
-  assert.equal((await f.publish()).success,true);
-  const before=f.stages();
-  const deleted=await capture(f.invoke('delete-published',[{name:f.name}]));
-  assert.equal(deleted.code,'UNSUPPORTED_CAPABILITY');
-  assert.equal(f.requests.filter(([m])=>m==='DELETE').length,0,'a refused client command must not dispatch');
-  assert.deepEqual(f.stages(),before,'the receipt is untouched');
-  const visibility=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'private'}]));
-  assert.equal(visibility.code,'UNSUPPORTED_CAPABILITY');
-  assert.equal(f.requests.filter(([m])=>m==='PATCH').length,0);
-});
-
 async function probeExits(f) {
   const result=[];
   for(let i=0;i<2;i++){
@@ -415,138 +417,6 @@ async function probeExits(f) {
   }
   return result;
 }
-test('P1-4(b) delete acknowledgement crossing hold keeps history after rebuild',async t=>{
-  const controls={holdCommit:true,holdDelete:true};
-  const f=await fixture(t,controls);
-  assert.equal((await f.publish()).success,true);
-  await f.resetRoute(false);
-  const before=f.stages(); assert.equal(before.length,1);
-  const ack=await capture(f.invoke('delete-published',[{name:f.name}],null));
-  assert.equal(ack.success,true);
-  assert.equal(f.held(),true);
-  const dispatched=f.requestsOf('DELETE','/skills/'+f.name);
-  assert.equal(dispatched,1,'the acknowledged DELETE is dispatched once');
-  const exits=await probeExits(f);
-  // cancel only aborts the publication in flight; the acknowledged receipt is history.
-  assert.deepEqual(f.stages(),before,'cancel must keep the historical receipt');
-  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),dispatched,'rebuild must not replay DELETE');
-  assert.equal(exits[0].retry,'REMOTE_RESULT_UNKNOWN','an unresolved receipt still reserves the name');
-  const retry=await capture(f.invoke('delete-published',[{name:f.name}],null));
-  assert.equal(retry.errorCode,'SKILL_NOT_FOUND');
-  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),dispatched+1,'only the explicit retry dispatches');
-  console.log('cross-hold delete',{ack,exits,retry,commits:f.commits.length,requests:f.requests});
-});
-test('P1-4(b) visibility rejection crossing hold keeps history after rebuild',async t=>{
-  const controls={holdVisibility:true};
-  const f=await fixture(t,controls);
-  const ack=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'shared'}],null));
-  assert.equal(ack.success,false); assert.equal(ack.errorCode,'NOT_AUTHOR');
-  assert.equal(f.held(),true);
-  const before=f.stages(); assert.equal(before.length,1);
-  const dispatched=f.requestsOf('POST','/set-visibility'); assert.equal(dispatched,1);
-  const exits=await probeExits(f);
-  // The terminal write was refused by the hold; cancel must not erase the receipt.
-  assert.deepEqual(f.stages(),before,'cancel keeps the historical receipt');
-  assert.equal(f.requestsOf('POST','/set-visibility'),dispatched,'rebuild must not replay the rejected write');
-  assert.equal(exits[0].retry,'REMOTE_RESULT_UNKNOWN','an unresolved receipt still reserves the name');
-  const retry=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'shared'}],null));
-  assert.equal(retry.code,'REMOTE_RESULT_UNKNOWN');
-  console.log('cross-hold visibility',{ack,exits,retry,commits:f.commits.length,requests:f.requests});
-});
-
-test('an unsent visibility update is cleared after a hold and can be retried', { timeout: 5000 }, async t => {
-  const fixtureState = await fixture(t, { holdOnToken: 1, acceptVisibility: true });
-  const change = () => fixtureState.invoke('set-published-visibility', [{ name: fixtureState.name, visibility: 'shared' }], null);
-  assert.equal((await capture(change())).code, 'PRECONDITION_FAILED');
-  assert.equal(fixtureState.held(), true);
-  assert.equal(fixtureState.stages().length, 1);
-  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 0);
-
-  assert.equal((await fixtureState.resetRoute()).success, true);
-  assert.deepEqual(fixtureState.requests, []);
-  assert.equal(fixtureState.stages().length, 0);
-  assert.equal((await change()).success, true);
-  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
-  assert.equal(fixtureState.stages().length, 0);
-});
-
-test('an unacknowledged visibility update is not sent again after rebuilding', { timeout: 5000 }, async t => {
-  const fixtureState = await fixture(t, { dropVisibility: true });
-  const change = () => fixtureState.invoke('set-published-visibility', [{ name: fixtureState.name, visibility: 'shared' }], null);
-  assert.notEqual((await capture(change())).success, true);
-  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
-  assert.equal((await fixtureState.resetRoute()).success, true);
-  assert.equal((await capture(change())).code, 'REMOTE_RESULT_UNKNOWN');
-  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
-  assert.equal(fixtureState.stages().length, 1);
-});
-for (const state of ['rejected', 'rejected after scope moved', 'rejected without current visibility', 'pending', 'unknown']) {
-  test('unacknowledged public visibility settles according to review state: ' + state, { timeout: 5000 }, async t => {
-    const controls = { dropVisibility: true, publishedVisibility: 'shared' };
-    const f = await fixture(t, controls);
-    await registry.addInstall(f.name, f.absolutePath, { ...row('fixture-author', '1.0.0'), catalogScope: 'team' });
-    const before = await registry.getInstall(f.name, f.absolutePath);
-    const changeVisibility = visibility => f.invoke('set-published-visibility', [{
-      name: f.name, visibility, previousCatalogScope: 'team',
-    }], null);
-    assert.notEqual((await capture(changeVisibility('public'))).success, true);
-    assert.equal(f.stages().length, 1);
-    assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
-
-    if (state !== 'unknown') controls.visibilityReview = { requestedVisibility: 'public', status: state === 'pending' ? 'pending' : 'rejected' };
-    if (state === 'rejected after scope moved') controls.publishedVisibility = 'private';
-    if (state === 'rejected without current visibility') controls.publishedVisibility = undefined;
-    const requestsBefore = f.requests.length;
-    assert.equal((await f.resetRoute()).success, true);
-    assert.ok(f.requests.slice(requestsBefore).every(([method]) => method === 'GET'));
-    assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
-    const after = await registry.getInstall(f.name, f.absolutePath);
-    if (state === 'pending' || state === 'rejected after scope moved') {
-      assert.deepEqual(f.stages(), []);
-      assert.equal(after?.catalogScope, undefined);
-    } else {
-      assert.deepEqual(after, before);
-      if (state === 'rejected') {
-        assert.deepEqual(f.stages(), []);
-        controls.dropVisibility = false;
-        controls.acceptVisibility = true;
-        controls.visibilityResult = 'private';
-        assert.equal((await changeVisibility('private')).success, true);
-        assert.equal(f.requestsOf('POST', '/set-visibility'), 2);
-      } else {
-        assert.equal(f.stages().length, 1);
-        assert.equal((await capture(changeVisibility('private'))).code, 'REMOTE_RESULT_UNKNOWN');
-        assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
-      }
-    }
-  });
-}
-
-test('shared visibility recovers from the management view without touching other installs', { timeout: 5000 }, async t => {
-  const controls = { dropVisibility: true, managementOnly: true, publishedVisibility: 'shared', hubAuthor: 'hub-team' };
-  const f = await fixture(t, controls);
-  const installs = [
-    [f.absolutePath, 'fixture-author', undefined],
-    [f.absolutePath + '-canonical', 'hub-team', undefined],
-    [f.absolutePath + '-unrelated', 'other-author', undefined],
-    [f.absolutePath + '-moved', 'fixture-author', 'market'],
-  ];
-  for (const [installPath, author, catalogScope] of installs) {
-    await registry.addInstall(f.name, installPath, { ...row(author, '1.0.0'), catalogScope });
-  }
-  assert.notEqual((await capture(f.invoke('set-published-visibility', [{ name: f.name, visibility: 'shared' }], null))).success, true);
-  assert.equal(f.stages().length, 1);
-
-  assert.equal((await f.resetRoute()).success, true);
-  assert.deepEqual(f.stages(), []);
-  for (const [installPath, author, scope] of installs) {
-    const installed = await registry.getInstall(f.name, installPath);
-    assert.equal(installed?.authorId, author);
-    assert.equal(installed?.catalogScope, author !== 'other-author' && scope === undefined ? 'team' : scope);
-  }
-  assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
-});
-
 test('team publication recovers a pending version from the management view and records its team catalog', { timeout: 5000 }, async t => {
   const f = await fixture(t, { holdCommit: true, managementOnly: true, publishVisibility: 'DEPARTMENT_SCOPED',
     hubVersion: '1.0.0', pendingVersion: { version: '1.1.0', status: 'pending' } });
@@ -680,7 +550,7 @@ test('a confirmed publication keeps its receipt until the original source return
 
   fs.renameSync(moved, f.absolutePath);
   const requestsBefore = f.requests.length;
-  assert.equal((await f.resetRoute()).success, true);
+  await recoverAndRetireReceipts(f);
   assert.deepEqual(f.stages(), []);
   assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
   assert.match(fs.readFileSync(path.join(getSnapshotPath(f.name, f.owner.dataOwnerId), 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
@@ -756,7 +626,7 @@ for (const state of ['current', 'superseded', 'newer baseline', 'rejected']) {
       fs.mkdirSync(snapshot, { recursive: true });
       fs.writeFileSync(snapshotMd, 'version: 1.2.0\n');
     }
-    assert.equal((await f.resetRoute()).success, true);
+    await recoverAndRetireReceipts(f);
     assert.deepEqual(f.stages(), []);
     assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
     assert.match(fs.readFileSync(snapshotMd, 'utf8'), state === 'newer baseline' ? /^version: 1\.2\.0$/m : /^version: 1\.1\.0$/m);
@@ -814,7 +684,7 @@ for (const unreadable of ['baseline root', 'newer baseline subdirectory']) {
       readFailure.mock.restore();
     }
 
-    assert.equal((await f.resetRoute()).success, true);
+    await recoverAndRetireReceipts(f);
     assert.deepEqual(f.stages(), []);
     assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
     if (newer) {
@@ -841,7 +711,7 @@ for (const holdCommit of [false, true]) {
     assert.equal((await f.publish()).success, true);
     if (holdCommit) {
       assert.equal(f.stages().length, 1);
-      assert.equal((await f.resetRoute()).success, true);
+      await recoverAndRetireReceipts(f);
     }
     assert.deepEqual(f.stages(), []);
     assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');

@@ -176,6 +176,10 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     ...(result.finalWindow ? [`window=${JSON.stringify(result.finalWindow)}`] : []),
     ...(result.finalOrigin ? [`origin=${result.finalOrigin}`] : []),
     ...(result.answeredOn ? [`answered_on=${answeredOnFact(result.answeredOn)}`] : []),
+    // Where an unfinished request stood: what the user was offered, and whether the named fields matched.
+    ...(result.status !== 'succeeded' && result.shown ? [`shown=${result.shown}`] : []),
+    ...(result.fieldPlanUnmatched ? ['fields=unmatched'] : []),
+    ...(result.status !== 'succeeded' && result.liveViewOpened ? ['live_view=opened'] : []),
   ].join(' ');
   const next = result.ambiguousTitles?.length
     ? `The program has several windows (${result.ambiguousTitles.map((title) => JSON.stringify(title)).join(', ')}) and the request named none, so nothing was shown to the user. Request input handoff again with target.window_title naming the one that shows the step.`
@@ -191,9 +195,25 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
       ? 'Cindy lacks macOS Accessibility permission for input handoff, or (macOS 27.3 and later) may control only apps the user chose and this app is not one of them. Ask the user to allow it on this computer, or continue another way.'
     : result.failure === 'screen_locked'
       ? SCREEN_LOCKED_NEXT
+    : result.fieldPlanUnmatched
+      ? 'The fields you named did not match the window one to one (a label fit none or two fields, or a field of the '
+        + 'same form was left out), so the user was shown the window\'s own fields instead. The handoff did not complete. '
+        + 'Do not retry it automatically; check the screen yourself and tell the user what is still needed. If you ask '
+        + 'again, fields are optional: leave them out to show the window\'s own fields.'
+    : result.failure === 'timeout'
+      ? `The user did not finish before the request timed out${result.shown ? ` (the card offered: ${shownWords[result.shown]})` : ''}. `
+        + 'Check the screen yourself before relying on it. Do not retry automatically; tell the user what is still needed.'
       : 'The handoff did not complete. Do not retry it automatically; tell the user what is still needed or continue another way.';
   return `${INPUT_HANDOFF_ENDED_PREFIX} ${facts}. ${next}`;
 }
+
+const shownWords: Record<NonNullable<HandoffResult['shown']>, string> = {
+  form: 'a form of the fields to fill',
+  picture: 'a screenshot of the window to tap and type on',
+  qr: 'a QR code to scan',
+  code: 'a sign-in code to use on their own device',
+  nothing: 'nothing left to type',
+};
 
 function answeredOnFact(holder: InputHandoffHolder): string {
   if (holder.local) return 'this_computer';
@@ -639,6 +659,9 @@ export class InputHandoffService {
       reason: result.reason,
       steps: result.steps,
       ...(result.failure ? { failure: result.failure } : {}),
+      ...(result.shown ? { shown: result.shown } : {}),
+      ...(result.fieldPlanUnmatched ? { fieldPlanUnmatched: true } : {}),
+      ...(result.liveViewOpened ? { liveViewOpened: true } : {}),
     });
     const retention = setTimeout(() => {
       this.entries.delete(requestId);

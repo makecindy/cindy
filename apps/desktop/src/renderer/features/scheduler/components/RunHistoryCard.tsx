@@ -47,6 +47,8 @@ import {
 
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { openAutomationAiResolve } from '../lib/automationAiResolve';
 import { AgentMark } from './AgentMark';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -103,10 +105,10 @@ function StatusChip({ status }: { status: RunStatus }) {
   );
 }
 
-/** 单轮前置检查摘要与完整诊断。异常/跳过默认展开，通过默认折叠。 */
+/** 单轮前置检查摘要与完整诊断。异常（失败/超时/中断）默认展开，通过与正常跳过默认折叠。 */
 function PreRunHookResultDetails({ result }: { result: NonNullable<ScheduleRun['preRunHookResult']> }) {
   const { t } = useTranslation();
-  const defaultOpen = result.status !== 'passed';
+  const defaultOpen = result.status !== 'passed' && result.status !== 'skipped';
   const outputSections = [
     { key: 'stdout', value: result.stdout, truncated: result.stdoutTruncated },
     { key: 'stderr', value: result.stderr, truncated: result.stderrTruncated },
@@ -164,6 +166,10 @@ interface Props {
   /** Optional schedule name for richer one-click AI resolution context. */
   scheduleName?: string;
   agentKind: ScheduleAgentKind;
+  /** null/undefined = 本机；非空 = 远程被控设备 ID。 */
+  deviceId?: string | null;
+  deviceName?: string | null;
+  deviceOnline?: boolean;
   /** 删除单条历史 run 的回调；省略则不渲染删除按钮（向后兼容）。 */
   onDelete?: (run: ScheduleRun) => void | Promise<void>;
   /**
@@ -173,15 +179,21 @@ interface Props {
   onRestart?: (run: ScheduleRun) => void | Promise<void>;
   /** main 层解析的 session 生命周期；undefined 表示仍在查询。 */
   sessionReference?: SessionReference;
+  /** 从健康迷你条点击定位时的短暂高亮。 */
+  highlighted?: boolean;
 }
 
 export function RunHistoryCard({
   run,
   scheduleName,
   agentKind,
+  deviceId = null,
+  deviceName = null,
+  deviceOnline = true,
   onDelete,
   onRestart,
   sessionReference,
+  highlighted = false,
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
@@ -265,6 +277,14 @@ export function RunHistoryCard({
     }
 
     const costMoney = run.costMoney ?? legacyUsdMoney(run.costUsd ?? 0);
+    // 前置检查跳过的空跑没有实际模型开销，隐藏 ¥0.00 减少噪音。
+    if (
+      run.status === 'skipped' &&
+      costMoney.amount === 0 &&
+      !(typeof run.totalTokens === 'number' && run.totalTokens > 0)
+    ) {
+      return null;
+    }
     if (costMoney.amount > 0) {
       return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
@@ -301,13 +321,35 @@ export function RunHistoryCard({
       return;
     }
     // …AndSync:settle 后无条件触发 renderer 本地刷新,main no-op 不广播时红点也能自愈。
-    void markScheduleRunReadAndSync(run.id);
+    void markScheduleRunReadAndSync(run.id, deviceId);
   };
 
   const referenceUnavailable =
     sessionReference?.state === 'deleted' || sessionReference?.state === 'missing';
   const handleOpenSession = async () => {
     if (!run.sessionId) return;
+    if (deviceId) {
+      if (!deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return;
+      }
+      try {
+        const remoteSession = await confirmSessionOrigin(run.sessionId, deviceId, () => true);
+        if (!isLegacySessionRun) {
+          void markScheduleRunReadAndSync(run.id, deviceId);
+        }
+        const route = await resolveSessionRoute(run.sessionId, remoteSession, { remote: true });
+        navigate(route, { state: { from: 'automations' } });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(
+          msg.includes('[NOT_FOUND]')
+            ? t('scheduler.runs.sessionDeleted')
+            : t('scheduler.runs.sessionUnavailable'),
+        );
+      }
+      return;
+    }
     try {
       // 展示状态与远程删除可能竞态；跳转前再查一次，避免进入已删除会话路由。
       const [reference] = await sessionService.resolveReferences([run.sessionId]);
@@ -343,6 +385,7 @@ export function RunHistoryCard({
     openAutomationAiResolve({
       failures: [
         {
+          ...(deviceId ? { deviceId, ...(deviceName ? { deviceName } : {}) } : {}),
           scheduleId: run.scheduleId,
           ...(scheduleName ? { scheduleName } : {}),
           runId: run.id,
@@ -364,13 +407,19 @@ export function RunHistoryCard({
     });
   };
 
+  const isCompactSkipped = run.status === 'skipped';
+
   return (
     <article
+      data-run-id={run.id}
       onClick={handleCardClick}
       title={canMarkRead ? t('scheduler.runs.markReadTitle') : undefined}
       className={cn(
-        'group flex flex-col gap-2 rounded-xl border py-3.5 px-4',
-        'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
+        'group flex flex-col rounded-xl border transition-colors',
+        isCompactSkipped ? 'gap-1.5 px-3.5 py-2.5' : 'gap-2 px-4 py-3.5',
+        highlighted
+          ? 'border-[var(--msg-assistant-text)] bg-[var(--cmd-palette-bg)] ring-2 ring-[var(--focus-ring-soft)]'
+          : 'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
         canMarkRead && 'cursor-pointer',
       )}
     >
@@ -506,7 +555,9 @@ export function RunHistoryCard({
           onDiagnose={() => {
             // 当前自动化可能已切换或重新绑定；只信任这次运行记录保存的任务归属。
             prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
-              run.sessionId ? buildSessionDeepLink(run.sessionId) : null, {
+              run.sessionId
+                ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
+                : null, {
                 message: errorMessage,
                 details: scheduleFailureDetails({ ...run, runId: run.id }),
               }));

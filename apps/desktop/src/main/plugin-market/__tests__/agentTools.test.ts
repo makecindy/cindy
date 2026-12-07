@@ -84,6 +84,7 @@ describe('Agent plugin discovery and installation', () => {
       expect(await h.tools.install({ pluginId: 'catalog-id', releaseId: 'release-1' })).toMatchObject({ ok: true, status: 'installed', ghost_id: id });
       expect(h.market.install).toHaveBeenCalledWith('catalog-id', { expectedReleaseId: 'release-1', expectedManifest: h.detail.manifest, allowSourceReplacement: false }, {
         consent: { prompt: h.consentPrompt, initiator: 'agent' },
+        installSource: 'agent_recommendation',
         assertCurrent: expect.any(Function),
       });
       expect(h.release).toHaveBeenCalledOnce();

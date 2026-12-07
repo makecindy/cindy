@@ -603,11 +603,23 @@ const SAMPLING_ACCEPTED_TOOL_TYPES = new Set([
   'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange', 'sleep',
 ]);
 
+function isStreamEndedBeforeResponseCompleted(message: string): boolean {
+  for (const line of message.split(/[\r\n\u2028\u2029]/)) {
+    const start = /stream ended before/i.exec(line);
+    if (start && /response\.completed/i.test(line.slice(start.index + start[0].length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isSamplingStreamFailure(error: CodexErrorInput | null | undefined): boolean {
   const tag = codexErrorInfoTag(error?.codexErrorInfo);
+  const message = error?.message ?? '';
   return tag === 'responseStreamDisconnected' ||
     tag === 'responseTooManyFailedAttempts' ||
-    /stream disconnected|retrying sampling request|stream ended before.*response\.completed/i.test(error?.message ?? '');
+    /stream disconnected|retrying sampling request/i.test(message) ||
+    isStreamEndedBeforeResponseCompleted(message);
 }
 
 function samplingSegment(rt: CodexRuntimeState, threadId: string, turnId: string) {
@@ -1541,7 +1553,6 @@ interface ContextCompactionItem {
 // 属性区 = 「非引号非花括号字符 或 双引号串」的序列:双引号串内允许出现 { } ,
 // 且支持反斜杠转义(\" 表示文件名里的引号)——路径含花括号 / 引号都不会让标记
 // 匹配失败而把内部语法漏给用户。
-const CODEX_FILE_CITATION_RE = /:codex-file-citation\{((?:[^"{}]|"(?:[^"\\]|\\.)*")*)\}/g;
 const CODEX_FILE_CITATION_OPEN = ':codex-file-citation{';
 
 /**
@@ -1562,10 +1573,62 @@ function inlineCodePath(path: string): string {
 
 export function normalizeCodexFileCitations(text: string): string {
   if (!text.includes(CODEX_FILE_CITATION_OPEN)) return text;
-  return text.replace(CODEX_FILE_CITATION_RE, (_all, attrs: string) => {
-    const path = extractCitationPath(attrs);
-    return path ? inlineCodePath(path) : '';
-  });
+  // Memoize (index, inQuote) states known not to reach a closing `}` so nested
+  // malformed `:codex-file-citation{"` sequences cannot trigger quadratic rescans.
+  const dead = new Uint8Array(text.length);
+  const scanClose = (start: number): number => {
+    let inQuote = false;
+    for (let i = start; i < text.length; i += 1) {
+      const mask = inQuote ? 2 : 1;
+      if (dead[i]! & mask) return -1;
+      const ch = text[i]!;
+      if (inQuote && ch === '\\') {
+        if (i + 1 >= text.length || text[i + 1] === '\n' || text[i + 1] === '\r') return -1;
+        i += 1;
+      } else if (ch === '"') {
+        inQuote = !inQuote;
+      } else if (!inQuote && ch === '}') {
+        return i;
+      } else if (!inQuote && ch === '{') {
+        return -1;
+      }
+    }
+    return -1;
+  };
+  const markDead = (start: number): void => {
+    let inQuote = false;
+    for (let i = start; i < text.length; i += 1) {
+      const mask = inQuote ? 2 : 1;
+      if (dead[i]! & mask) return;
+      dead[i] = dead[i]! | mask;
+      const ch = text[i]!;
+      if (inQuote && ch === '\\') {
+        if (i + 1 >= text.length || text[i + 1] === '\n' || text[i + 1] === '\r') return;
+        i += 1;
+      } else if (ch === '"') {
+        inQuote = !inQuote;
+      } else if (!inQuote && (ch === '}' || ch === '{')) {
+        return;
+      }
+    }
+  };
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf(CODEX_FILE_CITATION_OPEN, from);
+    if (open === -1) return out + text.slice(from);
+    const attrsStart = open + CODEX_FILE_CITATION_OPEN.length;
+    const close = scanClose(attrsStart);
+    if (close === -1) {
+      markDead(attrsStart);
+      out += text.slice(from, attrsStart);
+      from = attrsStart;
+    } else {
+      const path = extractCitationPath(text.slice(attrsStart, close));
+      out += text.slice(from, open) + (path ? inlineCodePath(path) : '');
+      from = close + 1;
+    }
+  }
 }
 
 /**

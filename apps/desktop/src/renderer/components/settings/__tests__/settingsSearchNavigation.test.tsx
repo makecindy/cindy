@@ -181,4 +181,36 @@ describe('settings definition and navigation', () => {
       expect(scrollTo).not.toHaveBeenCalled();
     },
   );
+
+  it('reserves sticky header height when scrolling a searched target into view', () => {
+    function StickyPage() {
+      const ref = useRef<HTMLDivElement>(null);
+      const setting = useSettingDefinition(additionalSettings.browserTarget);
+      useSettingsSectionTarget(setting.anchorProps.id, ref, 'sticky');
+      return (
+        <div ref={ref}>
+          <div data-settings-sticky-header="true" id="sticky-toolbar">
+            Toolbar
+          </div>
+          <div {...setting.anchorProps}>
+            <label>{setting.title}</label>
+          </div>
+        </div>
+      );
+    }
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'sticky-toolbar') return { top: 0, height: 92 } as DOMRect;
+      if (this.id === 'settings-browser-target') return { top: 500, height: 40 } as DOMRect;
+      return { top: 0, height: 0 } as DOMRect;
+    });
+
+    render(<StickyPage />);
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 400, behavior: 'auto' });
+  });
 });
