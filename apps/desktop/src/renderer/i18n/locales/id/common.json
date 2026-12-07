@@ -8286,6 +8286,7 @@
           "readFailed": "Tidak dapat mengambil status pembaruan. Coba lagi nanti.",
           "reasonNotRunning": "Nyalakan komputer cloud untuk memperbaruinya.",
           "reasonNotDelivered": "Pembaruan dapat dilakukan setelah komputer cloud selesai disiapkan.",
+          "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",

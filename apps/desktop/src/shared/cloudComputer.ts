@@ -124,7 +124,9 @@ export type CloudHostUpdateReason =
   | 'not_running'
   | 'unsupported_provider'
   | 'release_unavailable'
-  | 'not_delivered';
+  | 'not_delivered'
+  /** The computer is past its paid term or in retention. */
+  | 'expired';
 
 export interface CloudHostUpdateOperation {
   id: string;
@@ -174,7 +176,7 @@ const HOST_UPDATE_STATUSES: ReadonlySet<string> = new Set<CloudHostUpdateStatus>
   'queued', 'running', 'updated', 'already_current', 'busy', 'not_changed', 'rolled_back', 'failed', 'unreachable',
 ]);
 const HOST_UPDATE_REASONS: ReadonlySet<string> = new Set<CloudHostUpdateReason>([
-  'disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered',
+  'disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered', 'expired',
 ]);
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const TRANSITIONING_MACHINE_STATUSES: ReadonlySet<string> = new Set([

@@ -8,6 +8,7 @@ import {
   type CloudHostUpdateStatusResult,
 } from '../../../shared/cloudComputer';
 import { extractIpcError } from '@/utils/ipcError';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 
 /** How often the dialog asks again while the service is updating the Host. */
 export const CLOUD_HOST_UPDATE_POLL_MS = 5_000;
@@ -108,14 +109,18 @@ function createOperationId(): string {
 
 /**
  * Reads and starts the service-run update of a cloud Host while the dialog is open. Polls
- * every few seconds while an update is in progress; stops when the dialog closes.
+ * every few seconds while an update is in progress and the window is shown; a read that fails
+ * meanwhile keeps the update on screen and is retried. Stops when the dialog closes.
  */
 export function useCloudHostUpdate(options: { open: boolean; computerId: string | null | undefined }) {
   const { open, computerId } = options;
   const [status, setStatus] = useState<CloudHostUpdateStatusResult | 'loading' | 'error'>('loading');
   const [submitting, setSubmitting] = useState(false);
   const [startedHere, setStartedHere] = useState<ReadonlySet<string>>(() => new Set());
+  // Counts finished reads, so the next poll is scheduled even when a read leaves the status as it was.
+  const [reads, setReads] = useState(0);
   const generation = useRef(0);
+  const shown = useWindowShown();
 
   const read = useCallback(async () => {
     const api = window.electronAPI?.deviceLink?.cloudComputerHostUpdateStatus;
@@ -132,11 +137,11 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
       if (generation.current !== current) return;
       // A Host window whose Host has no such channel yet behaves like an older server.
       const code = extractIpcError(error)?.code;
-      setStatus(
-        code === 'UNSUPPORTED_CAPABILITY' || code === 'NOT_FOUND'
-          ? CLOUD_HOST_UPDATE_UNSUPPORTED
-          : 'error',
-      );
+      if (code === 'UNSUPPORTED_CAPABILITY' || code === 'NOT_FOUND') setStatus(CLOUD_HOST_UPDATE_UNSUPPORTED);
+      // A brief network failure does not drop an update being followed: it stays on screen and is read again.
+      else setStatus((prev) => (isTracking(prev) ? prev : 'error'));
+    } finally {
+      if (generation.current === current) setReads((count) => count + 1);
     }
   }, [computerId]);
 
@@ -148,13 +153,19 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
     void read();
   }, [open, computerId, read]);
 
-  const inProgress =
-    status !== 'loading' && status !== 'error' && isCloudHostUpdateInProgress(status.operation?.status);
+  const inProgress = isTracking(status);
   useEffect(() => {
-    if (!open || !inProgress) return;
+    if (!open || !inProgress || !shown) return;
     const timer = setTimeout(() => void read(), CLOUD_HOST_UPDATE_POLL_MS);
     return () => clearTimeout(timer);
-  }, [open, inProgress, read, status]);
+  }, [open, inProgress, shown, read, reads]);
+  // Hidden or minimized, the window stops asking; shown again, it reads at once.
+  const wasShown = useRef(shown);
+  useEffect(() => {
+    const back = shown && !wasShown.current;
+    wasShown.current = shown;
+    if (back && open && inProgress) void read();
+  }, [shown, open, inProgress, read]);
 
   const request = useCallback(
     async (force: boolean): Promise<CloudHostUpdateRequestOutcome> => {
@@ -199,4 +210,9 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
   );
 
   return { status, startedHere, submitting, request, refresh: read };
+}
+
+/** Whether the status shows an update the service is still running. */
+function isTracking(status: CloudHostUpdateStatusResult | 'loading' | 'error'): boolean {
+  return status !== 'loading' && status !== 'error' && isCloudHostUpdateInProgress(status.operation?.status);
 }

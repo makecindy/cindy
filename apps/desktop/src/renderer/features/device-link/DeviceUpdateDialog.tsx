@@ -46,6 +46,7 @@ const CLOUD_HOST_REASON_KEYS: Partial<Record<CloudHostUpdateReason, string>> = {
   not_running: 'settings.devices.updateDialog.cloudHost.reasonNotRunning',
   not_delivered: 'settings.devices.updateDialog.cloudHost.reasonNotDelivered',
   release_unavailable: 'settings.devices.updateDialog.cloudHost.reasonReleaseUnavailable',
+  expired: 'settings.devices.updateDialog.cloudHost.reasonExpired',
 };
 
 const CLOUD_HOST_OUTCOME_KEYS: Record<CloudHostUpdateOutcome, string> = {
@@ -694,7 +695,7 @@ function CloudHostStatusBadge({ view }: { view: CloudHostUpdateView }) {
           {t('settings.devices.updateDialog.statusUpToDate')}
         </Badge>
       ) : (
-        <Badge size="xs" tone="accent" mono>
+        <Badge size="xs" tone="accent">
           {t('settings.devices.updateDialog.statusAvailable', { version: view.latestVersion })}
         </Badge>
       );

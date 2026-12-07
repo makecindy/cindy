@@ -7,6 +7,7 @@
  *   可更新时给「立即更新到 x.y.z」，进行中每 5 秒重读，busy 结果提供「仍然更新」（force=true）。
  * - 最小失败输入：supported=false 仍显示原 Host 说明；available=true 点更新后 POST 带新 operationId 与 force=false；
  *   busy 结果点「仍然更新」后 force=true；queued 时 5 秒后再读一次。
+ * - 读取失败与窗口隐藏：进行中的更新遇到一次读取失败仍保留并继续重读；窗口隐藏时停止轮询，重新显示后立即读取。
  * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络）。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
@@ -197,6 +198,67 @@ describe('useCloudHostUpdate', () => {
     expect(statusSpy).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps following an update through a failed read and reads it again', async () => {
+    vi.useFakeTimers();
+    const answers: Array<CloudHostUpdateStatusResult | Error> = [
+      statusResult({ operation: operation('queued') }),
+      new Error('[NETWORK_ERROR] offline'),
+      statusResult({ operation: operation('running') }),
+      statusResult({ operation: operation('updated') }),
+    ];
+    const { statusSpy } = installApi({
+      status: async () => {
+        const next = answers.shift() ?? statusResult();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    });
+    const { result } = renderHook(() => useCloudHostUpdate({ open: true, computerId: COMPUTER_ID }));
+    await act(async () => {});
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    // The failed read leaves the update on screen instead of an error, and the next read follows.
+    expect(result.current.status).toMatchObject({ operation: { status: 'queued' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+    expect(result.current.status).toMatchObject({ operation: { status: 'updated' } });
+  });
+
+  it('stops asking while the window is hidden and reads at once when it is shown again', async () => {
+    vi.useFakeTimers();
+    const { statusSpy } = installApi({ status: async () => statusResult({ operation: operation('running') }) });
+    let hiddenChange: ((hidden: boolean) => void) | undefined;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.onWindowHiddenChange = (
+      listener: (hidden: boolean) => void,
+    ) => {
+      hiddenChange = listener;
+      return () => {};
+    };
+    renderHook(() => useCloudHostUpdate({ open: true, computerId: COMPUTER_ID }));
+    await act(async () => {});
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    act(() => hiddenChange?.(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS * 4);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => hiddenChange?.(false));
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(3);
+  });
+
   it('treats a Host without the channel as unsupported, and other read errors as a failure', async () => {
     installApi({
       status: async () => {
@@ -243,6 +305,13 @@ describe('DeviceUpdateDialog for a cloud Host', () => {
     expect(screen.getByText('settings.devices.updateDialog.cloudHost.statusBlocked')).toBeTruthy();
     expect(screen.queryByText(/settings\.devices\.updateDialog\.installNow/)).toBeNull();
     expect(screen.queryByText('settings.devices.updateDialog.hostNote')).toBeNull();
+  });
+
+  it('says a computer past its paid term has to be renewed first', async () => {
+    installApi({ status: async () => statusResult({ available: false, reason: 'expired' }) });
+    renderCloudHostDialog();
+    expect(await screen.findByText('settings.devices.updateDialog.cloudHost.reasonExpired')).toBeTruthy();
+    expect(screen.queryByText(/settings\.devices\.updateDialog\.installNow/)).toBeNull();
   });
 
   it('asks the service to update after confirming, with a fresh operation id', async () => {

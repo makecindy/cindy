@@ -8239,6 +8239,7 @@
           "readFailed": "暂时无法获取更新状态，请稍后重试。",
           "reasonNotRunning": "云主机开机后才能更新。",
           "reasonNotDelivered": "云主机交付完成后才能更新。",
+          "reasonExpired": "云主机已到期，续费后才能更新。",
           "reasonReleaseUnavailable": "暂时取不到新版本，请稍后再试。",
           "reasonUnsupported": "这台云主机暂不支持在这里更新。",
           "outcomeUpdated": "已更新到 {{version}}。",

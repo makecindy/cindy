@@ -8239,6 +8239,7 @@
           "readFailed": "暫時無法取得更新狀態，請稍後重試。",
           "reasonNotRunning": "雲主機開機後才能更新。",
           "reasonNotDelivered": "雲主機交付完成後才能更新。",
+          "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
           "outcomeUpdated": "已更新至 {{version}}。",

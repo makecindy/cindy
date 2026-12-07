@@ -8391,6 +8391,7 @@
           "readFailed": "Não foi possível obter o estado da atualização. Tente novamente mais tarde.",
           "reasonNotRunning": "Ligue o computador na nuvem para o atualizar.",
           "reasonNotDelivered": "Será possível atualizar quando o computador na nuvem for entregue.",
+          "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
           "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
           "outcomeUpdated": "Atualizado para {{version}}.",

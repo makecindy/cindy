@@ -8239,6 +8239,7 @@
           "readFailed": "업데이트 상태를 가져올 수 없습니다. 잠시 후 다시 시도해 주세요.",
           "reasonNotRunning": "클라우드 호스트를 시작하면 업데이트할 수 있습니다.",
           "reasonNotDelivered": "클라우드 호스트 준비가 완료되면 업데이트할 수 있습니다.",
+          "reasonExpired": "클라우드 호스트의 이용 기간이 끝났습니다. 연장하면 업데이트할 수 있습니다.",
           "reasonReleaseUnavailable": "지금은 새 버전을 가져올 수 없습니다. 잠시 후 다시 시도해 주세요.",
           "reasonUnsupported": "이 클라우드 호스트는 아직 여기에서 업데이트할 수 없습니다.",
           "outcomeUpdated": "{{version}}(으)로 업데이트했습니다.",

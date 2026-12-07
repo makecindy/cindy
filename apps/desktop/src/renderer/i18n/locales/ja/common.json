@@ -8239,6 +8239,7 @@
           "readFailed": "更新状態を取得できませんでした。しばらくしてから再試行してください。",
           "reasonNotRunning": "クラウドホストを起動すると更新できます。",
           "reasonNotDelivered": "クラウドホストの準備が完了すると更新できます。",
+          "reasonExpired": "クラウドホストの利用期間が終了しています。延長すると更新できます。",
           "reasonReleaseUnavailable": "新しいバージョンを現在取得できません。しばらくしてから再試行してください。",
           "reasonUnsupported": "このクラウドホストはここではまだ更新できません。",
           "outcomeUpdated": "{{version}} に更新しました。",

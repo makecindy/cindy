@@ -8301,6 +8301,7 @@
           "readFailed": "Update-Status konnte nicht abgerufen werden. Versuchen Sie es später erneut.",
           "reasonNotRunning": "Starten Sie den Cloud-Computer, um ihn zu aktualisieren.",
           "reasonNotDelivered": "Ein Update ist möglich, sobald der Cloud-Computer bereitgestellt ist.",
+          "reasonExpired": "Der bezahlte Zeitraum des Cloud-Computers ist abgelaufen. Nach der Verlängerung kann er aktualisiert werden.",
           "reasonReleaseUnavailable": "Die neue Version ist gerade nicht verfügbar. Versuchen Sie es später erneut.",
           "reasonUnsupported": "Dieser Cloud-Computer kann hier noch nicht aktualisiert werden.",
           "outcomeUpdated": "Auf {{version}} aktualisiert.",

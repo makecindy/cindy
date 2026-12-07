@@ -8391,6 +8391,7 @@
           "readFailed": "No se pudo obtener el estado de la actualización. Inténtalo más tarde.",
           "reasonNotRunning": "Inicia el equipo en la nube para actualizarlo.",
           "reasonNotDelivered": "Podrás actualizarlo cuando se haya entregado el equipo en la nube.",
+          "reasonExpired": "El periodo pagado del equipo en la nube ha terminado. Renuévalo para actualizarlo.",
           "reasonReleaseUnavailable": "La nueva versión no está disponible ahora. Inténtalo más tarde.",
           "reasonUnsupported": "Este equipo en la nube aún no se puede actualizar desde aquí.",
           "outcomeUpdated": "Actualizado a {{version}}.",

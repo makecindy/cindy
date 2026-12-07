@@ -8391,6 +8391,7 @@
           "readFailed": "Impossible d’obtenir l’état de la mise à jour. Réessayez plus tard.",
           "reasonNotRunning": "Démarrez l’hôte cloud pour le mettre à jour.",
           "reasonNotDelivered": "La mise à jour sera possible une fois l’hôte cloud livré.",
+          "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
           "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
           "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
           "outcomeUpdated": "Mis à jour vers {{version}}.",

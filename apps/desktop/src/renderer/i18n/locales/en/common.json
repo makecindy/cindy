@@ -8300,6 +8300,7 @@
           "readFailed": "Couldn’t get the update status. Try again later.",
           "reasonNotRunning": "Start the cloud computer to update it.",
           "reasonNotDelivered": "You can update it once the cloud computer is delivered.",
+          "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
           "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
           "reasonUnsupported": "This cloud computer can’t be updated here yet.",
           "outcomeUpdated": "Updated to {{version}}.",
