@@ -2477,7 +2477,7 @@ describe('new session worktree wiring (source locks)', () => {
 
   it('settles an unowned cleanup obligation before creating another worktree', () => {
     const recovery = newSource.indexOf(
-      'const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {',
+      'const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {',
     );
     const pendingGuard = newSource.indexOf(
       '!recovery.storageReadable',
@@ -2511,7 +2511,7 @@ describe('new session worktree wiring (source locks)', () => {
     const ownerCapture = newSource.indexOf('const authOwnerAtCreate = getMobileAuthOwner();');
     const ownerCheck = newSource.indexOf('captureNewSessionOwner(', ownerCapture);
     const recovery = newSource.indexOf(
-      'const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {',
+      'const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {',
       ownerCheck,
     );
     const recoveryFence = newSource.indexOf('isCurrent: isCurrentOwner,', recovery);

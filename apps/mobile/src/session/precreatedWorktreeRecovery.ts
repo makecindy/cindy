@@ -73,6 +73,7 @@ export interface PrecreatedWorktreeRecoveryDeps {
   sleep?: (ms: number) => Promise<void>;
   /** 任务仍在当前进程内时延后，避免恢复 bridge 与创建管线竞态。 */
   shouldDefer?: (record: PendingPrecreatedWorktree) => boolean;
+  isLocallyReleased?: (record: PendingPrecreatedWorktree) => boolean;
   /**
    * 账号 owner generation fence。账号切换后旧 run 必须在下一次远程 ownership
    * probe / discard 前停止；否则稳定的 Device Link callback 可能取到新账号的
@@ -561,12 +562,14 @@ export async function recoverPendingPrecreatedWorktrees(
           // openLink/invoke callbacks are stable and resolve the current client at
           // call time, so an owner switch can otherwise retarget this old run.
           if (!isRecoveryCurrent(deps)) return;
+          if (deps.isLocallyReleased?.(record)) return;
           await deps.openLink(record.deviceId);
           if (!isRecoveryCurrent(deps)) return;
           if (await deps.isSessionClaimed(record.deviceId, record.sessionId)) {
             return;
           }
           if (!isRecoveryCurrent(deps)) return;
+          if (deps.isLocallyReleased?.(record)) return;
           if (deps.shouldDefer?.(record)) {
             deferred = true;
             return;

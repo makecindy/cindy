@@ -179,6 +179,11 @@ export function canDiscardUncreatedSession(record: DurableOutboxRecord): boolean
     && !record.creation?.hostCreateStarted && !record.creation?.worktree?.createStarted;
 }
 
+export function isReturningOutboxCreationToEdit(record: DurableOutboxRecord): boolean {
+  return record.suspended === true && record.creation?.needsHostCreation === true
+    && hasUncreatedHostSession(record) && !isDurableCreationDraft(record) && !record.cancelRequested;
+}
+
 /**
  * True while the durable outbox still owns worktree lifecycle for this (deviceId, sessionId),
  * including pending project-folder fallbacks (which run non-cancelling discard before creating)

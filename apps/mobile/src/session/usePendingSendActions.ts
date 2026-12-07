@@ -6,7 +6,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { getCurrentMobileOutboxRecords, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxUnsent } from './durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
@@ -38,6 +38,7 @@ export function usePendingOutboxActions({
       return;
     }
     if (record.state !== 'failed') return;
+    if (isReturningOutboxCreationToEdit(record)) return;
     if (hasUncreatedHostSession(record)) {
       setQueueSelectedClientId(null);
       if (record.cancelRequested) {

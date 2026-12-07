@@ -90,7 +90,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
@@ -12424,7 +12424,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const claimed = await isExactRemoteSessionClaimed(sessionId, maker.getSession);
       if (!current()) return false;
       if (claimed) {
-        retryStoredOutboxItem(record.item.clientId);
+        if (isReturningOutboxCreationToEdit(record)) {
+          await mobileDurableOutbox.update(record, { state: 'queued', suspended: false, error: undefined });
+        } else {
+          retryStoredOutboxItem(record.item.clientId);
+        }
         return false;
       }
     }
@@ -12448,7 +12452,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return false;
     }
     try {
-      if (!await canEditFailedOutboxCreation(target) || isDurableOutboxCreationHeld(sessionId)) return false;
+      if (isReturningOutboxCreationToEdit(target) || !await canEditFailedOutboxCreation(target) || isDurableOutboxCreationHeld(sessionId)) return false;
       const { draft: nextDraft, modelRoute, permissionModeAtSend, sessionPatch } = buildPatch(target);
       await mobileDurableOutbox.update(target, {
         state: 'queued',
@@ -12531,7 +12535,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!target?.creation?.worktree) return;
     const baseDir = target.creation.worktree.workingDir;
     try {
-      if (!await canEditFailedOutboxCreation(target) || isDurableOutboxCreationHeld(sessionId)) return;
+      if (isReturningOutboxCreationToEdit(target) || !await canEditFailedOutboxCreation(target) || isDurableOutboxCreationHeld(sessionId)) return;
       await mobileDurableOutbox.update(target, {
         state: 'queued',
         suspended: false,
@@ -12569,7 +12573,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!await canEditFailedOutboxCreation(target, true) || isDurableOutboxCreationHeld(sessionId)) return;
       release = holdDurableOutboxCreation(sessionId);
       const worktree = target.creation.worktree;
+      let current = target;
       if (worktree && (worktree.createStarted || worktree.createdPath)) {
+        if (!target.suspended) {
+          current = await mobileDurableOutbox.update(target, {
+            suspended: true,
+            creation: { ...target.creation, needsHostCreation: true },
+          });
+        }
+        if (!isMobileAuthOwnerCurrent(owner)) return;
         const ack = await maker.worktree.discardPrecreated({ sessionId, recoveryKey: worktree.recoveryKey });
         if (!parseDiscardPrecreatedAck(ack)) throw new Error(t('session.new.worktreeCleanupPending'));
       }
@@ -12577,7 +12589,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const restoredWorkingDir = worktree?.workingDir ?? target.creation.originalWorkingDir ?? target.creation.draft.workingDir;
       const message = humanizeOutboxFailureError(target.error, deviceName)
         || t('session.screen.createFailedDefault');
-      await mobileDurableOutbox.update(target, {
+      await mobileDurableOutbox.update(current, {
         suspended: true,
         state: 'failed',
         error: target.error || t('session.screen.firstMessageNotSent'),
@@ -12585,7 +12597,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ...target.creation,
           draft: { ...target.creation.draft, workingDir: restoredWorkingDir },
           originalWorkingDir: undefined,
-          worktree: undefined,
+          worktree: worktree ? { ...worktree, createStarted: false, createdPath: undefined } : undefined,
           needsHostCreation: undefined,
           hostCreateStarted: undefined,
           failureKind: undefined,
@@ -14481,12 +14493,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 );
                 const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
-                if (failedCreationRecord.cancelRequested) {
+                if (failedCreationRecord.cancelRequested || isReturningOutboxCreationToEdit(failedCreationRecord)) {
+                  const returningToEdit = !failedCreationRecord.cancelRequested;
                   return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={
                     <ErrorNoticeAction
                       primary
-                      label={t('session.screen.retry')}
-                      onPress={() => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                      label={t(returningToEdit ? 'session.screen.backToEdit' : 'session.screen.retry')}
+                      onPress={returningToEdit ? () => void returnFailedOutboxCreationToEdit()
+                        : () => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
                       testID="session.creationFailure.retry"
                     />
                   } />;
