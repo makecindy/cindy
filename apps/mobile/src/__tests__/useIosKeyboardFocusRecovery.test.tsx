@@ -149,9 +149,10 @@ describe('useIosKeyboardFocusRecovery', () => {
       expect(h.focus).toHaveBeenCalledTimes(1);
       h.api.onFocus();
 
-      // Delayed keyboardDidHide from the recovery resign arrives after onFocus.
+      // Delayed keyboardDidHide arriving even after keyboardWillShow (before keyboardDidShow)
+      // must NOT re-arm recovery or blur the incoming keyboard on the next tap.
+      emitKeyboard('keyboardWillShow', SOFTWARE_KEYBOARD_EVENT);
       emitKeyboard('keyboardDidHide');
-      // Next tap must NOT blur the recovering/visible keyboard.
       h.api.onTouchStart(touchEvent(50, 50));
       h.api.onTouchEnd(touchEvent(50, 50));
       expect(h.blur).toHaveBeenCalledTimes(1);

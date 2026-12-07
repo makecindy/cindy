@@ -186,9 +186,8 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
       NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden), name: name, object: nil)
     }
     NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide), name: UIResponder.keyboardDidHideNotification, object: nil)
-    for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification] {
-      NotificationCenter.default.addObserver(self, selector: #selector(keyboardShown(_:)), name: name, object: nil)
-    }
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidShow(_:)), name: UIResponder.keyboardDidShowNotification, object: nil)
     for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(otherInputBegan), name: name, object: nil)
     }
@@ -228,11 +227,14 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     guard wasVisible, editor.isFirstResponder, !releasingForPresentation, !recoveringKeyboard else { return }
     keyboardHiddenWhileFocused = true
   }
-  @objc private func keyboardShown(_ note: Notification) {
+  @objc private func keyboardWillShow(_ note: Notification) {
+    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    keyboardHiddenWhileFocused = false
+  }
+  @objc private func keyboardDidShow(_ note: Notification) {
     guard Self.isSoftwareKeyboardFrame(note) else { return }
     softwareKeyboardVisible = true
     keyboardHiddenWhileFocused = false
-    recoveringKeyboard = false
   }
   @objc private func handleRecoveryTap() {
     guard recoveryTap.state == .ended, editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard else { return }
@@ -256,24 +258,24 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     guard editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard, !coveredByPresentation, window != nil else { return }
     keyboardHiddenWhileFocused = false
     softwareKeyboardVisible = false
-    recoveringKeyboard = true
-    recoveryGeneration &+= 1
-    let generation = recoveryGeneration
     let selection = editor.selectedRange
     releasingForPresentation = true
     editor.resignFirstResponder()
     releasingForPresentation = false
-    editor.selectedRange = selection
-    if editor.becomeFirstResponder() && editor.isFirstResponder {
+    if editor.isFirstResponder {
+      // Resign did not take effect; keep recovery armed instead of locking out later taps.
+      keyboardHiddenWhileFocused = true
       return
     }
-    // UIKit can reject immediate re-focus before resign finishes on the same run loop;
-    // retry once on the next turn and otherwise notify JS that focus was lost.
+    recoveringKeyboard = true
+    recoveryGeneration &+= 1
+    let generation = recoveryGeneration
+    // Always re-focus on the next run loop turn so UIKit finishes resign teardown first.
     DispatchQueue.main.async { [weak self] in
       guard let self, self.recoveryGeneration == generation else { return }
+      self.recoveringKeyboard = false
       if self.editor.isFirstResponder { return }
       if self.coveredByPresentation {
-        self.recoveringKeyboard = false
         self.focusHeldForPresentation = true
         return
       }
@@ -283,7 +285,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
           return
         }
       }
-      self.recoveringKeyboard = false
       self.focusHeldForPresentation = false
       self.onFocusChange(["focused": false])
     }

@@ -144,7 +144,11 @@ export function useIosKeyboardFocusRecovery(
     softwareKeyboardVisibleRef.current = typeof keyboard.isVisible === 'function'
       ? Boolean(keyboard.isVisible())
       : false;
-    const handleShow = (event?: KeyboardEventPayload) => {
+    const handleWillShow = (event?: KeyboardEventPayload) => {
+      if (!isSoftwareKeyboardEvent(event)) return;
+      keyboardHiddenWhileFocusedRef.current = false;
+    };
+    const handleDidShow = (event?: KeyboardEventPayload) => {
       if (!isSoftwareKeyboardEvent(event)) return;
       softwareKeyboardVisibleRef.current = true;
       keyboardHiddenWhileFocusedRef.current = false;
@@ -157,8 +161,8 @@ export function useIosKeyboardFocusRecovery(
       }
     };
     const subscriptions = [
-      keyboard.addListener('keyboardWillShow', handleShow),
-      keyboard.addListener('keyboardDidShow', handleShow),
+      keyboard.addListener('keyboardWillShow', handleWillShow),
+      keyboard.addListener('keyboardDidShow', handleDidShow),
       keyboard.addListener('keyboardDidHide', handleHide),
     ];
     return () => {
