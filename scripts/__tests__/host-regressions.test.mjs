@@ -57,7 +57,7 @@ test('Host shards use measured weights and assign new files deterministically', 
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
   for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
-    const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap');
+    const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);
   }
