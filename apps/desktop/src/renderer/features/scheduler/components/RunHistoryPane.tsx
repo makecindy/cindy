@@ -361,12 +361,15 @@ export function RunHistoryPane({
       if (!isCurrent) return;
       setRunFilter('all');
       // 如果目标 run 落在某个折叠的跳过分组或持久会话分组内，先展开它。
-      const allGrouped = foldConsecutiveSkippedEntries(
-        groupRunsForHistory(
-          runs,
-          isCurrent && (s.persistentSession === true || Boolean(s.targetSessionId)),
-        ),
-      );
+      const allGrouped =
+        runFilter === 'all'
+          ? displayEntries
+          : foldConsecutiveSkippedEntries(
+              groupRunsForHistory(
+                runs,
+                isCurrent && (s.persistentSession === true || Boolean(s.targetSessionId)),
+              ),
+            );
       for (const entry of allGrouped) {
         if (entry.kind === 'skipped-group' && entry.runs.some((r) => r.id === runId)) {
           setExpandedSkippedKeys((prev) => new Set(prev).add(entry.key));
@@ -534,6 +537,23 @@ export function RunHistoryPane({
     : s.prompt?.trim() ?? '';
   const hasPreRunCheck = Boolean(s.preRunHook?.command?.trim() || s.preRunPlugin?.pluginId);
   const hasBrief = briefContent.length > 0 || hasPreRunCheck;
+
+  // 单一渲染入口：强制所有卡片形态（平铺 / 跳过折叠 / 持续会话分组）共用同一套
+  // effectiveRunsDeviceId 与过渡期操作门控，杜绝跨设备切任务时漏传旧设备归属。
+  const renderRunCard = (r: ScheduleRun) => (
+    <RunHistoryCard
+      run={r}
+      scheduleName={s.name}
+      agentKind={resolveRunAgent(r)}
+      deviceId={effectiveRunsDeviceId}
+      deviceName={effectiveRunsDeviceName}
+      deviceOnline={effectiveRunsDeviceOnline}
+      highlighted={highlightedRunId === r.id}
+      sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
+      onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
+      onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
+    />
+  );
 
   return (
     <section className="flex min-w-0 flex-1 flex-col">
@@ -737,9 +757,16 @@ export function RunHistoryPane({
                   ? t('scheduler.detail.brief.scriptLabel')
                   : t('scheduler.detail.brief.promptLabel')}
               </span>
-              <span className="min-w-0 flex-1 truncate text-12 text-[var(--text-secondary)]">
-                {briefContent || t('scheduler.detail.brief.precheckOnly')}
-              </span>
+              {!briefOpen ? (
+                <span
+                  title={briefContent || undefined}
+                  className="min-w-0 flex-1 truncate text-12 text-[var(--text-secondary)]"
+                >
+                  {briefContent || t('scheduler.detail.brief.precheckOnly')}
+                </span>
+              ) : (
+                <span className="min-w-0 flex-1" aria-hidden />
+              )}
               {hasPreRunCheck && (
                 <span className="inline-flex shrink-0 items-center gap-1 text-11 text-[var(--text-tertiary)]">
                   <Terminal size={11} strokeWidth={2} aria-hidden />
@@ -850,7 +877,7 @@ export function RunHistoryPane({
                           ? 'bg-[var(--card-status-error)]'
                           : run.status === 'running'
                             ? 'bg-[var(--status-bar-accent)]'
-                            : 'bg-[var(--border-strong)]';
+                            : 'bg-[var(--text-tertiary)]/35';
                     return (
                       <button
                         key={run.id}
@@ -971,23 +998,7 @@ export function RunHistoryPane({
             <ul className="flex flex-col gap-2.5">
               {displayEntries.map((entry) => {
                 if (entry.kind === 'run') {
-                  const r = entry.run;
-                  return (
-                    <li key={entry.key}>
-                      <RunHistoryCard
-                        run={r}
-                        scheduleName={s.name}
-                        agentKind={resolveRunAgent(r)}
-                        deviceId={effectiveRunsDeviceId}
-                        deviceName={effectiveRunsDeviceName}
-                        deviceOnline={effectiveRunsDeviceOnline}
-                        highlighted={highlightedRunId === r.id}
-                        sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
-                        onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
-                        onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
-                      />
-                    </li>
-                  );
+                  return <li key={entry.key}>{renderRunCard(entry.run)}</li>;
                 }
 
                 if (entry.kind === 'skipped-group') {
@@ -1005,7 +1016,7 @@ export function RunHistoryPane({
                           onClick={() => toggleSkippedGroup(entry.key)}
                           className={cn(
                             'flex w-full items-center justify-between gap-3 rounded-lg border border-dashed',
-                            'border-[var(--border-strong)] bg-[var(--chat-input-chip-bg)]/50 px-3.5 py-2 text-left text-12',
+                            'border-[var(--border-default)] bg-[var(--chat-input-chip-bg)]/50 px-3.5 py-2 text-left text-12',
                             'text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]',
                           )}
                         >
@@ -1043,22 +1054,7 @@ export function RunHistoryPane({
                         {isExpanded && (
                           <ul className="ml-2.5 flex flex-col gap-2 border-l border-[var(--cmd-palette-border)] pl-3">
                             {entry.runs.map((r) => (
-                              <li key={r.id}>
-                                <RunHistoryCard
-                                  run={r}
-                                  scheduleName={s.name}
-                                  agentKind={resolveRunAgent(r)}
-                                  deviceId={effectiveRunsDeviceId}
-                                  deviceName={effectiveRunsDeviceName}
-                                  deviceOnline={effectiveRunsDeviceOnline}
-                                  highlighted={highlightedRunId === r.id}
-                                  sessionReference={
-                                    r.sessionId ? sessionReferences.get(r.sessionId) : undefined
-                                  }
-                                  onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
-                                  onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
-                                />
-                              </li>
+                              <li key={r.id}>{renderRunCard(r)}</li>
                             ))}
                           </ul>
                         )}
@@ -1118,20 +1114,7 @@ export function RunHistoryPane({
                       {visibleRuns.length > 0 && (
                         <ul className="ml-3 flex flex-col gap-2.5 border-l border-[var(--cmd-palette-border)] pl-3">
                           {visibleRuns.map((r) => (
-                            <li key={r.id}>
-                              <RunHistoryCard
-                                run={r}
-                                scheduleName={s.name}
-                                agentKind={resolveRunAgent(r)}
-                                deviceId={effectiveRunsDeviceId}
-                                deviceName={effectiveRunsDeviceName}
-                                deviceOnline={effectiveRunsDeviceOnline}
-                                highlighted={highlightedRunId === r.id}
-                                sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
-                                onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
-                                onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
-                              />
-                            </li>
+                            <li key={r.id}>{renderRunCard(r)}</li>
                           ))}
                         </ul>
                       )}

@@ -5,7 +5,7 @@ import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { createLogger } from '@/lib/logger';
 import { activeScheduleFailures, isUnreadScheduleRun } from '@cindy/maker-shared/schedule-model';
-import { loadScheduleSidebarIndexRuns } from '../lib/scheduleSidebarIndexRuns';
+import { loadScheduleSidebarIndexRuns, type ScheduleSidebarIndexRun } from '../lib/scheduleSidebarIndexRuns';
 import {
   markScheduleRunsReadAndSync,
   subscribeDeviceScheduleRunReadSync,
@@ -19,8 +19,41 @@ import {
 } from '../lib/schedulerTransport';
 
 const REMOTE_UNREAD_REFRESH_DEBOUNCE_MS = 800;
-
 const log = createLogger('ScheduleUnreadRunCounts');
+
+/**
+ * 统一筛选需要点亮未读红点或参与「全部标为已读」的运行记录：
+ * 仅保留当前可见 schedule 且未读的条目，并排除已被后续成功恢复的旧失败。
+ */
+export function collectActionableUnreadRuns(
+  runs: readonly ScheduleSidebarIndexRun[],
+  visibleScheduleIds: ReadonlySet<string>,
+): ScheduleSidebarIndexRun[] {
+  const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
+  return runs.filter((run) => {
+    if (!visibleScheduleIds.has(run.scheduleId)) return false;
+    if (!isUnreadScheduleRun(run)) return false;
+    if (run.status !== 'success' && !activeFailures.has(run.runId)) return false;
+    return true;
+  });
+}
+
+function shouldRefreshUnreadForEvent(
+  event: SchedulerEvent,
+  hasUnreadForSchedule: (scheduleId: string) => boolean,
+): boolean {
+  return (
+    event.type === 'completed' ||
+    (event.type === 'failed' && !event.silenced) ||
+    event.type === 'session-bound' ||
+    event.type === 'changed' ||
+    event.type === 'read' ||
+    event.type === 'all-read' ||
+    (event.type === 'skipped' &&
+      event.preRunCheckSucceeded === true &&
+      hasUnreadForSchedule(event.scheduleId))
+  );
+}
 
 export function useScheduleUnreadRunCounts(
   schedules: readonly Schedule[],
@@ -48,13 +81,8 @@ export function useScheduleUnreadRunCounts(
       const runs = await loadScheduleSidebarIndexRuns();
       if (refreshSeqRef.current !== seq) return;
 
-      const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
       const next = new Map<string, number>();
-      for (const run of runs) {
-        if (!visibleScheduleIds.has(run.scheduleId)) continue;
-        if (!isUnreadScheduleRun(run)) continue;
-        // Recovered failures remain unread in history, but no longer light task indicators.
-        if (run.status !== 'success' && !activeFailures.has(run.runId)) continue;
+      for (const run of collectActionableUnreadRuns(runs, visibleScheduleIds)) {
         next.set(run.scheduleId, (next.get(run.scheduleId) ?? 0) + 1);
       }
       setCounts(next);
@@ -69,18 +97,7 @@ export function useScheduleUnreadRunCounts(
     void refresh();
     const off = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
-      const event = raw as SchedulerEvent;
-      if (
-        event.type === 'completed' ||
-        (event.type === 'failed' && !event.silenced) ||
-        event.type === 'session-bound' ||
-        event.type === 'changed' ||
-        event.type === 'read' ||
-        event.type === 'all-read' ||
-        (event.type === 'skipped' &&
-          event.preRunCheckSucceeded === true &&
-          countsRef.current.has(event.scheduleId))
-      ) {
+      if (shouldRefreshUnreadForEvent(raw as SchedulerEvent, (id) => countsRef.current.has(id))) {
         void refresh();
       }
     });
@@ -182,14 +199,8 @@ export function useMultiDeviceScheduleUnreadRunCounts(
           publishMergedCounts();
           return;
         }
-        const activeFailures = activeScheduleFailures(
-          runs.map((run) => ({ ...run, id: run.runId })),
-        );
         const deviceBucket = new Map<string, number>();
-        for (const run of runs) {
-          if (!latestVisibleIds.has(run.scheduleId)) continue;
-          if (!isUnreadScheduleRun(run)) continue;
-          if (run.status !== 'success' && !activeFailures.has(run.runId)) continue;
+        for (const run of collectActionableUnreadRuns(runs, latestVisibleIds)) {
           const key = scheduleItemKey(deviceId, run.scheduleId);
           deviceBucket.set(key, (deviceBucket.get(key) ?? 0) + 1);
         }
@@ -245,15 +256,9 @@ export function useMultiDeviceScheduleUnreadRunCounts(
     };
 
     const shouldRefreshForEvent = (event: SchedulerEvent, deviceId: string | null) =>
-      event.type === 'completed' ||
-      (event.type === 'failed' && !event.silenced) ||
-      event.type === 'session-bound' ||
-      event.type === 'changed' ||
-      event.type === 'read' ||
-      event.type === 'all-read' ||
-      (event.type === 'skipped' &&
-        event.preRunCheckSucceeded === true &&
-        countsRef.current.has(scheduleItemKey(deviceId, event.scheduleId)));
+      shouldRefreshUnreadForEvent(event, (scheduleId) =>
+        countsRef.current.has(scheduleItemKey(deviceId, scheduleId)),
+      );
 
     const offLocal = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
@@ -320,15 +325,7 @@ export async function markScopedSchedulesRead(
   const settled = await Promise.allSettled(
     entries.map(async ([deviceId, scheduleIds]) => {
       const runs = await listScheduleSidebarIndexRunsOnDevice(deviceId);
-      const activeFailures = activeScheduleFailures(runs.map((r) => ({ ...r, id: r.runId })));
-      const unreadIds = runs
-        .filter((r) => {
-          if (!scheduleIds.has(r.scheduleId)) return false;
-          if (!isUnreadScheduleRun(r)) return false;
-          if (r.status !== 'success' && !activeFailures.has(r.runId)) return false;
-          return true;
-        })
-        .map((r) => r.runId);
+      const unreadIds = collectActionableUnreadRuns(runs, scheduleIds).map((r) => r.runId);
       if (unreadIds.length === 0) return;
       const result = await markScheduleRunsReadAndSync(unreadIds, deviceId ?? undefined);
       processed += result.processed.length;

@@ -51,11 +51,13 @@ export type WebhookStatusPayload = Awaited<
   ReturnType<typeof window.electronAPI.maker.schedule.webhookStatus>
 >;
 
-async function invokeRemote<T>(
-  deviceId: string,
+async function routeDeviceCall<T>(
+  deviceId: string | null | undefined,
+  localCall: () => Promise<T>,
   channel: string,
   args: unknown[] = [],
 ): Promise<T> {
+  if (!deviceId) return localCall();
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) {
     throw new Error('Device Link is unavailable');
@@ -71,11 +73,9 @@ export async function listSchedulesOnDevice(
   deviceId: string | null | undefined,
   options?: ListSchedulesOptions,
 ): Promise<Schedule[]> {
-  if (!deviceId) {
-    return (await window.electronAPI.maker.schedule.list()) as Schedule[];
-  }
-  const raw = await invokeRemote<unknown>(
+  const raw = await routeDeviceCall<unknown>(
     deviceId,
+    () => window.electronAPI.maker.schedule.list(),
     'maker:schedule:list',
     // maker:schedule:list 的签名为 (filter?, options?)，Device Link 隧道投影读 args[1]。
     options ? [null, options] : [],
@@ -87,76 +87,86 @@ export async function getScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<Schedule | null> {
-  if (!deviceId) {
-    const raw = await window.electronAPI.maker.schedule.get?.(scheduleId);
-    return (raw as Schedule | null) ?? null;
-  }
-  const raw = await invokeRemote<Schedule | null>(deviceId, 'maker:schedule:get', [scheduleId]);
+  const raw = await routeDeviceCall<Schedule | null | undefined>(
+    deviceId,
+    async () => (await window.electronAPI.maker.schedule.get?.(scheduleId)) as Schedule | null | undefined,
+    'maker:schedule:get',
+    [scheduleId],
+  );
   return raw ?? null;
 }
 
-export async function createScheduleOnDevice(
+export function createScheduleOnDevice(
   deviceId: string | null | undefined,
   input: CreateScheduleInput,
 ): Promise<Schedule> {
-  if (!deviceId) {
-    return (await window.electronAPI.maker.schedule.create(input)) as Schedule;
-  }
-  return invokeRemote<Schedule>(deviceId, 'maker:schedule:create', [input]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.create(input) as Promise<Schedule>,
+    'maker:schedule:create',
+    [input],
+  );
 }
 
-export async function updateScheduleOnDevice(
+export function updateScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
   patch: UpdateScheduleInput,
 ): Promise<Schedule> {
-  if (!deviceId) {
-    return (await window.electronAPI.maker.schedule.update(scheduleId, patch)) as Schedule;
-  }
-  return invokeRemote<Schedule>(deviceId, 'maker:schedule:update', [scheduleId, patch]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.update(scheduleId, patch) as Promise<Schedule>,
+    'maker:schedule:update',
+    [scheduleId, patch],
+  );
 }
 
 export async function deleteScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<void> {
-  if (!deviceId) {
-    await window.electronAPI.maker.schedule.delete(scheduleId);
-    return;
-  }
-  await invokeRemote<unknown>(deviceId, 'maker:schedule:delete', [scheduleId]);
+  await routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.delete(scheduleId),
+    'maker:schedule:delete',
+    [scheduleId],
+  );
 }
 
 export async function pauseScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<void> {
-  if (!deviceId) {
-    await window.electronAPI.maker.schedule.pause(scheduleId);
-    return;
-  }
-  await invokeRemote<unknown>(deviceId, 'maker:schedule:pause', [scheduleId]);
+  await routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.pause(scheduleId),
+    'maker:schedule:pause',
+    [scheduleId],
+  );
 }
 
 export async function resumeScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<void> {
-  if (!deviceId) {
-    await window.electronAPI.maker.schedule.resume(scheduleId);
-    return;
-  }
-  await invokeRemote<unknown>(deviceId, 'maker:schedule:resume', [scheduleId]);
+  await routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.resume(scheduleId),
+    'maker:schedule:resume',
+    [scheduleId],
+  );
 }
 
-export async function runNowScheduleOnDevice(
+export function runNowScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<unknown> {
-  if (!deviceId) {
-    return window.electronAPI.maker.schedule.runNow(scheduleId);
-  }
-  return invokeRemote<unknown>(deviceId, 'maker:schedule:run-now', [scheduleId]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.runNow(scheduleId),
+    'maker:schedule:run-now',
+    [scheduleId],
+  );
 }
 
 export async function listScheduleRunsOnDevice(
@@ -164,10 +174,12 @@ export async function listScheduleRunsOnDevice(
   scheduleId: string,
   limit = 50,
 ): Promise<ScheduleRun[]> {
-  if (!deviceId) {
-    return (await window.electronAPI.maker.schedule.listRuns(scheduleId, limit)) as ScheduleRun[];
-  }
-  const raw = await invokeRemote<unknown>(deviceId, 'maker:schedule:list-runs', [scheduleId, limit]);
+  const raw = await routeDeviceCall<unknown>(
+    deviceId,
+    () => window.electronAPI.maker.schedule.listRuns(scheduleId, limit),
+    'maker:schedule:list-runs',
+    [scheduleId, limit],
+  );
   return Array.isArray(raw) ? (raw as ScheduleRun[]) : [];
 }
 
@@ -175,23 +187,23 @@ export async function deleteScheduleRunOnDevice(
   deviceId: string | null | undefined,
   runId: string,
 ): Promise<void> {
-  if (!deviceId) {
-    await window.electronAPI.maker.schedule.deleteRun(runId);
-    return;
-  }
-  await invokeRemote<unknown>(deviceId, 'maker:schedule:delete-run', [runId]);
+  await routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.deleteRun(runId),
+    'maker:schedule:delete-run',
+    [runId],
+  );
 }
 
 export async function getScheduleRuntimeStateOnDevice(
   deviceId: string | null | undefined,
 ): Promise<SchedulerRuntimeSnapshot | null> {
-  if (!deviceId) {
-    const fn = window.electronAPI.maker.schedule.getRuntimeState;
-    if (!fn) return null;
-    return (await fn()) as SchedulerRuntimeSnapshot;
-  }
-  const raw = await invokeRemote<SchedulerRuntimeSnapshot | null>(
+  const raw = await routeDeviceCall<SchedulerRuntimeSnapshot | null>(
     deviceId,
+    async () => {
+      const fn = window.electronAPI.maker.schedule.getRuntimeState;
+      return fn ? ((await fn()) as SchedulerRuntimeSnapshot) : null;
+    },
     'maker:schedule:get-runtime-state',
     [],
   );
@@ -202,24 +214,21 @@ export async function getScheduleInflightCountOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<number> {
-  if (!deviceId) {
-    return window.electronAPI.maker.schedule.getInflightCount(scheduleId);
-  }
-  const raw = await invokeRemote<unknown>(deviceId, 'maker:schedule:get-inflight-count', [scheduleId]);
+  const raw = await routeDeviceCall<unknown>(
+    deviceId,
+    () => window.electronAPI.maker.schedule.getInflightCount(scheduleId),
+    'maker:schedule:get-inflight-count',
+    [scheduleId],
+  );
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
 
 export async function listScheduleSidebarIndexRunsOnDevice(
   deviceId: string | null | undefined,
 ): Promise<ScheduleSidebarIndexRun[]> {
-  if (!deviceId) {
-    const raw = (await window.electronAPI.maker.schedule.listSidebarIndexRuns()) as
-      | ScheduleSidebarIndexSnapshot
-      | undefined;
-    return raw?.runs ?? [];
-  }
-  const raw = await invokeRemote<ScheduleSidebarIndexSnapshot | ScheduleSidebarIndexRun[] | undefined>(
+  const raw = await routeDeviceCall<ScheduleSidebarIndexSnapshot | ScheduleSidebarIndexRun[] | undefined>(
     deviceId,
+    () => window.electronAPI.maker.schedule.listSidebarIndexRuns() as Promise<ScheduleSidebarIndexSnapshot | undefined>,
     'maker:schedule:list-sidebar-index-runs',
     [],
   );
@@ -230,63 +239,77 @@ export async function listScheduleSidebarIndexRunsOnDevice(
 export async function listScheduleTemplatesOnDevice(
   deviceId: string | null | undefined,
 ): Promise<ScheduleTemplate[]> {
-  if (!deviceId) {
-    return (await window.electronAPI.maker.schedule.listTemplates()) as ScheduleTemplate[];
-  }
-  try {
-    const raw = await invokeRemote<unknown>(deviceId, 'maker:schedule:list-templates', []);
-    if (Array.isArray(raw) && raw.length > 0) return raw as ScheduleTemplate[];
-  } catch {
-    // 旧被控端无此通道时回退本机内置模板（模板本身是纯结构化预设）。
+  if (deviceId) {
+    try {
+      const raw = await routeDeviceCall<unknown>(
+        deviceId,
+        () => Promise.resolve([]),
+        'maker:schedule:list-templates',
+        [],
+      );
+      if (Array.isArray(raw) && raw.length > 0) return raw as ScheduleTemplate[];
+    } catch {
+      // 旧被控端无此通道时回退本机内置模板（模板本身是纯结构化预设）。
+    }
   }
   return (await window.electronAPI.maker.schedule.listTemplates()) as ScheduleTemplate[];
 }
 
-export async function getWebhookReceiverOnDevice(
+export function getWebhookReceiverOnDevice(
   deviceId: string | null | undefined,
 ): Promise<WebhookReceiverKind> {
-  if (!deviceId) {
-    return window.electronAPI.maker.schedule.webhookReceiver();
-  }
-  return invokeRemote<WebhookReceiverKind>(deviceId, 'maker:schedule:webhook-receiver', []);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.webhookReceiver(),
+    'maker:schedule:webhook-receiver',
+    [],
+  );
 }
 
-export async function getWebhookStatusOnDevice(
+export function getWebhookStatusOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
 ): Promise<WebhookStatusPayload> {
-  if (!deviceId) {
-    return window.electronAPI.maker.schedule.webhookStatus(scheduleId);
-  }
-  return invokeRemote<WebhookStatusPayload>(deviceId, 'maker:schedule:webhook-status', [scheduleId]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.schedule.webhookStatus(scheduleId),
+    'maker:schedule:webhook-status',
+    [scheduleId],
+  );
 }
 
-export async function reconcileProjectAutomationOnDevice(
+export function reconcileProjectAutomationOnDevice(
   deviceId: string | null | undefined,
   params: { workingDir: string; approvedHash?: string },
 ): Promise<unknown> {
-  if (!deviceId) {
-    return window.electronAPI.maker.projectAutomation.reconcile(params);
-  }
-  return invokeRemote<unknown>(deviceId, 'maker:project-automation:reconcile', [params]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.projectAutomation.reconcile(params),
+    'maker:project-automation:reconcile',
+    [params],
+  );
 }
 
-export async function upsertProjectAutomationOnDevice(
+export function upsertProjectAutomationOnDevice(
   deviceId: string | null | undefined,
   params: { workingDir: string; config: unknown },
 ): Promise<unknown> {
-  if (!deviceId) {
-    return window.electronAPI.maker.projectAutomation.upsertSchedule(params);
-  }
-  return invokeRemote<unknown>(deviceId, 'maker:project-automation:upsert-schedule', [params]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.projectAutomation.upsertSchedule(params),
+    'maker:project-automation:upsert-schedule',
+    [params],
+  );
 }
 
-export async function removeProjectAutomationOnDevice(
+export function removeProjectAutomationOnDevice(
   deviceId: string | null | undefined,
   params: { workingDir: string; id: string },
 ): Promise<unknown> {
-  if (!deviceId) {
-    return window.electronAPI.maker.projectAutomation.removeSchedule(params);
-  }
-  return invokeRemote<unknown>(deviceId, 'maker:project-automation:remove-schedule', [params]);
+  return routeDeviceCall(
+    deviceId,
+    () => window.electronAPI.maker.projectAutomation.removeSchedule(params),
+    'maker:project-automation:remove-schedule',
+    [params],
+  );
 }

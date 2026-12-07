@@ -1280,7 +1280,7 @@ describe('automation-generated sessions', () => {
     expect(schedulerPageSource).toContain('export function getFocusedScheduleStatusFilter');
     expect(schedulerPageSource).toContain('matchFocusedItem(items)');
     expect(schedulerPageSource).toContain('openEditDialog(focused)');
-    expect(schedulerPageSource).toContain('setFormOpen(true)');
+    expect(schedulerPageSource).toContain('openForm(');
     expect(schedulerPageSource).toContain('requestDeleteSchedule({');
   });
 

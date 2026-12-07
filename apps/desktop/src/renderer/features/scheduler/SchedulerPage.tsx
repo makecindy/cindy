@@ -118,6 +118,28 @@ function sortByStatusThenLastRun(list: ScopedSchedule[]): ScopedSchedule[] {
   });
 }
 
+interface FormModalState {
+  open: boolean;
+  editingItem: ScopedSchedule | null;
+  targetDeviceId: string | null;
+  lockDevice: boolean;
+  initialTemplate: ScheduleTemplate | null;
+  initialValues: Partial<ScheduleFormState> | null;
+  prefillWorkingDir: string | null;
+  pluginOrigin: { ghostId: string; ghostName: string } | null;
+}
+
+const CLOSED_FORM_STATE: FormModalState = {
+  open: false,
+  editingItem: null,
+  targetDeviceId: null,
+  lockDevice: false,
+  initialTemplate: null,
+  initialValues: null,
+  prefillWorkingDir: null,
+  pluginOrigin: null,
+};
+
 export function getFocusedScheduleStatusFilter(
   schedules: readonly Pick<Schedule, 'id' | 'status'>[],
   focusId: string | null,
@@ -212,18 +234,7 @@ export function SchedulerPage() {
     release: releaseRunNowBusy,
   } = useRunNowBusyGuard();
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<ScopedSchedule | null>(null);
-  const [formTargetDeviceId, setFormTargetDeviceId] = useState<string | null>(null);
-  const [formLockDevice, setFormLockDevice] = useState(false);
-  const [createInitialTemplate, setCreateInitialTemplate] = useState<ScheduleTemplate | null>(null);
-  const [createInitialValues, setCreateInitialValues] =
-    useState<Partial<ScheduleFormState> | null>(null);
-  const [createPrefillWorkingDir, setCreatePrefillWorkingDir] = useState<string | null>(null);
-  const [pluginScheduleOrigin, setPluginScheduleOrigin] = useState<{
-    ghostId: string;
-    ghostName: string;
-  } | null>(null);
+  const [formState, setFormState] = useState<FormModalState>(CLOSED_FORM_STATE);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(loadStatusFilter);
   const [searchQuery, setSearchQuery] = useState('');
@@ -243,6 +254,20 @@ export function SchedulerPage() {
   const handledScheduleCreateRequestRef = useRef<string | null>(null);
   // 编辑 / 复制 / 新建 / 关闭弹窗共用同一单调序号，封死慢返回 hydrate 覆盖当前弹窗的竞态。
   const formHydrateSeqRef = useRef(0);
+
+  /** 单一表单弹窗入口：每次打开自动从 CLOSED_FORM_STATE 干净重建并推进水合序号，杜绝跨流程脏状态残留。 */
+  const openForm = useCallback(
+    (patch: Partial<Omit<FormModalState, 'open'>>, opts?: { bumpSeq?: boolean }) => {
+      if (opts?.bumpSeq !== false) formHydrateSeqRef.current += 1;
+      setFormState({ ...CLOSED_FORM_STATE, ...patch, open: true });
+    },
+    [],
+  );
+
+  const closeForm = useCallback(() => {
+    formHydrateSeqRef.current += 1;
+    setFormState(CLOSED_FORM_STATE);
+  }, []);
 
   const {
     width: taskListWidth,
@@ -304,38 +329,48 @@ export function SchedulerPage() {
     setStatusFilter(focusedStatusFilter);
   }, [focusId, items, matchFocusedItem, statusFilter, targetFocusDeviceId]);
 
+  const hydrateItemForForm = useCallback(
+    async (
+      item: ScopedSchedule,
+      errorKey: 'scheduler.toast.actionFailed' | 'scheduler.toast.hydrateFailed',
+    ): Promise<Schedule | null> => {
+      const seq = ++formHydrateSeqRef.current;
+      if (!item.deviceId || !item.summaryOnly) return item.schedule;
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return null;
+      }
+      try {
+        const full = await hydrateSchedule(item.deviceId, item.schedule);
+        return formHydrateSeqRef.current === seq ? full : null;
+      } catch (err) {
+        if (formHydrateSeqRef.current === seq) {
+          toast.error(t(errorKey, { error: err instanceof Error ? err.message : String(err) }));
+        }
+        return null;
+      }
+    },
+    [hydrateSchedule, t],
+  );
+
   const openEditDialog = useCallback(
     async (item: ScopedSchedule) => {
       if (!item.deviceOnline) {
         toast.info(t('scheduler.devicePicker.offlineActionHint'));
         return;
       }
-      const seq = ++formHydrateSeqRef.current;
-      let resolvedSchedule = item.schedule;
-      if (item.deviceId && item.summaryOnly) {
-        try {
-          resolvedSchedule = await hydrateSchedule(item.deviceId, item.schedule);
-        } catch (err) {
-          if (formHydrateSeqRef.current !== seq) return;
-          toast.error(
-            t('scheduler.toast.actionFailed', {
-              error: err instanceof Error ? err.message : String(err),
-            }),
-          );
-          return;
-        }
-      }
-      if (formHydrateSeqRef.current !== seq) return;
-      setCreatePrefillWorkingDir(null);
-      setCreateInitialTemplate(null);
-      setCreateInitialValues(null);
-      setPluginScheduleOrigin(null);
-      setFormTargetDeviceId(item.deviceId);
-      setFormLockDevice(true);
-      setEditingItem({ ...item, schedule: resolvedSchedule, summaryOnly: false });
-      setFormOpen(true);
+      const resolvedSchedule = await hydrateItemForForm(item, 'scheduler.toast.actionFailed');
+      if (!resolvedSchedule) return;
+      openForm(
+        {
+          targetDeviceId: item.deviceId,
+          lockDevice: true,
+          editingItem: { ...item, schedule: resolvedSchedule, summaryOnly: false },
+        },
+        { bumpSeq: false },
+      );
     },
-    [hydrateSchedule, t],
+    [hydrateItemForForm, openForm, t],
   );
 
   useEffect(() => {
@@ -359,21 +394,19 @@ export function SchedulerPage() {
       const path = `${location.pathname || '/cc-agent/scheduled'}${location.search}`;
       navigate(path, { replace: true, state: null });
     };
-    if (formOpen) {
+    if (formState.open) {
       toast.warning(t('scheduler.toast.pluginDraftIgnoredFormOpen', { name: intent.ghostName }));
       consumeState();
       return;
     }
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setEditingItem(null);
-    setFormTargetDeviceId(null);
-    setFormLockDevice(true);
-    setCreateInitialValues(buildPluginScheduleFormOverrides(intent));
-    setPluginScheduleOrigin({ ghostId: intent.ghostId, ghostName: intent.ghostName });
-    setFormOpen(true);
+    openForm({
+      targetDeviceId: null,
+      lockDevice: true,
+      initialValues: buildPluginScheduleFormOverrides(intent),
+      pluginOrigin: { ghostId: intent.ghostId, ghostName: intent.ghostName },
+    });
     consumeState();
-  }, [formOpen, location.pathname, location.search, location.state, navigate, t]);
+  }, [formState.open, location.pathname, location.search, location.state, navigate, openForm, t]);
 
   const scopedByDir = useMemo(() => {
     if (!filterWorkingDir) return items;
@@ -534,7 +567,7 @@ export function SchedulerPage() {
   // 键盘导航：/ 聚焦搜索，↑/↓ 按左栏实际可视化顺序切换任务，Esc 清空搜索
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (formOpen || templatesOpen) return;
+      if (formState.open || templatesOpen) return;
       const target = e.target as HTMLElement | null;
       const isTextInput =
         target instanceof HTMLInputElement ||
@@ -576,7 +609,7 @@ export function SchedulerPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [formOpen, searchQuery, selectedKey, templatesOpen, visualOrderKeys]);
+  }, [formState.open, searchQuery, selectedKey, templatesOpen, visualOrderKeys]);
 
   const handleStatusFilterChange = useCallback((v: StatusFilter) => {
     setStatusFilter(v);
@@ -588,81 +621,41 @@ export function SchedulerPage() {
     : null;
 
   const handleCreate = useCallback(() => {
-    formHydrateSeqRef.current += 1;
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setCreateInitialValues(null);
-    setPluginScheduleOrigin(null);
-    setEditingItem(null);
-    setFormTargetDeviceId(defaultCreateTargetDeviceId);
-    setFormLockDevice(false);
-    setFormOpen(true);
-  }, [defaultCreateTargetDeviceId]);
+    openForm({ targetDeviceId: defaultCreateTargetDeviceId });
+  }, [defaultCreateTargetDeviceId, openForm]);
 
   const handleCreateFromTemplate = useCallback(
     (template: ScheduleTemplate) => {
-      formHydrateSeqRef.current += 1;
-      setCreatePrefillWorkingDir(null);
-      setCreateInitialTemplate(template);
-      setCreateInitialValues(null);
-      setPluginScheduleOrigin(null);
-      setEditingItem(null);
-      setFormTargetDeviceId(defaultCreateTargetDeviceId);
-      setFormLockDevice(false);
-      setFormOpen(true);
+      openForm({
+        targetDeviceId: defaultCreateTargetDeviceId,
+        initialTemplate: template,
+      });
     },
-    [defaultCreateTargetDeviceId],
-  );
-
-  const handleEdit = useCallback(
-    (item: ScopedSchedule) => {
-      void openEditDialog(item);
-    },
-    [openEditDialog],
+    [defaultCreateTargetDeviceId, openForm],
   );
 
   // 复制 / 复用到其他设备：预填原任务核心配置（指令、频率、前置检查、引擎），
   // 清除会话绑定以防抢占原任务会话；跨机（含离线缓存复制到本机）自动清洗机器绑定字段。
   const handleDuplicate = useCallback(
     async (item: ScopedSchedule) => {
-      const seq = ++formHydrateSeqRef.current;
-      let full = item.schedule;
-      if (item.deviceId && item.summaryOnly) {
-        if (!item.deviceOnline) {
-          toast.info(t('scheduler.devicePicker.offlineActionHint'));
-          return;
-        }
-        try {
-          full = await hydrateSchedule(item.deviceId, item.schedule);
-        } catch (err) {
-          if (formHydrateSeqRef.current !== seq) return;
-          toast.error(
-            t('scheduler.toast.hydrateFailed', {
-              error: err instanceof Error ? err.message : String(err),
-            }),
-          );
-          return;
-        }
-      }
-      if (formHydrateSeqRef.current !== seq) return;
+      const full = await hydrateItemForForm(item, 'scheduler.toast.hydrateFailed');
+      if (!full) return;
       const targetDeviceId = item.deviceOnline ? item.deviceId : null;
       const crossDevice = targetDeviceId !== item.deviceId;
-      const base = makeFormFromSchedule(full);
       const duplicateValues = sanitizeDuplicateFormValues(
-        base,
+        makeFormFromSchedule(full),
         t('scheduler.duplicate.nameCopy', { name: full.name }),
         crossDevice,
       );
-      setEditingItem(null);
-      setCreateInitialTemplate(null);
-      setCreatePrefillWorkingDir(null);
-      setPluginScheduleOrigin(null);
-      setCreateInitialValues(duplicateValues);
-      setFormTargetDeviceId(targetDeviceId);
-      setFormLockDevice(false);
-      setFormOpen(true);
+      openForm(
+        {
+          targetDeviceId,
+          initialValues: duplicateValues,
+        },
+        { bumpSeq: false },
+      );
     },
-    [hydrateSchedule, t],
+    [hydrateItemForForm, openForm, t],
   );
 
   const handleMarkAllRead = useCallback(async () => {
@@ -689,29 +682,29 @@ export function SchedulerPage() {
 
   const handleCreateProjectSchedule = useCallback(
     (workingDir: string, deviceId: string | null) => {
-      formHydrateSeqRef.current += 1;
-      setEditingItem(null);
-      setCreateInitialTemplate(null);
-      setCreateInitialValues(null);
-      setPluginScheduleOrigin(null);
-      setFormTargetDeviceId(deviceId);
-      setFormLockDevice(true);
-      setCreatePrefillWorkingDir(workingDir);
-      setFormOpen(true);
+      openForm({
+        targetDeviceId: deviceId,
+        lockDevice: true,
+        prefillWorkingDir: workingDir,
+      });
     },
-    [],
+    [openForm],
   );
 
   const handleSubmit = useCallback(
     async (
       input: CreateScheduleInput | UpdateScheduleInput,
       isEdit: boolean,
-      targetDeviceId: string | null = formTargetDeviceId,
+      targetDeviceId: string | null = formState.targetDeviceId,
     ) => {
-      if (isEdit && editingItem) {
-        await updateScheduleOnDevice(editingItem.deviceId, editingItem.schedule.id, input);
+      if (isEdit && formState.editingItem) {
+        await updateScheduleOnDevice(
+          formState.editingItem.deviceId,
+          formState.editingItem.schedule.id,
+          input,
+        );
         toast.success(t('scheduler.toast.updated'));
-        void refreshDevice(editingItem.deviceId);
+        void refreshDevice(formState.editingItem.deviceId);
         return;
       }
       const created = await createScheduleOnDevice(
@@ -733,7 +726,7 @@ export function SchedulerPage() {
       }
       void refreshDevice(targetDeviceId);
     },
-    [editingItem, effectiveScope, formTargetDeviceId, refreshDevice, statusFilter, t],
+    [effectiveScope, formState.editingItem, formState.targetDeviceId, refreshDevice, statusFilter, t],
   );
 
   const handleRunNow = useCallback(
@@ -870,13 +863,6 @@ export function SchedulerPage() {
       }
     },
     [hydrateSchedule, refreshDevice, t],
-  );
-
-  const handleEditProjectSchedule = useCallback(
-    (item: ScopedSchedule) => {
-      void openEditDialog(item);
-    },
-    [openEditDialog],
   );
 
   const handleCloneToUser = useCallback(
@@ -1116,11 +1102,12 @@ export function SchedulerPage() {
   }, [runtimeSnapshotsByDevice, selected]);
 
   const formTargetDeviceName = useMemo(() => {
-    if (!formTargetDeviceId) return null;
+    if (!formState.targetDeviceId) return null;
     return (
-      remoteDevices.find((d) => d.deviceId === formTargetDeviceId)?.name ?? formTargetDeviceId
+      remoteDevices.find((d) => d.deviceId === formState.targetDeviceId)?.name ??
+      formState.targetDeviceId
     );
-  }, [formTargetDeviceId, remoteDevices]);
+  }, [formState.targetDeviceId, remoteDevices]);
 
   const localNonBotCount = useMemo(
     () => localSchedules.filter((s) => s.source !== 'bot').length,
@@ -1150,12 +1137,11 @@ export function SchedulerPage() {
             <>
               <span
                 aria-hidden
-                className="select-none text-sm text-[var(--border-strong)]"
+                className="select-none text-sm text-[var(--text-placeholder)]"
               >
                 /
               </span>
               <SchedulerDevicePicker
-                variant="inline"
                 scope={effectiveScope}
                 onSelect={handleSelectDeviceScope}
                 localDevice={localDevice}
@@ -1274,7 +1260,7 @@ export function SchedulerPage() {
                 onReloadProject={handleReloadProject}
                 onCreateProjectSchedule={handleCreateProjectSchedule}
                 onPromoteToProject={handlePromoteToProject}
-                onEditProjectSchedule={handleEditProjectSchedule}
+                onEditProjectSchedule={openEditDialog}
                 onCloneToUser={handleCloneToUser}
                 onRemoveProjectSchedule={handleRemoveProjectSchedule}
                 onRunNow={handleRunNow}
@@ -1303,10 +1289,10 @@ export function SchedulerPage() {
                   devicePlatform={selected.devicePlatform}
                   showDeviceInSubtitle={effectiveScope === ALL_SCHEDULE_DEVICES}
                   deferral={selectedDeferral}
-                  connectionSetupVisible={!formOpen && !templatesOpen}
+                  connectionSetupVisible={!formState.open && !templatesOpen}
                   onRunNow={() => handleRunNow(selected)}
                   onTogglePause={() => handleTogglePause(selected)}
-                  onEdit={() => handleEdit(selected)}
+                  onEdit={() => void openEditDialog(selected)}
                   onDuplicate={() => handleDuplicate(selected)}
                   onDelete={() => handleDelete(selected)}
                   runNowBusy={runNowBusyKeys.has(selected.key)}
@@ -1365,30 +1351,23 @@ export function SchedulerPage() {
       </Dialog.Root>
 
       <ScheduleFormDialog
-        open={formOpen}
+        open={formState.open}
         onOpenChange={(open) => {
-          setFormOpen(open);
-          if (!open) {
-            formHydrateSeqRef.current += 1;
-            setCreatePrefillWorkingDir(null);
-            setCreateInitialTemplate(null);
-            setCreateInitialValues(null);
-            setPluginScheduleOrigin(null);
-            setEditingItem(null);
-            setFormLockDevice(false);
-          }
+          if (!open) closeForm();
         }}
-        initial={editingItem?.schedule ?? null}
-        targetDeviceId={formTargetDeviceId}
+        initial={formState.editingItem?.schedule ?? null}
+        targetDeviceId={formState.targetDeviceId}
         targetDeviceName={formTargetDeviceName}
         selectableDevices={selectableDevicesForForm}
-        lockTargetDevice={formLockDevice}
-        onTargetDeviceChange={setFormTargetDeviceId}
-        initialTemplate={createInitialTemplate}
-        initialValues={createInitialValues}
-        initialWorkingDir={createPrefillWorkingDir}
-        requestedByGhostName={pluginScheduleOrigin?.ghostName ?? null}
-        editProjectSchedule={editingItem?.schedule.source === 'project'}
+        lockTargetDevice={formState.lockDevice}
+        onTargetDeviceChange={(deviceId) =>
+          setFormState((prev) => ({ ...prev, targetDeviceId: deviceId }))
+        }
+        initialTemplate={formState.initialTemplate}
+        initialValues={formState.initialValues}
+        initialWorkingDir={formState.prefillWorkingDir}
+        requestedByGhostName={formState.pluginOrigin?.ghostName ?? null}
+        editProjectSchedule={formState.editingItem?.schedule.source === 'project'}
         onSubmit={handleSubmit}
       />
       {deleteScheduleDialog}

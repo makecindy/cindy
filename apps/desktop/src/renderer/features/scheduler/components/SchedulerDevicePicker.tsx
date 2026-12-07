@@ -12,7 +12,6 @@ import { useState } from 'react';
 import { Ban, Check, ChevronDown, ChevronRight, Layers } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import {
   DropdownMenu,
@@ -40,8 +39,30 @@ interface Props {
   localCount: number;
   remoteDevices: readonly SchedulerRemoteDeviceInfo[];
   disabled?: boolean;
-  /** inline：贴紧顶栏标题做面包屑式轻切换（默认）；pill：独立次级胶囊。 */
-  variant?: 'inline' | 'pill';
+}
+
+function DeviceStatusIcon({
+  deviceId,
+  platform,
+  name,
+  online,
+}: {
+  deviceId: string | null;
+  platform: string | null;
+  name: string | null;
+  online: boolean;
+}) {
+  return (
+    <span className="relative inline-flex shrink-0 items-center justify-center">
+      <DeviceIcon deviceId={deviceId} platform={platform} name={name} size={14} />
+      {online && (
+        <span
+          aria-hidden
+          className="absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full bg-[var(--remote-status-ready)] ring-1 ring-[var(--surface-elevated)]"
+        />
+      )}
+    </span>
+  );
 }
 
 export function SchedulerDevicePicker({
@@ -51,7 +72,6 @@ export function SchedulerDevicePicker({
   localCount,
   remoteDevices,
   disabled = false,
-  variant = 'inline',
 }: Props) {
   const { t } = useTranslation();
   const [offlineExpanded, setOfflineExpanded] = useState(false);
@@ -111,20 +131,12 @@ export function SchedulerDevicePicker({
         {device.revoked ? (
           <Ban size={14} strokeWidth={2} className="shrink-0" aria-hidden />
         ) : (
-          <span className="relative inline-flex shrink-0 items-center justify-center">
-            <DeviceIcon
-              deviceId={device.deviceId}
-              platform={device.platform}
-              name={device.name}
-              size={14}
-            />
-            {device.online && (
-              <span
-                aria-hidden
-                className="absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full bg-[var(--remote-status-ready)] ring-1 ring-[var(--surface-elevated)]"
-              />
-            )}
-          </span>
+          <DeviceStatusIcon
+            deviceId={device.deviceId}
+            platform={device.platform}
+            name={device.name}
+            online={device.online}
+          />
         )}
         <span className="min-w-0 flex-1 truncate">{device.name}</span>
         {device.revoked ? (
@@ -151,8 +163,7 @@ export function SchedulerDevicePicker({
     );
   };
 
-  const isInline = variant === 'inline';
-  const showOnlineDot = isInline && !isAll && !selectedOffline && !anySyncing;
+  const showOnlineDot = !isAll && !selectedOffline && !anySyncing;
 
   const triggerIcon = isAll ? (
     <Layers size={14} strokeWidth={1.8} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />
@@ -179,71 +190,43 @@ export function SchedulerDevicePicker({
       }}
     >
       <DropdownMenuTrigger asChild>
-        {isInline ? (
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label={t('scheduler.devicePicker.ariaLabel', { device: triggerLabel })}
-            title={
-              selectedOffline
-                ? `${triggerLabel} · ${t('scheduler.devicePicker.offline')}`
-                : triggerLabel
-            }
-            className={cn(
-              'inline-flex h-8 max-w-[240px] items-center gap-1.5 rounded-lg border border-transparent px-2.5',
-              'text-14 font-medium text-[var(--msg-assistant-text)] transition-colors',
-              'hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]',
-              'data-[state=open]:border-[var(--border-default)] data-[state=open]:bg-[var(--surface-hover)]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-              'disabled:pointer-events-none disabled:opacity-50',
-            )}
-          >
-            {triggerIcon}
-            <span className="min-w-0 truncate text-left">{triggerLabel}</span>
-            {selectedOffline ? (
-              <span className="shrink-0 text-11 font-normal text-[var(--text-tertiary)]">
-                {t('scheduler.devicePicker.offline')}
-              </span>
-            ) : anySyncing ? (
-              <Spinner size={12} className="shrink-0 text-[var(--text-tertiary)]" />
-            ) : showOnlineDot ? (
-              <span
-                aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-[var(--remote-status-ready)]"
-              />
-            ) : null}
-            <ChevronDown size={12} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
-          </button>
-        ) : (
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            compact
-            disabled={disabled}
-            aria-label={t('scheduler.devicePicker.ariaLabel', { device: triggerLabel })}
-            title={
-              selectedOffline
-                ? `${triggerLabel} · ${t('scheduler.devicePicker.offline')}`
-                : triggerLabel
-            }
-            className="max-w-[240px] min-w-[148px] justify-start gap-2 [&>svg]:shrink-0"
-          >
-            {triggerIcon}
-            <span className="min-w-0 flex-1 truncate text-left">{triggerLabel}</span>
-            {selectedOffline ? (
-              <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
-                {t('scheduler.devicePicker.offline')}
-              </span>
-            ) : anySyncing ? (
-              <Spinner size={12} className="shrink-0 text-[var(--text-tertiary)]" />
-            ) : null}
-            <ChevronDown size={13} className="shrink-0 opacity-70" aria-hidden />
-          </Button>
-        )}
+        <button
+          type="button"
+          disabled={disabled}
+          aria-label={t('scheduler.devicePicker.ariaLabel', { device: triggerLabel })}
+          title={
+            selectedOffline
+              ? `${triggerLabel} · ${t('scheduler.devicePicker.offline')}`
+              : triggerLabel
+          }
+          className={cn(
+            'inline-flex h-8 max-w-[240px] items-center gap-1.5 rounded-lg border border-transparent px-2.5',
+            'text-14 font-medium text-[var(--msg-assistant-text)] transition-colors',
+            'hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]',
+            'data-[state=open]:border-[var(--border-default)] data-[state=open]:bg-[var(--surface-hover)]',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+            'disabled:pointer-events-none disabled:opacity-50',
+          )}
+        >
+          {triggerIcon}
+          <span className="min-w-0 truncate text-left">{triggerLabel}</span>
+          {selectedOffline ? (
+            <span className="shrink-0 text-11 font-normal text-[var(--text-tertiary)]">
+              {t('scheduler.devicePicker.offline')}
+            </span>
+          ) : anySyncing ? (
+            <Spinner size={12} className="shrink-0 text-[var(--text-tertiary)]" />
+          ) : showOnlineDot ? (
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 rounded-full bg-[var(--remote-status-ready)]"
+            />
+          ) : null}
+          <ChevronDown size={12} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+        </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        align={isInline ? 'start' : 'end'}
+        align="start"
         sideOffset={6}
         className="max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[240px] max-w-[300px] overflow-y-auto"
       >
@@ -270,18 +253,12 @@ export function SchedulerDevicePicker({
           className="gap-2"
           onSelect={() => onSelect(LOCAL_SCHEDULE_DEVICE)}
         >
-          <span className="relative inline-flex shrink-0 items-center justify-center">
-            <DeviceIcon
-              deviceId={localDevice.deviceId}
-              platform={localDevice.platform}
-              name={localDevice.name}
-              size={14}
-            />
-            <span
-              aria-hidden
-              className="absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full bg-[var(--remote-status-ready)] ring-1 ring-[var(--surface-elevated)]"
-            />
-          </span>
+          <DeviceStatusIcon
+            deviceId={localDevice.deviceId}
+            platform={localDevice.platform}
+            name={localDevice.name}
+            online
+          />
           <span className="min-w-0 flex-1 truncate">
             {localDevice.name
               ? t('scheduler.devicePicker.thisComputerNamed', { name: localDevice.name })

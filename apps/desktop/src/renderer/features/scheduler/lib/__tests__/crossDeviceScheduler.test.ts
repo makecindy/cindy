@@ -15,7 +15,10 @@ import {
 } from '../scheduleFormLogic';
 import { flattenVisualScheduleKeys } from '../../components/TaskListPane';
 import { reconcileRemoteFullScheduleCache } from '../../hooks/useMultiDeviceSchedules';
-import { markScopedSchedulesRead } from '../../hooks/useScheduleUnreadRunCounts';
+import {
+  collectActionableUnreadRuns,
+  markScopedSchedulesRead,
+} from '../../hooks/useScheduleUnreadRunCounts';
 import {
   ALL_SCHEDULE_DEVICES,
   LOCAL_SCHEDULE_DEVICE,
@@ -446,5 +449,44 @@ describe('reconcileRemoteFullScheduleCache', () => {
     ]);
     expect(cache.has('studio')).toBe(false);
     expect([...(cache.get('mini')?.keys() ?? [])]).toEqual(['m1']);
+  });
+});
+
+describe('collectActionableUnreadRuns', () => {
+  it('excludes hidden schedules, already-read runs, and failures recovered by a later success', () => {
+    const visible = new Set(['s1', 's2']);
+    const makeRun = (
+      runId: string,
+      scheduleId: string,
+      status: 'success' | 'failed',
+      firedAt: number,
+      readAt?: number,
+    ) => ({
+      runId,
+      scheduleId,
+      scheduleName: scheduleId,
+      scheduleStatus: 'active' as const,
+      sessionId: `sess-${runId}`,
+      status,
+      firedAt,
+      finishedAt: firedAt + 10,
+      ...(readAt !== undefined ? { readAt } : {}),
+      silenced: false,
+    });
+    const runs = [
+      // s1: older unread failure recovered by a newer success → only newer unread success counts
+      makeRun('r-old-err', 's1', 'failed', 100),
+      makeRun('r-new-ok', 's1', 'success', 200),
+      // s2: active unread failure (no later success) + already-read success
+      makeRun('r-active-err', 's2', 'failed', 150),
+      makeRun('r-read-ok', 's2', 'success', 120, 130),
+      // s3: not in visible set
+      makeRun('r-hidden', 's3', 'success', 300),
+    ];
+
+    expect(collectActionableUnreadRuns(runs, visible).map((r) => r.runId)).toEqual([
+      'r-new-ok',
+      'r-active-err',
+    ]);
   });
 });

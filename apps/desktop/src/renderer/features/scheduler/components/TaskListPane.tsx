@@ -492,7 +492,7 @@ export function TaskListPane({
           className={cn(
             'flex h-[30px] items-center gap-1.5 rounded-lg border border-transparent px-2.5',
             'bg-[var(--chat-input-chip-bg)]/70 text-[var(--text-tertiary)] transition-colors',
-            'focus-within:border-[var(--border-strong)] focus-within:bg-[var(--surface-elevated)] focus-within:text-[var(--text-secondary)]',
+            'focus-within:border-[var(--chat-input-border-focus)] focus-within:bg-[var(--surface-elevated)] focus-within:text-[var(--text-secondary)]',
           )}
         >
           <Search size={13} strokeWidth={2} className="shrink-0" aria-hidden />
