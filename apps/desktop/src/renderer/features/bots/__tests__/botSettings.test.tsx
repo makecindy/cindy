@@ -6,6 +6,8 @@ import type { BotCapabilities, BotModelRoute, BotProfile } from '../botStore';
 import { MainViewHistoryContext, type MainViewHistory } from '@/contexts/MainViewHistoryContext';
 import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shared/customMcp';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
+import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 
 // #6889 unit regression: the real settings picker must wait for crop
 // confirmation; the old upload-only assertion skipped cancellation entirely.
@@ -123,15 +125,24 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders }: {
+  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders, pluginEngines, modelGroups }: {
     onNavigateToProviders?: () => void;
     modelId: string;
     onEffortChange: (effort: string) => void;
     unifiedAgents: string[];
     onUnifiedSelect: (selection: unknown) => void;
+    pluginEngines?: PluginEnginesPickerProps;
+    modelGroups?: ModelGroupsPickerProps;
   }) => <>{onNavigateToProviders && <button type="button" onClick={onNavigateToProviders}>connect-source</button>}<button data-testid="current-model" onClick={() => onEffortChange('high')}>{modelId}</button>{(['pi', 'codex'] as const).filter((engine) => unifiedAgents.includes(engine)).map((engine) => (
     <button key={engine} data-testid={engine === 'pi' ? 'model-selector' : 'codex-model-selector'} onClick={() => onUnifiedSelect({ engine, providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false })}>select-{engine}-model</button>
-  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button></>,
+  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button>
+    {pluginEngines && modelGroups?.onAttach && (
+      <button type="button" onClick={() => {
+        pluginEngines.onSelect({ providerId: 'acp-plugin:sample:engine', modelId: 'sample-model', deviceId: 'other-computer', effort: 'high' });
+        modelGroups.onAttach?.({ type: 'route', id: 'plugin-source' }, 'high');
+      }}>select-merged-plugin-model</button>
+    )}
+  </>,
 }));
 vi.mock('@/hooks/useAvailableAgents', async () => {
   const { useSyncExternalStore } = await import('react');
@@ -639,6 +650,31 @@ describe('Bot settings profile consolidation', () => {
     await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledWith(emptyBot.id, expect.objectContaining({
       capabilities: expect.objectContaining({ modelChainOverride: [expect.objectContaining({ model: 'custom-model', providerId: 'custom' })] }),
     })));
+  });
+
+  // The recovery screen must commit the choice once even when the picker emits two callbacks for one click.
+  it('saves the merged plugin route in one update during empty-chain recovery', async () => {
+    const emptyBot = bot({
+      capabilities: capabilities({ modelChain: [], model: '' }),
+      sessions: [],
+      canonicalSessionId: undefined,
+    });
+    mocks.profiles = [emptyBot];
+    mocks.params = { botId: emptyBot.id };
+    mocks.selectableDevices = [{ deviceId: 'other-computer', name: 'Other computer', platform: 'win32', online: true }];
+    render(<BotsHomeView />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'select-merged-plugin-model' }));
+
+    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1));
+    const [[id, patch]] = mocks.updateBotProfile.mock.calls;
+    const route = {
+      harness: 'acp', model: 'sample-model', providerId: 'acp-plugin:sample:engine',
+      agentDeviceId: 'other-computer', effort: 'high', fastMode: false, modelGroup: 'plugin-source',
+    };
+    expect(id).toBe(emptyBot.id);
+    expect(patch.capabilities).toMatchObject({ modelChain: [route], modelChainOverride: [route] });
+    expect(patch.capabilities).not.toHaveProperty('modelGroup');
   });
 
   // Unit, BotsHomeView recovery: an online same-account computer may offer the only model.
