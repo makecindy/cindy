@@ -853,88 +853,104 @@ describe('provider group bindings', () => {
     expect(bindings.listProviderGroupBindings()).toEqual(expectedLocal);
   });
 
-  async function lateCleanupFailure(owner: string, action: 'move' | 'clear') {
+  async function lateCleanupFailure(owner: string, action: 'move' | 'clear', { remoteAt = 1, now = 2 } = {}) {
     const files = bindingFiles(owner);
     const marker = { revision: 'kept' };
+    const remoteBinding = { ...files.remoteBinding, at: remoteAt };
     const other = { ...files.remoteBinding, at: 1, futureBindingField: true };
-    fs.writeFileSync(files.remoteFile, JSON.stringify({ marker, sessions: { moving: files.remoteBinding, other } }));
+    fs.writeFileSync(files.remoteFile, JSON.stringify({ marker, sessions: { moving: remoteBinding, other } }));
+    const remoteBytes = fs.readFileSync(files.remoteFile);
     const nextBinding = action === 'move' ? files.localBinding : null;
     let published = 0;
     const rename = onLocalBindingPublished(files.localFile, () => { published++; });
     const originalOpen = fs.openSync;
-    const denied = { on: true };
     const open = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
-      if (denied.on && published && args[0] === files.remoteFile) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+      if (published && args[0] === files.remoteFile) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
       return originalOpen(...args);
     });
     let error: unknown;
     try {
-      await bindings.writeProviderGroupBinding('moving', nextBinding, 2).catch((caught: unknown) => { error = caught; });
+      await bindings.writeProviderGroupBinding('moving', nextBinding, now).catch((caught: unknown) => { error = caught; });
     } finally {
       rename.mockRestore();
+      open.mockRestore();
     }
     expect(published).toBe(1);
     expect(error).toBeInstanceOf(bindings.ProviderGroupCleanupIncompleteError);
     expect(error).toMatchObject({ code: 'CLEANUP_INCOMPLETE', sessionId: 'moving', cause: { code: 'UNREADABLE' } });
-    const readUnmocked = (file: string) => {
-      denied.on = false;
-      try { return fs.readFileSync(file); } finally { denied.on = true; }
-    };
-    return { ...files, marker, other, nextBinding, denied, open, readUnmocked, error: error as InstanceType<typeof bindings.ProviderGroupCleanupIncompleteError> };
+    return { ...files, marker, other, nextBinding, remoteBytes, error: error as Error };
   }
 
-  it.each(['move', 'clear'] as const)('retries only the remote cleanup after a late failure during %s', async (action) => {
-    const f = await lateCleanupFailure('retry-cleanup-' + action, action);
-    const remoteBytes = f.readUnmocked(f.remoteFile);
-    await expect(f.error.retryCleanup()).rejects.toMatchObject({ code: 'CLEANUP_INCOMPLETE', cause: { code: 'UNREADABLE' } });
-    expect(f.readUnmocked(f.remoteFile)).toEqual(remoteBytes);
-    f.denied.on = false;
-    f.open.mockRestore();
-    const localBytes = fs.readFileSync(f.localFile);
-    let republished = 0;
-    const rename = onLocalBindingPublished(f.localFile, () => { republished++; });
-    try {
-      await f.error.retryCleanup();
-      await f.error.retryCleanup();
-    } finally {
-      rename.mockRestore();
-    }
-    expect(republished).toBe(0);
-    expect(fs.readFileSync(f.localFile)).toEqual(localBytes);
+  async function settleStaleHandle(error: Error): Promise<'absent' | 'resolved' | 'rejected'> {
+    const retry = (error as Error & { retryCleanup?: () => Promise<void> }).retryCleanup;
+    if (!retry) return 'absent';
+    return retry.call(error).then(() => 'resolved' as const, () => 'rejected' as const);
+  }
+
+  it.each(['move', 'clear'] as const)('reports CLEANUP_INCOMPLETE after a late failure during %s and recovers by issuing the write again', async (action) => {
+    const f = await lateCleanupFailure('late-cleanup-' + action, action);
+    expect(f.error).not.toHaveProperty('retryCleanup');
+    expect(fs.readFileSync(f.remoteFile)).toEqual(f.remoteBytes);
+    await bindings.writeProviderGroupBinding('moving', f.nextBinding, 3);
     expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8'))).toEqual({ marker: f.marker, sessions: { other: f.other } });
     expect(bindings.listProviderGroupBindings()).toEqual({
-      keep: f.keepLocal, ...(f.nextBinding ? { moving: { ...f.nextBinding, at: 2 } } : {}),
+      keep: f.keepLocal, ...(f.nextBinding ? { moving: { ...f.nextBinding, at: 3 } } : {}),
     });
   });
 
-  it('refuses a cleanup retry after the account changes and touches neither account', async () => {
-    const f = await lateCleanupFailure('retry-cleanup-owner', 'move');
-    f.denied.on = false;
-    f.open.mockRestore();
-    const next = bindingFiles('retry-cleanup-owner-next');
-    const bytes = [f.localFile, f.remoteFile, next.localFile, next.remoteFile].map((file) => fs.readFileSync(file));
-    await expect(f.error.retryCleanup()).rejects.toThrow(/PRECONDITION_FAILED/);
-    expect([f.localFile, f.remoteFile, next.localFile, next.remoteFile].map((file) => fs.readFileSync(file))).toEqual(bytes);
+  it.each([100, 99])('keeps a later remote assignment at %i after a cleanup failure at 100', async (at) => {
+    const f = await lateCleanupFailure('late-cleanup-reassigned-' + at, 'clear', { now: 100 });
+    const later = { providerId: 'openai', memberKey: 'local', groupDeviceId: 'new-desk' };
+    await bindings.writeProviderGroupBinding('moving', later, at);
+    await settleStaleHandle(f.error);
+    expect(bindings.readProviderGroupBinding('moving')).toEqual({ ...later, at });
   });
 
-  it('does not undo a later assignment: a changed local binding or a newer remote binding stays', async () => {
-    const moved = await lateCleanupFailure('retry-cleanup-local-changed', 'move');
-    moved.denied.on = false;
-    moved.open.mockRestore();
-    const later = { providerId: 'anthropic', memberKey: 'local-2' };
-    await bindings.writeProviderGroupBinding('moving', later, 5);
-    const stale = JSON.stringify({ sessions: { moving: moved.remoteBinding } });
-    fs.writeFileSync(moved.remoteFile, stale);
-    await moved.error.retryCleanup();
-    expect(fs.readFileSync(moved.remoteFile, 'utf8')).toBe(stale);
-    expect(bindings.listProviderGroupBindings().moving).toEqual({ ...later, at: 5 });
+  it('keeps a remote assignment that is still holding the lock when the stale failure is handled', async () => {
+    const f = await lateCleanupFailure('late-cleanup-queued', 'clear', { now: 100 });
+    const later = { providerId: 'openai', memberKey: 'local', groupDeviceId: 'new-desk' };
+    let stale: Promise<unknown> | undefined;
+    const originalRename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      originalRename(source, destination);
+      if (!stale && destination === f.remoteFile) stale = settleStaleHandle(f.error);
+    });
+    await bindings.writeProviderGroupBinding('moving', later, 100);
+    expect(stale).toBeDefined();
+    await stale;
+    expect(bindings.readProviderGroupBinding('moving')).toEqual({ ...later, at: 100 });
+  });
 
-    const cleared = await lateCleanupFailure('retry-cleanup-remote-newer', 'clear');
-    cleared.denied.on = false;
-    cleared.open.mockRestore();
-    await bindings.writeProviderGroupBinding('moving', { ...cleared.localBinding, groupDeviceId: 'desk' }, 5);
-    await cleared.error.retryCleanup();
-    expect(bindings.listRemoteProviderGroupBindings().moving).toEqual({ ...cleared.localBinding, groupDeviceId: 'desk', at: 5 });
+  it('never reports a finished cleanup while an original entry with a larger timestamp is still visible', async () => {
+    const f = await lateCleanupFailure('late-cleanup-future-dated', 'clear', { remoteAt: 200, now: 100 });
+    const settled = await settleStaleHandle(f.error);
+    expect(settled === 'resolved' ? bindings.readProviderGroupBinding('moving') : null).toBeNull();
+    await bindings.writeProviderGroupBinding('moving', null, 101);
+    expect(bindings.readProviderGroupBinding('moving')).toBeNull();
+  });
+
+  it.each([false, true])('keeps a later release mark (stale failure handled before the mark: %s)', async (handledFirst) => {
+    const f = await lateCleanupFailure('late-cleanup-release-' + handledFirst, 'move');
+    if (handledFirst) await settleStaleHandle(f.error);
+    await bindings.markProviderGroupReleased('moving', f.localBinding, 6);
+    const releaseFile = path.join(path.dirname(f.localFile), 'provider-group-released.json');
+    const releaseBytes = fs.readFileSync(releaseFile);
+    await settleStaleHandle(f.error);
+    expect(bindings.isProviderGroupReleased('moving', f.localBinding)).toBe(true);
+    expect(fs.readFileSync(releaseFile)).toEqual(releaseBytes);
+  });
+
+  it.each(['move', 'clear'] as const)('keeps the remote entry and reports nothing finished while the local file is unreadable after %s', async (action) => {
+    const f = await lateCleanupFailure('late-cleanup-unreadable-' + action, action);
+    const localBytes = fs.readFileSync(f.localFile);
+    fs.writeFileSync(f.localFile + '.next', '{unreadable');
+    fs.renameSync(f.localFile + '.next', f.localFile);
+    const settled = await settleStaleHandle(f.error);
+    expect(settled).not.toBe('resolved');
+    expect(fs.readFileSync(f.remoteFile)).toEqual(f.remoteBytes);
+    fs.writeFileSync(f.localFile, localBytes);
+    await bindings.writeProviderGroupBinding('moving', f.nextBinding, 3);
+    expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8')).sessions).toEqual({ other: f.other });
   });
 
   it.each([
