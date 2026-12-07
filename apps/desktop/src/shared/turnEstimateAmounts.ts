@@ -46,7 +46,12 @@ export function turnEstimateAmounts(
     const value = primary ?? (typeof meta.turnCostUsd === 'number' ? legacyEstimateMoney(meta.turnCostUsd) : null);
     if (value && value.amount > 0) {
       const estimate = asValueEstimateMoney(value);
-      estimates.push(supplemental.length ? estimate : correctStaleUsdEstimate(estimate, meta.turnUsageDetails, meta.model));
+      // Detect explicit reference pricing before normalization adds the display reason.
+      const explicitReferencePrice = value.estimateReasons?.includes('reference-price') &&
+        !value.estimateReasons.includes('subscription-value');
+      estimates.push(supplemental.length || explicitReferencePrice
+        ? estimate
+        : correctStaleUsdEstimate(estimate, meta.turnUsageDetails, meta.model));
     }
   }
   return [...estimates, ...supplemental];
