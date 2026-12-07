@@ -4432,8 +4432,6 @@
           "apiKeyEditPlaceholder": "변경 안 함(저장됨)",
           "apiKeyHelp": "선택 사항. 요청 헤더로 인증을 관리하면 비워 둘 수 있습니다.",
           "apiKeySaved": "저장됨",
-          "models": "모델",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "표시 이름",
           "modelContextWindowPlaceholder": "컨텍스트(tokens)",
           "modelType": "모델 유형",
@@ -4950,7 +4948,6 @@
       "wizard": {
         "title": "제공자 추가",
         "titleWith": "추가 · {{name}}",
-        "closeAria": "닫기",
         "stepPick": "제공자 선택",
         "stepConnect": "연결",
         "stepModels": "모델 선택",
@@ -4964,14 +4961,12 @@
           "subscription": "구독 계정"
         },
         "groupApiKey": "다른 제공자",
-        "groupCustom": "사용자 지정",
         "metaOAuth": "구독 계정",
         "metaApiKey": "API key",
         "metaNoAuth": "로컬 / 자체 호스팅 · 인증 없음",
         "customAction": "찾는 항목이 없나요? 직접 추가",
         "oauthDesc": "브라우저에서 로그인합니다. API key는 필요하지 않습니다.",
         "deviceOAuthDesc": "일회용 기기 코드를 사용해 제공자 인증 페이지에서 인증하세요",
-        "authorizeInBrowser": "브라우저에서 인증",
         "authorizeWithDeviceCode": "기기 코드 사용",
         "copilot": {
           "hostLabel": "GitHub 계정 유형",
