@@ -30,6 +30,7 @@ import {
 } from '../lib/fileContentCache';
 
 const log = createLogger('useFileContent');
+const readersByScope = new Map<string, number>();
 
 interface FileStat {
   relPath: string;
@@ -513,12 +514,18 @@ export function useFileContent(
     return () => { disposed = true; silentRead.current = null; off(); offAlias(); };
   }, [workdir, remoteHostId, deviceId, contentCacheScope, fetchRemotePreview]);
 
-  // workdir 切换 → 旧 workdir 的 entry 一次性扔掉, 防长期累积。
-  // 注意 cleanup 才扔: 当前 workdir 可能和上一渲染相等(Strict Mode 双调用),
-  // 仅在 effect 真正卸载 (workdir 变了 / 组件 unmount) 时清, 不会误伤。
+  // A body reader and a template badge can share this cache. Only the last
+  // reader leaving an unwatched scope should evict its contents.
   useEffect(() => {
     if (!workdir) return;
+    readersByScope.set(contentCacheScope, (readersByScope.get(contentCacheScope) ?? 0) + 1);
     return () => {
+      const remaining = readersByScope.get(contentCacheScope)! - 1;
+      if (remaining > 0) {
+        readersByScope.set(contentCacheScope, remaining);
+        return;
+      }
+      readersByScope.delete(contentCacheScope);
       if (!hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateWorkdirCache(contentCacheScope);
     };
   }, [workdir, contentCacheScope, remoteHostId, deviceId]);

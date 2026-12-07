@@ -146,7 +146,6 @@ describe('FileBodyView spreadsheet integration', () => {
       platform: 'darwin',
       readSpreadsheetPreview: readSpreadsheetPreviewMock,
       fileBrowser: {
-        onEvent: () => () => {},
         writeFile: writeFileMock,
       },
       appShortcuts: {
