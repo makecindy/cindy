@@ -49,12 +49,6 @@
   line-height: 1.6 !important;
 }
 
-/* 窄侧栏显示右上角大纲切换按钮（top: 14px, height: 24px → 底边 38px）时，
-   为首行预留顶部缓冲，避免常驻按钮遮挡首行尾部或拦截点击。 */
-.rsb-fbody-compact [data-outline-toggle='true'] .cm-editor .cm-content {
-  padding-top: var(--space-12) !important;
-}
-
 /* 行号容器是 `.cm-gutters`(复数 s),不是 `.cm-gutter.cm-lineNumbers`(那是单个
    gutter 的 wrapper)。doc 主题给整个 gutters 一个 padding-left: 30px,RSB 窄栏
    压到 12 透气但不浪费。 */
