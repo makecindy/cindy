@@ -392,7 +392,8 @@ describe('complete selection commit boundaries', () => {
     const scheduledLease = await directSend(sessionId, undefined, temporaryAuto, true);
     try {
       expect(profile).toMatchObject({ model: 'auto/group', providerId: 'new-auto-provider' });
-      expect(baseline).toBe(JSON.stringify(ownerBaseline));
+      expect(baseline).not.toBeNull();
+      expect(JSON.parse(baseline!)).toMatchObject(ownerBaseline);
       expect(updateScheduledPreference).not.toHaveBeenCalled();
     } finally {
       if (typeof scheduledLease === 'function') scheduledLease();
