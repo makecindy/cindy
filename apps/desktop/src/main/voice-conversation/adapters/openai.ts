@@ -2,22 +2,38 @@ import { MIMEType } from 'node:util';
 import type { SpeechAdapter } from './types.js';
 import { openRouterSpeechRequiresMp3 } from '../openrouter.js';
 
+/** Content-Type parameter keys an OpenAI-compatible gateway may use for the PCM
+ * rate. `bitrate` is a different quantity and must not be read as the rate. */
+const SAMPLE_RATE_KEYS = new Set(['rate', 'sample_rate', 'sample-rate']);
+const MIN_SAMPLE_RATE = 8_000;
+/** Native playback on the receiving devices clamps to 48 kHz (mobile), so a rate
+ * we cannot honor end to end keeps the 24 kHz contract rather than reporting a
+ * number that makes phone playback slower than the provider intended. */
+const MAX_SAMPLE_RATE = 48_000;
+
+/** Fish Audio answers `audio/pcm;rate=44100;channels=1`; dropping the parameters
+ * played its 44.1 kHz PCM at 24 kHz, lowering pitch ~10.5 semitones. */
+function declaredSampleRate(contentType: string): number | undefined {
+  let mime: MIMEType;
+  try {
+    // Compatible gateways may put optional whitespace around the equals sign.
+    mime = new MIMEType(contentType.replace(/[ \t]*=[ \t]*/g, '='));
+  } catch {
+    // The transport accepted the trimmed media type. Its PCM is still readable.
+    return undefined;
+  }
+  for (const [key, value] of mime.params) {
+    if (!SAMPLE_RATE_KEYS.has(key)) continue;
+    const rate = Number(value);
+    return Number.isInteger(rate) && rate >= MIN_SAMPLE_RATE && rate <= MAX_SAMPLE_RATE
+      ? rate : undefined;
+  }
+  return undefined;
+}
+
 export const openaiSpeechAdapter: SpeechAdapter = {
   contentTypes: ['audio/pcm', 'audio/x-pcm', 'application/octet-stream'],
-  declaredSampleRate(contentType) {
-    let mime: MIMEType;
-    try {
-      mime = new MIMEType(contentType);
-    } catch {
-      // The transport already accepted the trimmed media type. Keep the PCM readable.
-      return undefined;
-    }
-    const { params } = mime;
-    const rate = params.get('rate') ?? params.get('sample_rate') ?? params.get('sample-rate');
-    if (!rate || !/^\d+$/.test(rate)) return undefined;
-    const hz = Number(rate);
-    return hz >= 8_000 && hz <= 96_000 ? hz : undefined;
-  },
+  declaredSampleRate,
   request(prefix, input) {
     // OpenRouter's MiniMax adapter rejects PCM; direct MiniMax and compatible
     // gateways keep their existing contracts. Do not retry a paid PCM request.

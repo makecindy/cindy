@@ -19,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { assertSameMediaDirectory } from './mediaDirectory.js';
 /**
  * Client-owned UI media scopes (`client-wallpaper`, `org-splash`) never share
  * deletion ownership with account-ledger `blobs`.
@@ -53,6 +54,7 @@ export interface BlobFileEntry {
   ext: string;
   bytes: number;
   mtimeMs: number;
+  hardlinked?: true;
   absPath: string;
 }
 
@@ -697,11 +699,15 @@ export function createBlobStore(ports: BlobStorePaths) {
   async function listBlobFiles(scope: BlobScope = 'blobs'): Promise<BlobDirListing> {
     const root = getBlobsRoot(scope);
     const listing: BlobDirListing = { entries: [], strayPaths: [], tmpFiles: [] };
+    const directories = new Map<string, Awaited<ReturnType<typeof captureDirectory>>>();
+    const mediaRoot = path.dirname(root);
     let buckets: string[];
     try {
+      directories.set(mediaRoot, await captureDirectory(mediaRoot));
+      directories.set(root, await captureDirectory(root));
       buckets = await fs.readdir(root);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return listing; // 从未写入过
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT' && !directories.has(root)) return listing;
       throw err;
     }
     for (const bucket of buckets) {
@@ -712,14 +718,17 @@ export function createBlobStore(ports: BlobStorePaths) {
       }
       let names: string[];
       try {
+        directories.set(bucketDir, await captureDirectory(bucketDir));
         names = await fs.readdir(bucketDir);
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ELOOP') listing.strayPaths.push(bucketDir);
         continue;
       }
       for (const name of names) {
         const abs = path.join(bucketDir, name);
         if (name.startsWith('.tmp-')) {
-          listing.tmpFiles.push(abs);
+          const stat = await fs.lstat(abs, { bigint: true }).catch(() => null);
+          if (stat?.isFile()) listing.tmpFiles.push(abs);
           continue;
         }
         const dotIdx = name.lastIndexOf('.');
@@ -731,14 +740,33 @@ export function createBlobStore(ports: BlobStorePaths) {
         }
         try {
           const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
-          const st = await fs.stat(verifiedPath);
-          listing.entries.push({ hash, ext, bytes: st.size, mtimeMs: st.mtimeMs, absPath: abs });
+          const st = await fs.lstat(verifiedPath, { bigint: true });
+          if (!st.isFile()) {
+            listing.strayPaths.push(abs);
+            continue;
+          }
+          listing.entries.push({
+            hash, ext, bytes: Number(st.size), mtimeMs: Number(st.mtimeNs) / 1e6, absPath: abs,
+            ...(st.nlink > 1n && { hardlinked: true }),
+          });
         } catch {
           // 枚举与 stat 之间被删:视为不存在。
         }
       }
     }
+    for (const [directory, before] of directories) {
+      assertSameMediaDirectory(before, await fs.lstat(directory, { bigint: true }).catch(() => null));
+    }
     return listing;
+  }
+
+  async function captureDirectory(directory: string) {
+    const stat = await fs.lstat(directory, { bigint: true });
+    if (!stat.isDirectory()) {
+      throw Object.assign(new Error('Media path is not a regular directory'),
+        { code: stat.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR' });
+    }
+    return stat;
   }
 
   /** 删除单个 blob 文件(recycler 在账删成功且复查无重录后才调用);不存在视为成功。 */

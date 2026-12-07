@@ -1,3 +1,4 @@
+import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
 import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
@@ -72,6 +73,7 @@ const MAX_ACTIVITY_ENTRIES = 128;
 
 /** 官方账户接口清单。端点是唯一事实源，不从目录 / 用户配置推导。 */
 const INTEGRATIONS = {
+  'copilot-quota-v1': { origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
   'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
     origins: ['https://opencode.ai'],
@@ -140,10 +142,19 @@ export interface ProviderAccountUsageResolution {
   /** key 所属 runtime；与缓存键一起区分不同 runtime 的 key。 */
   agent: AgentKind;
   key: string;
+  generation?: number;
 }
 type ProviderReader = (providerId: string) => Provider | undefined;
 type KeyReader = (providerId: string, agent: AgentKind) => string | null;
 type OwnerStampReader = () => { dataOwnerId: string | null; generation: number };
+
+type CopilotCredentialReader = (provider: Provider) => { key: string; generation: number } | null;
+let copilotCredentialReader: CopilotCredentialReader = () => null;
+
+export function setCopilotUsageCredentialReader(read: CopilotCredentialReader): void {
+  copilotCredentialReader = read;
+  cache.clear();
+}
 
 let oauthReader: KeyReader = () => null;
 let prepareOAuth: (providerId: string) => Promise<void> = async () => {};
@@ -524,6 +535,13 @@ export function resolveProviderAccountUsage(
   agent?: AgentKind,
 ): ProviderAccountUsageResolution | null {
   const provider = providerReader(providerId);
+  if (provider && isCopilotUsageProvider(provider, agent)) {
+    const runtime = agent ?? PROVIDER_ACCOUNT_USAGE_AGENTS.find(value => isCopilotUsageProvider(provider, value));
+    const credential = copilotCredentialReader(provider);
+    return runtime && credential
+      ? { integrationId: 'copilot-quota-v1', endpoint: provider.auth.oauth ? copilotUsageEndpoint(provider.auth.oauth) : COPILOT_USAGE_ENDPOINT, agent: runtime, ...credential }
+      : null;
+  }
   if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
   // 指定 agent 时只认领该 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 会话查询必须对准当前会话实际路由的账户。
@@ -572,7 +590,7 @@ export function resolveProviderAccountUsage(
 /** key 归属该 provider 的哪个 runtime 都不关键；额度对全账号生效，取任一可用 key。 */
 export function providerAccountUsageSupported(providerId: string): boolean {
   const provider = providerReader(providerId);
-  if (isKimiCodingProvider(provider)) return true;
+  if (isKimiCodingProvider(provider) || isCopilotUsageProvider(provider)) return true;
   if (!provider || provider.auth.method !== 'apiKey') return false;
   return PROVIDER_ACCOUNT_USAGE_AGENTS.some((agent) => {
     const upstream = provider.routing[agent]?.upstream;
@@ -752,7 +770,8 @@ async function fetchAccountJson<T>(
   try {
     const headers: Record<string, string> = { Authorization: authorization };
     if (
-      resolution.integrationId === 'stepfun-plan-quota-v1'
+      resolution.integrationId === 'copilot-quota-v1'
+      || resolution.integrationId === 'stepfun-plan-quota-v1'
       || resolution.integrationId === 'opencode-go-quota-v1'
       || resolution.integrationId === 'command-code-quota-v1'
       || resolution.integrationId === 'mimo-token-plan-quota-v1'
@@ -765,9 +784,19 @@ async function fetchAccountJson<T>(
       headers['Accept-Language'] = 'en-US,en';
     }
     const response = await fetchImpl(resolution.endpoint, { headers, signal: controller.signal, redirect: 'error' });
-    const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'), accountUsageNow());
-    const mapped = mapHttpStatusToError(response.status);
-    if (mapped) throw new AccountUsageRequestError(mapped, mapped === 'rate-limited' ? retryAfterMs ?? accountUsageNow() + 60_000 : retryAfterMs);
+    const now = accountUsageNow();
+    const retryAfter = response.headers.get('retry-after');
+    let retryAt = parseRetryAfterMs(retryAfter, now);
+    let mapped = mapHttpStatusToError(response.status);
+    if (resolution.integrationId === 'copilot-quota-v1' && (response.status === 403 || response.status === 429)) {
+      const primaryLimit = response.headers.get('x-ratelimit-remaining') === '0';
+      if (primaryLimit || retryAt !== undefined) mapped = 'rate-limited';
+      if (primaryLimit) {
+        const resetAt = Number(response.headers.get('x-ratelimit-reset')) * 1000;
+        if (Number.isSafeInteger(resetAt) && resetAt > now) retryAt = Math.max(retryAt ?? 0, resetAt);
+      }
+    }
+    if (mapped) throw new AccountUsageRequestError(mapped, mapped === 'rate-limited' ? retryAt ?? now + 60_000 : retryAt);
     if (!response.ok) throw new AccountUsageRequestError('invalid-response');
     const reader = response.body?.getReader();
     if (!reader) throw new AccountUsageRequestError('invalid-response');
@@ -824,7 +853,7 @@ export async function readProviderAccountUsage(
     return allowLocalOnly ? readBailianCodingUsage(request) : { status: 'unsupported' };
   }
   const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
-  if ((isStepFunPlan || isMimoTokenPlan) && !allowLocalOnly) return { status: 'unsupported' };
+  if ((isStepFunPlan || isMimoTokenPlan || isCopilotUsageProvider(provider, request.agent)) && !allowLocalOnly) return { status: 'unsupported' };
   if (!isStepFunPlan && provider?.source === 'user' && provider.auth.method === 'apiKey' &&
     (request.agent ? [provider.routing[request.agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute)) {
     return allowLocalOnly ? readBailianPersonalUsage(request) : { status: 'unsupported' };
@@ -868,7 +897,7 @@ export async function readProviderAccountUsage(
   // Account quotas are shared by credentials within the same owner generation and official
   // endpoint. Kimi's logout/provider-change epoch also fences off in-flight requests.
   const accountQuotaKey = shareRead ? JSON.stringify([
-    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : null,
+    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : resolution.generation ?? null,
   ]) : undefined;
   const previous = accountQuotaKey ? quotaInFlight.get(accountQuotaKey) : undefined;
   const activityKey = activityScopeKey(ownerStamp, request.providerId);
@@ -932,9 +961,10 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1'
     || resolution.integrationId === 'stepfun-plan-quota-v1'
-    || resolution.integrationId === 'mimo-token-plan-quota-v1';
+    || resolution.integrationId === 'mimo-token-plan-quota-v1'
+    || resolution.integrationId === 'copilot-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
-  if (record?.lastError && (structuredQuota || (zhipu && record.retryAt <= now))
+  if (record?.lastError && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || (zhipu && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
     return record.snapshot ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, agent: resolution.agent } : { status: 'unavailable', error: record.lastError };
   }
@@ -973,7 +1003,9 @@ async function readResolvedAccountUsage(
   }
   try {
     const snapshot =
-      resolution.integrationId === 'kimi-coding-quota-v1'
+      resolution.integrationId === 'copilot-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseCopilotUsage)
+        : resolution.integrationId === 'kimi-coding-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseKimiCodingUsage)
         : resolution.integrationId === 'opencode-go-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseOpenCodeGoUsage)
@@ -992,7 +1024,7 @@ async function readResolvedAccountUsage(
       ? snapshot.windows.map(window => window.resetsAt)
       : snapshot.kind === 'stepfun-plan-quota'
         ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > fetchedAt)
-      : snapshot.kind === 'mimo-token-plan-quota'
+      : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
         ? [snapshot.resetsAt].filter(time => time === null || time > fetchedAt)
       : snapshot.kind === 'zhipu-coding-plan-quota'
         ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
@@ -1072,7 +1104,7 @@ async function readResolvedAccountUsage(
     if (fallback) {
       return { status: 'ready', snapshot: fallback, stale: true, error: code, agent: resolution.agent };
     }
-    return { status: 'unavailable', error: code };
+    return { status: 'unavailable', error: code, ...(resolution.integrationId === 'copilot-quota-v1' && retryAt > now ? { retryAt } : {}) };
   }
 }
 
@@ -1085,6 +1117,7 @@ export function resetProviderAccountUsageForTest(): void {
   kimiIdentities.clear();
   quotaInFlight.clear();
   oauthReader = () => null;
+  copilotCredentialReader = () => null;
   prepareOAuth = async () => {};
   providerReader = () => undefined;
   keyReader = () => null;

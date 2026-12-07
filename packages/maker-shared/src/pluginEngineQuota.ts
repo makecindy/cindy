@@ -87,10 +87,26 @@ const MAX_WINDOW_MINUTES = 527_040;
 const NAMED_PERIOD_MINUTES: Readonly<Record<string, number>> = {
   hour: 60,
   hourly: 60,
+  每小时: 60,
+  每小時: 60,
   day: 1440,
   daily: 1440,
+  日限: 1440,
+  每日: 1440,
+  今日: 1440,
   week: PLUGIN_WEEKLY_WINDOW_MINUTES,
   weekly: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  周限: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  本周: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  每周: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  週限: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  本週: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  每週: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  month: 30 * 1440,
+  monthly: 30 * 1440,
+  月限: 30 * 1440,
+  本月: 30 * 1440,
+  每月: 30 * 1440,
 };
 
 const PERIOD_UNIT_MINUTES: Readonly<Record<string, number>> = {
@@ -99,18 +115,29 @@ const PERIOD_UNIT_MINUTES: Readonly<Record<string, number>> = {
   mins: 1,
   minute: 1,
   minutes: 1,
+  分: 1,
+  分钟: 1,
+  分鐘: 1,
   h: 60,
   hr: 60,
   hrs: 60,
   hour: 60,
   hours: 60,
+  时: 60,
+  小时: 60,
+  時: 60,
+  小時: 60,
   d: 1440,
   day: 1440,
   days: 1440,
+  天: 1440,
+  日: 1440,
   w: PLUGIN_WEEKLY_WINDOW_MINUTES,
   wk: PLUGIN_WEEKLY_WINDOW_MINUTES,
   week: PLUGIN_WEEKLY_WINDOW_MINUTES,
   weeks: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  周: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  週: PLUGIN_WEEKLY_WINDOW_MINUTES,
 };
 
 /** Generic descriptor words ignored when matching a model name against a quota group name. */
@@ -184,7 +211,7 @@ function parsePeriodMinutes(text: string): number | null {
   if (Object.prototype.hasOwnProperty.call(NAMED_PERIOD_MINUTES, key)) {
     return NAMED_PERIOD_MINUTES[key]!;
   }
-  const match = /^(\d{1,6})\s*([a-z]+)$/.exec(key);
+  const match = /^(\d{1,6})\s*([a-z\u4e00-\u9fff]+)$/.exec(key);
   if (!match) return null;
   const unit = PERIOD_UNIT_MINUTES[match[2]!];
   if (!unit) return null;

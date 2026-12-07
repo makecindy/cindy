@@ -18,8 +18,7 @@ interface ActivePluginTab {
  * 下次成为侧栏当前页签(切任务、重新打开、重启后)时自动最大化;用户亲手还原则忘掉。
  *
  * 只有用户亲手点最大化 / 还原(含 Esc)才改记忆;折叠侧栏、切到非聊天页、弹出到独立窗口等
- * 自动退出不改,条件恢复后照旧最大化。内置页签(文件、终端、浏览器……)不参与,保持原有
- * 「临时聚焦」语义。
+ * 自动退出不改,条件恢复后照旧最大化。Review 只在当前窗口临时记住用户折叠的同一任务页签。
  *
  * 任务页签加载完成前,Shell 会先把全局页签当作当前页签;这时不恢复,等加载完、当前页签
  * 确定后再判断,否则加载出来的内置页签会被留在最大化里、聊天区一直隐藏。
@@ -28,18 +27,21 @@ export function useRememberedPluginMaximize({
   sessionId,
   maximized,
   setMaximized,
-  canMaximize,
+  sidebarPresent,
+  collapsed,
 }: {
   sessionId: string | null;
   maximized: boolean;
   setMaximized: (maximized: boolean) => void;
-  /** 侧栏此刻能否进入最大化:已展开、在场、未弹出到独立窗口。 */
-  canMaximize: boolean;
+  /** 可用且已挂载在主布局中。 */
+  sidebarPresent: boolean;
+  collapsed: boolean;
 }) {
   // 当前页签由 Shell 在子组件 effect 里上报,早于本 hook 的 effect;ref 同步写入,
   // 同一次提交里的恢复判断读到的就是最新页签,state 只负责触发重新判断。
   const latestRef = useRef<ActivePluginTab>({ tabId: null, instanceId: null });
   const [active, setActive] = useState<ActivePluginTab>(latestRef.current);
+  const collapsedReview = useRef<{ sessionId: string; tabId: string } | null>(null);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const maximizedRef = useRef(maximized);
@@ -76,10 +78,30 @@ export function useRememberedPluginMaximize({
   }, [setMaximized]);
 
   useEffect(() => {
-    const { instanceId } = latestRef.current;
-    if (!canMaximize || !tabsReady || !instanceId) return;
-    if (isPluginMaximizedPlacement(instanceId)) setMaximized(true);
-  }, [active, canMaximize, tabsReady, setMaximized]);
+    const { tabId, instanceId } = latestRef.current;
+    const review = collapsedReview.current;
+    if (review && (!sidebarPresent || review.sessionId !== sessionId || review.tabId !== tabId)) {
+      collapsedReview.current = null;
+    }
+    if (!sidebarPresent || collapsed || !tabsReady) return;
+    if (collapsedReview.current || (instanceId && isPluginMaximizedPlacement(instanceId))) {
+      setMaximized(true);
+    }
+    collapsedReview.current = null;
+  }, [active, sidebarPresent, collapsed, sessionId, tabsReady, setMaximized]);
 
-  return { onActiveTabChange, toggleMaximize, exitMaximize };
+  // Review only resumes this specific tab after the user hides the sidebar.
+  const onUserCollapse = () => {
+    const { tabId } = latestRef.current;
+    collapsedReview.current =
+      maximized &&
+      sessionId &&
+      tabId &&
+      getBucket(sessionId).tabs.some((tab) => tab.id === tabId && tab.kind === 'review')
+        ? { sessionId, tabId }
+        : null;
+    setMaximized(false);
+  };
+
+  return { onActiveTabChange, toggleMaximize, exitMaximize, onUserCollapse };
 }

@@ -9,6 +9,12 @@ export interface ChatHistoryRead {
 export interface ChatHistorySnapshot {
   room: { id: string; kind?: string }; cursor: string; messages: ChatHistoryMessage[]; reads?: ChatHistoryRead[];
   members?: Array<{ id: string; state: string }>;
+  /** Cursor of the latest thread-relevant mutation that may not survive in the 100-message snapshot window. */
+  historicalMutationCursor?: string;
+  /** Cursor of the latest thread edit, reply deletion or out-of-window edit (revalidates retained older pages). */
+  historicalTailCursor?: string;
+  /** Recently deleted top-level message IDs (bounded) so paginated server thread lists immediately evict deleted roots. */
+  deletedRootIds?: string[];
 }
 export interface ChatHistoryState {
   generation: string;
@@ -24,6 +30,12 @@ export interface ChatHistoryState {
   /** Individually fetched roots outside covered pages; bodies live in messages, as usual. */
   lookups?: string[];
   staleLookups?: string[];
+  /** Cursor of the latest thread-relevant mutation that may not survive in the 100-message snapshot window. */
+  historicalMutationCursor?: string;
+  /** Cursor of the latest thread edit, reply deletion or out-of-window edit (revalidates retained older pages). */
+  historicalTailCursor?: string;
+  /** Recently deleted top-level message IDs (bounded). */
+  deletedRootIds?: string[];
   metadataDirty: boolean;
 }
 export interface ChatHistoryStore {
@@ -218,8 +230,28 @@ export function createChatHistory(input: {
           staleLookup(state, message.id);
         }
         if (message) {
+          const inSnapshotWindow = state.snapshot.messages.some(m => m.id === message.id);
           merge(state, message);
-          if (change.type === 'message.created' && !state.snapshot.messages.some(m => m.id === message.id)) {
+          if (change.type === 'message.deleted' || message.deleted) {
+            state.historicalMutationCursor = batch.cursor;
+            if (message.threadRootId) {
+              state.historicalTailCursor = batch.cursor;
+            } else {
+              state.deletedRootIds = [...(state.deletedRootIds ?? []).filter(id => id !== message.id), message.id].slice(-100);
+            }
+          } else if (change.type === 'message.updated' && (
+            !inSnapshotWindow || message.threadRootId
+            // A root in the recent window also has its newer visible replies there.
+            || state.snapshot.messages.some(reply =>
+              reply.threadRootId === message.id && !(state.messages[reply.id] ?? reply).deleted)
+          )) {
+            state.historicalMutationCursor = batch.cursor;
+            state.historicalTailCursor = batch.cursor;
+          } else if (change.type === 'message.created' && message.threadRootId) {
+            // Survives snapshot eviction when 100+ main-chat messages follow a thread reply during catch-up.
+            state.historicalMutationCursor = batch.cursor;
+          }
+          if (change.type === 'message.created' && !inSnapshotWindow) {
             state.snapshot.messages.push(message);
             state.snapshot.messages.sort((a, b) => BigInt(a.seq) > BigInt(b.seq) ? -1 : BigInt(a.seq) < BigInt(b.seq) ? 1 : 0);
             state.snapshot.messages = state.snapshot.messages.slice(0, 100);
@@ -420,7 +452,16 @@ export function createChatHistory(input: {
     committedSnapshot: <S extends ChatHistorySnapshot>(room: string): (S & { cacheGeneration: string }) | undefined => {
       assertCurrent();
       const state = states.get(room);
-      return state ? { ...state.snapshot, cursor: state.cursor, cacheGeneration: state.generation } as S & { cacheGeneration: string } : undefined;
+      return state
+        ? {
+            ...state.snapshot,
+            cursor: state.cursor,
+            cacheGeneration: state.generation,
+            ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+            ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
+            ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
+          } as S & { cacheGeneration: string }
+        : undefined;
     },
     message: <M extends ChatHistoryMessage>(room: string, id: string): Promise<M> => serial(room, async () => {
       let state = await ensure(room);
@@ -467,7 +508,14 @@ export function createChatHistory(input: {
     }),
     snapshot: <S extends ChatHistorySnapshot>(room: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
       const state = await ensure(room);
-      return { ...state.snapshot, cursor: state.cursor, cacheGeneration: state.generation } as S & { cacheGeneration: string };
+      return {
+        ...state.snapshot,
+        cursor: state.cursor,
+        cacheGeneration: state.generation,
+        ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+        ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
+        ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
+      } as S & { cacheGeneration: string };
     }),
     hasCachedPage: (room: string, query: URLSearchParams): boolean => {
       assertCurrent();

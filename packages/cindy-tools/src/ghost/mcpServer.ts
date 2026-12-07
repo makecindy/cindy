@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 import { z } from "zod";
+import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
 import type {
   CindyEvaluateToolRequest,
@@ -1386,7 +1386,7 @@ export function prepareStartupGhostToolInputSchema(
   if (parameters.type !== "object" || new TextEncoder().encode(serialized).length > 4096 ||
       /"\$(?:ref|id|schema|dynamicRef|recursiveRef)"\s*:/.test(serialized)) return undefined;
   try {
-    const validate = new AjvJsonSchemaValidator().getValidator(parameters);
+    const validate = getSharedMcpJsonSchemaValidator().getValidator(parameters);
     const argsSchema = z.looseObject({}).refine((args) => validate(args).valid, {
       message: "Arguments do not match the plugin tool schema.",
     }).meta(parameters);
@@ -1483,6 +1483,20 @@ export function createCindyGhostsMcpServer(
       } catch { return textResult({ ok: false, errorCode: "UPDATE_UNAVAILABLE" }, true); }
     },
   );
+
+  if (deps.uninstallPlugin) server.registerTool("ghost_plugin_uninstall", {
+    description: "Uninstall one installed Cindy plugin, including disabled plugins, when the user requests removal. The Host asks the user to confirm the exact instance and computer before removing it and clearing its private state. If GHOST_AMBIGUOUS lists candidates, match the user's intended instance before calling again. For REMOTE_RESULT_UNKNOWN, call ghost_plugin_operation with the original device and operation_id before retrying.",
+    annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      ...pluginTarget,
+      namespace: pluginTarget.namespace.optional().describe("Exact namespace from the installation: null for confirmed public, local for development, or the organization slug. Omit only if the id is unique or instance_id identifies the installation."),
+      instance_id: z.string().min(1).max(256).optional().describe("Exact installed instance ID from a Host result, useful for disambiguating same-name or legacy installations."),
+      device: pluginTarget.device.describe("Omit for this computer, or pass the exact device ID from list_machines."),
+    },
+  }, async ({ ghost_id, namespace, instance_id, device }, extra) => {
+    const result = await deps.uninstallPlugin!({ ghostId: ghost_id, namespace, instanceId: instance_id, device }, extra.signal);
+    return textResult(result, result.ok === false);
+  });
 
   if (deps.pluginSettings) server.tool(
     "ghost_plugin_settings",

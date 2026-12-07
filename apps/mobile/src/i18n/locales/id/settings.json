@@ -73,6 +73,8 @@
       "saveFailed": "Pengaturan wallpaper gagal disimpan.",
       "static": "Statis",
       "dynamic": "Dinamis",
+      "visibilityLabel": "Visibilitas wallpaper",
+      "blurLabel": "Buram wallpaper",
       "motionLabel": "Cara tampil",
       "options": {
         "none": "Tidak ada",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "Tulis balasan",
     "actionNotDelivered": "Ini tidak sampai ke komputermu. Buka Cindy untuk menanggapinya.",
     "actionReplyNotDelivered": "Balasanmu tidak terkirim. Buka Cindy untuk mengirimnya lagi: {{text}}",
-    "actionRequestEnded": "Permintaan ini sudah ditangani atau kedaluwarsa."
+    "actionRequestEnded": "Permintaan ini sudah ditangani atau kedaluwarsa.",
+    "liveActivity": "Aktivitas Langsung",
+    "liveActivityHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan Dynamic Island. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
+    "liveActivitySystemOff": "Aktivitas Langsung untuk {{appName}} dimatikan di Pengaturan iOS. Nyalakan di sana untuk melihat tugas.",
+    "liveActivityOpenSystem": "Buka Pengaturan",
+    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan."
   },
   "about": {
     "sectionTitle": "Tentang ponsel ini",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "Pilih model suara waktu nyata Cindy AI atau BYOK yang kompatibel",
     "realtimeTierOptionWithPrice": "{{model}} · sekitar {{price}} / mnt",
     "realtimeCustomModelTitle": "Model suara waktu nyata kustom"
+  },
+  "connection": {
+    "title": "Koneksi"
+  },
+  "aboutCindy": {
+    "title": "Tentang {{appName}}"
+  },
+  "sharing": {
+    "title": "Berbagi & Kartu Hadiah"
   }
 }

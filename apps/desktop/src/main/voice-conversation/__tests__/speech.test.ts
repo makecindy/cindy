@@ -120,47 +120,6 @@ it.each(['interrupt', 'owner-change', 'timeout'] as const)(
 );
 
 describe('speech transport', () => {
-  it.each([
-    ['audio/pcm;rate=44100;channels=1', 44_100],
-    ['audio/x-pcm; SAMPLE_RATE="48000"', 48_000],
-    ['application/octet-stream; sample-rate=8000', 8_000],
-    ['audio/pcm\u00a0;rate=44100', 24_000],
-    ['audio/pcm;rate=', 24_000],
-    ['audio/pcm;rate=44100;', 44_100],
-    ['audio/pcm;rate=96000', 96_000],
-    ['audio/pcm;rate=96001', 24_000],
-    ['audio/pcm;rate=7999', 24_000],
-    ['audio/pcm;rate=44100Hz', 24_000],
-    ['audio/pcm;note="other;rate=44100"', 24_000],
-    ['audio/pcm', 24_000],
-  ])('plays OpenAI PCM with the effective rate from %s', async (contentType, sampleRate) => {
-    const { speech, diagnostic } = make(async () => new Response(new Uint8Array([1, 2]), {
-      headers: { 'Content-Type': contentType },
-    }));
-    expect(await speech.start(input)).toEqual({ sampleRate });
-    expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ stage: 'headers', sampleRate }));
-    expect(new Uint8Array((await speech.read('one')).pcm)).toEqual(new Uint8Array([1, 2]));
-    expect((await speech.read('one')).done).toBe(true);
-  });
-
-  it('allows ten minutes of 44.1 kHz PCM and rejects the next sample', async () => {
-    const tenSeconds = new Uint8Array(44_100 * 2 * 10);
-    let chunks = 0;
-    const { speech } = make(async () => new Response(new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (chunks++ < 60) controller.enqueue(tenSeconds);
-        else {
-          controller.enqueue(new Uint8Array(2));
-          controller.close();
-        }
-      },
-    }), { headers: { 'Content-Type': 'audio/pcm;rate=44100' } }));
-    await speech.start(input);
-    for (let i = 0; i < 60; i++)
-      expect((await speech.read('one')).pcm.byteLength).toBe(tenSeconds.byteLength);
-    await expect(speech.read('one')).rejects.toThrow('format');
-  });
-
   it('preserves the server-provided endpoint prefix, sends the selected model, and pulls binary PCM', async () => {
     const { speech, fetcher, diagnostic } = make();
     expect(await speech.start(input)).toEqual({ sampleRate: 24000 });
@@ -837,4 +796,91 @@ it('preserves a stalled native audio read as timeout after cancelling its stream
   } finally {
     vi.useRealTimers();
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：`SpeechSynthesisSession.start()` 的 `sampleRate`（伙伴朗读、音色
+//   试听、语音通话共用），它直接决定播放端 `AudioContext` 缓冲区的音高与语速。
+// - Bug／规则依据：#16126 —— 传输层在 `;` 处截断 Content-Type 并恒返回 24 kHz，Fish Audio
+//   等声明 `rate=44100` 的 OpenAI 兼容供应商被整体降调 10.5 个半音、时长 1.84 倍。
+// - 现有覆盖缺口：相邻用例只断言「无参数 Content-Type 沿用 24 kHz 契约」，从未输入声明了
+//   采样率的响应头，也没有覆盖字节上限随采样率换算。
+// - 最小失败输入：响应头 `audio/pcm;rate=44100;channels=1`。
+// - tier：unit（进程内注入 fetch，无真实网络与真实音频设备）。
+describe('declared PCM sample rate', () => {
+  const response = (contentType: string, bytes = new Uint8Array([1, 2])) =>
+    vi.fn<typeof fetch>(async () => new Response(bytes, { headers: { 'Content-Type': contentType } }));
+
+  it.each([
+    ['audio/pcm;rate=24000', 24_000],
+    ['audio/pcm; sample_rate = 44100', 44_100],
+    ['audio/pcm\u00a0;rate=44100', 24_000],
+    ['audio/pcm;note="other;rate=44100"', 24_000],
+    ['audio/pcm;rate=', 24_000],
+    ['audio/pcm;rate=44100;', 44_100],
+    ['audio/x-pcm; SAMPLE_RATE="48000"', 48_000],
+    ['audio/pcm;rate=44100;channels=1', 44_100],
+    ['audio/pcm; sample_rate=16000', 16_000],
+    ['audio/x-pcm; sample-rate=48000;channels=1', 48_000],
+    // No usable declaration keeps the documented 24 kHz contract: a codec
+    // `bitrate` or an out-of-range value must not be mistaken for the rate.
+    ['audio/pcm;channels=1', 24_000],
+    ['audio/pcm;rate=0', 24_000],
+    // Above the 48 kHz native playback ceiling: phones would clamp a reported
+    // 96 kHz to 48 kHz and play it slower than the provider meant.
+    ['audio/pcm;rate=96000', 24_000],
+    ['audio/pcm;rate=192000', 24_000],
+    ['audio/pcm;rate=fast;bitrate=128000', 24_000],
+  ])('plays %s at %i Hz', async (contentType, sampleRate) => {
+    const { speech, diagnostic } = make(response(contentType));
+    expect(await speech.start(input)).toEqual({ sampleRate });
+    expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ stage: 'headers', sampleRate }));
+    expect(new Uint8Array((await speech.read('one')).pcm)).toEqual(new Uint8Array([1, 2]));
+    expect((await speech.read('one')).done).toBe(true);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: 'complete', sampleRate }),
+    );
+    speech.cancel();
+  });
+
+  // 600 s of PCM is the transport ceiling. At the declared 44.1 kHz the same byte
+  // count is only ~333 s; keeping the 24 kHz arithmetic would reject a valid reply.
+  const chunk = new Uint8Array(1_048_576);
+  const chunks = 28; // 29.36 MB: above 24 kHz * 2 B * 600 s, below 44.1 kHz * 2 B * 600 s
+  const drain = async (speech: SpeechSynthesisSession) => {
+    let total = 0;
+    for (;;) {
+      const { pcm, done } = await speech.read(input.requestId);
+      total += pcm.byteLength;
+      if (done) return total;
+    }
+  };
+  const streaming = (contentType: string) =>
+    make(
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                for (let i = 0; i < chunks; i++) controller.enqueue(chunk);
+                controller.close();
+              },
+            }),
+            { headers: { 'Content-Type': contentType } },
+          ),
+      ),
+    );
+
+  it('sizes the PCM ceiling by the declared rate', async () => {
+    const { speech } = streaming('audio/pcm;rate=44100;channels=1');
+    await speech.start(input);
+    expect(await drain(speech)).toBe(chunk.byteLength * chunks);
+    speech.cancel();
+  });
+
+  it('still rejects PCM beyond 600 s at the 24 kHz default', async () => {
+    const { speech } = streaming('audio/pcm');
+    await speech.start(input);
+    await expect(drain(speech)).rejects.toThrow('format');
+  });
 });

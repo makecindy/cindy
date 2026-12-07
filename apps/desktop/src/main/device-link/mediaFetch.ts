@@ -42,6 +42,14 @@ import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
 import { readFileVersion } from './fileVersion.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { agentNetMediaCacheScope } from './agentNetMediaRouting.js';
+import {
+  THUMB_INPUT_MAX_BYTES,
+  THUMB_RENDER_TIMEOUT_MS,
+  canThumbnailImage,
+  renderChatThumbnailSharp,
+  withThumbnailRenderTimeout,
+  type ChatThumbnailRenderer,
+} from './chatThumbnail.js';
 
 const log = createLogger('device-link:mediaFetch');
 
@@ -79,82 +87,11 @@ export interface MediaFetchResult {
   version?: string;
 }
 
-/** 缩略图最长边:手机聊天气泡最宽 ~360pt@3x≈1080px,1024 足够清晰;点开查看器仍取原图。 */
-const THUMB_MAX_EDGE = 1024;
-/** 缩略图 webp 质量。 */
-const THUMB_WEBP_QUALITY = 80;
 /** inline 回包字节上限:超过就退回 OSS 整取路径,别占满 relay 帧预算(~1.8MB)。 */
 const THUMB_INLINE_MAX_BYTES = 700 * 1024;
-/** 输入文件大小上限:超过不缩直接走原图路径,解码成本失控(对齐 file-browser thumbnail)。 */
-const THUMB_INPUT_MAX_BYTES = 48 * 1024 * 1024;
-/** 渲染软超时:超时放弃缩图走原图路径,别让病态大图把 invoke 挂住(对齐 file-browser thumbnail)。 */
-const THUMB_RENDER_TIMEOUT_MS = 5000;
-/** 可缩图的静态图片 mime(gif 动图缩成静帧是语义损失,svg 本身极小,都不缩)。 */
-const THUMBNAILABLE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const THUMBNAILABLE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
-/** 缩略图渲染实现(可注入,单测用假实现避免触碰 sharp);null = 放弃走原图路径。 */
-export type ChatThumbnailRenderer = (absPath: string) => Promise<Buffer | null>;
+export type { ChatThumbnailRenderer };
 let thumbnailRenderer: ChatThumbnailRenderer = renderChatThumbnailSharp;
-
-/** mime(缺省时按扩展名)判断是否值得缩图。 */
-function canThumbnail(absPath: string, mimeType: string | undefined): boolean {
-  if (mimeType) return THUMBNAILABLE_MIMES.has(mimeType);
-  return THUMBNAILABLE_EXTS.has(path.extname(absPath).toLowerCase());
-}
-
-// sharp 懒加载:带原生二进制,启动期不加载;不可用则缩略图整体降级走原图路径
-// (与 file-browser/thumbnail 同取舍)。
-type SharpModule = (typeof import('sharp'))['default'];
-let sharpInstance: SharpModule | null = null;
-let sharpLoadAttempted = false;
-function loadSharp(): SharpModule | null {
-  if (sharpLoadAttempted) return sharpInstance;
-  sharpLoadAttempted = true;
-  try {
-    const req: NodeJS.Require =
-      typeof require !== 'undefined' ? require : (eval('require') as NodeJS.Require);
-    sharpInstance = req('sharp') as SharpModule;
-  } catch (err) {
-    log.warn('sharp unavailable, chat media thumbnails disabled', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    sharpInstance = null;
-  }
-  return sharpInstance;
-}
-
-/** 渲染软超时:超时抛错由调用方回退原图路径;后台 sharp 任务跑完即弃,无副作用。 */
-async function withRenderTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`thumbnail render timeout after ${ms}ms`)), ms);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/** 默认缩略图渲染:sharp 读盘 → EXIF 转正 → fit-inside 降采样 → webp。 */
-async function renderChatThumbnailSharp(absPath: string): Promise<Buffer | null> {
-  const sharp = loadSharp();
-  if (!sharp) return null;
-  return sharp(absPath)
-    .rotate()
-    .resize({
-      width: THUMB_MAX_EDGE,
-      height: THUMB_MAX_EDGE,
-      fit: 'inside',
-      withoutEnlargement: true,
-    })
-    .webp({ quality: THUMB_WEBP_QUALITY })
-    .toBuffer();
-}
 
 /** 把 ?path= 型 URL(xdt-file / xdt-audio)解析出本地绝对路径(强制绝对,挡相对/逃逸)。 */
 function parsePathQuery(url: string): string {
@@ -445,7 +382,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
   // 远端 stat 判过,这里只管本机分支(realpath 后 stat,与后续上传读的是同一个 inode)。
   // 静态图片带 thumbnail:true 时由下方缩图分支按 THUMB_INPUT_MAX_BYTES 放行降采样;
   // 若缩图失败回退到原图上传,则在进入上传路径前强制执行 maxBytes,不产生超限上传。
-  const deferMaxBytesForThumbnail = record.thumbnail === true && canThumbnail(absPath, mimeType);
+  const deferMaxBytesForThumbnail = record.thumbnail === true && canThumbnailImage(absPath, mimeType);
   if (constraints.maxBytes !== null && !sshOrigin && !deferMaxBytesForThumbnail) {
     const sizeStat = await stat(absPath);
     if (sizeStat.size > constraints.maxBytes) {
@@ -481,7 +418,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   const transportScope = agentNetMediaCacheScope();
   const cacheKey = (transportScope ? transportScope + '\0' : '') + (mediaScope ? `${mediaScope}:${url}` : url);
   const skipCache = record.skipCache === true;
-  if (record.prepareOnly === true && record.thumbnail !== true) {
+  const prepareLocalFile = async (): Promise<MediaFetchResult> => {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const before = await file.stat();
@@ -516,15 +453,21 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
     } finally {
       await file.close();
     }
+  };
+  if (record.prepareOnly === true && record.thumbnail !== true) {
+    return prepareLocalFile();
   }
-  if (record.thumbnail === true && canThumbnail(absPath, mimeType)) {
+  if (record.thumbnail === true && canThumbnailImage(absPath, mimeType)) {
     try {
       // 输入体量护栏:病态大图(> 48MB)解码成本失控,直接放弃缩图走原图路径;
       // 渲染再包 5s 软超时,超时同样回退,不让单次 invoke 被 sharp 挂住
       // (对齐 file-browser thumbnail 的同款护栏)。
       const inputStat = await stat(absPath);
       if (inputStat.size > 0 && inputStat.size <= THUMB_INPUT_MAX_BYTES) {
-        const thumb = await withRenderTimeout(thumbnailRenderer(absPath), THUMB_RENDER_TIMEOUT_MS);
+        const thumb = await withThumbnailRenderTimeout(
+          thumbnailRenderer(absPath, mimeType ? { mimeType } : undefined),
+          THUMB_RENDER_TIMEOUT_MS,
+        );
         const inlineCap =
           maxBytes !== null ? Math.min(THUMB_INLINE_MAX_BYTES, maxBytes) : THUMB_INLINE_MAX_BYTES;
         if (thumb && thumb.byteLength > 0 && thumb.byteLength <= inlineCap) {
@@ -554,6 +497,9 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
         throw new Error(`资源超出取件大小上限(${fallbackStat.size} > ${maxBytes} 字节)`);
       }
     }
+  }
+  if (record.prepareOnly === true) {
+    return prepareLocalFile();
   }
 
   // cindy-media 地址=内容指纹,永不变更,是最理想的上传去重键。

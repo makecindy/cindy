@@ -2,6 +2,7 @@ import { rendererProjectRequest } from '../../projectConfirmation.desktop.js';
 import { inspectProjectFolder, projectCreationRoot } from '../../projectCreation.js';
 import { readProjectDirectories } from '../../projectDirectoryStore.js';
 import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
+import type { ProjectIconCache } from '../../projectIconCache.js';
 import { readProjectIconImage, updateProjectInfo as updateProjectInfoCore } from '../../projectInfoCore.js';
 import { readProjectIcons } from '../../projectIconStore.js';
 import { readMutedProjects } from '../../projectNotificationMuteStore.js';
@@ -29,6 +30,14 @@ import {
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import type { ProjectInfoAuthorization } from '../../projectInfoAuthorization.js';
+
+type ProjectIconCacheResolver = Pick<ProjectIconCache, 'resolveImage' | 'resolveAutoIcon'>;
+
+let projectIconCacheResolver: ProjectIconCacheResolver | null = null;
+
+export function setProjectIconCacheResolver(resolver: ProjectIconCacheResolver | null): void {
+  projectIconCacheResolver = resolver;
+}
 
 export function broadcastProjectAliasesChanged(scope: DataOwnerBroadcastScope): void {
   if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
@@ -120,6 +129,46 @@ export function registerProjectAliasesIpc(): void {
   ipcMain.handle(PROJECT_ICON_IMAGE_CHANNEL, (event, input: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     return readProjectIconImage(input);
+  });
+  ipcMain.handle('sidebar-settings:resolve-cached-project-icon-image', (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input, 'input');
+    const projectKey = typeof body.projectKey === 'string' && body.projectKey.length <= 4096 ? body.projectKey : '';
+    const icon = typeof body.icon === 'string' && body.icon.length <= 256 ? body.icon : '';
+    const deviceId = body.deviceId === undefined || body.deviceId === null
+      ? null
+      : typeof body.deviceId === 'string' && body.deviceId.length <= 200
+        ? body.deviceId
+        : undefined;
+    if (!projectKey || !icon || deviceId === undefined) {
+      throwIpcError('INVALID_PARAMS', 'Invalid cached project icon image request');
+    }
+    if (!projectIconCacheResolver) return null;
+    return projectIconCacheResolver.resolveImage({
+      deviceId,
+      projectKey,
+      icon,
+      fetch: body.fetch !== false,
+    });
+  });
+  ipcMain.handle('sidebar-settings:resolve-cached-project-auto-icon', (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input, 'input');
+    const projectKey = typeof body.projectKey === 'string' && body.projectKey.length <= 4096 ? body.projectKey : '';
+    const deviceId = body.deviceId === undefined || body.deviceId === null
+      ? null
+      : typeof body.deviceId === 'string' && body.deviceId.length <= 200
+        ? body.deviceId
+        : undefined;
+    if (!projectKey || deviceId === undefined) {
+      throwIpcError('INVALID_PARAMS', 'Invalid cached project auto icon request');
+    }
+    if (!projectIconCacheResolver) return null;
+    return projectIconCacheResolver.resolveAutoIcon({
+      deviceId,
+      projectKey,
+      fetch: body.fetch !== false,
+    });
   });
   ipcMain.handle(PROJECT_SETTINGS_SET_CHANNEL, (event, input: unknown) => {
     if (isDeviceLinkInvoke()) return updateProjectInfo(input, { kind: 'host' });

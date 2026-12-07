@@ -6439,8 +6439,13 @@ export async function getLoginState(): Promise<DesktopLoginActionResult> {
         state: { step: 'error', code: 'CREDENTIAL_STORE_UNAVAILABLE', recoverTo: 'identifier' },
       };
     }
-    if (loginFlowState) return { success: true, state: loginFlowState };
-    return { success: true, state: await loadLoginProviders(expectedLoginFlowEpoch) };
+    const state = loginFlowState ?? await loadLoginProviders(expectedLoginFlowEpoch);
+    // Only a still-running restoration owns a saved login. A rejected credential
+    // may leave retry history behind after the recovery has already settled.
+    if (state.step === 'identifier' && coldStartAuthInFlight && !coldStartRecoveryStopped && !accessToken) {
+      return { success: true, state: { ...state, canRetrySavedLogin: true } };
+    }
+    return { success: true, state };
   } catch (error) {
     if (loginFlowEpoch !== expectedLoginFlowEpoch) {
       return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: loginFlowState };

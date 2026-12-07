@@ -53,6 +53,18 @@
       "disconnect": "Disconnect Qianfan quota",
       "tokensLine": "{{remaining}} / {{total}} tokens left"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "premium requests",
+      "chatRequests": "chat requests",
+      "completions": "completions",
+      "used": "Used {{value}} {{unit}}",
+      "remaining": "Remaining {{value}} {{unit}}",
+      "shared": "Organization shared quota",
+      "sharedExhausted": "Organization shared quota unavailable",
+      "unlimited": "Unlimited"
+    },
     "bailianCodingConfirm": "Confirm account binding",
     "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {
@@ -1798,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Balance",
+      "allowanceCredits": "{{remaining}} / {{total}} credits",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Quota left",
       "apiKey": "API Key",
       "subscription": "Subscription",
@@ -2391,6 +2405,12 @@
         "errorWorkdirEmpty": "Enter a remote working directory",
         "modelCatalogLoading": "The model catalog is not ready yet. Try again shortly.",
         "modelCatalogFailed": "Could not load the model catalog. Refresh it in model settings and try again.",
+        "codexNotInstalled": "Codex is not installed on the SSH host. Set up Codex there, then retry.",
+        "codexIncompatible": "Codex on the SSH host does not support this connection. Update it there, then retry.",
+        "codexNotSignedIn": "Sign in to Codex on the SSH host, then retry.",
+        "codexDaemonUnavailable": "The Codex daemon on the SSH host is not ready. Start it there, then retry.",
+        "sshTrustRequired": "Verify the host fingerprint when connecting over SSH, then retry.",
+        "sshPassphraseRequired": "Connect to the SSH host and enter the private key passphrase, then retry.",
         "noCompatibleModel": "No model is available for SSH. Connect a compatible provider in model settings first.",
         "errorWorkdirIsFile": "{{path}} exists but is not a directory; pick another path",
         "confirmCreateTitle": "Directory does not exist — create it?",
@@ -3403,7 +3423,13 @@
         "busy": "Another Pi update is in progress.",
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
-        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
+        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi.",
+        "verifying": "Confirming the result…",
+        "selectedRestart": "{{version}} selected. Restart Cindy to use it",
+        "notApplied": "Pi {{version}} was not installed. The previous version is still selected. You can retry.",
+        "notNewer": "This Pi version or a newer one is already in use.",
+        "versionUnknown": "Couldn’t confirm the current Pi version right now. Try again in a moment.",
+        "selectionInvalid": "Selected version unavailable. Install a version to recover."
       },
       "autoUpdateWindowLabel": "Auto-update window",
       "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
@@ -4097,6 +4123,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images only",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} running",
@@ -5001,6 +5028,13 @@
         "deviceOAuthDesc": "Authorize on the provider's verification page with a one-time device code",
         "authorizeInBrowser": "Authorize in browser",
         "authorizeWithDeviceCode": "Use device code",
+        "copilot": {
+          "hostLabel": "GitHub account type",
+          "enterpriseDomain": "Company GitHub Enterprise domain",
+          "enterpriseDomainHint": "Your company's GitHub address, such as company.ghe.com.",
+          "enterpriseDomainInvalid": "Enter a GitHub Enterprise domain such as company.ghe.com.",
+          "notEntitled": "This GitHub account doesn't have Copilot. Subscribe to Copilot, or ask your organization to assign you a seat."
+        },
         "preparingDeviceCode": "Preparing a device code…",
         "deviceCodePrompt": "Enter this one-time device code on the verification page:",
         "deviceCodeWaiting": "Keep this window open while you complete authorization.",
@@ -5949,6 +5983,7 @@
       "aria": "Log out"
     },
     "memory": {
+      "migrationPending": "Memory settings are waiting to migrate.",
       "title": "Memory",
       "description": "Powers workspace-scoped memory. After changing settings you usually need to start a new agent session for it to take effect. If memory misbehaves, click Reset or turn it off.",
       "maker": {
@@ -6067,6 +6102,7 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
       "chooseAgent": "Choose an Agent",
@@ -6307,7 +6343,8 @@
         "options": {
           "sparkle": "Sparkle",
           "orb": "Orb",
-          "cat": "Pixel Cat"
+          "cat": "Pixel Cat",
+          "matrix": "Dot Matrix"
         }
       },
       "sparkleColor": {
@@ -6329,6 +6366,17 @@
           "ocean": "Ocean",
           "sunset": "Sunset",
           "mint": "Mint",
+          "silver": "Silver"
+        }
+      },
+      "matrixColor": {
+        "label": "Dot matrix color",
+        "presets": {
+          "orange": "Warm orange",
+          "green": "Phosphor",
+          "crimson": "Crimson",
+          "ocean": "Ocean",
+          "violet": "Violet",
           "silver": "Silver"
         }
       },
@@ -9541,6 +9589,18 @@
         "recommendedSection": "Recommended",
         "allPlugins": "All plugins",
         "searchResults": "Search results",
+        "categories": {
+          "label": "Filter plugins by category",
+          "all": "All categories",
+          "productivity": "Productivity",
+          "communication": "Communication",
+          "creative": "Creative",
+          "knowledge": "Search & knowledge",
+          "development": "Developer tools",
+          "assistant": "AI assistants",
+          "lifestyle": "Lifestyle",
+          "other": "Other"
+        },
         "marketSort": {
           "label": "Sort"
         },
@@ -14144,6 +14204,9 @@
           "indexEmptySearch": "No matching threads",
           "viewAllThreads": "View all threads",
           "syncingHistory": "Loading earlier threads…",
+          "loadMore": "Load more threads",
+          "loadingMore": "Loading more threads…",
+          "loadFailed": "Failed to load, retry",
           "rootKind": {
             "task": "Task",
             "image": "Image",
@@ -16941,6 +17004,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Take-back is unavailable in this window.",
+      "desktopOnly": "Task takeover and take-back are available in desktop mode.",
+      "bindingUnavailable": "Takeover status is temporarily unavailable.",
       "remoteUser": "Remote user",
       "channels": {
         "feishu": "FeiShu"
@@ -18073,6 +18139,8 @@
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
+      "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
+      "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
@@ -18776,6 +18844,13 @@
       "locateProject": "Locate project",
       "shiftClick": "Shift+click"
     },
+    "pluginRecommendation": {
+      "title": "Suggested plugins",
+      "install": "Install {{name}}",
+      "mute": "Don't recommend again",
+      "muteNamed": "Don't recommend {{name}} again",
+      "installed": "Installed"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive appended for the model",
       "legend": "Highlighted = injected from the plugin's manifest · the rest is the fixed system template",
@@ -19375,7 +19450,7 @@
       "unknown": "No data yet",
       "continueHint": "Keep going. No adjustment needed yet.",
       "unknownHint": "Current usage appears when the model reports it.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} left",
       "compact": "Compact context",
       "compactHelp": "Summarize earlier content to free space. Some details may be omitted.",
       "adjust": "Adjust window",
@@ -20743,6 +20818,13 @@
           "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
           "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
           "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        },
+        "outline": {
+          "title": "Outline",
+          "ariaLabel": "Document outline",
+          "toggleAria": "Toggle document outline",
+          "showTooltip": "Show outline",
+          "hideTooltip": "Hide outline"
         }
       },
       "sessionTabs": {
@@ -22643,6 +22725,7 @@
       "notFound": "This Skill no longer exists. Go back to the list and refresh",
       "managementApiUnavailable": "Hub management API is not ready. Try again later.",
       "invalidVisibility": "This organization does not support that visibility. Choose Public",
+      "unsupportedCapability": "This action is not available while connected to this computer.",
       "default": "The action couldn’t be completed."
     },
     "installPicker": {
@@ -23266,6 +23349,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
+      "leadComputer": "Lead's computer",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -23281,7 +23365,21 @@
         "deviceOutdated": "Cindy on {{device}} is out of date. Update it to run Workers there.",
         "dirRejected": "The folder wasn't found on {{device}} or can't be used. The Worker wasn't created.",
         "dirUnavailable": "The folder on {{device}} is temporarily unavailable. Check the connection or network drive, then try again. The Worker wasn't created."
-      }
+      },
+      "memberLabel": "Collaborator",
+      "temporaryWorker": "Temporary Worker",
+      "companionHint": "Uses this companion’s model, memory, skills, and capabilities.",
+      "enableBotCollabTitle": "Start collaboration with {{name}}",
+      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or temporary Worker to join.",
+      "companionLeadDefaultTitle": "{{name}} · Collaboration",
+      "companionGoalLabel": "What should we work on together?",
+      "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
+      "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
+      "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
+      "companionDefaultContinueTask": "Review the recent conversation context with {{name}} above, share your recommendations or next steps, and report back to {{name}}.",
+      "companionNeedsUpdate": "Update required",
+      "companionNeedsUpdateTip": "Update Cindy on “{{device}}” to invite Buddies from that computer.",
+      "remoteCompanionHint": "Runs as this Buddy on “{{device}}”, reusing its memory, Skills, and model settings there."
     },
     "rolePill": {
       "unread": "Unread update",
@@ -23333,7 +23431,11 @@
       "viewWorkerInMainWindow": "View in main window",
       "remoteWorkerLoading": "Loading the task on {{device}}…",
       "remoteWorkerUnreachable": "{{device}} can't be reached right now. This Worker's task will appear again once it reconnects.",
-      "closeAria": "Close"
+      "closeAria": "Close",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Show two worker panes side by side",
+      "collapseSplitWorkers": "Switch back to single worker pane",
+      "carriedSourceContextBadge": "Recent context included"
     },
     "workerProject": {
       "missingDirectory": "This directory no longer exists. Choose another directory.",
@@ -23352,7 +23454,10 @@
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Changes will be made directly in {{project}} at {{branch}}",
-      "loadFailed": "Could not read the project directory."
+      "loadFailed": "Could not read the project directory.",
+      "remoteUnsupported": "Could not confirm Worker project support on the remote computer. No Worker was created.",
+      "fallbackDefault": "You can still create the Worker in the Lead’s default directory.",
+      "useDefault": "Use Lead’s default directory"
     },
     "editWorker": {
       "title": "Edit worker",
@@ -26246,7 +26351,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A smart model puts several specific models together and picks one to use. A smart provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -26298,7 +26403,7 @@
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
       "detached": "Detached from smart routing. Keeping the current model.",
-      "autoTab": "Auto",
+      "autoTab": "Smart models",
       "routeDefault": "Route default",
       "taskEffortHint": "This task only",
       "draftEffortHint": "This task only",
@@ -26362,8 +26467,8 @@
       "noteHint": "Explain when to use this route so AI can choose it automatically.",
       "notePlaceholder": "e.g. Complex architecture, deep debugging, or high-stakes reviews",
       "routeType": "Route type",
-      "routeTypeModel": "Custom route",
-      "routeTypeProvider": "Combined provider",
+      "routeTypeModel": "Smart model",
+      "routeTypeProvider": "Smart provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
@@ -26388,8 +26493,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
-      "mergedUnavailable": "Combined provider unavailable",
-      "coveredByMerged": "Already part of combined {{name}}; counted once",
+      "mergedUnavailable": "Smart provider unavailable",
+      "coveredByMerged": "Already part of smart provider {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -26510,8 +26615,8 @@
       "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "Custom routes",
-      "byProvider": "Combined providers"
+      "byModel": "Smart models",
+      "byProvider": "Smart providers"
     },
     "buddies": {
       "title": "Buddy models",

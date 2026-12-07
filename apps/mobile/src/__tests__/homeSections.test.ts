@@ -824,10 +824,14 @@ it('groups IM tasks into an im folder row when groupIm is enabled', () => {
   officialX.session.source = 'x';
   const ordinary = listItem('desktop-1', '2026-11-26T08:00:00Z');
 
+  const bound = listItem('wecom-project', '2026-11-26T07:00:00Z');
+  bound.session.source = 'wecom';
+  bound.session.workspaceKind = 'project';
+
   const home = presentation({
     projects: [
       projectGroup('p-im-only', '2026-11-26T10:00:00Z', [pluginIm]),
-      projectGroup('p-mixed', '2026-11-26T08:00:00Z', [ordinary]),
+      projectGroup('p-mixed', '2026-11-26T08:00:00Z', [ordinary, bound]),
     ],
     chats: [officialX],
   });
@@ -836,6 +840,6 @@ it('groups IM tasks into an im folder row when groupIm is enabled', () => {
   const rows = sections[0]?.data ?? [];
   expect(rows.map((row) => [row.kind, row.kind === 'session' ? row.item.session.id : row.project.sessions.map((s) => s.session.id)])).toEqual([
     ['im', ['im-plugin', 'im-x']],
-    ['project', ['desktop-1']],
+    ['project', ['desktop-1', 'wecom-project']],
   ]);
 });

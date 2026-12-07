@@ -7,8 +7,6 @@ import {
 import { SpeechError } from './speechError.js';
 import { MAX_ENCODED_SPEECH_BYTES, type SpeechAudioResult } from '../../shared/voiceConversation.js';
 export type { SpeechConnection } from './speechProtocols.js';
-const DEFAULT_PCM_RATE = 24_000;
-
 export type SpeechDiagnostic = {
   stage: 'request' | 'headers' | 'first_pcm' | 'first_encoded' | 'complete' | 'cancelled' | 'error';
   requestId: string;
@@ -16,9 +14,14 @@ export type SpeechDiagnostic = {
   elapsedMs: number;
   bytes: number;
   httpStatus?: number;
+  /** Resolved PCM rate once the response headers are known. */
   sampleRate?: number;
   code?: SpeechError['code'] | 'headers_timeout' | 'read_timeout';
 };
+/** PCM contract for providers that declare no rate of their own. */
+const DEFAULT_PCM_SAMPLE_RATE = 24_000;
+/** Longest reply the transport accepts: 600 s of 16-bit mono PCM. */
+const MAX_PCM_SECONDS = 600;
 /** Provider speech transport: pull-driven PCM or a bounded, complete MP3 segment. */
 export class SpeechSynthesisSession {
   private epoch = 0;
@@ -26,11 +29,13 @@ export class SpeechSynthesisSession {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private requestId: string | null = null;
   private totalBytes = 0;
-  private sampleRate = DEFAULT_PCM_RATE;
   private reading = false;
+  /** Resolved once from the first response headers so a multi-segment reply
+   * cannot change pitch between sentences. */
+  private sampleRate: number | null = null;
   private diagnostic?: (
     stage: SpeechDiagnostic['stage'],
-    details?: Pick<SpeechDiagnostic, 'httpStatus' | 'code' | 'sampleRate'>,
+    details?: Pick<SpeechDiagnostic, 'httpStatus' | 'code'>,
   ) => void;
 
   constructor(
@@ -69,6 +74,7 @@ export class SpeechSynthesisSession {
         protocol: connection.protocol,
         elapsedMs: Date.now() - startedAt,
         bytes: this.totalBytes,
+        ...(this.sampleRate === null ? {} : { sampleRate: this.sampleRate }),
         ...details,
       });
     this.diagnostic('request');
@@ -98,17 +104,14 @@ export class SpeechSynthesisSession {
         });
         this.deps.assertCurrent();
         if (epoch !== this.epoch || controller.signal.aborted) throw new SpeechError('cancelled');
-        const header = response.headers.get('content-type') ?? '';
-        const contentType = header.split(';', 1)[0].trim().toLowerCase();
+        const rawContentType = response.headers.get('content-type')?.trim() ?? '';
+        const contentType = rawContentType.split(';')[0]?.trim().toLowerCase();
         const contentTypes = encoded ? ['audio/mpeg'] : adapter.contentTypes;
         const validType = contentTypes.includes(contentType);
-        const pcm = response.ok && !!response.body && validType && !encoded;
-        if (pcm && index === 0)
-          this.sampleRate = adapter.declaredSampleRate?.(header) ?? DEFAULT_PCM_RATE;
-        this.diagnostic?.('headers', {
-          httpStatus: response.status,
-          ...(pcm ? { sampleRate: this.sampleRate } : {}),
-        });
+        // Resolve the first PCM rate before recording the headers diagnostic.
+        if (response.ok && response.body && validType && !encoded && this.sampleRate === null)
+          this.sampleRate = adapter.declaredSampleRate?.(rawContentType) ?? DEFAULT_PCM_SAMPLE_RATE;
+        this.diagnostic?.('headers', { httpStatus: response.status });
         if (!response.ok || !response.body) throw new SpeechError('request');
         if (!validType) throw new SpeechError('format');
         return encoded ? response.body : adapter.pcm(response.body);
@@ -164,7 +167,7 @@ export class SpeechSynthesisSession {
         this.diagnostic = undefined;
         return { format: 'mp3', data: data.buffer };
       }
-      return { sampleRate: this.sampleRate };
+      return { sampleRate: this.sampleRate ?? DEFAULT_PCM_SAMPLE_RATE };
     } catch (error) {
       if (epoch === this.epoch) {
         // Timeouts already identify their phase in diagnostics.
@@ -197,9 +200,8 @@ export class SpeechSynthesisSession {
       const value = result.value ?? new Uint8Array();
       const firstPcm = this.totalBytes === 0 && value.byteLength > 0;
       this.totalBytes += value.byteLength;
-      if (value.byteLength > 1_048_576 || this.totalBytes > this.sampleRate * 2 * 600) {
+      if (value.byteLength > 1_048_576 || this.totalBytes > maxPcmBytes(this.sampleRate))
         throw new SpeechError('format');
-      }
       if (firstPcm) this.diagnostic?.('first_pcm');
       if (result.done) {
         if (this.totalBytes === 0 || this.totalBytes % 2 !== 0) throw new SpeechError('format');
@@ -235,7 +237,14 @@ export class SpeechSynthesisSession {
     this.requestId = null;
     this.reading = false;
     this.totalBytes = 0;
+    this.sampleRate = null;
   }
+}
+
+/** 16-bit mono PCM ceiling for one reply, scaled by the rate actually played so
+ * a 44.1 kHz response is not cut short at the 24 kHz duration. */
+function maxPcmBytes(sampleRate: number | null): number {
+  return (sampleRate ?? DEFAULT_PCM_SAMPLE_RATE) * 2 * MAX_PCM_SECONDS;
 }
 
 /** Open the next segment only after the current audio is consumed. Cancelling a

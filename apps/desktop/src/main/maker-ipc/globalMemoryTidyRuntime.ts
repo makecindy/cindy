@@ -16,6 +16,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPa
 import { companionHomes } from '../companion-cloud/homes.js';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { scheduleToCamel } from '../localDb/mapper.js';
 import { readBotSettingsProfile } from '../localDb/ipc/bots.js';
 import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
@@ -103,15 +104,43 @@ export async function runLegacyTeammateMemoryReviewCleanup(
       await loader.removeSchedule(workingDir, configId);
     },
     async listLegacyReviewSchedules() {
-      return getDbClient().drizzle
-        .select({
-          id: schedules.id,
-          workingDir: schedules.workingDir,
-          targetSessionId: schedules.targetSessionId,
-          projectConfigId: schedules.projectConfigId,
-        })
+      const rows = await getDbClient().drizzle
+        .select()
         .from(schedules)
         .where(eq(schedules.projectConfigId, LEGACY_REVIEW_CONFIG_ID));
+      return rows.map((row) => {
+        const saved = scheduleToCamel(row);
+        return {
+          id: row.id,
+          workingDir: row.workingDir,
+          targetSessionId: row.targetSessionId,
+          projectConfigId: row.projectConfigId,
+          savedDefinition: {
+            name: saved.name,
+            prompt: saved.prompt,
+            cronExpr: saved.cronExpr,
+            timezone: saved.timezone,
+            recurring: saved.recurring,
+            manual: saved.manual,
+            intervalMs: saved.intervalMs,
+            expireAt: saved.expireAt,
+            useWorktree: saved.useWorktree,
+            persistentSession: saved.persistentSession,
+            silentWhenIdle: saved.silentWhenIdle,
+            notify: saved.notify,
+            agentKind: saved.agentKind,
+            modelAgentKind: saved.modelAgentKind,
+            modelAgentDeviceId: saved.modelAgentDeviceId,
+            model: saved.model,
+            providerId: saved.providerId,
+            agentDeviceId: saved.agentDeviceId,
+            effort: saved.effort,
+            fastMode: saved.fastMode,
+            modelGroup: saved.modelGroup,
+            preRunHook: saved.preRunHook,
+          },
+        };
+      });
     },
     async listRunSessionIds(scheduleId: string): Promise<string[]> {
       const rows = await getDbClient().drizzle
