@@ -534,21 +534,8 @@ async function probeMissingSessionStatuses(
   }
 }
 
-/**
- * 用被控端的权威相位对账控制端的远程活动镜像(#16374)。
- *
- * `sessions:activity` 的收尾帧是该通道里该会话键的**最后一帧**,弱网 / 拥塞下整帧丢失后
- * 再没有后继帧补偿;镜像此前只有这一条收敛路径,丢了就永远转圈。这里在每次对账里拉一次
- * 被控端的相位(`maker:list-active`,已在 device-link 白名单、桌面与 Host 都已实现),
- * 只在被控端明确说「这条不在跑」时删镜像条目。
- *
- * 拉不到 / 老的被控端没有相位字段 → 不动镜像,下一拍再对账。镜像里没有活跃条目时
- * 根本不发这次请求。
- */
 async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
   if (!hasRemoteSessionActivityToReconcile(deviceId)) return;
-  // 请求在飞期间若又收到新的活动推送,这份相位快照就过期了(被控端先拍快照、控制端
-  // 后收到新一轮)—— 先记下每条会话当前的推送序号,回来时逐条比对。
   const pushSeqsAtRequest = snapshotRemoteSessionActivityPushSeqs(deviceId);
   let rows: unknown;
   try {
@@ -559,10 +546,7 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
       { background: true },
     );
   } catch (error) {
-    // 撤销访问是语义性终态,不能像普通读失败那样吞掉 —— 否则调用方不会 handleRevoked,
-    // 会一直留着已失效的目标与镜像(同函数里其它可选读都把这条标记往上抛)。
     if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
-    // 对账读失败按未确认处理:宁可多转一会儿,也不误熄正在跑的任务。
     return;
   }
   const sessions = Array.isArray(rows)
@@ -570,9 +554,6 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
     : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
       ? (rows as { sessions: unknown[] }).sessions
       : [];
-  // 完整 v2 信封(active-sessions-v2)才断言「这是完整的运行时列表」—— 缺席即被控端那边
-  // 已经没有这个运行时了(回合结束 / 会话关闭 / 主机重启),按终态收敛。老被控端回的是
-  // 数组,缺席保持原义:不能当终态,否则会把正在跑的任务误熄(评审 P2)。
   const completeSnapshot = !Array.isArray(rows)
     && rows !== null
     && typeof rows === 'object'
@@ -585,7 +566,6 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
     const item = row as Record<string, unknown>;
     if (typeof item.sessionId !== 'string' || !item.sessionId) continue;
     if (typeof item.activityPhase !== 'string') {
-      // 在列表里但没有相位字段 → 这个被控端报不了相位,没有相位证据,不动这条会话。
       hostActivity.set(item.sessionId, undefined);
       continue;
     }
@@ -595,7 +575,6 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
       attention: item.activityAttention === true,
     });
   }
-  // 完整快照里一行相位都没有 → 这个被控端报不了相位,缺席不能当终态(宁可多转一会儿)。
   const absentMeansInactive = completeSnapshot && (hostActivity.size === 0 || phasedRows > 0);
   if (hostActivity.size === 0 && !absentMeansInactive) return;
   reconcileRemoteSessionActivityWithHostPhase(deviceId, hostActivity, pushSeqsAtRequest, absentMeansInactive);
@@ -668,7 +647,6 @@ async function runRefreshRemoteDeviceSessions(
           remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
-        // 收尾帧丢在链路上的镜像条目按被控端相位收敛(#16374)。
         await reconcileRemoteSessionActivity(deviceId);
       }
       return remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)
