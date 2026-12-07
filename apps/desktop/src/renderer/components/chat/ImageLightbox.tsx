@@ -26,6 +26,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { extractIpcError } from '@/utils/ipcError';
@@ -305,13 +306,23 @@ function ImageLightboxContent({
   const failedAnnotationSourcesRef = useRef(failedAnnotationSources);
   failedAnnotationSourcesRef.current = failedAnnotationSources;
   const itemImage = useGalleryImageSrc(currentItem);
-  const currentSrc =
+  const baseSrc =
     currentItem.annotationSourceUrl &&
     currentItem.annotationStrokes?.length &&
     !failedAnnotationSources.has(currentItem.annotationSourceUrl)
       ? currentItem.annotationSourceUrl
       : itemImage.src;
+  const baseLoad = itemImage.revision + ':' + baseSrc;
+  const [recoveredImage, setRecoveredImage] = useState<{
+    index: number; baseLoad: string; src: string;
+  } | null>(null);
+  const currentSrc =
+    recoveredImage?.index === index && recoveredImage.baseLoad === baseLoad
+      ? recoveredImage.src
+      : baseSrc;
   const currentLoad = `${itemImage.revision}:${currentSrc}`;
+  const previewRetryRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const lastMenuCloseAt = useRef(0);
@@ -940,7 +951,7 @@ function ImageLightboxContent({
 
   const actionCancelled = () => !mountedRef.current || isClosingRef.current;
   const resolveSource = currentItem.resolveActionSource
-    ?? (index === gallery.start && currentSrc === src ? resolveOpeningSource : undefined);
+    ?? (index === gallery.start && baseSrc === src ? resolveOpeningSource : undefined);
   const resolveActionSrc = resolveSource
     ? async () => {
         if (actionCancelled()) return undefined;
@@ -953,6 +964,29 @@ function ImageLightboxContent({
         }
       }
     : undefined;
+  async function retryPreviewImage() {
+    if (actionCancelled() || previewRetryRef.current !== null) return;
+    if (resolveActionSrc) {
+      const attempt = Symbol();
+      const owner = getDataOwnerGeneration();
+      previewRetryRef.current = attempt;
+      try {
+        const recoveredSrc = await resolveActionSrc();
+        if (
+          !recoveredSrc || previewRetryRef.current !== attempt || actionCancelled() ||
+          !isDataOwnerGenerationCurrent(owner)
+        ) return;
+        if (recoveredSrc !== currentSrc) setRecoveredImage({ index, baseLoad, src: recoveredSrc });
+      } catch {
+        return;
+      } finally {
+        if (previewRetryRef.current === attempt) previewRetryRef.current = null;
+      }
+    }
+    setLoadFailed(null);
+    setRetryVersion((value) => value + 1);
+  }
+
   const { copyImage } = useImageClipboard(currentSrc, resolveActionSrc);
 
   const { canCopy, canReveal, canOpenWith, canSaveAs, canSendToChat, canOpenInBrowser } =
@@ -1263,10 +1297,7 @@ function ImageLightboxContent({
             <button
               type="button"
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
-              onClick={() => {
-                setLoadFailed(null);
-                setRetryVersion((value) => value + 1);
-              }}
+              onClick={() => void retryPreviewImage()}
             >
               {t('attachmentPreview.retry')}
             </button>

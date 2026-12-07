@@ -528,6 +528,74 @@ describe('CloudCompanionOfflineView', () => {
     }
   });
 
+  it.each(['current', 'paged', 'paged back', 'closed', 'unmounted', 'owner changed'] as const)(
+    'recovers a gallery image only on explicit retry and discards late results when %s', async (outcome) => {
+      h.realAttachments = true;
+      const first = imageAttachment;
+      const second = { ...imageAttachment, id: 'media-2', name: 'dog.png', url: 'xdt-file://local/?path=%2Ftmp%2Fdog.png' };
+      const recovered = { ...second, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fdog.png' };
+      const statPath = vi.fn().mockResolvedValue({ kind: 'file' });
+      Object.assign(window.electronAPI, { fsBrowse: { statPath } });
+      maker.getCompanionTranscript.mockResolvedValue({ messages: [{
+        id: 'gallery', seq: '1', role: 'user', text: '', createdAt: 1,
+        attachments: [first, second].map(({ id, name }) => ({ mediaId: id, name })),
+      }] });
+      maker.getCompanionAttachment.mockImplementation(async (_bot: string, mediaId: string) => mediaId === first.id ? first : second);
+      const pending = Promise.withResolvers<typeof recovered>();
+      const getPreview = () => document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+      const expectPreview = (url: string) => expect(getPreview()?.getAttribute('src')).toBe(url);
+      try {
+        const view = renderView();
+        const thumbnail = await screen.findByAltText(first.name);
+        await screen.findByAltText(second.name);
+        fireEvent.load(thumbnail);
+        fireEvent.click(thumbnail);
+        await waitFor(() => expectPreview(first.url));
+        fireEvent.load(getPreview()!);
+        expect(statPath).toHaveBeenCalledTimes(1);
+        expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+        statPath.mockReset().mockResolvedValue({ kind: 'missing' });
+        maker.getCompanionAttachment.mockReset().mockReturnValue(pending.promise);
+
+        fireEvent.keyDown(document, { key: 'ArrowRight' });
+        expectPreview(second.url);
+        fireEvent.error(getPreview()!);
+        const retry = screen.getByRole('button', { name: 'attachmentPreview.retry' });
+        expect(statPath).not.toHaveBeenCalled();
+        expect(maker.getCompanionAttachment).not.toHaveBeenCalled();
+        fireEvent.click(retry);
+        await waitFor(() => expect(maker.getCompanionAttachment).toHaveBeenCalledExactlyOnceWith('mia', second.id));
+        expect(statPath).toHaveBeenCalledExactlyOnceWith('/tmp/dog.png');
+
+        if (outcome === 'paged' || outcome === 'paged back') fireEvent.keyDown(document, { key: 'ArrowLeft' });
+        if (outcome === 'paged back') fireEvent.keyDown(document, { key: 'ArrowRight' });
+        if (outcome === 'unmounted') view.unmount();
+        if (outcome === 'owner changed') setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
+        await act(async () => {
+          if (outcome === 'closed') fireEvent.keyDown(document, { key: 'Escape' });
+          pending.resolve(recovered);
+        });
+
+        if (outcome === 'current') {
+          expectPreview(recovered.url);
+          expect(screen.queryByRole('button', { name: 'attachmentPreview.retry' })).toBeNull();
+        } else if (outcome === 'unmounted') {
+          expect(getPreview()).toBeNull();
+        } else if (outcome === 'closed') {
+          expectPreview(second.url);
+          await waitFor(() => expect(getPreview()).toBeNull());
+        } else {
+          expectPreview(outcome === 'paged' ? first.url : second.url);
+        }
+        expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+        expect(h.toast).not.toHaveBeenCalled();
+      } finally {
+        pending.resolve(recovered);
+        await Promise.allSettled(maker.getCompanionAttachment.mock.results.map(result => result.value));
+      }
+    },
+  );
+
   it.each(['resolves', 'rejects'])('silently drops an image action when recovery %s after unmount', async (outcome) => {
     const open = vi.fn();
     const statPath = vi.fn().mockResolvedValueOnce({ kind: 'file' }).mockResolvedValue({ kind: 'missing' });
