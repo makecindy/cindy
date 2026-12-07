@@ -16,7 +16,11 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   Folder: () => null,
-  createLucideIcon: () => ({ children, color, fill }: any) => <svg stroke={color} fill={fill}>{children}</svg>,
+  createLucideIcon: (_name: string, nodes: readonly (readonly [string, Record<string, string>])[]) =>
+    ({ children, color, fill }: any) => <svg stroke={color} fill={fill}>
+      {nodes.map(([tag, attrs], index) => React.createElement(tag, { ...attrs, key: index }))}
+      {children}
+    </svg>,
 }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
@@ -38,6 +42,7 @@ vi.mock("@/auth/authOwnerGeneration", async (importOriginal) => ({
   isMobileAuthOwnerCurrent: (owner: unknown) => owner === h.owner,
 }));
 import { ProjectIcon } from "../ProjectIcon";
+import { projectSymbolPaintNode } from '@cindy/maker-shared';
 it('uses unique SVG gradients and theme-specific multistop paint', () => {
   const props = { value: 'symbol:CindyMark:gradient-holo', projectKey: 'local:/repo', projectName: 'Repo', automaticEnabled: false };
   h.mode = 'light';
@@ -55,6 +60,21 @@ it('uses unique SVG gradients and theme-specific multistop paint', () => {
   expect(dark).toContain('stop-color="#4fdcf8"');
   expect(dark).not.toContain('stop-color="#2fd3f5"');
   h.mode = 'light';
+});
+it('paints Palette currentColor nodes while preserving explicit SVG paint', () => {
+  const html = renderToString(<ProjectIcon value="symbol:Palette:gradient-holo" projectKey="local:/repo" projectName="Repo" automaticEnabled={false} />);
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  const gradient = root.querySelector('linearGradient');
+  const paint = `url(#${gradient?.id})`;
+  expect(root.querySelectorAll('circle[fill]')).toHaveLength(4);
+  expect([...root.querySelectorAll('circle[fill]')].every((node) => node.getAttribute('fill') === paint)).toBe(true);
+  const nodes = projectSymbolPaintNode([
+    ['circle', { fill: 'none', stroke: '#123456' }],
+    ['path', { fill: '#abcdef', stroke: 'currentColor' }],
+  ], paint);
+  expect(nodes[0]?.[1]).toEqual({ fill: 'none', stroke: '#123456' });
+  expect(nodes[1]?.[1]).toEqual({ fill: '#abcdef', stroke: paint });
 });
 it("shares image downloads and never displays bytes belonging to the previous owner or device", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

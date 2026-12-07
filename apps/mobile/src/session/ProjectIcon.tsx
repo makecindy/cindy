@@ -6,7 +6,8 @@ import {
 import { useEffect, useId, useState } from "react";
 import { Defs, LinearGradient, Stop } from "react-native-svg";
 import { Image, View } from "react-native";
-import { Folder } from "lucide-react-native";
+import { createLucideIcon, Folder, type IconNode } from "lucide-react-native";
+import { projectSymbolDrawing, projectSymbolPaintNode } from "@cindy/maker-shared";
 import {
   parseProjectSymbol,
   parseProjectLetters,
@@ -413,8 +414,10 @@ export function ProjectIcon({
   if (symbol && isProjectIconGradient(symbol.color)) {
     const stops = projectIconGradientStops[mode][symbol.color];
     const paint = `url(#${gradientId})`;
+    const drawing = projectSymbolDrawing(symbol.name, symbol.color);
+    const GradientIcon = createLucideIcon(symbol.name, projectSymbolPaintNode(drawing.node, paint) as unknown as IconNode);
     return (
-      <Icon size={size} color={paint} strokeWidth={iconStroke.project}>
+      <GradientIcon size={size} color={paint} fill={drawing.filled ? paint : 'none'} strokeWidth={iconStroke.project}>
         <Defs>
           <LinearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1={3} y1={3} x2={21} y2={21}>
             {stops.map((color, index) => (
@@ -422,7 +425,7 @@ export function ProjectIcon({
             ))}
           </LinearGradient>
         </Defs>
-      </Icon>
+      </GradientIcon>
     );
   }
   if (symbol?.color === "white")

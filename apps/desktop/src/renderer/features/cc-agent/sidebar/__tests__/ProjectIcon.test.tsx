@@ -9,6 +9,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
 }));
 import { __resetProjectIconCacheForTests, ProjectIcon } from '../ProjectIcon';
+import { projectSymbolPaintNode } from '@cindy/maker-shared/project-symbol-icons';
 it('isolates gradient IDs and applies multistop paint to strokes and brand fills', () => {
   const props = { projectKey: 'local:/repo', projectName: 'Repo', automaticEnabled: false };
   const html = renderToString(<>
@@ -23,6 +24,21 @@ it('isolates gradient IDs and applies multistop paint to strokes and brand fills
   expect(html).toContain('offset="33%"');
   expect(html).toContain('offset="67%"');
   expect((html.match(/<stop /g) ?? [])).toHaveLength(8);
+});
+it('paints Palette currentColor nodes while preserving explicit SVG paint', () => {
+  const html = renderToString(<ProjectIcon value="symbol:Palette:gradient-holo" projectKey="local:/repo" projectName="Repo" automaticEnabled={false} />);
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  const gradient = root.querySelector('linearGradient');
+  const paint = `url(#${gradient?.id})`;
+  expect(root.querySelectorAll('circle[fill]')).toHaveLength(4);
+  expect([...root.querySelectorAll('circle[fill]')].every((node) => node.getAttribute('fill') === paint)).toBe(true);
+  const nodes = projectSymbolPaintNode([
+    ['circle', { fill: 'none', stroke: '#123456' }],
+    ['path', { fill: '#abcdef', stroke: 'currentColor' }],
+  ], paint);
+  expect(nodes[0]?.[1]).toEqual({ fill: 'none', stroke: '#123456' });
+  expect(nodes[1]?.[1]).toEqual({ fill: '#abcdef', stroke: paint });
 });
 it('shares image downloads and never displays bytes belonging to the previous owner or device', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

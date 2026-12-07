@@ -1,9 +1,9 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
   "generatedBy": "packages/design-tokens/src/classify.ts",
-  "snapshotCount": 587,
+  "snapshotCount": 627,
   "categories": {
-    "literal": 292,
+    "literal": 332,
     "alias": 249,
     "hsl-triplet": 6,
     "runtime-derived-or-protected": 40

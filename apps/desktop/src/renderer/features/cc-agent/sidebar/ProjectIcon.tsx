@@ -5,7 +5,7 @@ import {
 } from '@cindy/maker-shared/project-alias-sync';
 import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { useEffect, useId, useState } from 'react';
-import { Folder } from 'lucide-react';
+import { createLucideIcon, Folder, type IconNode } from 'lucide-react';
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import {
   parseProjectSymbol,
@@ -24,7 +24,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
-import { projectSymbolDrawing } from '@cindy/maker-shared/project-symbol-icons';
+import { projectSymbolDrawing, projectSymbolPaintNode } from '@cindy/maker-shared/project-symbol-icons';
 import { projectSymbolIcon } from './projectSymbolIcons';
 import type { CachedAutomaticProjectIcon } from '../../../../shared/deviceLinkIpc';
 
@@ -162,8 +162,10 @@ export function ProjectIcon({
     if (symbol && isProjectIconGradient(symbol.color)) {
       const count = projectIconGradientStopCount(symbol.color);
       const paint = `url(#${gradientId})`;
+      const drawing = projectSymbolDrawing(symbol.name, symbol.color);
+      const GradientIcon = createLucideIcon(symbol.name, projectSymbolPaintNode(drawing.node, paint) as unknown as IconNode);
       return (
-        <Icon size={size} strokeWidth={1.6} color={paint} fill={projectSymbolDrawing(symbol.name, symbol.color).filled ? paint : 'none'}>
+        <GradientIcon size={size} strokeWidth={1.6} color={paint} fill={drawing.filled ? paint : 'none'}>
           <defs>
             <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="3" y1="3" x2="21" y2="21">
               {Array.from({ length: count }, (_, index) => (
@@ -171,7 +173,7 @@ export function ProjectIcon({
               ))}
             </linearGradient>
           </defs>
-        </Icon>
+        </GradientIcon>
       );
     }
     if (symbol?.color === 'white')
