@@ -4174,6 +4174,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images uniquement",
       "tasksInUse": {
         "count": {
           "running_many": "{{count}} en cours",
@@ -6166,6 +6167,7 @@
       },
       "emptySlot": "Non sélectionné",
       "customHint": "Les modèles sont essayés dans l'ordre choisi et servent aussi de secours à la revue automatique lorsque ses modèles intégrés sont indisponibles. Les fournisseurs sélectionnés reçoivent le contexte de la revue : messages et références, texte public de l'Agent (à titre indicatif), détails des tâches et des actions (y compris les actions bloquées), identité et autorisations, chemins de fichiers et système d'exploitation.",
+      "compatibilityHint": "Seuls les modèles de texte compatibles sont affichés. Les sources réservées aux images et les protocoles non pris en charge, dont le protocole natif Google, sont omis. Pour le texte Gemini, ajoutez une connexion Google Gemini API avec OpenAI Chat.",
       "claudeSubscriptionHint": "Les abonnements Claude fonctionnent avec le moteur Claude Code intégré. Pour utiliser un modèle Claude ici, choisissez un fournisseur compatible configuré avec une clé API. L’utilisation de l’API est facturée séparément de votre abonnement.",
       "signInHint": "Connectez-vous à Cindy pour utiliser les recommandations automatiques. Sans connexion, choisissez un modèle configuré d'un autre fournisseur sous Personnalisé.",
       "chooseAgent": "Choisir un Agent",
