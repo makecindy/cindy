@@ -6,7 +6,6 @@ import {
 } from '../../shared/appShortcuts';
 import type { VoiceInputShortcut } from './shortcut';
 
-/** App shortcut id plus its currently effective key combinations. */
 export interface AppShortcutComboEntry {
   id: AppShortcutId;
   combos: ReadonlyArray<AppShortcutCombo>;
@@ -14,7 +13,6 @@ export interface AppShortcutComboEntry {
 
 export { voiceInputShortcutToAppShortcutCombo };
 
-/** Find the first app shortcut that already owns the voice input key combo. */
 export function findVoiceInputAppShortcutConflict(
   shortcut: VoiceInputShortcut,
   appShortcuts: ReadonlyArray<AppShortcutComboEntry>,

@@ -27,12 +27,10 @@ const lifecycleField = (enabled: boolean): ManagementField => ({
   ],
   value: enabled ? 'on' : 'off',
 });
-// The client supplies the localized test text, like the local settings page.
 const messageField = managementTextField(WECOM_GROUP_MESSAGE_FIELD);
 
 type Snapshot = Record<string, unknown>;
 
-/** One item whose actions re-read the target and refuse to act on a changed state. */
 function entry(
   id: string,
   label: string,
@@ -69,10 +67,6 @@ function entry(
   };
 }
 
-/** WeCom group webhook, Feishu and Discord notification controls of the personal bot cards.
- * The webhook is write-only: only `configured` and the same masked key the local page shows
- * are returned to the authenticated owner. Owner IDs are reduced to a bound/unbound status.
- */
 export async function listBotNotificationManagement(
   caller: ManagementCaller,
   visible: (channel: 'wecom' | 'feishu' | 'discord') => boolean,
@@ -147,7 +141,6 @@ export async function listBotNotificationManagement(
   ) {
     const read = reader('feishuBot:get-state');
     const snapshot = await read(readExecution);
-    // Matches the local card: notification controls appear only once credentials are saved.
     if (snapshot.hasSecret === true) {
       const lifecycle = snapshot.lifecycleAnnouncement !== false;
       entries.push(
@@ -194,7 +187,6 @@ export async function listBotNotificationManagement(
         read,
         snapshot,
         (state) => [state.lifecycleAnnouncement !== false],
-        // The value lives in the edit field; the status carries no connection meaning here.
         { status: 'available' },
         [
           {

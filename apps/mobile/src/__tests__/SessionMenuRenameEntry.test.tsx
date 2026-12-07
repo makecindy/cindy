@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
 const projectMove = vi.hoisted(() => ({ allowed: false, open: vi.fn(), parentClosed: vi.fn() }));
-// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
-// 混合余额是菜单用量的辅助读取，不在这几条用例的范围里：读不到时菜单照旧按单个账号显示。
 vi.mock('@/session/useSessionMixedBalance', () => ({ useSessionMixedBalance: () => null }));
 vi.mock('react-native-svg', () => ({
   default: ({ children, ...props }: any) => createElement('svg', props, children),
@@ -183,8 +181,6 @@ it("opening at rename goes straight to the editor and cancel closes the sheet", 
   }
 });
 
-// Unit: a slow archive preflight used to hold the menu open. The actual menu
-// must close immediately, but wait for native dismissal before opening an Alert.
 it.each([true, false])("archive closes the menu before a delayed decision (%s)", async (confirmed) => {
   let decide!: (ok: boolean) => void;
   const decision = new Promise<boolean>((resolve) => { decide = resolve; });
@@ -252,10 +248,6 @@ it.each([
   }
 });
 
-// PR #6529 replaces the brittle source guard with the production menu. Unit:
-// a Worker has archive enabled; the old checks did not exercise confirmation.
-// Ordinary rename cases above cannot catch the iOS failure where closing the
-// sheet before confirmation loses the Alert. Close only after onConfirmed.
 it("Worker details hide ordinary actions and wait for archive confirmation before closing", async () => {
   const onArchive = vi.fn();
   const props = baseProps({ initialView: "menu", worker: { onArchive },
@@ -300,14 +292,12 @@ it("unpromoted side-chat details show a dedicated close entry instead of active 
     await act(async () => onCloseSideChat.mock.calls[0]![0]());
     expect(props.onClose).toHaveBeenCalledOnce();
 
-    // Legacy archived side chats keep restore alongside close.
     await act(async () => root.render(
       <SessionMenuSheet {...props} session={{ ...baseSideChat, status: "archived" }} />,
     ));
     expect(host.querySelector('[data-testid="session.restoreButton"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="session.sideChat.close"]')).not.toBeNull();
 
-    // Promoted side chats return to ordinary task lifecycle actions.
     await act(async () => root.render(
       <SessionMenuSheet {...props} session={{ ...baseSideChat, sideChatPromoted: true }} />,
     ));
@@ -319,7 +309,6 @@ it("unpromoted side-chat details show a dedicated close entry instead of active 
   }
 });
 
-// Unit: connect the task-details entry to the same delayed move flow as the task list.
 it('opens project moving from task details after the menu closes', async () => {
   projectMove.allowed = true;
   projectMove.open.mockClear(); projectMove.parentClosed.mockClear();
@@ -337,11 +326,8 @@ it('opens project moving from task details after the menu closes', async () => {
   }
 });
 
-// These menu tests exercise the entry only; the project form owns native media dependencies.
 vi.mock('../session/ProjectSettingsSheet', () => ({ ProjectSettingsSheet: () => null }));
 
-// Unit / DESIGN.md 提问导航: existing rename/worker tests don't cover the new same-sheet
-// question view. Minimal input: one own question with a valid jump target.
 it('opens my questions within the task sheet, returns to the menu and hides entry in Worker tasks', async () => {
   const model = {
     questions: [{ clientId: 'u1', rowKey: 'message-u1', preview: 'question preview', isOwn: true }],
@@ -371,8 +357,6 @@ it('opens my questions within the task sheet, returns to the menu and hides entr
   }
 });
 
-// Unit: mixed-source directory must keep its filter across task switches, while
-// a single-source task cannot clear it. Use the existing sheet and real preference.
 it('filters mixed questions and restores the selection after a single-source task', async () => {
   const own = { clientId: 'own', rowKey: 'message-own', preview: 'own question', isOwn: true };
   const other = { clientId: 'other', rowKey: 'message-other', preview: 'worker question', isOwn: false };

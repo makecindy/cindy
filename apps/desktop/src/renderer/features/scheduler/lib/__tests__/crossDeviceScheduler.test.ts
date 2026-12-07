@@ -284,8 +284,6 @@ describe('flattenVisualScheduleKeys', () => {
 
   it('matches TaskListPane grouped visual order instead of flat recency order', () => {
     window.electronAPI = { platform: 'darwin' } as unknown as typeof window.electronAPI;
-    // Flat input has repo-a user task newest, then repo-b, then repo-a project config task oldest;
-    // visually repo-a stays grouped together with project config task first.
     const items = [
       makeItem('a-user', '/repos/a', { lastFiredAt: 300, source: 'user' }),
       makeItem('b-user', '/repos/b', { lastFiredAt: 200, source: 'user' }),
@@ -449,7 +447,6 @@ describe('reconcileRemoteFullScheduleCache', () => {
     reconcileRemoteFullScheduleCache(cache, 'mini', [makeSchedule('m1', 10)]);
     expect([...(cache.get('studio')?.keys() ?? [])]).toEqual(['s1', 's2']);
 
-    // Refresh studio: s2 was deleted, s1 summary changed updatedAt → s2 evicted, s1 invalidated, mini untouched.
     reconcileRemoteFullScheduleCache(cache, 'studio', [
       makeSchedule('s1', 20, { summaryOnly: true }),
     ]);
@@ -471,7 +468,6 @@ describe('reconcileRemoteFullScheduleCache', () => {
     const uncachedSummary = makeSchedule('s2', 100, { prompt: '', summaryOnly: true });
     expect(resolveCachedRemoteFullSchedule(cache, 'studio', uncachedSummary)).toBeNull();
 
-    // Non-summary or local schedules always resolve directly without cache lookup.
     expect(resolveCachedRemoteFullSchedule(cache, null, uncachedSummary)).toBe(uncachedSummary);
     expect(resolveCachedRemoteFullSchedule(cache, 'studio', full)).toBe(full);
   });
@@ -517,7 +513,6 @@ describe('reconcileRemoteFullScheduleCache', () => {
     expect(seqByDevice.get('studio')).toBe(2);
     expect(seqByDevice.get('revoked-mac')).toBe(4);
     expect(seqByDevice.get('removed-win')).toBe(5);
-    // Idempotent second pass preserves reference when nothing needs pruning.
     expect(pruneDisallowedRemoteBuckets(prunedBuckets, isAllowed)).toBe(prunedBuckets);
   });
 });
@@ -544,13 +539,10 @@ describe('collectActionableUnreadRuns', () => {
       silenced: false,
     });
     const runs = [
-      // s1: older unread failure recovered by a newer success → only newer unread success counts
       makeRun('r-old-err', 's1', 'failed', 100),
       makeRun('r-new-ok', 's1', 'success', 200),
-      // s2: active unread failure (no later success) + already-read success
       makeRun('r-active-err', 's2', 'failed', 150),
       makeRun('r-read-ok', 's2', 'success', 120, 130),
-      // s3: not in visible set
       makeRun('r-hidden', 's3', 'success', 300),
     ];
 

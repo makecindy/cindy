@@ -1,24 +1,4 @@
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
-/**
- * memory-settings-store —— memory 开关的 main 端持久化 source of truth。
- *
- * 背景:
- *  - Codex 的 enable 走 app-server in-memory enablement (重启即失效)
- *  - Claude 的 enable 走 BaseAgent.memoryOverride (内存字段)
- *  - Maker 的 enable 走 MakerMemoryManager.enabled (内存字段)
- *  三者都不持久化, 重启后用户上次设置丢失 → 这里收口落 JSON。
- *
- * 文件: <userData>/memory-settings.json
- *   { "maker": true, "claudeCode": true, "codex": true, "pi": true }
- *
- * 默认值跟原 runtime-configs.ts / maker-memory-host.ts 的硬编码对齐:
- *  - maker      : true (默认开启，用户可以关闭)
- *  - claudeCode : true  (Claude SDK autoMemoryEnabled 默认 true, host 跟随)
- *  - codex      : true  (host 强制开 to match Claude — 跟原 runtime-configs.ts:95 一致)
- *
- * 同步 R/W —— 文件小 (< 100B), Electron main 已是 background, 不会卡 UI 主线程。
- * read 失败 (corrupt JSON / 文件不存在) → 走默认值, 同时清掉坏文件避免反复报错。
- */
 
 import path from 'node:path';
 
@@ -36,7 +16,6 @@ import { inspectSettingsJson } from './inspect-settings-json.js';
 
 const log = desktopMakerLogger.child('memory-settings-store');
 
-/** 调用方传入已捕获的 owner 目录；此入口不得加载或修复会话意图。 */
 export function inspectMemorySettings(ownerRoot: string) {
   return inspectSettingsFile({ filePath: () => settingsFilePath(ownerRoot), defaults: DEFAULTS, normalize,
     validate: (raw) => validateOptionalSettingsFields(raw, {
@@ -115,10 +94,6 @@ function currentStore(rootPath?: string) {
   return current;
 }
 
-/**
- * 同步读取持久化设置. 第一次调用时从磁盘读, 后续调用走内存 cache.
- * IPC handler / runtime-configs.ts module load 都直接用同步读, 不引入 async race。
- */
 export function readMemorySettings(options?: { rootPath?: string }): MemorySettings {
   return currentStore(options?.rootPath).read();
 }
@@ -127,9 +102,6 @@ export function readMemorySettingsState(): OverrideSettingsState<MemorySettings>
   return memorySettingsPublicState(currentStore().readState());
 }
 
-/**
- * 写一个字段, 落盘 + 更新 cache. 失败抛错让 IPC handler 反馈给 UI。
- */
 export function writeMemorySetting<K extends keyof MemorySettings>(
   key: K,
   value: MemorySettings[K],
@@ -142,23 +114,12 @@ export function writeMemorySetting<K extends keyof MemorySettings>(
   return readMemorySettingsState();
 }
 
-/**
- * 把旧版任一入口明确关闭记忆的用户意图迁成新默认下的 `maker:false` override。
- *
- * 旧默认值为 false 时，renderer localStorage 的 Maker 专属 marker 最精确；缺失时
- * 已持久化的任一 native false 是保留旧 opt-out 的可用证据。
- *
- * `legacyRendererValue=null` 表示旧 renderer marker 缺失；此时若存在 native false
- * 则迁移为 Maker false。marker=true 表示用户曾明确开启 Maker，迁移时保留这个显式 opt-in。
- * 已存在 maker override 时始终保持 main 端事实源。
- */
 export function preserveLegacyMakerMemoryDisabled(
   legacyRendererValue: boolean | null,
 ): MemorySettings {
   const state = currentStore().readState();
   if (state.customizedKeys.includes('maker')) return state.value;
   if (legacyRendererValue === true) {
-    // The new default is true, so keep an explicit legacy opt-in durable.
     return writeMemorySetting('maker', true, { preserveDefault: true }).value;
   }
   if (legacyRendererValue === false) {
@@ -171,7 +132,5 @@ export function resetMemorySettings(): MemorySettings {
   return currentStore().reset();
 }
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const memoryPortableSettings = portableOverrideSettings(() => currentStore());
-/** Internal Host settings adapter; no new IPC or persistence location. */
 export function getMemorySettingsStore(ownerRoot?: string) { return currentStore(ownerRoot); }

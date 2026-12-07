@@ -123,8 +123,6 @@ function insert(text: string) {
 }
 
 describe('task image delivery', () => {
-  // #6773: run both production preparation passes; a shared PDF definition
-  // must not be interpreted as an image after the file has been extracted.
   it.each(['nested', 'sibling'].flatMap(mode => ['pdf', 'png'].map(ext => [mode, ext])))('delivers shared non-image references through both preparation passes (%s, .%s)', async (mode, ext) => {
     const pdf = path.join(work, `report.${ext}`);
     const bytes = Buffer.from('%PDF-1.4\nreport');
@@ -141,7 +139,6 @@ describe('task image delivery', () => {
   });
 
   it.each(['nested', 'sibling'])('keeps a real shared-reference image through both reply passes (%s)', async mode => {
-    // Content, not the extension, decides whether this shared target is an image.
     const source = path.join(work, 'asset.bin');
     await fs.writeFile(source, PNG);
     const body = mode === 'nested' ? '[![preview][asset]][asset]' : '[download][asset] ![preview][asset]';
@@ -156,9 +153,6 @@ describe('task image delivery', () => {
     expect(images.text).not.toContain(source);
   });
 
-  // These cases protect realpath-based alias reconciliation and containment.
-  // Like the existing escape fixture below, Windows uses a real directory
-  // Junction: creating a file symlink requires privileges absent in local QA.
   async function linkedImage(source: string, alias: string): Promise<string> {
     if (process.platform !== 'win32') {
       await fs.symlink(source, alias);
@@ -195,7 +189,6 @@ describe('task image delivery', () => {
     for (const [i, target] of targets.entries()) await fs.writeFile(target, Buffer.concat([PNG, Buffer.from([i])]));
     const image = (i: number) => `![preview](<${targets[i]}>)`;
     const file = (i: number) => `[download](<${targets[i]}>)`;
-    // The first alias must retain its position relative to a distinct PDF.
     const body = `${order === 'image-first' ? image(0) : file(0)} [report](<${pdf}>) ${order === 'image-first' ? file(0) : image(0)} `
       + targets.slice(1).map((_, index) => `${image(index + 1)} ${file(index + 1)}`).join(' ');
     const files = await prepareChatReplyFiles(body, 's', () => {});
@@ -254,7 +247,6 @@ describe('task image delivery', () => {
     const files = await prepareChatReplyFiles(`![preview](<${alias}>) [download](<${alias}>)`, 's', () => {});
     const images = await prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
     const attachments = mergeChatReplyAttachments(images.attachments, files.attachments);
-    // Image policy already permits this scratchpad; explicit files remain workdir-only.
     expect(attachments.map(a => a.category)).toEqual(['image', 'file']);
     await expect(attachments[1]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
   });
@@ -306,7 +298,6 @@ describe('task image delivery', () => {
     state.afterIngest = async () => {
       raw.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL)')
         .run('other', 's', 'user', JSON.stringify(url), 11);
-      // The ordinary message publishes while the task import still owns a provisional pin.
       otherCommit = commitMessageMediaRefs({ sessionId: 's', role: 'user', content: url }, client.drizzle);
       await new Promise<void>((resolve) => setImmediate(resolve));
       if (result === 'rollback') {
@@ -345,7 +336,6 @@ describe('task image delivery', () => {
     const source = path.join(work, 'interrupted.png');
     await fs.writeFile(source, PNG);
     const row = insert(`![interrupted](${source})`);
-    // Seed the durable state after ingest succeeds but before message publication.
     const saved = await ingestMedia({ buffer: PNG, mimeType: 'image/png', refs: [
       { refKind: 'session-attachment', refId: 's', originSessionId: 's', originKind: 'tool' },
     ] }, client.drizzle);
@@ -403,7 +393,6 @@ describe('task image delivery', () => {
     raw.exec(
       'CREATE TRIGGER switch_owner_after_publish AFTER UPDATE OF content ON messages BEGIN SELECT switch_owner(); END',
     );
-    // The old caller gets its original row, but the committed message and pin survive.
     expect(await restoreTaskImageRows(client, [row])).toEqual([row]);
     expect(raw.prepare('SELECT content FROM messages').get()).toEqual({
       content: expect.stringContaining('cindy-media://'),
@@ -524,8 +513,6 @@ describe('task image delivery', () => {
   });
 
   it('delivers bare-space local images even when the filename parses as emphasis', async () => {
-    // Media storage rules, §多端与远程: both channel collectors must deliver
-    // these references. A plain filename misses the split across AST nodes.
     const folder = path.join(state.root, 'Application Support', 'generated images');
     await fs.mkdir(folder, { recursive: true });
     const source = path.join(folder, 'mockup _draft_.png');
@@ -544,9 +531,6 @@ describe('task image delivery', () => {
     expect(hook.text).toContain(example);
   });
 
-  // #8951: existing hostless coverage used an encoded URL without a literal %.
-  // Read/import the same native file through chat and IM, not a mock importer
-  // (unit tier; existing in-memory DB and per-test temporary directory).
   it.each(['xdt-image', 'xdt-file'])('delivers a raw-percent hostless %s image through chat and IM', async (scheme) => {
     const folder = path.join(work, '预览');
     await fs.mkdir(folder);
@@ -571,7 +555,6 @@ describe('task image delivery', () => {
   });
 
   it('channel delivery accepts images outside the task directory; chat restore stays task-scoped', async () => {
-    // 2026-10-26 Slack: previews saved outside the workdir showed on desktop but never reached the channel.
     const outside = path.join(state.root, 'elsewhere');
     await fs.mkdir(outside, { recursive: true });
     const source = path.join(outside, 'preview.png');
@@ -644,7 +627,6 @@ describe('task image delivery', () => {
       if (kind === 'symlink') {
         const outside = path.join(state.root, 'private.png');
         await fs.writeFile(outside, PNG);
-        // Windows 目录 junction 无需文件软链权限，仍验证真实图片经链接逃出任务目录。
         if (process.platform === 'win32') {
           const link = path.join(work, 'linked');
           await fs.symlink(state.root, link, 'junction');
@@ -777,8 +759,6 @@ it.each([true, false])('removes shared private definitions in both channels (rea
 });
 
 describe('Markdown image contract', () => {
-  // #15390, unit: generated destinations are parsed again before import.
-  // A hidden directory and a literal entity must identify exactly the original file.
   it('preserves a Windows filename through Markdown rewriting and parsing', () => {
     const file = String.raw`C:\work\.cindy-worktrees\cat&amp;dog.png`;
     const rewritten = rewriteTaskImageReferences('![cat](cat.png)', new Map([['cat.png', file]]));
@@ -800,7 +780,6 @@ describe('Markdown image contract', () => {
     expect(result.text).toContain('![ref](cindy-media://blobs/test.png)');
   });
 
-  // #14864 review (unit): a lone parenthesis in the resolved path used to truncate the attachment.
   it.each([String.raw`C:\shots\)capture.png`, String.raw`C:\shots\capture(.png`])(
     'preserves the complete rewritten image destination %s',
     (absolute) => {
@@ -850,7 +829,6 @@ describe('Markdown image contract', () => {
     expect(entityRef.url).toBe(local);
     expect(withEntity.slice(entityRef.start, entityRef.end)).toBe(`![pic](${local})`);
     expect(taskImageReferences(`\\![example](${local})`)).toEqual([]);
-    // An escaped backslash does not escape the image.
     expect(taskImageReferences(`\\\\![pic](${local})`).map(ref => ref.url)).toEqual([local]);
   });
 
@@ -874,8 +852,6 @@ describe('Markdown image contract', () => {
   });
 });
 
-// #6447 integration: actual media bytes/DB, owner-scoped JSON, fresh store restore,
-// ACK release, task deletion and expiry. Old tests only exercised the JSON ledger.
 it.each(['image/png', 'video/mp4'])('hook outbox manages %s through recovery and deletion', async (mimeType) => {
   const bytes = mimeType === 'image/png' ? PNG : Buffer.alloc(6 * 1024 * 1024, 7);
   const attachments = [{ name: 'result', mimeType, dataBase64: bytes.toString('base64') }];
@@ -899,9 +875,8 @@ it.each(['image/png', 'video/mp4'])('hook outbox manages %s through recovery and
   const recovered = ledgerAfterRestart.listPending('x')[0]!;
   expect((await next.restore(recovered.turnEnd!, recovered.media!))?.attachments).toEqual(attachments);
   ledgerAfterRestart.markSent('x', 'r');
-  // The release runs asynchronously after the atomic JSON write.
   await vi.waitFor(() => expect(raw.prepare('SELECT count(*) AS n FROM media_refs').get()).toEqual({ n: 0 }), { interval: 1 });
-  expect((await fs.readFile(resolveSafe(media[0]!.url).absPath)).equals(bytes)).toBe(true); // recycler owns bytes
+  expect((await fs.readFile(resolveSafe(media[0]!.url).absPath)).equals(bytes)).toBe(true);
 
   const deletedMedia = await next.prepare(turn, () => {});
   raw.prepare("UPDATE sessions SET status = 'deleted' WHERE id = 's'").run();
@@ -916,7 +891,6 @@ it.each(['image/png', 'video/mp4'])('hook outbox manages %s through recovery and
   expect(raw.prepare('SELECT count(*) AS n FROM media_refs').get()).toEqual({ n: 0 });
 });
 
-// Integration: a switch during ingestion must leave neither a pin nor a replayable result.
 it('rolls back hook media if its owner changes during ingestion', async () => {
   const store = createHookMediaStore();
   state.afterIngest = () => { state.valid = false; };

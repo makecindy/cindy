@@ -109,8 +109,6 @@ describe('repairMermaidSource', () => {
     );
   });
 
-  // #7687 的 unit 回归。既有用例只覆盖符号形状；@{...} 的标签同样需要保留箭头，
-  // 连线仍须修复。最小失败输入是 A@{ shape: stadium, label: start → done } → B。
   it.each([
     'A@{ shape: stadium, label: start → done }',
     'A@{ &props shape: stadium, label: start → done }',
@@ -217,12 +215,9 @@ describe('repairMermaidSource', () => {
   });
 
   it('内容保真:合法行未引号标签里的 unicode 箭头不被改写,先引号保护再替换', () => {
-    // 整文档 parse 失败(第 3 行坏),但第 2 行本身合法——修复只能补引号,
-    // 不能把标签文本「下单 → 支付」改成「下单 --> 支付」渲染出来
     expect(repairMermaidSource('flowchart TD\nA -->|下单 → 支付| B\nB → C')).toBe(
       'flowchart TD\nA -->|"下单 → 支付"| B\nB --> C',
     );
-    // 节点标签同理:含箭头的标签先加引号保护,渲染文本不变
     expect(repairMermaidSource('flowchart TD\nA[go → stop] --> B\nB → C')).toBe(
       'flowchart TD\nA["go → stop"] --> B\nB --> C',
     );
@@ -232,7 +227,6 @@ describe('repairMermaidSource', () => {
     const hugeLine = `flowchart TD\n${'x'.repeat(100_000)}`;
     const start = Date.now();
     expect(repairMermaidSource(hugeLine)).toBe(hugeLine);
-    // 未触发 O(n²) 回溯时远低于此上限;真跑回溯是十几秒量级
     expect(Date.now() - start).toBeLessThan(500);
 
     const hugeDoc = `flowchart TD\n${'A --> B\n'.repeat(20_000)}`;
@@ -251,7 +245,6 @@ describe('repairMermaidSource', () => {
       [
         'flowchart TD',
         'subgraph Pub ["发布侧"]',
-        // CFG 标签含 `/` 触发加引号;OSS 标签无危险字符,保持原样
         'CFG["仓内正本 config/client-endpoints.json"] --> OSS[OSS assets 桶]',
         'end',
         'OSS -->|"CDN 公开读"| CDN',

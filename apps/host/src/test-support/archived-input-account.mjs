@@ -22,8 +22,6 @@ export function resolve(specifier, context, next) {
   return next(specifier, context);
 }
 
-// Keep the production queue, session reader, route lock, restore and SQLite writes.
-// Supply only the terminal SDK and skip selection of a real vendor account.
 export function load(url, context, next) {
   if (url !== fixtureQueue) return next(url, context);
   return {

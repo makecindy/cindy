@@ -164,8 +164,6 @@ describe('TerminalTabBody exit display', () => {
 });
 
 describe('TerminalTabBody sidebar visibility', () => {
-  // Unit: #9815 discussion_r4528361916. A failed pending restart must restore
-  // the action in the replacement view, not just the now-unmounted initiator.
   it('shows the restored exit when restart rejects after the view remounts', async () => {
     const oldExit = { code: 0, signal: null };
     const listeners = new Set<(exit: TerminalExitEvent['exit']) => void>();
@@ -192,8 +190,6 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(listeners.size).toBe(0);
   });
 
-  // Unit: #9815 discussion_r4528102364. A returned window can have an old
-  // exit even though another window restarted the PTY; native attach is authoritative.
   it('reconciles an old exit after a window handoff before accepting input', async () => {
     const oldExit = { code: 0, signal: null };
     vi.mocked(getXtermExit).mockReturnValue(oldExit);
@@ -261,8 +257,6 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(resize).toHaveBeenCalledWith('terminal-1', 100, 24);
   });
 
-  // Unit for PR #14291: both sidebar hosts retain the terminal on hide.
-  // Exercise the production detach marker and the retained body's PTY IPC.
   it('reattaches a yielded terminal only when its retained body becomes visible', async () => {
     const ctx = makeContext();
     const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
@@ -287,7 +281,6 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
-  // Unit: an ordinary collapse can happen before the native create reply.
   it('keeps a pending attach through an ordinary collapse and reopen', async () => {
     const ctx = makeContext();
     const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
@@ -320,8 +313,6 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(window.electronAPI.terminal.create).not.toHaveBeenCalled();
   });
 
-  // Unit: hydrateState clears persisted exit flags on each sidebar render.
-  // Native exit must remain visible and must not attempt create on an exited PTY.
   it('keeps the runtime exit when the parent hydrates away its exit patch', () => {
     let onExit!: (event: TerminalExitEvent) => void;
     vi.mocked(window.electronAPI.terminal.onExit).mockImplementation(listener => {

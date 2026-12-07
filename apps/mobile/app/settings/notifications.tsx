@@ -25,7 +25,6 @@ import { SheetSurface } from '@/session/SheetSurface';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
 import { saveLiveActivityPreference, useLiveActivityPreference } from '@/widgets/liveActivityPreference';
 
-/** 通知：消息与任务推送、内容预览、后台接收，以及锁屏与灵动岛上的任务实时活动。 */
 export default function NotificationSettingsScreen() {
   const { t } = useTranslation();
   const auth = useAuth();
@@ -40,8 +39,6 @@ export default function NotificationSettingsScreen() {
   const [backgroundPickerOpen, setBackgroundPickerOpen] = useState(false);
   const [backgroundPickerSnap, setBackgroundPickerSnap] = useState<ContextSheetSnap>('half');
 
-  // 任务完成通知开关:开 → 请求系统权限 + 注册 APNs token 到 device-link server;
-  // 关 → 注销 token。开关状态本机持久化,server 注册表是唯一发送依据。
   useEffect(() => {
     let cancelled = false;
     void readPushEnabled().then((enabled) => {
@@ -64,8 +61,6 @@ export default function NotificationSettingsScreen() {
     const next = !pushEnabled;
     try {
       if (!next) {
-        // 关闭是用户明确的 opt-out:先落盘生效(离线也不允许开关弹回),
-        // 注销请求失败则排队补偿,下次联网启动自动补上。
         await writePushEnabled(false);
         setPushEnabled(false);
         try {
@@ -79,7 +74,7 @@ export default function NotificationSettingsScreen() {
         onEnabled: () => setPushEnabled(true) });
       if (result === 'permission-denied') {
         setPushMessage(t('settings.notifications.permissionDenied'));
-        return; // 权限被拒:开关保持关闭,不落盘
+        return;
       }
       if (result === 'local-only') setPushMessage(t('settings.notifications.googleUnavailable'));
     } catch (error) {
@@ -177,10 +172,6 @@ export default function NotificationSettingsScreen() {
   );
 }
 
-/**
- * 锁屏与灵动岛上的任务实时活动。iOS 把它和通知分开管理，这里也单独一个开关：
- * 关掉通知不影响它，关掉它也不影响通知。系统设置里关了「实时活动」时提示去系统开启。
- */
 function LiveActivitySettingsGroup() {
   const { t } = useTranslation();
   const preference = useLiveActivityPreference();
@@ -239,8 +230,6 @@ function LiveActivitySettingsGroup() {
   );
 }
 
-// Native sheets measure RN contents intrinsically; use the actual sheet/pane width
-// so the centered heading and choice rows do not shrink to the shortest label.
 function NotificationPickerContent({ children }: { children: ReactNode }) {
   const viewport = usePaneViewport();
   return <View style={{ width: viewport.width }}>{children}</View>;

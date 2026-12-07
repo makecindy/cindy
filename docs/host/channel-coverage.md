@@ -538,19 +538,19 @@
 | `git-context:github-app:disconnect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-app:install` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-app:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-item:resolve` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-read` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
+| `git-context:github-item:resolve` | invoke | contract | — | 0 | `git-context/ipc.ts` |
+| `git-context:github-read` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:github-setup:cancel` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-setup:connection` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-setup:start` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-setup:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-star:add` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-star:check` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:mr-status` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
+| `git-context:mr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list` | invoke | contract | — | 14 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list-all` | invoke | contract | — | 3 | `git-context/ipc.ts` |
 | `git-context:pr-refs:manage` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:pr-status` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
+| `git-context:pr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:unwatch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:watch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-review:branch-diff` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |

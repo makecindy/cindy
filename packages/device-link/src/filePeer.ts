@@ -1,14 +1,7 @@
 import { RPC_BODY_MAX_BYTES } from "./filePeerRuntime.js";
 
-/**
- * File bytes travel on WebRTC; this channel carries only authorized signaling. Between peers that both advertise
- * `streamTransport` and share a newer-transport session, the bytes travel on this channel instead: `stream-open`
- * opens a connection without WebRTC, `stream-rpc` carries what the data channel's RPC carried (same handler, same
- * checks), `stream-read` pulls the next block of a ticket in order. Older peers never receive these actions.
- */
 export const FILE_PEER_CHANNEL = "device-link:file-peer";
 export const FILE_PEER_VERSION = 1;
-/** Negotiated seek reads reuse the existing files-v2 data channel. */
 export const FILE_PEER_RANGE_BYTES = 1024 * 1024;
 export interface FilePeerRange { start: number; end: number; version: string; }
 export function parseFilePeerRange(value: unknown): FilePeerRange {
@@ -22,10 +15,8 @@ export const FILE_PEER_CHUNK_BYTES = 16 * 1024;
 export const FILE_PEER_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 export const FILE_PEER_MAX_CONNECTIONS = 4;
 export const FILE_PEER_IDLE_MS = 5 * 60_000;
-/** Local bridge batch only; wire frames remain 16 KiB for older peers. */
 export const FILE_PEER_WRITE_BATCH_BYTES = 256 * 1024;
 
-/** Opt-in WebP preview bounds for `open`: unknown/invalid inputs degrade to full original bytes. */
 export const FILE_PEER_PREVIEW_MIN_WIDTH = 128;
 export const FILE_PEER_PREVIEW_MAX_WIDTH = 1600;
 export const FILE_PEER_PREVIEW_DEFAULT_WIDTH = 1024;
@@ -66,30 +57,19 @@ export type FilePeerRequest =
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
   | { action: "stream-open"; sessionBound?: boolean }
-  /** `payload`/`body` exactly as the data channel RPC: JSON `{channel, args}` and an optional base64 binary body. */
   | { action: "stream-rpc"; connection: string; payload: string; body?: string; timeoutMs?: number }
   | { action: "stream-read"; connection: string; ticket: string; offset: number; maxBytes: number };
 
-/**
- * A `stream-read` result is one block of file bytes (base64): never kept in the result cache or delta-encoded, which would
- * hash every block and push the cached lists out.
- */
 export function isFilePeerStreamRead(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
   return payload.channel === FILE_PEER_CHANNEL && request?.action === "stream-read";
 }
 
-/**
- * A file block on the Agent-Net session (`stream-read` or `stream-rpc`): bytes, not a business call. They only travel on the
- * session, which does not retransmit, so the host keeps them out of its duplicate-request memory (each would evict other
- * controllers' records of non-idempotent calls).
- */
 export function isFilePeerStreamTransfer(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
   return payload.channel === FILE_PEER_CHANNEL && (request?.action === "stream-read" || request?.action === "stream-rpc");
 }
 
-/** Upper bound a `stream-rpc` may ask its caller to wait (a large attachment's finish re-reads it to verify the digest). */
 export const FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS = 60 * 60_000;
 const STREAM_RPC_MAX_PAYLOAD = 4 * 1024 * 1024;
 const STREAM_RPC_MAX_BODY_BASE64 = Math.ceil(RPC_BODY_MAX_BYTES / 3) * 4;
@@ -99,7 +79,6 @@ export interface FilePeerFile {
   size: number;
   mimeType: string;
   version?: string;
-  /** True only when the sender returned a transcoded preview instead of the original file. */
   preview?: boolean;
 }
 

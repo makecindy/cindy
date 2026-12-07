@@ -113,7 +113,6 @@ describe('useBrowserWebviewSwipe + guestSwipeNavigation', () => {
     expect(goBack).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('browser-swipe-navigation-indicator')).toBeNull();
 
-    // Forward is disabled (canGoForward=false) -> indicator stays hidden and goForward never fires.
     vi.advanceTimersByTime(300);
     act(() => {
       ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-begin' });
@@ -130,7 +129,6 @@ describe('useBrowserWebviewSwipe + guestSwipeNavigation', () => {
     });
     expect(goForward).not.toHaveBeenCalled();
 
-    // Disabling tab clears state cleanly.
     rerender(
       <BrowserSwipeHarness
         webview={fakeWebview as unknown as WebviewTag}

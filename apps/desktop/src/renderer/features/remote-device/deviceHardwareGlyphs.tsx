@@ -1,8 +1,3 @@
-/**
- * deviceHardwareGlyphs —— 设备形态与发行版图标的 React 渲染。
- * 几何与画法规矩见 shared/deviceIconGlyphs（菜单栏面板共用同一份）。
- */
-
 import type { ReactNode } from 'react';
 
 import {

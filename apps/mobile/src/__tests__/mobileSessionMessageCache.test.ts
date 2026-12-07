@@ -3,7 +3,6 @@ import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
-// 内存版 AsyncStorage:覆盖 getItem/setItem/removeItem/getAllKeys/multiRemove,贴近真实 RN API。
 const store = vi.hoisted(() => new Map<string, string>());
 
 vi.mock('@/session/messageCacheStorage', () => ({
@@ -192,7 +191,6 @@ describe('mobileSessionMessageCache', () => {
     const rows = await getCachedSessionMessages('host-a', 'session-1');
     expect(rows.map(row => row.id)).toEqual(['old', 'new']);
     expect(rows[1].content).toBe(content);
-    // Burst pushes share one durable snapshot instead of rewriting the window per row.
     expect(storage.setItem).toHaveBeenCalledTimes(1);
   });
 
@@ -216,7 +214,6 @@ describe('mobileSessionMessageCache', () => {
     expect((await getCachedSessionMessages('host-a', 'disk-boundary')).map(row => row.id)).toEqual(['first', 'second']);
   });
 
-  // Unit: batching must not cross an intervening read, replacement, or account generation.
   it('keeps a queued read between two list pushes at its original position', async () => {
     const { cacheSessionListMessage, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
     const first = cacheSessionListMessage('host-a', 'read-boundary', makeMessage({ id: 'first', createdAt: isoAt(1) }));
@@ -243,8 +240,6 @@ describe('mobileSessionMessageCache', () => {
     expect((await getCachedSessionMessages('host-a', 'owner-boundary')).map(row => row.id)).toEqual(['new-owner']);
   });
 
-  // Unit regression: a blurred page's deferred write must not erase list pushes
-  // received after that write was captured; explicit replacement still wins.
   it('preserves a later list receipt through a delayed page flush', async () => {
     const { cacheSessionMessages, cacheSessionListMessage, getCachedSessionMessages,
       captureSessionMessageCacheWriteAuthority, cacheSessionMessagesIfCurrent,
@@ -266,7 +261,6 @@ describe('mobileSessionMessageCache', () => {
 
     await expect(getCachedSessionMessages('host-a', 'session-x')).resolves.toEqual([]);
     await expect(getCachedSessionMessages('', 'session-1')).resolves.toEqual([]);
-    // 空 deviceId/sessionId 不应写入任何 key。
     await cacheSessionMessages('', 'session-1', [makeMessage({ id: 'a', createdAt: isoAt(1) })]);
     expect(store.size).toBe(0);
   });
@@ -274,8 +268,6 @@ describe('mobileSessionMessageCache', () => {
   it('preserves every original field (incl. non-typed) so cached deep-equals fresh', async () => {
     const { cacheSessionMessages, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
 
-    // fresh listMessages 可能带 interface 之外的字段(updatedAt/userId 等);缓存必须原样保留,
-    // 否则 store 的逐 key 比较永远不等、每次开会话都重渲染(闪一下)。
     const fresh = {
       ...makeMessage({ id: 'a', createdAt: isoAt(1), content: 'body text' }),
       updatedAt: isoAt(1),
@@ -287,7 +279,6 @@ describe('mobileSessionMessageCache', () => {
     const cached = await getCachedSessionMessages('host-a', 'session-1');
 
     expect(cached).toHaveLength(1);
-    // 内容字段未被改动,缓存消息与 fresh 逐字段一致(JSON 判等)。
     expect(JSON.stringify(cached[0])).toBe(JSON.stringify(fresh));
   });
 
@@ -314,9 +305,6 @@ describe('mobileSessionMessageCache', () => {
   });
 
   it('cached messages stay store-equal to fresh so no cached→fresh re-render fires', async () => {
-    // 端到端复现"开会话不再闪":hydrate 缓存 → fresh 窗口回来 → store 经 remoteMessageListsEqual
-    // 判等 → 不 bump messageVersion → 不 emit → 不重渲染。覆盖典型「会话」(纯文本 + 结构化 content +
-    // JSON 字符串用户消息 + interface 之外的 wire 字段 + null/对象字段),不含 base64。
     const { cacheSessionMessages, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
     const { remoteSessionStore } = await import('@/session/remoteSessionStore');
 
@@ -347,11 +335,9 @@ describe('mobileSessionMessageCache', () => {
     remoteSessionStore.hydrateMessagesIfEmpty('session-eq', cached);
     const versionAfterHydrate = remoteSessionStore.getMessageVersion();
 
-    // fresh listMessages 窗口回来(同一批消息)。若缓存对 fresh 保真,这一步应短路、不 bump。
     remoteSessionStore.setLatestMessageWindow('session-eq', fresh);
     expect(remoteSessionStore.getMessageVersion()).toBe(versionAfterHydrate);
 
-    // setMessages(replaceMessages 路径)同样应判等短路。
     remoteSessionStore.setMessages('session-eq', fresh);
     expect(remoteSessionStore.getMessageVersion()).toBe(versionAfterHydrate);
   });
@@ -365,7 +351,6 @@ describe('mobileSessionMessageCache', () => {
       files: [{ name: 'doc.txt', path: '/tmp/doc.txt' }],
     };
     const sanitized = __testing.sanitizeContentForCache(content);
-    // 无 base64 → 原样保留,与原 content JSON 完全一致(保 cached==fresh 短路)。
     expect(JSON.stringify(sanitized)).toBe(JSON.stringify(content));
   });
 
@@ -391,7 +376,6 @@ describe('mobileSessionMessageCache', () => {
     expect(cachedContent.images[0].url).toBe('https://cdn.example.com/big.png');
     expect(cachedContent.images[0].name).toBe('big.png');
     expect(cachedContent.images[0].base64).toBeUndefined();
-    // 缓存条目体积应远小于内联 base64 的原始体积。
     const raw = store.get([...store.keys()][0]!)!;
     expect(raw.includes('AAAA')).toBe(false);
   });
@@ -701,8 +685,6 @@ describe('mobileSessionMessageCache', () => {
     for (let index = 0; index < 5 && !finishGetAllKeys; index += 1) await Promise.resolve();
     expect(finishGetAllKeys).toBeTypeOf('function');
 
-    // 模拟页面在登出 clear 已开始后才执行卸载 flush。旧实现会在 getAllKeys 的
-    // 快照之外创建新 key，导致 multiRemove 完成后正文仍残留。
     const lateAuthority = captureSessionMessageCacheWriteAuthority('host-a', 'session-late');
     const lateWrite = cacheSessionMessagesIfCurrent(lateAuthority, [
       makeMessage({ id: 'stale-after-logout', createdAt: isoAt(1) }),

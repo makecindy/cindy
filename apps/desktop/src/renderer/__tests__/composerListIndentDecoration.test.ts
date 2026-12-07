@@ -23,13 +23,6 @@ import {
 } from '@/components/new-chat/VoiceInputDraftDecoration';
 import { applyListContinuation } from '@/lib/composerListContinuation';
 
-/**
- * composer 列表行缩进 decoration:
- * - buildListIndentDecorations 的范围计算(hardBreak 分行、多行、整行缩进);
- * - 真实编辑器集成:decoration 渲染进 DOM,打完前缀立即出现、删掉即消失;
- * - ChatInput 注册 + globals.css 样式存在的接线契约。
- */
-
 let editor: Editor | null = null;
 
 const TestAtom = TiptapNode.create({
@@ -182,11 +175,10 @@ describe('buildListIndentDecorations', () => {
     const ed = makeEditor(['intro', '- item', '2. x']);
     const found = buildListIndentDecorations(ed.state.doc).find();
     expect(found).toHaveLength(2);
-    // "intro"(5) + br(1) → "- item" 行起点 offset 6,contentBase 1
     expect(found[0].from).toBe(7);
-    expect(found[0].to).toBe(13); // 整行 "- item"
+    expect(found[0].to).toBe(13);
     expect(found[1].from).toBe(14);
-    expect(found[1].to).toBe(18); // 整行 "2. x"
+    expect(found[1].to).toBe(18);
   });
 
   it('decorates a prefix-only line (即时反馈:刚打完 `1. ` 就缩进)', () => {
@@ -347,10 +339,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
         },
       });
 
-      // Force a plugin-view update after the decoration DOM is mounted. Directly
-      // writing measured pixels back to these nodes makes ProseMirror's
-      // DOMObserver restore the declared decoration styles in Chromium, which
-      // can create an update loop and freeze the renderer.
       editor.view.updateState(editor.state);
 
       expect(getBoundingClientRect).not.toHaveBeenCalled();
@@ -396,8 +384,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
       editor.view.dom.querySelectorAll('span[style*="font-family"]').length;
     expect(punctuationCount).toBeGreaterThan(0);
 
-    // The paragraph-level indent only sets attributes on <p>; it never wraps the
-    // composition text, so it stays put instead of jumping left while typing.
     editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
     expect(editor.view.composing).toBe(true);
     expect(editor.view.dom.querySelector('.composer-list-block-indent')).not.toBeNull();
@@ -426,14 +412,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     );
   });
 
-  /**
-   * User report (2026-11-17 video): typing a Chinese comment under a `> ` quote
-   * made the quote jump left on every IME composition, because compositionstart
-   * removed every list wrapper in the document. Only the composing row may lose
-   * its wrapper (#626 Microsoft Pinyin freeze); other rows keep their position.
-   * Minimal failure: `> 引用一` / `评论` / `> 引用二` in one paragraph, compose
-   * on the comment row. Unit tier: real editor, synthetic composition events.
-   */
   it.each([
     { name: 'a plain comment row', composeAfter: '评论', kept: ['> 引用一', '> 引用二'] },
     { name: 'a quote row', composeAfter: '> 引用二', kept: ['> 引用一'] },
@@ -459,15 +437,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     );
   });
 
-  /**
-   * CSS contract (#11117 review): `.composer-list-quote` removes the list's 1em
-   * base indent from a quote row, `.composer-list-quote-container` does the
-   * same for a quote-only paragraph fallback. A layout branch without the hook
-   * makes the quote jump 1em mid-typing — on the 12th letter of
-   * `> abcdefghijkl`, or when a mention chip enters the quote. jsdom has no
-   * layout, so the hook on the element that renders `>` is the observable
-   * contract; ui:check `companion-composer/quote-comment` measures geometry.
-   */
   it.each([
     {
       name: 'a long letter run',
@@ -956,8 +925,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     expect(container?.querySelector('[data-test-atom]')).not.toBeNull();
     expect(container?.querySelector('.composer-list-fallback-prefix')?.textContent).toBe('- ');
     expect(container?.querySelectorAll('.composer-list-line-indent')).toHaveLength(0);
-    // The fallback does not suppress CjkPunctDecoration, so body punctuation
-    // still receives an explicit font span instead of being silently skipped.
     expect(container?.querySelectorAll('span[style*="font-family"]')).not.toHaveLength(0);
   });
 
@@ -1156,10 +1123,8 @@ describe('ComposerListIndentDecoration in a real editor', () => {
   it('appears the moment the prefix becomes complete, and disappears when broken', () => {
     const ed = makeEditor(['1.']);
     expect(indentSpans(ed)).toHaveLength(0);
-    // 打出空格,前缀完整 → 缩进立即出现
     ed.commands.insertContentAt(ed.state.doc.content.size - 1, ' ');
     expect(ed.view.dom.querySelector('.composer-list-block-indent')?.textContent).toBe('1. ');
-    // 删掉空格 → 缩进消失
     ed.commands.deleteRange({
       from: ed.state.doc.content.size - 2,
       to: ed.state.doc.content.size - 1,

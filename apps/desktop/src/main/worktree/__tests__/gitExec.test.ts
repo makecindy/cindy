@@ -1,11 +1,3 @@
-/**
- * gitExec 超时收口单测 —— child_process 与 proc-util 全 mock(不 spawn 真进程)。
- * 覆盖:Windows 超时走 killProcessTree(taskkill /T /F)且树杀收尾后 Promise 稳定
- * 收口(即使 git 回调因后代进程占住 stdio 永不到来)、POSIX 整组 SIGTERM 后按
- * **进程组清空**判定收口(直接 git 进程 exit ≠ 组清空,幸存后代在场时不得提前
- * 收口)+ 宽限期整组 SIGKILL 兜底、正常完成清理定时器、超时后迟到回调不覆盖结果。
- */
-
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { OperationBudget } from '../../utils/operationBudget';
@@ -61,19 +53,14 @@ interface FakeGit {
   child: FakeChild;
   gitOpts: { detached?: boolean } | undefined;
   gitCb: ExecCb | undefined;
-  /** powershell 进程表应答:null = 查询失败(降级路径),数组 = Win32_Process 行。 */
   psTable: Array<{ ProcessId: number; ParentProcessId: number; CreationDate: string }> | null;
-  /** ≥1 时:从第 N 次 powershell 调用起,应答延迟该毫秒数(模拟 WMI 卡顿)。 */
   psDelayFromCall: number;
   psDelayMs: number;
   psCalls: number;
-  /** 每次 powershell 调用收到的 execFile timeout 值。 */
   psTimeouts: number[];
-  /** true = 查询永不应答,只在自身 execFile timeout 到点报错(模拟 WMI 挂死)。 */
   psHangUntilTimeout: boolean;
 }
 
-/** git 调用返回假 child 并捕获回调与 spawn 选项;powershell 调用按 psTable 应答。 */
 function installExecFileMock(): FakeGit {
   const child = new EventEmitter() as FakeChild;
   child.pid = 4242;
@@ -99,7 +86,6 @@ function installExecFileMock(): FakeGit {
         state.psCalls += 1;
         state.psTimeouts.push(opts?.timeout ?? -1);
         if (state.psHangUntilTimeout) {
-          // 模拟 WMI 挂死:只有 execFile 自身的 timeout 到点才以错误收口
           setTimeout(() => cb!(new Error('powershell query timed out'), '', ''), opts?.timeout ?? 3_000);
           return new EventEmitter();
         }
@@ -123,10 +109,6 @@ function installExecFileMock(): FakeGit {
   return state;
 }
 
-/**
- * 模拟 POSIX 进程组:kill(-pid, 0) 探测按 group.alive 应答(空组抛 ESRCH),
- * 其余信号记录后吞掉。返回可变的 group 状态与信号记录。
- */
 function installProcessKillMock() {
   const group = { alive: true, signals: [] as (string | number)[] };
   const spy = vi.spyOn(process, 'kill').mockImplementation(((
@@ -148,7 +130,6 @@ function installProcessKillMock() {
   return { group, spy };
 }
 
-/** 探针:promise 是否已 settle(拒绝被吞掉,只记录状态)。 */
 function probe(p: Promise<unknown>) {
   const s = { settled: false };
   p.then(
@@ -170,7 +151,6 @@ async function flushMicrotasks() {
 beforeEach(() => {
   vi.useFakeTimers();
   mocks.execFile.mockReset();
-  // Drive the same lifecycle fixtures through spawn's actual stream/close API.
   mocks.spawn.mockReset().mockImplementation((file, args, opts) => {
     const child = mocks.execFile(file, args, opts, (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => {
       if (stdout) child.stdout.emit('data', Buffer.from(stdout));
@@ -188,8 +168,6 @@ beforeEach(() => {
   mocks.logger.info.mockReset();
   mocks.logger.warn.mockReset();
   mocks.logger.error.mockReset();
-  // 默认按「持锁成功」直通, 让 dubious-ownership 的 read+add 序列可逐步驱动;
-  // 需要验证锁被使用时单独断言 mock 调用即可。
   mocks.withCrossProcessLock.mockImplementation(
     (_lockPath: string, _opts: unknown, task: (status: unknown) => Promise<unknown>) =>
       task({ held: true }),
@@ -203,8 +181,6 @@ afterEach(() => {
 });
 
 describe('gitExec timeoutMs', () => {
-  // #7351 CI: execFile silently discarded detached. Exercise spawn's actual
-  // boundary and byte streams; the old mock only checked the ignored option.
   it.each([0, 128])('uses a detached POSIX spawn and preserves UTF-8 output for exit %s', async (code) => {
     setPlatform('linux');
     const state = installExecFileMock();
@@ -237,8 +213,6 @@ describe('gitExec timeoutMs', () => {
     });
   });
 
-  // A ~1M-file repository prints 100+ MB from `ls-files --stage`; recycling such worktrees always
-  // failed at the default ceiling. Minimal input: one byte over 16 MiB with the listing ceiling.
   it('accepts index-sized listing output up to the caller-provided ceiling', async () => {
     setPlatform('linux');
     const state = installExecFileMock();
@@ -249,8 +223,6 @@ describe('gitExec timeoutMs', () => {
     expect(stdout.length).toBe(16 * 1024 * 1024 + 1);
   });
 
-  // #7259: unit tier. Explicit abort must kill the tree, not only drop its
-  // promise; a blocked child is the minimal reproduction. No wall-clock waits.
   it.each(['win32', 'linux'] as const)('abort terminates the %s tree before settling', async (platform) => {
     setPlatform(platform);
     const state = installExecFileMock();
@@ -315,8 +287,6 @@ describe('gitExec timeoutMs', () => {
     await enqueueGitRepoWrite('/independent-snapshot', write);
     expect(write).toHaveBeenCalledOnce();
   });
-  // Regression: manual fetch used to die at 30s even while downloading. Existing
-  // tests only cover absolute deadlines. Unit tier: real gitExec, fake child/time.
   it('keeps advancing Git progress alive beyond the idle budget, but repeated progress still times out', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
@@ -411,7 +381,6 @@ describe('gitExec timeoutMs', () => {
     await flushMicrotasks();
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
 
-    // execFile 回调只证明继承的 stdio 已放手；树杀尚未确认前不得向调用方返回。
     state.gitCb!(new Error('killed'), '', '');
     await flushMicrotasks();
     expect(status.settled).toBe(false);
@@ -425,10 +394,9 @@ describe('gitExec timeoutMs', () => {
   it('Windows 超时 → 快照确认 git 树幸存者(含 git.exe 已退但后代仍活)全部消失才收口', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    // git.exe(4242)已退出不在表里,但它的后代 credential helper(5001)仍存活
     state.psTable = [
       { ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' },
-      { ProcessId: 9999, ParentProcessId: 1, CreationDate: '/Date(2)/' }, // 无关进程
+      { ProcessId: 9999, ParentProcessId: 1, CreationDate: '/Date(2)/' },
     ];
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
@@ -445,16 +413,13 @@ describe('gitExec timeoutMs', () => {
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
-    // 后代 5001 仍在进程表 → 不收口;stdio 放手也不当作证明
     state.gitCb!(new Error('killed'), '', '');
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 后代退出(从进程表消失)→ 下一轮轮询确认后收口
     state.psTable = [{ ProcessId: 9999, ParentProcessId: 1, CreationDate: '/Date(2)/' }];
     await vi.advanceTimersByTimeAsync(250);
     await expectation;
-    // Windows 不开 detached(语义是脱离控制台,树杀走 taskkill /T)
     expect(state.gitOpts?.detached).toBe(false);
   });
 
@@ -475,12 +440,10 @@ describe('gitExec timeoutMs', () => {
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 5001 在两轮之间 fork 出 5002 后自己退出:初始快照键全部消失,但树未退净
     state.psTable = [{ ProcessId: 5002, ParentProcessId: 5001, CreationDate: '/Date(9)/' }];
     await vi.advanceTimersByTimeAsync(250);
     expect(s.settled).toBe(false);
 
-    // 新后代也退出且 stdio 放手 → 血缘清空 + 句柄释放双信号,下一轮确认后收口
     state.gitCb!(new Error('killed'), '', '');
     state.psTable = [];
     await vi.advanceTimersByTimeAsync(250);
@@ -491,7 +454,6 @@ describe('gitExec timeoutMs', () => {
     setPlatform('win32');
     const state = installExecFileMock();
     state.psTable = [{ ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' }];
-    // 从第 2 次查询(首轮轮询)起模拟 WMI 卡顿 600ms(> 250ms 轮询间隔)
     state.psDelayFromCall = 2;
     state.psDelayMs = 600;
     mocks.killProcessTree.mockImplementation(
@@ -502,10 +464,8 @@ describe('gitExec timeoutMs', () => {
     probe(p);
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    expect(state.psCalls).toBe(2); // 杀前血缘快照 + 树杀收尾后的首轮查询(在途,延迟应答)
+    expect(state.psCalls).toBe(2);
 
-    // 首轮轮询 t≈+600 才完成,+850 启动第二轮(其应答 +1450);若是 setInterval
-    // 会在 250/500/750/1000 不断叠加新查询
     await vi.advanceTimersByTimeAsync(1_000);
     expect(state.psCalls).toBe(3);
   });
@@ -525,7 +485,6 @@ describe('gitExec timeoutMs', () => {
     });
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    // trackedKeys 为空不等于树已退净:血缘不可见的孤儿可能仍持有继承句柄
     expect(s.settled).toBe(false);
 
     state.gitCb!(new Error('killed'), '', '');
@@ -535,8 +494,6 @@ describe('gitExec timeoutMs', () => {
   it('Windows 中间父在快照前已亡 → 其孤儿后代血缘不可见,靠 stdio 信号封堵不误判', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    // 快照时 git.exe(4242)还在,但 credential helper(5002)的父 4700 已退出:
-    // 5002 的 ppid 链断裂,血缘追踪不到它
     state.psTable = [
       { ProcessId: 4242, ParentProcessId: 100, CreationDate: '/Date(0)/' },
       { ProcessId: 5002, ParentProcessId: 4700, CreationDate: '/Date(3)/' },
@@ -552,13 +509,10 @@ describe('gitExec timeoutMs', () => {
     });
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    // 树杀后 git.exe 消失,血缘集清空——但 5002(孤儿)仍在且持有继承的 stdio:
-    // 不得判 terminated
     state.psTable = [{ ProcessId: 5002, ParentProcessId: 4700, CreationDate: '/Date(3)/' }];
     await vi.advanceTimersByTimeAsync(250);
     expect(s.settled).toBe(false);
 
-    // 孤儿退出并放开 stdio → 双信号满足,收口
     state.gitCb!(new Error('killed'), '', '');
     await expectation;
   });
@@ -566,7 +520,7 @@ describe('gitExec timeoutMs', () => {
   it('Windows 进程表不可用 → 降级 stdio 放手信号收口', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    state.psTable = null; // PowerShell 查询失败
+    state.psTable = null;
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -606,7 +560,7 @@ describe('gitExec timeoutMs', () => {
   it('Windows 血缘快照挂死 → 独立短预算(1s)失效后树杀仍在总看门狗到期前启动', async () => {
     setPlatform('win32');
     const state = installExecFileMock();
-    state.psHangUntilTimeout = true; // WMI 挂死:快照只能靠自身 timeout 结束
+    state.psHangUntilTimeout = true;
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -618,15 +572,12 @@ describe('gitExec timeoutMs', () => {
     });
     vi.advanceTimersByTime(1000);
     await flushMicrotasks();
-    // 快照使用独立短预算,不与总看门狗(3s)同预算
     expect(state.psTimeouts[0]).toBe(1_000);
     expect(mocks.killProcessTree).not.toHaveBeenCalled();
 
-    // 快照 1s 到点失败 → 树杀立刻启动,距总看门狗(+3s)还有 2s 余量
     await vi.advanceTimersByTimeAsync(1_000);
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
 
-    // 进程表不可用 → 降级 stdio 等待;放手后按 cleanup unconfirmed 收口
     state.gitCb!(new Error('killed'), '', '');
     await expectation;
   });
@@ -636,7 +587,6 @@ describe('gitExec timeoutMs', () => {
     const state = installExecFileMock();
     state.psTable = [{ ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' }];
     mocks.killProcessTree.mockImplementation(() => {
-      /* 收尾回调永不触发:看门狗必须先于树杀武装,否则 Promise 永悬 */
     });
 
     const p = gitExec(['fetch'], '/repo', { timeoutMs: 1000 });
@@ -660,19 +610,16 @@ describe('gitExec timeoutMs', () => {
     const s = probe(p);
     const expectation = expect(p).rejects.toBeInstanceOf(GitExecError);
 
-    // 直接 git 进程已退出(exit ≠ 组清空),组里的 git-remote-http 仍存活
     state.child.exitCode = 0;
     vi.advanceTimersByTime(500);
     await flushMicrotasks();
     expect(state.gitOpts?.detached).toBe(true);
     expect(group.signals).toContain('SIGTERM');
-    // 组未清空 → 不许收口,后续 rev-parse/createWorktree 不得与幸存后代并发
     expect(s.settled).toBe(false);
-    vi.advanceTimersByTime(300); // 几个轮询周期后依旧存活 → 仍不收口
+    vi.advanceTimersByTime(300);
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 后代终于退出,组清空 → 下一个轮询周期收口
     group.alive = false;
     vi.advanceTimersByTime(100);
     await expectation;
@@ -682,7 +629,7 @@ describe('gitExec timeoutMs', () => {
   it('POSIX 宽限期到点整组 SIGKILL → 硬杀后组仍在(将死进程)不立即收口,组消失才收口', async () => {
     setPlatform('linux');
     const state = installExecFileMock();
-    const { group } = installProcessKillMock(); // group.alive 始终 true
+    const { group } = installProcessKillMock();
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -695,13 +642,11 @@ describe('gitExec timeoutMs', () => {
     await flushMicrotasks();
     expect(s.settled).toBe(false);
 
-    // 宽限期到点 → 整组硬杀;SIGKILL 发送成功 ≠ 组已消失,仍不许收口
     vi.advanceTimersByTime(1_500);
     await flushMicrotasks();
     expect(mocks.killProcessTree).toHaveBeenCalledWith(4242, state.child, expect.any(Function));
     expect(s.settled).toBe(false);
 
-    // 将死进程被内核回收、组消失 → 轮询确认后收口
     group.alive = false;
     vi.advanceTimersByTime(100);
     await expectation;
@@ -710,7 +655,7 @@ describe('gitExec timeoutMs', () => {
   it('POSIX 硬杀后组始终不消失(不可杀进程)→ 入口看门狗按 cleanup unconfirmed 收口,不永悬', async () => {
     setPlatform('linux');
     installExecFileMock();
-    installProcessKillMock(); // group.alive 始终 true
+    installProcessKillMock();
     mocks.killProcessTree.mockImplementation(
       (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
     );
@@ -770,8 +715,6 @@ describe('gitExec timeoutMs', () => {
 
     vi.advanceTimersByTime(500);
     await flushMicrotasks();
-    // leader 退出、stdio 关闭 → execFile 回调到了,但 credential helper 还活着:
-    // 回调不得抢先 settle,否则调用方与幸存后代并发争锁
     state.gitCb!(new Error('killed'), '', '');
     await flushMicrotasks();
     expect(s.settled).toBe(false);
@@ -795,7 +738,6 @@ describe('gitExec timeoutMs', () => {
     vi.advanceTimersByTime(100);
     await expectation;
 
-    // 后代进程终于释放 stdio,回调姗姗来迟——结果必须仍是超时错误,且不抛未处理异常
     expect(() => state.gitCb!(null, 'late-output', '')).not.toThrow();
   });
 
@@ -811,10 +753,6 @@ describe('gitExec timeoutMs', () => {
 });
 
 describe('gitExec dubious-ownership safe.directory', () => {
-  /**
-   * 只按调用顺序捕获每次 git execFile 的 args 与回调(不 spawn 真进程),
-   * 供 dubious-ownership 的「幂等 add + 重试一次」路径逐步驱动。
-   */
   function installSequenceMock() {
     const calls: string[][] = [];
     const cbs: ExecCb[] = [];
@@ -833,9 +771,6 @@ describe('gitExec dubious-ownership safe.directory', () => {
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
   }
 
-  // PR #6544: caller deadlines must include ownership repair, not restart for
-  // config/read/add/retry. Existing timeoutMs tests cover only individual steps.
-  // Production entry gitExec, unit tier: virtual 4999ms realpath + slow repair.
   it.each(['read', 'add', 'retry'])('shares the absolute deadline through ownership %s', async (stage) => {
     setPlatform('linux');
     const { calls, cbs } = installSequenceMock();
@@ -971,20 +906,16 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[0](new Error('boom'), '', "fatal: detected dubious ownership in repository at '/repo'");
     await flushDeep();
 
-    // read+add 必须包在跨进程锁里, 保证并发实例下仍是原子的
     expect(mocks.withCrossProcessLock).toHaveBeenCalledTimes(1);
 
-    // 读取现有 safe.directory → 未配置(exit 1)按空处理
     expect(calls[1]).toEqual(['config', '--global', '--get-all', 'safe.directory']);
     cbs[1](Object.assign(new Error('exit 1'), { code: 1 }), '', '');
     await flushDeep();
 
-    // 尚不存在 → 幂等 add 一次
     expect(calls[2]).toEqual(['config', '--global', '--add', 'safe.directory', '/repo']);
     cbs[2](null, '', '');
     await flushDeep();
 
-    // 重试原命令
     expect(calls[3]).toEqual(['status']);
     cbs[3](null, 'ok', '');
     await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
@@ -1001,7 +932,6 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[1](null, '/repo\n', '');
     await flushDeep();
 
-    // 已存在 → 跳过 --add, 直接重试
     expect(calls[2]).toEqual(['status']);
     cbs[2](null, 'ok', '');
     await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
@@ -1016,13 +946,11 @@ describe('gitExec dubious-ownership safe.directory', () => {
     await flushDeep();
 
     expect(calls[1]).toEqual(['config', '--global', '--get-all', 'safe.directory']);
-    // 读取错误(exit 3 = 配置文件损坏/锁冲突)不得被当成「未配置」,后续 --add 不得发生
     const readErr = Object.assign(new Error('bad config'), { code: 3 });
     cbs[1](readErr, '', 'error: could not lock config file');
     await flushDeep();
 
     expect(calls.some((a) => a.includes('--add'))).toBe(false);
-    // 原 dubious-ownership 错误上抛(不再重试)
     await expect(p).rejects.toMatchObject({
       stderr: expect.stringContaining('dubious ownership'),
     });
@@ -1038,7 +966,6 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[0](new Error('boom'), '', "fatal: detected dubious ownership in repository at '/repo'");
     await flushDeep();
 
-    // 锁未拿到 → 不得执行任何 config 读写, 原 dubious-ownership 错误上抛
     expect(calls).toEqual([['status']]);
     await expect(p).rejects.toMatchObject({
       stderr: expect.stringContaining('dubious ownership'),
@@ -1081,21 +1008,18 @@ describe('lowPriority OS process scheduling', () => {
       setPlatform(platform);
       const prioritySpy = vi.spyOn(os, 'setPriority').mockImplementation(() => {});
       try {
-        // Default call does not touch process priority.
         const normal = installExecFileMock();
         const pNormal = gitExec(['status'], '/repo');
         normal.gitCb!(null, '', '');
         await pNormal;
         expect(prioritySpy).not.toHaveBeenCalled();
 
-        // Explicit lowPriority: true sets PRIORITY_BELOW_NORMAL.
         const explicit = installExecFileMock();
         const pExplicit = gitExec(['status'], '/repo', { lowPriority: true });
         expect(prioritySpy).toHaveBeenCalledWith(4242, os.constants.priority.PRIORITY_BELOW_NORMAL);
         explicit.gitCb!(null, '', '');
         await pExplicit;
 
-        // AsyncLocalStorage scope applies automatically; lowPriority: false opts out.
         prioritySpy.mockClear();
         await runWithLowPriorityGit(async () => {
           const scoped = installExecFileMock();
@@ -1135,9 +1059,6 @@ describe('lowPriority OS process scheduling', () => {
   });
 });
 
-// Unit tier: verify spawnEnoentDiagnosticLevel quiets expected missing-git ENOENT
-// only when requested by read-only probes, never masking write-path ENOENT or
-// non-ENOENT execution anomalies (EACCES, timeout), and verify gitAvailableEpoch.
 describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
   it.each([
     { level: undefined, expectWarn: true, expectInfo: false },

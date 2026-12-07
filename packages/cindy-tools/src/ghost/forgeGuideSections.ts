@@ -1,14 +1,3 @@
-/**
- * ghost_forge_guide 的分章投递。
- *
- * 手册整本 ~120KB,必超单次 MCP 工具结果上限(见 #890),因此:
- * 无参调用返回目录，传 section(章号或标题关键词)读取正文。
- * 目录包含 `## ` 章节和正式编号的小节，父章仍可一次读取。
- *
- * 纯函数,不依赖 deps;对"没有任何 ## 标题"的退化输入按整本原样返回,
- * 保持旧行为(短手册无需分章)。
- */
-
 export interface ForgeGuideSectionHit {
   ok: true;
   text: string;
@@ -16,7 +5,6 @@ export interface ForgeGuideSectionHit {
 
 export interface ForgeGuideSectionMiss {
   ok: false;
-  /** ambiguous=true 时是歧义候选,否则是全部可用章节标题 */
   candidates: string[];
   ambiguous: boolean;
 }
@@ -41,8 +29,6 @@ function readHeadings(lines: string[]): GuideHeading[] {
     const level = hashes.length;
     const number = title.match(/^(\d+(?:\.\d+)*[a-z]?)\.?(?:\s|$)/i)?.[1]?.toLowerCase();
     if (level === 2) chapterNumber = number;
-    // Only child numbers of the current chapter are global references. Examples
-    // such as "1. 先选界面" are local steps and only set the subsection boundary.
     const addressable = level === 2
       || (chapterNumber !== undefined && number?.startsWith(`${chapterNumber}.`) === true);
     headings.push({ line: index, level, title, number, addressable });
@@ -50,7 +36,6 @@ function readHeadings(lines: string[]): GuideHeading[] {
   return headings;
 }
 
-/** 目录:开场白 + 可查标题 + 取章提示。没有 ## 标题时整本原样返回。 */
 export function buildForgeGuideToc(guide: string): string {
   const lines = guide.split("\n");
   const sections = readHeadings(lines).filter((heading) => heading.addressable);
@@ -66,13 +51,6 @@ export function buildForgeGuideToc(guide: string): string {
   ].join("\n");
 }
 
-/**
- * 取命中标题到下一个同级或更高层级标题之前的正文。
- * 章号只按完整编号匹配(允许末尾多一个点)。关键词优先沿用原有的章标题匹配，
- * 章标题未命中时再查小节，避免开放小节后让旧查询产生歧义。
- * 关键词命中多章返回歧义候选;零命中返回全部章节标题。
- * 没有任何 `## ` 标题的退化手册无章可取,任何 query 都整本原样返回。
- */
 export function extractForgeGuideSection(
   guide: string,
   query: string,

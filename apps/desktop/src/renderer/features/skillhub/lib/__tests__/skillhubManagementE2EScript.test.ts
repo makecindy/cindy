@@ -36,7 +36,6 @@ describe('skillhub management E2E script contract', () => {
     expect(source).toContain('action-delete-result');
     expect(source).toContain('action-delist-result');
     expect(source).toContain('action-reclaim-result');
-    // 新交互:点卡片本体进详情浮窗;上下架/收回并入管理可见性弹窗
     expect(source).toContain('clickCardTitle');
     expect(source).toContain('waitForPanel');
     expect(source).toContain('manage-visibility-dialog');

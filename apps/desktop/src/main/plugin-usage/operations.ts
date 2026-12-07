@@ -35,7 +35,6 @@ export interface PluginEnabledDayMarks {
 
 type RequestContext = [target: PluginUsageReportTarget, signal: AbortSignal, guard: () => void];
 
-/** Short-lived, owner-bound facts. Retries never reread the live install or change its event. */
 export class PluginUsageOperations {
   private readonly pending = new Map<string, QueuedEvent>();
   private readonly pendingEnabled = new Set<string>();
@@ -83,7 +82,6 @@ export class PluginUsageOperations {
       this.enabledSample.revision !== this.enabledSampleRevision;
   }
 
-  /** Only the trusted foreground-input listener calls this. */
   observeForegroundInput(readEnabled: (current: () => boolean) => Promise<EnabledPluginUsageSample>): boolean {
     const admission = this.admit();
     if (admission === null) return false;
@@ -142,7 +140,7 @@ export class PluginUsageOperations {
     this.acknowledgedEnabled.clear();
     try {
       for (const key of this.deps.dayMarks?.read(day) ?? []) this.acknowledgedEnabled.add(key);
-    } catch { /* A missing mark can only cause another server-deduplicated report. */ }
+    } catch { }
   }
 
   private expire(now: number): void {
@@ -206,7 +204,6 @@ export class PluginUsageOperations {
           return;
         }
       }
-      // A capability probe can cross UTC expiration. Never ship expired facts.
       this.expire(this.deps.now());
       const live = rows.filter(row => this.pending.has(row.event.eventId));
       if (!live.length) return;

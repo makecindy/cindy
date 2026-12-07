@@ -5,12 +5,10 @@ import { parseProviderShareInsights } from '../../shared/providerShareInsights.j
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput } from './snapshot.js';
 
-/** Shares have no disclosed account identity: never deduplicate them by similar percentages. */
 export function sharedSubscription(share: ProviderShareReceived, raw: unknown, nowMs: number): MenubarSubscriptionInput | null {
   const view = parseProviderShareInsights(raw);
   if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) return null;
   const isAntigravity = isAntigravityProviderId(share.providerId, share.providerLabel);
-  // Pick one whole readable account, rather than adding percentages or mixing windows.
   const candidates = view.quota.accounts.flatMap(account => {
     if (account.state !== 'ready' || account.balance) return [];
     const liveWeeks = account.windows.filter(
@@ -58,7 +56,6 @@ export interface SharedQuotaDeps {
   read(shareId: string): Promise<unknown>;
   subscribe(changed: () => void): () => void;
   publish(sources: MenubarSubscriptionInput[]): void;
-  /** Delay before the next read; the quota overview reads more often while a panel is on screen. */
   pollMs(): number;
 }
 
@@ -68,10 +65,6 @@ interface SharedQuotaReading {
   raw: unknown;
 }
 
-/**
- * Authorized reads of received shares' quotas, held by the quota overview while it collects.
- * Closing, revocation or an owner change clears immediately and rejects every late response.
- */
 export class SharedQuotaReader {
   private revision = 0;
   private open = false;
@@ -105,8 +98,6 @@ export class SharedQuotaReader {
     const next = this.currentIdentity();
     if (next === this.identity) return;
     if (this.currentDirectoryIdentity() !== this.directoryIdentity) { this.refresh(); return; }
-    // An access refusal can be emitted synchronously by read(). Remove only invalidated
-    // shares; keep sibling reads and the bounded poll schedule rather than recursively read.
     this.identity = next;
     this.readings = this.readings.filter(reading => this.isCurrentReading(reading));
     this.publishReadings();
@@ -159,18 +150,14 @@ export class SharedQuotaReader {
       return;
     }
     const identity = this.currentIdentity();
-    // A refresh reuses the current authorized batch rather than stacking uncancellable RPCs.
     if (identity === this.identity && this.inFlightRevision === this.revision) return;
     this.invalidateRead();
-    // Keep the detail source mounted during a same-identity manual refresh. A scope or
-    // relationship change must still remove the old reading before its replacement arrives.
     if (identity !== this.identity) this.clearReadings();
     this.identity = identity;
     this.directoryIdentity = this.currentDirectoryIdentity();
     this.startRead(this.revision);
   }
 
-  /** A panel opened or closed: the poll already waiting follows the new cadence from now. */
   repace(): void {
     if (!this.timer) return;
     clearTimeout(this.timer);
@@ -181,7 +168,6 @@ export class SharedQuotaReader {
     }, this.deps.pollMs());
   }
 
-  /** True when active online received shares have not been read within `maxAgeMs`. */
   isStale(maxAgeMs: number): boolean {
     if (!this.open || maxAgeMs <= 0) return false;
     const hasTargets = this.deps.shares().some((share) => share.status === 'active' && share.hostOnline && share.hostCapable);
@@ -189,7 +175,6 @@ export class SharedQuotaReader {
     return this.lastReadAtMs === null || Date.now() - this.lastReadAtMs >= maxAgeMs;
   }
 
-  /** Resolves when the batch now being read has been published; at once when none is. */
   settled(): Promise<void> {
     return this.pending ?? Promise.resolve();
   }
@@ -197,7 +182,6 @@ export class SharedQuotaReader {
   private startRead(revision: number): void {
     this.inFlightRevision = revision;
     const run: Promise<void> = this.read(revision).catch(() => {}).finally(() => {
-      // A late previous lease must not release a newer lease's single flight.
       if (this.inFlightRevision === revision) this.inFlightRevision = null;
       if (this.pending === run) this.pending = null;
     });
@@ -210,7 +194,6 @@ export class SharedQuotaReader {
     if (!current()) return;
     const targets = this.deps.shares().filter(share => share.status === 'active' && share.hostOnline && share.hostCapable);
     const results: SharedQuotaReading[] = [];
-    // Bound network fanout; one failed share does not hide other suppliers.
     for (let offset = 0; offset < targets.length && current(); offset += 3) {
       await Promise.all(targets.slice(offset, offset + 3).map(async share => {
         const target = { share, accessEpoch: this.deps.accessEpoch(share.shareId) };
@@ -225,7 +208,6 @@ export class SharedQuotaReader {
           }
           results.push(reading);
         } catch {
-          // A confirmed negative result removes this share now, without waiting for siblings.
           if (current() && this.isCurrentReading(target)) this.removeReading(share.shareId);
         }
       }));
@@ -245,8 +227,6 @@ export class SharedQuotaReader {
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
     this.expiryTimer = null;
     if (!this.open) return;
-    // Refusals can change the access epoch before the received DTO changes. Recheck at
-    // publication too, including a fast result held while a sibling request was pending.
     if (this.currentIdentity() !== this.identity) { this.handleChange(); return; }
     const now = Date.now();
     const sources = this.readings.flatMap(reading => {
@@ -255,8 +235,6 @@ export class SharedQuotaReader {
       return source ? [source] : [];
     });
     this.deps.publish(sources.sort((a, b) => a.id.localeCompare(b.id)));
-    // This timer is independent of network polling/manual refresh, so a slow replacement
-    // cannot keep an expired value visible. Reprojection can select a live group fallback.
     const resets = sources.flatMap(source => source.windows.flatMap(window =>
       window.resetsAtMs !== null ? [window.resetsAtMs] : []));
     if (resets.length) this.expiryTimer = setTimeout(() => {

@@ -1,4 +1,3 @@
-//! 打印一条连接的时间线。用法：trace <场景名子串> [窗口] [种子] [MiB]
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use agent_net_core::{Config, Connection};

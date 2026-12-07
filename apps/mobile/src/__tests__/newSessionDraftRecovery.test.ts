@@ -11,8 +11,6 @@ import {
 } from '../session/newSession';
 import { needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 
-// Unit: restore the production form boundary; recovered text, Plan, remote Agent,
-// and plugin engine must be available before the next composer event (mobile-development: creation recovery).
 function fixture() {
   const state = { draft: { ...DEFAULT_NEW_SESSION_DRAFT }, selection: { start: 0, end: 0 }, plan: false, files: [] as RemoteSerializedAttachment[] };
   const bindings = {
@@ -41,7 +39,6 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
   const draft = { ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'Recovered message', model: 'saved-model', permissionMode: 'ask' };
   const files = [newSessionAttachment({ id: 'saved-file' })];
   f.apply(draft, files, { enabled, restorePermissionMode: 'ask' });
-  // Slash/mention/voice actions read these refs before another text-change event.
   const caret = f.firstMessageSelectionRef.current.end;
   const edited = f.firstMessageRef.current.slice(0, caret) + ' appended' + f.firstMessageRef.current.slice(caret);
   expect(edited).toBe('Recovered message appended');
@@ -52,7 +49,6 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
   expect(f.attachmentsRef.current).toBe(files);
   expect(f.state.files).toBe(files);
   expect(f.userTouchedWorkspaceRef.current && f.userTouchedRuntimeRef.current && f.appliedPermissionMemoryRef.current).toBe(true);
-  // A previously captured runtime preference continuation is now stale.
   expect(f.runtimeActionSeqRef.current).not.toBe(10);
 });
 
@@ -76,9 +72,6 @@ it('splits a saved remote Agent back into the remote choice and leaves the draft
   expect(f.setPinnedSourceDeviceId).toHaveBeenLastCalledWith(null);
 });
 
-// 2026-12-01 回归：远程插件引擎(acp-plugin:...)新建失败返回编辑时，此前 restoreNewSessionDraft 只拆出
-// agentDeviceId、把 pluginEngine 留在 draft 里，导致误识别成「远程内置模型」且后续切内置模型后仍发旧 acp。
-// 最小失败输入：applyPluginEnginePick(builtinDraft, remotePluginEngine) 经 restoreNewSessionDraft 恢复。
 it('splits a saved remote or local plugin engine into pluginEngineChoice without poisoning draft or remoteAgentChoice', () => {
   const f = fixture();
   const builtin = {
@@ -112,14 +105,12 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
     permissionMode: 'bypassPermissions',
     recoveryPending: true,
   });
-  // 恢复后若用户切回内置模型(pluginEnginePick = null)，发出参数必须走内置模型，不能残留旧 acp。
   expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(f.state.draft, null))).toMatchObject({
     agentKind: 'codex',
     model: 'gpt-6.2',
     providerId: 'openai',
   });
 
-  // 本机插件引擎恢复不带 deviceId（即便 agentDeviceId 误写为被控电脑自身）；旧版路由把远程位置只写在顶层 agentDeviceId 时也应还原到 pluginEngineChoice。
   const localSaved = applyPluginEnginePick(builtin, {
     providerId: 'acp-plugin:acme:engine',
     model: '',
@@ -160,7 +151,6 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
     recoveryPending: true,
   });
 
-  // 损坏的 pluginEngine 不得退化成远程内置模型，两个状态都清空。
   f.apply({
     ...builtin,
     agentDeviceId: 'mac-studio',
@@ -180,9 +170,6 @@ it('uses the same text recovery without inventing a Plan snapshot for legacy sta
   expect(f.state.plan).toBe(true);
 });
 
-// 依据：自定义路由新建失败返回编辑 / 冷启动快速发送时，草稿须保留自定义路由且不把 modelGroup 漏发给 create-session。
-// 覆盖缺口：restoreNewSessionDraft 此前无条件 setModelGroupChoice(null)，validateNewSessionDraft 也不认 modelGroup。
-// 最小失败输入（unit）：带 modelGroup（且 resolveModelRoute 曾写入 pluginEngine / agentDeviceId）的草稿经恢复与校验。
 it('restores a saved custom model group on draft recovery and validates cold-start drafts without leaking wire fields', () => {
   const f = fixture();
   const coldStartDraft = {
@@ -196,7 +183,6 @@ it('restores a saved custom model group on draft recovery and validates cold-sta
   expect(isNewSessionDraftMissingPayloadOnly({ ...coldStartDraft, firstMessage: '' })).toBe(true);
   expect(buildRemoteCreateSessionOptions(coldStartDraft)).not.toHaveProperty('modelGroup');
 
-  // 离线待补建守卫：带自定义路由的 dialogue 不可绕过 resolveModelRoute 直接补建。
   const pendingRecord = {
     version: 1,
     accountId: 'acc',
@@ -228,7 +214,6 @@ it('restores a saved custom model group on draft recovery and validates cold-sta
     },
   })).toBe(true);
 
-  // 即使创建管线已解析出 pluginEngine / agentDeviceId 后才失败，返回编辑仍恢复用户选中的自定义路由而非中间落点。
   const routedThenFailed = {
     ...coldStartDraft,
     agentDeviceId: 'studio-mac',
@@ -253,7 +238,6 @@ it('restores a saved custom model group on draft recovery and validates cold-sta
     effort: 'high',
   });
 
-  // 非法 src:/auto: id 不应被恢复为自定义路由。
   f.apply({ ...coldStartDraft, modelGroup: { id: 'src:merged:opus', name: 'Expanded' } }, [], undefined, 'mbp-16');
   expect(f.state.draft).not.toHaveProperty('modelGroup');
   expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);

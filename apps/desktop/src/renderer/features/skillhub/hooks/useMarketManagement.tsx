@@ -23,7 +23,6 @@ export interface MarketManagementController {
   isReadOnly: (skill: MarketSkill) => boolean;
 }
 
-/** Shares the SkillHub ownership and mutation behavior between both market surfaces. */
 export function useMarketManagement(options: {
   active: boolean;
   reload: () => void;

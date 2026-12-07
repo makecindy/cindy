@@ -86,7 +86,6 @@ afterEach(() => {
   resetSessionStartingStoreForTests();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   view.mode = 'text';
-  // The section's collapse is remembered; each case starts expanded.
   localStorage.clear();
 });
 
@@ -121,7 +120,6 @@ describe('pinned section remote starting settlement', () => {
       act(() =>
         applyRemoteSessionActivity('device-a', { sessionId: task.id, phase: 'needs-interaction' }),
       );
-      // Answering an existing interaction must keep the new send's prelight.
       act(() => markSessionStarting(task.id));
       expect(getStartingSessionIds().has(task.id)).toBe(true);
       act(() =>
@@ -137,7 +135,6 @@ describe('pinned section remote starting settlement', () => {
           attention: true,
         }),
       );
-      // A new send discards the old terminal mirror and keeps its optimistic lamp.
       act(() => markSessionStarting(task.id));
       expect(getStartingSessionIds().has(task.id)).toBe(true);
       act(() =>
@@ -148,8 +145,6 @@ describe('pinned section remote starting settlement', () => {
   );
 });
 
-// Collapse previously hid notifications together with ordinary pins. Unit: two pins,
-// unread removal and remote waiting arrival must change visible rows without reopening.
 it('keeps unread pins visible and reacts to remote feedback while collapsed', () => {
   const local = session('local');
   const remote = session('remote', 'device-a');
@@ -171,9 +166,6 @@ it('keeps unread pins visible and reacts to remote feedback while collapsed', ()
   expect(screen.getByText('local')).toBeTruthy();
 });
 
-// Unit regression for review #4555472387: a read persisted interruption must
-// remain reachable without notification/activity mirrors. Existing cases only
-// cover those volatile mirrors. One task, direct or project pin, local or remote.
 it.each([
   ['session', null], ['session', 'device-a'],
   ['project', null], ['project', 'device-a'],
@@ -192,13 +184,6 @@ it.each([
   expect(screen.queryByText('interrupted')).toBeNull();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：PinnedSection 在 inboxMode 下对 text / list / card 三种显示模式
-//   均向置顶任务行透传 inboxMode=true 与 hideInboxActions=true；普通模式保持 false。
-// - Bug／规则依据：docs/product-rules/task-inbox.md「收件箱项目图标」（2026-11-26 用户决定）。
-// - 现有覆盖缺口：PinnedSection 既有测试只测远程 running 与折叠保留，未覆盖 inboxMode 透传。
-// - 最小失败输入：1 条置顶任务在 inboxMode=true 下分别以 text / list / card 模式渲染。
-// - tier：unit（与本文件已有 PinnedSection 组件测试共用环境）。
 it.each([
   ['text', 'SessionItem'],
   ['list', 'SessionCard:list'],
@@ -222,14 +207,6 @@ it.each([
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：命令面板打开置顶任务 / 定位置顶项目时，requestProjectFocus 发出的
-//   定位请求让收起的置顶区展开，目标行渲染出来；这次展开不播高度动画，展开写入收起偏好，
-//   用户再收起不会被同一请求弹开。
-// - Bug／规则依据：置顶项目与置顶任务不在主列表里，置顶区收起后定位找不到节点（2026-12 用户反馈）。
-// - 现有覆盖缺口：既有用例只用段头按钮切换置顶区，没有覆盖定位请求。
-// - 最小失败输入：收起的置顶区 + 一条置顶任务的打开请求。
-// - tier：unit（假时钟走完收起动画，与本文件已有 PinnedSection 组件测试共用环境）。
 it('reveals a collapsed pinned section for a locate request', () => {
   vi.useFakeTimers();
   Object.defineProperty(window, 'electronAPI', {

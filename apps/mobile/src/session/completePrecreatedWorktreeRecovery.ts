@@ -4,7 +4,6 @@ import { getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCre
 import { dismissRecoveredPrecreatedSession } from './newSessionCreation';
 import { recoverPendingPrecreatedWorktrees, type PendingPrecreatedWorktree, type PrecreatedWorktreeRecoveryDeps } from './precreatedWorktreeRecovery';
 
-/** Keep the recovery ledger until its matching draft is durably safe to resubmit. */
 export async function completePrecreatedWorktreeRecovery(record: PendingPrecreatedWorktree): Promise<void> {
   await persistCancelledCreationDraft(record);
   dismissRecoveredPrecreatedSession(record);

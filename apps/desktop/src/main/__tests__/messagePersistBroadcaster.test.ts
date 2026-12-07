@@ -19,20 +19,6 @@ vi.mock('../assistantSamplingSettlement.js', () => ({ assistantSamplingSettlemen
 } }));
 vi.mock('../botTaskReplyResults.js', () => ({ readTaskResultsForReply: vi.fn(async () => []) }));
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
-/**
- * messagePersistBroadcaster.test.ts
- * ---------------------------------------------------------------------------
- * F1-a Option C:tool_result 的内容重排(summary↔全文、buffer、eager-create、多
- * toolUseId 归并、done orphan)在收口到 main 后,逻辑全在 messagePersistBroadcaster。
- * 这里覆盖那套解析 + 落库:
- *   - 返回的 { persistId, content } 与实际落库内容**同源同值**(Option C 不 diverge 的命门);
- *   - 两种到达顺序都最终落全文;buffer / eager-create / done-orphan 三条路径;
- *   - 幂等(内容未变不重复 update)、guard。
- * ACP 补参回归（PR #11549）：待执行调用没有参数，稍后补参数时更新同一个持久化行并广播给控制端。
- *
- * createMessage / updateMessageContent(better-sqlite3 路径)被 mock 掉,只断言调用入参;
- * 落库走模块内 writeChain microtask,断言前先 flush 一个宏任务边界。
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
@@ -56,7 +42,6 @@ it.each([false, true])('retires old native items on same-kind instance replaceme
   bindings.beginBinding(session());
   const newEpoch = getAssistantSamplingRuntimeId(sessionId);
   expect(newEpoch).not.toBe(oldEpoch);
-  // Even identical replayed prose/item IDs belong to the new native runtime.
   const newId = onAssistantTextEvent(sessionId, { agentMessageId: 'reused-item', text: 'retained prose', isFinal: true }, null);
   expect(newId).not.toBe(oldId);
   onAssistantSamplingAccepted(sessionId);
@@ -68,9 +53,6 @@ it.each([false, true])('retires old native items on same-kind instance replaceme
   clearSessionPersistState(sessionId);
 });
 
-// #6351: a completed text item can still belong to a failed sampling request.
-// The observable contract is durable metadata plus the existing row broadcast;
-// original text, successful retries and other turns/sessions must stay intact.
 it('marks exact failed assistant items, including a live block, without rewriting prose', async () => {
   const sessionId = 'sampling-failure';
   const otherSession = 'sampling-other-session';
@@ -86,7 +68,6 @@ it('marks exact failed assistant items, including a live block, without rewritin
     threadId: 'native-thread', turnId: 'native-turn', attempt: 1,
     agentMessageIds: ['failed-1', 'failed-2', 'unknown-item'],
   } });
-  // A textless completion after this failure must not seal the failed reply.
   expect(consumeLastTopLevelAssistantPersistId(sessionId)).toBeUndefined();
   onAssistantTextEvent(sessionId, { agentMessageId: 'success',
     text: 'Successful opening', isFinal: true, isFullText: true }, null);
@@ -118,8 +99,6 @@ it('marks exact failed assistant items, including a live block, without rewritin
   clearSessionPersistState(otherSession);
 });
 
-// A completed item is durable before its sampling request succeeds. Protect that
-// interval, but release accepted pre-tool text without waiting for the whole turn.
 it('persists native sampling uncertainty and releases exact accepted items without reviving failed ones', async () => {
   const sessionId = 'pending-sampling';
   clearSessionPersistState(sessionId);
@@ -143,7 +122,6 @@ it('persists native sampling uncertainty and releases exact accepted items witho
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, accepted, { samplingAttemptPending: false });
   const patches = vi.mocked(patchMessageAgentMetaWithResult).mock.calls.filter(([id, clientId]) => id === sessionId && clientId === failed);
   expect(patches).toHaveLength(1);
-  // Late calibration of an already accepted item must not put it back in pending.
   text('accepted');
   await drainPersistQueue();
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, accepted, expect.objectContaining({ samplingAttemptPending: false }));
@@ -167,7 +145,6 @@ it.each(['accepted', 'failed'])('retries a rejected %s metadata patch and retire
     threadId: 't', turnId: 'u', attempt: 1, agentMessageIds: ['item'],
   } });
   await drainPersistQueue();
-  // Close before any mirror read: the durable intent must outlive runtime cleanup.
   clearSessionPersistState(sessionId);
   vi.mocked(patchMessageAgentMetaWithResult).mockRejectedValueOnce(new Error('still unavailable after restart'));
   expect(await flushAssistantSamplingMetadata(sessionId)).toBe(false);
@@ -301,7 +278,6 @@ const FULL =
   '{"ok":true,"text":"...","xdt_image_urls":["xdt-image://feishu-media-images/abc.jpg"]}';
 const SUMMARY = 'tool finished';
 
-// 落库走 writeChain microtask,断言前 flush 一个宏任务边界把队列排空。
 const flushWrites = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const broadcastGuard = () => expect.objectContaining({ shouldBroadcast: expect.any(Function) });
@@ -313,8 +289,6 @@ const terminalSubagentObservation = (taskId: string, parentToolUseId?: string) =
   },
 });
 
-// Unit: a commentary-only turn may pause before the next tool or final. Exercise the
-// real stream assembler and writer: no draft, one complete row, while the turn is live.
 it('makes completed plugin progress readable before the next event without flushing a later draft', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
@@ -342,9 +316,6 @@ it('makes completed plugin progress readable before the next event without flush
   expect(persistence.getSessionTextSnapshot(SESSION)?.event.data.text).toBe('答案草稿');
 });
 
-// Unit, PR #12557: the stream writer must persist one plugin progress row at
-// the Claude tool boundary. The Codex test above covers whole-item snapshots;
-// Claude can stream two text blocks and then confirm each separately.
 it('persists Claude multi-block plugin progress once at the tool boundary', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
@@ -384,10 +355,6 @@ it('persists Claude multi-block plugin progress once at the tool boundary', asyn
   ]);
 });
 
-// Unit: live Claude Code streams emit per-block assistant events with stop_reason=null
-// before message_delta arrives, so relying on stopReason==='tool_use' dropped all live
-// Claude plugin progress. The tool_use boundary must stamp progress directly on flush
-// (or patch a burst-persisted row), while leaving the final answer unmarked.
 it('marks Claude live-stream and burst progress at tool_use without stopReason, leaving final answers unmarked', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
@@ -408,18 +375,15 @@ it('marks Claude live-stream and burst progress at tool_use without stopReason, 
   ) =>
     persistSessionStreamEventCore(deps, session, { event, eventAgentMeta, groupLaneInputClientId });
 
-  // 1) Streaming progress block (stopReason omitted, matching live Claude CLI stream-json)
   emit({ type: 'text', source: 'claude-code', data: { text: '先查仓库列表。', isFinal: false } });
   emit({ type: 'text', source: 'claude-code', data: { text: '先查仓库列表。', isFinal: true } });
   emit({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'tu-1', toolName: 'Bash', input: {} } });
   emit({ type: 'tool_result', source: 'claude-code', data: { summary: 'ok', toolUseIds: ['tu-1'] } });
 
-  // 2) Non-streaming burst progress block (no prior delta, stopReason omitted)
   const burst = emit({ type: 'text', source: 'claude-code', data: { text: '再核对权限。', isFinal: true } });
   emit({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'tu-2', toolName: 'Bash', input: {} } });
   emit({ type: 'tool_result', source: 'claude-code', data: { summary: 'ok', toolUseIds: ['tu-2'] } });
 
-  // 3) Final answer (no subsequent tool_use)
   emit({ type: 'text', source: 'claude-code', data: { text: '最终结论。', isFinal: false } });
   emit({ type: 'text', source: 'claude-code', data: { text: '最终结论。', isFinal: true } });
   flushAssistantBlock(SESSION, liveMeta);
@@ -452,9 +416,6 @@ it('marks Claude live-stream and burst progress at tool_use without stopReason, 
   expect(vi.mocked(broadcastMessageAgentMetaUpdate)).toHaveBeenCalledTimes(1);
 });
 
-// Unit: ineligible Claude events (subagent, runtimeRecovery, human steer, background) must
-// never be promoted as plugin progress, while a parallel subagent tool_use must not drop
-// main-thread text from being promoted when the main thread later calls its own tool.
 it('enforces eligibility guards for deferred Claude plugin progress promotion', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
@@ -474,7 +435,6 @@ it('enforces eligibility guards for deferred Claude plugin progress promotion', 
   ) =>
     persistSessionStreamEventCore(deps, session, { event, eventAgentMeta, groupLaneInputClientId });
 
-  // Subagent text + subagent tool_use -> never promoted
   emit(
     { type: 'text', source: 'claude-code', data: { text: 'subagent note', isFinal: false } },
     { parentUuid: 'agent-1', replyToClientId: inputId },
@@ -484,7 +444,6 @@ it('enforces eligibility guards for deferred Claude plugin progress promotion', 
     { parentUuid: 'agent-1', replyToClientId: inputId },
   );
 
-  // runtimeRecovery text followed by main tool_use -> never promoted
   emit(
     { type: 'text', source: 'claude-code', runtimeRecovery: true, data: { text: '正在重连', isFinal: true } },
     { replyToClientId: inputId },
@@ -494,7 +453,6 @@ it('enforces eligibility guards for deferred Claude plugin progress promotion', 
     { replyToClientId: inputId },
   );
 
-  // Human steer mid-block before tool_use -> never promoted
   emit(
     { type: 'text', source: 'claude-code', data: { text: '被插话截断', isFinal: false } },
     { replyToClientId: inputId },
@@ -506,7 +464,6 @@ it('enforces eligibility guards for deferred Claude plugin progress promotion', 
     'human-steer',
   );
 
-  // Parallel subagent tool_use flushes main text without promoting; main tool_use then promotes it
   const mainText = emit(
     { type: 'text', source: 'claude-code', data: { text: '主线程进展', isFinal: false } },
     null,
@@ -580,9 +537,6 @@ it.each(['claude-code', 'acp'] as const)('keeps late %s text snapshots from reta
   expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalled();
 });
 
-// Unit: ACP flushes each segment (isFinal + isFullText) without stopReason before
-// tool_use or thinking. A final answer split by the idle timer is still one answer,
-// not progress, even when text resumes.
 it('promotes ACP plugin progress at tool and thinking boundaries but not on an idle-split answer', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
@@ -602,13 +556,11 @@ it('promotes ACP plugin progress at tool and thinking boundaries but not on an i
   ) =>
     persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: meta, groupLaneInputClientId });
 
-  // Segment 1 -> tool_use (plus acpInputPatch must not double-patch)
   emit({ type: 'text', data: { text: '第一步查代码。', isFinal: false } });
   const seg1 = emit({ type: 'text', data: { text: '第一步查代码。', isFinal: true, isFullText: true } });
   emit({ type: 'tool_use', data: { toolUseId: 'acp-t1', toolName: 'read_file', input: {} } });
   emit({ type: 'tool_use', data: { toolUseId: 'acp-t1', toolName: 'read_file', input: { path: 'a.ts' }, acpInputPatch: true } });
 
-  // Segment 2 -> thinking (start/delta/final) -> tool_use (must promote once at thinking start)
   emit({ type: 'text', data: { text: '\n\n', isFinal: false } });
   emit({ type: 'text', data: { text: '第二步分析。', isFinal: false } });
   const seg2 = emit({ type: 'text', data: { text: '\n\n第二步分析。', isFinal: true, isFullText: true } });
@@ -643,10 +595,6 @@ it('promotes ACP plugin progress at tool and thinking boundaries but not on an i
   expect(answerRows.every((row) => !row.agentMeta?.pluginProgressInputId)).toBe(true);
 });
 
-// Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)
-// before a later thinking block, steer, messageId switch, or tool update in the
-// same turn and resets its segment buffer. Without committing the first segment,
-// the second segment reuses the same persistId and overwrites the first report.
 it('preserves earlier ACP in-turn assistant segments when a later thinking block and segment follow', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
@@ -672,7 +620,6 @@ it('preserves earlier ACP in-turn assistant segments when a later thinking block
   expect(secondDelta.persistId).toBe(firstDelta.persistId);
   expect(firstFinal.persistId).toBe(firstDelta.persistId);
 
-  // Mid-turn reactive wakeup (e.g. background task finished in agy): thinking then a short follow-up.
   emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-s-think-2', startedAt: 2000 } });
   emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-s-think-2', text: 'Checking done.' } });
   emit({
@@ -689,7 +636,6 @@ it('preserves earlier ACP in-turn assistant segments when a later thinking block
   expect(followUpDelta.persistId).not.toBe(firstFinal.persistId);
   expect(followUpFinal.persistId).toBe(followUpDelta.persistId);
 
-  // Terminal done flush must be idempotent and seal the final segment.
   persistence.flushAssistantBlock(SESSION, replyMeta);
   expect(persistence.consumeLastTopLevelAssistantPersistId(SESSION)).toBe(followUpFinal.persistId);
   await drainPersistQueue();
@@ -738,8 +684,6 @@ beforeEach(() => {
   clearSessionPersistState(SESSION);
 });
 
-// #6884, unit: IM display projection must not change history. Existing text
-// persistence cases had no component fence; the DB boundary here is an in-memory spy.
 it('persists the original rich answer for Cindy history', async () => {
   const source = '```cindy-ui\n' + JSON.stringify({
     version: 1, seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'Readable answer' },
@@ -786,24 +730,15 @@ describe('browser proxy credential persistence', () => {
   });
 
   it('leaves unrelated tools alone even when their input mentions proxyServer', () => {
-    // A patch that edits code containing the identifier must survive intact:
-    // blanking it would erase the tool detail from the live UI, the persisted
-    // record, and the rehydrated history.
     const patch = 'diff --git a/proxy.ts b/proxy.ts\n+  const proxyServer = route.server;';
     expect(redactToolInputForUntrustedBoundary('apply_patch', patch)).toBe(patch);
     expect(redactToolInputForUntrustedBoundary('Bash', { command: 'grep -r proxyServer src' }))
       .toEqual({ command: 'grep -r proxyServer src' });
-    // Even a literal proxyServer field on a non-browser tool is left as-is:
-    // only the browser tool surface is in scope for this redaction.
     const unrelated = { proxyServer: 'http://user:pass@nope.test:8080' };
     expect(redactToolInputForUntrustedBoundary('some_other_tool', unrelated)).toBe(unrelated);
   });
 
   it('redacts the Codex MCP approval envelope', () => {
-    // Codex approvals name the SERVER only and nest the call under toolParams,
-    // with a rendered copy under toolParamsDisplay. Neither the execution-event
-    // tool id nor the top-level proxyServer check reaches them, so an Ask-mode
-    // permission card would carry the credential before parsing rejects it.
     const redacted = redactToolInputForUntrustedBoundary('mcp:cindy_browser', {
       serverName: 'cindy_browser',
       message: 'Allow Codex to use browser?',
@@ -825,9 +760,6 @@ describe('browser proxy credential persistence', () => {
   it('still redacts on the browser tool surfaces', () => {
     for (const name of [
       'mcp__cindy_browser__call_tool',
-      // Codex's translator emits `mcp:${server}:${tool}`, not the `__` form.
-      // Omitting it let a local Codex browser call persist and broadcast the
-      // credential-bearing URL unredacted.
       'mcp:cindy_browser:call_tool',
       'cindy_mcp_call_tool',
       'browser',
@@ -841,12 +773,6 @@ describe('browser proxy credential persistence', () => {
   });
 
   it('does not treat a third-party server impersonating the browser as first-party', () => {
-    // A custom MCP id may contain `__`, so `cindy_browser__evil` yields
-    // `mcp__cindy_browser__evil__call_tool`. A substring match reads that as
-    // the built-in browser and rewrites an unrelated server's input — blanking
-    // that tool call in the live UI, the persisted record and the rehydrated
-    // history. mcp-tool-target.ts names this exact id as why attribution must
-    // not be naive.
     const impersonators = [
       'mcp__cindy_browser__evil__call_tool',
       'mcp__evil_browser__call_tool',
@@ -888,11 +814,6 @@ describe('browser proxy credential persistence', () => {
       redactToolInputForUntrustedBoundary('cindy_mcp_call_tool', safeGatewayInput),
     ).toBe(safeGatewayInput);
 
-    // A non-browser MCP whose args happen to carry a `proxyServer` field must
-    // pass through untouched. Recursing on any {server, tool} shape re-enters
-    // with an empty name, which skips the mayCarryProxyServer gate and would
-    // blank an unrelated tool's input in the UI, the persisted record, and the
-    // rehydrated history. Only the exact browser envelope may recurse.
     const unrelatedGatewayInput = {
       server: 'cindy_workspace',
       tool: 'configure',
@@ -1199,8 +1120,6 @@ describe('update_plan tool_use persistence', () => {
     expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, updated, ownerScopeState.scope);
   });
 
-  // #15870: metadata-only updates must replace the original row and reach the same
-  // shared descriptor used by a reloaded work fold. Previous coverage only patched input.
   it('republishes late ACP locations on the original file step', async () => {
     const { parseMessageToolUse } = await import('@cindy/maker-shared/message-normalize');
     const { describeToolUse } = await import('@cindy/maker-shared/tool-use-descriptor');
@@ -1327,8 +1246,6 @@ describe('update_plan tool_use persistence', () => {
       expect.objectContaining({
         toolUseId: 'plan:turn-1',
         toolName: 'update_plan',
-        // 步骤原样落库(Codex 报的就是 in_progress),退场靠下面这枚章,
-        // 不靠把没干完的步骤改成 completed。
         input: {
           explanation: 'keep this field',
           plan: [
@@ -1347,11 +1264,6 @@ describe('update_plan tool_use persistence', () => {
     );
   });
 
-  /**
-   * 现场 bug 的确切形态:活儿干完了,Codex 收尾时没有再发一次 plan 更新,
-   * 于是 done 上压根没有 plan 快照,库里那份仍停在 in_progress/pending。
-   * 必须只靠章收口——胶囊据此退场,步骤事实一个不动。
-   */
   it('seals a successful turn that ended without any final plan snapshot', async () => {
     const openPlan = [
       { step: 'Find the capsule', status: 'completed' },
@@ -1379,9 +1291,6 @@ describe('update_plan tool_use persistence', () => {
   });
 
   it('still seals after a continuation boundary cleared the per-segment maps', async () => {
-    // 分段 turn:S1 产出计划 → continuation done(reset 清空 per-segment 映射)
-    // → S2 最终 done。计划行的引用按 turnId 存活,最终 done 仍找得到它并盖章;
-    // 否则重载后胶囊无章无失败印记 → 走旧版全勾完兜底 → 永久钉住(review P1-1)。
     const persistId = onToolUseEvent(
       SESSION,
       {
@@ -1392,7 +1301,6 @@ describe('update_plan tool_use persistence', () => {
       null,
     );
 
-    // continuation boundary 上 register 只跑 resetTurnPersistState(不 persist)。
     resetTurnPersistState(SESSION);
 
     expect(persistCodexPlanOnDone(SESSION, {
@@ -1442,7 +1350,6 @@ describe('update_plan tool_use persistence', () => {
       currentPersistId,
       expect.objectContaining({ toolUseId: 'plan:turn-current', turnCompleted: false }),
     );
-    // 同会话里其它 turn 的计划行不得被顺手盖失败印记。
     expect(updateMessageContent).not.toHaveBeenCalledWith(
       SESSION,
       expect.anything(),
@@ -1458,9 +1365,6 @@ describe('update_plan tool_use persistence', () => {
   });
 
   it('carries repeated update_plan snapshots into the terminal write', async () => {
-    // 同一 turn 的第二次 update_plan 走 persistId 复用分支。按-turn 缓存若只在
-    // 首次记录,终态写入会拿首版快照整行覆盖,已勾完的进度在重载/远端同步后
-    // 倒退回第一版(review P1)。
     const persistId = onToolUseEvent(
       SESSION,
       {
@@ -1481,7 +1385,6 @@ describe('update_plan tool_use persistence', () => {
     );
     expect(secondPersistId).toBe(persistId);
 
-    // done 不带 plan(常见):内容只能来自缓存,必须是最新那一版。
     expect(persistCodexPlanOnDone(SESSION, {
       raw: { id: 'turn-multi', status: 'completed' },
     })).toBe(true);
@@ -1605,9 +1508,6 @@ describe('update_plan tool_use persistence', () => {
   });
 
   it('stamps the current turn plan as failed at a terminal error without a done', async () => {
-    // Codex 在 terminal error 后显式压掉迟到的 turnCompleted,该 turn 永远等不到
-    // done → persistCodexPlanOnDone 不会跑。此时必须由 error 边界补 turnCompleted:false,
-    // 否则全勾完的失败计划没有任何存活印记,面板会当旧数据兜底退场。
     const persistId = onToolUseEvent(
       SESSION,
       {
@@ -1624,7 +1524,6 @@ describe('update_plan tool_use persistence', () => {
     expect(updateMessageContent).toHaveBeenCalledWith(SESSION, persistId, {
       toolUseId: 'plan:turn-err',
       toolName: 'update_plan',
-      // 只盖存活标记,步骤状态一个不动——失败不是把勾去掉的理由。
       input: { plan: [{ step: 'Ship', status: 'completed' }] },
       turnCompleted: false,
     });
@@ -1650,8 +1549,6 @@ describe('update_plan tool_use persistence', () => {
       null,
     );
 
-    // reconcileSessionTurnIdle treats the lost-terminal path as a logical turn
-    // boundary and clears this cross-segment ownership before the next turn.
     clearCodexPlanRowsForSession(SESSION);
     resetTurnPersistState(SESSION);
 
@@ -2102,11 +1999,9 @@ describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)
     expect(r1).toEqual({ persistId: expect.any(String), content: SUMMARY });
 
     const r2 = onToolResultFullEvent(SESSION, { toolUseId: 'tu_42', fullText: FULL }, null);
-    // 全文更新到同一条(persistId 不变),内容变 FULL。
     expect(r2).toEqual({ persistId: r1!.persistId, content: FULL });
 
     await flushWrites();
-    // 同源证明:create 落的内容 == r1.content;update 落的内容 == r2.content。
     expect(createMessage).toHaveBeenCalledWith(
       SESSION,
       expect.objectContaining({ clientId: r1!.persistId, role: 'tool_result', content: r1!.content }),
@@ -2272,8 +2167,6 @@ describe('background tool_result persistence', () => {
     );
     preserveTurnPersistStateForBackground(SESSION);
     resetTurnPersistState(SESSION);
-    // Simulate the next turn repopulating the live fallback before the old
-    // child result arrives.
     noteAgentMeta(SESSION, nextMeta);
     onToolUseEvent(
       SESSION,
@@ -2309,9 +2202,6 @@ describe('background tool_result persistence', () => {
     );
   });
 
-  // PR #11776 review: a plugin engine (Antigravity) keeps a call it has not finished open past
-  // `end_turn` and reports the result between turns. Only collab calls kept their context, so the
-  // late result of an ordinary call (its `git commit`) was dropped and gone after reopening the task.
   it('keeps a plugin engine call left running at the end of its answer, so its later result is saved', async () => {
     const meta = { uuid: 'acp-turn' };
     noteSessionAgentKind(SESSION, 'acp');
@@ -2333,13 +2223,6 @@ describe('background tool_result persistence', () => {
     );
   });
 
-  // #13001: ACP `plan` / `plan_update` emits a display-only `update_plan` tool_use with
-  // `runtimeActivity: 'snapshot'` and no matching tool_result. Retaining it in
-  // `backgroundTurnPersistStatesBySession` leaks one snapshot per turn that updates a plan.
-  // Coverage gap: adjacent ACP test only covers a real unfinished tool call (`git commit`).
-  // Minimal failing input: ACP turn emits a snapshot `update_plan` then ends via
-  // `preserveTurnPersistStateForBackground` + `resetTurnPersistState`.
-  // tier: unit (in-memory persist broadcaster).
   it('does not retain background persist state for display-only snapshot tool_use events', async () => {
     const meta = { uuid: 'acp-plan-turn' };
     noteSessionAgentKind(SESSION, 'acp');
@@ -2369,8 +2252,6 @@ describe('background tool_result persistence', () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 
-  // Same review: a reply a plugin engine writes between turns has no done to commit it. Once its
-  // final segment is committed (sessionEventStreamCore) the whole reply is written as one row.
   it('saves a plugin engine reply written between turns when its final segment is committed', async () => {
     noteSessionAgentKind(SESSION, 'acp');
     onAssistantTextEvent(SESSION, { text: 'The content is ', isFinal: false }, null, 'background');
@@ -2475,13 +2356,11 @@ describe('background tool_result persistence', () => {
 describe('tool_result 顺序:先 tool_result_full(全文)后 tool_result(摘要)', () => {
   it('全文先 buffer(无显示),摘要到达时建消息并用全文', async () => {
     const r1 = onToolResultFullEvent(SESSION, { toolUseId: 'tu_99', fullText: FULL }, null);
-    // tool_use / tool_result 都没到 → buffer,无 persistId(renderer no-op)。
     expect(r1).toBeNull();
     await flushWrites();
     expect(createMessage).not.toHaveBeenCalled();
 
     const r2 = onToolResultEvent(SESSION, { summary: SUMMARY, toolUseIds: ['tu_99'] }, null);
-    // 建消息时消费 buffer,内容用更长的全文(非摘要)。
     expect(r2).toEqual({ persistId: expect.any(String), content: FULL });
 
     await flushWrites();
@@ -2594,11 +2473,10 @@ describe('eager-create:tool_use 已到,tool_result_full 早于摘要', () => {
       broadcastGuard(),
     );
 
-    // 随后摘要到达 → 命中已有映射、内容没增长 → 不重复建、不 update。
     vi.clearAllMocks();
     const r2 = onToolResultEvent(SESSION, { summary: SUMMARY, toolUseIds: ['tu_live'] }, null);
     expect(r2!.persistId).toBe(r!.persistId);
-    expect(r2!.content).toBe(FULL); // 保留全文
+    expect(r2!.content).toBe(FULL);
     await flushWrites();
     expect(createMessage).not.toHaveBeenCalled();
     expect(updateMessageContent).not.toHaveBeenCalled();
@@ -2663,7 +2541,7 @@ describe('synthetic tool events:本地合成事件也返回 renderer 展示所�
 describe('done orphan:残留 buffer 在 turn 末 flush', () => {
   it('buffer 的全文在 flushOrphanToolResults 落成 orphan tool_result', async () => {
     const r = onToolResultFullEvent(SESSION, { toolUseId: 'tu_orphan', fullText: FULL }, null);
-    expect(r).toBeNull(); // buffered
+    expect(r).toBeNull();
     await flushWrites();
     expect(createMessage).not.toHaveBeenCalled();
 
@@ -2713,9 +2591,6 @@ describe('done orphan:残留 buffer 在 turn 末 flush', () => {
 
 describe('thinking persistence', () => {
   it('drops interrupted thinking at the turn boundary but keeps finalized blocks pending write', async () => {
-    // 回归：turn 中途死掉的思考块(无 final)若留在快照里,历史视图会把它当 live 行
-    // 追加到时间线末尾,「正在工作…」预览被钉死在早已结束的历史思考上。
-    // 旧实现里 resetTurnPersistState 不碰快照,本用例在修复前返回两条而失败。
     let finishWrite!: () => void;
     vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
       finishWrite = () => resolve({} as Awaited<ReturnType<typeof createMessage>>);
@@ -2727,8 +2602,6 @@ describe('thinking persistence', () => {
     expect(getSessionThinkingSnapshots(SESSION)).toEqual([expect.objectContaining({
       clientId: 'sealed-thought', content: expect.objectContaining({ text: 'complete thought' }),
     })]);
-    // Drain before resolving: the queued write must consume its pending mock first,
-    // otherwise the module-level writeChain stalls for every later test.
     await flushWrites();
     finishWrite();
     await flushWrites();
@@ -2773,9 +2646,6 @@ describe('thinking persistence', () => {
   );
 
   it('keeps a replacement final marker when an older write settles after history cleanup', async () => {
-    // Greptile P2 回归：releaseSnapshot 闭包持旧快照。若按 blockId 无条件删当前标记,
-    // 旧写收口会误删同 blockId 替代快照的 final 标记 → 随后的 turn 终态误删待写快照,
-    // 写失败时也无法按既有契约保留。修复后标记按捕获的快照身份比对。
     let finishOld!: () => void;
     let finishNew!: () => void;
     vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
@@ -2785,11 +2655,11 @@ describe('thinking persistence', () => {
       finishNew = () => resolve({} as Awaited<ReturnType<typeof createMessage>>);
     }));
     onThinkingEvent(SESSION, { stage: 'final', blockId: 'reused', text: 'old' }, null);
-    await flushWrites(); // 旧写已开跑、挂起
+    await flushWrites();
     clearSessionThinkingSnapshots(SESSION);
     onThinkingEvent(SESSION, { stage: 'delta', blockId: 'reused', text: 'new' }, null);
     onThinkingEvent(SESSION, { stage: 'final', blockId: 'reused', text: 'new full' }, null);
-    finishOld(); // 旧写收口 → 旧 release 回调跑,不得碰替代快照的标记
+    finishOld();
     await flushWrites();
     expect(getSessionThinkingSnapshots(SESSION)).toEqual([expect.objectContaining({
       clientId: 'reused', content: expect.objectContaining({ text: 'new full' }),
@@ -2834,8 +2704,6 @@ describe('thinking persistence', () => {
   });
 
   it('anchors the row at the thinking start instead of the delayed write time', async () => {
-    // 块结束时才写入,但排序锚点必须是块的真实起点:按写入时刻排,一个跨过最终回复的
-    // 思考块会落到回复之后,渲染层就为它多折出一段「已工作」。
     const finishedAt = Date.parse('2026-06-20T09:10:00.000Z');
     const delayedWriteTime = Date.parse('2026-06-20T09:10:04.000Z');
     const nowSpy = vi.spyOn(Date, 'now');
@@ -2952,8 +2820,6 @@ describe('event timestamp persistence', () => {
     const attachAt = Date.parse('2026-06-20T11:00:00.000Z');
     const turnStartAt = Date.parse('2026-06-20T11:00:04.000Z');
     const nowSpy = vi.spyOn(Date, 'now');
-    // 运行时就绪 / 重连时到达的非 final text（扩展 notify、宿主机提示）不属于本轮，
-    // 却会先建一个 block；它的 createdAt 早于本轮 user 行。
     nowSpy.mockReturnValue(attachAt);
     onAssistantTextEvent(SESSION, { text: 'runtime notice', isFinal: false }, null);
     nowSpy.mockReturnValue(turnStartAt);
@@ -3056,7 +2922,6 @@ describe('event timestamp persistence', () => {
     nowSpy.mockReturnValue(turnStartAt);
     try {
       noteTurnStarted(SESSION);
-      // 内容不同、且不是更长前缀的 final 可能属于相邻 text block，不能归到当前提示上。
       onAssistantTextEvent(SESSION, { text: 'different reply', isFinal: true }, null);
       flushAssistantBlock(SESSION, null);
       await flushWrites();
@@ -3111,7 +2976,6 @@ describe('event timestamp persistence', () => {
     nowSpy.mockReturnValue(turnStartAt);
     try {
       noteTurnStarted(SESSION);
-      // Claude Code 重连 / delta 丢失后可能补发等长的 final 全文，不重写 block。
       onAssistantTextEvent(SESSION, { text: 'reply', isFinal: true }, null);
       flushAssistantBlock(SESSION, null);
       await flushWrites();
@@ -3390,9 +3254,8 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
     const r1 = onAssistantTextEvent(SESSION, { text: 'Done.', isFinal: true }, null);
     const r2 = onAssistantTextEvent(SESSION, { text: 'Done.', isFinal: true }, null);
     expect(typeof r1).toBe('string');
-    expect(r2).toBe(r1); // 复用,不新建
+    expect(r2).toBe(r1);
     await flushWrites();
-    // 只 create 一次(第二次被 DUP-SKIP 挡在落库层)。
     expect(createMessage).toHaveBeenCalledTimes(1);
     expect(createMessage).toHaveBeenCalledWith(
       SESSION,
@@ -3405,7 +3268,6 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
     const r1 = onAssistantTextEvent(SESSION, { text: 'Done.', isFinal: true }, null);
     onToolUseEvent(SESSION, { toolUseId: 'tu_mid', toolName: 'Edit', input: {} }, null);
     const r3 = onAssistantTextEvent(SESSION, { text: 'Done.', isFinal: true }, null);
-    // 相邻的上一条是 tool_use,不是 assistant → 第二条 'Done.' 正常新建,不被吞。
     expect(r3).not.toBe(r1);
     await flushWrites();
     const assistantCreates = (createMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls
@@ -3415,15 +3277,12 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
 
   it('交互边界 flush 后,同源 isFinal 全文快照复用已落库行(ask_user 行打断相邻守卫)', async () => {
     const persistId = onAssistantTextEvent(SESSION, { text: '选哪个?', isFinal: false }, null);
-    // 交互边界:先 flush 在飞 assistant,再落 ask_user 行(会把 lastPersistedMsgBySession
-    // 刷成非 assistant,使相邻 DUP-SKIP 失效)。
     flushAssistantBlock(SESSION, null);
     onInteractionMessage(SESSION, {
       kind: 'ask_user_question',
       requestId: 'req-dup-after-flush',
       questions: [{ question: '选哪个?' }],
     });
-    // 随后 message_end 的权威全文快照(带 usage meta)到达 —— 必须复用同一行。
     const lateFinalId = onAssistantTextEvent(
       SESSION,
       { text: '选哪个?', isFinal: true, isFullText: true },
@@ -3437,7 +3296,6 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
     expect(assistantCreates[0]?.[1]).toEqual(
       expect.objectContaining({ clientId: persistId, content: '选哪个?' }),
     );
-    // message_end 才带来的终态 meta 必须合并回被复用的行,不能因复用而丢失。
     expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(
       SESSION,
       persistId,
@@ -3458,7 +3316,6 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
       requestId: 'req-partial-flush',
       questions: [{ question: '选哪个?' }],
     });
-    // message_end 是权威全文,与已 flush 的部分文本不完全相等。
     const lateFinalId = onAssistantTextEvent(
       SESSION,
       { text: '选哪个?', isFinal: true, isFullText: true },
@@ -3506,7 +3363,6 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
       { text: 'Done.', isFinal: true, isFullText: true },
       null,
     );
-    // 上一条已落库消息不是交互行 → 复用窗口已关闭,不能吞这条合法消息。
     expect(lateFinalId).not.toBe(persistId);
     await flushWrites();
     const assistantCreates = vi.mocked(createMessage).mock.calls
@@ -3515,23 +3371,19 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
   });
 
   it('tool_use 边界留下的记录不会被随后到达的交互行重新激活(陈旧候选不上身)', async () => {
-    // 1) assistant 文本在普通 tool_use 边界 flush(不是交互边界)。
     const earlyId = onAssistantTextEvent(SESSION, { text: '早些时候的回复', isFinal: false }, null);
     flushAssistantBlock(SESSION, null);
     onToolUseEvent(SESSION, { toolUseId: 'tu_early', toolName: 'Edit', input: {} }, null);
-    // 2) 随后到来的 ask_user 前没有新的文本 block:交互行落库,旧记录不得被角色激活。
     onInteractionMessage(SESSION, {
       kind: 'ask_user_question',
       requestId: 'req-stale-candidate',
       questions: [{ question: '继续吗?' }],
     });
-    // 3) 当前这条 assistant 消息的权威终态全文(无 agentMessageId,只有 isFullText)。
     const currentId = onAssistantTextEvent(
       SESSION,
       { text: '继续吗?', isFinal: true, isFullText: true },
       { model: 'pi-test', stopReason: 'toolUse', usage: {} },
     );
-    // 必须另起一行:不能把当前全文写到更早那条上(内容/meta 都被覆盖)。
     expect(currentId).not.toBe(earlyId);
     await flushWrites();
     expect(updateMessageContent).not.toHaveBeenCalledWith(SESSION, earlyId, '继续吗?');
@@ -3546,8 +3398,6 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
     const request = { kind: 'ask_user_question' as const, requestId: 'req-reuse-window', questions: [{ question: '同一句话' }] };
     const askId = onInteractionMessage(SESSION, request);
     expect(askId).toBeTruthy();
-    // 用户可能在 message_end 的全文快照被消费前就答完(两条路径竞速):回答本身
-    // 不作废复用窗口,否则这块正文会在提问卡之后再落一行。
     onInteractionResolved(SESSION, askId, 'ask_user_question', request, { answers: { '同一句话': '答' } });
     const lateFinalId = onAssistantTextEvent(
       SESSION,
@@ -3577,8 +3427,6 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
     const meta = { model: 'pi-test', stopReason: 'toolUse', usage: {} };
     const first = onAssistantTextEvent(SESSION, { text: '选哪个?', isFinal: true, isFullText: true }, meta);
     const second = onAssistantTextEvent(SESSION, { text: '选哪个?', isFinal: true, isFullText: true }, meta);
-    // 上一条已落库消息是交互行 → 相邻 DUP-SKIP 看不到已落库的 assistant 行;
-    // 复用记录不能在第一次命中时就消费掉,否则第二次投递会另起一行。
     expect(first).toBe(persistId);
     expect(second).toBe(persistId);
     await flushWrites();
@@ -3608,12 +3456,10 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
   });
 
   it('P1b:跨 turn(reset 之后)同内容 burst 不去重 → 两次 create、不丢消息', async () => {
-    // turn1 非流式 burst "X";turn 结束 reset(用户消息走 renderer、不更新 main tracker,
-    // 故必须靠 reset 清 tracker,否则 turn2 同内容 burst 会被误判重复跳 create → 丢回复)。
     const r1 = onAssistantTextEvent(SESSION, { text: 'X', isFinal: true }, null);
     resetTurnPersistState(SESSION);
     const r2 = onAssistantTextEvent(SESSION, { text: 'X', isFinal: true }, null);
-    expect(r2).not.toBe(r1); // 跨 turn 不复用
+    expect(r2).not.toBe(r1);
     await flushWrites();
     const assistantCreates = (createMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls
       .filter((c) => (c[1] as { role?: string }).role === 'assistant');
@@ -3640,8 +3486,6 @@ describe('stale-idle assistant late final identity', () => {
       { ...meta, uuid: 'assistant-late-snapshot', stopReason: 'stop_sequence' },
     );
     expect(lateFinalId).toBe(persistId);
-    // The late final must not restore the consumed turn target: a paired done
-    // still belongs to the stale-idle failure seal rather than a new success.
     expect(consumeLastAssistantPersistId(SESSION)).toBeUndefined();
     expect(consumeLastTopLevelAssistantPersistId(SESSION)).toBeUndefined();
 
@@ -4096,7 +3940,6 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     const persistId = onAssistantTextEvent(SESSION, { text: 'hello', isFinal: false }, null);
     flushAssistantBlock(SESSION, null);
     expect(consumeLastAssistantPersistId(SESSION)).toBe(persistId);
-    // consume 即清:第二次取(下一轮纯 tool 轮场景)拿不到旧 id。
     expect(consumeLastAssistantPersistId(SESSION)).toBeUndefined();
   });
 
@@ -4171,7 +4014,6 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     );
     expect(deadId).toEqual(expect.any(String));
 
-    // Same persist boundary as reconcileSessionTurnIdle's missing lookup.
     flushAssistantBlock(SESSION, null);
     consumeLastAssistantPersistId(SESSION);
     consumeLastTopLevelAssistantPersistId(SESSION);
@@ -4320,10 +4162,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
         sdkError: 'invalid_request',
       },
     });
-    // messages:created 不广播:live 展示由 ErrorBanner 负责,广播会把这行 push 进
-    // live 消息流与 banner 双显示(设计取舍见 onTurnErrorEvent 头注释)。
     expect((optsArg as { shouldBroadcast?: () => boolean })?.shouldBroadcast?.()).toBe(false);
-    // 脏信号必须发:让已加载历史的后台会话下次打开时从 DB 重拉,error 卡正常浮现。
     expect(mockSend).toHaveBeenCalledWith(
       'local-db:session:error-persisted',
       { sessionId: SESSION, persistId },
@@ -4398,11 +4237,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   });
 
   it.each([undefined, 'native-item'])('error 事件自带的 agentMeta 透传给 flush 边界与 error 行(rewind/fork 锚点不丢, item=%s)', async (agentMessageId) => {
-    // 失败轮只有 error 边界携带 SDK uuid 的场景:在飞 assistant 无自带 meta,
-    // 会话级兜底也为空 —— 若不透传,assistant 行以 null meta 落库(greptile P1)。
     const boundaryMeta = { uuid: 'uuid-err-boundary', sdkSessionId: 'sdk-1' };
-    // #8005: retaining a native item ID must not suppress the boundary's SDK
-    // metadata fallback. The prior no-ID fixture could not catch that loss.
     onAssistantTextEvent(SESSION, { text: '写到一半…', isFinal: false, agentMessageId }, null);
     onTurnErrorEvent(SESSION, { message: 'turn 崩了' }, boundaryMeta as never);
 
@@ -4418,18 +4253,17 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   });
 
   it('同一 session 同一 message 同步重复调用只落一条（多窗 dedup：并发调用在 300ms 内命中）', async () => {
-    // 模拟多窗口各自触发 persistTurnErrorDeferred——各调用近乎同时（< 100ms），300ms 窗口命中。
     const msg = '远程 auth 失败';
     const id1 = onTurnErrorEvent(SESSION, { message: msg, sdkError: 'authentication_failed' });
     const id2 = onTurnErrorEvent(SESSION, { message: msg, sdkError: 'authentication_failed' });
     const id3 = onTurnErrorEvent(SESSION, { message: msg });
 
     expect(id1).toBeTruthy();
-    expect(id2).toBe(id1); // 输家也要拿到同一 persistId,关闭/重试才能 dismiss
+    expect(id2).toBe(id1);
     expect(id3).toBe(id1);
 
     await flushWrites();
-    expect(createMessage).toHaveBeenCalledTimes(1); // 只落一条
+    expect(createMessage).toHaveBeenCalledTimes(1);
   });
 
   it('不同 message 不受 dedup 影响', async () => {
@@ -4441,13 +4275,12 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   });
 
   it('相同 message 但不同 requestId（不同 turn）不受 dedup 影响', async () => {
-    // 场景：立即 retry 后第二个 turn 也以相同 message 失败。requestId 唯一标识 turn，不误 dedup。
     const msg = 'authentication_failed';
     const id1 = onTurnErrorEvent(SESSION, { message: msg }, { requestId: 'req-turn-1' } as import('@/lib/ccAgent.types').AgentMeta);
     const id2 = onTurnErrorEvent(SESSION, { message: msg }, { requestId: 'req-turn-2' } as import('@/lib/ccAgent.types').AgentMeta);
 
     expect(id1).toBeTruthy();
-    expect(id2).toBeTruthy(); // 不同 turn → 不 dedup
+    expect(id2).toBeTruthy();
 
     await flushWrites();
     expect(createMessage).toHaveBeenCalledTimes(2);
@@ -4475,7 +4308,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     const id2 = onTurnErrorEvent(SESSION, { message: msg }, meta);
 
     expect(id1).toBeTruthy();
-    expect(id2).toBe(id1); // 同 requestId → dedup 命中,输家复用赢家 persistId
+    expect(id2).toBe(id1);
 
     await flushWrites();
     expect(createMessage).toHaveBeenCalledTimes(1);
@@ -4503,7 +4336,6 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
 
   describe('延后补落(供应商组换电脑期间先暂存的 error 行)', () => {
     it('按出错的时刻排序，不排到之后的消息后面', async () => {
-      // 结算时才写：用户在这期间发的新消息必须仍排在它后面。
       const occurredAt = Date.parse('2026-10-11T08:00:00.000Z');
       const nowSpy = vi.spyOn(Date, 'now');
       nowSpy.mockReturnValue(occurredAt);
@@ -4528,19 +4360,14 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     });
 
     it('不碰补落时正在进行的那一轮：不 flush 在飞正文，那一轮同样的错误照常落库', async () => {
-      // 失败那一轮：暂存。
       noteTurnStarted(SESSION);
       const row = captureDeferredTurnError(SESSION, { message: 'Remote computer is offline' }, null);
       resetTurnPersistState(SESSION);
-      // 用户中途接手：新的一轮正在输出。
       noteTurnStarted(SESSION);
       onAssistantTextEvent(SESSION, { text: 'half a reply', isFinal: false }, null);
-      // 换电脑那一趟结束，补落旧的那条 error 行。
       persistDeferredTurnError(SESSION, row!);
       await flushWrites();
-      // 只写了那条 error 行：新一轮输出到一半的正文没有被提前落库(否则重载后会拆成两行)。
       expect(vi.mocked(createMessage).mock.calls.map(([, body]) => (body as { role: string }).role)).toEqual(['error']);
-      // 新的一轮随后同样连不上：它自己的 error 行不被当成重复，在飞正文这时才随它落库。
       expect(onTurnErrorEvent(SESSION, { message: 'Remote computer is offline' })).toBeTruthy();
       await flushWrites();
       const roles = vi.mocked(createMessage).mock.calls.map(([, body]) => (body as { role: string }).role);
@@ -4550,7 +4377,6 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     it('旧会话关闭清掉按会话的状态之后照样能补落', async () => {
       noteTurnStarted(SESSION);
       const row = captureDeferredTurnError(SESSION, { message: 'agent stopped' }, null);
-      // 交接会关闭旧会话。
       clearSessionPersistState(SESSION);
       persistDeferredTurnError(SESSION, row!);
       await flushWrites();
@@ -4568,87 +4394,63 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   });
 
   it('/clear 在 error 事件之前发生时，createdAt 被 cap 在 clear 边界之下（不出现在清空后的会话中）', async () => {
-    // 场景：turn 在 /clear 之前启动，/clear 后 terminal error 才到达。
-    // noteTurnStarted 记录 turn 开始时刻（< clearBoundaryTs），使 onTurnErrorEvent
-    // 识别为 stale pre-clear turn，cap error.createdAt <= clearedAt。
     const preClearTs = Date.now() - 200;
-    const clearBoundaryTs = Date.now() - 100; // /clear 发生在 100ms 前
+    const clearBoundaryTs = Date.now() - 100;
 
-    // 模拟 turn 在 clear 之前启动
     const startSpy = vi.spyOn(Date, 'now').mockReturnValue(preClearTs);
     noteTurnStarted(SESSION);
     startSpy.mockRestore();
 
     noteSessionClearBoundary(SESSION, clearBoundaryTs);
 
-    // error 事件发生在 clear 之后（capturedAt ≈ Date.now() > clearBoundaryTs）
     onTurnErrorEvent(SESSION, { message: '后台失败' });
     await flushWrites();
 
     expect(createMessage).toHaveBeenCalledTimes(1);
     const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
     const createdAt = (bodyArg as { createdAt?: number }).createdAt;
-    // error.createdAt 必须 <= clearBoundaryTs，否则 messages:list 会把它展示出来
     expect(createdAt).toBeLessThanOrEqual(clearBoundaryTs);
   });
 
   it('/clear 之后发起新 turn 失败时，createdAt 不被 cap（error 卡正常浮现）', async () => {
-    // 场景：用户 /clear 精简上下文后发新消息、启动新 turn，新 turn 失败。
-    // noteTurnStarted 记录 post-clear turn 开始时刻（> clearBoundaryTs），
-    // onTurnErrorEvent 识别为新 turn，不 cap，error 卡正常浮现。
     const clearBoundaryTs = Date.now() - 200;
-    const postClearTurnTs = clearBoundaryTs + 50; // clear 后 50ms 启动的新 turn
+    const postClearTurnTs = clearBoundaryTs + 50;
     noteSessionClearBoundary(SESSION, clearBoundaryTs);
 
-    // 模拟 clear 后的新 turn 启动：noteTurnStarted 用 post-clear 时间戳
     const startSpy = vi.spyOn(Date, 'now').mockReturnValue(postClearTurnTs);
     noteTurnStarted(SESSION);
     startSpy.mockRestore();
 
-    // 也创建一个 assistant block（post-clear 时间戳）以验证 blockCreatedAt 路径
     const blockSpy = vi.spyOn(Date, 'now').mockReturnValue(postClearTurnTs);
     onAssistantTextEvent(SESSION, { text: 'partial output', isFinal: false }, null);
     blockSpy.mockRestore();
 
-    // turn 失败；turnStartedAt = postClearTurnTs > clearBoundaryTs，不 cap。
     onTurnErrorEvent(SESSION, { message: 'clear 后新 turn 失败' });
     await flushWrites();
 
-    // createMessage 被调两次：assistant block + error 行
     const errorCall = vi.mocked(createMessage).mock.calls.find(
       ([, body]) => (body as { role?: string }).role === 'error',
     );
     expect(errorCall).toBeDefined();
     const createdAt = (errorCall![1] as { createdAt?: number }).createdAt;
-    // error.createdAt 必须 > clearBoundaryTs，messages:list (gt) 才能返回该行
     expect(createdAt).toBeGreaterThan(clearBoundaryTs);
   });
 
   it('mid-turn isRunning:true 进度事件不覆盖 pre-clear 起点，/clear 竞态 cap 仍生效', async () => {
-    // 场景（Codex bot P2 repro）：
-    //   1. turn 在 /clear 之前启动（noteTurnStarted 记录 preClearTs）
-    //   2. /clear 发生（clearBoundaryTs）
-    //   3. Claude 工具进度或 Codex stage 再次发 isRunning:true（noteTurnStarted 被再次调用）
-    //      → 若非 first-write-wins，时间戳被 post-clear 值覆盖，cap 失效
-    //   4. turn 失败 → error.createdAt 必须仍 <= clearBoundaryTs（cap 不受步骤 3 影响）
     const preClearTs = 1000;
     const clearBoundaryTs = 2000;
-    const midTurnProgressTs = 2500; // mid-turn 进度事件到达时间（post-clear）
+    const midTurnProgressTs = 2500;
 
-    // 1. turn 在 /clear 之前启动
     const startSpy = vi.spyOn(Date, 'now').mockReturnValue(preClearTs);
     noteTurnStarted(SESSION);
     startSpy.mockRestore();
 
-    // 2. /clear 发生
     noteSessionClearBoundary(SESSION, clearBoundaryTs);
 
-    // 3. mid-turn 进度事件再次调 noteTurnStarted（模拟 Claude 工具进度 / Codex stage update）
     const midSpy = vi.spyOn(Date, 'now').mockReturnValue(midTurnProgressTs);
-    noteTurnStarted(SESSION); // first-write-wins 应忽略这次调用
+    noteTurnStarted(SESSION);
     midSpy.mockRestore();
 
-    // 4. error 到达（capturedAt = midTurnProgressTs > clearBoundaryTs）
     const capturedSpy = vi.spyOn(Date, 'now').mockReturnValue(midTurnProgressTs);
     onTurnErrorEvent(SESSION, { message: '进度后错误' });
     capturedSpy.mockRestore();
@@ -4660,7 +4462,6 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     );
     expect(errorCall).toBeDefined();
     const createdAt = (errorCall![1] as { createdAt?: number }).createdAt;
-    // turnStartedAt 保持 preClearTs(1000) <= clearBoundary(2000)，cap 生效
     expect(createdAt).toBeLessThanOrEqual(clearBoundaryTs);
   });
 
@@ -4675,8 +4476,6 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
 
     noteSessionClearBoundary(SESSION, clearBoundaryTs);
 
-    // 模拟 register.ts 的 remote auth retry 顺序：
-    // error 事件先不落库，resetTurnPersistState 前保存 turn 起点，之后 deferred IPC 再落库。
     saveTurnStartedAtForDeferred(SESSION);
     resetTurnPersistState(SESSION);
 
@@ -4694,34 +4493,19 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
   });
 
   it('竞态场景：旧 turn 在 /clear 后且用户已发新消息后才收到 error，createdAt 被正确 cap', async () => {
-    // 场景（greptile P1 repro）：
-    //   1. turn 在 /clear 之前启动（noteTurnStarted 记录 preClearTs）
-    //   2. /clear 发生（clearBoundaryTs）
-    //   3. 用户发新消息（T=3000 > clearBoundaryTs，已写入 DB）
-    //   4. 旧 turn 的 terminal error 才到达（capturedAt > clearBoundaryTs）
-    // 若用 rawLatestTs（异步查到 post-clear 新消息时间戳）判断，会跳过 cap，error 串入新会话。
-    // 用 turnStartedAtSnapshot <= clearBoundary 判断可正确 cap。
     const preClearTs = 1000;
     const clearBoundaryTs = 2000;
-    const capturedAtTs = 3500;   // error 事件到达时间
+    const capturedAtTs = 3500;
 
-    // 1. turn 在 /clear 之前启动
     const startSpy = vi.spyOn(Date, 'now').mockReturnValue(preClearTs);
     noteTurnStarted(SESSION);
     startSpy.mockRestore();
 
-    // 2. /clear 发生
     noteSessionClearBoundary(SESSION, clearBoundaryTs);
 
-    // 3. error 到达（capturedAt = capturedAtTs）。
-    // 在单测环境中 latestMessageCreatedAt 返回 undefined（drizzle mock 未配置），
-    // latestTs = capturedAt（= capturedAtTs）。关键验证：turnStartedAtSnapshot <= clearBoundary 使 cap 生效。
     const capturedSpy = vi.spyOn(Date, 'now').mockReturnValue(capturedAtTs);
     onTurnErrorEvent(SESSION, { message: '后台定时任务失败' });
     capturedSpy.mockRestore();
-    // 模拟 register.ts 生产调用序列：onTurnErrorEvent 之后同步调 resetTurnPersistState，
-    // 从而在 enqueueWrite 的 async 回调执行前删掉 _turnStartedAtBySession 条目。
-    // 生产路径下如果不同步捕获 turnStartedAtSnapshot，这里会让 cap 失效。
     resetTurnPersistState(SESSION);
     await flushWrites();
 
@@ -4730,8 +4514,6 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     );
     expect(errorCall).toBeDefined();
     const createdAt = (errorCall![1] as { createdAt?: number }).createdAt;
-    // turnStartedAt (1000) <= clearBoundary (2000) → cap 生效
-    // createdAt 必须 <= clearBoundaryTs，error 卡不出现在清空后的新会话
     expect(createdAt).toBeLessThanOrEqual(clearBoundaryTs);
   });
 });
@@ -4961,8 +4743,6 @@ describe('媒体 echo 兜底:flushOrphanToolResults 从 fallback 池认领', () 
 });
 
 describe('ask_user persist first-write-wins', () => {
-  // Regression: withdrawal survives reload without being presented as an answer.
-  // Entry: production interaction writer; tier: unit.
   it('persists a withdrawal reason with the existing cancelled status', async () => {
     const request = { kind: 'ask_user_question', requestId: 'obsolete-question', questions: [{ question: 'Logged in?' }] };
     const persistId = onInteractionMessage(SESSION, request);
@@ -5059,7 +4839,6 @@ describe('ask_user persist first-write-wins', () => {
       { text: '', acceptedAt: expect.any(Number) },
     );
 
-    // Caller-supplied decision.images without validated attachments must never be persisted.
     const spoofedRequest = { kind: 'ask_user_question', requestId: 'ask-spoofed-images', questions: [{ question: 'Spoof?' }] };
     const spoofedPersistId = onInteractionMessage(SESSION, spoofedRequest);
     onInteractionResolved(SESSION, spoofedPersistId, 'ask_user_question', spoofedRequest, {
@@ -5071,10 +4850,6 @@ describe('ask_user persist first-write-wins', () => {
     expect(spoofedCall?.[2]).not.toHaveProperty('images');
   });
 
-  // Unit regression (top-level ask_user must not inherit subagent parentUuid):
-  // Root cause: onInteractionMessage spread lastAgentMetaBySession verbatim; if the preceding
-  // event came from a subagent, its parentUuid caused subagent grouping to hide the Q/A card.
-  // Minimal failing input: a subagent tool_use with parentUuid followed by onInteractionMessage.
   it('strips subagent parentUuid and parentToolUseId from top-level ask_user metadata', async () => {
     noteAgentMeta(SESSION, {
       parentUuid: 'toolu_parent_agent',
@@ -5185,7 +4960,7 @@ describe('Pi extension notification and assistant reply isolation', () => {
       const disabled = onStandaloneTextEvent(SESSION, 'Plan mode disabled.');
       expect(getSessionTextSnapshot(SESSION)).toBeNull();
       expect(consumeLastAssistantPersistId(SESSION)).toBeUndefined();
-      clock.mockReturnValue(3000); // User input precedes model output.
+      clock.mockReturnValue(3000);
       noteTurnStarted(SESSION);
       clock.mockReturnValue(4000);
       const reply = onAssistantTextEvent(SESSION, { text: 'Complete ', isFinal: false }, null);
@@ -5259,7 +5034,6 @@ it('persists bound results with the final seal, and a failed result lookup canno
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
 });
 
-// Unit regression: a late import updates the original result, never the next turn.
 it('persists process media on its accepted result and broadcasts the durable row', async () => {
   onToolUseEvent(SESSION, { toolUseId: 'native-image', toolName: 'Read', input: {} }, null);
   const result = onToolResultFullEvent(SESSION, { toolUseId: 'native-image', fullText: 'read' }, null)!;
@@ -5273,8 +5047,6 @@ it('persists process media on its accepted result and broadcasts the durable row
   expect(materializeToolProcessMedia).toHaveBeenCalled();
 });
 
-// Unit: a pending SSH import must not hold the shared persistence queue, and
-// summaries arriving before/after it completes must retain the same media row.
 it('keeps unrelated writes flowing and merges later summaries with process media', async () => {
   const refs = [{ kind: 'image' as const, url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' }];
   let finish!: (value: typeof refs) => void;
@@ -5297,9 +5069,6 @@ it('keeps unrelated writes flowing and merges later summaries with process media
   expect(JSON.parse(vi.mocked(updateMessageContent).mock.calls.at(-1)![2] as string)).toEqual({ text: 'Final image description', cindy_process_media: refs });
 });
 
-// Unit regression for #6372: background results have a separate content map.
-// Either completion order must keep the summary and media on the original row,
-// even when the summary releases the background state while import is pending.
 it.each(['summary-first', 'media-first'] as const)('retains background process media (%s)', async (order) => {
   const refs = [{ kind: 'image' as const, url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' }];
   let finish!: (value: typeof refs) => void;
@@ -5339,9 +5108,6 @@ it('does not publish a pending media import after its owner is superseded', asyn
   expect(updateMessageContent).not.toHaveBeenCalled();
 });
 
-// Regression: closing an ask_user card with empty {} answers persisted status='answered'
-// instead of 'cancelled', hiding unanswered questions as answered in history.
-// Entry: onInteractionMessage + onInteractionResolved; tier: unit.
 it('persists empty ask_user closes as cancelled and saves skippedKeys and answeredBy on answered rows', async () => {
   const emptyReq = {
     kind: 'ask_user_question' as const,

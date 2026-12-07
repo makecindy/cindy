@@ -42,7 +42,6 @@ describe('remote project mode selection', () => {
         }),
       },
     });
-    // The production code reads window.electronAPI; this stub never connects to a remote.
     const onProjectAdded = vi.fn();
     render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
     const existing = await screen.findByRole('radio', {

@@ -1,11 +1,8 @@
 export interface OfflinePushQueueItem {
   channel: string;
   payload: unknown;
-  /** The topic that controls whether this item may be replayed. */
   topic: string;
-  /** Process-local admission fact; never sent in the wire payload. */
   requiresOrcaWorkerActivity?: true;
-  /** Source app-session boundary for late-frame ingress fencing. */
   ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number };
 }
 
@@ -48,10 +45,6 @@ function defaultEstimateBytes(item: OfflinePushQueueItem): number {
   }
 }
 
-/**
- * 被控端到单个控制端的短时断线 push 补发队列。只在进程内保存、按设备隔离并严格限量；
- * 断线超过 TTL 或进程退出后仍需由权威 snapshot 补齐，不能把本队列当持久真相。
- */
 export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): OfflinePushQueue {
   const maxItems = options.maxItems ?? DEFAULT_MAX_ITEMS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
@@ -73,7 +66,6 @@ export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): O
       const bytes = Math.max(0, estimateBytes(item));
       if (!deviceId || !item.topic || bytes === 0 || bytes > maxBytes) return;
       const queue = prune(deviceId);
-      // 只有明确列出的状态型 channel 才保留最新值；事件型 push 必须按顺序追加。
       if (STATE_COALESCE_CHANNELS.has(item.channel)) {
         const sessionId = typeof item.payload === 'object' && item.payload !== null
           ? (item.payload as { sessionId?: unknown }).sessionId
