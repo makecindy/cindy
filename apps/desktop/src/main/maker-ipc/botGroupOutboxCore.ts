@@ -356,7 +356,14 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     if (!preserveLegacy) await finishTransfers(state, assertCurrent);
     const ordinals = new Map<string, Set<number>>();
     for (const row of state.rows.values()) {
-      if (requiresSubmit(row)) continue;
+      if (requiresSubmit(row)) {
+        const ordinal = row.queueOrdinal;
+        if (Number.isSafeInteger(ordinal) && ordinal! > 0) {
+          const queue = queueKey(row);
+          state.high.set(queue, Math.max(state.high.get(queue) ?? 0, ordinal!));
+        }
+        continue;
+      }
       if (awaitingReceipt(row)) {
         const receipt = journalReceipt(row, assertCurrent);
         if (receipt) state.journalReceipts.set(rowKey(row), receipt);
@@ -471,7 +478,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         }
         const next = sent(pending, receipt);
         const contents = encode(next);
-        if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) continue;
+        if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) {
+          state.settlements.delete(key);
+          publish(state);
+          continue;
+        }
         // The old row already owns its media. Both CAS writes run in this synchronous segment.
         writeRow(state, next, contents, assertCurrent);
         state.settlements.delete(key);

@@ -45,6 +45,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   applyMirrorPush?: (channel: string, payload: unknown, ownerStamp: unknown) => true | void;
 }): number {
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
+    || input.channel === 'maker:bot-group:outbox-changed'
     || input.channel === 'maker:bot-profile:changed')
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;

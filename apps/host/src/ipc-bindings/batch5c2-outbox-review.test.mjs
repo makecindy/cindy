@@ -446,3 +446,25 @@ test('hold admits snapshot and list reads without restoring backup files or admi
   await assert.rejects(fs.access(file), { code: 'ENOENT' });
   assert.equal(h.sends.length, 0);
 });
+
+test('Host enqueue advances queueOrdinal past adopted legacy rows so Embedded Desktop handoff stays unblocked', async t => {
+  const h = await fixture(t);
+  const embeddedBefore = h.embedded();
+  const writer = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  await embeddedBefore.access({ action: 'put', entry: row('adopted-legacy'), owner });
+  const { entries: [adopted] } = await embeddedBefore.command(writer, { action: 'snapshot', owner });
+  assert.equal(adopted.queueOrdinal, 1);
+
+  const client = h.document();
+  const { entry: hostRow } = await enqueue(client, row('host-new'));
+  assert.ok(hostRow.queueOrdinal > adopted.queueOrdinal,
+    `expected Host queueOrdinal (${hostRow.queueOrdinal}) > legacy queueOrdinal (${adopted.queueOrdinal})`);
+
+  const embeddedAfter = h.embedded();
+  const afterSnapshot = await embeddedAfter.command(writer, { action: 'snapshot', owner });
+  assert.deepEqual(afterSnapshot.entries.map(item => item.input.clientId), ['adopted-legacy', 'host-new']);
+  const later = await embeddedAfter.command(writer, {
+    action: 'enqueue', owner, entry: row('desktop-after'), enqueueOperationId: 'desktop-after-op',
+  });
+  assert.equal(later.accepted, true);
+});

@@ -118,6 +118,20 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
   });
+
+  it('keeps bot-group outbox changes in the matching trusted window owner scope', () => {
+    const windows = [windowFixture(true), windowFixture(false)];
+    const event = {
+      channel: 'maker:bot-group:outbox-changed',
+      payload: { owner: { dataOwnerId: activeOwner.dataOwnerId, generation: activeOwner.ownerGeneration }, instanceId: 'host-1', revision: 2 },
+    };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(1);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('deliverHostSkillhubRefresh', () => {

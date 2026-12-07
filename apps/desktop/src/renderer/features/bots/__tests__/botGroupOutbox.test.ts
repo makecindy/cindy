@@ -1094,6 +1094,43 @@ it('keeps a submitted failure idle on mount and sends exactly once after manual 
   }
 });
 
+it('keeps a legacy row visible when explicit retry enqueue fails without advancing Host revision', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-legacy-retry-fail-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const embedded = createBotGroupOutboxStorage(ports);
+  await embedded.access({
+    action: 'put', owner,
+    entry: { ...draft({ clientId: 'legacy-keep' }), status: 'sending', attachments: [], createdAt: 1, after: 0 },
+  });
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  let failEnqueue = true;
+  mocks.command = vi.fn(async (request: BotGroupOutboxCommandRequest) => {
+    if (request.action === 'enqueue' && failEnqueue) throw new Error('[PRECONDITION_FAILED] Profile is held');
+    return host.command(sender, request);
+  });
+  mocks.storage = request => host.access(request);
+  mocks.mainSend = (input, execution) => host.send(sender, input, execution, mocks.send);
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1').map(e => e.input.clientId)).toEqual(['legacy-keep']));
+    retryBotGroupSend('g1', 'legacy-keep');
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(getBotGroupOutbox('g1').map(e => e.input.clientId)).toEqual(['legacy-keep']);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', legacyNeedsExplicitSubmit: true });
+    failEnqueue = false;
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps a single optimistic message during a 429 cooldown and hands it off to the one server echo', async () => {
   vi.useFakeTimers();
   const events = new EventTarget();

@@ -247,9 +247,9 @@ async function coordinate(request: BotGroupOutboxCommandRequest): Promise<BotGro
   return result;
 }
 
-async function refreshCoordinator(): Promise<void> {
+async function refreshCoordinator(force = false): Promise<void> {
   await coordinate({ action: 'snapshot', owner: getDataOwnerGeneration(),
-    ...(coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
+    ...(!force && coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
 }
 
 function persist(entry: BotGroupOutboxEntry): Promise<unknown> {
@@ -528,6 +528,7 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     createdAt: Date.now(),
     after: group.latestSequence,
   };
+  const previous = group.entries.find((existing) => existing.input.clientId === clientId);
   group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
   // Sent again after 编辑 (same clientId): a burn that failed before is tried afresh.
   preparing.delete(entryKey(groupId, clientId));
@@ -543,9 +544,11 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     } catch (error) {
       if (isDataOwnerGenerationCurrent(owner)) {
         // The durable hold/previous row remains in Main. Failed enqueue must never delete it.
-        group.entries = group.entries.filter(row => row !== entry);
+        group.entries = previous
+          ? group.entries.map(row => (row === entry ? previous : row))
+          : group.entries.filter(row => row !== entry);
         emit();
-        void refreshCoordinator().catch(() => undefined);
+        void refreshCoordinator(true).catch(() => undefined);
       }
       throw error;
     } finally { enqueuing.delete(key); }

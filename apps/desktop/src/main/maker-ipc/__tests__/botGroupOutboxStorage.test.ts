@@ -90,6 +90,35 @@ it('Host policy preserves parent-format legacy rows byte-for-byte and only resub
   expect((await command(storage, sender, { action: 'snapshot' })).entries.find(row => row.input.clientId === 'legacy-sending')).toMatchObject({ status: 'sent' });
 });
 
+it('drops a rejected confirmed settlement in recoverConfirmed instead of projecting sent forever', async () => {
+  const storage = make(undefined, 'preserve');
+  const sender = windowSender().sender;
+  const row = draft('rejected-confirm');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+  let allowConfirm = false;
+  await storage.send(sender, row.input as unknown as BotGroupSendInput, execution, {
+    send: async (_saved, authority) => {
+      // Simulate acknowledge where initial confirm fails (e.g., transient boundary/disk refusal)
+      // and on later recovery the journal intent no longer matches (confirm returns false).
+      authority.acknowledge('msg-stale', () => {
+        if (!allowConfirm) throw new Error('DEFERRED');
+        return false;
+      });
+      boundary = true;
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  });
+  boundary = false;
+  allowConfirm = true;
+  await storage.recoverReceipts();
+  const after = (await command(storage, sender, { action: 'snapshot' })).entries.find(r => r.input.clientId === 'rejected-confirm');
+  expect(after).toMatchObject({ status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' });
+  const retried = await command(storage, sender, { action: 'retry', groupId: 'room', clientId: 'rejected-confirm', entryRevision: after!.entryRevision! });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  expect(retried.entry?.deliveryPending).toBeUndefined();
+});
+
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender;
   const ipc = createBotGroupOutboxIpc({ command: storage.command, send: storage.send, service: success,
