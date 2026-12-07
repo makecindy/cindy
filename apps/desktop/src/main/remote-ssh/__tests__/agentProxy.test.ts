@@ -154,7 +154,7 @@ describe('resolveAgentProxyUrl', () => {
 });
 
 describe('SSH host display name preference', () => {
-  it('reads and updates a linked preference file in place', async ({ skip }) => {
+  it('reads a linked preference file and writes through only when ownership can be verified', async ({ skip }) => {
     const directory = path.join(prefsDir, 'dotfiles');
     const linked = path.join(directory, 'ssh.json');
     await fs.mkdir(directory);
@@ -175,8 +175,10 @@ describe('SSH host display name preference', () => {
     expect(getSshHostAgentProxy('test-host')).toEqual(TUNNEL_PREF);
     expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
     setSshHostDisplayName('test-host', 'Current Desktop');
-    expect((await fs.lstat(prefsFile())).isSymbolicLink()).toBe(true);
-    expect(JSON.parse(await fs.readFile(linked, 'utf8'))['test-host']).toMatchObject({
+    const canVerifyOwner = process.geteuid !== undefined;
+    expect((await fs.lstat(prefsFile())).isSymbolicLink()).toBe(canVerifyOwner);
+    if (!canVerifyOwner) expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
+    expect(JSON.parse(await fs.readFile(prefsFile(), 'utf8'))['test-host']).toMatchObject({
       displayName: 'Current Desktop', autoConnect: true, agentProxy: TUNNEL_PREF,
     });
     expect(await fs.readdir(directory)).toEqual(['ssh.json']);
