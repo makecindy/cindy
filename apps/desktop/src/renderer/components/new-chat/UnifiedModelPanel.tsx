@@ -183,7 +183,7 @@ export interface UnifiedModelPanelProps {
    */
   providerGroupUsage?: ProviderGroupUsageOf;
   /** Hide account-level identity and quota for a new task whose subscription account is not selected yet. */
-  suppressProviderAccountAttribution?: (providerId: string) => boolean;
+  suppressProviderAccountAttribution?: (providerId: string, sourceDeviceId: string | null) => boolean;
   /** Account-pool state for a new task whose subscription account is not selected yet. */
   providerAccountStatusLabel?: (providerId: string, sourceDeviceId: string | null) => string | undefined;
   /** 保留付费模型为锁定展示行，并把点击交给统一付费提示。 */
@@ -1606,7 +1606,7 @@ export function UnifiedModelPanel({
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       hideProviderAccountIdentity={
-                        !!rowGroupUsage || (suppressProviderAccountAttribution?.(row.entry.providerId) ?? false)
+                        !!rowGroupUsage || (suppressProviderAccountAttribution?.(row.entry.providerId, deviceId ?? null) ?? false)
                       }
                       providerAccountStatusLabel={
                         rowGroupUsage ? undefined : providerAccountStatusLabel?.(row.entry.providerId, deviceId ?? null)

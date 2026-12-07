@@ -54,11 +54,11 @@ function SourceUsageProvider({
   const parent = useContext(UsageContext);
   const { source, codex, claude, xai, kimi, opencodeGo } = useProviderUsageSnapshots(provider, scope, { web: true, enabled });
   const value = useMemo(() => {
-    if (!source) return parent;
+    if (!enabled || !source) return parent;
     const next = new Map(parent);
     next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo]);
+  }, [enabled, parent, usageKey, source, codex, claude, xai, kimi, opencodeGo]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -76,7 +76,7 @@ export function ModelSourceUsageProvider({
   /** 目录里的供应商组读谁的账号(provider-groups.md §10);缺省 = 都按目录归属读。 */
   groupUsageOf?: (providerId: string) => ProviderGroupUsage | null;
   /** Account-scoped usage is unknown until a new task's subscription account is bound. */
-  suppressProviderUsage?: (providerId: string) => boolean;
+  suppressProviderUsage?: (providerId: string, sourceDeviceId: string | null) => boolean;
   /**
    * 不继承外层目录的用量:嵌在另一份目录里的行(收藏区里另一台电脑的收藏)与外层可能有同 id 的
    * 供应商,继承会把外层账号的余量显示在这一行上。
@@ -88,7 +88,6 @@ export function ModelSourceUsageProvider({
   const selfDeviceId = useOptionalAuthDeviceId();
   const enabled = scope !== null && !isProviderShareAgentDeviceId(scope.deviceId);
   const deviceId = scope?.deviceId ?? null;
-  const localSource = scope !== null && (deviceId === null || deviceId === selfDeviceId);
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -98,23 +97,23 @@ export function ModelSourceUsageProvider({
   // never this desktop's accounts, even for matching IDs.
   const content = enabled
     ? providers.reduce<ReactNode>((content, row) => {
-        if (suppressProviderUsage?.(row.id)) return content;
         // 供应商组：任务正经组在某台运行时读那台的账号，还没分到电脑时不显示某一台的配额。
         const group = groupUsageOf?.(row.id);
-        if (group && (group.kind !== 'running' || !group.usage)) return content;
-        const provider = group?.kind === 'running' && group.usage ? group.usage.provider : row;
-        const readerDeviceId =
-          group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
+        const groupRunning = group?.kind === 'running' && !!group.usage;
+        const provider = groupRunning ? group.usage!.provider : row;
+        const readerDeviceId = groupRunning ? group.usage!.scope.deviceId : deviceId;
+        const sourceIsLocal = readerDeviceId === null || readerDeviceId === selfDeviceId;
+        const suppressed = sourceIsLocal && (suppressProviderUsage?.(row.id, readerDeviceId) ?? false);
         const source = providerWeeklyQuotaSource(provider);
         if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go') return content;
         if (!source || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
-            key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
+            key={row.id}
             usageKey={row.id}
             provider={provider}
             scope={{ deviceId: readerDeviceId }}
-            enabled={!suppressed}
+            enabled={!suppressed && (!group || groupRunning)}
           >
             {content}
           </SourceUsageProvider>

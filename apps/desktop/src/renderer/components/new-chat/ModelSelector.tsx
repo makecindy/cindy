@@ -87,6 +87,7 @@ import {
   useAgentCapabilities,
   type AgentKind,
 } from '@/hooks/useAgentCapabilities';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
@@ -1298,6 +1299,7 @@ function ModelSelectorContentView({
   // 当前来源解析器:已建会话 = 实际路由口径(含停用拷贝),其余 = 准入口径。
   const resolveCurrentSourceId = actualRoute ? actualSourceIdForModel : effectiveSourceIdForModel;
   const { t, i18n } = useTranslation();
+  const selfDeviceId = useOptionalAuthDeviceId();
   // ── 远程 Agent:面板在本机目录与其他电脑的目录之间切换浏览 ─────────────────────
   // 打开时停在草稿当前的落点(Agent 在哪台电脑就先列哪台);左侧栏点到另一台电脑的供应商时,
   // 下面整套目录(能力 / 供应商 / 可见性 / 用量 / 收藏)都随 deviceId 换成那台电脑的。
@@ -1459,7 +1461,7 @@ function ModelSelectorContentView({
   const poolAttributionEnabled =
     !deviceId && !taskStarted && !mixedCatalog &&
     localProviderGroups.anthropic === undefined &&
-    localProviders.providers.some((provider) => provider.id === 'anthropic');
+    localProviders.providers.some((provider) => provider.id === 'anthropic' && provider.connected && !provider.suspended);
   const poolAttributionScope = poolAttributionEnabled
     ? `local-new:${localProviders.providers.map((provider) => provider.id).join(',')}`
     : 'legacy';
@@ -1508,13 +1510,13 @@ function ModelSelectorContentView({
           );
           return;
         }
+        if (config.disconnected) {
+          setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'unavailable' });
+          return;
+        }
         // No account can be assigned when every configured member is paused.
         if (config.accounts.length > 0 && config.accounts.every((account) => account.paused)) {
           setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'paused' });
-          return;
-        }
-        if (config.disconnected) {
-          setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'unavailable' });
           return;
         }
         const pool = await api.command({ action: 'read', providerId: 'anthropic' });
@@ -1566,9 +1568,11 @@ function ModelSelectorContentView({
       : poolAttributionEnabled
         ? 'pending'
         : 'legacy';
-  const suppressAnthropicAccountAttribution = anthropicPoolAttribution !== 'legacy';
+  const suppressAnthropicAccountAttribution = (providerId: string, sourceDeviceId: string | null = null): boolean =>
+    providerId === 'anthropic' && (sourceDeviceId === null || sourceDeviceId === selfDeviceId) &&
+    anthropicPoolAttribution !== 'legacy';
   const anthropicPoolStatusLabel = (providerId: string, sourceDeviceId: string | null = null): string | undefined => {
-    if (providerId !== 'anthropic' || sourceDeviceId !== null) return undefined;
+    if (providerId !== 'anthropic' || (sourceDeviceId !== null && sourceDeviceId !== selfDeviceId)) return undefined;
     const keyByStatus: Partial<Record<typeof anthropicPoolAttribution, string>> = {
       single: 'subscriptionAccounts.singleAvailable',
       pool: 'subscriptionAccounts.multipleAvailable',

@@ -61,7 +61,7 @@ export function UnifiedModelRail({
   providerUsage?: ProviderUsageScope | null;
   /** 供应商组那一格的用量读谁(provider-groups.md §10);缺省 = 都按格所在目录读。 */
   providerGroupUsage?: ProviderGroupUsageOf;
-  suppressProviderAccountAttribution?: (providerId: string) => boolean;
+  suppressProviderAccountAttribution?: (providerId: string, sourceDeviceId: string | null) => boolean;
   providerAccountStatusLabel?: (providerId: string, sourceDeviceId: string | null) => string | undefined;
   /**
    * 可选远程 Agent 的供应商格。localProviders 属于任务所在电脑，远控时未必是控制端本机；
@@ -132,7 +132,7 @@ export function UnifiedModelRail({
         const suppressAttribution =
           isLocalSource &&
           !!provider &&
-          (suppressProviderAccountAttribution?.(provider.id) ?? false) &&
+          (suppressProviderAccountAttribution?.(provider.id, usageDeviceId) ?? false) &&
           !groupUsage;
         const accountStatusNote =
           isLocalSource && provider && !groupUsage

@@ -243,13 +243,16 @@ function renderLocalAnthropicTask(taskStarted: boolean) {
 }
 
 function setAnthropicPoolConfigRead(
-  read: { configured: boolean; disconnected?: boolean; accounts: Array<{ id: string; paused: boolean }> } | (() => Promise<{ configured: boolean; disconnected?: boolean; accounts: Array<{ id: string; paused: boolean }> }>),
+  read: { configured: boolean; disconnected?: boolean; accounts: Array<{ id: string; paused: boolean; status?: string }> } | (() => Promise<{ configured: boolean; disconnected?: boolean; accounts: Array<{ id: string; paused: boolean; status?: string }> }>),
 ) {
   const previous = window.electronAPI;
   const listeners = new Set<(event: { providerId: string }) => void>();
-  const command = vi.fn(async () => {
+  const command = vi.fn(async (request: { action: string }) => {
     const pool = typeof read === 'function' ? await read() : read;
-    return { providerId: 'anthropic', strategy: 'least', disconnected: false, ...pool };
+    const accounts = request.action === 'read'
+      ? pool.accounts.map((account) => ({ ...account, status: account.status ?? (account.paused ? 'signed-out' : 'ready') }))
+      : pool.accounts;
+    return { providerId: 'anthropic', strategy: 'least', disconnected: false, ...pool, accounts };
   });
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -343,6 +346,8 @@ describe('模型列表里供应商组那一项的用量', () => {
       renderLocalAnthropicTask(false);
       await act(async () => {});
       expect(screen.getByRole('listbox').textContent).toContain('subscriptionAccounts.allPaused');
+      expect(api.command).toHaveBeenCalledTimes(1);
+      expect(api.command).toHaveBeenCalledWith({ action: 'read-config', providerId: 'anthropic' });
       expect(screen.getByRole('listbox').textContent).not.toContain('pro@example.test');
     } finally {
       catalogs.local.pop();
@@ -363,14 +368,64 @@ describe('模型列表里供应商组那一项的用量', () => {
       renderLocalAnthropicTask(false);
       await act(async () => {});
       expect(railButton('Anthropic · pro@example.test')).toBeTruthy();
+      const listboxBeforeRefresh = screen.getByRole('listbox');
       act(() => api.emitChanged());
       expect(screen.getByRole('listbox').textContent).toContain('subscriptionAccounts.checkingPool');
       expect(screen.getByRole('listbox').textContent).not.toContain('pro@example.test');
       expect(screen.getByRole('listbox').textContent).not.toContain('剩余 70%');
       await act(async () => {
-        finishRefresh({ configured: true, accounts: [{ id: 'secondary', paused: false }] });
+        finishRefresh({ configured: false, accounts: [{ id: 'default', paused: false }] });
       });
-      expect(screen.getByRole('listbox').textContent).toContain('subscriptionAccounts.singleAvailable');
+      expect(screen.getByRole('listbox')).toBe(listboxBeforeRefresh);
+    } finally {
+      catalogs.local.pop();
+      api.restore();
+    }
+  });
+
+  it.each(['signed-out', 'limited', 'unavailable'] as const)('不可用 secondary 账号显示无可用账号：%s', async (status) => {
+    catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'pro@example.test'));
+    const api = setAnthropicPoolConfigRead({
+      configured: true,
+      accounts: [{ id: 'secondary', paused: false, status }],
+    });
+    try {
+      renderLocalAnthropicTask(false);
+      await act(async () => {});
+      expect(screen.getByRole('listbox').textContent).toContain('subscriptionAccounts.noneAvailable');
+      expect(screen.getByRole('listbox').textContent).not.toContain('subscriptionAccounts.singleAvailable');
+    } finally {
+      catalogs.local.pop();
+      api.restore();
+    }
+  });
+
+  it('已断开连接的池即使所有账号暂停也显示不可用', async () => {
+    catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'pro@example.test'));
+    const api = setAnthropicPoolConfigRead({
+      configured: true,
+      disconnected: true,
+      accounts: [{ id: 'default', paused: true }, { id: 'secondary', paused: true }],
+    });
+    try {
+      renderLocalAnthropicTask(false);
+      await act(async () => {});
+      expect(screen.getByRole('listbox').textContent).toContain('subscriptionAccounts.noneAvailable');
+      expect(api.command).toHaveBeenCalledTimes(1);
+      expect(api.command).toHaveBeenCalledWith({ action: 'read-config', providerId: 'anthropic' });
+    } finally {
+      catalogs.local.pop();
+      api.restore();
+    }
+  });
+
+  it('已停用的本机 Anthropic 来源不读取账号池', async () => {
+    catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'pro@example.test', { suspended: true }));
+    const api = setAnthropicPoolConfigRead({ configured: true, accounts: [{ id: 'secondary', paused: false }] });
+    try {
+      renderLocalAnthropicTask(false);
+      await act(async () => {});
+      expect(api.command).not.toHaveBeenCalled();
     } finally {
       catalogs.local.pop();
       api.restore();
@@ -388,6 +443,8 @@ describe('模型列表里供应商组那一项的用量', () => {
       await act(async () => {});
       const source = railButton('Anthropic · pro@example.test');
       expect(remaining(source)).toBe('70');
+      expect(restoreApi.command).toHaveBeenCalledTimes(1);
+      expect(restoreApi.command).toHaveBeenCalledWith({ action: 'read-config', providerId: 'anthropic' });
     } finally {
       catalogs.local.pop();
       restoreApi.restore();
