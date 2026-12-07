@@ -217,6 +217,8 @@ function RemoteFileBrowserContent() {
     : null;
   const searchReady = status === 'online' && localNetworkStatus !== 'unavailable'
     && !showCachedHistoryNotice && !deviceUnresponsive;
+  const searchPauseHint = t(showCachedHistoryNotice
+    ? 'message.queue.networkRecoveryRemoteDeviceAutoContinue' : 'message.queue.networkRecoveryAutoContinue');
   const retrySearch = useCallback(() => setSearchRetry((attempt) => attempt + 1), []);
 
   const loadSeqRef = useRef(0);
@@ -889,7 +891,7 @@ function RemoteFileBrowserContent() {
       )}
       {searchOpen ? (
         <SearchHeader
-          loading={searchMode === 'content' ? searchQuery.length >= 2 && !currentContent && searchReady : searchLoading}
+          loading={searchReady && (searchMode === 'content' ? searchQuery.length >= 2 && !currentContent : searchLoading)}
           mode={searchMode}
           onCancel={() => {
             setSearchOpen(false);
@@ -966,7 +968,8 @@ function RemoteFileBrowserContent() {
               onPress={searchReady && currentContent?.result === null ? retrySearch : undefined}>
               {searchQuery.length < 2 ? t('files.browser.contentSearchMinChars')
                 : contentResult ? t('files.browser.noContentMatch')
-                : searchReady && currentContent ? t('devices.resources.retry')
+                : !searchReady ? searchPauseHint
+                : currentContent ? t('devices.resources.retry')
                 : t('files.browser.searchingContent')}
             </Text>
           }
@@ -995,7 +998,8 @@ function RemoteFileBrowserContent() {
               onPress={searchQuery && searchReady && !hasFileIndex && nameSearchFailed ? retrySearch : undefined}>
               {!searchQuery ? t('files.browser.nameSearchPrompt')
                 : hasFileIndex ? t('files.browser.noNameMatch')
-                : searchReady && nameSearchFailed ? t('devices.resources.retry')
+                : !searchReady ? searchPauseHint
+                : nameSearchFailed ? t('devices.resources.retry')
                 : t('files.browser.indexing')}
             </Text>
           }

@@ -2733,7 +2733,7 @@ describe('Provider Agent-Net peer redial window', () => {
   // Production order of a dropped connection: the socket reports offline (remote control masked), then dials again.
   const dropped = { ...hostOnline, online: false, remoteControlEnabled: false } as const;
   async function startDropped(request: () => Promise<unknown> = () => context.invoke('host', 'maker:send', [])) {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     const client = transport.clients[0];
     await act(async () => { client.presenceChanged(hostOnline); });
     agentNetPeerStates.set('host', 'online');
@@ -2788,6 +2788,28 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(context.availabilityVersion).toBeGreaterThan(availabilityVersion);
     expect(context.getPresenceAvailability('host')).toBe(false);
     expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+  });
+
+  it('shares one redial deadline across requests even if the socket and live directory never return', async () => {
+    const { client, result } = await startDropped();
+    agentNetDirectory.pending = true;
+    agentNetPeerStates.delete('host');
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    const later = vi.fn();
+    await act(async () => {
+      void context.invoke('host', 'maker:send', []).catch(later);
+      await vi.advanceTimersByTimeAsync(999);
+    });
+    expect(result().done).toBe(false);
+    expect(later).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+    expect(later).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE' }));
+    const afterDeadline = vi.fn();
+    await act(async () => { void context.invoke('host', 'maker:send', []).catch(afterDeadline); });
+    expect(afterDeadline).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE' }));
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    expect(sends(client)).toHaveLength(0);
   });
 
   it.each([

@@ -253,7 +253,7 @@ import {
   updatePresenceAvailability,
 } from '@/device-link/presenceRecovery';
 import { createOfflineMirrorWipeQueue } from '@/device-link/offlineMirrorWipeQueue';
-import { createAgentNetPeerReconnectWaits, isAgentNetPeerReconnecting } from '@/device-link/agentNetPeerReconnect';
+import { AGENT_NET_PEER_RECONNECT_WAIT_MS, createAgentNetPeerReconnectWaits, isAgentNetPeerReconnecting } from '@/device-link/agentNetPeerReconnect';
 import {
   bridgeLatestMessagePage,
   listMessagesWithPayloadRetry,
@@ -764,14 +764,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     new Map<string, PresenceUnavailableVerdict>(),
   );
   // Offline only because this phone's Agent-Net connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
-  const reconnectingPeersRef = useRef(new Set<string>());
+  const reconnectingPeersRef = useRef(new Map<string, number>());
   const isPeerReconnecting = useCallback((deviceId: string) => isAgentNetPeerReconnecting({
     deviceId,
     available: presenceAvailableByDeviceRef.current.get(deviceId),
     verdict: presenceUnavailableVerdictsRef.current.get(deviceId)?.kind,
     revoked: revokedDevicesStore.has(deviceId),
-    agentNetPeer: reconnectingPeersRef.current.has(deviceId) && isMobileAgentNetDirectoryPending()
-      ? 'online' : mobileAgentNetPeerState(deviceId),
+    agentNetPeer: isMobileAgentNetDirectoryPending()
+      ? reconnectingPeersRef.current.has(deviceId) ? 'online' : null
+      : mobileAgentNetPeerState(deviceId),
   }), []);
   // Shared task peers have no account-level presence stream; treat them optimistically (null)
   // before handshake settles, and only report false after explicit offline/host-close evidence.
@@ -779,10 +780,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const syncReconnectingPeer = useCallback((deviceId: string): boolean => {
     const wasReconnecting = reconnectingPeersRef.current.has(deviceId);
     const nextReconnecting = isPeerReconnecting(deviceId);
-    if (nextReconnecting) reconnectingPeersRef.current.add(deviceId);
-    else reconnectingPeersRef.current.delete(deviceId);
+    if (nextReconnecting && !wasReconnecting) reconnectingPeersRef.current.set(deviceId, performance.now() + AGENT_NET_PEER_RECONNECT_WAIT_MS);
+    if (!nextReconnecting) reconnectingPeersRef.current.delete(deviceId);
     return wasReconnecting !== nextReconnecting;
   }, [isPeerReconnecting]);
+  const peerReconnectRemainingMs = useCallback((deviceId: string) =>
+    (reconnectingPeersRef.current.get(deviceId) ?? 0) - performance.now(), []);
   const [peerReconnectWaits] = useState(createAgentNetPeerReconnectWaits);
   const presenceWipeTimerDeps = useMemo(() => ({
     ...basePresenceWipeTimerDeps,
@@ -2075,7 +2078,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       for (const deviceId of [...lastDeliveredPresenceByDevice.keys()]) {
         if (routed.connectionFor(deviceId) === routed) lastDeliveredPresenceByDevice.delete(deviceId);
       }
-      for (const deviceId of [...reconnectingPeersRef.current]) {
+      for (const deviceId of reconnectingPeersRef.current.keys()) {
         if (routed.connectionFor(deviceId) === routed) reconnectingPeersRef.current.delete(deviceId);
       }
       for (const deviceId of [...sharedTaskOfflinePeersRef.current]) {
@@ -2780,19 +2783,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const waitForReconnectingPeer = useCallback((deviceId: string) => {
     const client = clientRef.current;
     if (!client || !isPeerReconnecting(deviceId)) return;
+    syncReconnectingPeer(deviceId);
+    const remainingMs = peerReconnectRemainingMs(deviceId);
+    if (remainingMs <= 0) return;
     const owner = getMobileAuthOwner();
     const releaseGeneration = backgroundReleaseGenerationRef.current;
     const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
     const current = () => clientRef.current === client && isMobileAuthOwnerCurrent(owner)
       && backgroundReleaseGenerationRef.current === releaseGeneration && !backgroundReleaseInFlightRef.current;
     const wasClosed = () => (userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch;
-    const ready = peerReconnectWaits.wait(deviceId, () => current() && !wasClosed() && isPeerReconnecting(deviceId));
+    const ready = peerReconnectWaits.wait(deviceId, () => current() && !wasClosed() && isPeerReconnecting(deviceId), remainingMs);
     const assertCurrent = () => {
       if (!current()) throw new DeviceLinkError('NOT_CONNECTED', 'link changed while the computer was reconnecting');
       if (wasClosed()) throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while the computer was reconnecting');
     };
     return { ready, assertCurrent };
-  }, [isPeerReconnecting, peerReconnectWaits]);
+  }, [isPeerReconnecting, peerReconnectRemainingMs, peerReconnectWaits, syncReconnectingPeer]);
   // Signing out or switching accounts ends every wait at once; the waiter then finds its owner gone and fails NOT_CONNECTED.
   useEffect(() => subscribeMobileAuthOwner(() => peerReconnectWaits.notify()), [peerReconnectWaits]);
 
