@@ -105,7 +105,7 @@ export function BackgroundCommandsPopover({
         aria-label={t('chat.backgroundCommands.title')}
         // 打开时不抢焦点到第一行,键盘用户按 Tab 进入。
         onOpenAutoFocus={(event) => event.preventDefault()}
-        className="w-[500px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border-[var(--border-default)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)]"
+        className="w-[500px] max-w-[calc(100vw-32px)] overflow-hidden rounded-xl border-[var(--border-default)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)]"
       >
         {open && (
           <BackgroundCommandsList sessionId={sessionId} tasks={tasks} onNavigate={() => setOpen(false)} />
