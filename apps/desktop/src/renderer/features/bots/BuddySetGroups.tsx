@@ -32,6 +32,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { botRosterLabel, normalizeBotName } from '../../../shared/botCreation';
+import type { BotProfile } from './botStore';
 import { remoteBotKey } from './remoteBotRoster';
 
 export interface BuddySetChatEntry {
@@ -62,21 +64,22 @@ export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): Bud
   };
 }
 
-export function labelAmbiguousBuddySetCandidates<T extends BuddySetChatEntry>(
+export function labelBuddySetCandidates<T extends BuddySetChatEntry>(
   items: readonly BuddySetRosterItem<T>[],
+  localRoster: readonly Pick<BotProfile, 'id' | 'name' | 'createdAt'>[],
   deviceLabel: (device: { deviceId: string; name: string }) => string,
 ): BuddySetRosterItem<T>[] {
-  const nameKey = (name: string) => name.normalize('NFKC').toLocaleLowerCase();
   const counts = new Map<string, number>();
   for (const item of items) {
     if (item.kind !== 'buddy') continue;
-    const key = nameKey(item.name);
+    const key = normalizeBotName(item.name);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return items.map((item) => {
-    if (item.kind !== 'buddy' || (counts.get(nameKey(item.name)) ?? 0) < 2) return item;
     const bot = item.entry.bot;
-    if (!bot?.deviceId) return item;
+    if (item.kind !== 'buddy' || !bot) return item;
+    if (!('deviceId' in bot)) return { ...item, name: botRosterLabel(bot, localRoster) };
+    if (!bot.deviceId || (counts.get(normalizeBotName(item.name)) ?? 0) < 2) return item;
     const device = deviceLabel({ deviceId: bot.deviceId, name: bot.deviceName ?? '' });
     return device ? { ...item, device } : item;
   });
@@ -251,9 +254,9 @@ export function BuddySetNameDialog({ open, initialName, failure, atLimit = false
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[70]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
-          className="modal-panel fixed inset-0 z-[71] m-auto flex h-fit max-h-[85vh] w-[min(400px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
+          className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(400px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.isComposing || event.keyCode === 229) event.preventDefault();

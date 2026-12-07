@@ -104,7 +104,7 @@ import {
   writeTeammatesViewMode,
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
-import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, labelAmbiguousBuddySetCandidates, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
+import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, labelBuddySetCandidates, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
 import { partitionBuddyRoster, BUDDY_SET_LIMIT } from '@cindy/maker-shared/buddy-sets';
 import { useBuddySets, type BuddySetsChange } from './useBuddySets';
 import {
@@ -560,10 +560,11 @@ export function TeammatesSection() {
   const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
   const buddySetsActive = !collapsed && buddySets.sets.length > 0;
   const buddyRoster = useMemo(() => displayedChats.map(toBuddySetRosterItem), [displayedChats]);
-  const buddyCandidates = useMemo(() => labelAmbiguousBuddySetCandidates(
+  const buddyCandidates = useMemo(() => labelBuddySetCandidates(
     visibleChats.map(toBuddySetRosterItem),
+    bots,
     (device) => botDeviceLabel(device, rosterDevices),
-  ), [visibleChats, rosterDevices]);
+  ), [visibleChats, bots, rosterDevices]);
   const buddyPartition = useMemo(() => partitionBuddyRoster(buddySetsActive ? buddyRoster : [], buddySets), [buddyRoster, buddySets, buddySetsActive]);
   const buddySetMemberIds = useMemo(() => new Set(
     buddySetsActive ? buddyPartition.groups.flatMap((group) => group.rows.map((item) => item.id)) : [],

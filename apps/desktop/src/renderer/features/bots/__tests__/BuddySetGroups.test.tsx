@@ -33,7 +33,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuSeparator: () => <hr />,
 }));
 
-import { BuddySetGroups, BuddySetNameDialog, labelAmbiguousBuddySetCandidates, toBuddySetRosterItem } from '../BuddySetGroups';
+import { BuddySetGroups, BuddySetNameDialog, labelBuddySetCandidates, toBuddySetRosterItem, type BuddySetChatEntry } from '../BuddySetGroups';
 
 it('exposes buddy-set membership through controlled checkbox menu items', () => {
   let state: BuddySetsState = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
@@ -69,15 +69,24 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
   expect(addChange(state).sets[0]?.buddyIds).toEqual(['buddy-a', 'buddy-b']);
 });
 
-it('keeps same-name device buddies distinguishable in the member picker', () => {
+it('uses the sidebar ordinals and device names to distinguish member candidates', () => {
   const state = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
-  const buddyA = { ...toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-a', name: 'Mimi', deviceId: 'mac-a', deviceName: 'Mac' } }), device: 'Mac' } as any;
-  const buddyB = { ...toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-b', name: 'Mimi', deviceId: 'mac-b', deviceName: 'Studio' } }), device: 'Studio' } as any;
-  const buddyC = toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-c', name: 'Nori', deviceId: 'mac-b', deviceName: 'Studio' } }) as any;
+  const older = { id: 'local-older', name: 'Ｍｉｍｉ', createdAt: 2 };
+  const newer = { id: 'local-newer', name: 'Mimi', createdAt: 3 };
+  const hidden = { id: 'local-hidden', name: 'Mimi', createdAt: 1 };
+  const deviceLabel = vi.fn((device: { deviceId: string; name: string }) => device.name);
+  const entries: BuddySetChatEntry[] = [
+    { kind: 'bot', bot: newer },
+    { kind: 'bot', bot: older },
+    { kind: 'bot', bot: { id: 'buddy-a', name: 'Mimi', deviceId: 'mac-a', deviceName: 'Mac' } },
+    { kind: 'bot', bot: { id: 'buddy-b', name: 'Mimi', deviceId: 'mac-b', deviceName: 'Studio' } },
+    { kind: 'bot', bot: { id: 'buddy-c', name: 'Nori', deviceId: 'mac-b', deviceName: 'Studio' } },
+  ];
+  const candidates = labelBuddySetCandidates(entries.map(toBuddySetRosterItem), [newer, hidden, older], deviceLabel);
 
   render(<BuddySetGroups
-    groups={[{ set: state.sets[0]!, rows: [buddyA] }] as any}
-    candidates={[buddyA, buddyB, buddyC] as any}
+    groups={[{ set: state.sets[0]!, rows: [] }]}
+    candidates={candidates}
     buddySets={state}
     renderEntry={() => null}
     onChange={() => {}}
@@ -86,26 +95,10 @@ it('keeps same-name device buddies distinguishable in the member picker', () => 
   />);
 
   const rows = screen.getAllByRole('menuitemcheckbox');
-  expect(rows[0]!.getAttribute('aria-label')).toBe('Mimi · Mac');
-  expect(rows[0]!.getAttribute('data-text-value')).toBe('Mimi · Mac');
-  expect(rows[1]!.getAttribute('aria-label')).toBe('Mimi · Studio');
-  expect(rows[1]!.getAttribute('data-text-value')).toBe('Mimi · Studio');
-  expect(screen.getByText('Mac')).not.toBeNull();
-  expect(screen.getByText('Studio')).not.toBeNull();
-  expect(rows[2]!.getAttribute('aria-label')).toBe('Nori');
-  expect(rows[2]!.getAttribute('data-text-value')).toBe('Nori');
-  expect(rows[2]!.textContent).not.toContain('Studio');
-});
-
-it('labels only ambiguous device-level buddy candidates', () => {
-  const baseA = toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-a', name: 'Mimi', deviceId: 'mac-a', deviceName: 'Mac' } });
-  const baseB = toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-b', name: 'Mimi', deviceId: 'mac-b', deviceName: 'Studio' } });
-  const baseLocal = toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-local', name: 'Mimi' } });
-  const baseUnique = toBuddySetRosterItem({ kind: 'bot', bot: { id: 'buddy-c', name: 'Nori', deviceId: 'mac-b', deviceName: 'Studio' } });
-  const deviceLabel = vi.fn((device: { deviceId: string; name: string }) => device.name);
-
-  const candidates = labelAmbiguousBuddySetCandidates([baseA, baseB, baseLocal, baseUnique], deviceLabel);
-  expect(candidates.map((item) => item.device)).toEqual(['Mac', 'Studio', undefined, undefined]);
+  const labels = ['Mimi · 3', 'Ｍｉｍｉ · 2', 'Mimi · Mac', 'Mimi · Studio', 'Nori'];
+  expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(labels);
+  expect(rows.map((row) => row.getAttribute('data-text-value'))).toEqual(labels);
+  expect(rows.map((row) => row.textContent)).toEqual(['Mimi · 3', 'Ｍｉｍｉ · 2', 'MimiMac', 'MimiStudio', 'Nori']);
   expect(deviceLabel).toHaveBeenCalledTimes(2);
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-a', name: 'Mac' });
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-b', name: 'Studio' });
@@ -128,6 +121,14 @@ function NameDialogHarness({ initialName = '' }: { initialName?: string }) {
     />
   </>;
 }
+
+it('uses the standard modal layers for the naming dialog', () => {
+  render(<BuddySetNameDialog open initialName="" onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
+  const scrim = document.body.querySelector('.modal-scrim');
+  const dialog = screen.getByRole('dialog');
+  expect(scrim?.classList.contains('z-modal')).toBe(true);
+  expect(dialog.classList.contains('z-modal-raised')).toBe(true);
+});
 
 it.each([
   { label: 'isComposing', isComposing: true },
