@@ -112,7 +112,10 @@ describe('executeSidebarCommand', () => {
       null,
       rebuilt,
       '/repo',
-      { fileOpenerAuth },
+      expect.objectContaining({
+        fileOpenerAuth,
+        revalidateFileOpener: expect.any(Function),
+      }),
     );
 
     vi.mocked(revalidateQueuedPluginFilePreviewCommand).mockResolvedValueOnce(rebuilt);
@@ -124,12 +127,17 @@ describe('executeSidebarCommand', () => {
       resourceInput: { path: 'spoofed', filePath: '/spoofed' },
       fileOpenerAuth,
     });
-    expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', {
-      userInitiated: false,
-      resourceViewId: 'board',
-      resourceInput: rebuilt,
-      fileOpenerAuth,
-    });
+    expect(openPluginTaskTab).toHaveBeenCalledWith(
+      's1',
+      'sim',
+      expect.objectContaining({
+        userInitiated: false,
+        resourceViewId: 'board',
+        resourceInput: rebuilt,
+        fileOpenerAuth,
+        revalidateFileOpener: expect.any(Function),
+      }),
+    );
   });
 
   // PR #6939 discussion_r4357929340：分离宿主执行命令不能降级已验证的点击来源。

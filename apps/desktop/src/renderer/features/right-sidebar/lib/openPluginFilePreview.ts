@@ -300,24 +300,42 @@ export async function tryOpenLocalFileInPluginSidebar(
     if (!isLiveCandidateStillAuthorized(liveGhost, candidate, resolved.filePath, hasTaskSidebar)) {
       continue;
     }
+    const fileOpenerAuth: RsbPluginFileOpenerAuth = {
+      filePath: resolved.filePath,
+      ...(workingDir ? { workingDir } : {}),
+      ownerStamp: resolved.ownerStamp,
+      approvalToken: candidate.approvalToken,
+    };
+    const candidateSessionId = candidate.scope === 'task' ? (request.sessionId ?? null) : null;
     try {
       await openPluginUiView(
         candidate.instanceId,
         candidate.viewId,
-        candidate.scope === 'task' ? (request.sessionId ?? null) : null,
+        candidateSessionId,
         input,
         workingDir || undefined,
         {
-          fileOpenerAuth: {
-            filePath: resolved.filePath,
-            ...(workingDir ? { workingDir } : {}),
-            ownerStamp: resolved.ownerStamp,
-            approvalToken: candidate.approvalToken,
+          fileOpenerAuth,
+          isCancelled: () => !isStillCurrent(),
+          revalidateFileOpener: async () => {
+            if (!isStillCurrent()) return false;
+            const rechecked = await revalidateQueuedPluginFilePreviewCommand({
+              instanceId: candidate.instanceId,
+              resourceViewId: candidate.viewId,
+              scope: candidate.scope,
+              sessionId: candidateSessionId,
+              fileOpenerAuth,
+              resourceInput: input,
+              workingDir: workingDir || null,
+            });
+            return rechecked !== null && isStillCurrent();
           },
         },
       );
+      if (!isStillCurrent()) return false;
       return true;
     } catch {
+      if (!isStillCurrent()) return false;
       // Try next candidate or fall back to Cindy's native file preview modal.
     }
   }

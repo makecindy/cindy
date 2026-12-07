@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   ghosts: [] as unknown[],
   remoteDeviceIds: new Map<string, string>(),
-  openPluginUiView: vi.fn(async () => undefined),
+  openPluginUiView: vi.fn(async (..._args: unknown[]) => undefined),
   resolveFileOpenerPreview: vi.fn(async () => null as unknown),
 }));
 
@@ -118,14 +118,16 @@ describe('openPluginFilePreview', () => {
       'sess-1',
       { path: 'real/report.docx', filePath: '/repo/real/report.docx' },
       '/repo',
-      {
+      expect.objectContaining({
         fileOpenerAuth: {
           filePath: '/repo/real/report.docx',
           workingDir: '/repo',
           ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
           approvalToken: 'approved:rev-1',
         },
-      },
+        isCancelled: expect.any(Function),
+        revalidateFileOpener: expect.any(Function),
+      }),
     );
   });
 
@@ -588,5 +590,41 @@ describe('openPluginFilePreview', () => {
         ghost as never,
       ),
     ).toEqual(newerPayload.resourceInput);
+  });
+
+  it('propagates cancellation into openPluginUiView and aborts stale opens superseded while awaiting sidebar handoff', async () => {
+    mocks.ghosts = [makeGhost()];
+    let cancelled = false;
+    let observedBeforeCancel: boolean | undefined;
+    let observedAfterCancel: boolean | undefined;
+    let releaseOpen!: () => void;
+    const openPending = new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    mocks.openPluginUiView.mockImplementationOnce(async (...args: unknown[]) => {
+      const opts = args[5] as { isCancelled?: () => boolean } | undefined;
+      observedBeforeCancel = opts?.isCancelled?.();
+      await openPending;
+      observedAfterCancel = opts?.isCancelled?.();
+    });
+
+    const promise = tryOpenLocalFileInPluginSidebar(
+      {
+        filePath: '/repo/docs/report.docx',
+        sessionId: 'sess-1',
+        workingDir: '/repo',
+        origin: { kind: 'local' },
+        localConfirmed: true,
+      },
+      { isCancelled: () => cancelled },
+    );
+
+    await vi.waitFor(() => expect(mocks.openPluginUiView).toHaveBeenCalledOnce());
+    expect(observedBeforeCancel).toBe(false);
+    cancelled = true;
+    releaseOpen();
+
+    expect(await promise).toBe(false);
+    expect(observedAfterCancel).toBe(true);
   });
 });

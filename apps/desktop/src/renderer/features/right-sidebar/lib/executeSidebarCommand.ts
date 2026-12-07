@@ -55,7 +55,20 @@ export async function executeSidebarCommand(
       null,
       deliveredInput,
       command.fileOpenerAuth?.workingDir,
-      command.fileOpenerAuth ? { fileOpenerAuth: command.fileOpenerAuth } : undefined,
+      command.fileOpenerAuth
+        ? {
+            fileOpenerAuth: command.fileOpenerAuth,
+            revalidateFileOpener: async () =>
+              (await revalidateQueuedPluginFilePreviewCommand({
+                instanceId: command.instanceId,
+                resourceViewId: command.resourceViewId,
+                scope: 'global',
+                fileOpenerAuth: command.fileOpenerAuth!,
+                resourceInput: deliveredInput,
+                workingDir: command.fileOpenerAuth!.workingDir,
+              })) !== null,
+          }
+        : undefined,
     );
     return;
   }
@@ -93,7 +106,21 @@ export async function executeSidebarCommand(
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
       ...(deliveredInput ? { resourceInput: deliveredInput } : {}),
-      ...(command.fileOpenerAuth ? { fileOpenerAuth: command.fileOpenerAuth } : {}),
+      ...(command.fileOpenerAuth
+        ? {
+            fileOpenerAuth: command.fileOpenerAuth,
+            revalidateFileOpener: async () =>
+              (await revalidateQueuedPluginFilePreviewCommand({
+                instanceId: command.instanceId,
+                resourceViewId: command.resourceViewId!,
+                scope: 'task',
+                sessionId: command.sessionId,
+                fileOpenerAuth: command.fileOpenerAuth!,
+                resourceInput: deliveredInput,
+                workingDir: command.fileOpenerAuth!.workingDir ?? command.resourceWorkingDir,
+              })) !== null,
+          }
+        : {}),
       ...(command.usageActivation ? { usageActivation: command.usageActivation } : {}),
     });
     return;

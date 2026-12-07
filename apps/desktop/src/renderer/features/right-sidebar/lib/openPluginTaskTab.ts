@@ -9,6 +9,7 @@ import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWin
 import {
   buildAuthorizedPluginFilePreviewInput,
   clearEphemeralPluginResourceInput,
+  getEphemeralPluginInstanceRevision,
   matchesAuthorizedPluginFilePreviewInput,
   setEphemeralPluginResourceInput,
   taskPluginResourceKey,
@@ -32,10 +33,16 @@ export async function openPluginTaskTab(
     resourceWorkingDir?: string;
     fileOpenerAuth?: RsbPluginFileOpenerAuth;
     usageActivation?: PluginViewUsageActivation;
+    /** Optional cancellation predicate checked before each async sidebar mutation/delivery. */
+    isCancelled?: () => boolean;
+    /** Optional Main/Host revalidation hook invoked after async hydration before writing ephemeral file-opener input. */
+    revalidateFileOpener?: () => Promise<boolean>;
   } = {},
 ): Promise<boolean> {
   const userInitiated = options.userInitiated !== false;
-  const { usageActivation, fileOpenerAuth } = options;
+  const { usageActivation, fileOpenerAuth, isCancelled, revalidateFileOpener } = options;
+  const instanceRevAtStart = getEphemeralPluginInstanceRevision(instanceId);
+  if (isCancelled?.()) return false;
   const ephemeralFilePreview = Boolean(fileOpenerAuth && options.resourceViewId);
   let effectiveResourceInput = options.resourceInput;
   if (ephemeralFilePreview && fileOpenerAuth && options.resourceViewId) {
@@ -79,9 +86,26 @@ export async function openPluginTaskTab(
     },
     { userInitiated },
   );
+  if (isCancelled?.()) return false;
   let forwardedPoppedOutFilePreview = false;
   if (route === 'attached') {
     await ensureHydrated(sessionId);
+    if (isCancelled?.()) return false;
+    if (ephemeralFilePreview && fileOpenerAuth && options.resourceViewId) {
+      const ephemeralKey = taskPluginResourceKey(sessionId, instanceId, options.resourceViewId);
+      if (getEphemeralPluginInstanceRevision(instanceId) !== instanceRevAtStart) {
+        clearEphemeralPluginResourceInput(ephemeralKey);
+        return false;
+      }
+      if (revalidateFileOpener) {
+        const stillAuthorized = await revalidateFileOpener().catch(() => false);
+        if (isCancelled?.()) return false;
+        if (!stillAuthorized || getEphemeralPluginInstanceRevision(instanceId) !== instanceRevAtStart) {
+          clearEphemeralPluginResourceInput(ephemeralKey);
+          return false;
+        }
+      }
+    }
     const bucket = getBucket(sessionId);
     const existing = bucket.tabs.find(
       (tab) =>
@@ -121,6 +145,7 @@ export async function openPluginTaskTab(
             resourceWorkingDir: options.resourceWorkingDir,
           };
         });
+        if (isCancelled?.()) return false;
       }
       if (ephemeralFilePreview && fileOpenerAuth && options.resourceViewId && poppedOutElsewhere) {
         const focus = window.electronAPI?.sidebarTabWindow?.focus;
@@ -136,14 +161,17 @@ export async function openPluginTaskTab(
             },
           }).catch(() => false)
           : false;
+        if (isCancelled?.()) return false;
         if (delivered !== true) return false;
         forwardedPoppedOutFilePreview = true;
       } else {
         await setActiveTab(sessionId, existing.id, { userInitiated });
+        if (isCancelled?.()) return false;
       }
     } else {
       tabId = (await addTab(sessionId, 'plugin-task', { instanceId, ...persistedResource } satisfies PluginTaskTabState))
         .id;
+      if (isCancelled?.()) return false;
     }
     if (tabId) {
       // 跨任务导航可能尚未挂载目标 Shell，不能只发送会丢失的一次性 reveal。
@@ -165,6 +193,7 @@ export async function openPluginTaskTab(
       }
     }
   }
+  if (isCancelled?.()) return false;
   if (route === 'attached' || route === 'routed') {
     if (!forwardedPoppedOutFilePreview) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated });

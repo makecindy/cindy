@@ -15,6 +15,7 @@ import { __resetSidebarTabWindowsStateForTest, __setSidebarTabWindowsStateForTes
 import { openPluginUiView } from '../openPluginUiView';
 import {
   __testing as ephemeralInputTesting,
+  clearEphemeralPluginResourceInputsForInstance,
   globalPluginResourceKey,
   readEphemeralPluginFilePreviewPayload,
   readEphemeralPluginResourceInput,
@@ -458,5 +459,71 @@ describe('openPluginTaskTab', () => {
       resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
       fileOpenerAuth,
     });
+  });
+
+  it('aborts ephemeral write and tab mutation if fileOpener is disabled or request is cancelled during async hydration/routing', async () => {
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:v1',
+    };
+    const key = taskPluginResourceKey('task-race', 'sim', 'board');
+    const approvedGhost = {
+      manifest: { id: 'sim', name: 'Sim' },
+      enabled: true,
+      approval: { state: 'approved', revision: 'v1' },
+    } as unknown as InstalledGhost;
+
+    // 1) User toggles fileOpener off (clearEphemeralPluginResourceInputsForInstance) while hydration/routing is pending.
+    let releaseRoute!: (value: 'attached') => void;
+    vi.mocked(routeSidebarCommand).mockImplementationOnce(
+      () => new Promise((resolve) => { releaseRoute = resolve; }),
+    );
+    const pendingOptOut = openPluginTaskTab('task-race', 'sim', {
+      resourceViewId: 'board',
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      resourceWorkingDir: '/repo',
+      fileOpenerAuth,
+    });
+    clearEphemeralPluginResourceInputsForInstance('sim');
+    releaseRoute('attached');
+    expect(await pendingOptOut).toBe(false);
+    expect(readEphemeralPluginResourceInput(key, approvedGhost)).toBeUndefined();
+    expect(getBucket('task-race').tabs).toHaveLength(0);
+
+    // 2) Main/Host revalidation fails after hydration resolves.
+    const revalidateFileOpener = vi.fn(async () => false);
+    expect(
+      await openPluginTaskTab('task-race', 'sim', {
+        resourceViewId: 'board',
+        resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+        resourceWorkingDir: '/repo',
+        fileOpenerAuth,
+        revalidateFileOpener,
+      }),
+    ).toBe(false);
+    expect(revalidateFileOpener).toHaveBeenCalledOnce();
+    expect(readEphemeralPluginResourceInput(key, approvedGhost)).toBeUndefined();
+    expect(getBucket('task-race').tabs).toHaveLength(0);
+
+    // 3) Request cancelled while routing is pending does not write ephemeral input or open tab.
+    let cancelled = false;
+    let releaseCancelledRoute!: (value: 'attached') => void;
+    vi.mocked(routeSidebarCommand).mockImplementationOnce(
+      () => new Promise((resolve) => { releaseCancelledRoute = resolve; }),
+    );
+    const pendingCancelled = openPluginTaskTab('task-race', 'sim', {
+      resourceViewId: 'board',
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      resourceWorkingDir: '/repo',
+      fileOpenerAuth,
+      isCancelled: () => cancelled,
+    });
+    cancelled = true;
+    releaseCancelledRoute('attached');
+    expect(await pendingCancelled).toBe(false);
+    expect(readEphemeralPluginResourceInput(key, approvedGhost)).toBeUndefined();
+    expect(getBucket('task-race').tabs).toHaveLength(0);
   });
 });

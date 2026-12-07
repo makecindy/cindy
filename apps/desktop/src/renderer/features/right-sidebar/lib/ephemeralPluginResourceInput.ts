@@ -68,6 +68,7 @@ interface EphemeralPluginResourceEntry {
  * cleared immediately on account switches, tab closes, or `fileOpener` disable toggles.
  */
 const entries = new Map<string, EphemeralPluginResourceEntry>();
+const instanceClearRevisions = new Map<string, number>();
 const listeners = new Set<() => void>();
 let version = 0;
 
@@ -164,7 +165,12 @@ export function clearEphemeralPluginResourceInput(key: string): void {
   if (entries.delete(key)) notify();
 }
 
+export function getEphemeralPluginInstanceRevision(instanceId: string): number {
+  return instanceClearRevisions.get(instanceId) ?? 0;
+}
+
 export function clearEphemeralPluginResourceInputsForInstance(instanceId: string): void {
+  instanceClearRevisions.set(instanceId, (instanceClearRevisions.get(instanceId) ?? 0) + 1);
   let removed = false;
   for (const [key, entry] of entries) {
     if (entry.instanceId === instanceId) {
@@ -198,6 +204,7 @@ export function useEphemeralPluginResourceInput(
 export const __testing = {
   reset(): void {
     entries.clear();
+    instanceClearRevisions.clear();
     notify();
   },
   size(): number {
