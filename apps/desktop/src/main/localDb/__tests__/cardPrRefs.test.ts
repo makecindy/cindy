@@ -12,6 +12,7 @@ import { eq } from 'drizzle-orm';
 import { tx as runTx } from '../worker/opHandlers/tx';
 import { ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
 import { extractCardPrRefs } from '../../git-context/prRefExtractor';
+import { reconcileUpdatedToolResultCards } from '../messagePrRefs';
 import {
   listPrRefs,
   managePrRefs,
@@ -196,6 +197,17 @@ describe('plugin card PR associations', () => {
     await recordPrRefsForMessage(pasted);
     await recomputePrRefsForSession('s');
     expect(await prNumbers()).toEqual([]);
+  });
+
+  it('registers when the card id only arrives in a later update of the tool result', async () => {
+    putCard(CALL, cardHtml('example/repo#19'));
+    // A long result is first saved capped, without the card id, then replaced with the full payload.
+    await putToolResult('result', 'no-card-yet', 20, 'xdt_image_url');
+    expect(await prNumbers()).toEqual([]);
+    const content = JSON.stringify({ ok: true, xdt_card_id: CALL });
+    db.update(messages).set({ content }).where(eq(messages.id, 'result')).run();
+    await reconcileUpdatedToolResultCards({ id: 'result', sessionId: 's', role: 'tool_result', content, createdAt: 20 });
+    expect(await prNumbers()).toEqual([19]);
   });
 
   it('ignores cards of other tasks and cards without a task', async () => {
