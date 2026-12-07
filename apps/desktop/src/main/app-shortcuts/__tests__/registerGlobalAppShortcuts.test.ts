@@ -6,6 +6,7 @@ import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
 import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
 import { getAppShortcutStore, registerAppShortcutIpc } from '../index';
 import { registerGlobalAppShortcuts } from '../registerGlobalAppShortcuts';
+import { VoiceInputDataStore, voiceInputDataStore } from '../../voice-input/VoiceInputDataStore.js';
 
 const native = vi.hoisted(() => ({
   keys: new Map<string, () => void>(),
@@ -33,6 +34,8 @@ function key(code: string) {
   return { code, ctrl: false, alt: false, meta: false, shift: false };
 }
 let setBinding: (event: object, id: string, combo: ReturnType<typeof key> | null) => unknown;
+let clearBinding: (event: object, id: string) => unknown;
+let resetBindings: (event: object) => unknown;
 let setRecording: (event: object, active: boolean) => void;
 let getBindings: (event: object) => void;
 function setOverride(id: string, code: string | null) {
@@ -73,6 +76,8 @@ describe('desktop global shortcuts', () => {
   beforeAll(() => {
     registerAppShortcutIpc();
     setBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-override')![1];
+    clearBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:clear-override')![1];
+    resetBindings = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:reset-all')![1];
     setRecording = native.on.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-recording')![1];
     getBindings = native.on.mock.calls.find(([channel]) => channel === 'app-shortcuts:get')![1];
   });
@@ -93,9 +98,10 @@ describe('desktop global shortcuts', () => {
     fs.rmSync(native.directory, { recursive: true, force: true });
   });
 
-  it('claims no show key by default, releases recordings, and routes both keys after a host swap', async () => {
+  it('registers platform defaults, releases recordings, and routes both keys after a host swap', async () => {
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
-    expect([...native.keys.keys()]).toEqual(['F18']);
+    const defaults = process.platform === 'darwin' ? ['Alt+Command+C'] : process.platform === 'win32' ? ['Ctrl+Alt+C'] : [];
+    expect([...native.keys.keys()]).toEqual([...defaults, 'F18']);
     setOverride('show-main-window', 'F17');
     native.keys.get('F17')!();
     expect(showMainWindow).toHaveBeenCalledTimes(1);
@@ -116,6 +122,46 @@ describe('desktop global shortcuts', () => {
     expect([...native.keys.keys()]).toEqual(['F17']);
     stop();
     expect(native.keys.size).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'linux')('honors an existing voice key at startup and follows its settings changes', () => {
+    const darwin = process.platform === 'darwin';
+    const accelerator = darwin ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const shortcut = { code: 'KeyC', key: 'c', modifiers: { meta: darwin, ctrl: !darwin, alt: true, shift: false, fn: false } };
+    const voice = new VoiceInputDataStore();
+    vi.spyOn(voiceInputDataStore, 'observeShortcut').mockImplementation(listener => voice.observeShortcut(listener));
+    // Older installations can contain a valid key beside an obsolete setting.
+    // Registration must use dictation's effective preference even when strict inspection rejects the file.
+    fs.writeFileSync(path.join(native.directory, 'voice-input-data.v1.json'), JSON.stringify({ settings: { shortcut, language: 'obsolete' } }));
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    expect(native.keys.has(accelerator)).toBe(false);
+    expect(getAppShortcutStore().getEffectiveCombos('show-main-window')).toEqual([]);
+    voice.updateSettings({ shortcut: null });
+    native.keys.get(accelerator)!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    voice.updateSettings({ shortcut });
+    expect(native.keys.has(accelerator)).toBe(false);
+    voice.updateSettings({ shortcut: null });
+  });
+
+  it.skipIf(process.platform === 'linux')('preserves a custom key when the default is occupied during reset', () => {
+    const accelerator = process.platform === 'darwin' ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const external = vi.fn();
+    native.keys.set(accelerator, external);
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    expect(snapshot().globalFailures).toContain('show-main-window');
+    setOverride('show-main-window', 'F17');
+    expect(() => resetBindings({})).toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(() => clearBinding({}, 'show-main-window')).toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.get(accelerator)).toBe(external);
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    native.keys.delete(accelerator);
+    clearBinding({}, 'show-main-window');
+    expect(native.keys.has('F17')).toBe(false);
+    native.keys.get(accelerator)!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
   });
 
   it('reports occupied saved keys independently without releasing another owner', () => {

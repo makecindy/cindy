@@ -84,10 +84,9 @@ import {
   getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
+  getVoiceShortcutCombos,
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
-import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
-import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
@@ -179,11 +178,13 @@ export function KeyboardShortcutsSection({
     JSON.stringify({
       overrides: getAppShortcutOverrides(),
       globalFailures: getAppShortcutGlobalFailures(),
+      voiceCombosForYield: getVoiceShortcutCombos(),
     }),
   );
-  const { overrides, globalFailures } = useMemo(() => JSON.parse(snapshotJson), [snapshotJson]) as {
+  const { overrides, globalFailures, voiceCombosForYield } = useMemo(() => JSON.parse(snapshotJson), [snapshotJson]) as {
     overrides: Partial<Record<AppShortcutId, AppShortcutCombo | null>>;
     globalFailures: AppShortcutId[];
+    voiceCombosForYield: AppShortcutCombo[];
   };
   const [terminalPreferCtrl, setTerminalPreferCtrl] = useTerminalPreferCtrlShortcuts();
   const [vimModeEnabled, setVimModeEnabled] = useVimModeEnabled();
@@ -332,12 +333,6 @@ export function KeyboardShortcutsSection({
     [profiles, t],
   );
 
-  const voiceShortcut = getVoiceInputSettings().shortcut;
-  const voiceCombosForYield = useMemo<AppShortcutCombo[]>(() => {
-    const combo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
-    return combo ? [combo] : [];
-  }, [voiceShortcut]);
-
   const cheatsheetDisplay = useMemo(() => {
     const first = getAppShortcutCombos('shortcut-cheatsheet')[0];
     return first ? formatAppShortcutCombo(first, platform) : '';
@@ -369,9 +364,7 @@ export function KeyboardShortcutsSection({
       if (selfDef.scope === 'global' && !isGlobalAppShortcutComboUsable(combo, platform)) {
         return { kind: 'error', message: t('settings.shortcuts.errors.globalUnusable') };
       }
-      const voice = getVoiceInputSettings().shortcut;
-      const voiceCombo = voice && voiceInputShortcutToAppShortcutCombo(voice);
-      if (voiceCombo && appShortcutCombosEqual(voiceCombo, combo)) {
+      if (getVoiceShortcutCombos().some((voice) => appShortcutCombosEqual(voice, combo))) {
         return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
       // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方在当前会话可用且可改绑则给出「一键替换」选项。

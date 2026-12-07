@@ -10,17 +10,36 @@ export default {
   cases: {
     companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' },
     default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} },
-    'show-main-window': { about: 'Find, bind, rebind and clear the global shortcut for the main window' },
+    'show-main-window': { about: 'Find the platform default, rebind it, handle a conflict, clear it and restore the default' },
+    'show-main-window-voice': { about: 'Keep an existing voice shortcut when it matches the new main-window default' },
   },
   async check(page, ui) {
-    if (ui.case === 'show-main-window') {
+    if (ui.case === 'show-main-window' || ui.case === 'show-main-window-voice') {
       if (ui.role === 'before') return;
       const name = await ui.t('settings.shortcuts.items.show-main-window.label');
       await page.getByRole('textbox').fill(name);
       const row = page.locator('#settings-shortcut-show-main-window');
       const edit = row.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
       const remove = row.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name }) });
-      assert.ok(await remove.isDisabled());
+      if (ui.case === 'show-main-window-voice') {
+        assert.ok(await remove.isDisabled());
+        if (ui.platform !== 'linux') {
+          const yielded = row.getByText(await ui.t('settings.shortcuts.yielded.voice'));
+          await yielded.waitFor();
+          await ui.capture('reserved-for-voice');
+          await ui.emit('release-voice-shortcut', null);
+          await yielded.waitFor({ state: 'detached' });
+          assert.ok(await remove.isEnabled());
+        }
+        return;
+      }
+      const defaultLabel = {
+        win32: 'Ctrl+Alt+C',
+        darwin: '⌥⌘C',
+        linux: await ui.t('settings.shortcuts.clickToSet'),
+      }[ui.platform];
+      assert.equal(await edit.innerText(), defaultLabel);
+      assert.equal(await remove.isEnabled(), ui.platform !== 'linux');
       for (const key of ['J', 'K']) {
         await edit.click();
         await page.keyboard.press(`Control+Alt+Shift+${key}`);
@@ -34,6 +53,10 @@ export default {
       assert.match(await edit.innerText(), /K$/);
       await remove.click();
       assert.ok(await remove.isDisabled());
+      assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
+      await row.getByRole('button', { name: await ui.t('settings.shortcuts.reset') }).click();
+      assert.equal(await edit.innerText(), defaultLabel);
+      await page.mouse.move(0, 0);
       return;
     }
     if (ui.case === 'companions') {
@@ -46,7 +69,7 @@ export default {
       };
       const a = await record('Atlas', 'Control+Alt+J');
       const b = await record('Fern', 'Control+Alt+L');
-      await record('Fern', 'Control+1');
+      await record('Fern', ui.platform === 'darwin' ? 'Meta+1' : 'Control+1');
       await page.getByRole('button', { name: await ui.t('settings.shortcuts.cancel'), exact: true }).click();
       assert.match(await a.innerText(), /J$/);
       assert.match(await b.innerText(), /L$/);

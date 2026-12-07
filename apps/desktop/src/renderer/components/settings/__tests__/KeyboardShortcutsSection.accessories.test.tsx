@@ -49,14 +49,11 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: () => [],
   getAppShortcutGlobalFailures: () => [],
+  getVoiceShortcutCombos: () => [],
   getAppShortcutOverrides: () => ({}),
   getAppShortcutPlatform: () => 'darwin',
   getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: () => () => {},
-}));
-
-vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ shortcut: null }),
 }));
 
 vi.mock('@/features/skillhub/hooks/useSkillhub', () => ({

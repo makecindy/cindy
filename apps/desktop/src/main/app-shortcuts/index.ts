@@ -102,10 +102,7 @@ export function registerAppShortcutIpc(): void {
   });
 
   ipcMain.handle('app-shortcuts:set-override', (_event, id: unknown, combo: unknown) => {
-    const rejection = runStoreMutation(() => store.setOverride(id, combo));
-    if (rejection) {
-      throwIpcError(rejection === 'global-unavailable' ? 'APP_SHORTCUT_UNAVAILABLE' : 'INVALID_PARAMS', rejectionMessage(rejection, id));
-    }
+    runStoreMutation(() => store.setOverride(id, combo), id);
     return { overrides: store.getOverrides() };
   });
 
@@ -134,14 +131,18 @@ export function registerAppShortcutIpc(): void {
   });
 }
 
-function runStoreMutation<T>(mutation: () => T): T {
+function runStoreMutation(mutation: () => AppShortcutOverrideRejection | null, id?: unknown): void {
+  let rejection: AppShortcutOverrideRejection | null;
   try {
-    return mutation();
+    rejection = mutation();
   } catch (error) {
     throwIpcError(
       'APP_SHORTCUTS_WRITE_FAILED',
       `failed to save app shortcut overrides: ${error instanceof Error ? error.message : String(error)}`,
     );
+  }
+  if (rejection) {
+    throwIpcError(rejection === 'global-unavailable' ? 'APP_SHORTCUT_UNAVAILABLE' : 'INVALID_PARAMS', rejectionMessage(rejection, id));
   }
 }
 

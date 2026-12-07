@@ -69,12 +69,19 @@ export class AppShortcutStore {
   private overrides: AppShortcutOverrides | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
   private reserveShowShortcut?: (combo: AppShortcutCombo) => false | (() => void);
+  private voiceCombo: AppShortcutCombo | null = null;
 
   constructor(private readonly options: AppShortcutStoreOptions) {}
 
   /** Reserve a new show-window key before saving it. The returned function undoes the reservation on write failure. */
   setShowShortcutReservation(reserve: typeof this.reserveShowShortcut): void {
     this.reserveShowShortcut = reserve;
+  }
+
+  setVoiceShortcut(combo: AppShortcutCombo | null): boolean {
+    if (this.voiceCombo === combo || (this.voiceCombo && combo && appShortcutCombosEqual(this.voiceCombo, combo))) return false;
+    this.voiceCombo = combo;
+    return true;
   }
 
   private hostFile() {
@@ -113,14 +120,10 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
-      if (!Object.keys(current).length) return { clear: ['version', 'overrides'] };
-      const candidate = current['show-main-window'];
-      const old = previous['show-main-window'];
       return {
-        set: { version: 1, overrides: current },
+        ...(Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] }),
         prepareWrite: () => {
-          if (!candidate || (old && appShortcutCombosEqual(old, candidate))) return;
-          const undo = this.reserveShowShortcut?.(candidate);
+          const undo = this.reserveChangedShowShortcut(previous, current);
           if (undo === false) throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
           return undo;
         },
@@ -156,8 +159,23 @@ export class AppShortcutStore {
     return this.getEffectiveMap().get(id) ?? [];
   }
 
-  getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {
-    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11);
+  getEffectiveMap(
+    yieldToCombos: readonly AppShortcutCombo[] = this.voiceCombo ? [this.voiceCombo] : [],
+    overrides = this.load(),
+  ): Map<AppShortcutId, AppShortcutCombo[]> {
+    return getEffectiveAppShortcuts(overrides, this.options.platform, yieldToCombos, this.options.linuxX11);
+  }
+
+  private reserveChangedShowShortcut(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
+    if (!this.reserveShowShortcut) return;
+    const old = previous['show-main-window'];
+    const candidate = next['show-main-window'];
+    if (old === candidate || (old && candidate && appShortcutCombosEqual(old, candidate))) return;
+    // Resolving the next snapshot also covers reset and lets an existing user binding keep its key.
+    const effective = this.getEffectiveMap(undefined, next).get('show-main-window')?.[0];
+    if (!effective) return;
+    if (this.voiceCombo && appShortcutCombosEqual(this.voiceCombo, effective)) return false;
+    return this.reserveShowShortcut(effective);
   }
 
   /**
@@ -168,10 +186,7 @@ export class AppShortcutStore {
     const reason = this.validateOverride(id, combo, this.load());
     if (reason) return reason;
     const normalized = combo === null ? null : normalizeAppShortcutCombo(combo)!;
-    const rollback = id === 'show-main-window' && normalized ? this.reserveShowShortcut?.(normalized) : undefined;
-    if (rollback === false) return 'global-unavailable';
-    this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: normalized }, rollback);
-    return null;
+    return this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: normalized });
   }
 
   private validateOverride(id: unknown, combo: unknown, current: AppShortcutOverrides): AppShortcutOverrideRejection | null {
@@ -209,20 +224,20 @@ export class AppShortcutStore {
   }
 
   /** 恢复单项默认 = 删除该 id 的 override。id 未知时静默无操作 (幂等)。 */
-  clearOverride(id: unknown): void {
-    if (!isAppShortcutId(id)) return;
+  clearOverride(id: unknown): AppShortcutOverrideRejection | null {
+    if (!isAppShortcutId(id)) return null;
     const current = this.load();
-    if (!(id in current)) return;
+    if (!(id in current)) return null;
     const next = { ...current };
     delete next[id];
-    this.replaceOverrides(next);
+    return this.replaceOverrides(next);
   }
 
   /** 恢复全部默认 = 清空 overrides。 */
-  resetAll(): void {
+  resetAll(): AppShortcutOverrideRejection | null {
     const current = this.load();
-    if (Object.keys(current).length === 0) return;
-    this.replaceOverrides({});
+    if (Object.keys(current).length === 0) return null;
+    return this.replaceOverrides({});
   }
 
   /**
@@ -295,8 +310,10 @@ export class AppShortcutStore {
     return this.overrides;
   }
 
-  private replaceOverrides(next: AppShortcutOverrides, rollbackReservation?: () => void): void {
+  private replaceOverrides(next: AppShortcutOverrides): AppShortcutOverrideRejection | null {
     // Commit the candidate only after the atomic file replacement succeeds.
+    const rollbackReservation = this.reserveChangedShowShortcut(this.load(), next);
+    if (rollbackReservation === false) return 'global-unavailable';
     try {
       this.save(next);
     } catch (error) {
@@ -307,6 +324,7 @@ export class AppShortcutStore {
     const snapshot = { ...next };
     this.options.onChanged?.(snapshot);
     this.changeListeners.forEach((listener) => listener(snapshot));
+    return null;
   }
 
   private save(overrides: AppShortcutOverrides): void {

@@ -79,11 +79,13 @@ function ensureInitialized(): void {
     });
     voiceYieldCombos = readVoiceYieldCombos();
     try {
-      window.electronAPI?.voiceInput?.onDataChanged(() => {
+      const refreshVoiceShortcut = () => {
         voiceYieldCombos = readVoiceYieldCombos();
         recomputeEffective();
         listeners.forEach((cb) => cb());
-      });
+      };
+      electronAPI.voiceInput?.onDataChanged(refreshVoiceShortcut);
+      electronAPI.onAuthStateChange?.(refreshVoiceShortcut);
     } catch {
       // 语音订阅不可用时保持启动快照, 不影响其余快捷键。
     }
@@ -102,6 +104,11 @@ export function getAppShortcutCombos(id: AppShortcutId): AppShortcutCombo[] {
 export function getAppShortcutOverrides(): AppShortcutOverrides {
   ensureInitialized();
   return { ...overridesSnapshot };
+}
+
+export function getVoiceShortcutCombos(): readonly AppShortcutCombo[] {
+  ensureInitialized();
+  return voiceYieldCombos;
 }
 
 /** 当前生效组合未能注册到系统 (多为被其它应用占用) 的全局快捷键。 */

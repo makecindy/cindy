@@ -39,6 +39,7 @@ vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => 'owner-a:1'
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../app-shortcuts', () => ({
   getAppShortcutStore: () => ({
+    setVoiceShortcut: () => false,
     setShowShortcutReservation: vi.fn(),
     subscribe: () => () => {},
     getEffectiveCombos: (id: string) => id === 'region-screenshot' ? ['screenshot'] : [],
@@ -46,6 +47,9 @@ vi.mock('../../app-shortcuts', () => ({
   isAppShortcutRecordingActive: () => false,
   setGlobalShortcutRegistrationFailures: vi.fn(),
   subscribeAppShortcutRecording: () => () => {},
+}));
+vi.mock('../../voice-input/VoiceInputDataStore.js', () => ({
+  voiceInputDataStore: { observeShortcut: (listener: (value: null) => void) => { listener(null); return () => {}; } },
 }));
 vi.mock('../../../shared/appShortcuts', () => ({ comboToElectronAccelerator: () => 'Ctrl+Alt+S' }));
 vi.mock('../../remote-desktop/captureSource', () => ({

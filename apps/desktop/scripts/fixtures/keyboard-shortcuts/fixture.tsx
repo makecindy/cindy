@@ -1,6 +1,7 @@
-import { mountPage } from '../../ui-page/harness';
+import { mountPage, subscription } from '../../ui-page/harness';
 import { KeyboardShortcutsSection } from '../../../src/renderer/components/settings/KeyboardShortcutsSection';
 import type { AppShortcutCombo, AppShortcutId, AppShortcutOverrides } from '../../../src/shared/appShortcuts';
+import type { VoiceInputShortcut } from '../../../src/shared/voiceInputData';
 import { createIpcError } from '../../../src/shared/ipc-errors';
 
 mountPage({
@@ -9,7 +10,12 @@ mountPage({
     if (ctx.case === 'companions') {
       overrides['open-companion:removed'] = { code: 'KeyU', ctrl: true, alt: true, meta: false, shift: false };
     }
-    const state = () => ({ platform: 'win32', overrides: { ...overrides } });
+    const state = () => ({ platform: ctx.platform, linuxX11: ctx.platform === 'linux', overrides: { ...overrides } });
+    let voiceShortcut: VoiceInputShortcut | null = ctx.case === 'show-main-window-voice' ? {
+      trigger: 'keyboard', code: 'KeyC', key: 'c',
+      modifiers: { ctrl: ctx.platform !== 'darwin', meta: ctx.platform === 'darwin', alt: true, shift: false, fn: false },
+    } : null;
+    subscription('release-voice-shortcut')(() => { voiceShortcut = null; });
     let notify = (_value: ReturnType<typeof state>) => {};
     return {
       appShortcuts: {
@@ -30,7 +36,7 @@ mountPage({
           return state();
         },
       },
-      voiceInput: { getDataSnapshot: () => ({ settings: { shortcut: null } }), onDataChanged: () => {} },
+      voiceInput: { getDataSnapshot: () => ({ settings: { shortcut: voiceShortcut } }), onDataChanged: subscription('release-voice-shortcut') },
     };
   },
   render: () => <div className="p-6"><KeyboardShortcutsSection /></div>,

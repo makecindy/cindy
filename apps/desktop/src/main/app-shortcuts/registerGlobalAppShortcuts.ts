@@ -1,6 +1,7 @@
 import { globalShortcut } from 'electron';
-import { comboToElectronAccelerator, type AppShortcutId } from '../../shared/appShortcuts.js';
+import { comboToElectronAccelerator, voiceInputShortcutToAppShortcutCombo, type AppShortcutId } from '../../shared/appShortcuts.js';
 import { createLogger } from '../logger.js';
+import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore.js';
 import {
   getAppShortcutStore,
   isAppShortcutRecordingActive,
@@ -45,10 +46,13 @@ export function registerGlobalAppShortcuts(
 
   function sync(): void {
     const desired = new Map<string, { id: AppShortcutId; perform: () => void }>();
+    const failures: AppShortcutId[] = [];
     for (const [id, perform] of actions) {
       const combo = store.getEffectiveCombos(id)[0];
       const accelerator = combo && comboToElectronAccelerator(combo, process.platform);
-      if (accelerator && !desired.has(accelerator)) desired.set(accelerator, { id, perform });
+      if (!accelerator) continue;
+      if (desired.has(accelerator)) failures.push(id);
+      else desired.set(accelerator, { id, perform });
     }
     // A batch can exchange two keys already owned by Cindy. Keep the OS reservations
     // and switch their callbacks only when the new settings have been published.
@@ -59,7 +63,6 @@ export function registerGlobalAppShortcuts(
     }
     if (isAppShortcutRecordingActive()) return;
 
-    const failures: AppShortcutId[] = [];
     for (const [accelerator, { id, perform }] of desired) {
       if (!registered.has(accelerator) && !claim(id, accelerator, perform)) failures.push(id);
     }
@@ -81,10 +84,17 @@ export function registerGlobalAppShortcuts(
     if (!claim('show-main-window', accelerator, handlers.showMainWindow)) return false;
     return () => release(accelerator);
   });
-  sync();
+  let initial = true;
+  const unsubscribeVoice = voiceInputDataStore.observeShortcut((shortcut) => {
+    const changed = store.setVoiceShortcut(shortcut && voiceInputShortcutToAppShortcutCombo(shortcut));
+    if (initial || changed) sync();
+    initial = false;
+  });
   return () => {
     unsubscribeStore();
     unsubscribeRecording();
+    unsubscribeVoice();
+    store.setVoiceShortcut(null);
     store.setShowShortcutReservation(undefined);
     for (const accelerator of registered.keys()) release(accelerator);
   };
