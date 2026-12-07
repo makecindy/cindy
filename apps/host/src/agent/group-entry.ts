@@ -19,7 +19,10 @@ import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../.
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
+import type { BotGroupOutboxSendAuthority } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
+import { readChatGroupSendReceipt } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
 import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
+import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
@@ -75,7 +78,8 @@ type DesktopGroupList = { self: string; rooms: DesktopGroupRead[] };
 
 export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
-    beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void): Promise<T>;
+    beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
+    beforeDispatch?: () => void): Promise<T>;
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -110,7 +114,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let startupFailures = 0;
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   const seenUnmatchedActiveBots = new Set<string>();
-  const writeAuthority = new AsyncLocalStorage<() => void>();
+  const writeAuthority = new AsyncLocalStorage<Pick<BotGroupOutboxSendAuthority, 'assertCurrent'>
+    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>>>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
   let desktopListRead: GroupRead<DesktopGroupList> | undefined;
@@ -183,16 +188,34 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   };
   const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
     const current = captureScope();
-    const assertWrite = writeAuthority.getStore();
-    if (method !== 'GET' && !assertWrite) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
+    const authority = writeAuthority.getStore();
+    if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
     const assertCurrent = () => {
       if (!current()) throw new Error('OWNER_CHANGED');
-      assertWrite?.();
+      authority?.assertCurrent();
     };
     assertCurrent();
-    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent, readOnly);
-    assertCurrent();
-    return result;
+    const signal = authority?.signal ?? new AbortController().signal;
+    let dispatched = false;
+    const beforeDispatch = authority?.signal && method !== 'GET' ? () => {
+      assertCurrent();
+      dispatched = true;
+    } : undefined;
+    try {
+      const result = await ports.request<T>(route, signal, method, body, actorId, () => {
+        dispatched = false;
+        assertCurrent();
+      }, readOnly, undefined, beforeDispatch);
+      // A successful write may have completed just before a hold. Let it settle.
+      if (!beforeDispatch) assertCurrent();
+      return result;
+    } catch (error) {
+      if (error instanceof RequestNotSentError) throw error.cause ?? error;
+      if (dispatched && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+        throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
+      }
+      throw error;
+    }
   };
 
   function readLocalProfilesSync(botIds?: string[]) {
@@ -365,7 +388,15 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       const bound = createHostGroupExecutionEntry(scope, {
         ...install.bind(scope), me: person.me, assistant: person.assistant, projection: liveProjection,
         snapshot: id => validatedSnapshot(executionRequest, id), controllerSnapshot: snapshot,
+        controllerDirectSnapshot: id => validatedSnapshot(request, id, 'direct'),
         controllerRequest: request, feed: changes, changed: emitChanged, directory: person.executionDirectory,
+        outboxReceipt: () => writeAuthority.getStore()?.acknowledge,
+        rethrowOutboxError(error) {
+          const authority = writeAuthority.getStore();
+          if (!authority?.signal) return;
+          if (isIpcError(error)) throw error;
+          authority.assertCurrent();
+        },
         async refreshActors() {
           const refreshed = await (identityCache.pending() ?? identityCache.refresh(readIdentity, captureScope()));
           if (!current() || refreshed.self !== person.self || !supportsHostGroupExecution(refreshed.me, deviceId)) {
@@ -406,9 +437,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return chatGroupFailure(error instanceof ZodError ? new Error('INVALID_PARAMS') : error);
     }
   };
-  const validatedSnapshot = async (api: ChatRequest, id: string) => {
+  const validatedSnapshot = async (api: ChatRequest, id: string, kind: 'group' | 'direct' = 'group') => {
     const value = await readChatSnapshot(api, id);
-    if (!value?.room || value.room.id !== id || !isGroupRoom(value.room) || !Array.isArray(value.members)
+    if (!value?.room || value.room.id !== id || (kind === 'direct' ? value.room.kind !== 'direct' : !isGroupRoom(value.room)) || !Array.isArray(value.members)
       || !Array.isArray(value.messages)) throw new Error('CONVERSATION_NOT_FOUND');
     return value;
   };
@@ -698,9 +729,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     updateGroup: input => safe(async () => {
       const parsed = groupUpdateInput.parse(input);
       if (parsed.autoContinue !== undefined) {
-        const assertWrite = writeAuthority.getStore();
-        if (!assertWrite) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
-        assertWrite();
+        const authority = writeAuthority.getStore();
+        if (!authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
+        authority.assertCurrent();
         await activeExecution().setAutoContinue(parsed.groupId, parsed.autoContinue);
         return {};
       }
@@ -823,7 +854,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         if (!scopeCurrent() || ports.profileHeld()) throwIpcError('PRECONDITION_FAILED', 'Group profile ownership changed');
       };
       assertWrite();
-      return writeAuthority.run(assertWrite, run);
+      return writeAuthority.run({ assertCurrent: assertWrite }, run);
     },
     async remoteVisibility(botIds) {
       if (!botIds.length) return new Map();
@@ -834,7 +865,19 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
   });
-  return { ...provider, refreshExecution, stopExecution, listDesktopGroups,
+  const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
+    if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');
+    return service.sendMessage(input, origin);
+  };
+  return { ...provider, refreshExecution, stopExecution, listDesktopGroups, sendMessage,
+    sendOutboxMessage(input: unknown, authority: BotGroupOutboxSendAuthority) {
+      authority.assertCurrent();
+      return writeAuthority.run(authority, () => sendMessage(input));
+    },
+    readOutboxReceipt(input: unknown, assertCurrent: () => void) {
+      const endpoint = ports.endpoint?.();
+      if (!disposed && endpoint) return readChatGroupSendReceipt(endpoint, input, assertCurrent);
+    },
     agentTools: hostAgentTools,
     async listScheduleGroupRooms() {
       const current = captureScope();

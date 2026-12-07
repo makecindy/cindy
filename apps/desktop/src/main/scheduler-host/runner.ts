@@ -87,7 +87,7 @@ import {
   type ModelRouteRejectReason,
 } from '../maker-host/model-route-guard.js';
 
-import { ScheduleQueueInterruptedError, SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, SCHEDULER_RUN_ID_VENDOR_OPTION, TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 import type {
   Schedule,
   ScheduleRun,
@@ -120,6 +120,7 @@ import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindC
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace';
 import { AcceptedCallbackDispatchCancelled } from '../maker-ipc/acceptedCallbackRunner.js';
 import { schedulerFailureDetail } from '../maker-ipc/schedulerQueueBridge.js';
+import { taskMoveBlockFromRejection, type TaskMoveBlock } from '../maker-ipc/schedulerQueuedPreparation.js';
 import { SnapshotDispatchIntentDeadlineError } from '../utils/operationBudget.js';
 
 
@@ -392,6 +393,11 @@ export interface MakerScheduleRunnerDeps {
    * 选路记账与说明由任务层在第一轮派发时做；发到已有任务时不经这里，那个任务按它自己的模式走。
    */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
+  /**
+   * 绑定插件引擎任务的静态路线准入失败（如原执行设备离线）时，按调度配置的 modelGroup 尝试切源恢复。
+   * 返回 true 表示已切换到新路由；尊重会话已主动解除智能路由托管的标记。
+   */
+  recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
   /** Use the ordinary task startup funnel, including provider-group allocation.
    * The funnel may update the options to the member it actually selected. */
@@ -601,6 +607,12 @@ class QueuedSlotUnavailableError extends Error {}
  */
 class RoutineDispatchDeferredError extends AcceptedCallbackDispatchCancelled {}
 
+class TaskMoveDispatchBlocked extends AcceptedCallbackDispatchCancelled {
+  constructor(readonly block: TaskMoveBlock) {
+    super('[SEND_CANCELLED_BEFORE_DISPATCH] ' + block.message);
+  }
+}
+
 /**
  * 落库权限 / Plan 与运行中的会话都可读且稳定，但两者不同。权限切换在途时会话读不到稳定
  * 快照，不会走到这里；这种失配不会自行消失（例如会话以别的档位启动后一直运行），
@@ -704,6 +716,8 @@ export interface SchedulerRunnerRuntime {
   isManagedScheduledTarget: typeof import('./restore-target.desktop').isManagedScheduledTarget;
   restoreScheduledTarget: typeof import('./restore-target.desktop').restoreScheduledTarget;
   resolveRecoveredWorkingDir?: (sessionId: string, workingDir: string) => string;
+  /** Why a task takes no input here: it moved (or is moving) to another computer. Null when it does. */
+  taskMoveBlock?: (sessionId: string) => TaskMoveBlock | null;
   peekWorkingDirectoryRecoveryNote?: (sessionId: string, workingDir: string) => string | null;
   consumeWorkingDirectoryRecoveryNote?: (sessionId: string, note: string) => void;
 }
@@ -1035,12 +1049,24 @@ export class MakerScheduleRunner implements ScheduleRunner {
       | 'routine-permission-unavailable'
       | 'routine-dispatch-invalidated'
       | 'queued-model-changed'
+      | typeof TASK_MOVING_DEFER_REASON
       | 'queue-wait-timeout',
   ): FireResult {
     this.deps.logger.info?.(
       `[runner] defer fire (${reason}) schedule=${schedule.id} retryIn=${RETRY_DELAY_MS}ms`,
     );
     return { sessionId, deferred: true, deferRetryMs: RETRY_DELAY_MS, deferReason: reason };
+  }
+
+  private readTaskMoveBlock(schedule: Schedule): TaskMoveBlock | null {
+    return schedule.targetSessionId ? this.runtime.taskMoveBlock?.(schedule.targetSessionId) ?? null : null;
+  }
+
+  private settleTaskMoveBlock(schedule: Schedule, ctx: FireContext, block: TaskMoveBlock): FireResult {
+    const sessionId = schedule.targetSessionId!;
+    if (block.state === 'moving') return this.deferFire(schedule, sessionId, TASK_MOVING_DEFER_REASON);
+    if (ctx.resumeSessionId) throw new Error(block.message);
+    return { skipped: true, sessionId, resultText: block.message };
   }
 
   /**
@@ -1400,6 +1426,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
   ): Promise<FireResult> {
     const waitingSessionId = await this.deps.findUsageLimitWait?.(schedule.id);
     throwIfFireAborted(ctx.signal, 'quota wait check');
+    const moveBlock = this.readTaskMoveBlock(schedule);
+    if (moveBlock) return this.settleTaskMoveBlock(schedule, ctx, moveBlock);
     if (waitingSessionId) {
       if (this.canDefer(schedule, ctx)) return this.deferFire(schedule, waitingSessionId, 'usage-limit-wait');
       const message = 'SCHEDULE_USAGE_LIMIT_WAIT: this schedule already has a task waiting for quota recovery';
@@ -1869,45 +1897,110 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // the task's own send path starts its engine, and dispatch rechecks the route.
         // Only enter when no explicit override is pending (either following the task, or an
         // explicit plugin-engine selection was already resolved and applied under the lease).
+        // Returns `null` when model-group failover moved the bound session off the plugin
+        // engine onto a built-in engine, so the caller continues down the built-in path.
         const dispatchBoundPluginEngine = async (
           targetMeta: typeof meta,
           targetRow: typeof row,
           activeSelection: ScheduledModelSelection | undefined,
-        ) => {
+        ): Promise<FireResult | null> => {
           holder.releaseAgentSwitchLock?.();
           holder.releaseAgentSwitchLock = undefined;
           if (!this.deps.schedulerQueue) throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
-          const routeProviderId = activeSelection?.providerId ?? targetRow.providerId ?? null;
-          const routeAgentDeviceId = activeSelection?.agentDeviceId !== undefined
-            ? activeSelection.agentDeviceId
-            : (targetRow.agentDeviceId ?? null);
-          const routeModel = activeSelection?.model ?? targetMeta?.model;
-          const routeEffort = activeSelection?.effort ?? targetMeta?.effort;
+          let currentMeta = targetMeta;
+          let currentRow = targetRow;
+          const readRoute = () => ({
+            providerId: activeSelection?.providerId ?? currentRow.providerId ?? null,
+            agentDeviceId: activeSelection?.agentDeviceId !== undefined
+              ? activeSelection.agentDeviceId
+              : (currentRow.agentDeviceId ?? null),
+            model: activeSelection?.model ?? currentMeta?.model,
+            effort: activeSelection?.effort ?? currentMeta?.effort,
+          });
+          let route = readRoute();
           try {
             await this.admitBoundPluginEngine({
-              agentDeviceId: routeAgentDeviceId,
-              providerId: routeProviderId,
-              model: routeModel,
-              effort: routeEffort,
+              agentDeviceId: route.agentDeviceId,
+              providerId: route.providerId,
+              model: route.model,
+              effort: route.effort,
             });
           } catch (error) {
-            await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
-            throw error;
+            const recoveryGroupId = !activeSelection ? schedule.modelGroup?.trim() : undefined;
+            let recovered = false;
+            if (recoveryGroupId && this.deps.recoverBoundModelGroup) {
+              recovered = await this.deps.recoverBoundModelGroup(sessionId, recoveryGroupId, ctx.signal)
+                .catch(() => false);
+              throwIfFireAborted(ctx.signal, 'credential switch setup');
+            }
+            if (!recovered) {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+              throw error;
+            }
+            const [nextMeta, nextRow] = await Promise.all([
+              this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+              this.runtime.getSessionRowSnapshot(sessionId),
+            ]);
+            throwIfFireAborted(ctx.signal, 'credential switch setup');
+            if (!nextRow || nextRow.status === 'archived' || nextRow.status === 'deleted') {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+              throw error;
+            }
+            meta = nextMeta;
+            row = nextRow;
+            currentMeta = nextMeta;
+            currentRow = nextRow;
+            const stillPluginEngine = nextMeta?.agentKind === 'acp' || isPluginEngineKind(nextRow.agentKind);
+            if (!stillPluginEngine) {
+              if (this.deps.acquirePendingAgentSwitch) {
+                const reacquired = await this.deps.acquirePendingAgentSwitch(sessionId, ctx.signal);
+                holder.releaseAgentSwitchLock = typeof reacquired === 'function' ? reacquired : reacquired?.release;
+                const [lockedMeta, lockedRow] = await Promise.all([
+                  this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+                  this.runtime.getSessionRowSnapshot(sessionId),
+                ]);
+                if (!lockedRow || lockedRow.status === 'archived' || lockedRow.status === 'deleted') {
+                  await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+                  throw error;
+                }
+                meta = lockedMeta;
+                row = lockedRow;
+              }
+              return null;
+            }
+            const refusal = boundPluginEngineRefusal(schedule, { ...nextRow, agentKind: 'acp' });
+            if (refusal) {
+              await this.notifyFailureSilent(schedule, ctx, refusal.message, holder.preRunHookResult, confirmedBoundSessionId);
+              throw refusal;
+            }
+            route = readRoute();
+            try {
+              await this.admitBoundPluginEngine({
+                agentDeviceId: route.agentDeviceId,
+                providerId: route.providerId,
+                model: route.model,
+                effort: route.effort,
+              });
+            } catch (readmitError) {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, readmitError, confirmedBoundSessionId);
+              throw readmitError;
+            }
           }
           if (this.deps.schedulerQueue.hasQueuedPrompt(sessionId, schedule.id)) {
             return await this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
           }
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
             agentKind: 'acp',
-            agentDeviceId: routeAgentDeviceId,
-            model: routeModel,
-            effort: routeEffort,
-            providerId: routeProviderId,
+            agentDeviceId: route.agentDeviceId,
+            model: route.model,
+            effort: route.effort,
+            providerId: route.providerId,
             ...(activeSelection ? { resolvedSelection: activeSelection } : {}),
           }, { enqueuePrompt });
         };
         if (pluginEngineTarget && (!selection || resolvedSelection?.agentKind === 'acp')) {
-          return await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+          const pluginResult = await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+          if (pluginResult !== null) return pluginResult;
         }
         // B1.5 撞忙排队(替代旧的"盲发 → SESSION_RUNNING → 顺延"路径):会话忙
         // (turn 运行中 / 队列有积压)时把心跳作为排队消息入 coordinator 队列 ——
@@ -2016,7 +2109,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             meta = refreshedMeta;
             if (refreshedRow) row = refreshedRow;
             if (resolvedSelection.agentKind === 'acp') {
-              return await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+              const pluginResult = await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+              if (pluginResult !== null) return pluginResult;
             }
           } else {
             // 还是忙 → 排队窗口(桥未注入时没有窗口可排,只能可见失败)。
@@ -3182,6 +3276,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
       sendStarted = true;
+      const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
+      if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
+      let providerDispatchStarted = false;
       const sendResult = await session.send(outgoingMessage as never, {
         origin,
         ...(isHeartbeat || schedule.source === 'bot' || agentDeviceId || ctx.webhook
@@ -3219,6 +3316,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           : {}),
         onDispatching: () => {
+          const finalMoveBlock = this.readTaskMoveBlock(schedule);
+          if (finalMoveBlock) throw new TaskMoveDispatchBlocked(finalMoveBlock);
           assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
           const expected = routinePermissions ?? heartbeatPermissions;
           if (
@@ -3233,9 +3332,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           if (acceptedMessageClientId) {
             this.deps.onModelDispatched?.(session.id, acceptedMessageClientId);
           }
+          providerDispatchStarted = true;
         },
         planMode: routinePermissions?.planMode ?? heartbeatPermissions?.planMode ?? false,
         onAccepted: async (signal) => {
+          const acceptingMoveBlock = this.readTaskMoveBlock(schedule);
+          if (acceptingMoveBlock) throw new TaskMoveDispatchBlocked(acceptingMoveBlock);
           // createSession 之后到真正 dispatch 之间仍会 await 模型切换、baseline
           // 等准备工作。复用 desktop session 时不能在这些准备阶段把用户正在跑的
           // turn 误标成 headless；只在本轮 send 真正跨过接受边界后 acquire。
@@ -3291,12 +3393,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
             // to cancel this one pre-dispatch send.
             throw new RoutineDispatchDeferredError('Routine revision changed before dispatch');
           }
+          const lateMoveBlock = this.readTaskMoveBlock(schedule);
+          if (lateMoveBlock) throw new TaskMoveDispatchBlocked(lateMoveBlock);
           // 不在派发阶段提前 bump userSendAt / lastActivityAt：无论 silentWhenIdle
           // 还是轮内调用 schedule_silence_current_run，都要等本轮终态确认需要提醒或
           // 失败时（统一经 deliverScheduleRunNotification：finalizeRun /
           // notifyFailureSilent / notifyForcedFailure / notifyPluginStop）再推进，
           // 避免静默轮把任务顶到收件箱/列表最前或提前解除「稍后处理」。
         },
+      }).catch((error: unknown) => {
+        const block = !providerDispatchStarted && schedule.targetSessionId && error instanceof Error &&
+          taskMoveBlockFromRejection(error.message);
+        if (block) throw new TaskMoveDispatchBlocked(block);
+        throw error;
       });
       if (pendingHandoff && sendResult.accepted) {
         this.runtime.agentHandoffPending.consume(session.id);
@@ -3317,15 +3426,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
       // preparation guard. Do this before the abort check: Stop must not leave
       // an accepted heartbeat row behind. Unknown delivery still throws through
       // its original failure path and is never rewound here.
-      if (
-        acceptedMessageClientId &&
-        !outcome.dispatched &&
-        outcome.reason === 'cancelled-before-dispatch'
-      ) {
-        if (schedule.source !== 'bot') {
-          throw new ScheduledDispatchStoppedError('Scheduled turn stopped before vendor dispatch');
+      if (!outcome.dispatched && outcome.reason === 'cancelled-before-dispatch') {
+        const block = !ctx.signal.aborted && this.readTaskMoveBlock(schedule);
+        if (block) throw new TaskMoveDispatchBlocked(block);
+        if (acceptedMessageClientId) {
+          if (schedule.source !== 'bot') {
+            throw new ScheduledDispatchStoppedError('Scheduled turn stopped before vendor dispatch');
+          }
+          throw new RoutineDispatchDeferredError('Heartbeat cancelled before vendor dispatch');
         }
-        throw new RoutineDispatchDeferredError('Heartbeat cancelled before vendor dispatch');
       }
       throwIfFireAborted(ctx.signal, 'agent turn dispatch');
       if (!outcome.dispatched) {
@@ -3346,7 +3455,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       // A preparation guard proves this turn never reached the vendor. Reuse
       // the exact message. A deferral retries with a new clientId, so no tombstone is kept.
       if (
-        (err instanceof RoutineDispatchDeferredError ||
+        (err instanceof TaskMoveDispatchBlocked ||
+          err instanceof RoutineDispatchDeferredError ||
           err instanceof QueuedRouteDisabledError ||
           err instanceof ScheduledDispatchStoppedError) &&
         acceptedMessageClientId
@@ -3375,6 +3485,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // the engine's skipped settlement so cron/interval scheduling remains
         // owned by the engine, without a short deferred retry.
         return this.settleStoppedDispatch(schedule, ctx, session.id, holder, err);
+      }
+      if (err instanceof TaskMoveDispatchBlocked) {
+        waiter.stopListening();
+        ctx.signal.removeEventListener('abort', onAbort);
+        return this.settleTaskMoveBlock(schedule, ctx, err.block);
       }
       if (err instanceof ScheduledBillingWaitError) {
         waiter.stopListening();
@@ -3642,6 +3757,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         },
         options,
       );
+    } catch (err) {
+      if (!ctx.signal.aborted && err instanceof TaskMoveDispatchBlocked) {
+        return this.settleTaskMoveBlock(schedule, ctx, err.block);
+      }
+      throw err;
     } finally {
       headlessTurn.closed = true;
       headlessTurn.release?.();
@@ -3800,6 +3920,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
 
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
+    const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
+    if (enqueueMoveBlock) throw new TaskMoveDispatchBlocked(enqueueMoveBlock);
     const enqueueResult = await enqueuePrompt({
       signal: ctx.signal,
       sessionId,
@@ -3811,6 +3933,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           : schedule.prompt,
       origin,
       onPreparing: async () => {
+        const preparingMoveBlock = this.readTaskMoveBlock(schedule);
+        if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
         const live = this.deps.maker.getSession(sessionId);
         const selection = routingBaseline.resolvedSelection;
         preparingLocalCodexRebuild = !live && schedule.targetSessionId === sessionId &&
@@ -3860,6 +3984,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         );
       },
       onPreparationFailed: (error) => {
+        if (error instanceof TaskMoveDispatchBlocked) failAfterAccept(error);
         failDispatch(error instanceof Error ? error : new Error(String(error)));
       },
       onAccepted: async (queuedPermissions) => {
@@ -4035,6 +4160,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
           blockAcceptedDispatch(live, 'routine revision changed');
           return;
         }
+        const acceptingMoveBlock = this.readTaskMoveBlock(schedule);
+        if (acceptingMoveBlock) {
+          const error = new TaskMoveDispatchBlocked(acceptingMoveBlock);
+          if (!acceptingReplacement) failDispatch(error);
+          failAfterAccept(error);
+          throw error;
+        }
         if (!waiterSlot.current) {
           // A shared reconnect revalidates acceptance on the replacement.
           // The existing waiter follows Maker lifecycle events for this run.
@@ -4074,7 +4206,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         failDispatch(err);
       },
       onPersistedFailure: (message, recovering) => {
-        if (recovering) {
+        const moveBlock = taskMoveBlockFromRejection(message);
+        if (moveBlock && schedule.targetSessionId && !dispatched && !recovering) {
+          failDispatch(new TaskMoveDispatchBlocked(moveBlock));
+        } else if (recovering) {
           pendingRecoveryFailure = schedulerFailureDetail(message);
         } else {
           failDispatch(new Error(pendingRecoveryFailure === undefined
@@ -4086,8 +4221,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // → run 按 aborted 收尾，周期任务仍会重排。
         failDispatch(new ScheduleQueueInterruptedError('queued heartbeat prompt removed before dispatch (aborted)'));
       },
+    }).catch((error: unknown) => {
+      const moveBlock = error instanceof Error && taskMoveBlockFromRejection(error.message);
+      if (moveBlock && schedule.targetSessionId && !dispatched) throw new TaskMoveDispatchBlocked(moveBlock);
+      throw error;
     });
     if ('retry' in enqueueResult) {
+      const moveBlock = this.readTaskMoveBlock(schedule);
+      if (moveBlock) throw new TaskMoveDispatchBlocked(moveBlock);
       // 崩溃恢复快照尚未成功读回 → 持久化去重做不了,顺延本次 fire(90s 后重试,
       // 届时恢复多半已完成);一次性任务无法顺延,按可见失败收口。
       if (this.canDefer(schedule, ctx)) {
@@ -4199,6 +4340,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
         });
       }
       if (dispatched) return;
+      const moveBlock = this.readTaskMoveBlock(schedule);
+      if (moveBlock) {
+        dispatchCancelled = true;
+        failDispatch(new TaskMoveDispatchBlocked(moveBlock));
+        sq.removeQueuedPrompt(sessionId, clientId);
+        return;
+      }
       if (!sq.isPromptTracked(sessionId, clientId)) {
         failDispatch(pendingRecoveryFailure !== undefined
           ? new Error(formatAutoResumeFailure(pendingRecoveryFailure))
@@ -4501,7 +4649,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     ctx: FireContext,
     preparedPiRoute: { model: string; providerId: string | null } | null = null,
   ): Promise<void> {
-    if (schedule.targetSessionId && (baseline.agentKind === 'acp' || live.agentKind === 'acp')) {
+    const followSwitchedOffPluginEngine = Boolean(
+      schedule.targetSessionId
+      && baseline.agentKind === 'acp'
+      && live.agentKind !== 'acp'
+      && !baseline.resolvedSelection
+      && !baseline.explicitRoute,
+    );
+    if (schedule.targetSessionId && (live.agentKind === 'acp' || (!followSwitchedOffPluginEngine && baseline.agentKind === 'acp'))) {
       // A linked plugin-engine task runs this message on its own engine and model (or an explicit
       // plugin-engine selection already switched under the lease); recheck that it still qualifies
       // and that the engine and model are still allowed (they may have been turned off while queued).
@@ -4536,7 +4691,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       return;
     }
-    if (baseline.agentKind === 'acp' || live.agentKind === 'acp') {
+    if (live.agentKind === 'acp' || (!followSwitchedOffPluginEngine && baseline.agentKind === 'acp')) {
       // A fresh plugin task already started on its native route. Recheck it
       // under the send lock in case the engine was disabled while queued.
       const expectedAgentDeviceId = (schedule.modelAgentDeviceId ?? schedule.agentDeviceId)?.trim() || null;
@@ -4558,12 +4713,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     const explicitRoute = baseline.explicitRoute;
     const explicitModel = schedule.model?.trim() ? schedule.model : undefined;
+    const sameEngineBaseline = !baseline.agentKind || baseline.agentKind === live.agentKind;
     const targetModel =
       explicitModel ??
-      (baseline.model?.trim() ? baseline.model : undefined) ??
+      (sameEngineBaseline && baseline.model?.trim() ? baseline.model : undefined) ??
       live.model;
     const explicitProviderId = schedule.providerId?.trim() ? schedule.providerId.trim() : null;
-    const currentProviderId = getSessionProvider(live.id) ?? baseline.providerId;
+    const currentProviderId = getSessionProvider(live.id) ?? (sameEngineBaseline ? baseline.providerId : null);
     // 停用轴准入(PR #744 review 第五、六轮):排队分支在 fire 主路径的准入点之前
     // 早退,必须**无条件**按「将要应用的路由」= (targetModel, explicitProviderId)
     // 裁决 —— 不能只在改模型时查、更不能把显式来源丢成 null 去查隐式默认:schedule

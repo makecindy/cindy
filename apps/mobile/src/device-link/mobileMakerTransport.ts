@@ -10,7 +10,19 @@ import {
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
-import { composerPluginListSchema, isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError, type ComposerPlugin } from '@/session/remoteComposerPlugins';
+import {
+  captureComposerPluginCatalogScope,
+  composerPluginListSchema,
+  isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError,
+  isComposerPluginInvalidParamsError,
+  isLegacyComposerPluginDevice,
+  markLegacyComposerPluginDevice,
+  prepareComposerPluginListRequest,
+  readCachedComposerPluginCommands,
+  rememberComposerPluginCommands,
+  resolveComposerPluginIcons,
+  type ComposerPlugin,
+} from '@/session/remoteComposerPlugins';
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
 import {
@@ -423,16 +435,24 @@ export type MobileNewMakerDraftPref =
       markModelChoice: boolean;
       effort?: string;
       fast?: boolean | 'ultrafast';
+      /** 显式选内置模型时一并清除本机自定义路由；null = 清除。 */
+      modelGroup?: { type: 'route'; id: string } | null;
+    }
+  | {
+      active: true;
+      /** 单独同步本机自定义路由新建默认；null = 清除当前自定义路由。 */
+      modelGroup: { type: 'route'; id: string } | null;
     };
 
 /**
  * 工作端 maker:get-new-maker-defaults 回包的手机端消费子集。完整形状是被控端
- * RemoteNewMakerDefaults(model/effort 等手机另有 capabilities / 会话推断读源,暂不消费);
- * 手机当前只取 vendor 无关的 worktreeEnabled 播种新建页 worktree 开关。
- * 旧被控端不回该字段 → undefined → 调用方按未勾选兜底。
+ * RemoteNewMakerDefaults(含 vendor 无关的 worktreeEnabled 与 selectedModelGroup 等);
+ * 旧被控端不回某字段 → undefined → 调用方按旧端降级兜底。
  */
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
+  /** 本机自定义路由新建默认（null = 新主机当前未选中；undefined = 旧主机不支持该字段）。 */
+  selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
 
@@ -504,7 +524,7 @@ export interface MobileMakerTransport {
     turnGen: number;
     completionRevision: number;
     cacheOnly?: boolean;
-  }): Promise<{ prompt: string | null }>;
+  }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   /**
@@ -1154,16 +1174,48 @@ export function createMobileMakerTransport({
       return Promise.reject(new Error("remote device id is required"));
     return invoke<T>(deviceId, channel, args);
   };
-  const listComposerPlugins = async (workingDir?: string): Promise<ComposerPlugin[]> => {
+  const fetchComposerPlugins = async (
+    workingDir: string | undefined,
+    opts?: { omitIcons?: boolean },
+  ): Promise<ComposerPlugin[]> => {
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-    const result = await call('ghosts:composer-list', workingDir ? [workingDir] : []);
-    if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-    return composerPluginListSchema.parse(result);
+    const legacyArgs = workingDir ? [workingDir] : [];
+    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
+      ? null
+      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
+    const scope = captureComposerPluginCatalogScope(deviceId);
+    const assertReadCurrent = () => {
+      if (!isCurrent() || !scope.isConnectionCurrent()) throw new Error('Plugin catalog read superseded');
+    };
+    let knownIconSnapshot = request?.knownIconSnapshot;
+    let result: unknown;
+    try {
+      result = await call('ghosts:composer-list', request ? [workingDir ?? '', request.options] : legacyArgs);
+    } catch (error) {
+      if (!request || !isComposerPluginInvalidParamsError(error)) throw error;
+      assertReadCurrent();
+      knownIconSnapshot = undefined;
+      result = await call('ghosts:composer-list', legacyArgs);
+      assertReadCurrent();
+      if (scope.isCatalogCurrent()) markLegacyComposerPluginDevice(deviceId, fileOwner);
+    }
+    assertReadCurrent();
+    const parsed = composerPluginListSchema.parse(result);
+    const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner, knownIconSnapshot);
+    if (scope.isCatalogCurrent()) rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner);
+    return resolved;
   };
+  const listComposerPlugins = (workingDir?: string): Promise<ComposerPlugin[]> =>
+    fetchComposerPlugins(workingDir);
   const expandPluginText = async (text: string, workingDir?: string): Promise<string> => {
     if (isSharedTaskPeer(deviceId) || !parseGhostCommandWord(text) || splitGhostDirective(text)) return text;
+    const cached = readCachedComposerPluginCommands(deviceId, workingDir, fileOwner);
+    if (cached) {
+      if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+      return expandGhostCommand(text, cached);
+    }
     try {
-      return expandGhostCommand(text, await listComposerPlugins(workingDir));
+      return expandGhostCommand(text, await fetchComposerPlugins(workingDir, { omitIcons: true }));
     } catch (error) {
       if (isPluginCatalogUnsupportedError(error)) return text;
       throw error;

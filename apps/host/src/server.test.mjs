@@ -209,7 +209,8 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
     input: { enqueue: () => { writes++; return {}; } } });
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
   const current = await request('/control/attachment', { method: 'POST', headers });
-  assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false });
+  assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false,
+    capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] });
   assert.equal((await request('/control/attachment', { method: 'POST' })).status, 401);
   for (const pathname of ['/api/input/enqueue', '/events']) {
     const response = await request(pathname, { method: pathname === '/events' ? 'GET' : 'POST',

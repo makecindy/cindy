@@ -20,6 +20,7 @@ import { toast } from '@/lib/toast';
 
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupRoute } from '../../../shared/modelGroups';
+import { useProvidersPageApi } from './providersPageApi';
 
 const log = createLogger('ModelGroupRoutePreview');
 
@@ -31,6 +32,7 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
   /** 「试一下」里可能出现的来源(时段例外能改走到别的路由)，名字一起备好。 */
   nameCandidates: Parameters<typeof useModelGroupCandidateNames>[0];
 }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const namesOf = useModelGroupCandidateNames(nameCandidates);
@@ -44,7 +46,7 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
     if (!target) return;
     setPreviewing(true);
     try {
-      const result = await window.electronAPI.modelGroups.resolve({ selection: { type: 'route', id: target.id }, dryRun: true });
+      const result = await pageApi.modelGroups.resolve({ selection: { type: 'route', id: target.id }, dryRun: true });
       setPreview({ routeId: target.id, resetKey, result });
     } catch (error) {
       log.warn('preview failed', error);

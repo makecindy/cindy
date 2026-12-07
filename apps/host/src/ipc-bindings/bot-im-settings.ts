@@ -33,8 +33,7 @@ import {
 import type { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import {
   applyBotReadStateUpdateAt,
-  loadAcknowledgedBotReadStateAt,
-  loadBotReadStateAt,
+  readBotReadStateSnapshotAt,
 } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -75,7 +74,7 @@ export interface ImDefaultSettingsWire extends ImDefaultSettings {
 }
 
 const MODEL_CHAIN_FIELDS = { modelChain: 'required', isCustomized: 'required' } as const satisfies ResultFields<BotModelChainWire>;
-const MODEL_ROUTE_FIELDS = {
+export const MODEL_ROUTE_FIELDS = {
   agentDeviceId: 'optional', effort: 'required', fastMode: 'required', harness: 'required',
   model: 'required', modelGroup: 'optional', providerId: 'required',
 } as const satisfies ResultFields<BotModelRoute>;
@@ -260,11 +259,7 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
       return { ownerId: null, positions: {}, acknowledgedPositions: {} };
     }
     const dir = readStateDir();
-    return {
-      ownerId,
-      positions: loadBotReadStateAt(dir),
-      acknowledgedPositions: loadAcknowledgedBotReadStateAt(dir),
-    };
+    return { ownerId, ...readBotReadStateSnapshotAt(dir) };
   };
 
   /** The wire allows null for "global"; normalize it once, exactly as the desktop parser does. */

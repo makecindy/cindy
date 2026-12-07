@@ -3,6 +3,10 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+// Static, like the other fixture users: loading the fixture parses cindy-brain/index.ts (4.6 s in an
+// isolated run), which belongs to collection, not to the 5 s budget of the first test that uses it.
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+
 /**
  * Regression guards for the market Node-authorization/session-switch race.
  * cindy-brain/index.ts depends on Electron process state and is not safe to
@@ -225,7 +229,6 @@ describe('market Ghost session boundary', () => {
   // Codex 4431200348: a handoff stored but not yet dispatched must hold off a
   // source change, or its copies move to the archive key under the call. Unit, real gate.
   it('blocks relocation while a stored handoff has not finished dispatch', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { assertGhostRelocationIdle } = createGhostProductionCallbacks<{ assertGhostRelocationIdle(part: string): void }>(
       { functions: ['assertGhostRelocationIdle'] },
     )({
@@ -247,7 +250,6 @@ describe('market Ghost session boundary', () => {
   // - 最小失败输入：同 owner 未变时恢复；切换 owner / 停用插件 / 批准变化时拒绝恢复。
   // - tier：unit（生产函数回调沙箱，零外部 I/O）。
   it('restores via spawnIfResident after stop timeout only while owner, enabled state and approval stay unchanged', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { ghostInstallApprovalToken } = await import('../../../shared/ghost.js');
     const expectedOwner = { mode: 'cloud', dataOwnerId: 'u1', generation: 1 };
     let currentOwner = { ...expectedOwner };
@@ -312,7 +314,6 @@ describe('market Ghost session boundary', () => {
   // Codex 4431230310: the idle check passes before awaits inside the move, so new
   // handoffs must be refused for the whole source change. Unit, real wrapper + store.
   it('refuses new handoff holds from before the idle check until relocation ends', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { GhostHandoffStore } = await import('../handoffStore.js');
     const store = new GhostHandoffStore({ root: () => '/unused' });
     const during: Array<unknown> = [];
@@ -334,7 +335,6 @@ describe('market Ghost session boundary', () => {
   // Codex 4431705287: a settings delete must not race the folder move of a source change.
   // Unit, real IPC callback + real store on a temp root.
   it('holds the instance for a settings delete and refuses one during a source change', async () => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const { GhostHandoffStore } = await import('../handoffStore.js');
     const { GHOST_HANDOFF_REF_RE } = await import('../../../shared/ghost.js');
     const nodeFs = await import('node:fs');
@@ -569,7 +569,6 @@ describe('market Ghost session boundary', () => {
   // #14989 · unit: library reattach also uses this production stop helper. Only actual update
   // transactions may supply update context; a successful drain alone does not prove an update.
   it.each([undefined, 'plugin-update'] as const)('forwards only explicit update context (%s)', async (reason) => {
-    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
     const stopAndWait = vi.fn(async () => {});
     const owner = { mode: 'local', dataOwnerId: 'fixture', generation: 1 };
     const { stopGhostNodeRuntimeForUpdate } = createGhostProductionCallbacks<{

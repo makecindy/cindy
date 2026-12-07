@@ -144,13 +144,13 @@ it('keeps consuming Escape while installing, so the underlying close lock cannot
 });
 
 it('holds the busy lock across the other-directory flow, from selection to install completion', async () => {
-  let resolvePick: (value: { success: boolean; path?: string }) => void = () => {};
-  const showOpenDirectory = vi.fn(
-    () => new Promise<{ success: boolean; path?: string }>((resolve) => { resolvePick = resolve; }),
+  type Selection = Awaited<ReturnType<typeof window.electronAPI.skillhub.pickDestination>>;
+  let resolvePick: (value: Selection) => void = () => {};
+  const pickDestination = vi.fn(
+    () => new Promise<Selection>((resolve) => { resolvePick = resolve; }),
   );
   window.electronAPI = {
-    skillhub: { registry: { getByName: vi.fn().mockResolvedValue({ success: false }) } },
-    dialog: { showOpenDirectory },
+    skillhub: { pickDestination, registry: { getByName: vi.fn().mockResolvedValue({ success: false }) } },
   } as never;
   const onInstallComplete = vi.fn();
   const run = vi.fn().mockResolvedValue({ success: true, absolutePath: '/tmp/skills/.agents/skills/demo' });
@@ -160,18 +160,19 @@ it('holds the busy lock across the other-directory flow, from selection to insta
   // Rapid double click: the lock is taken before the native dialog opens, so
   // only one selection request can ever start.
   fireEvent.click(other);fireEvent.click(other);
-  expect(showOpenDirectory).toHaveBeenCalledOnce();
+  expect(pickDestination).toHaveBeenCalledExactlyOnceWith('demo');
   expect((screen.getByRole('button', { name: 'skillhub.detail.cancel' }) as HTMLButtonElement).disabled).toBe(true);
   // Cancelling the native dialog releases the lock; the picker stays open.
-  resolvePick({ success: false });
+  resolvePick({ success: true, canceled: true });
   await waitFor(() => expect((screen.getByRole('button', { name: 'skillhub.detail.cancel' }) as HTMLButtonElement).disabled).toBe(false));
   expect(screen.getByRole('dialog')).not.toBeNull();
   // A second round picks a directory and installs exactly once.
   fireEvent.click(other);
-  resolvePick({ success: true, path: '/tmp/skills' });
+  resolvePick({ success: true, installPath: '/tmp/skills/.agents/skills/demo', destinationGrantToken: 'fixture-destination' });
   await waitFor(() => expect(onInstallComplete).toHaveBeenCalledOnce());
   expect(run).toHaveBeenCalledOnce();
-  expect(run).toHaveBeenCalledWith({ name: 'demo', installPath: '/tmp/skills/.agents/skills/demo', catalogScope: undefined });
+  expect(run).toHaveBeenCalledWith({ name: 'demo', installPath: '/tmp/skills/.agents/skills/demo',
+    destinationGrantToken: 'fixture-destination', catalogScope: undefined });
 });
 
 // Shared download progress (verified-downloads.md 「下载进度与界面」): a local install shows

@@ -48,6 +48,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   clearQrAddAccountSession,
   startQrAddAccountSession,
@@ -279,10 +280,12 @@ function NavigationGate() {
         segments[0] !== 'qr-scan'
       ))
     ) {
+      dismissStackToRoot(router);
       router.replace('/login');
       return;
     }
     if (auth.isAuthenticated && inAuthGroup) {
+      dismissStackToRoot(router);
       if (pendingSharedTaskInvitation) router.replace('/shared-session');
       else if (pendingRelayJoin) router.replace('/relay-join');
       else router.replace('/');

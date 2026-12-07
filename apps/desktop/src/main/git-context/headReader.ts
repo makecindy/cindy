@@ -189,6 +189,16 @@ export async function readGitHead(
   workdir: string,
   options?: ReadGitHeadOptions,
 ): Promise<GitHeadInfo | null> {
+  const content = await readGitHeadContent(workdir, options);
+  return content === null ? null : parseHeadContent(content);
+}
+
+/** Use the authorized metadata read even when the caller asks Git to interpret HEAD. */
+export async function hasReadableGitHead(workdir: string, authorizeGitDir: NonNullable<ReadGitHeadOptions['authorizeGitDir']>): Promise<boolean> {
+  return (await readGitHeadContent(workdir, { authorizeGitDir })) !== null;
+}
+
+async function readGitHeadContent(workdir: string, options?: ReadGitHeadOptions): Promise<string | null> {
   const authorize = options?.authorizeGitDir;
   const loc = authorize
     ? await runBoundedWorkdirOperation(workdir, 'git-head-location:' + workdir, 5_000, () => resolveHeadLocation(workdir))
@@ -217,6 +227,5 @@ export async function readGitHead(
   } else {
     content = await fs.readFile(loc.headPath, 'utf8').catch(() => null);
   }
-  if (content === null) return null;
-  return parseHeadContent(content);
+  return content;
 }

@@ -31,7 +31,6 @@ import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngi
 import {
   codexResetScope,
   isPluginEngineProviderIdShape,
-  isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
   pluginLoginErrorKeys,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
@@ -65,6 +64,7 @@ import { getSessionProvider } from '../../desktop/src/main/maker-host/session-pr
 import { projectOpenAiGroupApiRoutes } from '../../desktop/src/main/provider-group/openAiAccountProjection.js';
 import { userDataPath } from '../../desktop/src/main/userDataPath.js';
 import { readLegacySubscriptionQuota } from '../../desktop/src/main/subscription-accounts/legacyQuota.js';
+import { createSubscriptionPoolQuotaReader } from './subscription-pool-quota.js';
 import { createPluginRegistry, type PluginRegistry } from '../../desktop/src/main/maker-host/plugins/index.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { createControlledModelCatalogReader } from '../../desktop/src/main/maker-ipc/controlledModelCatalog.js';
@@ -995,49 +995,15 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId, ...(change ? { change } : {}) });
   });
 
-  registry.register('maker:subscription-pool:quota', async ([providerId, model, scope]) => {
+  registry.register('maker:subscription-pool:quota', async (args) => {
     assertCurrent();
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Account quota requires the owner');
-    const scheduling = scope && typeof scope === 'object' && !Array.isArray(scope)
-      ? scope as { scheduling?: unknown; ownComputer?: unknown; capability?: unknown }
-      : null;
-    if (scheduling?.scheduling === 1) {
-      if (context && !isOwnComputerContext(context)) {
-        throwIpcError('PERMISSION_DENIED', 'Account scheduling requires the owner');
-      }
-      if (
-        !isSubscriptionPoolProviderIdShape(providerId)
-        || typeof model !== 'string' || !model.trim() || model.length > 512
-        || typeof scheduling.ownComputer !== 'boolean'
-        || (scheduling.capability !== undefined && scheduling.capability !== 'image.generate')
-      ) {
-        throwIpcError('INVALID_PARAMS', 'Invalid subscription scheduling query');
-      }
-      // Node Host does not run runtime pool scheduling; return null so controllers fall back to
-      // physical member scheduling rather than trusting fabricated running counts or capacity.
-      assertCurrent();
-      return { providerId, model, scheduling: null };
-    }
-    if (!isSubscriptionPoolProviderIdShape(providerId)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid subscription provider');
-    }
-    if (model !== undefined) {
-      if (typeof model !== 'string' || !model.trim() || model.length > 512) {
-        throwIpcError('INVALID_PARAMS', 'Invalid subscription model');
-      }
-      // Without runtime model-admission ports (auth, remote allowlist, cooldown, known windows),
-      // return null (unknown) rather than fabricating available: true.
-      assertCurrent();
-      return { providerId, model, available: null };
-    }
-    const usage = await readDefaultSubscriptionPoolUsage(providerId);
-    assertCurrent();
-    return {
-      providerId,
-      pooled: usage !== undefined,
-      usage: usage ?? null,
-    };
+    return createSubscriptionPoolQuotaReader({
+      readUsage: readDefaultSubscriptionPoolUsage,
+      assertCurrent,
+      schedulingAllowed: !context || isOwnComputerContext(context),
+    })(args);
   });
 
   registry.register(SUBSCRIPTION_ACCOUNTS_CHANNEL, async ([raw]) => {

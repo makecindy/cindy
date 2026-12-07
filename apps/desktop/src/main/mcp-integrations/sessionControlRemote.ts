@@ -23,7 +23,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
 } from '../maker-ipc/taskActionAuthorization.js';
-import type { RemoteSessionHandoffRequest } from './sessionHandoffRemote.js';
+import { readTaskMovedTo, type RemoteSessionHandoffRequest, type TaskMovedTo } from './sessionHandoffRemote.js';
 
 /**
  * 跨电脑任务运行控制与输入队列管理的发送端（经既有 `maker:session:handoff` 通道）。
@@ -54,6 +54,8 @@ type Failure<Code extends string = string> = {
   errorCode: Code;
   message: string;
   data?: Record<string, unknown>;
+  /** TASK_MOVED: where the task continues now. */
+  movedTo?: TaskMovedTo;
 };
 
 const READ_TARGET_REJECTIONS = new Set([
@@ -89,6 +91,9 @@ const WRITE_TARGET_REJECTIONS = new Set([
   'QUEUE_HELD_BOUNDARY',
   'NOT_AUTHORIZED',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
+  // The task moved to another computer (or is moving); nothing was done to it here.
+  'TASK_MOVED',
+  'TASK_MOVING',
 ]);
 
 function encodedIpcCode(message: string): string | null {
@@ -513,6 +518,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       }
       if (typeof raw.errorCode === 'string' && WRITE_TARGET_REJECTIONS.has(raw.errorCode)) {
         releaseReceipt();
+        const movedTo = raw.errorCode === 'TASK_MOVED' ? readTaskMovedTo(raw.movedTo) : undefined;
         return {
           ok: false,
           errorCode: raw.errorCode,
@@ -520,6 +526,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           ...(raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
             ? { data: raw.data as Record<string, unknown> }
             : {}),
+          ...(movedTo ? { movedTo } : {}),
         };
       }
       return unknownWriteFailure(unknownKind);

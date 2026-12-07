@@ -26,7 +26,7 @@ import type {
 
 type AudioCallbacks = {
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError: (error: Error) => void;
+  onError: (error: Error, recovery?: { canRetry: boolean }) => void;
   onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
   onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
 };
@@ -291,6 +291,35 @@ describe('MobileVoiceCallController', () => {
       reconnecting: null,
     });
     expect(h.audioHandle.playCue).toHaveBeenCalledWith('reconnected');
+  });
+
+  it.each([1, 3])('releases a capture after %i errors before the start receipt and recovers once', async (count) => {
+    const h = makeHarness();
+    h.startAudioImpl.mockImplementationOnce(async ({ onError }) => {
+      const error = new Error('Realtime audio route configuration changed.');
+      for (let index = 0; index < count; index++) onError(error);
+      return h.audioHandle;
+    });
+    await h.controller.start();
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getSnapshot().phase).toBe('microphone');
+    expect(h.audioHandle.playCue).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.startAudioImpl).toHaveBeenCalledTimes(2);
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+    await Promise.resolve();
+    expect(h.invokes.map(({ args }) => (args?.[0] as { op: string }).op)).toContain('audio');
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+  });
+
+  it('respects a system interruption with no permission to resume capture', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.getAudioCallbacks()!.onError(new Error('interrupted'), { canRetry: false });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.getAudioStartCount()).toBe(1);
+    expect(h.invokes.map(({ args }) => (args?.[0] as { op: string }).op)).toContain('end');
+    expect(h.controller.getSnapshot().error).toBe('microphone');
   });
 
   it('recovers from mid-call microphone stalls up to 2 times before failing', async () => {
