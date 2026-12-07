@@ -67,7 +67,7 @@ process.stdout.write(process.argv[1]);
   memory.pragma('journal_mode = WAL');
   memory.pragma('wal_autocheckpoint = 0');
   memory.exec("CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES ('wal-data');");
-  await requestWorkspaceMove(ownerScopedPath(profile, ownerId), botId, path.join(profile, 'data-disk'), () => {});
+  await requestWorkspaceMove(ownerScopedPath(profile, ownerId), botId, path.join(profile, 'data-disk'), () => {}, () => {});
   // Deliberately leave SQLite open: the parent must migrate/recover its WAL.
   process.exit(0);
 }
@@ -112,12 +112,12 @@ try {
   const profile = await prepare();
   const owner = ownerScopedPath(profile, ownerId);
   const source = sourceFor(profile);
-  await recoverWorkspaceMovesAtStartup(owner, true);
+  await recoverWorkspaceMovesAtStartup(owner, true, undefined);
   assert.equal((await workspaceMoveStatus(owner, botId)).phase, 'completed');
   readMemory(source);
   const logicalScript = path.join(source, 'scheduled.mjs');
   assert.equal(execFileSync(process.execPath, [logicalScript], { cwd: source, encoding: 'utf8' }), logicalScript);
-  await recoverWorkspaceMovesAtStartup(owner, true);
+  await recoverWorkspaceMovesAtStartup(owner, true, undefined);
   assert.equal(await fs.readFile(path.join(source, 'after-script.txt'), 'utf8'), 'logical-path-write');
 
   const failedProfile = await prepare();

@@ -1388,7 +1388,7 @@ describe('Bot canonical Session lifecycle', () => {
         .run(JSON.stringify({ projectMode: true }), botId);
       await fsPromises.mkdir(join(source, '.cindy', 'memory'), { recursive: true });
       await fsPromises.writeFile(join(source, '.cindy', 'memory', filename), 'keep this in the cloud');
-      await requestWorkspaceMove(owner, botId, target, () => {});
+      await requestWorkspaceMove(owner, botId, target, () => {}, () => {});
       const { backup } = await workspaceMoveStatus(owner, botId);
       const receipts = join(owner, 'workspace-migrations');
       const journal = join(receipts, (await fsPromises.readdir(receipts)).find(name => name.endsWith('.json'))!);

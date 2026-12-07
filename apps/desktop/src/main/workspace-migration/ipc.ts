@@ -217,7 +217,7 @@ export function createWorkspaceMigrationIpcHandlers(deps: WorkspaceMigrationIpcD
       grants.delete(input.grantId);
       await requestWorkspaceMove(
         owner.ownerRoot, botId, grant.target, () => assertOwnerCurrent(owner),
-        undefined, () => deps.assertLocalBuddy(botId),
+        () => deps.assertLocalBuddy(botId),
       );
       const status = await toPublicStatus(owner, botId);
       const relaunching = input.restartNow && status.phase === 'pending';

@@ -2232,7 +2232,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           await assertAccess();
           assertCurrent();
           if (request.action === 'request' || request.action === 'cancel') await assertTaskActionCurrent();
-          if (request.action === 'request') return requestWorkspaceMove(root, request.teammateId, request.target!, assertCurrent, signal, assertBuddyExists);
+          if (request.action === 'request') return requestWorkspaceMove(root, request.teammateId, request.target!, assertCurrent, assertBuddyExists, signal);
           if (request.action === 'cancel') return cancelWorkspaceMove(root, request.teammateId, assertCurrent);
           const result = request.action === 'preview'
             ? await previewWorkspaceMove(root, request.teammateId, request.target!, signal)

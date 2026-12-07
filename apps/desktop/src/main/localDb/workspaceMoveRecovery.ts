@@ -14,12 +14,17 @@ export async function recoverOwnerWorkspaceMoves(userData: string, ownerId: stri
   let db: Database.Database | undefined;
   try {
     await recoverWorkspaceMovesAtStartup(ownerScopedPath(userData, ownerId), exclusive, botId => {
-      if (!db) {
-        if (!fs.lstatSync(filename, { throwIfNoEntry: false })?.isFile()) return false;
-        const nativeBinding = resolveBetterSqliteNativeBinding();
-        db = new Database(filename, { readonly: true, fileMustExist: true, ...(nativeBinding && { nativeBinding }) });
+      try {
+        if (!db) {
+          if (!fs.lstatSync(filename, { throwIfNoEntry: false })?.isFile()) return false;
+          const nativeBinding = resolveBetterSqliteNativeBinding();
+          db = new Database(filename, { readonly: true, fileMustExist: true, ...(nativeBinding && { nativeBinding }) });
+        }
+        return !drizzle(db).select({ id: botProfiles.id }).from(botProfiles).where(eq(botProfiles.id, botId)).get();
+      } catch {
+        // A missing table or unavailable DB is not evidence of removal. Use ordinary recovery.
+        return false;
       }
-      return !drizzle(db).select({ id: botProfiles.id }).from(botProfiles).where(eq(botProfiles.id, botId)).get();
     });
   } finally {
     db?.close();

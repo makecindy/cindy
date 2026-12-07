@@ -9,6 +9,7 @@ import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { createLogger } from '../logger.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import {
   isLaterProcessThan,
@@ -34,6 +35,7 @@ async function normalizeComparePath(value: string): Promise<string> {
 }
 
 const processToken = randomUUID();
+const log = createLogger('workspace-migration');
 // Only a diagnostic for this startup, scoped to the exact owner and receipt.
 // Durable recovery still depends on filesystem identities, never this map.
 const startupWarnings = new Map<string, { id: string; code: string }>();
@@ -352,15 +354,15 @@ export async function requestWorkspaceMove(
   botId: string,
   target: string,
   assertCurrent: () => void,
+  assertBuddyExists: () => void | Promise<void>,
   signal?: AbortSignal,
-  assertBuddyExists?: () => Promise<void>,
 ) {
   const assertLive = () => {
     signal?.throwIfAborted();
     assertCurrent();
   };
   return locked(ownerRoot, async () => {
-    await assertBuddyExists?.();
+    await assertBuddyExists();
     assertLive();
     return requestMove(ownerRoot, botId, target, assertLive, signal);
   });
@@ -730,6 +732,25 @@ async function isUntouchedIntent(ownerRoot: string, receipt: Receipt): Promise<b
   return !(await entry(target));
 }
 
+async function hasLocalRecoveryFiles(home: string): Promise<boolean> {
+  return (await fs.readdir(home)).some(name => /^\.workspace-(before-move|return|link-probe)-/.test(name));
+}
+
+async function isAbandonedMove(ownerRoot: string, receipt: Receipt, isProfileAbsent: (id: string) => boolean) {
+  if (receipt.phase !== 'pending' || !isProfileAbsent(receipt.botId) ||
+      !(await isUntouchedIntent(ownerRoot, receipt))) return false;
+  const { source } = locations(ownerRoot, receipt.botId);
+  const home = path.dirname(source);
+  if (!(await entry(ownerRoot))?.isDirectory() || !(await entry(path.dirname(home)))?.isDirectory()) return false;
+  if (await entry(home)) {
+    await assertBotHome(ownerRoot, receipt.botId);
+    if (await hasLocalRecoveryFiles(home)) return false;
+    // A crash after DB commit can leave the original Home. Never claim a replacement source.
+    if (await entry(source) && !(await sameDirectory(source, receipt.sourceIdentity))) return false;
+  }
+  return true;
+}
+
 /** Serialize permanent removal with registration and cold cutover. Never remove recovery copies. */
 export async function withWorkspaceMoveDeletion<T>(
   ownerRoot: string, botId: string, assertCurrent: () => void, remove: () => Promise<T>,
@@ -744,13 +765,13 @@ export async function withWorkspaceMoveDeletion<T>(
     if (botsEntry && !botsEntry.isDirectory()) throw new Error('BOT_HOME_IS_REDIRECTED');
     if (await entry(home)) {
       await assertBotHome(ownerRoot, botId);
-      if ((await fs.readdir(home)).some(name => /^\.workspace-(before-move|return|link-probe)-/.test(name)))
+      if (await hasLocalRecoveryFiles(home))
         throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
     }
     if (receipt?.phase === 'pending') {
       if (!(await isUntouchedIntent(ownerRoot, receipt)) ||
-          !(await sameDirectory(source, receipt.sourceIdentity))) throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
-      await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+          (await entry(source) && !(await sameDirectory(source, receipt.sourceIdentity))))
+        throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
     } else if (receipt) {
       if (receipt.backupRemaining || !['cancelled', 'failed', 'completed'].includes(receipt.phase))
         throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
@@ -762,7 +783,16 @@ export async function withWorkspaceMoveDeletion<T>(
       }
     }
     assertCurrent();
-    return remove();
+    const result = await remove();
+    if (receipt?.phase === 'pending') {
+      try {
+        await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+      } catch {
+        // The profile deletion already committed. Startup can independently prove it again.
+        log.warn('Deferred cancellation of a deleted companion workspace move');
+      }
+    }
+    return result;
   });
 }
 
@@ -770,7 +800,7 @@ export async function withWorkspaceMoveDeletion<T>(
 export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
-  isProfileAbsent?: (botId: string) => boolean,
+  isProfileAbsent: ((botId: string) => boolean) | undefined,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -814,17 +844,9 @@ export async function recoverWorkspaceMovesAtStartup(
             if (receipt.phase !== 'pending') throw new Error('WORKSPACE_MOVE_IN_PROGRESS');
             continue;
           }
-          if (isProfileAbsent && receipt.phase === 'pending') {
-            const home = path.dirname(locations(ownerRoot, receipt.botId).source);
-            // A missing Home alone also describes a live buddy with an offline mount.
-            // An absent Home under the real bots directory rules out all local recovery copies.
-            if (!(await entry(home)) &&
-                (await entry(path.dirname(home)))?.isDirectory() &&
-                !(await entry(ownerRoot))?.isSymbolicLink() &&
-                isProfileAbsent(receipt.botId) && await isUntouchedIntent(ownerRoot, receipt)) {
-              if (exclusiveStartup) await save(ownerRoot, { ...receipt, phase: 'cancelled' });
-              continue;
-            }
+          if (isProfileAbsent && await isAbandonedMove(ownerRoot, receipt, isProfileAbsent)) {
+            if (exclusiveStartup) await save(ownerRoot, { ...receipt, phase: 'cancelled' });
+            continue;
           }
           if (!exclusiveStartup) {
             if (!(await canStartWithPreviousLocation(ownerRoot, receipt)))

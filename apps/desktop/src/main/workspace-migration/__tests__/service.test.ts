@@ -13,8 +13,8 @@ import {
   assertWorkspaceMoveReady,
   cancelWorkspaceMove,
   previewWorkspaceMove,
-  recoverWorkspaceMovesAtStartup,
-  requestWorkspaceMove,
+  recoverWorkspaceMovesAtStartup as recoverMoves,
+  requestWorkspaceMove as requestMove,
   workspaceMoveStatus,
   withWorkspaceMoveDeletion,
 } from '../service.js';
@@ -31,6 +31,13 @@ let source: string;
 let target: string;
 const bot = 'bot-test';
 const current = () => {};
+// Most service fixtures model a live registered buddy without starting its DB.
+function requestWorkspaceMove(root: string, id: string, dest: string, guard: () => void, signal?: AbortSignal) {
+  return requestMove(root, id, dest, guard, current, signal);
+}
+function recoverWorkspaceMovesAtStartup(root: string, exclusive: boolean, absent?: (id: string) => boolean) {
+  return recoverMoves(root, exclusive, absent);
+}
 
 beforeEach(async () => {
   vi.spyOn(processIdentity, 'readDesktopProcessIdentity').mockResolvedValue({
@@ -73,7 +80,7 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 
 describe('offline workspace relocation', () => {
   // #16497: only a never-started move with independent owner and disk evidence is disposable.
-  it.each(['orphan', 'live-profile', 'unknown-profile', 'target', 'unmounted', 'replaced-parent',
+  it.each(['orphan', 'remaining-home', 'live-profile', 'unknown-profile', 'target', 'unmounted', 'replaced-parent',
     'copying', 'prepared', 'switching', 'linked', 'backup', 'target-identity', 'previous-target'])(
     'checks legacy pending recovery evidence: %s', async scenario => {
       await requestWorkspaceMove(owner, bot, target, current);
@@ -84,7 +91,7 @@ describe('offline workspace relocation', () => {
         ...(scenario === 'previous-target' && { previousTarget: path.join(temporary, 'previous') }),
         ...(scenario === 'backup' && { backupRemaining: true }),
       });
-      await fs.rm(path.dirname(source), { recursive: true });
+      await fs.rm(scenario === 'remaining-home' ? source : path.dirname(source), { recursive: true });
       if (scenario === 'target') await fs.writeFile(target, 'belongs to someone else');
       if (['unmounted', 'replaced-parent'].includes(scenario)) {
         await fs.rename(path.dirname(target), path.join(temporary, 'old-disk'));
@@ -93,7 +100,7 @@ describe('offline workspace relocation', () => {
       const before = await receipt();
       const checkProfile = scenario === 'unknown-profile' ? undefined : (id: string) =>
         id === bot && scenario !== 'live-profile';
-      if (scenario === 'orphan') {
+      if (scenario === 'orphan' || scenario === 'remaining-home') {
         await recoverWorkspaceMovesAtStartup(owner, false, checkProfile);
         expect((await receipt()).value.phase).toBe('pending');
         await recoverWorkspaceMovesAtStartup(owner, true, checkProfile);
@@ -106,6 +113,30 @@ describe('offline workspace relocation', () => {
         if (scenario === 'target') expect(await fs.readFile(target, 'utf8')).toBe('belongs to someone else');
       }
     });
+
+  it('preserves intent after a rejected deletion, then recovers if the committed cancellation could not be saved', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    const initial = await receipt();
+    await expect(withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      throw new Error('delete transaction rolled back');
+    })).rejects.toThrow('rolled back');
+    expect((await receipt()).value).toEqual(initial.value);
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    const rename = fs.rename.bind(fs);
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === initial.file) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      await rename(from, to);
+    });
+    let exists = true;
+    await withWorkspaceMoveDeletion(owner, bot, current, async () => { exists = false; });
+    expect((await receipt()).value.phase).toBe('pending');
+    fault.mockRestore();
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true, () => !exists);
+    expect((await receipt()).value.phase).toBe('cancelled');
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it.each(['staging', 'backup', 'return', 'replaced-source', 'copying'])(
     'preserves the profile and recovery evidence during deletion: %s', async scenario => {
@@ -137,7 +168,7 @@ describe('offline workspace relocation', () => {
       exists = false;
     });
     await entered.promise;
-    const request = requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
+    const request = requestMove(owner, bot, target, current, async () => {
       if (!exists) throw new Error('BUDDY_NOT_FOUND');
     });
     release.resolve();

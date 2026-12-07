@@ -180,7 +180,7 @@ describe('Bot lifecycle coordinator', () => {
       vi.mocked(botFolders.removeBotProfileFolder).mockImplementationOnce((root, id) =>
         actual.removeBotProfileFolder(root, id));
       await fs.mkdir(source, { recursive: true });
-      await workspaceMoves.requestWorkspaceMove(owner, 'bot-1', target, () => {});
+      await workspaceMoves.requestWorkspaceMove(owner, 'bot-1', target, () => {}, () => expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeDefined());
       const deletion = async (botId: string, sessionIds: string[], keepTaskHistory: boolean, projectSessionIds?: string[]) => {
         runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
           botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10,
@@ -191,7 +191,7 @@ describe('Bot lifecycle coordinator', () => {
       });
       expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
       expect((await workspaceMoves.workspaceMoveStatus(owner, 'bot-1')).phase).toBe('cancelled');
-      await workspaceMoves.recoverWorkspaceMovesAtStartup(owner, true);
+      await workspaceMoves.recoverWorkspaceMovesAtStartup(owner, true, undefined);
       await expect(fs.lstat(path.dirname(source))).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
