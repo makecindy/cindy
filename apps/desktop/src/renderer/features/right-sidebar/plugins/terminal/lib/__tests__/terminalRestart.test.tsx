@@ -210,7 +210,7 @@ it.each([
   },
 );
 
-it('retries only output when a replacement shell starts but its first replay fails', async () => {
+it.each(['restart reply', 'first replay'])('recovers a replacement shell after losing its %s', async failure => {
   const tabId = 'restart-replay-failure';
   const entry = getOrCreateXterm(tabId);
   vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
@@ -218,13 +218,12 @@ it('retries only output when a replacement shell starts but its first replay fai
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   entry.ptyAttached = true;
   entry.output = { generation: 'G1', cursor: 3 };
-  const reading = Promise.withResolvers<void>();
-  const pending = Promise.withResolvers<Page>();
+  const pending = Promise.withResolvers<ReturnType<typeof shell>>();
   const exit = { code: 9, signal: null };
   const create = vi.fn();
-  const restart = vi.fn(async () => shell('G2'));
-  const read = vi.fn().mockImplementationOnce(() => { reading.resolve(); return pending.promise; })
-    .mockResolvedValueOnce(page('G2', 'latest', exit));
+  const restart = vi.fn(() => pending.promise);
+  const read = vi.fn().mockRejectedValueOnce(new Error('connection lost'))
+    .mockResolvedValueOnce({ ...page('G2', 'latest', exit), resetRequired: failure === 'restart reply' });
   vi.stubGlobal('electronAPI', { terminal: {
     create, read, restart, resize: async () => {}, onData: () => () => {}, onExit: () => () => {},
   } });
@@ -235,12 +234,16 @@ it('retries only output when a replacement shell starts but its first replay fai
   render(<TerminalTabBody active ctx={ctx} state={{
     created: true, exited: { code: 1, signal: null }, title: '', shellId: 'zsh', shellDisplayName: 'G1',
   }} />);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' })));
+  expect(restart).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' }));
-    await reading.promise;
-    pending.reject(new Error('connection lost'));
+    if (failure === 'restart reply') pending.reject(new Error('connection lost'));
+    else pending.resolve(shell('G2'));
   });
-  expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'G2', exited: null }));
+  if (failure === 'first replay') {
+    expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'G2', exited: null }));
+  }
   const retry = screen.getByRole('button', { name: 'commonUi.retry' });
   await act(async () => fireEvent.click(retry));
   expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
@@ -248,7 +251,8 @@ it('retries only output when a replacement shell starts but its first replay fai
   expect(getXtermExit(tabId)).toEqual(exit);
   expect(ctx.patchState).toHaveBeenLastCalledWith({ exited: exit });
   expect(write.mock.calls).toEqual([['latest']]);
-  expect(read.mock.calls).toEqual([[tabId, 0, 'G2'], [tabId, 0, 'G2']]);
+  const requested = failure === 'restart reply' ? [tabId, 3, 'G1'] : [tabId, 0, 'G2'];
+  expect(read.mock.calls).toEqual([requested, requested]);
   expect(restart).toHaveBeenCalledOnce();
   expect(create).not.toHaveBeenCalled();
 });

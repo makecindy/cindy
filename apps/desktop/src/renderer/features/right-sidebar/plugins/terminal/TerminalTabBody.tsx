@@ -353,11 +353,16 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       // xterm 自身的 scrollback 保留;新 PTY 输出会继续 append
     } catch (err) {
       if (!isCurrent()) return;
-      setRuntimeError(parseError(err));
+      if (entry?.ptyAttached && entry.output?.generation && !extractIpcError(err)) {
+        setRuntimeError(parseReplayError(err));
+        await recoverOutput(entry);
+      } else {
+        setRuntimeError(parseError(err));
+      }
     } finally {
       if (aliveRef.current) setRestarting(false);
     }
-  }, [restarting, awaitingExitConfirmation, tabId, workdir, patchState]);
+  }, [restarting, awaitingExitConfirmation, tabId, workdir, patchState, recoverOutput]);
 
   // 渲染:slot 撑满,exited / runtimeError 在上面叠一层 overlay。
   // 底色与 xterm 主题同源,固定深色、不跟随主题(exceptions/color.md「Terminal canvas」)。

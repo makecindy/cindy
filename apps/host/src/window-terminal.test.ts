@@ -183,7 +183,7 @@ test('Host terminal replay is capped and reports a reset for an expired cursor',
   await invoke('/api/terminal/dispose', { id: 'tab' });
 });
 
-test('Host terminal ignores an old-owner shutdown marker after a new owner attaches', async t => {
+test('owner teardown stops the old PTY and a stale shutdown marker never stops the replacement', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-marker-owner-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let owner = 'owner-a'; let revision = '1';
@@ -192,13 +192,16 @@ test('Host terminal ignores an old-owner shutdown marker after a new owner attac
     held: () => false, defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
   const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp(owner, Number(revision)), ...body });
   await invoke('/api/terminal/create', { id: 'old', cwd: root });
+  const old = [...fake.sessions.values()][0];
+  terminal.service.disposeScoped();
+  assert.equal(old.killed, true);
   owner = 'owner-b'; revision = '2';
+  const staleShutdown = { owner: stamp('owner-a'), before: Date.now() + 1 };
+  assert.deepEqual(await invoke('/api/terminal/shutdown', staleShutdown), { stopped: 0, complete: true });
   await invoke('/api/terminal/create', { id: 'new', cwd: root });
   const current = [...fake.sessions.values()].find(session => !session.killed);
   assert.ok(current);
-  const result = await invoke('/api/terminal/shutdown', {
-    owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, before: Date.now() + 1,
-  });
+  const result = await invoke('/api/terminal/shutdown', staleShutdown);
   assert.deepEqual(result, { stopped: 0, complete: true });
   assert.equal(current.killed, false);
 });
