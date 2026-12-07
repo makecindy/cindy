@@ -791,11 +791,20 @@ export class RemoteHost {
 
   /** Check a borrower's trust without tearing down or reconnecting this client. */
   async assertReadyHostKeyCurrent(): Promise<void> {
+    await this.captureReadyHostKey();
+  }
+
+  async captureReadyHostKey(): Promise<{ fingerprint: string; assertCurrent(): void }> {
     const epoch = this.connectionEpoch;
-    if (this.getStatus() !== 'ready') throw cancelledError();
-    const trusted = this.verifiedHostKey && await this.isVerifiedHostKeyCurrent();
-    if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    const verified = this.verifiedHostKey;
+    const assertCurrent = () => {
+      if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    };
+    assertCurrent();
+    const trusted = verified && await this.isVerifiedHostKeyCurrent();
+    assertCurrent();
     if (!trusted) throw unverifiedHostError();
+    return { fingerprint: verified.fingerprint, assertCurrent };
   }
 
   /**

@@ -1,5 +1,5 @@
 import {
-  installRemoteAgent, PINNED_CODEX_RELEASE_VERSION, probeRemoteAgent, RemoteCodexInstallPreflightError,
+  connectionIdentity, installRemoteAgent, PINNED_CODEX_RELEASE_VERSION, probeRemoteAgent, RemoteCodexInstallPreflightError,
   type RemoteHost,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -20,13 +20,53 @@ function isPinnedVersion(version: string | null) {
   return version?.trim().split(/\s+/).at(-1) === PINNED_CODEX_RELEASE_VERSION;
 }
 
-/** One explicit action per endpoint in this owner runtime. */
-export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPool>) {
-  const inFlight = new Map<string, Promise<void>>();
+interface SharedAction<T> {
+  abort: AbortController;
+  promise: Promise<T>;
+  waiters: number;
+}
 
-  async function run(host: RemoteHost, assertAdmitted: () => void, callerSignal?: AbortSignal) {
+async function waitForAction<T>(
+  pending: Map<string, SharedAction<T>>,
+  key: string,
+  signal: AbortSignal | undefined,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  signal?.throwIfAborted();
+  let action = pending.get(key);
+  if (!action) {
+    const abort = new AbortController();
+    const promise = start(abort.signal);
+    const created = { abort, promise, waiters: 0 };
+    action = created;
+    pending.set(key, created);
+    const forget = () => { if (pending.get(key) === created) pending.delete(key); };
+    void promise.then(forget, forget);
+  }
+  action.waiters++;
+  const cancelled = Promise.withResolvers<never>();
+  const onAbort = () => cancelled.reject(signal?.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    if (signal?.aborted) onAbort();
+    return await Promise.race([action.promise, cancelled.promise]);
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    if (--action.waiters === 0 && pending.get(key) === action) {
+      pending.delete(key);
+      action.abort.abort();
+    }
+  }
+}
+
+/** One explicit action per verified endpoint in this owner runtime. */
+export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPool>) {
+  const connecting = new Map<string, SharedAction<RemoteHost>>();
+  const installing = new Map<string, SharedAction<boolean>>();
+
+  async function run(host: RemoteHost, assertAdmitted: () => void, assertTarget: () => void, actionSignal: AbortSignal) {
     const connection = new AbortController();
-    const signal = callerSignal ? AbortSignal.any([connection.signal, callerSignal]) : connection.signal;
+    const signal = AbortSignal.any([connection.signal, actionSignal]);
     const checkConnection = () => {
       assertAdmitted();
       signal.throwIfAborted();
@@ -40,9 +80,7 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       }
     });
     try {
-      const assertTarget = await pool.captureInstallTarget(host.config);
-      await host.assertReadyHostKeyCurrent();
-      const check = () => { assertTarget(); checkConnection(); };
+      const check = () => { checkConnection(); assertTarget(); };
       const reader: Pick<RemoteHost, 'exec'> = {
         exec: (command, opts) => host.exec(command, {
           ...opts, signal, maxOutputBytes: 128 * 1024, beforeDispatch: check, beforeInput: check,
@@ -50,7 +88,7 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       };
       const probe = await probeRemoteAgent(reader, 'codex', { missingCodexOnly: true });
       check();
-      if (probe.installed) return;
+      if (probe.installed) return false;
 
       const writer: Pick<RemoteHost, 'exec'> = {
         async exec(command, opts) {
@@ -73,10 +111,18 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       };
       const result = await installRemoteAgent(writer, 'codex', undefined, undefined,
         { copyCodexLogin: false, missingCodexOnly: true });
+      if (result.codexCompletionMarkerFailed) {
+        throw createIpcError('SSH_INSTALL_FAILED',
+          'Remote Codex was installed but its completion marker could not be saved. Check the managed installation on the SSH host');
+      }
       if (!result.ready || !isPinnedVersion(result.installedVersion)) {
         throw createIpcError('SSH_INSTALL_FAILED', 'Remote Codex installation did not finish');
       }
+      return true;
     } catch (error) {
+      // A same-owner hold can reject a dispatch, but cannot make an already
+      // dispatched write safe to retry. The route separately fences the owner.
+      if (isIpcError(error) && error.code === 'RESULT_UNKNOWN') throw error;
       assertAdmitted();
       if (error instanceof RemoteCodexInstallPreflightError) {
         if (error.reason === 'incompatible') {
@@ -88,31 +134,42 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       }
       if (isIpcError(error)) throw error;
       signal.throwIfAborted();
-      if ((error as { code?: string })?.code === 'SSH_HOST_UNVERIFIED') {
-        throw createIpcError('SSH_HOST_UNVERIFIED', 'SSH host key was not confirmed');
-      }
       throw createIpcError('SSH_INSTALL_FAILED', 'Could not check or install remote Codex');
     } finally {
       stop();
     }
   }
 
-  return async (id: string, signal?: AbortSignal) => {
+  return async (id: string, signal?: AbortSignal, checkBeforeReply?: (check: () => void) => void) => {
     const assertAdmitted = pool.captureAdmission();
-    signal?.throwIfAborted();
-    const host = await pool.connectForInstall(id, signal);
+    const host = await waitForAction(connecting, id, signal, shared => pool.connectForInstall(id, shared));
     assertAdmitted();
     signal?.throwIfAborted();
-    const { hostname, port, user } = host.config;
-    const target = JSON.stringify([hostname.toLowerCase(), port, user]);
-    let pending = inFlight.get(target);
-    if (!pending) {
-      pending = run(host, assertAdmitted, signal).finally(() => inFlight.delete(target));
-      inFlight.set(target, pending);
-    }
-    await pending;
+    const config = host.config;
+    const assertConfigured = await pool.captureInstallTarget(config);
+    const key = await host.captureReadyHostKey().catch(error => {
+      if ((error as { code?: string })?.code === 'SSH_HOST_UNVERIFIED') {
+        throw createIpcError('SSH_HOST_UNVERIFIED', 'SSH host key was not confirmed');
+      }
+      throw error;
+    });
+    const assertTarget = () => {
+      if (pool.get(id) !== host) throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
+      key.assertCurrent();
+      assertConfigured();
+    };
+    assertAdmitted();
+    assertTarget();
+    const target = JSON.stringify([connectionIdentity(config), key.fingerprint]);
+    const dispatched = await waitForAction(installing, target, signal, shared =>
+      run(host, assertAdmitted, assertTarget, shared));
     assertAdmitted();
     signal?.throwIfAborted();
+    const check = () => {
+      try { assertTarget(); } catch (error) { throw dispatched ? unknownReceipt() : error; }
+    };
+    check();
+    checkBeforeReply?.(check);
     return installed();
   };
 }

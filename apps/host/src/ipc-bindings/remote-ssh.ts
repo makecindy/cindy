@@ -92,6 +92,6 @@ export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIp
     },
     'maker:remote-ssh:list-codex-models': ([arg], ctx) =>
       runtime().codex.listProviders((arg as { id: string }).id, ctx.signal),
-    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal),
+    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
   };
 }

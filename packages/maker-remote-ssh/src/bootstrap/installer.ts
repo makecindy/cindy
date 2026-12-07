@@ -56,6 +56,7 @@ export interface ProbeResult {
 export interface InstallResult extends ProbeResult {
   /** true = bootstrap ran to completion (or sentinel was already valid). */
   ready: boolean;
+  codexCompletionMarkerFailed?: true;
 }
 
 export interface RemoteAgentInstallOptions {
@@ -361,7 +362,10 @@ export async function installRemoteAgent(
     state.error = result.stderr.trim() || `install exited ${result.exitCode}`;
     onEvent({ kind: 'error', message: state.error });
   }
-  return { ...state, ready };
+  return {
+    ...state, ready,
+    ...(agentKind === 'codex' && result.exitCode === 13 ? { codexCompletionMarkerFailed: true } : {}),
+  };
 }
 
 /**

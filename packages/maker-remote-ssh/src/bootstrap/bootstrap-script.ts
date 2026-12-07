@@ -406,7 +406,6 @@ verify_binary() {
   if [ -n "$V" ] &&
      { [ "$AGENT_KIND" != "claude-code" ] || [ "${'$'}{V%% *}" = "$CLAUDE_RELEASE" ]; } &&
      { [ "$AGENT_KIND" != "codex" ] || [ "${'$'}{V##* }" = "$CODEX_RELEASE" ]; }; then
-    emit "READY $V"
     rm -f "$_STDERR_LOG"
     return 0
   fi
@@ -448,7 +447,7 @@ verify_binary() {
 }
 
 if [ -f "$SENTINEL" ]; then
-  if verify_binary; then exit 0; fi
+  if verify_binary; then emit "READY $V"; exit 0; fi
   # sentinel present but binary unrunnable → fall through to reinstall
 fi
 
@@ -579,20 +578,27 @@ elif [ "$AGENT_KIND" = "codex" ]; then
   fi
   emit "INSTALL_LOG downloaded install.sh ($(wc -c < "$INSTALLER_TMP") bytes)"
 
-  # Stage 2: run install.sh; capture combined output line-by-line so we can pinpoint
-  # which step inside install.sh failed.
+  # The upstream installer may append PATH blocks even in non-interactive mode.
+  # Give those edits a disposable home. CODEX_HOME and CODEX_INSTALL_DIR above
+  # already point to the managed installation, and no user dotfile is opened.
+  if ! INSTALLER_HOME="$(mktemp -d "$INSTALL_DIR/.codex-installer-home.XXXXXX")"; then
+    emit "ERROR cannot prepare temporary Codex installer home"
+    exit 4
+  fi
   if [ -n "$CODEX_RELEASE" ]; then
     emit "INSTALL_LOG using pinned Codex release $CODEX_RELEASE"
-    sh "$INSTALLER_TMP" --release "$CODEX_RELEASE" 2>&1 | while IFS= read -r line; do
+    HOME="$INSTALLER_HOME" ZDOTDIR="$INSTALLER_HOME" XDG_CONFIG_HOME="$INSTALLER_HOME" \
+      sh "$INSTALLER_TMP" --release "$CODEX_RELEASE" 2>&1 | while IFS= read -r line; do
       emit "INSTALL_LOG [install.sh] $line"
     done
-    SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
   else
-    sh "$INSTALLER_TMP" 2>&1 | while IFS= read -r line; do
+    HOME="$INSTALLER_HOME" ZDOTDIR="$INSTALLER_HOME" XDG_CONFIG_HOME="$INSTALLER_HOME" \
+      sh "$INSTALLER_TMP" 2>&1 | while IFS= read -r line; do
       emit "INSTALL_LOG [install.sh] $line"
     done
-    SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
   fi
+  SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
+  rm -rf "$INSTALLER_HOME"
   rm -f "$INSTALLER_TMP" 2>/dev/null || true
   if [ "$SH_EXIT" -ne 0 ]; then
     emit "ERROR install.sh exit=$SH_EXIT"
@@ -604,24 +610,6 @@ elif [ "$AGENT_KIND" = "codex" ]; then
     emit "ERROR install.sh did not produce a complete Codex package"
     exit 5
   fi
-
-  # install.sh's add_to_path() unconditionally writes a "# >>> Codex installer >>>"
-  # block to user's ~/.bashrc / ~/.zshrc / etc. We don't want to touch user
-  # shell config — our daemon uses absolute paths everywhere. Strip only the
-  # block that points to OUR isolated CODEX_INSTALL_DIR (any user-managed
-  # Codex installer block stays untouched).
-  for profile in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
-    [ -f "$profile" ] || continue
-    grep -F "$CODEX_INSTALL_BIN" "$profile" >/dev/null 2>&1 || continue
-    grep -F "# >>> Codex installer >>>" "$profile" >/dev/null 2>&1 || continue
-    TMP_PROFILE="$profile.xdt-strip-$$"
-    awk 'BEGIN{inside=0}
-         /# >>> Codex installer >>>/ {inside=1; next}
-         inside && /# <<< Codex installer <<</ {inside=0; next}
-         !inside {print}' \
-      "$profile" > "$TMP_PROFILE" && mv "$TMP_PROFILE" "$profile"
-    emit "INSTALL_LOG stripped Codex installer block from $profile (isolated install — no PATH export needed)"
-  done
 
   if [ ! -x "$BIN_PATH" ]; then
     emit "ERROR install.sh succeeded but $BIN_PATH not executable"
@@ -635,6 +623,12 @@ if ! verify_binary; then
   exit 5
 fi
 
-touch "$SENTINEL"
+if ! touch "$SENTINEL"; then
+  if [ "$AGENT_KIND" = "codex" ]; then
+    emit "ERROR Codex package installed but completion marker could not be saved"
+    exit 13
+  fi
+fi
+emit "READY $V"
 exit 0
 `;

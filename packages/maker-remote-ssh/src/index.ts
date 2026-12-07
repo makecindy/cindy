@@ -100,7 +100,7 @@ export {
   REMOTE_AGENT_PROXY_ENV_PATH,
 } from './constants.js';
 
-export { ConnectionPool, connectionFieldsChanged } from './ConnectionPool.js';
+export { ConnectionPool, connectionFieldsChanged, connectionIdentity } from './ConnectionPool.js';
 export type { ConnectionPoolDeps } from './ConnectionPool.js';
 
 export {

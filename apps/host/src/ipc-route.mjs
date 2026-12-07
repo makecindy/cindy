@@ -130,11 +130,13 @@ export function createHostIpcRoute(deps) {
     if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
       return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
     }
+    let checkReply;
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
+      checkBeforeReply: check => { checkReply = check; },
     });
     let result;
     let isReplyCurrent;
@@ -148,7 +150,10 @@ export function createHostIpcRoute(deps) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       }
-      return handlerFailure(error, signal);
+      return {
+        ...handlerFailure(error, signal),
+        ...(isReplyCurrent ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+      };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
     // A call that straddled an account switch must never return data across accounts.
@@ -158,7 +163,10 @@ export function createHostIpcRoute(deps) {
     // Names the field, never the value.
     const mismatch = checkHostIpcValue(entry.result, result, 'result');
     const replyScopeIsCurrent = isReplyCurrent && (() => ownerIsCurrent(ctx.owner) && isReplyCurrent());
-    return { status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent };
+    return {
+      status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent, checkReply,
+      ...(checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+    };
   }
 
   return {
@@ -175,10 +183,14 @@ export function createHostIpcRoute(deps) {
     /** Never logs arguments or results. */
     async handle(request) {
       const started = now();
-      const { mismatch, replyScopeIsCurrent, ...admitted } = await admit(request);
-      const finalizeReply = replyScopeIsCurrent && (() => replyScopeIsCurrent()
-        ? admitted
-        : reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed'));
+      const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
+      const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (() => {
+        if ((replyOwnerIsCurrent && !replyOwnerIsCurrent()) || (replyScopeIsCurrent && !replyScopeIsCurrent())) {
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        }
+        try { checkReply?.(); } catch (error) { return handlerFailure(error); }
+        return admitted;
+      });
       const response = finalizeReply?.() ?? admitted;
       if (!silentChannels.has(request.channel)) deps.log?.({
         channel: byChannel.has(request.channel) ? request.channel : '(unregistered)',
@@ -189,7 +201,7 @@ export function createHostIpcRoute(deps) {
       });
       // Scope-sensitive results must be rechecked after the HTTP server awaits
       // this route (including any wrappers), immediately before writing bytes.
-      return finalizeReply && response.body.ok ? { ...response, finalizeReply } : response;
+      return finalizeReply ? { ...response, finalizeReply } : response;
     },
   };
 }
