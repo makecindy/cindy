@@ -2781,7 +2781,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     scan: actorId => executionCore.scan(actorId, () => current() && Date.now() >= workGate.until),
     // The group's Cindy takes no hint from room streams, so a lost work.available left its other groups
     // unread until its turn ended (#10454). Read once each followed room whose Cindy runs here or is unknown;
-    // a cached binding with an unread change (say, just moved to this computer) counts as unknown.
+    // a cached binding with an unread change, or not re-read since a reconnect, counts as unknown (it may
+    // have just moved to this computer while its notices were lost).
     unnoticed: actorId => {
       const cache = history();
       for (const roomId of rooms.keys()) {

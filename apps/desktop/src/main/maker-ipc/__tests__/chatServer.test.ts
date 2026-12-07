@@ -3406,8 +3406,9 @@ describe('Chat Server result delivery and refresh', () => {
     // timeout. A's own follow-up still waits behind A's turn (one turn per conversation), and group C,
     // whose Cindy runs on another computer, is not read. "just moved here": B's Cindy moves from another
     // computer to this one and only membership.changed says so; no screen re-reads B, so its cached binding
-    // still names the other computer (PR #16514 review).
-    it.each(['bound here', 'just moved here'] as const)('takes own request in another group (%s) while busy when only the availability probe reports it', async binding => {
+    // still names the other computer (PR #16514 review). "moved during a reset": the move's notices are
+    // skipped because the account stream restarts from its head (RESET_REQUIRED), so nothing marks B.
+    it.each(['bound here', 'just moved here', 'moved during a reset'] as const)('takes own request in another group (%s) while busy when only the availability probe reports it', async binding => {
       const disk = new Map<string, ChatHistoryState>();
       deps.chatHistoryStore = () => ({ read: async room => structuredClone(disk.get(room)),
         write: async (room, state) => { if (state) disk.set(room, structuredClone(state)); else disk.delete(room); } });
@@ -3433,10 +3434,13 @@ describe('Chat Server result delivery and refresh', () => {
       await ask(5, 'Long work in group A');
       // The group list reads every group, so B and C are followed here.
       for (const id of [roomB, roomC]) if (!(await service.getGroup(id)).ok) throw new Error(`group ${id} unreadable`);
-      if (binding === 'just moved here') {
+      if (binding !== 'bound here') {
         devices[roomB] = 'studio-device';
-        fixture.sockets.at(-1)!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '9',
-          changes: [{ type: 'membership.changed', entityId: roomB, data: { state: 'joined' } }] }));
+        const socket = fixture.sockets.at(-1)!;
+        Object.defineProperty(socket, 'readyState', { value: 1 });
+        socket.emit('message', JSON.stringify(binding === 'just moved here'
+          ? { type: 'changes', scope: `actor:${selfId}`, cursor: '9', changes: [{ type: 'membership.changed', entityId: roomB, data: { state: 'joined' } }] }
+          : { type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '20' } } }));
       }
       const calls = (match: (route: string, body?: Record<string, unknown>) => boolean) => fixture.handle.mock.calls.filter(([route, , body]) => match(route, body)).length;
       const broadClaims = () => calls((route, body) => route === '/executions/claim' && !body?.executionId);
@@ -3448,7 +3452,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(dispatched().map(input => input.message.split('\n')[0])).toEqual(['Long work in group A', 'Quick question in group B']);
       expect(calls((route, body) => route === '/executions/claim' && body?.executionId === followUp.id)).toBe(0);
       expect(broadClaims()).toBe(claimsBefore);
-      expect(readsC()).toBe(readsCBefore);
+      // After a reset no cached binding is confirmed until it is read again, so C is read then too.
+      if (binding !== 'moved during a reset') expect(readsC()).toBe(readsCBefore);
     });
 
     it.each(['main to thread', 'thread to main'] as const)('claims own group Cindy request across %s in the same group when /executions omits conversation_id', async direction => {
