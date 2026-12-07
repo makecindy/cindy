@@ -446,39 +446,6 @@ export async function buildClaudeEnv(
   const cleanEnv = mode === 'remote' ? {} : cleanProcessEnv();
   const env: Record<string, string> = { ...cleanEnv };
 
-  // 函数形态按本次 spawn 的 route context 求值(如 attribution 按凭证形态、Tool Search
-  // 按来源能力分叉);spawnMode 让 host 区分本机/远端(只对本机有意义的 flag 不注到远端)。
-  const behaviorFlags =
-    typeof runtimeConfig.behaviorFlags === 'function'
-      ? runtimeConfig.behaviorFlags({
-          credentialMode: options.credentialMode,
-          sessionProviderId: options.sessionProviderId,
-          spawnMode: mode,
-        })
-      : runtimeConfig.behaviorFlags;
-  if (behaviorFlags) {
-    Object.assign(env, behaviorFlags);
-  }
-  if (runtimeConfig.resolveClaudeToolSearch) {
-    env.ENABLE_TOOL_SEARCH = await runtimeConfig.resolveClaudeToolSearch({
-      credentialMode: options.credentialMode, sessionProviderId: options.sessionProviderId, spawnMode: mode,
-    });
-  }
-  // 远端模式优先用 remoteEndpoint（真上游网关）—— 本地 endpoint 是 loopback proxy URL，
-  // 远端机器够不到（见 runtime-config.ts remoteEndpoint 文档 + index.ts 的 loopback guard）。
-  // remoteEndpoint 未设时回落 endpoint（host 不区分远端的旧行为）。
-  const endpoint = nativeCliAuth ? undefined
-    : mode === 'local' && runtimeConfig.resolveLocalEndpoint
-      ? await runtimeConfig.resolveLocalEndpoint()
-      : mode === 'remote' && runtimeConfig.remoteEndpoint
-      ? runtimeConfig.remoteEndpoint
-      : runtimeConfig.endpoint;
-  if (nativeCliAuth) {
-    // behaviorFlags 也不许把订阅会话改道(CLI 缺省即 api.anthropic.com)。
-    delete env.ANTHROPIC_BASE_URL;
-  } else if (endpoint) {
-    env.ANTHROPIC_BASE_URL = endpoint;
-  }
   const authOptions = options.credentialMode
     ? {
         credentialMode: options.credentialMode,
@@ -503,6 +470,48 @@ export async function buildClaudeEnv(
     // The remote cc-manager owns this path and replaces it with its isolated
     // ~/.xdt-server/v1/claude-home directory at the RPC boundary.
     delete authEnv.CLAUDE_CONFIG_DIR;
+  }
+  const claudeConfigDir = mode === 'local'
+    ? (authEnv.CLAUDE_CONFIG_DIR?.trim()
+      || (options.nativeSubscriptionAccount && !options.nativeSubscriptionAccount.defaultProfile
+        ? options.nativeSubscriptionAccount.configDir?.trim()
+        : undefined)
+      || undefined)
+    : undefined;
+
+  // 函数形态按本次 spawn 的 route context 求值(如 attribution 按凭证形态、Tool Search
+  // 按来源能力分叉);spawnMode 让 host 区分本机/远端(只对本机有意义的 flag 不注到远端);
+  // claudeConfigDir 让 host 从本次子进程实际使用的配置目录读取 settings.json 覆盖。
+  const behaviorCtx = {
+    credentialMode: options.credentialMode,
+    sessionProviderId: options.sessionProviderId,
+    spawnMode: mode,
+    ...(claudeConfigDir ? { claudeConfigDir } : {}),
+  };
+  const behaviorFlags =
+    typeof runtimeConfig.behaviorFlags === 'function'
+      ? runtimeConfig.behaviorFlags(behaviorCtx)
+      : runtimeConfig.behaviorFlags;
+  if (behaviorFlags) {
+    Object.assign(env, behaviorFlags);
+  }
+  if (runtimeConfig.resolveClaudeToolSearch) {
+    env.ENABLE_TOOL_SEARCH = await runtimeConfig.resolveClaudeToolSearch(behaviorCtx);
+  }
+  // 远端模式优先用 remoteEndpoint（真上游网关）—— 本地 endpoint 是 loopback proxy URL，
+  // 远端机器够不到（见 runtime-config.ts remoteEndpoint 文档 + index.ts 的 loopback guard）。
+  // remoteEndpoint 未设时回落 endpoint（host 不区分远端的旧行为）。
+  const endpoint = nativeCliAuth ? undefined
+    : mode === 'local' && runtimeConfig.resolveLocalEndpoint
+      ? await runtimeConfig.resolveLocalEndpoint()
+      : mode === 'remote' && runtimeConfig.remoteEndpoint
+      ? runtimeConfig.remoteEndpoint
+      : runtimeConfig.endpoint;
+  if (nativeCliAuth) {
+    // behaviorFlags 也不许把订阅会话改道(CLI 缺省即 api.anthropic.com)。
+    delete env.ANTHROPIC_BASE_URL;
+  } else if (endpoint) {
+    env.ANTHROPIC_BASE_URL = endpoint;
   }
   Object.assign(env, authEnv);
   if (nativeCliAuth) {

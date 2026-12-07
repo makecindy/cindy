@@ -41,8 +41,16 @@ const browserArgs = ['-c', 'mcp_servers.node_repl.command="local-browser"'];
 
 // The launch factory now provisions native rules in its managed runtime home.
 let scratch: string;
-beforeEach(async () => { scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-spawn-')); });
-afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
+let homedirSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(async () => {
+  scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-spawn-'));
+  // 不读取运行者真实的 ~/.codex/config.toml（architecture-invariants.md §5）。
+  homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(scratch);
+});
+afterEach(async () => {
+  homedirSpy.mockRestore();
+  await fs.rm(scratch, { recursive: true, force: true });
+});
 const fixtureHome = () => path.join(scratch, 'codex-home');
 
 function fixture(
@@ -537,5 +545,67 @@ describe('Codex launch requires its local route', () => {
     const f = routeFixture();
     expect(await f.prepare([], { remoteHostId: 'remote-fixture', credentialMode: 'gateway-key' })).toEqual({ extraArgs: ['remote'], extraEnv: {} });
     expect(f.warmup).not.toHaveBeenCalled();
+  });
+});
+
+// 测试价值（#14082 后续）：验证共享 Desktop / Node Host 入口 createCodexSpawnConfig 在本地
+// config.toml（含 profile 配置）显式关闭 tools.update_plan.enabled 时不再注入
+// `-c tools.update_plan.enabled=true`，未配置时维持默认开启，且受邀者会话不读取本机用户配置。
+// 最小失败输入：~/.codex/config.toml 或 codex-home/config.toml 写 `tools.update_plan.enabled = false`
+// 时仍被硬编码 `-c tools.update_plan.enabled=true` 覆盖；tier: unit。
+describe('Codex spawn user update_plan config override', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [] });
+    vi.mocked(prepareCodexBrowserCompanion).mockResolvedValue(null);
+  });
+
+  it('defaults to enabling update_plan, and omits the flag when local config.toml sets tools.update_plan.enabled = false', async () => {
+    const f = fixture();
+    const defaultResult = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(defaultResult.extraArgs).toContain('tools.update_plan.enabled=true');
+
+    // ~/.codex/config.toml 显式关闭时，宿主不再注入 -c tools.update_plan.enabled=true。
+    const standaloneDir = path.join(scratch, '.codex');
+    await fs.mkdir(standaloneDir, { recursive: true });
+    await fs.writeFile(path.join(standaloneDir, 'config.toml'), '[tools.update_plan]\nenabled = false\n');
+    const disabledViaStandalone = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(disabledViaStandalone.extraArgs).not.toContain('tools.update_plan.enabled=true');
+
+    // 受邀者会话隔离：不得读取本机用户的 ~/.codex/config.toml。
+    const guestResult = await f.prepare([], guest);
+    expect(guestResult.extraArgs).toContain('tools.update_plan.enabled=true');
+    await guestResult.onHostRetired?.();
+
+    // 当前运行 CODEX_HOME 的显式 true 优先于 ~/.codex/config.toml 的 false。
+    await fs.mkdir(fixtureHome(), { recursive: true });
+    await fs.writeFile(path.join(fixtureHome(), 'config.toml'), 'tools.update_plan.enabled = true\n');
+    const overriddenByRuntimeHome = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(overriddenByRuntimeHome.extraArgs).toContain('tools.update_plan.enabled=true');
+
+    // Issue #16168 验收 2：运行期 CODEX_HOME 显式 false 优先于宿主 ~/.codex/config.toml 的 true。
+    await fs.writeFile(path.join(standaloneDir, 'config.toml'), 'tools.update_plan.enabled = true\n');
+    await fs.writeFile(path.join(fixtureHome(), 'config.toml'), 'tools.update_plan.enabled = false\n');
+    const disabledByRuntimeOverStandalone = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(disabledByRuntimeOverStandalone.extraArgs).not.toContain('tools.update_plan.enabled=true');
+
+    // profile 级覆盖（[profiles.<name>] 与 <profile>.config.toml）覆盖顶层设置。
+    await fs.writeFile(
+      path.join(fixtureHome(), 'config.toml'),
+      'profile = "minimal"\n[tools.update_plan]\nenabled = true\n[profiles.minimal.tools.update_plan]\nenabled = false\n',
+    );
+    const disabledViaInlineProfile = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(disabledViaInlineProfile.extraArgs).not.toContain('tools.update_plan.enabled=true');
+
+    await fs.writeFile(path.join(fixtureHome(), 'minimal.config.toml'), '[tools.update_plan]\nenabled = true\n');
+    const enabledViaProfileFile = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(enabledViaProfileFile.extraArgs).toContain('tools.update_plan.enabled=true');
+
+    // 损坏或非布尔值回落到默认开启，不阻断启动。
+    await fs.rm(path.join(standaloneDir, 'config.toml'));
+    await fs.rm(path.join(fixtureHome(), 'minimal.config.toml'));
+    await fs.writeFile(path.join(fixtureHome(), 'config.toml'), '{{{ not valid toml');
+    const fallbackOnBroken = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(fallbackOnBroken.extraArgs).toContain('tools.update_plan.enabled=true');
   });
 });

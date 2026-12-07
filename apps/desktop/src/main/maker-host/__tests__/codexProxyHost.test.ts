@@ -506,13 +506,16 @@ describe('codex gateway config', () => {
   });
 
   // #11024 / #9871:update_plan 在 Codex 里默认关闭,网关/自定义供应商模型拿不到,
-  // 计划面板收不到结构化步骤;由宿主对每一种 spawn 统一开启。
-  it('所有认证模式都开启 update_plan', async () => {
+  // 计划面板收不到结构化步骤;由宿主对每一种 spawn 默认开启,显式关闭时不注入。
+  it('所有认证模式默认开启 update_plan，显式禁用时不再注入', async () => {
     const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
 
     for (const mode of ['oauth-bearer', 'env-key', 'provider-oauth'] as const) {
       const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode);
       expect(args).toContain('tools.update_plan.enabled=true');
+
+      const disabledArgs = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode, { enableUpdatePlan: false });
+      expect(disabledArgs).not.toContain('tools.update_plan.enabled=true');
     }
   });
 

@@ -25,12 +25,6 @@
 
 const STATIC_CLAUDE_BEHAVIOR_FLAGS: Readonly<Record<string, string>> = {
   CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
-  // 计划工具(TaskCreate/TaskUpdate/TaskList/TaskGet)在 CLI 内按模型白名单开启:
-  // 网关模型(qwen/deepseek/…)以及 claude-opus-5、*-latest 等较新的 Claude 模型都
-  // 不在名单里,计划面板因此静默收不到步骤(#11024、#9871)。宿主显式 opt-in 后仍由
-  // 工具自身的可用性判断决定是否暴露,已原生支持的模型不受影响。值用 '1' 与相邻
-  // 行为开关一致(CLI 已按布尔真值解析)。
-  CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
 };
 
 /**
@@ -68,6 +62,12 @@ export interface ClaudeSpawnFlagsContext {
    * 惰性回调,远端 spawn 不传(远端机器的用户配置不归本机读取)。
    */
   userToolSearch?: () => string | undefined;
+  /**
+   * 用户显式配置的 CLAUDE_CODE_ENABLE_TODO_TOOLS(宿主环境或 settings.json env)。
+   * 有值时压过默认 `'1'`,让用户可通过本地配置关闭计划工具自动开启;未提供 / 返回
+   * undefined 时保持 `'1'`(#11024、#9871、#14082)。远端 spawn 不传。
+   */
+  userTodoTools?: () => string | undefined;
 }
 
 export function claudeBehaviorFlagsForSpawn(ctx: ClaudeSpawnFlagsContext): Record<string, string> {
@@ -82,6 +82,10 @@ export function claudeBehaviorFlagsForSpawn(ctx: ClaudeSpawnFlagsContext): Recor
   // '0'/'false'/'no'/'off' 视为禁用,'1' = 保留归因,与未设置同义。
   return {
     ...STATIC_CLAUDE_BEHAVIOR_FLAGS,
+    // 计划工具(TaskCreate/TaskUpdate/TaskList/TaskGet)默认显式 opt-in 为 '1'(#11024、
+    // #9871、#14082),让网关模型和新 Claude 模型也能驱动计划面板;但若用户在宿主环境或
+    // ~/.claude/settings.json 显式配置了 CLAUDE_CODE_ENABLE_TODO_TOOLS,尊重用户选择。
+    CLAUDE_CODE_ENABLE_TODO_TOOLS: ctx.userTodoTools?.() ?? '1',
     // 用户显式配置优先:否则 Cindy 的 'false' 默认会静默覆盖 settings.json 里的选择(#7524)。
     // 默认值仍是 #2929 的 fail-closed 防线,只有用户明确写了才放开。
     ENABLE_TOOL_SEARCH:

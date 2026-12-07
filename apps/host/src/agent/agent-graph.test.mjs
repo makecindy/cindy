@@ -304,11 +304,33 @@ test('every engine the Host assembles gets the desktop runtime config: product p
     // The askpass host is never started in the Host, so the shared env stays empty.
     assert.deepEqual(config.taskShellEnv({ sessionId: 'fixture-task' }), {}, `${kind} task shell env`);
   }
+  // 隔离运行者真实的 ~/.claude/settings.json 与进程环境变量（architecture-invariants.md §5）。
+  t.mock.method(os, 'homedir', () => profile);
+  const prevTodoToolsEnv = process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS;
+  delete process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS;
+  t.after(() => {
+    if (prevTodoToolsEnv === undefined) delete process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS;
+    else process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS = prevTodoToolsEnv;
+  });
+
   const claudeFlags = claude.behaviorFlags({ credentialMode: 'gateway-key', sessionProviderId: 'xd', spawnMode: 'local' });
   assert.equal(claudeFlags.CLAUDE_CODE_ATTRIBUTION_HEADER, '0');
   assert.ok('ENABLE_TOOL_SEARCH' in claudeFlags);
-  // Host 与桌面共用 runtimeConfigsCore;计划工具必须同样到位(#11024)。
+  // Host 与桌面共用 runtimeConfigsCore;计划工具默认开启(#11024),但尊重本地显式关闭。
   assert.equal(claudeFlags.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1');
+  fs.mkdirSync(path.join(profile, '.claude'), { recursive: true });
+  fs.writeFileSync(
+    path.join(profile, '.claude', 'settings.json'),
+    JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' } }),
+  );
+  assert.equal(
+    claude.behaviorFlags({ credentialMode: 'gateway-key', sessionProviderId: 'xd', spawnMode: 'local' }).CLAUDE_CODE_ENABLE_TODO_TOOLS,
+    '0',
+  );
+  assert.equal(
+    claude.behaviorFlags({ credentialMode: 'gateway-key', sessionProviderId: 'xd', spawnMode: 'remote' }).CLAUDE_CODE_ENABLE_TODO_TOOLS,
+    '1',
+  );
   assert.equal(claude.autoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
   assert.equal(pi.piAutoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
   assert.equal(typeof claude.shouldHandoffAfterContextAssessment, 'function');

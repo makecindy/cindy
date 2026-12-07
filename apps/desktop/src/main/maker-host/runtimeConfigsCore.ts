@@ -22,7 +22,7 @@ import { readModelDisableOverrides } from './model-disable-store.js';
 import { claudeBehaviorFlagsForSpawn, claudeToolSearchMode } from './claude-behavior-flags.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
-import { readUserToolSearchOverride } from './claude-user-tool-search.js';
+import { readUserTodoToolsOverride, readUserToolSearchOverride } from './claude-user-tool-search.js';
 import claudeSystemPrompt from './claude-system-prompt.md?raw';
 import codexSystemPrompt from './codex-system-prompt.md?raw';
 import hostSystemPrompt from './host-system-prompt.md?raw';
@@ -318,6 +318,11 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
           // 独立 Claude 账号已停用,只有本机 Claude Code 登录算「连了订阅」。
           oauthConnected: () => provider?.auth.native === 'claude'
             ? false : hasClaudeNativeLogin(),
+          // 用户显式配置的 CLAUDE_CODE_ENABLE_TODO_TOOLS 压过默认 '1';只对本机 spawn 读,
+          // 多账号订阅按本次子进程实际使用的 CLAUDE_CONFIG_DIR 读取。
+          userTodoTools: ctx.spawnMode === 'remote'
+            ? undefined
+            : () => readUserTodoToolsOverride(process.env, undefined, ctx.claudeConfigDir),
         });
         // 工具链限核 env(agent 资源占用治理):只对本机 spawn 注入 —— 值按本机
         // 核数算,远端机器的资源不归本设置管。设置关闭时为空对象,零影响。
@@ -326,7 +331,9 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       // 代输入: sudo / ssh / git password prompts of this task go to the owner.
       taskShellEnv: inputHandoffTaskShellEnv,
       resolveClaudeToolSearch: async ctx => {
-        const override = ctx.spawnMode === 'remote' ? undefined : await readUserToolSearchOverride();
+        const override = ctx.spawnMode === 'remote'
+          ? undefined
+          : await readUserToolSearchOverride(process.env, undefined, ctx.claudeConfigDir);
         const provider = getActiveCatalog().providers.find(entry => entry.id === ctx.sessionProviderId);
         return override ?? claudeToolSearchMode(ctx.sessionProviderId, ctx.credentialMode,
           provider?.auth.native, provider?.routing['claude-code']?.supportsDeferredTools);
