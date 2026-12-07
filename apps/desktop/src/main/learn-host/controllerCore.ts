@@ -217,6 +217,7 @@ interface ActiveTurn {
   runId: string;
   session: LearnSessionLike;
   stopAndDrain?: () => Promise<void>;
+  stopRequested?: boolean;
   stopListening?: () => void;
   timeoutHandle?: ReturnType<typeof setTimeout>;
   /** cancel 时 reject 掉 turnFinished,让 pipeline 立即收口(否则悬挂 pending)。 */
@@ -404,8 +405,9 @@ export class LearnController {
           this.ownedByCurrentDataOwner(r) &&
           (r.status === 'collecting' || r.status === 'distilling'),
       );
-    if (inFlight) {
-      throw new LearnError('LEARN_BUSY', `learn run ${inFlight.runId} is already in progress`);
+    const activeRunId = this.active?.stopAndDrain ? this.active.runId : inFlight?.runId;
+    if (activeRunId) {
+      throw new LearnError('LEARN_BUSY', `learn run ${activeRunId} is already in progress`);
     }
 
     const runId = randomUUID();
@@ -430,7 +432,9 @@ export class LearnController {
     void this.runPipeline(runId).catch(async (err) => {
       this.deps.logger.error('[learn] pipeline failed', { runId, error: String(err) });
       const current = this.deps.store.get(runId);
-      if (!(err instanceof LearnTurnNotDrained) && current && current.status !== 'failed' && current.status !== 'cancelled') {
+      if (err instanceof LearnTurnNotDrained) {
+        if (current?.status === 'distilling') await this.update(current, { error: err.message });
+      } else if (current && current.status !== 'failed' && current.status !== 'cancelled') {
         await this.fail(current, err instanceof Error ? err : String(err));
       }
     }).catch(err => this.deps.logger.warn('[learn] pipeline settlement unavailable', { runId, error: String(err) }));
@@ -622,12 +626,12 @@ export class LearnController {
     const assistantText = this.turnDriver
       ? await this.runHostDistillTurn(this.turnDriver, runId, session, prompt, cleanMessage)
       : await this.runEmbeddedDistillTurn(runId, session, prompt, cleanMessage);
-    await this.reviewDistilledProposal(runId, session, assistantText);
+    if (assistantText !== undefined) await this.reviewDistilledProposal(runId, session, assistantText);
   }
 
   private async runHostDistillTurn(
     driver: LearnTurnDriver, runId: string, session: LearnSessionLike, prompt: string, cleanMessage: string,
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     let assistantText = '';
     const turn = driver.start(session, {
       message: { type: 'user', content: prompt },
@@ -639,17 +643,23 @@ export class LearnController {
     const timeoutHandle = setTimeout(() => {
       timeout.reject(new Error(`distillation timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
-    this.active = { runId, session, stopAndDrain: turn.stop, timeoutHandle };
+    const active: ActiveTurn = { runId, session, stopAndDrain: turn.stop, timeoutHandle };
+    this.active = active;
     let terminal: LearnTurnEvent;
     try {
       terminal = await Promise.race([turn.done, timeout.promise]);
     } catch (error) {
+      if (active.stopRequested) return;
       try { await turn.stop(); }
       catch { throw new LearnTurnNotDrained('Learn turn could not be drained'); }
+      if (active.stopRequested) return;
+      this.clearActive(runId);
       throw error;
     } finally {
-      this.clearActive(runId);
+      clearTimeout(timeoutHandle);
     }
+    if (active.stopRequested) return;
+    this.clearActive(runId);
     if (this.deps.isTerminalErrorEvent(terminal)) throw extractTerminalError(terminal.data);
     return assistantText;
   }
@@ -1225,27 +1235,31 @@ export class LearnController {
   async cancel(runId: string): Promise<void> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
-    if (run.status !== 'collecting' && run.status !== 'distilling') {
+    const active = this.active?.runId === runId ? this.active : null;
+    if (run.status !== 'collecting' && run.status !== 'distilling' &&
+        !(run.status === 'cancelled' && active?.stopAndDrain)) {
       throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not cancellable (${run.status})`);
     }
     let rejectTurn: ((err: Error) => void) | undefined;
     let draining: Promise<void> | undefined;
-    if (this.active?.runId === runId) {
-      if (this.active.stopAndDrain) {
-        draining = this.active.stopAndDrain();
+    if (active) {
+      if (active.stopAndDrain) {
+        active.stopRequested = true;
+        draining = active.stopAndDrain();
         void draining.catch(() => undefined);
       } else {
-        void this.active.session.abort().catch(() => undefined);
+        void active.session.abort().catch(() => undefined);
       }
-      rejectTurn = this.active.rejectTurn;
+      rejectTurn = active.rejectTurn;
     }
-    this.clearActive(runId);
+    if (!draining) this.clearActive(runId);
     this.detachWatcher(runId);
     // 先置 cancelled 再 reject —— pipeline 的 catch 按当前状态决定是否转 failed,
     // 反序会出现瞬时 failed 广播 + 双重 cleanup 的竞态。
-    await this.update(run, { status: 'cancelled' });
+    if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' });
     rejectTurn?.(new Error('cancelled by user'));
     await draining;
+    this.clearActive(runId);
     await this.creatingSessions.get(runId);
     await this.writingReferences.get(runId)?.catch(() => undefined);
     await this.deps.staging.cleanup(runId);
@@ -1255,16 +1269,16 @@ export class LearnController {
     this.disposed = true;
     const aborts: Array<Promise<void>> = [];
     let rejectActiveTurn: ((err: Error) => void) | undefined;
-    if (this.active) {
+    const active = this.active;
+    if (active) {
       // 登出/切账号时活跃蒸馏必须真正中止(Codex review):只摘监听不 abort 的话,
       // bypassPermissions 的模型进程会带着旧账号状态继续跑、烧 token;pipeline
       // promise 也会永久 pending。abort + rejectTurn 与 cancel() 同语义。
-      const stop = this.active.stopAndDrain?.() ?? this.active.session.abort();
+      if (active.stopAndDrain) active.stopRequested = true;
+      const stop = active.stopAndDrain?.() ?? active.session.abort();
       aborts.push(this.turnDriver ? stop : stop.catch(() => undefined));
-      rejectActiveTurn = this.active.rejectTurn;
-      this.active.stopListening?.();
-      if (this.active.timeoutHandle) clearTimeout(this.active.timeoutHandle);
-      this.active = null;
+      rejectActiveTurn = active.rejectTurn;
+      if (!active.stopAndDrain) this.clearActive(active.runId);
     }
     for (const watcher of this.watchers.values()) {
       // awaiting-review 后的修订 turn 只由 watcher 观察,不在 this.active 里。
@@ -1283,6 +1297,12 @@ export class LearnController {
         ...this.creatingSessions.values(), ...this.writingReferences.values(), ...aborts, ...pendingReviewWork,
       ]);
       if (closed.every(result => result.status === 'fulfilled')) {
+        if (active?.stopAndDrain) {
+          this.clearActive(active.runId);
+          if (this.deps.store.get(active.runId)?.status === 'cancelled') {
+            await this.deps.staging.cleanup(active.runId);
+          }
+        }
         await this.cancelInFlightRunsForDispose();
       }
     } else {

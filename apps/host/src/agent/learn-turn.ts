@@ -75,6 +75,7 @@ export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () 
         controller.signal.throwIfAborted();
         if (!receipt) throwIpcError('PRECONDITION_FAILED', 'Learn turn was not dispatched');
         await untilCancelled(receipt.settled, controller.signal);
+        await untilCancelled(receipt.drained, controller.signal);
         assertWritable();
         if (!terminal) throwIpcError('PRECONDITION_FAILED', 'Learn turn ended without a provider result');
         return terminal;
@@ -88,7 +89,10 @@ export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () 
             // Stop must run while send may still be waiting for the vendor's receipt.
             if (reserved && dispatched) await input.drainLearnTurn(reserved);
             await dispatch.catch(() => undefined);
-          })();
+          })().catch(error => {
+            stopping = undefined;
+            throw error;
+          });
         },
       };
     },

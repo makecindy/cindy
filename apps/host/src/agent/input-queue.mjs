@@ -838,8 +838,8 @@ export function createInputQueue(deps) {
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Learn'),
       async drainLearnTurn(reservation) {
         assertCurrent();
-        await executor.abort(reservation.session.id, reservation, true);
-        await reservation.drained;
+        const stopping = executor.abort(reservation.session.id, reservation, true);
+        await Promise.race([reservation.drained, stopping.then(() => reservation.drained)]);
       },
       learnRevisionActive: (session, event) => executor.learnRevisionActive(session, event),
       learnRevisionSettled: (session, event) => executor.learnRevisionSettled(session, event),

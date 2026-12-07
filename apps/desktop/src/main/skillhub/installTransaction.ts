@@ -274,7 +274,8 @@ export async function runInstallTransaction(
   if (!parent || targetIdentity() !== guard.original) {
     throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
   }
-  const legacyLearn = preserveLearnLegacy ? inspectLearnLegacyInstall(target, name) : undefined;
+  const inspectedLegacy = preserveLearnLegacy ? inspectLearnLegacyInstall(target, name) : undefined;
+  const legacyLearn = inspectedLegacy && Object.keys(inspectedLegacy).length ? inspectedLegacy : undefined;
   // Old launchers refuse version 2 instead of completing a recovery that overlooks legacy backups.
   const receipt: InstallReceipt = { version: legacyLearn ? 2 : 1, token: randomUUID(), owner: guard.ownerId, name, target, parent,
     original: guard.original, staged: null, skipBackup, cloudUserId, ...(legacyLearn ? { legacyLearn } : {}) };
@@ -307,7 +308,7 @@ export async function runInstallTransaction(
       if (targetIdentity() !== receipt.original || installIdentity(backup, true)) {
         throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
       }
-      if (legacyLearn) stageLearnLegacyInstall(legacyLearn, target, name, receipt.token, receipt.owner, checkStage);
+      if (inspectedLegacy) stageLearnLegacyInstall(inspectedLegacy, target, name, receipt.token, receipt.owner, checkStage);
       if (receipt.original) {
         if (legacyLearn?.projection && learnProjectionIdentity(target, target, name) !== receipt.original) {
           throw new Error('Learn Skill projection changed before switch');

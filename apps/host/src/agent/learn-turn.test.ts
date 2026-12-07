@@ -217,7 +217,7 @@ async function fixture(t: TestContext) {
     when('failed').promise.then(() => { throw new Error(store.get(id)?.error); }),
   ]);
   return {
-    root, session, queue, start, store, controller, emit, when, whileRunning,
+    root, maker, session, queue, start, store, controller, emit, when, whileRunning,
     dispatch, beforeCommit, persist, endMarker, releaseEndMarker, stopEntered, releaseStop, revisionPublished,
     deps, endFailed: endFailed.promise, revisionDrainEntered: revisionDrainEntered.promise,
     failNextEnd: () => { nextEndError = new Error('fixture end-marker failure'); },
@@ -285,6 +285,112 @@ test('Learn cancellation does not remove staging until its reserved session stop
   assert.equal(fs.existsSync(path.join(f.root, id)), false);
   assert.equal(f.scans(), 0);
   assert.equal(f.session.aborted, 1);
+});
+
+test('Learn preserves the timed-out turn for cancellation when the first stop rejects', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.deps.turnTimeoutMs = 5000;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.persist.resolve();
+  f.releaseEndMarker.resolve();
+  f.releaseStop.resolve();
+  const drainFailed = Promise.withResolvers<void>();
+  const broadcast = f.deps.broadcast;
+  f.deps.broadcast = event => {
+    broadcast(event);
+    if (event.run.error === 'Learn turn could not be drained') drainFailed.resolve();
+  };
+  const abort = f.session.abort;
+  let attempts = 0;
+  f.session.abort = async () => {
+    if (++attempts === 1) throw new Error('fixture first stop failed');
+    await abort();
+  };
+  const id = await f.start();
+  await f.whileRunning(f.dispatch.promise, id);
+  t.mock.timers.tick(5000);
+  await drainFailed.promise;
+  t.mock.timers.reset();
+  assert.equal(f.session.running, true);
+  assert.equal(f.store.get(id)?.status, 'distilling');
+  assert.ok(fs.existsSync(path.join(f.root, id)));
+  await f.controller.cancel(id);
+  assert.equal(attempts, 2);
+  assert.equal(f.store.get(id)?.status, 'cancelled');
+  assert.equal(fs.existsSync(path.join(f.root, id)), false);
+});
+
+test('Learn dispose can finish a cancelled turn after its first stop fails', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.persist.resolve();
+  f.releaseEndMarker.resolve();
+  f.releaseStop.resolve();
+  const id = await f.start();
+  await f.whileRunning(f.dispatch.promise, id);
+  const abort = f.session.abort;
+  f.session.abort = async () => { throw new Error('fixture stop failed'); };
+  try {
+    await assert.rejects(f.controller.cancel(id), /fixture stop failed/);
+    await assert.rejects(f.start(), { code: 'LEARN_BUSY' });
+    assert.equal(f.session.running, true);
+    assert.ok(fs.existsSync(path.join(f.root, id)));
+  } finally {
+    f.session.abort = abort;
+  }
+  await f.controller.dispose();
+  assert.equal(f.store.get(id)?.status, 'cancelled');
+  assert.equal(fs.existsSync(path.join(f.root, id)), false);
+});
+
+test('Learn cancel can drain a reservation after its exact session was closed', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.persist.resolve();
+  f.releaseEndMarker.resolve();
+  f.releaseStop.resolve();
+  const id = await f.start();
+  await f.whileRunning(f.dispatch.promise, id);
+  const close = f.maker.closeSession;
+  f.maker.closeSession = async sessionId => {
+    assert.equal(sessionId, TASK);
+    f.session.running = false;
+    await close(sessionId);
+  };
+  await f.queue.disposeSession(TASK, { deleted: true });
+  await f.controller.cancel(id);
+  assert.equal(fs.existsSync(path.join(f.root, id)), false);
+  assert.equal(f.session.aborted, 0);
+  assert.equal(f.scans(), 0);
+});
+
+test('Learn does not treat the session closing error as proof that provider writes stopped', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.persist.resolve();
+  f.releaseEndMarker.resolve();
+  f.releaseStop.resolve();
+  const id = await f.start();
+  await f.whileRunning(f.dispatch.promise, id);
+  Object.assign(f.session, { hasStartedClosing: () => true });
+  const closeEntered = Promise.withResolvers<void>();
+  const releaseClose = Promise.withResolvers<void>();
+  t.after(() => releaseClose.resolve());
+  f.maker.closeSessionIfCurrent = async session => {
+    assert.equal(session, f.session);
+    closeEntered.resolve();
+    await releaseClose.promise;
+    f.session.emitStatus('closed');
+  };
+  f.emit('error', { isTerminal: true, reason: 'session_closed_mid_turn' });
+  await f.endMarker.promise;
+  const cancelling = f.controller.cancel(id);
+  try {
+    await Promise.race([closeEntered.promise, cancelling.then(() => assert.fail('cancelled before close'))]);
+    assert.ok(fs.existsSync(path.join(f.root, id)));
+  } finally {
+    releaseClose.resolve();
+  }
+  await cancelling;
+  assert.equal(fs.existsSync(path.join(f.root, id)), false);
+  assert.equal(f.scans(), 0);
 });
 
 test('Learn cannot persist or dispatch a new turn after profile hold starts during preparation', async t => {

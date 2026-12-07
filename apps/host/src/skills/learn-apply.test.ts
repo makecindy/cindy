@@ -142,6 +142,23 @@ test('Learn rolls back real legacy directories if final switch fails before dura
   assert.equal(skillContents(target), MATERIAL);
 });
 
+test('Learn without legacy directories writes a rollback-compatible version 1 receipt', async t => {
+  const f = await fixture(t, false);
+  const journal = path.join(f.profile, 'skillhub', 'install-switches');
+  const versions = new Set<number>();
+  f.onCheck(() => {
+    if (!fs.existsSync(journal)) return;
+    for (const name of fs.readdirSync(journal)) {
+      if (!name.endsWith('.json')) continue;
+      const receipt = JSON.parse(fs.readFileSync(path.join(journal, name), 'utf8'));
+      versions.add(receipt.version);
+      assert.equal(receipt.legacyLearn, undefined);
+    }
+  });
+  await f.install();
+  assert.deepEqual([...versions], [1]);
+});
+
 test('Learn rechecks target review and hold while waiting inside the registry lock', async t => {
   const f = await fixture(t);
   await assert.rejects(f.install(async () => { throw new Error('target changed after review'); }), /target changed/);
