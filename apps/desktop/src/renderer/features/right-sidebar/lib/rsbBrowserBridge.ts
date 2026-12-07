@@ -458,9 +458,17 @@ async function handleTabOpRequest(
       // mutates store cache, changes active tab, switches sessions, or opens
       // sidebar windows. In a popped-out SidebarTabWindow, restrict to tabs
       // hosted by this window so non-hosted cache entries cannot be reported.
-      // Only safe metadata (`tabId`, `url`, `title`) leaves the renderer.
+      // Return `ok: false` when this renderer has no authoritative snapshot
+      // (e.g., an unhydrated memory-only session) so main preserves live
+      // TabRegistry records instead of treating an empty list as authoritative.
+      const sessionTabs = await readSessionTabs(req.sessionId);
+      if (sessionTabs === null) {
+        result = { reqId, ok: false, error: 'logical tab list unavailable' };
+        await api.tabOpResult(result);
+        return;
+      }
       const soloWindow = isSidebarTabWindow();
-      const tabs = (await readSessionTabs(req.sessionId))
+      const tabs = sessionTabs
         .filter((tab) => tab.kind === 'web-browser' && (!soloWindow || isTabHostedHere(tab.id)))
         .map((tab) => sanitizeLogicalBrowserTab(tab.id, tab.state));
       result = { reqId, ok: true, tabs };

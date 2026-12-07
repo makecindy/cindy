@@ -834,4 +834,59 @@ describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () =>
       window.history.replaceState({}, '', prevSearch || '/');
     }
   });
+
+  it('returns ok:false for an unhydrated memory-only session instead of an authoritative empty list', async () => {
+    const api = installFakeIpc();
+    const listMock = vi.fn(async () => ({
+      tabs: [],
+      activeTabId: null,
+      persistable: false,
+    }));
+    (
+      window as unknown as {
+        electronAPI: {
+          rsbBrowserBridge: FakeIpcApi;
+          localDb?: { rightSidebarTabs: { list: typeof listMock } };
+        };
+      }
+    ).electronAPI.localDb = {
+      rightSidebarTabs: { list: listMock },
+    };
+
+    initRsbBrowserBridge();
+    api.tabOpCb?.({ reqId: 'r-list-mem-cold', op: 'list', sessionId: 's-mem-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(listMock).toHaveBeenCalledWith({ sessionId: 's-mem-cold' });
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-mem-cold',
+      ok: false,
+      error: 'logical tab list unavailable',
+    });
+
+    // Once hydrated (even when legitimately empty after closing all tabs),
+    // the renderer returns an authoritative empty list (`ok: true, tabs: []`).
+    await ensureHydrated('s-mem-cold');
+    api.tabOpCb?.({ reqId: 'r-list-mem-hydrated', op: 'list', sessionId: 's-mem-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-mem-hydrated',
+      ok: true,
+      tabs: [],
+    });
+
+    // After cache invalidation on a memory-only session (no localDb persistence),
+    // op:list again reports unavailable rather than empty.
+    const { invalidateSessionCaches } = await import('../../store');
+    invalidateSessionCaches();
+    api.tabOpCb?.({ reqId: 'r-list-mem-invalidated', op: 'list', sessionId: 's-mem-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-mem-invalidated',
+      ok: false,
+      error: 'logical tab list unavailable',
+    });
+  });
 });

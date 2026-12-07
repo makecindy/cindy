@@ -777,9 +777,14 @@ export function findSessionIdByTabId(tabId: string): string | null {
  * mutating `cache`, marking `memoryOnlySessions`, or notifying UI subscribers,
  * so background tab enumeration never mounts a `<webview>` guest or triggers
  * React side effects.
+ *
+ * Returns `null` when this renderer cannot provide an authoritative logical
+ * snapshot (e.g., an unhydrated memory-only / device-link session or missing
+ * `localDb` IPC), distinguishing "unavailable" from an intentionally empty
+ * hydrated/persisted session (`[]`).
  */
-export async function readSessionTabs(sessionId: string): Promise<TabState[]> {
-  if (!sessionId) return [];
+export async function readSessionTabs(sessionId: string): Promise<TabState[] | null> {
+  if (!sessionId) return null;
   const cached = cache.get(sessionId);
   if (cached?.hydrated) return cached.tabs;
   const pending = pendingHandoffBuckets.get(sessionId);
@@ -793,13 +798,13 @@ export async function readSessionTabs(sessionId: string): Promise<TabState[]> {
     if (handoffAfter) return handoffAfter.tabs;
   }
   const ipc = ipcApi();
-  if (!ipc || !shouldPersist(sessionId)) return [];
+  if (!ipc || !shouldPersist(sessionId)) return null;
   const result = (await ipc.list({ sessionId })) as RightSidebarTabsListResult;
   const cachedAfter = cache.get(sessionId);
   if (cachedAfter?.hydrated) return cachedAfter.tabs;
   const handoffAfterList = pendingHandoffBuckets.get(sessionId);
   if (handoffAfterList) return handoffAfterList.tabs;
-  if (result.persistable === false) return [];
+  if (result.persistable === false) return null;
   return result.tabs.map((row) => ({
     id: row.id,
     kind: row.kind as TabKindId,

@@ -852,6 +852,63 @@ describe('RsbWebviewBackend — tabs', () => {
       expect.objectContaining({ tabId: 't-pop-live', url: 'https://popped-still-live.example', title: 'Popped Live' }),
     ]);
   });
+
+  it('preserves live same-host TabRegistry records when primary host reports logical tab list unavailable for an unhydrated memory-only session', async () => {
+    const mainHostWc = { id: 1, isDestroyed: () => false } as unknown as WebContents;
+    const poppedHostWc = { id: 2, isDestroyed: () => false } as unknown as WebContents;
+    const mainLiveWc = Object.assign(
+      fakeWc({ url: 'https://memory-live.example/page', title: 'Memory Live' }),
+      { hostWebContents: mainHostWc },
+    ) as unknown as WebContents;
+
+    const registry = fakeRegistry(
+      [{ sessionId: 's-mem', tabId: 't-live-same-host', webContentsId: 301 }],
+      new Map([['t-live-same-host', mainLiveWc]]),
+    );
+
+    dispatchTabOpSpy.mockImplementation(async (_op, _bridge, _assertActive, dispatchOptions) => {
+      if (dispatchOptions?.targetWebContents === poppedHostWc) {
+        return {
+          reqId: 'list-popout',
+          ok: true,
+          tabs: [{ tabId: 't-pop-evicted', url: 'https://pop-evicted.example', title: 'Pop Evicted' }],
+        };
+      }
+      return {
+        reqId: 'list-primary-unavailable',
+        ok: false,
+        error: 'logical tab list unavailable',
+      };
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's-mem',
+      bridge: {
+        getHostWebContents: () => mainHostWc,
+        getAdditionalListHostsForSession: () => [
+          { webContents: poppedHostWc, tabIds: ['t-pop-evicted'] },
+        ],
+        logger: logger(),
+      },
+      logger: logger(),
+    });
+
+    const res = await backend.call({ action: 'tabs' });
+    expect(res.ok).toBe(true);
+    expect((res.data as { tabs: Array<{ tabId: string; url: string; title: string }> }).tabs).toEqual([
+      expect.objectContaining({
+        tabId: 't-live-same-host',
+        url: 'https://memory-live.example/page',
+        title: 'Memory Live',
+      }),
+      expect.objectContaining({
+        tabId: 't-pop-evicted',
+        url: 'https://pop-evicted.example',
+        title: 'Pop Evicted',
+      }),
+    ]);
+  });
 });
 
 describe('RsbWebviewBackend — open / focus / close (renderer bridge)', () => {
