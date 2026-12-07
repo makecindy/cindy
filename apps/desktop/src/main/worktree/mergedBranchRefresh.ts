@@ -10,8 +10,10 @@
  * 本地有改动时 Git 自己拒绝；旧提交仍在分支 reflog 里。
  */
 
+import path from 'node:path';
 import { gitExec, GitExecError } from './gitExec';
 import { resolveFreshSourceBranch } from './freshBase';
+import { assertMergeTreeRunsNoProgram, createReadOnlyGitBudget, readOnlyGitOptions } from './readOnlyGit';
 import { withWorktreeResourceLock } from './resourceLock';
 import { createLogger } from '../logger';
 
@@ -40,6 +42,7 @@ export type MergedBranchRefreshSkipReason =
   | 'no-remote-base'
   | 'already-current'
   | 'not-merged'
+  | 'working-directory-not-in-base'
   | 'git-error';
 
 async function text(args: readonly string[], cwd: string): Promise<string> {
@@ -62,10 +65,12 @@ async function isClean(worktreePath: string): Promise<boolean> {
 /** 分支上的改动都已在 base 里：合并进 base 不产生任何变化。冲突或旧版 Git 一律按「未合并」。 */
 async function contentAlreadyInBase(baseRepo: string, head: string, base: string): Promise<boolean> {
   try {
+    const budget = createReadOnlyGitBudget();
+    await assertMergeTreeRunsNoProgram(baseRepo, budget);
     const { stdout } = await gitExec(
       ['merge-tree', '--write-tree', '--no-messages', head, base],
       baseRepo,
-      localOpts,
+      readOnlyGitOptions(budget),
     );
     const mergedTree = stdout.split(/\r?\n/, 1)[0]?.trim();
     return !!mergedTree && mergedTree === (await text(['rev-parse', `${base}^{tree}`], baseRepo));
@@ -77,6 +82,14 @@ async function contentAlreadyInBase(baseRepo: string, head: string, base: string
   }
 }
 
+async function baseContainsWorkingDirectory(baseRepo: string, base: string, root: string, cwd: string): Promise<boolean> {
+  const relative = path.relative(root, cwd);
+  if (!relative) return true;
+  if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return false;
+  const treePath = relative.split(path.sep).join('/');
+  return await optionalText(['cat-file', '-t', `${base}:${treePath}`], baseRepo) === 'tree';
+}
+
 /**
  * 调用方须持有该会话的 worktree 恢复互斥（restore.ts 在同一次自愈里调用），保证没有
  * 并发发送在此期间启动 Agent。网络 fetch 不占 worktree 资源锁；检查与移动分支在锁内完成。
@@ -85,6 +98,7 @@ export async function refreshMergedTaskBranch(input: {
   baseRepo: string;
   worktreePath: string;
   branch: string;
+  workingDirectories: readonly string[];
   fetchBudgetMs?: number;
 }): Promise<MergedBranchRefreshResult> {
   const { baseRepo, worktreePath, branch } = input;
@@ -110,6 +124,11 @@ export async function refreshMergedTaskBranch(input: {
       if (previousHead === base) return { refreshed: false, reason: 'already-current' } as const;
       if (!(await contentAlreadyInBase(baseRepo, previousHead, base))) {
         return { refreshed: false, reason: 'not-merged' } as const;
+      }
+      for (const cwd of new Set(input.workingDirectories)) {
+        if (!(await baseContainsWorkingDirectory(baseRepo, base, worktreePath, cwd))) {
+          return { refreshed: false, reason: 'working-directory-not-in-base' } as const;
+        }
       }
       await gitExec(['reset', '--keep', base], worktreePath, localOpts);
       // 旧上游指向已合并的远端分支：保留它会让状态显示「已分叉」、推送被拒。新工作推送时再设。

@@ -38,7 +38,7 @@ export function worktreeFreshStartNote(notice: {
   return [
     '[Task worktree started fresh]',
     `This task's worktree at ${JSON.stringify(notice.worktreePath)} had been cleaned up. Everything on its branch ${JSON.stringify(notice.branch)} was already included in ${notice.baseLabel} and there were no uncommitted changes, so Cindy recreated the worktree and moved the branch to ${notice.baseLabel} (${notice.head.slice(0, 12)}).`,
-    `Treat this message as new work starting from that base. Earlier work in this conversation is already in ${notice.baseLabel}; check the state of any earlier pull request before pushing to it. The previous branch tip was ${notice.previousHead.slice(0, 12)} and remains in the branch reflog.`,
+    `Earlier work on the task branch is already in ${notice.baseLabel}; treat new work on that branch as starting from this base and check the state of any earlier pull request before pushing to it. The previous branch tip was ${notice.previousHead.slice(0, 12)} and remains in the branch reflog.`,
   ].join('\n');
 }
 
@@ -326,15 +326,16 @@ export function createWorkingDirectoryRecovery(io: {
     },
     /**
      * A one-time note for the next message whose directory is unchanged (e.g. a rebuilt
-     * worktree moved to the latest default branch). A selected fallback already
-     * explains the workspace, so the note is not added on top of it.
+     * worktree moved to the latest default branch).
      */
     attachNote(sessionId: string, workingDir: string, note: string): void {
       const entry = entryFor(sessionId, workingDir);
-      if (entry?.fallback) return;
+      const context = entry?.fallback
+        ? `${note}\nThe branch update did not switch this conversation out of ${JSON.stringify(entry.fallback)}. Keep using that workspace and do not move its files without discussing it with the user.`
+        : note;
       pending.set(sessionId, {
         ...(entry ?? { workingDir: path.resolve(workingDir) }),
-        note: entry?.note ? `${entry.note}\n${note}` : note,
+        note: entry?.note ? `${entry.note}\n${context}` : context,
       });
     },
     peek(sessionId: string, workingDir?: string): string | null {

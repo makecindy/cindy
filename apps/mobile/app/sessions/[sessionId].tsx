@@ -516,7 +516,7 @@ import {
   type ComposerVoiceDraftUpdate,
 } from '@/session/composerDocument';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { boundAgentReferenceText, formatModelRecoveryAction, isWorkdirMissingProjectionError } from '@cindy/maker-shared/agent-input-projection';
+import { boundAgentReferenceText, formatModelRecoveryAction, worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendQuote,
   clearQuotes,
@@ -13718,7 +13718,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                             sessionId={sessionId}
                             online={canUseRemoteSessionControls}
                             hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
-                            recheckKey={isWorkdirMissingProjectionError(inputProjection.error) ? inputProjection.error : null}
+                            recheckKey={worktreeRestoreRecheckKey(inputProjection.error, inputProjection.recovery)}
                           />
                         ) : null}
                         {/* error-tail / interrupted 收尾提示:live 错误与队列区互斥

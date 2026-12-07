@@ -465,9 +465,10 @@ export interface WorktreeFreshStartNotice {
   previousHead: string;
 }
 
-const freshStartNotices = new Map<string, WorktreeFreshStartNotice>();
 type FreshStartListener = (sessionId: string, workingDir: string, notice: WorktreeFreshStartNotice) => void;
 let freshStartListener: FreshStartListener | null = null;
+
+type FreshStartSender = { sessionId: string; workingDir: string };
 
 /** 宿主注册：把「从最新默认分支重新开始」的说明交给下一条消息。未注册时说明被丢弃。 */
 export function setWorktreeFreshStartListener(listener: FreshStartListener | null): void {
@@ -478,13 +479,18 @@ export function setWorktreeFreshStartListener(listener: FreshStartListener | nul
  * 只在刚重建出目录、且快照（如有）已完整放回之后调用；仍持有该会话的恢复互斥。
  * 判断不成立或出错时什么都不改，等同原来的「恢复原分支」。
  */
-async function startFreshIfMerged(sessionId: string): Promise<void> {
+async function startFreshIfMerged(sessionId: string, sender: FreshStartSender): Promise<void> {
   const meta = store.get(sessionId);
   if (!meta?.branch || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return;
+  const ownerWorkingDir = sender.sessionId === sessionId
+    ? sender.workingDir
+    : (await readSessionWorktreeBinding(sessionId))?.workingDir;
+  if (!ownerWorkingDir) return;
   const result = await refreshMergedTaskBranch({
     baseRepo: meta.baseRepo,
     worktreePath: meta.path,
     branch: meta.branch,
+    workingDirectories: [ownerWorkingDir, sender.workingDir],
   });
   if (!result.refreshed) {
     log.info(`[restore] kept restored branch for session ${sessionId}: ${result.reason}`);
@@ -496,13 +502,15 @@ async function startFreshIfMerged(sessionId: string): Promise<void> {
     await store.set(sessionId, { ...current, sourceBranch: result.baseRef }, undefined, { syncDb: false })
       .catch((error) => log.warn('[restore] source branch update failed:', error instanceof Error ? error.message : String(error)));
   }
-  freshStartNotices.set(sessionId, {
+  const notice = {
     worktreePath: meta.path,
     branch: meta.branch,
     baseLabel: result.baseLabel,
     head: result.head,
     previousHead: result.previousHead,
-  });
+  };
+  freshStartListener?.(sessionId, ownerWorkingDir, notice);
+  if (sender.sessionId !== sessionId) freshStartListener?.(sender.sessionId, sender.workingDir, notice);
 }
 
 /**
@@ -512,7 +520,7 @@ async function startFreshIfMerged(sessionId: string): Promise<void> {
  */
 export function restoreWorktreeForSession(
   sessionId: string,
-  options?: { startFreshWhenMerged?: boolean },
+  options?: { startFreshWhenMerged?: FreshStartSender },
 ): Promise<WorktreeRestoreResult> {
   const existing = restoreInFlight.get(sessionId);
   if (existing) return existing;
@@ -523,7 +531,7 @@ export function restoreWorktreeForSession(
       : restoreWorktreeForSessionOnce(sessionId));
     if (result.ok) autoRestoreFailedSessions.delete(sessionId);
     if (options?.startFreshWhenMerged && result.ok && rebuilt && result.snapshotApplied !== false) {
-      await startFreshIfMerged(sessionId).catch((error) => {
+      await startFreshIfMerged(sessionId, options.startFreshWhenMerged).catch((error) => {
         log.warn('[restore] fresh start check failed:', error instanceof Error ? error.message : String(error));
       });
     }
@@ -587,6 +595,7 @@ function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreR
 async function ensureOwnedWorktreeReady(
   ownerSessionId: string,
   worktreePath: string,
+  sender: FreshStartSender,
 ): Promise<ManagedWorktreeReadiness> {
   const worktreeKey = pathKey(worktreePath);
   if (!worktreeKey) return 'retry';
@@ -608,7 +617,7 @@ async function ensureOwnedWorktreeReady(
       readinessKey,
       restoreVersion,
     );
-    return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath) : ready ? 'ready' : 'retry';
+    return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath, sender) : ready ? 'ready' : 'retry';
   }
 
   // Recycle cancellation/removal also owns this lock while the snapshot is detached from the
@@ -631,7 +640,7 @@ async function ensureOwnedWorktreeReady(
     return 'ready';
   }
 
-  const restore = restoreWorktreeForSession(ownerSessionId, { startFreshWhenMerged: true });
+  const restore = restoreWorktreeForSession(ownerSessionId, { startFreshWhenMerged: sender });
   const restoreVersion =
     restoreInFlightVersions.get(ownerSessionId) ??
     getWorktreeRestoreMutationVersion(ownerSessionId);
@@ -644,7 +653,7 @@ async function ensureOwnedWorktreeReady(
     readinessKey,
     restoreVersion,
   );
-  return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath) : ready ? 'ready' : 'retry';
+  return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath, sender) : ready ? 'ready' : 'retry';
 }
 
 /**
@@ -687,13 +696,8 @@ export async function getManagedWorktreeReadinessForSession(
   // An unowned managed directory remains usable as an ordinary cwd, but cannot be recreated.
   if (!ownerSessionId) return await pathIsDirectory(expectedWorkingDir) ? 'ready' : 'retry';
 
-  const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
+  const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath, { sessionId, workingDir: expectedWorkingDir });
   if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
-  const notice = freshStartNotices.get(ownerSessionId);
-  if (notice && pathKey(notice.worktreePath) === worktreeKey) {
-    freshStartNotices.delete(ownerSessionId);
-    freshStartListener?.(sessionId, expectedWorkingDir, notice);
-  }
   return 'ready';
 }
 

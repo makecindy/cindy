@@ -8408,7 +8408,13 @@ export class AgentInputCoordinator {
       latest.error = message;
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
-      latest.recovery = { kind: 'queue-head', clientId: item.clientId };
+      latest.recovery = {
+        kind: 'queue-head',
+        clientId: item.clientId,
+        ...(result.kind === 'host-send' && result.code === 'WORKDIR_MISSING'
+          ? { workdirFailureId: crypto.randomUUID() }
+          : {}),
+      };
       if (result.kind === 'host-send' && result.startupAdmission === 'subscription-account-unavailable'
         && item.origin?.kind === 'orca' && item.durableDelivery && !item.orcaReportDelivery
         && !latest.queueAbortPending && latest.pendingQueue[0] === item && !this.workerSubscriptionRetryUsed.has(item)) {

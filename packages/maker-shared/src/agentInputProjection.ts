@@ -83,6 +83,15 @@ export function isWorkdirMissingProjectionError(error: string | null | undefined
   return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
 }
 
+export function worktreeRestoreRecheckKey(error: string | null | undefined, recovery: unknown): string | null {
+  if (!isWorkdirMissingProjectionError(error)) return null;
+  if (recovery && typeof recovery === 'object' && 'kind' in recovery && recovery.kind === 'queue-head'
+    && 'workdirFailureId' in recovery && typeof recovery.workdirFailureId === 'string' && recovery.workdirFailureId) {
+    return recovery.workdirFailureId;
+  }
+  return error ?? null;
+}
+
 /** Maximum copied target-message text kept in one Composer reference. */
 export const AGENT_MESSAGE_REFERENCE_MAX_CHARS = 12_000;
 

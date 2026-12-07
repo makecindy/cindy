@@ -1273,7 +1273,9 @@ describe('worktree restore', () => {
       await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
 
       expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
-      expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith({ baseRepo, worktreePath: wtPath, branch: 'xdt/wt1' });
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith({
+        baseRepo, worktreePath: wtPath, branch: 'xdt/wt1', workingDirectories: [wtPath, wtPath],
+      });
       expect(storeSetMock).toHaveBeenLastCalledWith(
         's1',
         expect.objectContaining({ branch: 'xdt/wt1', sourceBranch: 'refs/remotes/origin/main' }),
@@ -1284,6 +1286,28 @@ describe('worktree restore', () => {
       expect(listener).toHaveBeenCalledWith('s1', wtPath, {
         worktreePath: wtPath, branch: 'xdt/wt1', baseLabel: 'origin/main', head: notice.head, previousHead: notice.previousHead,
       });
+    });
+
+    it('protects both working directories and notifies the owner when a borrower triggers the rebuild', async () => {
+      rebuildable();
+      const borrowerCwd = path.join(wtPath, 'packages', 'app');
+      dbOwnerRows = [{ id: 's1', worktreePath: wtPath, status: 'active' }];
+      dbBindingRows = [{ workingDir: borrowerCwd, worktreePath: null }];
+      const notice = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
+      refreshMergedTaskBranchMock.mockImplementation(async () => {
+        fsSync.mkdirSync(borrowerCwd, { recursive: true });
+        return notice;
+      });
+      const listener = vi.fn();
+      mod.setWorktreeFreshStartListener(listener);
+
+      await expect(mod.getManagedWorktreeReadinessForSession('borrower', borrowerCwd)).resolves.toBe('ready');
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith(expect.objectContaining({ workingDirectories: [wtPath, borrowerCwd] }));
+      expect(listener.mock.calls.map(([sessionId, workingDir]) => [sessionId, workingDir])).toEqual([
+        ['s1', wtPath], ['borrower', borrowerCwd],
+      ]);
     });
 
     it('never moves the branch for an explicit restore or an existing directory', async () => {

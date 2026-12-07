@@ -105,7 +105,6 @@ import {
   formatModelRecoveryAction,
   formatModelSourceSwitch,
   isCodexResumeNotReadyProjectionError,
-  isWorkdirMissingProjectionError,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
@@ -2243,6 +2242,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
     disposedErrorPersistId,
@@ -7881,7 +7881,7 @@ function CCAgentSessionContent({
                 deviceId={rightSidebarDeviceLinkDeviceId}
                 online={rightSidebarDeviceLinkDeviceId === null || remoteConn === 'connected'}
                 sessionId={sessionId}
-                recheckKey={isWorkdirMissingProjectionError(error) ? error : null}
+                recheckKey={worktreeRestoreRecheckKey}
                 style={{ width: inputWidth }}
               />
             )}

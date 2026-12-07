@@ -13,6 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from '@/lib/toast';
+import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
 
 const mocks = vi.hoisted(() => ({
   addSessionAttention: vi.fn(),
@@ -204,14 +205,19 @@ describe('WorktreeRestoreBanner', () => {
     await expectNoBannerAfterStatusCheck(2);
 
     mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: true });
-    view.rerender(banner('s1', undefined, true, 'WORKDIR_MISSING: working directory is missing for session s1'));
+    const error = 'WORKDIR_MISSING: working directory is missing for session s1';
+    const recovery = { kind: 'queue-head', clientId: 'message', workdirFailureId: 'first' };
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, recovery)));
     const shown = await screen.findByTestId('worktree-restore-banner');
     expect(shown.textContent).toContain('chat.worktreeRestoreBanner.textAutoRestoreFailed|bold-hertz');
     expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
 
-    // X 只隐藏这一次:失败还在,重开任务时仍会提示。
     fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
     expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, { ...recovery })));
+    await expectNoBannerAfterStatusCheck(3);
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, { ...recovery, workdirFailureId: 'second' })));
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
     view.unmount();
     mountBanner();
     expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();

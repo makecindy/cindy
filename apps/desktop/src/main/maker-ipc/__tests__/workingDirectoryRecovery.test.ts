@@ -152,13 +152,16 @@ describe('working directory conversation recovery', () => {
     expect(recovery.peek('task', worktree)).toBeNull();
   });
 
-  it('does not add a fresh-start note on top of a conversation fallback', async () => {
+  it('adds a fresh-start note without switching a conversation off its selected fallback', async () => {
     const original = path.resolve('/repo/.cindy-worktrees/missing');
-    const recovery = createWorkingDirectoryRecovery({ stat: vi.fn(), mkdir: vi.fn() }, async () => path.resolve('/owned/dialogues/task'));
+    const fallback = path.resolve('/owned/dialogues/task');
+    const recovery = createWorkingDirectoryRecovery({ stat: vi.fn(), mkdir: vi.fn() }, async () => fallback);
     expect(await recovery.recover('task', original, undefined, [], 'unrestored-worktree')).toBe(true);
-    const fallbackNote = recovery.peek('task', original);
     recovery.attachNote('task', original, 'fresh start');
-    expect(recovery.peek('task', original)).toBe(fallbackNote);
+    expect(recovery.resolve('task', original)).toBe(fallback);
+    expect(recovery.peek('task', fallback)).toContain('temporary conversation workspace');
+    expect(recovery.peek('task', fallback)).toContain('fresh start');
+    expect(recovery.peek('task', fallback)).toContain('Keep using that workspace');
   });
 
   it.each(['discard', 'clear', 'move'] as const)('does not revive worktree fallback after %s during allocation', async (operation) => {
