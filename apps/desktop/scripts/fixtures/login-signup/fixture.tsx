@@ -30,6 +30,12 @@ function stateFor(ctx: UiPageContext): DesktopLoginState {
 }
 
 void mountPage({
+  host: () => ({
+    windowBehavior: {
+      onWindowsCloseBehaviorRequested: () => () => {},
+      onLinuxCloseBehaviorRequested: () => () => {},
+    },
+  }),
   render: (ctx) => {
     const login: Login = {
       isLoading: false,
