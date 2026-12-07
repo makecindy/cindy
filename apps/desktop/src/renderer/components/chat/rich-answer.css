@@ -44,6 +44,11 @@
 }
 .rich-answer-send > button {
   margin-top: auto;
+  min-height: var(--space-8);
+  height: auto;
+  padding-block: var(--space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .rich-answer-grid {
   display: grid;

@@ -11,6 +11,8 @@ export default {
   cases: {
     default: { about: 'Edit values and explicitly submit the displayed message' },
     narrow: { about: 'Controls and submitted message at 320px', viewport: { width: 320, height: 520 } },
+    'long-options': { about: 'Long option labels wrap within adjacent buttons', viewport: { width: 720, height: 180 } },
+    'long-options-narrow': { about: 'Stacked options keep long labels visible at 320px', viewport: { width: 320, height: 360 } },
     readonly: { about: 'Read-only history cannot send a message' },
     'argument-limit': { about: '#13479: a send expression with 33 entries keeps selection editable and explains the limit at 320px', viewport: { width: 320, height: 520 } },
     'invalid-image': { about: '#9158: invalid image references offer explicit redelivery rather than reloading the placeholder' },
@@ -18,6 +20,22 @@ export default {
     'invalid-image-readonly': { about: 'Read-only invalid images cannot submit recovery messages' },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('long-options')) {
+      const buttons = page.locator('[data-rich-node="options"] button');
+      const labels = await buttons.evaluateAll(elements => elements.map(button => {
+        const box = button.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const lines = [...range.getClientRects()];
+        return {
+          lines: lines.length,
+          fits: lines.every(line => line.left >= box.left && line.right <= box.right && line.top >= box.top && line.bottom <= box.bottom),
+        };
+      }));
+      assert.deepEqual(labels.map(label => label.fits), [true, true, true], 'Every label fits inside its own button');
+      assert.deepEqual(labels.map(label => label.lines > 1), [true, true, false], 'Only the long labels wrap');
+      return;
+    }
     if (ui.case.startsWith('invalid-image')) {
       assert.equal(await page.getByRole('status').innerText(), await ui.t('richAnswer.invalidImageReference'));
       const button = page.getByRole('button', { name: await ui.t('richAnswer.requestImageAgain'), exact: true });
