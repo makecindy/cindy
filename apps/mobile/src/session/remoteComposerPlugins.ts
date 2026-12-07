@@ -98,9 +98,8 @@ const cachedIcons = new Map<string, CachedComposerIcon>();
 let cachedIconBytes = 0;
 const iconRefsByDevice = new Map<string, Set<string>>();
 const cachedCommandCatalogs = new Map<string, CachedComposerCommandCatalog>();
-const deviceCatalogGenerations = new Map<string, number>();
-const MAX_TRACKED_CATALOG_GENERATIONS = 256;
-let globalCatalogGeneration = 0;
+const deviceCatalogScopes = new Map<string, { revision: number }>();
+const MAX_TRACKED_CATALOG_SCOPES = 256;
 const legacyOptionsDevices = new Set<string>();
 let cacheOwnerKey = '';
 
@@ -207,8 +206,19 @@ export function resolveComposerPluginIcons(
   });
 }
 
-export function getComposerPluginCatalogGeneration(deviceId: string): string {
-  return `${globalCatalogGeneration}:${deviceCatalogGenerations.get(deviceId) ?? 0}`;
+export function captureComposerPluginCatalogScope(deviceId: string) {
+  const scope = deviceCatalogScopes.get(deviceId) ?? { revision: 0 };
+  deviceCatalogScopes.delete(deviceId);
+  deviceCatalogScopes.set(deviceId, scope);
+  if (deviceCatalogScopes.size > MAX_TRACKED_CATALOG_SCOPES) {
+    deviceCatalogScopes.delete(deviceCatalogScopes.keys().next().value!);
+  }
+  const revision = scope.revision;
+  const isConnectionCurrent = () => deviceCatalogScopes.get(deviceId) === scope;
+  return {
+    isConnectionCurrent,
+    isCatalogCurrent: () => isConnectionCurrent() && scope.revision === revision,
+  };
 }
 
 export function readCachedComposerPluginCommands(
@@ -234,15 +244,8 @@ export function rememberComposerPluginCommands(
   workingDir: string | undefined,
   plugins: ComposerPlugin[],
   owner: MobileAuthOwnerGeneration,
-  capturedGeneration?: string,
 ): void {
   if (!ensureOwnerScope(owner)) return;
-  if (
-    capturedGeneration !== undefined &&
-    getComposerPluginCatalogGeneration(deviceId) !== capturedGeneration
-  ) {
-    return;
-  }
   const key = commandCacheKey(deviceId, workingDir);
   const metadataOnly: ComposerPlugin[] = plugins.map(({ iconDataUrl: _icon, ...rest }) => rest);
   cachedCommandCatalogs.delete(key);
@@ -279,15 +282,11 @@ export function markLegacyComposerPluginDevice(
 export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
   if (deviceId === undefined) {
     cachedCommandCatalogs.clear();
-    globalCatalogGeneration += 1;
+    for (const scope of deviceCatalogScopes.values()) scope.revision += 1;
     return;
   }
-  const nextGen = (deviceCatalogGenerations.get(deviceId) ?? 0) + 1;
-  deviceCatalogGenerations.delete(deviceId);
-  deviceCatalogGenerations.set(deviceId, nextGen);
-  while (deviceCatalogGenerations.size > MAX_TRACKED_CATALOG_GENERATIONS) {
-    deviceCatalogGenerations.delete(deviceCatalogGenerations.keys().next().value!);
-  }
+  const scope = deviceCatalogScopes.get(deviceId);
+  if (scope) scope.revision += 1;
   for (const [key, entry] of [...cachedCommandCatalogs.entries()]) {
     if (entry.deviceId === deviceId) cachedCommandCatalogs.delete(key);
   }
@@ -295,6 +294,7 @@ export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
 
 export function resetComposerPluginConnection(deviceId: string): void {
   invalidateComposerPluginCatalogCache(deviceId);
+  deviceCatalogScopes.delete(deviceId);
   legacyOptionsDevices.delete(deviceId);
 }
 
@@ -314,8 +314,7 @@ export function clearComposerPluginCache(): void {
   cachedIconBytes = 0;
   iconRefsByDevice.clear();
   cachedCommandCatalogs.clear();
-  globalCatalogGeneration += 1;
-  deviceCatalogGenerations.clear();
+  deviceCatalogScopes.clear();
   legacyOptionsDevices.clear();
 }
 

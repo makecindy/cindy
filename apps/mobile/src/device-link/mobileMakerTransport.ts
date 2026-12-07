@@ -11,8 +11,8 @@ import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 import {
+  captureComposerPluginCatalogScope,
   composerPluginListSchema,
-  getComposerPluginCatalogGeneration,
   isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError,
   isComposerPluginInvalidParamsError,
   isLegacyComposerPluginDevice,
@@ -1183,25 +1183,26 @@ export function createMobileMakerTransport({
     const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
       ? null
       : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
-    const capturedGeneration = getComposerPluginCatalogGeneration(deviceId);
-    const catalogIsCurrent = () => getComposerPluginCatalogGeneration(deviceId) === capturedGeneration;
+    const scope = captureComposerPluginCatalogScope(deviceId);
+    const assertReadCurrent = () => {
+      if (!isCurrent() || !scope.isConnectionCurrent()) throw new Error('Plugin catalog read superseded');
+    };
     let knownIconSnapshot = request?.knownIconSnapshot;
     let result: unknown;
     try {
       result = await call('ghosts:composer-list', request ? [workingDir ?? '', request.options] : legacyArgs);
     } catch (error) {
       if (!request || !isComposerPluginInvalidParamsError(error)) throw error;
-      if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+      assertReadCurrent();
       knownIconSnapshot = undefined;
       result = await call('ghosts:composer-list', legacyArgs);
-      if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-      if (catalogIsCurrent()) markLegacyComposerPluginDevice(deviceId, fileOwner);
+      assertReadCurrent();
+      if (scope.isCatalogCurrent()) markLegacyComposerPluginDevice(deviceId, fileOwner);
     }
-    if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+    assertReadCurrent();
     const parsed = composerPluginListSchema.parse(result);
-    if (!catalogIsCurrent()) return parsed;
     const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner, knownIconSnapshot);
-    rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner, capturedGeneration);
+    if (scope.isCatalogCurrent()) rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner);
     return resolved;
   };
   const listComposerPlugins = (workingDir?: string): Promise<ComposerPlugin[]> =>

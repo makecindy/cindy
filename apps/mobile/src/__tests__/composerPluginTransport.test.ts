@@ -9,6 +9,7 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   clearComposerPluginCache,
   COMPOSER_COMMAND_CACHE_TTL_MS,
+  evictComposerPluginCacheForDevice,
   invalidateComposerPluginCatalogCache,
   MAX_CACHED_COMPOSER_ICONS,
   resetComposerPluginConnection,
@@ -427,15 +428,18 @@ describe('mobile plugin catalog and send routing', () => {
     expect((invoke.mock.calls[5]?.[2]?.[1] as QueuedRemoteMessage).text).toContain('mcp__cindy__ghost_call');
   });
 
-  it('does not cache stale command metadata when a plugins push invalidates an in-flight read', async () => {
+  it('restores known icons after a plugins push without caching stale commands', async () => {
     setMobileAuthOwner('owner-inflight');
-    let resolveFirst!: (value: unknown) => void;
+    const iconRef = 'c'.repeat(32);
+    const iconDataUrl = 'data:image/png;base64,KNOWN';
+    let resolveWarm!: (value: unknown) => void;
     let callNum = 0;
     const invoke = vi.fn((_device: string, channel: string, _args?: unknown[]) => {
       if (channel === 'ghosts:composer-list') {
         callNum += 1;
-        if (callNum === 1) {
-          return new Promise((done) => { resolveFirst = done; });
+        if (callNum === 1) return Promise.resolve([{ ...plugin, iconRef, iconDataUrl }]);
+        if (callNum === 2) {
+          return new Promise((done) => { resolveWarm = done; });
         }
         return Promise.resolve([{ ...plugin, enabled: false }]);
       }
@@ -443,14 +447,38 @@ describe('mobile plugin catalog and send routing', () => {
     });
     const maker = createMobileMakerTransport({ deviceId: 'race-host', invoke: invoke as RemoteInvoke });
 
+    await maker.listComposerPlugins('/project');
     const inflight = maker.listComposerPlugins('/project');
+    expect(invoke).toHaveBeenLastCalledWith('race-host', 'ghosts:composer-list', [
+      '/project', { iconRefs: 1, knownIcons: [iconRef] },
+    ]);
     invalidateComposerPluginCatalogCache('race-host');
-    resolveFirst([plugin]);
-    await inflight;
+    resolveWarm([{ ...plugin, iconRef }]);
+    expect((await inflight)[0]?.iconDataUrl).toBe(iconDataUrl);
 
     // Because the host plugins changed mid-flight, the next send must re-fetch rather than trust the stale list.
     await maker.input.enqueue('session', item());
-    expect(callNum).toBe(2);
+    expect(callNum).toBe(3);
     expect((invoke.mock.calls.at(-1)?.[2]?.[1] as QueuedRemoteMessage).text).toBe('$art cat');
+  });
+
+  it.each([
+    ['disconnect', resetComposerPluginConnection],
+    ['revocation', evictComposerPluginCacheForDevice],
+  ] as const)('rejects a late icon snapshot after %s', async (_event, invalidate) => {
+    setMobileAuthOwner('owner-late-icons');
+    const deviceId = 'late-icon-host';
+    const iconRef = 'd'.repeat(32);
+    const iconDataUrl = 'data:image/png;base64,KNOWN';
+    let resolveWarm!: (value: unknown) => void;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce([{ ...plugin, iconRef, iconDataUrl }])
+      .mockImplementationOnce(() => new Promise((done) => { resolveWarm = done; }));
+    const maker = createMobileMakerTransport({ deviceId, invoke: invoke as RemoteInvoke });
+    await maker.listComposerPlugins('/project');
+    const inflight = maker.listComposerPlugins('/project');
+    invalidate(deviceId);
+    resolveWarm([{ ...plugin, iconRef }]);
+    await expect(inflight).rejects.toThrow('Plugin catalog read superseded');
   });
 });
