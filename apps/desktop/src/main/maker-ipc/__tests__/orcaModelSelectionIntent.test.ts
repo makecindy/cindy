@@ -409,7 +409,7 @@ describe('system route apply failure', () => {
     const sessionId = 'failed-system-route';
     const pending = createPendingAgentSwitchRegistry();
     const intent: PendingAgentSwitchIntent = {
-      runtimeSource: 'system', configStaged: true,
+      configStaged: true,
       targetAgentKind: 'codex', model: 'unavailable-model', providerId: 'provider',
     };
     pending.set(sessionId, intent);
