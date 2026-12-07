@@ -98,6 +98,7 @@ vi.mock('../useLocalHtmlAutoReload', () => ({
 vi.mock('../../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
     isRetained: () => false,
+    isRetentionUnknown: () => false,
     setForeground: vi.fn(),
     onRetentionChange: () => () => undefined,
     release: vi.fn(),

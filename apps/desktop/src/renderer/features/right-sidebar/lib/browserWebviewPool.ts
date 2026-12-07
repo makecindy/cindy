@@ -67,6 +67,7 @@ class BrowserWebviewPoolImpl {
    */
   private pinned = new Set<string>();
   private retained = new Set<string>();
+  private retentionUnknown = new Set<string>();
   private foreground: string | null = null;
   private retentionListeners = new Set<() => void>();
 
@@ -76,11 +77,14 @@ class BrowserWebviewPoolImpl {
   };
 
   isRetained(tabId: string): boolean { return this.retained.has(tabId); }
+  isRetentionUnknown(tabId: string): boolean { return this.retentionUnknown.has(tabId); }
 
-  setRetained(tabId: string, retained: boolean): void {
+  setRetained(tabId: string, retained: boolean, confirmed = true): void {
     if (!this.entries.has(tabId)) return;
     if (retained) this.retained.add(tabId);
     else this.retained.delete(tabId);
+    if (!confirmed) this.retentionUnknown.add(tabId);
+    else this.retentionUnknown.delete(tabId);
     for (const listener of this.retentionListeners) listener();
   }
 

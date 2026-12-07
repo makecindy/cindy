@@ -8,8 +8,10 @@ import { retainBrowserTab, subscribeTabResourceEvent } from '../../lib/rsbBrowse
 export function BrowserRetentionControl({ sessionId, tabId }: { sessionId: string; tabId: string }) {
   const { t } = useTranslation();
   const retained = useSyncExternalStore(browserWebviewPool.onRetentionChange, () => browserWebviewPool.isRetained(tabId));
+  const pendingConfirmation = useSyncExternalStore(browserWebviewPool.onRetentionChange, () => browserWebviewPool.isRetentionUnknown(tabId));
   const [busy, setBusy] = useState(false);
-  const [unknown, setUnknown] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const unknown = pendingConfirmation || failed;
   const [pressure, setPressure] = useState(false);
   useEffect(() => subscribeTabResourceEvent(tabId, (event) => {
     if (event.kind !== 'retention-pressure') return;
@@ -21,9 +23,9 @@ export function BrowserRetentionControl({ sessionId, tabId }: { sessionId: strin
     setBusy(true);
     try {
       await retainBrowserTab(sessionId, tabId, unknown ? undefined : !retained);
-      setUnknown(false);
+      setFailed(false);
       setPressure(false);
-    } catch { setUnknown(true); }
+    } catch { setFailed(true); }
     finally { setBusy(false); }
   };
   return (

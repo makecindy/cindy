@@ -25,14 +25,17 @@ it('retains and releases only the displayed session/tab/guest without editing th
   await waitFor(() => expect(browserWebviewPool.isRetained('editor')).toBe(false));
   expect(browserWebviewPool.peek('editor')).toBe(entry);
 });
-it('shows unknown and offers a readback rather than claiming protection', async () => {
+it('preserves unknown across task unmount/remount and offers a readback rather than claiming protection', async () => {
   const retention = vi.fn().mockRejectedValueOnce(new Error('delivery unknown')).mockResolvedValueOnce({ retained: true, webContentsId: 71 });
   Object.assign(window, { electronAPI: { rsbBrowserBridge: { retention } } });
   const entry = browserWebviewPool.acquire('editor');
   Object.assign(entry.webview, { getWebContentsId: () => 71 });
-  render(<BrowserRetentionControl sessionId="source" tabId="editor" />);
+  const view = render(<BrowserRetentionControl sessionId="source" tabId="editor" />);
   fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.retention.keep' }));
   await screen.findByText('rightSidebar.browser.retention.unknown');
+  view.unmount();
+  render(<BrowserRetentionControl sessionId="source" tabId="editor" />);
+  expect(screen.getByText('rightSidebar.browser.retention.unknown')).toBeTruthy();
   expect(screen.getByRole('button').getAttribute('aria-pressed')).toBe('false');
   fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.retention.check' }));
   await screen.findByText('rightSidebar.browser.retention.kept');
