@@ -82,13 +82,39 @@ prepareCindyVersionStartup();
 // 进程级默认值,兜住 main 里所有不走自建 dispatcher 的 fetch / net.connect。
 setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
+const devFlags = resolveDevCliFlags({
+  argv: process.argv,
+  isPackaged: app.isPackaged,
+  envUserDataDir: process.env.XDT_USER_DATA_DIR,
+  defaultUserDataDir: app.getPath('userData'),
+  appDataDir: app.getPath('appData'),
+  envIsolated: process.env.XDT_ISOLATED,
+  envIsolationName: process.env.XDT_ISOLATED_NAME,
+  envUserDataDirEpoch: process.env.XDT_USER_DATA_DIR_EPOCH,
+  envDeviceIdOverride: process.env.XDT_DEVICE_ID_OVERRIDE,
+  envSchedulerPassive: process.env.XDT_SCHEDULER_PASSIVE,
+  envEndpointsCdn: process.env.XDT_ENDPOINTS_CDN,
+});
+if (devFlags.isolatedOnProductionProfile) {
+  // isolated 身份会换独立 deviceId；正式 profile 上的 refresh token 属于正式版设备。
+  // 两者叠在同一目录 = 必然 DEVICE_MISMATCH，再删盘会把正式版踢下线(2026-08-16)。
+  // 报实际目标目录：可能是当前区域，也可能是另一地区的正式 profile。
+  const targetDir = devFlags.userDataDirOverride ?? app.getPath('userData');
+  stderr.write(
+    `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
+      'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
+  );
+  exit(1);
+}
 // Logger 不再直接 import electron：宿主事实由调用方注入，Node 的 cindy-host
 // 因此能加载同一份日志与依赖它的 storage 模块。
 initLogger({
   isPackaged: app.isPackaged,
   userDataDir: app.getPath('userData'),
   // A loopback client and its Host share the profile. Settings opens this logger's directory.
-  logDir: desktopRuntimeKind(process.env) === 'client' ? path.join(app.getPath('userData'), 'logs') : undefined,
+  logDir: desktopRuntimeKind(process.env) === 'client'
+    ? path.join(devFlags.userDataDirOverride ?? app.getPath('userData'), 'logs')
+    : undefined,
   version: app.getVersion(),
 });
 configureGhostSnapshotProcess((parentDir) => utilityProcess.fork(
@@ -164,30 +190,6 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 
-const devFlags = resolveDevCliFlags({
-  argv: process.argv,
-  isPackaged: app.isPackaged,
-  envUserDataDir: process.env.XDT_USER_DATA_DIR,
-  defaultUserDataDir: app.getPath('userData'),
-  appDataDir: app.getPath('appData'),
-  envIsolated: process.env.XDT_ISOLATED,
-  envIsolationName: process.env.XDT_ISOLATED_NAME,
-  envUserDataDirEpoch: process.env.XDT_USER_DATA_DIR_EPOCH,
-  envDeviceIdOverride: process.env.XDT_DEVICE_ID_OVERRIDE,
-  envSchedulerPassive: process.env.XDT_SCHEDULER_PASSIVE,
-  envEndpointsCdn: process.env.XDT_ENDPOINTS_CDN,
-});
-if (devFlags.isolatedOnProductionProfile) {
-  // isolated 身份会换独立 deviceId；正式 profile 上的 refresh token 属于正式版设备。
-  // 两者叠在同一目录 = 必然 DEVICE_MISMATCH，再删盘会把正式版踢下线(2026-08-16)。
-  // 报实际目标目录：可能是当前区域，也可能是另一地区的正式 profile。
-  const targetDir = devFlags.userDataDirOverride ?? app.getPath('userData');
-  stderr.write(
-    `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
-      'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
-  );
-  exit(1);
-}
 if (!app.isPackaged && devFlags.profileKind === 'production-shared') {
   // 正式 profile 上的 unpackaged writer 不得应用 pending migration。
   // 已合入 main、但安装包还没带上的序号会把安装版打挂（2026-08-16 schema 91）。
