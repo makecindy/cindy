@@ -115,6 +115,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       agentKind: 'codex',
@@ -145,6 +146,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
 
     store.set(__testing.storageKey, '{broken');
@@ -157,6 +159,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
 
     await saveNewSessionPreferences({
@@ -171,6 +174,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
   });
 
@@ -202,6 +206,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
 
     // 插件引擎写入 lastPermissionMode 时同步保留给内置与插件引擎沿用（default -> ask）。
@@ -224,6 +229,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
   });
 
@@ -253,6 +259,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: { devA: 'project', devB: 'project', devC: 'project' },
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      modelGroupByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       workspaceKind: 'dialogue',
@@ -420,5 +427,77 @@ describe('newSessionPreferenceStore', () => {
     });
     expect(updatedA.pluginEngineByDevice?.['pc-a']).toEqual(nextPluginA);
     expect(updatedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+  });
+
+  // 依据：手机端新建页此前把 modelGroupChoice 仅存组件 state，发消息跳页即丢且未清全部 agent 的远程模型记忆。
+  // 覆盖缺口：此前无 modelGroupByDevice 持久化、账号隔离、非法 id 过滤及 agentKind='all' 清理的测试。
+  // 最小失败输入（unit）：按设备保存自定义路由、切账号读空、过滤 src:/auto: 脏数据，以及选路由时清全量 remoteAgent。
+  it('persists custom model groups per controlled device and account, and clears all remote agents on selection', async () => {
+    const {
+      __testing,
+      applyNewSessionModelPreferencePatch,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    await saveNewSessionPreferences({
+      modelGroupForDevice: { deviceId: 'mac-a', selection: { id: 'route-fast', name: 'Fast Route' } },
+      remoteAgentForDevice: {
+        deviceId: 'mac-a',
+        agentKind: 'codex',
+        pick: { deviceId: 'studio', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false },
+      },
+    });
+    await saveNewSessionPreferences({
+      remoteAgentForDevice: {
+        deviceId: 'mac-a',
+        agentKind: 'pi',
+        pick: { deviceId: 'studio', agentKind: 'pi', model: 'kimi', providerId: 'inferx', effort: 'medium', fastMode: false },
+      },
+      modelGroupForDevice: { deviceId: 'mac-b', selection: { id: 'route-smart', name: 'Smart' } },
+    });
+
+    const loaded = await readNewSessionPreferences();
+    expect(loaded.modelGroupByDevice).toEqual({
+      'mac-a': { id: 'route-fast', name: 'Fast Route' },
+      'mac-b': { id: 'route-smart', name: 'Smart' },
+    });
+
+    // 账号隔离：切到其他账号看不到 account-a 的路由记忆。
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({});
+    setMobileAuthOwner('account-a');
+
+    // 选自定义路由时同时清掉该设备全部 agent 的 remoteAgentByDevice，不影响其他设备。
+    const patched = applyNewSessionModelPreferencePatch(loaded, {
+      remoteAgentForDevice: { deviceId: 'mac-a', agentKind: 'all', pick: null },
+      modelGroupForDevice: { deviceId: 'mac-a', selection: { id: 'route-updated', name: 'Updated' } },
+    });
+    expect(patched.remoteAgentByDevice['mac-a']).toBeUndefined();
+    expect(patched.modelGroupByDevice?.['mac-a']).toEqual({ id: 'route-updated', name: 'Updated' });
+    expect(patched.modelGroupByDevice?.['mac-b']).toEqual({ id: 'route-smart', name: 'Smart' });
+
+    await saveNewSessionPreferences({
+      remoteAgentForDevice: { deviceId: 'mac-a', agentKind: 'all', pick: null },
+      modelGroupForDevice: { deviceId: 'mac-a', selection: null },
+    });
+    const afterClear = await readNewSessionPreferences();
+    expect(afterClear.remoteAgentByDevice['mac-a']).toBeUndefined();
+    expect(afterClear.modelGroupByDevice).toEqual({
+      'mac-b': { id: 'route-smart', name: 'Smart' },
+    });
+
+    // 清洗落盘中的 src:/auto: 等非本机自定义路由脏条目。
+    store.set(
+      __testing.modelGroupStorageKey(accountVaultKey('global', 'account-a')),
+      JSON.stringify({
+        'mac-a': { id: 'src:merged:opus', name: 'Bad Expanded' },
+        'mac-b': { id: 'auto:openai', name: 'Bad Auto' },
+        'mac-c': { id: 'route-ok', name: 'Valid Route' },
+      }),
+    );
+    expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({
+      'mac-c': { id: 'route-ok', name: 'Valid Route' },
+    });
   });
 });

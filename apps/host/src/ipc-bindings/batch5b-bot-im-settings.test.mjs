@@ -23,6 +23,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
@@ -128,7 +129,7 @@ async function createHarness(t, overrides = {}) {
     isOwnerBoundaryPending: () => boundaryPending,
     assertWritable: deps.assertWritable,
     log: event => events.push(event),
-    bindings: createHostIpcBindings(deps),
+    bindings: createHostIpcBindings(deps, testAssemblyContext({ profileDir, assertWritable: deps.assertWritable })),
   });
   const server = createHostServer({
     token: TOKEN,
