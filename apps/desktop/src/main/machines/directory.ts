@@ -85,7 +85,7 @@ export interface MachineDirectoryDeps {
   /** 在那台主机上跑只读状态命令，返回输出；连不上时抛错。 */
   readSsh(id: string, options: { allowFirstTrust: false }): Promise<string>;
   /** 这台的密钥是否已被信任过；不连接。 */
-  isSshKeyKnown(hostname: string, port: number, hostKeyAlias?: string): Promise<boolean>;
+  isSshKeyKnown(hostname: string, port: number, hostKeyAlias?: string, id?: string): Promise<boolean>;
   /** 传输层等多久算这次没问到：一台卡住不能拖住其他机器。 */
   probeTimeoutMs?: number;
   /** Optional WOL proxy status probe for offline same-account computers. */
@@ -113,7 +113,9 @@ async function probeSsh(host: Awaited<ReturnType<MachineDirectoryDeps['listSsh']
   const { hostKeyAlias, ...publicHost } = host;
   const empty = { os: null, arch: null, status: null };
   try {
-    if (!await deps.isSshKeyKnown(publicHost.hostname, publicHost.port, hostKeyAlias)) return { ...publicHost, availability: 'unverified', ...empty };
+    if (!await deps.isSshKeyKnown(publicHost.hostname, publicHost.port, hostKeyAlias, publicHost.id)) {
+      return { ...publicHost, availability: 'unverified', ...empty };
+    }
     const parsed = parseSshStatus(await withTimeout(deps.readSsh(publicHost.id, { allowFirstTrust: false }), deps.probeTimeoutMs ?? SSH_PROBE_TIMEOUT_MS));
     return parsed
       ? { ...publicHost, availability: 'reachable', os: parsed.os, arch: parsed.arch, status: parsed.status }

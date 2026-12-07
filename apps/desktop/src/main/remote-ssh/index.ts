@@ -335,6 +335,7 @@ function getPool(): ConnectionPool {
   if (!pool) {
     pool = new ConnectionPool({
       logger: poolLogger,
+      enableSystemOpenSsh: process.platform === 'darwin',
       hostKeys: getSharedHostKeyStore(),
       formatHostKeyError,
       formatAgentUnavailableError,
@@ -388,7 +389,23 @@ export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
 }
 
 /** 这台主机的密钥是否已经被信任过。只读，不连接，也不会把新密钥记为可信。 */
-export async function isRemoteHostKeyKnown(hostname: string, port: number, hostKeyAlias?: string): Promise<boolean> {
+export async function isRemoteHostKeyKnown(
+  hostname: string,
+  port: number,
+  hostKeyAlias?: string,
+  id?: string,
+): Promise<boolean> {
+  if (id) {
+    const host = getPool().get(id);
+    if (
+      host
+      && host.config.hostname === hostname
+      && host.config.port === port
+      && host.config.hostKeyAlias === hostKeyAlias
+    ) {
+      return host.hasKnownHostKey();
+    }
+  }
   // From disk, as the connection will read it: a record removed since the last read must not count.
   const store = getSharedHostKeyStore();
   store.reload();
@@ -1817,6 +1834,7 @@ export function registerRemoteSshIpc(): void {
     createTunnelHost: (cfg) =>
       new RemoteHost(cfg, {
         logger: poolLogger,
+        enableSystemOpenSsh: process.platform === 'darwin',
         hostKeys: getSharedHostKeyStore(),
         formatHostKeyError,
         formatAgentUnavailableError,

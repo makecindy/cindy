@@ -2198,7 +2198,7 @@
       "viaAuth": "Diautentikasi lewat {{label}}",
       "managedAliasConflict": "Alias ini dideklarasikan di konfigurasi SSH milik Cindy dan di konfigurasi eksternal. Detail koneksi hanya-baca, dan host ini tidak bisa dihapus di sini.",
       "readOnlyFromSshConfig": "Detail koneksi berasal dari konfigurasi SSH",
-      "importedAgentHint": "Melakukan autentikasi lewat agen kunci SSH lokal (ssh-Agent). Koneksi ssh di terminal yang berhasil bukan berarti agen sudah siap.",
+      "importedAgentHint": "Di macOS, host SSH dengan GSSAPI aktif dapat melakukan autentikasi menggunakan OpenSSH sistem. Host lainnya menggunakan agen kunci SSH lokal (ssh-agent).",
       "agentError": {
         "environmentUnset": "Variabel lingkungan yang dirujuk IdentityAgent belum diatur untuk Cindy. Atur variabel itu untuk Cindy, atau perbaiki IdentityAgent di konfigurasi SSH.",
         "endpointEmpty": "Endpoint hasil resolusi IdentityAgent kosong. Perbaiki IdentityAgent di konfigurasi SSH.",

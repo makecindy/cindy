@@ -2201,7 +2201,7 @@
       "viaAuth": "über {{label}}",
       "managedAliasConflict": "Dieser SSH-Alias ist sowohl in der von Cindy verwalteten als auch in einer externen Konfiguration definiert. Die Verbindungsdetails sind schreibgeschützt. Dieser Eintrag kann hier nicht entfernt werden.",
       "readOnlyFromSshConfig": "Verbindungsdetails stammen aus der SSH-Konfiguration",
-      "importedAgentHint": "Authentifiziert über den lokalen SSH-Schlüsselagenten (ssh-agent). Eine erfolgreiche ssh-Verbindung im Terminal bedeutet nicht, dass der Agent bereit ist.",
+      "importedAgentHint": "Unter macOS können SSH-Hosts mit aktiviertem GSSAPI das OpenSSH des Systems zur Authentifizierung verwenden. Andere Hosts nutzen den lokalen SSH-Schlüsselagenten (ssh-agent).",
       "agentError": {
         "environmentUnset": "Die von IdentityAgent referenzierte Umgebungsvariable ist für Cindy nicht gesetzt. Setze sie oder korrigiere IdentityAgent in deiner SSH-Konfiguration.",
         "endpointEmpty": "IdentityAgent ergibt einen leeren Endpunkt. Korrigiere IdentityAgent in deiner SSH-Konfiguration.",

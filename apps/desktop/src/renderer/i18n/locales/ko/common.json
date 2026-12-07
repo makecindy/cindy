@@ -2163,7 +2163,7 @@
       "viaAuth": "{{label}}(으)로 인증",
       "managedAliasConflict": "이 SSH 별칭은 Cindy가 관리하는 설정과 외부 설정에 모두 정의되어 있습니다. 연결 정보는 읽기 전용이며 여기에서 이 호스트를 제거할 수 없습니다.",
       "readOnlyFromSshConfig": "연결 정보는 SSH 설정에서 가져옵니다",
-      "importedAgentHint": "이 컴퓨터의 SSH 키 에이전트(ssh-agent)를 통해 인증합니다. 터미널 ssh 연결에 성공해도 에이전트가 준비되었다는 뜻은 아닙니다.",
+      "importedAgentHint": "macOS에서 GSSAPI가 활성화된 SSH 호스트는 시스템 OpenSSH로 인증할 수 있습니다. 다른 호스트는 로컬 SSH 키 에이전트(ssh-agent)를 사용합니다.",
       "agentError": {
         "environmentUnset": "IdentityAgent가 참조하는 환경 변수가 Cindy에 설정되어 있지 않습니다. Cindy에 해당 변수를 설정하거나 SSH 설정의 IdentityAgent를 수정하세요.",
         "endpointEmpty": "IdentityAgent를 해석한 엔드포인트가 비어 있습니다. SSH 설정의 IdentityAgent를 수정하세요.",

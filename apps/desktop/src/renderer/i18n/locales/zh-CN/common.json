@@ -2163,7 +2163,7 @@
       "viaAuth": "通过 {{label}} 认证",
       "managedAliasConflict": "此 SSH 别名在 Cindy 管理的配置和外部配置中均有定义。连接信息为只读，无法在此移除该主机。",
       "readOnlyFromSshConfig": "连接信息来自 SSH 配置",
-      "importedAgentHint": "使用本机 SSH 密钥代理（ssh-agent）完成认证。终端 ssh 能连接，不代表代理已就绪。",
+      "importedAgentHint": "在 macOS 上，启用 GSSAPI 的 SSH 主机可使用系统 OpenSSH 认证。其他主机使用本机 SSH 密钥代理（ssh-agent）。",
       "agentError": {
         "environmentUnset": "IdentityAgent 引用的环境变量未在 Cindy 中设置。请为 Cindy 设置该变量，或修正 SSH 配置中的 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析后的端点为空。请修正 SSH 配置中的 IdentityAgent",

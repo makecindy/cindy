@@ -2249,7 +2249,7 @@
       "viaAuth": "vía {{label}}",
       "managedAliasConflict": "Este alias SSH está definido tanto en la configuración que gestiona Cindy como en una configuración externa. Los detalles de conexión son de solo lectura y no puedes quitar este host aquí.",
       "readOnlyFromSshConfig": "Los detalles de conexión provienen de la configuración SSH.",
-      "importedAgentHint": "Se autentica mediante el agente local de claves SSH (ssh-agent). Poder conectar con ssh desde la terminal no garantiza que el agente esté listo.",
+      "importedAgentHint": "En macOS, los hosts SSH con GSSAPI habilitado pueden autenticarse con el OpenSSH del sistema. Los demás hosts usan el agente local de claves SSH (ssh-agent).",
       "agentError": {
         "environmentUnset": "La variable de entorno indicada por IdentityAgent no está definida para Cindy. Defínela o corrige IdentityAgent en la configuración SSH.",
         "endpointEmpty": "IdentityAgent se resuelve como un destino vacío. Corrige IdentityAgent en la configuración SSH.",
