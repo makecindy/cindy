@@ -141,7 +141,12 @@ export function prepareSkillScanGrants(
   const aliasesByIdentity = new Map<string, Set<string>>();
   for (const record of records) {
     const aliases = aliasesByIdentity.get(record.physicalIdentity) ?? new Set<string>();
-    for (const alias of record.target?.aliases ?? []) aliases.add(alias);
+    // Pending entries were discovered for this Skill but were temporarily unreadable. Keep them
+    // in the cleanup snapshot so uninstall retries them instead of succeeding while the link stays
+    // behind; destructive callers verify the link again before removing it.
+    for (const alias of [...(record.target?.aliases ?? []), ...(record.target?.pendingAliases ?? [])]) {
+      aliases.add(alias);
+    }
     aliasesByIdentity.set(record.physicalIdentity, aliases);
   }
   for (const record of records) {

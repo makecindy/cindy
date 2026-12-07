@@ -4349,6 +4349,7 @@ interface ElectronAPI {
       installPath?: string;
       /** force 覆盖时跳过 Cindy 持久备份,直接 rmrf 旧目录(完整替换)。 */
       skipBackup?: boolean;
+      destinationGrantToken?: string;
     }) => Promise<
       | { success: true; name: string; version: string; absolutePath: string }
       | { success: false; errorCode: string; message: string }
@@ -4401,8 +4402,12 @@ interface ElectronAPI {
         }
       | { success: false; errorCode: string; message: string }
     >;
+    pickDestination: (name: string) => Promise<
+      | { success: true; canceled: true }
+      | { success: true; canceled?: false; installPath: string; destinationGrantToken?: string }
+    >;
     /** 使用 main 签发的文件授权导入；registry origin=imported。 */
-    importLocal: (params: { grantToken: string; installPath?: string; force?: boolean }) => Promise<
+    importLocal: (params: { grantToken: string; installPath?: string; destinationGrantToken?: string; force?: boolean }) => Promise<
       | {
           success: true;
           name: string;
@@ -6361,7 +6366,7 @@ interface ElectronAPI {
     listPluginEngines: () => Promise<import('../shared/pluginEngines').PluginEngineView[]>;
     /** Read the private account snapshot of one approved plugin engine. */
     /** `task`: a local task whose engine keeps accounts reads its own account's usage (2026-11-23). */
-    getPluginEngineUsage?: (key: string, task?: { sessionId: string }) => Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null>;
+    getPluginEngineUsage?: (key: string, task?: import('../shared/pluginEngines').PluginEngineUsageTask) => Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null>;
     /**
      * Asks engine plugins to republish their models, like the provider model refresh when the picker
      * opens (main applies a per-plugin cooldown). Results arrive through onPluginEnginesChanged.
@@ -7576,8 +7581,10 @@ interface ElectronAPI {
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
+      legacyMigrationPending?: boolean;
     }>;
     memoryGetSettingsState: () => Promise<{
+      legacyMigrationPending?: boolean;
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
@@ -7587,7 +7594,7 @@ interface ElectronAPI {
       defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
     }>;
     /** 启动期迁移旧版 renderer/native memory opt-out；null 表示 renderer marker 缺失。 */
-    memoryPreserveLegacyMakerDisabled: (legacyRendererValue: boolean | null) => Promise<{
+    memoryPreserveLegacyMakerDisabled: (legacyRendererValue: boolean | null, expectedOwnerId?: string) => Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;

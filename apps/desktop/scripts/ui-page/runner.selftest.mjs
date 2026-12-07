@@ -65,6 +65,18 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+// Runtime regression: missing Vite manifest variables must remain unset instead
+// of crashing pages which import the real Desktop endpoint adapter.
+test('loads the real endpoint adapter without manifest bootstrap configuration', async () => {
+  const endpoints = fileURLToPath(new URL('../../src/shared/endpoints.ts', import.meta.url));
+  const file = await entry('manifest-env', `
+import { ENDPOINT_MANIFEST_BASE_URL, ENDPOINT_MANIFEST_PEER_BASE_URL } from ${JSON.stringify(endpoints)};
+if (ENDPOINT_MANIFEST_BASE_URL !== '' || ENDPOINT_MANIFEST_PEER_BASE_URL !== '') throw new Error('Fixture endpoints must remain unset');
+mountPage({ render: () => <div>Endpoint adapter ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
 // GIF encoding now imports a Vite worker. Guard the real worker runtime, transfer
 // semantics and source tracking; replacing it with a synchronous stub would hide
 // precisely the scheduling boundary the recording tests need. Explicit E2E tier.

@@ -16,6 +16,7 @@ import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
 import { useWindowShown } from './useWindowVisible';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { isCopilotUsageProvider } from '../../shared/copilotUsage';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { isStepFunPlanProvider } from '../../shared/stepFunPlanUsage';
@@ -137,14 +138,15 @@ export function useProviderAccountUsage(
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
+  const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
   const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
   const windowShown = useWindowShown(minimax);
   const observing = active && (!minimax || windowShown);
-  const watchProviderChanges = minimax || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
+  const watchProviderChanges = copilot || minimax || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
-    (structuredQuota
+    (copilot || structuredQuota
       || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,

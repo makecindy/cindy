@@ -39,6 +39,7 @@ import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -1622,12 +1623,16 @@ describe('connect_account ordinary task entry', () => {
       status: 'challenge',
       userCode: '1234-ABCD',
     });
+    const releaseOwnerScope = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
     const imRes = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
       kind: 'plugin',
       id: 'cindy-github',
       reauthorize: true,
       organization: 'acme',
-    });
+    }).finally(releaseOwnerScope);
     expect(imRes).toMatchObject({
       ok: false,
       errorCode: 'GITHUB_SIGN_IN_REQUIRED',
@@ -1665,8 +1670,75 @@ describe('connect_account ordinary task entry', () => {
       appSessionBoundaryPendingMock.mockReturnValue(true);
       return { status: 'challenge', userCode: '1234-ABCD' };
     });
+    const releaseOwnerScope = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
     const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
       kind: 'plugin', id: 'cindy-github', reauthorize: true,
+    }).finally(releaseOwnerScope);
+    expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
+    expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);
+  });
+  // Rule: whoever enters the device code chooses this computer's gh account, so only the channel-verified
+  // user, in a private chat, may start it; the plugin's approval is not the sender's authority.
+  // Minimal failing input: interactive IM turn for cindy-github whose sender is not the user, is unproven,
+  // or is the user speaking where other members would see the code (unit).
+  it.each([
+    ['a group member in an IM chat', false, false, 'OWNER_INPUT_REQUIRED'],
+    ['a group member in a teammate chat', true, false, 'OWNER_INPUT_REQUIRED'],
+    ['an IM turn without a verified sender', false, null, 'OWNER_INPUT_REQUIRED'],
+    ['a teammate IM turn without a verified sender', true, null, 'OWNER_INPUT_REQUIRED'],
+    ['the user speaking in a group', false, true, 'PRIVATE_CHAT_REQUIRED'],
+  ] as const)('withholds the GitHub device code from %s', async (_who, ownerBuddy, requesterIsOwner, errorCode) => {
+    isAuthorizationSessionMock.mockResolvedValue(ownerBuddy);
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    githubSignIn.startDeviceFlow.mockClear();
+    githubSignIn.startDeviceFlow.mockResolvedValue({ status: 'challenge', userCode: '1234-ABCD' });
+    const release = requesterIsOwner === null ? () => {} : beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'g/chat', chatId: 'chat', chatKind: 'group', requesterIsOwner, companion: true },
+    });
+    try {
+      const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+        kind: 'plugin', id: 'cindy-github',
+      });
+      expect(result).toEqual({ ok: false, errorCode });
+      expect(githubSignIn.startDeviceFlow).not.toHaveBeenCalled();
+    } finally {
+      release();
+      githubSignIn.startDeviceFlow.mockImplementation(async () => ({ status: 'unavailable' }));
+    }
+  });
+  it('does not fall back to a GitHub device code when a Desktop task cannot show the sign-in dialog', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    githubSignIn.open.mockReturnValueOnce(false);
+    githubSignIn.startDeviceFlow.mockClear();
+    expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github' }))
+      .toMatchObject({ ok: false, errorCode: 'GITHUB_SIGN_IN_REQUIRED', signInOpened: false });
+    expect(githubSignIn.startDeviceFlow).not.toHaveBeenCalled();
+  });
+  it('drops the GitHub device code when the requesting chat turn ends before it is returned', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    const release = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
+    githubSignIn.startDeviceFlow.mockImplementationOnce(async () => {
+      release();
+      return { status: 'challenge', userCode: '1234-ABCD' };
+    });
+    const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin', id: 'cindy-github',
     });
     expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
     expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);

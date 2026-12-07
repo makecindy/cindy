@@ -78,6 +78,9 @@ async function observe(config: Config): Promise<Record<string, unknown>> {
       continue;
     }
     switch (name) {
+      case 'readNativeMemoryEnabled':
+        out[name] = (value as () => boolean | undefined)();
+        break;
       case 'resolveLocalEndpoint':
         out[name] = await (value as () => Promise<string>)();
         break;
@@ -103,7 +106,10 @@ async function observe(config: Config): Promise<Record<string, unknown>> {
 
 async function compare(kind: string, desktop: Config, host: Config): Promise<void> {
   const d = await observe(desktop);
-  const h = await observe(host);
+  const { readNativeMemoryEnabled, ...h } = await observe(host);
+  expect(readNativeMemoryEnabled, kind + '.readNativeMemoryEnabled').toBe(
+    Boolean(d.memoryEnabled && (kind === 'pi' || !d.makerMemoryEnabled)),
+  );
   expect(Object.keys(h).sort(), `${kind}: field set`).toEqual(Object.keys(d).sort());
   const differing = Object.keys(d).filter((key) => JSON.stringify(d[key]) !== JSON.stringify(h[key]));
   expect(differing.filter((key) => !ALLOWED_DIFFERENCES.has(key)), `${kind}: unexpected differences`).toEqual([]);
@@ -206,7 +212,9 @@ describe('Host runtime config parity with the desktop assembly', () => {
     await compare('pi', desktop.pi, host.pi);
     writeAgentResourceSetting('capToolchainThreads', true);
     writeMemorySetting('maker', false);
+    writeMemorySetting('codex', false);
     await compare('claude', desktop.claude, host.claude);
+    await compare('codex', desktop.codex, host.codex);
     await compare('pi', desktop.pi, host.pi);
   });
 

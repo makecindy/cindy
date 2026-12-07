@@ -20,6 +20,8 @@ export const modelGroupsSettings = defineSettings({
     descriptionKey: 'modelGroups.routesDescription',
     sectionKey: 'settings.tabs.modelGroups',
     keywordKeys: [
+      'modelGroups.kinds.byModel',
+      'modelGroups.kinds.byProvider',
       'modelGroups.strategy.expiring.title',
       'modelGroups.strategy.order.title',
       'modelGroups.strategy.rotate.title',
@@ -44,7 +46,7 @@ export const modelGroupsSettings = defineSettings({
       'modelGroups.settings.autoSwitch.title',
       'settings.providers.order.hint',
     ],
-    aliases: ['路由', '额度', '订阅', '多账号', '自动选模型', '优先级', '层级', '主力', '备用', '兜底', 'routing', 'quota', 'priority', 'tier', 'primary', 'backup', 'fallback', 'failover', 'load balance', 'thinking', 'weight', '权重', '星期', '自动换', '接替', '故障转移', 'auto switch'],
+    aliases: ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '合并的供应商', '路由', '额度', '订阅', '多账号', '自动选模型', '优先级', '层级', '主力', '备用', '兜底', 'routing', 'quota', 'priority', 'tier', 'primary', 'backup', 'fallback', 'failover', 'load balance', 'thinking', 'weight', '权重', '星期', '自动换', '接替', '故障转移', 'auto switch'],
   },
   /** 伙伴用哪个模型：这台电脑的默认、单独设置的伙伴、其他电脑上的伙伴(2026-11-26)。伙伴设置页的入口落到这里。 */
   buddies: {

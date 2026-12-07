@@ -16,7 +16,17 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import { ProviderAccountUsageModule } from '../components/settings/ProviderAccountUsageModule';
+
+it('does not show a Copilot quota card while disconnected or suspended', () => {
+  const provider = { id: 'copilot-test', source: 'user', connected: false, auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } } as ProviderView;
+  const view = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(view.container.textContent).toBe('');
+  view.rerender(<ProviderAccountUsageModule provider={{ ...provider, connected: true, suspended: true }} />);
+  expect(view.container.textContent).toBe('');
+});
 
 const {
   providersState,

@@ -153,7 +153,7 @@
     "subTabAll": "全部"
   },
   "modelGroups": {
-    "title": "模型组",
+    "title": "智能模型",
     "routing": "智能路由",
     "sourceCount_one": "{{count}} 个来源",
     "sourceCount_other": "{{count}} 个来源",
@@ -212,13 +212,13 @@
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
       "detached": "已解除智能路由托管，保留当前模型",
-      "autoTab": "自动",
+      "autoTab": "智能模型",
       "routeDefault": "路由默认",
       "followRoute": "跟随路由",
       "taskEffortHint": "仅当前任务",
       "draftEffortHint": "仅本次任务",
       "allRoutes": "全部",
-      "customRoutes": "自定义路由"
+      "customRoutes": "智能模型"
     },
     "anotherDevice": "另一台电脑",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 个来源）",

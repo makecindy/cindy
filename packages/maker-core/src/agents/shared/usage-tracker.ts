@@ -361,7 +361,14 @@ export class UsageTracker {
    * 窗口未知(0)时 no-op —— 与 setContextWindow / AutoCompactController.onUsageUpdate
    * 一致的"无估算"原则; 已 ≥ 窗口(上一轮真实值本就超了)时也不动, 保留真实读数。
    */
-  markContextOverflow(): void {
+  markContextOverflow(measured?: { promptTokens: number; contextWindow: number }): void {
+    if (measured) {
+      // Retain a smaller working window (e.g. Codex reserves headroom).
+      this.contextWindow = this.contextWindow > 0
+        ? Math.min(this.contextWindow, measured.contextWindow) : measured.contextWindow;
+      this.lastApi = { input: measured.promptTokens, cacheRead: 0, cacheCreate: 0 };
+      return;
+    }
     if (this.contextWindow <= 0) return;
     const current = this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate;
     if (current >= this.contextWindow) return;
