@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+const env = { ...process.env };
+delete env.NODE_TEST_CONTEXT;
+const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
+function fixture(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'host-regressions-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'src/loaders'), { recursive: true });
+  mkdirSync(join(cwd, 'node_modules/tsx'), { recursive: true });
+  writeFileSync(join(cwd, 'node_modules/tsx/package.json'), '{"exports":"./index.mjs"}');
+  writeFileSync(join(cwd, 'node_modules/tsx/index.mjs'), '');
+  for (const name of ['test-region', 'register-raw']) writeFileSync(join(cwd, `src/loaders/${name}.mjs`), '');
+  return cwd;
+}
+function selected(cwd: string, childEnv: NodeJS.ProcessEnv, ...args: string[]) {
+  const result = spawnSync(process.execPath, args, { cwd, env: childEnv, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return [...result.stdout.matchAll(/^# FILE (.+)$/gm)].map(match => match[1]);
+}
+
+// Runner tier. Record the real Node worker paths before loading tests, so a whole production subtree cannot vanish.
+test('Host shards cover each file in the real unsharded suite exactly once', t => {
+  const probe = join(fixture(t), 'inventory.cjs');
+  writeFileSync(probe, `
+    if (process.env.NODE_TEST_CONTEXT === 'child-v8') {
+      const { relative, sep } = require('node:path');
+      require('node:fs').writeSync(1, 'FILE ' + relative(process.cwd(), process.argv[1]).split(sep).join('/') + '\\n');
+      process.exit(0);
+    }
+  `);
+  const cwd = resolve(dirname(runner), '..');
+  const inventory = { ...env, NODE_OPTIONS: `--require="${probe}"` };
+  const full = selected(cwd, inventory, '--test', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
+  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, runner, '--test-shard', shard));
+  assert.ok(full.length);
+  assert.equal(new Set(shards).size, shards.length);
+  assert.deepEqual(shards.sort(), full);
+});
+
+// Runner tier. A controlled timing sheet gives a different result from equal weights, including untimed files.
+test('Host shards use measured weights and assign new files deterministically', t => {
+  const cwd = fixture(t);
+  const entry = join(cwd, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\nsrc/c.test.ts\t9000\n');
+  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts']) {
+    writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
+  }
+  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]] as const) {
+    const plan = () => selected(cwd, env, entry, '--test-shard', shard);
+    assert.deepEqual(plan(), files);
+    assert.deepEqual(plan(), files);
+  }
+});
+// Runner tier. PID signals catch a lost child signal or an orphaned runner.
+test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
+  skip: process.platform === 'win32', timeout: 10_000,
+}, async t => {
+  const cwd = fixture(t);
+  writeFileSync(join(cwd, 'src/held.test.mjs'), '');
+  const latch = join(cwd, 'signal-latch.cjs');
+  writeFileSync(latch, `
+    if (process.execArgv.includes('--test')) {
+      require('node:fs').writeSync(1, 'READY ' + process.pid + '\\n');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+      process.exit(23);
+    }
+  `);
+  const signalEnv = { ...env, NODE_OPTIONS: `--require="${latch}"` };
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    for (const destination of ['wrapper', 'runner']) {
+      const wrapper = spawn(process.execPath, [runner, '--test-shard', '1/1'], { cwd, env: signalEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+      const exited = once(wrapper, 'exit');
+      const output = createInterface({ input: wrapper.stdout });
+      t.after(() => { wrapper.kill(); output.close(); });
+      let runnerPid = 0;
+      for await (const line of output) {
+        if (!line.startsWith('READY ')) continue;
+        runnerPid = Number(line.slice('READY '.length));
+        break;
+      }
+      assert.ok(runnerPid > 0);
+      t.after(() => { try { process.kill(runnerPid, 'SIGKILL'); } catch { /* already gone */ } });
+      process.kill(destination === 'wrapper' ? wrapper.pid! : runnerPid, signal);
+      assert.deepEqual(await exited, [null, signal], destination);
+      assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
+    }
+  }
+});
+// Runner tier. Fire the production 12-minute timer with a synthetic clock.
+// A missing annotation or summary must fail even though the shard exits successfully.
+test('slow Host shards annotate CI without failing the test job', t => {
+  const cwd = fixture(t);
+  writeFileSync(join(cwd, 'src/fast.test.mjs'), '');
+  const summary = join(cwd, 'summary.md');
+  const clock = join(cwd, 'clock.mjs');
+  writeFileSync(clock, `
+    const now = performance.now.bind(performance);
+    const schedule = setTimeout;
+    globalThis.setTimeout = (fn, delay) => schedule(() => {
+      Object.defineProperty(performance, 'now', { value: () => now() + 721000 });
+      fn();
+    }, delay === 720000 ? 1 : delay);
+  `);
+  const run = spawnSync(process.execPath, ['--import', clock, runner, '--test-shard', '1/1'],
+    { cwd, encoding: 'utf8', env: { ...env, GITHUB_STEP_SUMMARY: summary } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /::warning::Host regressions shard 1\/1 has run for 72[1-9]s. Consider adding a shard/);
+  assert.match(readFileSync(summary, 'utf8'), /🟨 \*\*Host regressions shard 1\/1/);
+});
