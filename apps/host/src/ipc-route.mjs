@@ -8,6 +8,7 @@ import {
   checkHostIpcArgs,
   checkHostIpcValue,
   hostIpcAccessForArgs,
+  isOwnerLocationChooser,
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -88,6 +89,7 @@ export function createHostIpcRoute(deps) {
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
     if (!entry.audience.includes(audience)) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    if (isOwnerLocationChooser(channel) && !trustedNativeClient) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     if (unsupported.has(channel)) return reject(501, HOST_IPC_REJECTION.channelUnsupported, 'Channel is not served by this Host');
     if (headers[HOST_IPC_CONTRACT_HEADER] !== fingerprints.get(channel)) {
       return reject(409, HOST_IPC_REJECTION.contractMismatch, 'Channel contract differs on this Host');

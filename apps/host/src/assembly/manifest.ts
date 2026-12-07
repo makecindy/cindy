@@ -12,6 +12,7 @@ import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
@@ -20,8 +21,8 @@ import { remoteSshAssembly } from './remote-ssh.js';
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   companionCloudAssembly,
   gitGithubFamily, imBindingsAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
-  makerGoalAssembly, makerProviderAuthFamily, makerSubscriptionPoolFamily, pluginAuthorFamily, providerCatalogFamily,
-  providerCustomFamily, remoteSshAssembly,
+  makerGoalAssembly, makerProviderAuthFamily, makerSubscriptionPoolFamily, ownerLocationResetAssembly, pluginAuthorFamily,
+  providerCatalogFamily, providerCustomFamily, remoteSshAssembly,
 ];
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [

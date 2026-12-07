@@ -1,4 +1,5 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
@@ -28,6 +29,7 @@ export interface HostAssemblyContext {
   readonly imBindings: HostImBindingAssemblyPorts | undefined;
   readonly remoteSsh: RemoteSshDeps;
   readonly canPublishSkillhub: () => boolean;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly ownerId: () => string | null;
   readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
   readonly assertWritable: () => void;
@@ -50,6 +52,7 @@ export interface HostAssemblySources {
   readonly imBindings?: HostImBindingAssemblyPorts;
   readonly remoteSsh?: RemoteSshDeps;
   readonly canPublishSkillhub?: () => boolean;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly runtime: { readonly owner: string | null };
   readonly companionCloudReads?: () => CompanionCloudReadPort | undefined;
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
@@ -73,6 +76,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     imBindings: sources.imBindings,
     remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
     companionCloudReads: () => sources.companionCloudReads?.(),
     assertWritable: () => sources.assertWritable(),
