@@ -212,6 +212,79 @@ describe('代输入 secrets', () => {
     }
   });
 
+  it.each([false, true])('keeps a crowded form usable when an unrelated field scrolls into view (planned: %s)', async (planned) => {
+    const page = loginPage();
+    const read = page.driver.snapshot;
+    let scrolled = false;
+    page.driver.snapshot = async (...args) => {
+      const raw = await read(...args);
+      if ('error' in raw) return raw;
+      const fieldFrame = (y: number) => scrolled ? [10, 0, 100, 0] : [10, y, 100, 20];
+      raw.nodes = [
+        raw.nodes[0],
+        ...Array.from({ length: 45 }, (_, i) => node(`0.${i}`, 'AXLink', { title: `Navigation ${i}` })),
+        node('0.45', 'AXTextField', { title: 'Phone', frame: fieldFrame(120) }),
+        node('0.46', 'AXTextField', { title: 'Verification code', frame: fieldFrame(160) }),
+        node('0.47', 'AXButton', { title: 'Send code', frame: fieldFrame(200) }),
+        node('0.48', 'AXCheckBox', { title: 'Remember me', frame: fieldFrame(240) }),
+        node('0.49', 'AXButton', { title: 'Sign in', frame: fieldFrame(280) }),
+        node('0.50', 'AXTextField', { title: 'Newsletter', frame: scrolled ? [10, 400, 100, 20] : [10, 600, 100, 0] }),
+        node('0.51', 'AXButton', { title: 'Send', frame: scrolled ? [10, 430, 100, 20] : [10, 600, 100, 0] }),
+      ];
+      return raw;
+    };
+    const { session, latest } = start(page.driver, undefined, planned ? [
+      { label: 'Phone number', contentType: 'text', targets: [{ label: 'Phone' }] },
+      { label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Verification code' }] },
+    ] : undefined);
+    try {
+      await session.start();
+      const step = latest();
+      const fields = step.controls.filter(c => c.kind === 'text');
+      expect(fields.map(c => c.label)).toEqual(planned ? ['Phone number', 'Code'] : ['Phone', 'Verification code']);
+      scrolled = true;
+      await session.submit({
+        expectedRevision: step.revision,
+        values: { [fields[0].id]: '5550100', [fields[1].id]: '123456' },
+        action: { kind: 'submit' },
+      });
+      // The hidden newsletter was part of both AX reads; only the answering
+      // form receives input, and its original submit action is still selected.
+      expect(page.acts.map(a => [a.kind, a.ref])).toEqual([
+        ['text', '0.45'], ['text', '0.46'], ['press', '0.49'],
+      ]);
+      expect(latest().failure).toBeUndefined();
+    } finally {
+      session.cancel();
+      clearSecretPages();
+    }
+  });
+
+  it('confirms in a shown field when there is no submit button and all values are left unchanged', async () => {
+    const page = loginPage();
+    const read = page.driver.snapshot;
+    page.driver.snapshot = async (...args) => {
+      const raw = await read(...args);
+      if (!('error' in raw)) raw.nodes = [
+        raw.nodes[0],
+        node('0.0', 'AXSearchField', { title: 'Search' }),
+        node('0.1', 'AXTextField', { title: 'Email', hasValue: true }),
+        node('0.2', 'AXTextField', { title: 'Password', secure: true, hasValue: true }),
+      ];
+      return raw;
+    };
+    const { session, latest } = start(page.driver);
+    try {
+      await session.start();
+      expect(latest().controls.filter(c => c.kind === 'text').map(c => c.label)).toEqual(['Email', 'Password']);
+      await session.submit({ expectedRevision: latest().revision, values: {}, action: { kind: 'submit' } });
+      expect(page.acts.map(a => [a.kind, a.ref])).toEqual([['key', '0.1']]);
+    } finally {
+      session.cancel();
+      clearSecretPages();
+    }
+  });
+
   // Unit: static validation text can shift AX refs after the first fill. Keep
   // stable targets usable, but do not confuse a removed/replaced field with a shift.
   it.each(['dom', 'stale-dom', 'fingerprint', 'replaced', 'removed'])('handles a static-node insertion using %s identity', async (mode) => {

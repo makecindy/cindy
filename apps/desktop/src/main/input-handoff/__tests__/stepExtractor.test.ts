@@ -135,6 +135,28 @@ describe('extractStep', () => {
     }
   });
 
+  it('selects the final action after trailing form options, not an intermediate send-code action', () => {
+    const base = [
+      node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Phone' }),
+      node('0.2', 'AXTextField', { title: 'Verification code' }),
+      node('0.3', 'AXButton', { title: 'Send code' }),
+      node('0.4', 'AXCheckBox', { title: 'Remember me' }),
+      node('0.5', 'AXPopUpButton', { title: 'Region', options: ['China', 'US'], value: 'China' }),
+      node('0.6', 'AXButton', { title: 'Sign in' }),
+      node('0.7', 'AXCheckBox', { title: 'Newsletter preference', frame: [100, 900, 200, 0] }),
+      node('0.8', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+      node('0.9', 'AXButton', { title: 'Send', frame: [100, 900, 100, 0] }),
+    ];
+    const primary = (step: ReturnType<typeof extractStep>) =>
+      step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : []);
+    const step = extractStep(snapshot(base));
+    expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone', 'Verification code']);
+    expect(primary(step)).toEqual(['Sign in']);
+    // A step whose only action sends a code must still be able to advance.
+    expect(primary(extractStep(snapshot([base[0], base[1], base[3]])))).toEqual(['Send code']);
+  });
+
   it('never exposes a silently truncated form as a complete step', () => {
     const nodes = Array.from({ length: 41 }, (_, i) => node(String(i), 'AXTextField', { title: `Key ${i}` }));
     for (const input of [snapshot(nodes, { bundleId: 'x' }), snapshot(nodes.slice(0, 2), { bundleId: 'x', truncated: true })]) {

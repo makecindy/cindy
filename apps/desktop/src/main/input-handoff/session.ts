@@ -1735,8 +1735,11 @@ export class InputHandoffSession {
     const primary = step.controls.find((control) => control.kind === 'button' && control.primary);
     const button = primary && step.bindings.get(primary.id);
     if (button?.kind === 'press') return this.pressSettled(button);
-    const field = lastText ?? [...step.bindings.values()].find((b): b is ControlBinding & { kind: 'text' } => b.kind === 'text');
-    return !!field && this.act(field, 'key', 'return');
+    // The complete binding set also contains fields outside the card. Return
+    // must stay in a field the owner was actually asked to answer.
+    const firstShown = step.shown.find((control) => control.kind === 'text');
+    const field = lastText ?? (firstShown && step.bindings.get(firstShown.id));
+    return !!field && field.kind === 'text' && this.act(field, 'key', 'return');
   }
 
   /**

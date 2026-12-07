@@ -20,7 +20,7 @@ import { findDeviceCode } from './deviceCode.js';
  */
 
 export interface ExtractedStep {
-  /** Everything readable on the step; the Host keeps it to act and to detect changes. */
+  /** Bounded list of readable controls; the Host keeps it to act and to detect changes. */
   controls: ScreenControl[];
   /**
    * What the owner is asked for: the text fields to type into and any error
@@ -28,6 +28,7 @@ export interface ExtractedStep {
    * boxes, headings and links stay with the agent.
    */
   shown: InputHandoffControl[];
+  /** Includes every readable text field, even if the display cap leaves its control out. */
   bindings: Map<string, ControlBinding>;
   source: InputHandoffSource;
   /** Stable when the visible structure is unchanged; used for settle and change detection. */
@@ -458,14 +459,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     }
   }
 
-  // Exactly one primary action: the first labelled like a submit, after the last input the owner is asked for.
-  const lastField = controls.reduce((last, control, i) =>
-    isOwnerField(control) && !away.has(control.id) ? i : last, -1);
-  const lastInput = lastField >= 0 ? lastField : controls.reduce((last, control, i) =>
-    control.kind === 'choice' || control.kind === 'toggle' ? i : last, -1);
-  const primary = controls.findIndex(
-    (control, i) => control.kind === 'button' && !control.link && i > lastInput && PRIMARY_LABEL.test(control.label),
-  );
+  const primary = primaryActionIndex(controls, away);
   if (primary >= 0) (controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
 
   const source: InputHandoffSource = {
@@ -499,7 +493,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     });
   }
   const capped = capControls(controls, bindings, away);
-  const deviceCode = findDeviceCode(inScope, capped.some((control) => control.kind === 'text'));
+  const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
   return {
     controls: capped,
     shown: deviceCode ? [] : ownerControls(capped).filter((control) => !away.has(control.id)),
@@ -549,6 +543,38 @@ function controlIndexAfter(
   return controls.length;
 }
 
+function isSubmitAction(control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> {
+  return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
+}
+
+function isFormEndAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) && !/^(?:send\s+|发送.+)/i.test(control.label);
+}
+
+/**
+ * Select the action of the last form being answered, using its original
+ * order. Its final submit-like button bounds any trailing choices/toggles;
+ * intermediate actions before them (Send code) are not its submit button.
+ * A step offering only an intermediate action can still advance using it.
+ */
+function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
+  const lastField = controls.reduce((last, control, i) =>
+    isOwnerField(control) && !away.has(control.id) ? i : last, -1);
+  const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
+    i > lastField && isOwnerField(control));
+  const end = nextField < 0 ? controls.length : nextField;
+  if (lastField >= 0) {
+    const submit = controls.findIndex((control, i) =>
+      i > lastField && i < end && isFormEndAction(control));
+    if (submit >= 0) return submit;
+  }
+  // No final submit (or a choice-only step): retain its last non-text input
+  // before selecting an action, never using a button before that input.
+  const lastInput = controls.reduce((last, control, i) =>
+    i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
+  return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
+}
+
 /**
  * Keep the rest of a scrollable form, but not an unrelated offscreen form.
  * Links, toggles and intermediate buttons (such as Send code) do not end a
@@ -566,8 +592,7 @@ function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<strin
   };
   for (const control of controls) {
     if (isOwnerField(control)) run.push(control);
-    else if (control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label) &&
-      !/^(?:send\s+|发送.+)/i.test(control.label)) finish();
+    else if (isFormEndAction(control)) finish();
   }
   finish();
   return away;
@@ -595,7 +620,10 @@ function capControls(
       .slice(0, INPUT_HANDOFF_MAX_CONTROLS)
       .map((entry) => entry.control.id),
   );
-  for (const control of controls) if (!keep.has(control.id)) bindings.delete(control.id);
+  // The cap is a display/step-detection limit, not the page's identity.
+  // sameFields and hidden-field tracking compare every text binding, even
+  // when scrolling changes which fields the card would show.
+  for (const control of controls) if (!keep.has(control.id) && control.kind !== 'text') bindings.delete(control.id);
   return controls.filter((control) => keep.has(control.id));
 }
 
