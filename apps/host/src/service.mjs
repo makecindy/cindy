@@ -1,3 +1,4 @@
+import { routeHostTerminal } from './ipc-bindings/terminal.ts';
 import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
@@ -27,6 +28,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
     '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
   ]),
@@ -35,8 +37,10 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
+    '/api/terminal/list', '/api/terminal/read',
   ]),
   desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
+  trustedStop: Object.freeze(['/api/terminal/stop', '/api/terminal/dispose', '/api/terminal/shutdown']),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
   // Answering the running turn: its permission requests and questions, and its plugin prompts. An
@@ -155,7 +159,13 @@ export function createHostService(deps) {
 
     for (const action of ['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder']) {
       if (url.pathname === `/api/right-sidebar-tabs/${action}`)
-        return { status: 200, body: await deps.rightSidebarTabs[action](body) };
+        return { status: 200, body: action === 'close'
+          ? await deps.rightSidebarTabs[action](body, context)
+          : await deps.rightSidebarTabs[action](body) };
+    }
+    if (pathname.startsWith('/api/terminal/')) {
+      return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
+        held: Boolean(held), service: deps.windowTerminal });
     }
     if (url.pathname === '/api/task-tags/execute') {
         return { status: 200, body: await deps.executeTaskTags(body.request) };

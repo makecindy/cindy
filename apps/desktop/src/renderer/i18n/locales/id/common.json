@@ -12536,6 +12536,7 @@
       "restart": "Mulai ulang",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
+      "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
       "remoteUnavailableTitle": "Belum tersedia untuk sesi jarak jauh",
       "remoteUnavailableDescription": "Terminal saat ini hanya tersedia untuk sesi yang berjalan di perangkat ini."
     },

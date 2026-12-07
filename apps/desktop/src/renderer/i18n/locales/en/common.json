@@ -12551,6 +12551,7 @@
       "restart": "Restart",
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
+      "restoreFailed": "Couldn’t restore terminal output.",
       "remoteUnavailableTitle": "Unavailable for remote sessions",
       "remoteUnavailableDescription": "Terminal is currently available only for sessions running on this device."
     },

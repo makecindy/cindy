@@ -781,6 +781,7 @@ const fanOutRsbNativePopupEvent = createIpcFanOut(RSB_NATIVE_POPUP_EVENT_CHANNEL
 // 每个 tab 自己订阅,fanOut 内部去重 ipcRenderer.on 绑定。
 const fanOutTerminalData = createIpcFanOut('terminal:data');
 const fanOutTerminalExit = createIpcFanOut('terminal:exit');
+const fanOutTerminalRecover = createIpcFanOut('terminal:recover');
 // RSB web-browser plugin:guest webview 内 Cmd/Ctrl+L 路由。main 端
 // webview-security before-input-event 拦截 → 通知 host renderer 让 active 的
 // BrowserTabBody 调 chrome.focusUrlBar()。
@@ -1601,12 +1602,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('terminal:resize', id, cols, rows),
     dispose: (id: string) => ipcRenderer.invoke('terminal:dispose', id),
     restart: (id: string) => ipcRenderer.invoke('terminal:restart', id),
+    read: (id: string, cursor?: number, generation?: string, reattach?: boolean) => ipcRenderer.invoke('terminal:read', id, cursor, generation, reattach),
     listAvailableShells: () => ipcRenderer.invoke('terminal:list-available-shells'),
     getDefaultShellPref: () => ipcRenderer.invoke('terminal:get-default-shell-pref'),
     setDefaultShellPref: (value: string) =>
       ipcRenderer.invoke('terminal:set-default-shell-pref', value),
     onData: (cb: IpcCallback) => fanOutTerminalData(cb),
     onExit: (cb: IpcCallback) => fanOutTerminalExit(cb),
+    onRecover: (cb: IpcCallback) => fanOutTerminalRecover(cb),
   },
 
   // 应用级快捷键 (shared/appShortcuts registry 的用户 override 通道)。

@@ -12489,6 +12489,7 @@
       "restart": "復啟",
       "shellNotFound": "未得可用之 shell：{{detail}}",
       "spawnFailed": "終端不能啟：{{detail}}",
+      "restoreFailed": "終端所出未能復。",
       "remoteUnavailableTitle": "遠端差事暫不可用",
       "remoteUnavailableDescription": "終端今僅適於此裝置上所行之本機差事。"
     },
