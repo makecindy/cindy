@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceLinkError } from "@cindy/device-link";
+import { createLowPriorityReadGate } from "@/device-link/lowPriorityReadGate";
 
 const link = vi.hoisted(() => ({
   status: "online",
@@ -69,6 +70,58 @@ describe("useTaskLiveScreens", () => {
     appState.reset();
     resetTaskLiveScreenSupportForTests();
   });
+
+  it.each(["unmount", "background"] as const)(
+    "does not send a screen poll queued before %s",
+    async (exit) => {
+      (
+        globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = true;
+      const gate = createLowPriorityReadGate(1);
+      let releaseSlot = () => {};
+      const occupied = new Promise<void>((resolve) => {
+        releaseSlot = resolve;
+      });
+      void gate.run(null, () => occupied);
+      const sentScreens = vi.fn(() => ({ screens: [screen] }));
+      link.invoke.mockImplementation(
+        async (_device, _channel, [request], options) => {
+          if (request.op === "capabilities") {
+            expect(options).toMatchObject({ background: true });
+            return { version: 1, enabled: true, liveScreens: true };
+          }
+          return gate.run(null, async () => {
+            options?.preSend?.();
+            return sentScreens();
+          });
+        },
+      );
+      const Probe = () => {
+        useTaskLiveScreens("computer", "task-1", true);
+        return null;
+      };
+      const root = createRoot(document.createElement("div"));
+      await act(async () => root.render(createElement(Probe)));
+      expect(link.invoke.mock.calls.map((call) => call[2][0].op)).toEqual([
+        "capabilities",
+        "screens",
+      ]);
+      expect(sentScreens).not.toHaveBeenCalled();
+
+      act(() => {
+        if (exit === "unmount") root.unmount();
+        else appState.emit("background");
+      });
+      await act(async () => releaseSlot());
+      expect(sentScreens).not.toHaveBeenCalled();
+
+      if (exit === "background") {
+        await act(async () => appState.emit("active"));
+        expect(sentScreens).toHaveBeenCalledTimes(1);
+        act(() => root.unmount());
+      }
+    },
+  );
 
   it("stops offering simulators once the computer goes offline", async () => {
     (

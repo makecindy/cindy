@@ -109,6 +109,11 @@ export function useTaskLiveScreens(
     let consecutiveFailures = 0;
     const isAppActive = () => (AppState?.currentState ?? "active") === "active";
     let appActive = isAppActive();
+    const preSend = () => {
+      if (cancelled || !appActive || !isAppActive()) {
+        throw new Error("Task live-screen poll is no longer active");
+      }
+    };
     const clearTimer = () => {
       if (timer !== undefined) {
         clearTimeout(timer);
@@ -147,6 +152,7 @@ export function useTaskLiveScreens(
             deviceId,
             REMOTE_DESKTOP_CHANNEL,
             [{ op: "capabilities" }],
+            { background: true, preSend },
           );
           if (cancelled) return;
           if (!(caps?.version === 1 && caps.enabled && caps.liveScreens === true)) {
@@ -162,9 +168,12 @@ export function useTaskLiveScreens(
           liveScreenSupport.set(deviceId, known);
           if (!appActive) return;
         }
-        const result = await invoke<unknown>(deviceId, REMOTE_DESKTOP_CHANNEL, [
-          { op: "screens" },
-        ]);
+        const result = await invoke<unknown>(
+          deviceId,
+          REMOTE_DESKTOP_CHANNEL,
+          [{ op: "screens" }],
+          { preSend },
+        );
         if (cancelled) return;
         const screens = taskLiveScreens(result, sessionId);
         consecutiveFailures = 0;
@@ -175,7 +184,7 @@ export function useTaskLiveScreens(
             ? LIVE_SCREEN_ACTIVE_REFRESH_MS
             : LIVE_SCREEN_IDLE_REFRESH_MS;
       } catch (error) {
-        if (!cancelled) {
+        if (!cancelled && appActive && isAppActive()) {
           // Retain the remembered capability across transient timeout/offline/backpressure
           // failures so weak links do not re-send serial capabilities + screens RPCs.
           // Only permanent/capability refusals evict the shared entry, and a closed page

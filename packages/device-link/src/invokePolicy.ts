@@ -76,10 +76,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
     const op = (request as { op?: unknown }).op;
-    // Live-screen discovery and capability probes run in the background on task pages and
-    // device pickers; active viewer operations (start, offer, ice, input, heartbeat, stop,
-    // credential, etc.) stay foreground, and an explicit viewer open can pass background: false.
-    return op === 'screens' || op === 'capabilities';
+    return op === 'screens';
   }
   if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) return false;
   const request = args?.[0];

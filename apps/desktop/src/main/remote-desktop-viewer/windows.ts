@@ -73,18 +73,12 @@ async function requestRemote<T>(device: string, request: unknown, check: () => v
   const startedAt = Date.now();
   const startedMonotonic = performance.now();
   try {
-    const isCapabilities =
-      !!request &&
-      typeof request === 'object' &&
-      !Array.isArray(request) &&
-      (request as { op?: unknown }).op === 'capabilities';
     const result = await remoteInvoke(device, REMOTE_DESKTOP_CHANNEL, [request], {
       preSend: () => {
         check();
         if (!getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending())
           throw new Error('DESKTOP_STOPPED');
       },
-      ...(isCapabilities ? { background: false } : {}),
     });
     if (!result.ok)
       throw new Error(result.error.code === 'IPC_ERROR' ? result.error.message : result.error.code);
