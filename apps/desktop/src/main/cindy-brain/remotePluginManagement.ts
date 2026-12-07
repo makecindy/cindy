@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isSharedTaskPeer, isProviderSharePeer, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
 import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot, type PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import {
+  GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS,
   GHOST_PIPE_CALL_MAX_TOTAL_MS,
   isGhostInstallApprovalToken,
   ghostInstallApprovalToken,
@@ -37,6 +38,7 @@ import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegist
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
 import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
+import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 
 interface Operation {
   peer: string;
@@ -441,26 +443,55 @@ export class RemotePluginManagement {
         const { value, items } = attributed;
         return result(!value ? value : Array.isArray(value) ? items : { ...value, items });
       }
-      const attributed = await this.readAttributed(peer, current,
+      const readSnapshot = () => this.readAttributed(peer, current,
         () => Promise.all([marketService?.snapshot(read === undefined) ?? unavailableMarket, this.deps.projects?.list()]),
         ([snapshot]) => snapshot.items, true);
+      let attributed = await readSnapshot();
       if (!attributed) return unavailable();
-      const { value: [snapshot, projects] } = attributed;
-      // 归属复核读过整份列表就用那一份（同一响应内一致）；没有市场归属时（如 Node Host 无市场）按 listForRead 读。
-      const ghosts = attributed.ghosts ?? await this.listForRead();
+      // Without market attribution (e.g. Node Host), use the normal installed list read.
+      let ghosts = attributed.ghosts ?? await this.listForRead();
       if (!current()) return unavailable();
+      const oversizedIcons = new Set(ghosts.flatMap(({ iconDataUrl }) =>
+        iconDataUrl && iconDataUrl.length > GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS ? [iconDataUrl] : []));
+      const compactedIcons = new Map<string, string | undefined>();
+      if (oversizedIcons.size) {
+        await Promise.all([...oversizedIcons].map(async (icon) => {
+          compactedIcons.set(icon, await compactIconDataUrlForRemote(icon));
+        }));
+        if (!current()) return unavailable();
+        // Compression can outlive an uninstall or replacement. Refresh the paired
+        // market attribution and live instances once, then project synchronously.
+        // Match by icon bytes, never by instance key; a newly seen icon uses its
+        // original URL until the next read instead of reopening the race.
+        attributed = await readSnapshot();
+        if (!attributed) return unavailable();
+        ghosts = attributed.ghosts ?? await this.listForRead();
+        if (!current()) return unavailable();
+      }
+      const { value: [snapshot, projects] } = attributed;
       const market = { ...snapshot, items: attributed.items };
       const browsed = this.browsedProjects.get(peer)?.project;
       const scopeProjects = browsed && projects
         ? [browsed, ...projects.filter((project) => project.id !== browsed.id)]
         : projects;
+      const projectedGhosts = ghosts.map((ghost) => {
+        const iconDataUrl = ghost.iconDataUrl
+          ? compactedIcons.get(ghost.iconDataUrl) ?? ghost.iconDataUrl
+          : undefined;
+        const projected = projectManagedGhost(
+          iconDataUrl === ghost.iconDataUrl ? ghost : { ...ghost, iconDataUrl },
+          this.deps.exposeLocation,
+        );
+        return {
+          ...projected,
+          ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
+          ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
+        };
+      });
       return result({
         version: 1,
         // 与上面归属复核时是同一份实例列表（契约 V2.10：带 'self' 的条目与这里的对应实例出自同一次安装）。
-        ghosts: ghosts.map(ghost => ({ ...projectManagedGhost(ghost, this.deps.exposeLocation),
-          ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
-          ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
-        })),
+        ghosts: projectedGhosts,
         ...(this.deps.ui ? { uiCapabilityApproval: true } : {}),
         market,
         ...(this.deps.preferences ? { hostPreferences: true } : {}),

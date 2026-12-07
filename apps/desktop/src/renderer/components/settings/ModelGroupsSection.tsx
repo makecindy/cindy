@@ -44,6 +44,7 @@ import { cn } from '@/lib/utils';
 import {
   expandMergedSources,
   DEFAULT_MODEL_GROUP_EFFORT,
+  DEFAULT_MODEL_GROUP_TIER,
   isMergedRouteSource,
   MODEL_GROUP_EFFORTS,
   MODEL_GROUP_LIMITS,
@@ -51,7 +52,6 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
   modelGroupRouteEffort,
-  modelGroupSourceKey,
   modelGroupUniformEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
@@ -63,7 +63,6 @@ import {
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
-import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
@@ -593,7 +592,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     const candidateLabel = (candidate: ModelGroupCandidate) => {
       const names = namesOf(candidate);
       const merged = mergedOf(candidate);
-      if (merged) return [merged.modelName, merged.name, t('modelGroups.kinds.byProvider')].join(' · ');
+      if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
       return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
     };
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
@@ -647,7 +646,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                 ...selected,
                 ...(item.off ? { off: item.off } : {}),
                 ...(item.weight !== undefined ? { weight: item.weight } : {}),
-                // 只在同一来源（同合并供应商或同单供应商/位置/账号）内换模型时沿用自定义档位；切换其他来源时重新按默认档归类。
+                // 只在同一来源（同合并供应商或同单供应商/位置/账号）内换模型时沿用自定义档位；换成新的来源时默认主力。
                 ...(item.tier && sameTierOwner ? { tier: item.tier } : {}),
                 // 换模型或切换合并供应商时保留这个来源行已配的推理强度；目标模型不支持时选路自动就近钳位。
                 ...(item.effort ? { effort: item.effort } : {}),
@@ -748,7 +747,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                 />
                 <SettingsRow
                   title={t('modelGroups.settings.pick')}
-                  hint={t(`modelGroups.strategy.${route.strategy}.hint`)}
+                  hint={t(route.strategy === 'expiring' ? 'modelGroups.settings.tierHint' : `modelGroups.strategy.${route.strategy}.hint`)}
                   wrap
                   trailing={
                     <Select
@@ -803,7 +802,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'
-                  ? t('modelGroups.settings.tierHint')
+                  ? t('modelGroups.settings.sourceTierHint')
                   : undefined}
             >
               <SettingsCard>
@@ -826,18 +825,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                   const displayNames = displayMember === candidate ? names : namesOf(displayMember);
                   const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
                   const covered = coveredBy(candidate);
-                  const defaultTier = (() => {
-                    if (merged) return undefined;
-                    const option = sourceOptions.find((item) => item.key === modelGroupSourceKey(candidate))
-                      ?? (candidate.accountId ? sourceOptions.find((item) => item.key === modelGroupSourceKey({ providerId: candidate.providerId })) : undefined);
-                    return defaultModelGroupSourceTier({
-                      agentKind: candidate.agentKind,
-                      providerId: candidate.providerId,
-                      agentDeviceId: candidate.agentDeviceId,
-                      provider: names.provider ?? option?.provider,
-                      accountPayAsYouGo: option?.accountPayAsYouGo,
-                    });
-                  })();
+                  const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
@@ -886,7 +874,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                               marker={{ 'data-model-group-merged-link': merged.owner.id }}
                               onOpen={() => setView({ kind: 'source', id: merged.owner!.id })} />
                           ) : merged.name}
-                          {` · ${t('modelGroups.kinds.byProvider')}`}
+                          {` · ${t('modelGroups.settings.routeTypeProvider')}`}
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
@@ -897,16 +885,11 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                             <span className="flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
                           )}
                           {route.strategy === 'expiring' && (
-                            <span className="flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier ?? 'follow'}>
+                            <span className="flex items-center" data-model-group-candidate-tier={tier}>
                               <TierSelect
-                                value={candidate.tier}
-                                defaultTier={defaultTier}
+                                value={tier}
                                 label={t('modelGroups.settings.tierAria', { name: label })}
-                                onChange={(tier) => void patchCandidate(key, (item) => {
-                                  const { tier: _tier, ...rest } = item;
-                                  void _tier;
-                                  return tier ? { ...rest, tier } : rest;
-                                })}
+                                onChange={(next) => void patchCandidate(key, (item) => ({ ...item, tier: next }))}
                               />
                             </span>
                           )}

@@ -49,6 +49,8 @@ vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) =
 
 import type { TFunction } from 'i18next';
 import { accountRemainingPercent } from '@cindy/maker-shared/mixed-balance';
+import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
+import { capacityGroupPoolKey } from '@cindy/maker-shared/subscription-capacity';
 
 import type { ModelGroupRoute, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
@@ -57,6 +59,7 @@ import {
   buildRelationGraph,
   relatedGraph,
   routeBalanceKey,
+  routeBalanceSignature,
   useRelationGraphData,
   useSelectionBalance,
   type CandidateNames,
@@ -85,15 +88,17 @@ it('loads the single local subscription used by the overview', () => {
 });
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
 
-// #14738, unit: the settings graph used to count one login twice when
-// a local source and a remote pool overlapped. The newest reading can be on either device.
+// #14738 + 2026-12-06 flat capacity-weighted aggregation & 5h-exhausted-only rule:
+// deduplicates overlapping verified logins across devices; healthy 5h (>0%) always stays on weekly
+// capacity (`one` has 7d=90% alongside 5h=80%, so 2 distinct accounts -> 65%, 3 -> 50%, and lone
+// active `one` in `disabled source` -> 90%).
 it.each([
-  { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 60 },
-  { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 60 },
-  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 55 },
-  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 55 },
-  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 55 },
-  { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 80 },
+  { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 65 },
+  { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 65 },
+  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 50 },
+  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 50 },
+  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 50 },
+  { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 90 },
 ])('aggregates OpenAI windows for $label', ({ remoteNewer, remoteKey, duration, off, expected }) => {
   const reset = nowSec() + HOUR;
   const slot = (id: string, accountKey: string | undefined, left: number, updatedAt: number, windowMinutes = 300): SubscriptionAccountView => ({
@@ -127,6 +132,57 @@ const account = (id: string, weekUsed: number, weekResetIn: number, extra: Parti
   } },
   ...extra,
 } as unknown as SubscriptionAccountView);
+
+it.each(['Ultra', 'Max'])('weights the canonical Max 20x tier instead of the %s display name', (planDisplayName) => {
+  const providerId = 'anthropic';
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [{ agentKind: 'cc', providerId, model: 'opus' }] }],
+    providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts: [
+      account('max', 100, 48 * HOUR, { planTier: 'max_20x', planDisplayName }),
+      account('pro', 0, 48 * HOUR, { plan: 'Pro' }),
+    ] }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Anthropic',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'Opus', sourceName: 'Anthropic', sourceLabel: 'Anthropic', known: true, connected: true }), t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(5);
+});
+
+it.each([false, true])('counts each independent quota group of a verified plugin login once (reversed: %s)', (reversed) => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const now = Date.now();
+  const windows = [
+    { label: 'Claude · weekly', models: ['claude-opus-5-5', 'claude-sonnet-5'], remainingPercent: 100 },
+    { label: 'Gemini · weekly', models: ['gemini-4-neon'], remainingPercent: 0 },
+  ];
+  const candidates = windows.flatMap((window) => window.models.map((model) => ({ agentKind: 'acp' as const, providerId, model })));
+  const subscription = account('agy', 0, 48 * HOUR, {
+    accountKey: 'verified-plugin',
+    usage: { plugin: { updatedAt: now, windows: windows.map((window) => ({
+      ...window, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000,
+    })) } },
+    capacity: ([['Claude', 100], ['Gemini', 900]] as const).map(([group, usd]) => ({
+      poolKey: capacityGroupPoolKey(group), windowMinutes: 10_080, status: 'ready',
+      fullUsd: usd, fullTokens: null, remainingUsd: null, remainingTokens: null,
+      remainingPercent: null, currentWindowUsd: 0, currentWindowTokens: 0,
+      cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 20, requiredDeltaPercent: 10, updatedAtMs: now,
+    })),
+  });
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: reversed ? candidates.reverse() : candidates }],
+    providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts: [subscription] }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Antigravity',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Antigravity', sourceLabel: 'Antigravity', known: true, connected: true }), t, locale: 'en',
+  });
+  const route = graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'));
+  expect(route?.left).toBe(10);
+  expect(route?.poolSummary?.measuredMemberCount).toBe(2);
+});
 
 it('flags only quota that is about to reset unused: long windows within a day, never the 5-hour window', () => {
   const now = Date.now();
@@ -165,6 +221,16 @@ it('gives a route the average of the accounts it uses and lists the ones about t
     sources: [{ providerId: 'anthropic' }] }, children: [route] }] };
   const source = buildRelationGraph({ ...merged, availability: { candidate: () => null, source: () => null } })
     .groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic')!;
+  const billingCell = (agents: Array<'pi' | 'cc'>) => buildRelationGraph({
+    ...merged, pools: new Map(), payAsYouGo: (_id, agent) => agent === 'pi',
+    providerRoutes: merged.providerRoutes.map(item => ({
+      ...item, children: [{ ...route, candidates: agents.map(agentKind => ({ ...route.candidates[0]!, agentKind })) }],
+    })),
+  }).groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic');
+  expect(billingCell(['pi'])?.payg).toBe(true);
+  expect(billingCell(['pi', 'cc'])?.payg).toBe(false);
+  expect(billingCell(['cc', 'pi'])?.payg).toBe(false);
+
   expect(source.left).toBe(65);
   expect(source.usageCard?.details).toContainEqual(expect.stringContaining('modelGroups.overview.balance.off'));
 
@@ -177,6 +243,16 @@ it('gives a route the average of the accounts it uses and lists the ones about t
   expect(node.usageCard?.notices ?? []).toEqual([]);
   // 两个以上来源时卡片写「剩余 N%」，不写「平均」。
   expect(node.usageCard?.identity ?? '').not.toContain('average');
+
+  // 审查 2026-12-05：账号格自己的那份配额此前按显示名拼 id，同名账号对不上「尽情用」的占比；
+  // 指纹此前只看第一波恢复，成员占比变了卡片不重画。
+  const own = buildRelationGraph(input([route])).accounts.filter((cell) => cell.poolMembers?.length === 1);
+  expect(own.length).toBeGreaterThan(0);
+  for (const cell of own) expect(cell.poolMembers![0]!.id).toBe(cell.id);
+  const weighted = computeWeightedQuotaPool(own.map((cell) => cell.poolMembers![0]!), Date.now())!;
+  const balance = { name: 'Main', left: node.left ?? null, usageCard: node.usageCard ?? null, resetSoon: node.resetSoon ?? [], pool: weighted };
+  const moved = { ...weighted, members: weighted.members.map((member, index) => (index === 0 ? { ...member, sharePercent: member.sharePercent + 1 } : member)) };
+  expect(routeBalanceSignature({ ...balance, pool: moved })).not.toBe(routeBalanceSignature(balance));
 
   // 这个来源在路由里关掉了：路由不用它，不为它的账号提醒，也不拿它算平均。
   const off = routeNode([{ ...route, candidates: [{ ...route.candidates[0]!, off: true }] }]);
@@ -237,6 +313,58 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   expect(accountRemainingPercent(codexUsage, now, { id: 'chatgpt/gpt-5.3-codex-spark' })).toBe(15);
   expect(accountRemainingPercent(codexUsage, now, { id: 'gpt-5.4' })).toBe(70);
 
+  // 2026-12-06 规则：5h > 0% 时直接返回周限，仅当 5h === 0% 真正限流且周限 > 0% 时返回 0%。
+  const claudeHealthyTight = { claude: {
+    fiveHour: { utilization: 95, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: 2, resetsAt: nowSec() + 6 * 24 * HOUR },
+  } };
+  const claudeBlocked = { claude: {
+    fiveHour: { utilization: 100, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: 2, resetsAt: nowSec() + 6 * 24 * HOUR },
+  } };
+  expect(accountRemainingPercent(claudeHealthyTight, now)).toBe(98);
+  expect(accountRemainingPercent(claudeBlocked, now)).toBe(0);
+  const pluginHealthyAndBlocked = (shortRemaining: number) => ({
+    plugin: {
+      windows: [
+        { label: 'Gemini Models · weekly', models: ['gemini-4-neon'], windowMinutes: 10080, remainingPercent: 98, resetsAt: now + 6 * 24 * 3600_000 },
+        { label: '5h', windowMinutes: 300, remainingPercent: shortRemaining, resetsAt: now + 3 * 3600_000 },
+      ],
+    },
+  });
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(93), now)).toBe(98);
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(0.4), now)).toBe(98);
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(0), now)).toBe(0);
+
+  // 分享账号同样遵循 5h>0% 显示周限、仅 5h=0% 限流才降到 0%。
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 40, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(95);
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 0.4, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(95);
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 0, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(0);
+
   // 分享账号：scoped 窗口只对匹配的模型生效。
   const sharedAccount = {
     state: 'ready' as const,
@@ -250,6 +378,18 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   };
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
+});
+
+it.each([false, true])('keeps short-only shared plugin quota separate from other cycles (reversed: %s)', (reversed) => {
+  const now = Date.now();
+  const windows = [
+    { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080 },
+    { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 2, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+    { kind: 'session' as const, label: 'Claude Models · 1h', remainingPercent: 10, resetsAt: now + HOUR * 1000, windowMinutes: 60 },
+  ];
+  const account = { state: 'ready' as const, updatedAt: now, balance: null, windows: reversed ? [...windows].reverse() : windows };
+  expect(shareAccountLeftPercent(account, now)).toBe(10);
+  expect(shareAccountLeftPercent(account, now, { id: 'gemini-4-neon' })).toBe(80);
 });
 
 it('useSelectionBalance scopes expanded merged routes strictly to that model and its serving members', () => {
@@ -375,7 +515,8 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     ['b@anthropic.test', 20],
   ]);
 
-  // 2) Opus 4.7：Anthropic(两个账号按 Opus 算为 80% 与 70% → 75%，不被 Fable=0% 拉低) 与 Antigravity(Claude 组 42%，不被 Gemini=10% 拉低)，平均 59%。
+  // 2) Opus 4.7：Anthropic 2 个账号(80%、70%) + Antigravity 1 个账号(Claude 组 42%，不被 Gemini=10% 拉低)，
+  // 扁平去重后按 3 个等权账号汇总：(80 + 70 + 42) / 3 = 64%。
   const opus = renderHook(() => useSelectionBalance(config, {
     routeId: 'src:opus',
     providerId: 'anthropic',
@@ -383,7 +524,7 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     modelName: 'Opus 4.7',
   }));
   expect(opus.result.current?.name).toBe('Opus 4.7 · Anthropic');
-  expect(opus.result.current?.left).toBe(59);
+  expect(opus.result.current?.left).toBe(64);
   expect(opus.result.current?.usageCard?.windows.map((w) => [w.title, Math.round(100 - w.window.utilization)])).toEqual([
     ['Anthropic', 75],
     ['Antigravity', 42],
@@ -401,7 +542,7 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
   const customOpusBalance = renderHook(() => useSelectionBalance(
     { ...config, routes: [...config.routes, customOpus] }, { routeId: customOpus.id, providerId: 'anthropic' },
   ));
-  expect(customOpusBalance.result.current?.left).toBe(59);
+  expect(customOpusBalance.result.current?.left).toBe(64);
   expect(customOpusBalance.result.current?.usageCard?.expiring ?? []).toEqual([]);
 
   // 4) 未绑路由的多账号本机供应商：选 Opus 4.7 时按 Opus 窗口算(75%)，选 Fable 5.2 时按 Fable 窗口算(10%)。
@@ -510,7 +651,7 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
     connected: true,
   })) as unknown as CandidateNames;
 
-  const graph = buildRelationGraph({
+  const input: RelationGraphInput = {
     userRoutes: [route],
     providerRoutes: [],
     standalone: [
@@ -545,7 +686,8 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
     namesOf,
     t,
     locale: 'en',
-  });
+  };
+  const graph = buildRelationGraph(input);
 
   // 1) 自定义路由里的共享插件引擎：按 Claude 模型组算两个不记名账号（80% 与 40%，平均 60%，不被 Gemini 拉低）。
   const allRoutes = graph.groups.flatMap((g) => g.routes);
@@ -560,6 +702,28 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
   const standaloneSingle = allRoutes.find((n) => n.id === `route:standalone\u0000${shareSingleId}\u0000${pluginProviderId}`)!;
   expect(standaloneSingle).toBeTruthy();
   expect(standaloneSingle.left).toBe(64);
+  const scoped = buildRelationGraph({ ...input, userRoutes: [], scopedModel: { id: 'claude-opus-4-7-thinking' } });
+  const scopedMulti = scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id);
+  expect(scopedMulti?.left).toBe(60);
+  const sharedWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: now + 2 * HOUR * 1000, windowMinutes: 10_080 };
+  const local = account('local', 20, 48 * HOUR, { usage: { plugin: { updatedAt: now, windows: [
+    { label: sharedWindow.label, remainingPercent: 80, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000 },
+    { label: 'Claude and GPT models · 5h', remainingPercent: 25, windowMinutes: 300, resetsAt: now + HOUR * 1000 },
+  ] } } });
+  const mixedRoute = buildRelationGraph({
+    ...input, standalone: [], userRoutes: [{ ...route, candidates: [
+      { ...route.candidates[0]!, agentDeviceId: shareSingleId },
+      { ...route.candidates[0]!, agentDeviceId: undefined },
+    ] }],
+    pools: new Map([[pluginProviderId, { providerId: pluginProviderId, configured: true, strategy: 'expiring', accounts: [local] }]]),
+    shareQuota: new Map([[shareSingleBareId, { ...sharedSingleQuota, accounts: [{ ...sharedSingleQuota.accounts[0]!, windows: [
+      sharedWindow,
+      { ...sharedWindow, kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 25, windowMinutes: 300 },
+      { ...sharedWindow, label: 'Gemini Models · weekly', remainingPercent: 0 },
+    ] }] }]]),
+  }).groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey(route.id));
+  expect(mixedRoute?.left).toBe(80);
+  expect(mixedRoute?.poolSummary?.recovery.nextWave).toMatchObject({ atMs: sharedWindow.resetsAt, projectedPercent: 90 });
   standaloneSingle.open?.();
   expect(opened).toEqual([{ providerId: pluginProviderId, agentDeviceId: shareSingleId }]);
 });
@@ -780,7 +944,7 @@ it.each([
         updatedAt: now - 1000,
         windows: [
           { label: 'Gemini', remainingPercent: geminiLeft, resetsAt: resetMs, models: ['gemini-4-neon'] },
-          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] },
+          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] },
         ],
       },
     },
@@ -788,15 +952,15 @@ it.each([
 
   const localShared = agyAcc('local-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
   if (localReading === 'older but more complete') {
-    localShared.usage!.plugin!.windows!.push({ label: 'Claude', remainingPercent: 0, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] });
+    localShared.usage!.plugin!.windows!.push({ label: 'Claude', remainingPercent: 0, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] });
   }
   const localOther = agyAcc('local-2', 'dash@gmail.com', 'plugin:antigravity:agy:fp-dash', 58, 91);
   const remoteShared = {
     ...agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 20),
     usage: { plugin: { updatedAt: now - 500, windows: [
-      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] },
+      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] },
       ...(localReading === 'older with a distinct remote window'
-        ? [{ label: 'Claude', remainingPercent: 0, resetsAt: resetMs + HOUR * 1000, windowMinutes: 60, models: ['claude-opus-5-5'] }]
+        ? [{ label: 'Claude', remainingPercent: 0, resetsAt: resetMs + HOUR * 1000, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] }]
         : []),
     ] } },
   };
@@ -867,7 +1031,11 @@ it.each([
   const graph = buildRelationGraph({
     userRoutes: [],
     providerRoutes: [
-      { route: anthropicRoute, children: [opusChild] },
+      { route: anthropicRoute, children: [opusChild, {
+        ...opusChild, id: 'auto:anthropic:sonnet', name: 'Sonnet 5',
+        parent: { ...opusChild.parent!, model: 'claude-sonnet-5' },
+        candidates: opusChild.candidates.map((candidate) => ({ ...candidate, model: 'claude-sonnet-5' })),
+      }] },
       { route: agyRoute, children: [geminiChild] },
     ],
     standalone: [],

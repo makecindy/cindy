@@ -94,28 +94,28 @@ describe("DS-8 production source", () => {
       expect(colors).toContain('"light": "#1a334d"');
       expect(colors).toContain('"light": "var(--surface)"');
       expect(() => assertFresh(changed)).toThrow(/Stale generated output/);
-      const docPath = join(dir, "docs/design-rules/DESIGN.md");
-      const doc = readFileSync(docPath, "utf8");
+      const colorsPath = join(dir, "apps/desktop/src/renderer/themes/colors.ts");
+      const colorsBefore = readFileSync(colorsPath, "utf8");
       writeFileSync(
-        docPath,
-        doc
+        colorsPath,
+        colorsBefore
           .replace(
-            "BEGIN GENERATED DS-8: semantic-colors",
-            "REVERSED GENERATED DS-8: semantic-colors",
+            "BEGIN GENERATED DS-8: defaults",
+            "REVERSED GENERATED DS-8: defaults",
           )
           .replace(
-            "END GENERATED DS-8: semantic-colors",
-            "BEGIN GENERATED DS-8: semantic-colors",
+            "END GENERATED DS-8: defaults",
+            "BEGIN GENERATED DS-8: defaults",
           )
           .replace(
-            "REVERSED GENERATED DS-8: semantic-colors",
-            "END GENERATED DS-8: semantic-colors",
+            "REVERSED GENERATED DS-8: defaults",
+            "END GENERATED DS-8: defaults",
           ),
       );
       await expect(buildProductionFiles(dir)).rejects.toThrow(
         /Reversed generated region/,
       );
-      writeFileSync(docPath, doc);
+      writeFileSync(colorsPath, colorsBefore);
       const bindingsPath = join(
         dir,
         "packages/design-tokens/src/desktop-bindings.json",
@@ -180,7 +180,8 @@ describe("DS-8 production source", () => {
     // for local theme compatibility even when built-in UI no longer consumes them.
     // 2026-11-13: + remote-agent-net-accent (远程连接拓扑的 Agent-Net 协议标识).
     // 2026-11-27: + search-input-bg (SearchInput page 档底色，默认 = surface-elevated).
-    expect(new Set(ids).size).toBe(586);
+    // 2026-12-05: + quota-bar-spare (配额「尽情用」邀请色，默认 = usage-model-1 青绿).
+    expect(new Set(ids).size).toBe(587);
     expect(
       [
         ...Object.keys(bindings.defaults),

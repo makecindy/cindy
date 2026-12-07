@@ -21,6 +21,8 @@ import { PluginModelPicker } from '@/plugins/PluginModelPicker';
 import { usePluginPrompt } from "@/plugins/usePluginPrompt.ios";
 import { PluginPendingChecksSheet } from "@/plugins/PluginPendingChecksSheet";
 
+vi.mock("expo-image", () => ({ Image: () => null }));
+
 const bridge = vi.hoisted(() => ({
   maker: { getCapabilities: async () => ({ availableModels: [], effortLevels: [], permissionModes: [] }) },
   props: new Map<string, any>(),

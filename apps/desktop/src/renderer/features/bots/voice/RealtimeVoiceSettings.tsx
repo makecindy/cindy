@@ -9,8 +9,6 @@ import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
-  CINDY_REALTIME_MODEL_ID,
-  CINDY_REALTIME_PRO_MODEL_ID,
   DEFAULT_OPENAI_REALTIME_SPEED,
   normalizeRealtimeVoiceSelection,
   realtimeSpeedRange,
@@ -21,12 +19,6 @@ import {
 } from '@/../shared/realtimeVoice';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { providerDisplayName } from '@/lib/providerDisplayName';
-import {
-  getCindyRealtimeTier,
-  resolveCindyRealtimePerMinuteRange,
-  type CindyRealtimeCurrency,
-} from '@cindy/maker-shared';
-import { BILLING_CURRENCY } from '@/../shared/billingCurrency';
 
 /** Independent from TTS: changing call transport must not change message read-aloud. */
 export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
@@ -166,39 +158,19 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   };
   if (!api.realtimeModels || !api.setRealtimePreference) return children(false, false);
   const chooseRoute = (next: RealtimeVoiceSelection, protocolConfirmed: boolean) => {
-    if (protocolConfirmed && next.voice) void save(next);
+    if (protocolConfirmed && (next.voice || next.providerId === 'xd')) void save(next);
     else setSelection(next);
   };
   const hideSpeech = loading || (!!selection && !readAloudOpen);
-  const gatewayAliasLabel = (modelId: string, fallbackName: string, providerName: string) => {
-    const modelLabel =
-      modelId === CINDY_REALTIME_MODEL_ID
-        ? t('bots.voiceMode.realtime.title')
-        : modelId === CINDY_REALTIME_PRO_MODEL_ID
-          ? t('bots.voiceMode.realtime.proTitle')
-          : fallbackName;
-    return [modelLabel, providerDisplayName({ id: 'xd', name: providerName }, t)]
-      .filter(Boolean)
-      .join(' · ');
+  const gatewayAliasLabel = (name: string, providerName: string) =>
+    [name, providerDisplayName({ id: 'xd', name: providerName }, t)].filter(Boolean).join(' · ');
+  const realtimeOptionDescription = (model?: RealtimeVoiceModel) => {
+    const price = model?.estimatedPerMinute?.rangeLabel;
+    return price ? t('bots.voiceMode.realtime.estimatedPerMinute', { price, defaultValue: 'About {{price}} / min' }) : undefined;
   };
-  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
-  const selectedTier = getCindyRealtimeTier(selection?.providerId, selection?.modelId);
-  const realtimeOptionDescription = (model: RealtimeVoiceModel): string | undefined => {
-    const tier = getCindyRealtimeTier(model.providerId, model.id);
-    if (tier === 'standard') {
-      return t('bots.voiceMode.realtime.standardOptionHint', {
-        price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
-      });
-    }
-    if (tier === 'pro') {
-      return t('bots.voiceMode.realtime.proOptionHint', {
-        price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
-      });
-    }
-    return undefined;
-  };
-  const speedRange = selection ? realtimeSpeedRange(selection.protocol) : null;
-  const selectedSpeed = speedDraft ?? selection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
+  const selectedPrice = realtimeOptionDescription(selectedModel);
+  const speedRange = selection ? selection.providerId === 'xd' ? selectedModel?.realtimeVoice?.speed : realtimeSpeedRange(selection.protocol) : null;
+  const selectedSpeed = speedDraft ?? selection?.speed ?? selectedModel?.realtimeVoice?.speed?.default ?? DEFAULT_OPENAI_REALTIME_SPEED;
   const speedLabel = (value: number) =>
     t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   return (
@@ -220,7 +192,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                   value: voiceModelKey(m),
                   label:
                     m.providerId === 'xd'
-                      ? gatewayAliasLabel(m.id, m.name, m.providerName)
+                      ? gatewayAliasLabel(m.name, m.providerName)
                       : [
                           m.name,
                           providerDisplayName({ id: m.providerId, name: m.providerName }, t),
@@ -234,7 +206,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                       value: voiceModelKey(selection),
                       label:
                         selection.providerId === 'xd'
-                          ? gatewayAliasLabel(selection.modelId, selection.modelId, '')
+                          ? gatewayAliasLabel(selection.modelId, '')
                           : selection.modelId,
                       disabled: true,
                     }]
@@ -260,27 +232,15 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                   ...(model.agent ? { agent: model.agent } : {}),
                   modelId: model.id,
                   protocol,
-                  voice: (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
+                  voice: model.providerId === 'xd' ? model.realtimeVoice?.defaultVoiceId ?? ''
+                    : (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
                 }, !!model.protocol);
               }}
             />
           )}
         </FormField>
-        {selectedTier && (
-          <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
-            {t(
-              selectedTier === 'pro'
-                ? 'bots.voiceMode.realtime.proCostHint'
-                : 'bots.voiceMode.realtime.standardCostHint',
-              {
-                price: resolveCindyRealtimePerMinuteRange(
-                  selectedModel,
-                  selectedTier,
-                  billingCurrency,
-                ),
-              },
-            )}
-          </p>
+        {selectedPrice && (
+          <p className="text-12 leading-relaxed text-[var(--text-secondary)]">{selectedPrice}</p>
         )}
         {selection && (
           <div className="flex flex-wrap items-start gap-3">

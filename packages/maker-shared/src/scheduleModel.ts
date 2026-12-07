@@ -633,6 +633,8 @@ export interface FailedScheduleRunSnapshot {
   firedAt: number;
   finishedAt?: number;
   scheduleId?: string;
+  /** Current status of the automation that produced this failure, when known. */
+  scheduleStatus?: RemoteScheduleStatus;
   failureKind?: ScheduleFailureKind;
   /** Only set when a stored hook result confirms that the run was blocked before execution. */
   preRunBlocked?: true;
@@ -820,28 +822,33 @@ export interface ScheduleSessionProgress {
  * - A newer turn that started after `finishedAt` and ended without an active error tail
  *   (applies to both direct scheduled execution runs and `scheduled task auto-resume failed` runs), OR
  * - Strictly newer user input (`userSendAt > finishedAt`) for `scheduled task auto-resume failed`
- *   runs (preserving compatibility with older hosts lacking turn timestamps).
+ *   runs on non-expired schedules (preserving compatibility with older hosts lacking turn timestamps).
  *
  * Precheck failures and persistent schedule-level blockers (auth expiry, unconfirmed/unavailable
- * model, subscription pool limits, bound plugin-engine refusals) are never superseded here.
+ * model, subscription pool limits, bound plugin-engine refusals) are never superseded here
+ * while the schedule can still run again; once a schedule is `expired`, it has no future runs
+ * to block, so a strictly newer clean turn on the bound session retires its failure notice too.
  */
 export function isScheduleFailureSupersededBySession(
-  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked'> | null | undefined,
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked' | 'scheduleStatus'> | null | undefined,
   session: ScheduleSessionProgress | null | undefined,
 ): boolean {
   if (!run?.finishedAt || !session) return false;
-  if (run.failureKind && run.failureKind !== 'execution') return false;
-  if (run.preRunBlocked === true) return false;
+  const expired = run.scheduleStatus === 'expired';
   const raw = run.errorMsg ?? '';
-  if (/^pre-run hook\b/i.test(raw.trim())) return false;
-  if (isPersistentScheduleExecutionBlocker(raw)) return false;
+  if (!expired) {
+    if (run.failureKind && run.failureKind !== 'execution') return false;
+    if (run.preRunBlocked === true) return false;
+    if (/^pre-run hook\b/i.test(raw.trim())) return false;
+    if (isPersistentScheduleExecutionBlocker(raw)) return false;
+  }
   if (session.hasErrorTail === true) return false;
   const finishedAt = toMillis(run.finishedAt);
   if (finishedAt <= 0) return false;
   const startedAt = toMillis(session.activeTurnStartedAt);
   const endedAt = toMillis(session.lastTurnEndedAt);
   if (startedAt > finishedAt && endedAt >= startedAt) return true;
-  if (/^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
+  if (!expired && /^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
     return true;
   }
   return false;

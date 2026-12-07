@@ -395,6 +395,13 @@
     "failed": "대화형 페이지를 활성화하지 못했습니다. 연결과 플러그인 버전을 확인한 뒤 다시 시도해 주세요."
   },
   "openLinkHost": "{{host}} 열기",
+  "structuredStatusRunning": "실행 중",
+  "structuredStatusQueued": "대기열에 있음",
+  "structuredStatusSuccess": "성공",
+  "structuredStatusFailure": "실패",
+  "structuredStatusWaiting": "대기 중",
+  "structuredStatusCancelled": "취소됨",
+  "structuredStatusSkipped": "건너뜀",
   "prStatus": {
     "checksFailed": "실패",
     "checksPending": "진행 중",

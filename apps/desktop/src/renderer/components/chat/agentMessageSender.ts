@@ -22,7 +22,7 @@ import {
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { LOCAL_FILE_ORIGIN, originDeviceId, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
@@ -33,6 +33,7 @@ import { useSessionLinkTarget } from './SessionLinkChip';
 interface SenderTarget {
   sessionId: string;
   deviceId?: string;
+  messageClientId?: string;
 }
 
 const UNATTRIBUTED_REPORT_FILES: ChatSessionFileContextValue = {
@@ -44,7 +45,11 @@ const UNATTRIBUTED_REPORT_FILES: ChatSessionFileContextValue = {
 
 function senderTarget(sender: MessageSender): SenderTarget | null {
   if (sender.kind === 'workers' || !sender.sessionId) return null;
-  return { sessionId: sender.sessionId, ...(sender.deviceId ? { deviceId: sender.deviceId } : {}) };
+  return {
+    sessionId: sender.sessionId,
+    ...(sender.deviceId ? { deviceId: sender.deviceId } : {}),
+    ...(sender.messageClientId ? { messageClientId: sender.messageClientId } : {}),
+  };
 }
 
 /** The Lead's Worker this sender is: its local task, or the real task on its execution device. */
@@ -131,7 +136,11 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
   );
   const senderWorkingDir = useSenderWorkingDir(fileTarget, hostDeviceId, worker);
   const { openTarget } = useSessionLinkTarget(
-    target ? buildSessionDeepLink(target.sessionId, { deviceId: target.deviceId }) : '',
+    target
+      ? target.messageClientId
+        ? buildSessionMessageDeepLink(target.sessionId, target.messageClientId, { deviceId: target.deviceId })
+        : buildSessionDeepLink(target.sessionId, { deviceId: target.deviceId })
+      : '',
   );
   const fileContext = useMemo(
     () => agentSenderFileContext(host, fileTarget, senderWorkingDir, viewerDeviceId),
@@ -144,7 +153,20 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
       open = {
         label: t('chat.userMessage.agentSender.openWorker'),
         onOpen: () => {
-          void revealOrcaWorkersTab(hostSessionId, { focusWorkerSessionId: worker.sessionId }).catch(() =>
+          const workerJumpSessionId = execution?.remoteSessionId ?? worker.sessionId;
+          const revealOpts = target.messageClientId
+            ? {
+                focusWorkerSessionId: worker.sessionId,
+                searchJump: {
+                  kind: 'conversation-search' as const,
+                  sessionId: workerJumpSessionId,
+                  messageId: target.messageClientId,
+                  messageIdKind: 'clientId' as const,
+                  messageClientId: target.messageClientId,
+                },
+              }
+            : { focusWorkerSessionId: worker.sessionId, searchJump: null };
+          void revealOrcaWorkersTab(hostSessionId, revealOpts).catch(() =>
             toast.error(t('chat.markdownRenderer.openLinkFailed')));
         },
       };

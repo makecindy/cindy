@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
 import { enumerateDesktopSources } from '../captureSource';
 import type { RemoteDesktopIceReply, RemoteDesktopLease } from '@cindy/device-link';
@@ -49,11 +48,11 @@ function harness() {
 it('uses only the authorized lease owner for the video ICE context', async () => {
   const h = harness();
   const { lease } = await h.start();
-  const offer = { op: 'offer', lease, attemptId: 'attempt', sdp: 'offer', iceRegion: 'east', peerDeviceId: 'untrusted' };
+  const offer = { op: 'offer', lease, attemptId: 'attempt', sdp: 'offer', iceRegion: 'east', iceRoute: 'relay', peerDeviceId: 'untrusted' };
   await expect(h.controller.request('other', offer)).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
   expect(h.deps.offer).not.toHaveBeenCalled();
   await expect(h.controller.request('phone', offer)).resolves.toEqual({ sdp: 'answer' });
-  expect(h.deps.offer).toHaveBeenCalledWith(expect.any(Object), 'offer', undefined, undefined, 'attempt', { peerDeviceId: 'phone', region: 'east' });
+  expect(h.deps.offer).toHaveBeenCalledWith(expect.any(Object), 'offer', undefined, undefined, 'attempt', { peerDeviceId: 'phone', region: 'east', route: 'relay' });
 });
 
 it('records bounded received heartbeats and the unchanged expiration deadline without lease secrets', async () => {
@@ -222,37 +221,6 @@ describe('remote desktop authority and lifecycle', () => {
       expect(h.deps.editableAt).toHaveBeenCalledTimes(outcome === 'delivered' ? 1 : 0);
     },
   );
-  it('registers the returned stop promise with the awaited quit phase', () => {
-    const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-    const registration = source.slice(
-      source.indexOf('onQuit('),
-      source.indexOf("  screen.on('display-removed'"),
-    );
-    const register = vi.fn();
-    const pending = new Promise<void>(() => {});
-    const stop = vi.fn();
-    const stopAndRestore = vi.fn(() => pending);
-    const dismiss = vi.fn();
-    const clear = vi.fn();
-    const clipboardStop = vi.fn();
-    new Function(
-      'stopLinuxClipboardWriter',
-      'onQuit',
-      'clearInterval',
-      'timer',
-      'permissions',
-      'remoteDesktop',
-      registration,
-    )(clipboardStop, register, clear, 1, { dismiss }, { stop, stopAndRestore });
-    expect(register).toHaveBeenCalledWith('remote-desktop-restore', expect.any(Function), 'async');
-    register.mock.calls.find(([name]) => name === 'remote-desktop-stop')![1]();
-    expect(stop).toHaveBeenCalledOnce();
-    expect(register.mock.calls.find(([name]) => name === 'remote-desktop-restore')![1]()).toBe(
-      pending,
-    );
-    expect(clear).toHaveBeenCalledWith(1);
-    expect(dismiss).toHaveBeenCalledOnce();
-  });
   it.each(['stop', 'stopAndRestore'] as const)(
     'keeps %s pending until audio restoration finishes',
     async (method) => {

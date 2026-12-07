@@ -21,9 +21,11 @@ import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventD
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
@@ -38,10 +40,12 @@ import {
   detectLeakedToolCallMarkup,
   type LeakedToolMarkupHit,
 } from '../shared/leaked-tool-markup.js';
+import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
 import { formatOverloadRetryMessage, parseOverloadError } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
+  llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
@@ -108,8 +112,16 @@ export interface TurnState {
     usageLimit?: boolean;
     /** Extracted before redaction, which can make an upstream JSON envelope unparsable. */
     modelAccessDenied?: boolean;
+    safetyRefusal?: boolean;
+    refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
+  } | null;
+  /** Structured safety refusal metadata from `model_refusal_no_fallback` or assistant `stop_details`. */
+  pendingRefusal?: {
+    category?: string;
+    originalModel?: string;
+    refusedUserMessageUuid?: string;
   } | null;
   /**
    * 本 turn 是否由 maker 侧主动 interrupt(用户点停止 handle.abort() / upstream
@@ -606,6 +618,7 @@ function resetTurnState(turn: TurnState): void {
   turn.hasEmittedText = false;
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
+  turn.pendingRefusal = null;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
@@ -1317,6 +1330,10 @@ function handleSystem(
     retry_delay_ms?: number;
     error_status?: number | null;
     error?: string;
+    original_model?: string;
+    request_id?: string | null;
+    api_refusal_category?: string | null;
+    refused_user_message_uuid?: string | null;
     // task_updated 专属:增量补丁(SDKTaskUpdatedMessage.patch)。只声明渲染需要的字段,
     // end_time / total_paused_ms / is_backgrounded 目前不进事件流。
     patch?: { status?: string; description?: string; error?: string };
@@ -1324,6 +1341,25 @@ function handleSystem(
   queue: EventQueue,
   ctx: TranslateContext,
 ): void {
+  if (msg.subtype === 'model_refusal_no_fallback') {
+    const category =
+      typeof msg.api_refusal_category === 'string' && msg.api_refusal_category.trim().length > 0
+        ? msg.api_refusal_category.trim().toLowerCase()
+        : undefined;
+    ctx.turn.pendingRefusal = {
+      ...(category ? { category } : {}),
+      ...(typeof msg.original_model === 'string' && msg.original_model ? { originalModel: msg.original_model } : {}),
+      ...(typeof msg.refused_user_message_uuid === 'string' && msg.refused_user_message_uuid
+        ? { refusedUserMessageUuid: msg.refused_user_message_uuid }
+        : {}),
+    };
+    ctx.log.warn('SDK ◀ model refusal without SDK fallback', {
+      ...(category ? { category } : {}),
+      ...(typeof msg.original_model === 'string' ? { model: msg.original_model } : {}),
+      ...(typeof msg.request_id === 'string' ? { requestId: msg.request_id } : {}),
+    });
+    return;
+  }
   if (msg.subtype === 'init' && typeof msg.session_id === 'string') {
     // model / permissionMode 优先用 SDK 在 init 里回执的真实值; effort SDK 不返回, 用 mutable 态。
     ctx.log.debug('SDK ▶ turn start (system init)', {
@@ -1386,6 +1422,8 @@ function handleSystem(
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
+      ...(hasAssistantEnvelope && previous.safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),
       errorStatus: msg.error_status,
       retryAttempt: msg.attempt,
       maxRetries: msg.max_retries,
@@ -1397,46 +1435,24 @@ function handleSystem(
       errorStatus: msg.error_status,
       sdkError: redactSensitiveText(msg.error ?? 'unknown'),
     });
-    // SDK 正在自己退避重试 → 透出**非终止**进度，别让用户对着无提示的转圈干等
-    // （PR #790 给 Codex `Reconnecting N/M` 做的是同一件事）。恢复后由后续正常
-    // 事件按现有机制自动清除，不结束 turn、不落 error 行。
-    //
-    // **绝不在这里自己重投**：SDK 已带退避重试（529 overloaded / 429 / 连接错误
-    // 都走它），客户端再叠一层会把一次上游过载放大成指数级请求，而失败请求照扣
-    // 额度。Codex 那侧要自己重投只是因为 app-server 对容量拒绝根本不重试。
-    //
-    // 第 1 次不透出：单次抖动 SDK 一次重试就过，提示只会闪一下徒增噪音（与
-    // codex translator 持续重试透出的防噪口径一致）。
-    //
-    // Reuse the existing network reconnect marker for gateway failures. Both
-    // Desktop and Mobile localize it as network retry progress; auto-retry is
-    // reserved for overload (Mobile otherwise labels a 5xx as capacity failure).
-    // Keep unclassified/statusless and rate-limit retries silent.
-    const overloadRetry = parseOverloadError(
-      `${sdkError} ${statusLabel}`,
-      msg.error_status ?? undefined,
-    ) !== null;
-    const networkRetry = [500, 502, 503, 504].includes(msg.error_status ?? 0);
-    const hasRetryProgress =
-      Number.isSafeInteger(msg.attempt) &&
-      Number.isSafeInteger(msg.max_retries) &&
-      (msg.attempt as number) >= 2 &&
-      (msg.max_retries as number) >= (msg.attempt as number);
-    if (hasRetryProgress && (overloadRetry || networkRetry)) {
-      const detail = `SDK API request failed: ${sdkError} (${statusLabel})`;
-      queue.push({
-        type: 'error',
-        data: {
-          message: overloadRetry
-            ? formatOverloadRetryMessage(detail, msg.attempt as number, msg.max_retries as number)
-            : `Reconnecting... ${msg.attempt}/${msg.max_retries} (${detail})`,
-          isTerminal: false,
-          willRetry: true,
-          ...(msg.error_status != null ? { errorStatus: msg.error_status } : {}),
-        },
-        source: 'claude-code',
-      });
-    }
+    // The SDK already owns the retry. Keep its diagnostic separate from the localized UI state.
+    const progress = modelRetryCounts(msg.attempt, msg.max_retries);
+    const detail = `SDK API request failed: ${sdkError} (${statusLabel})`;
+    const overload = parseOverloadError(detail, msg.error_status ?? undefined) !== null;
+    const network = [500, 502, 503, 504].includes(msg.error_status ?? 0);
+    let message = detail;
+    if (progress && overload) message = formatOverloadRetryMessage(detail, progress.attempt, progress.maxAttempts);
+    else if (progress && network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts} (${detail})`;
+    queue.push({
+      type: 'error',
+      data: {
+        message, sdkError, isTerminal: false, willRetry: true,
+        ...(overload && (!progress || progress.attempt === 1) ? { retryProgressOnly: true } : {}),
+        ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+        ...(msg.error_status != null ? { errorStatus: msg.error_status } : {}),
+      },
+      source: 'claude-code',
+    });
     return;
   }
   if (msg.subtype === 'compact_boundary') {
@@ -1700,7 +1716,11 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
 
 function handleAssistant(
   msg: {
-    message?: { content?: Array<Record<string, unknown>> };
+    message?: {
+      content?: Array<Record<string, unknown>>;
+      stop_reason?: string | null;
+      stop_details?: { type?: string; category?: string | null; explanation?: string | null } | null;
+    };
     error?: string;
     parent_tool_use_id?: string | null;
   },
@@ -1718,6 +1738,15 @@ function handleAssistant(
   ) {
     ctx.turn.lastAssistantRequestId = assistantMeta.requestId;
   }
+
+  const stopDetails = msg.message?.stop_details;
+  const stopDetailsIsRefusal =
+    typeof stopDetails?.type === 'string' && stopDetails.type.trim().toLowerCase() === 'refusal';
+  const stopDetailsCategory =
+    stopDetailsIsRefusal && typeof stopDetails?.category === 'string' && stopDetails.category.trim().length > 0
+      ? stopDetails.category.trim().toLowerCase()
+      : undefined;
+  const messageStopIsRefusal = isSafetyRefusalStopReason(msg.message?.stop_reason) || stopDetailsIsRefusal;
 
   // SDK API-error envelope: msg.error 是 SDKAssistantMessageError tag
   // (invalid_request / authentication_failed / rate_limit / server_error /
@@ -1744,12 +1773,26 @@ function handleAssistant(
       .trim();
     const errorMessage = errorText || `SDK error: ${msg.error}`;
     const errorSignals = extractNonSecretErrorSignals(errorMessage);
+    const safetyRefusal =
+      messageStopIsRefusal ||
+      ctx.turn.pendingRefusal != null ||
+      isProviderSafetyRefusalError(errorMessage);
+    const refusalCategory =
+      stopDetailsCategory ??
+      ctx.turn.pendingRefusal?.category ??
+      (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
+    // 拒答字段只描述当前 envelope：SDK 重试后换成限流等其他错误时，不能沿用上一条的拒答结论。
+    const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
+    delete previousApiError.safetyRefusal;
+    delete previousApiError.refusalCategory;
     ctx.turn.pendingApiError = {
-      ...ctx.turn.pendingApiError,
+      ...previousApiError,
       message: redactSensitiveText(errorMessage),
       sdkError: redactSensitiveText(msg.error),
       agentMeta: assistantMeta,
-      modelAccessDenied: isModelAccessDenied(errorMessage, errorSignals.errorStatus),
+      modelAccessDenied: !safetyRefusal && isModelAccessDenied(errorMessage, errorSignals.errorStatus),
+      ...(safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(refusalCategory ? { refusalCategory } : {}),
       ...(errorSignals.errorStatus !== undefined
         ? { errorStatus: errorSignals.errorStatus }
         : {}),
@@ -1765,6 +1808,16 @@ function handleAssistant(
   const parentToolUseId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
     ? msg.parent_tool_use_id
     : undefined;
+  if (!parentToolUseId) {
+    if (messageStopIsRefusal) {
+      ctx.turn.pendingRefusal = {
+        ...ctx.turn.pendingRefusal,
+        ...(stopDetailsCategory ? { category: stopDetailsCategory } : {}),
+      };
+    } else {
+      ctx.turn.pendingRefusal = null;
+    }
+  }
   // Child envelopes interleave with the root stream; they are never its
   // transcript fallback (including when the next root wrapper omits parent).
   if (!parentToolUseId) ctx.rt.lastAssistantMeta = assistantMeta;
@@ -2226,7 +2279,7 @@ function handleStreamEvent(
         cacheCreateTokens: dCacheCreate,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      });
+      }, { updateContext: !parentToolUseId });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -2334,7 +2387,7 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        });
+        }, { updateContext: !parentToolUseId });
       }
     }
 
@@ -2527,8 +2580,25 @@ function handleResult(
   // ingestApiCallUsage 累进 currentTurn。若此时当成全 0, "消耗了 token 但 result 没带 usage"
   // 的正常轮会被误判成空响应 terminal error(Codex P2)。tracker.getTurnUsage() 在 endTurn
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
+  // 本轮是否以安全拒答收尾的唯一判定，下方正文兜底、空响应、静默停止、泄漏标记、拒答收口和
+  // done 正文都复用它：
+  // - result 带拒答停止原因，或主链报告了拒答停止 → 拒答；
+  // - API 错误信封里的拒答只是暂存证据（其后正常 assistant 消息会清掉它）。失败 result 由下方
+  //   is_error 分支解释；非失败 result 只有带回新正文（非空、不是信封原文、本身也不是供应商
+  //   拦截文案）才算 SDK 重试已恢复，否则仍按拒答停止。
+  const rawResultText = typeof msg.result === 'string' ? msg.result.trim() : '';
+  const provisionalRefusal =
+    ctx.turn.pendingApiError?.safetyRefusal === true ? ctx.turn.pendingApiError : null;
+  const recoveredFromProvisionalRefusal =
+    rawResultText.length > 0 &&
+    redactSensitiveText(rawResultText) !== provisionalRefusal?.message.trim() &&
+    !isProviderSafetyRefusalError(rawResultText);
+  const isRefusalStop =
+    isSafetyRefusalStopReason(msg.stop_reason) ||
+    ctx.turn.pendingRefusal != null ||
+    (!msg.is_error && provisionalRefusal != null && !recoveredFromProvisionalRefusal);
   const emitted = ctx.turn.uiEmittedText;
-  const full = !msg.is_error && typeof msg.result === 'string'
+  const full = !msg.is_error && !isRefusalStop && typeof msg.result === 'string'
     ? stripInternalWebCitations(msg.result)
     : '';
   let turnUsageDeltaAllZero: boolean;
@@ -2546,7 +2616,6 @@ function handleResult(
       trackerTurn.cacheRead === 0 &&
       trackerTurn.cacheCreate === 0;
   }
-  const isRefusalStop = msg.stop_reason === 'refusal';
   const isEmptyResponseTurn =
     !msg.is_error &&
     !isRefusalStop &&
@@ -2574,13 +2643,13 @@ function handleResult(
   //      隐藏必败的 Retry 并给出压缩 / 新开会话入口。
   // 判定文本 = result 原文 + pendingApiError.message(信息可能只在其一; pattern 只认
   // 错误措辞形态, 与 provider 无关)。interruptRequested 排除与下方 is_error 分支一致。
-  const isContextOverflowTurn =
-    Boolean(msg.is_error) &&
-    !ctx.turn.interruptRequested &&
-    isContextOverflowErrorMessage(
-      `${typeof msg.result === 'string' ? msg.result : ''}\n${ctx.turn.pendingApiError?.message ?? ''}`,
-    );
-  if (isContextOverflowTurn) ctx.tracker.markContextOverflow();
+  const resultError = typeof msg.result === 'string' ? msg.result : '';
+  const pendingError = ctx.turn.pendingApiError?.message ?? '';
+  const isContextOverflowTurn = Boolean(msg.is_error) && !ctx.turn.interruptRequested
+    && (isContextOverflowErrorMessage(resultError) || isContextOverflowErrorMessage(pendingError));
+  if (isContextOverflowTurn) {
+    ctx.tracker.markContextOverflow(llamaContextSizeRejection(resultError) ?? llamaContextSizeRejection(pendingError));
+  }
 
   // turn 桶快照 — endTurn 会清掉 turn 桶, 必须在调用之前先取出来给后面日志用
   const preTurnEndCacheStats = ctx.tracker.getCacheStats();
@@ -2646,6 +2715,12 @@ function handleResult(
   // it does not depend on `reliable`, which covers the legacy counters: those fail closed when
   // the turn's aggregate includes subagent output (a quarter of real Claude turns lost the chart).
   const generationTrace = liveGeneration.tokenSpeed.trace();
+  // message_start is optional. Full assistant envelopes and proxy-only requests
+  // also contribute to the billing aggregate, including child-agent requests.
+  const resultCanDescribeParentPrompt =
+    ctx.turn.apiCalls <= 1 && (msg.num_turns ?? 1) <= 1 &&
+    turnUsageSegments.length <= 1 && !ctx.rt.generation.sawSubagent &&
+    !ctx.turn.sawCompactBoundary && !isEmptyResponseTurn && !isContextOverflowTurn;
   const endSnapshot = ctx.tracker.endTurn(
     resultUsage
       ? {
@@ -2654,13 +2729,10 @@ function handleResult(
           cacheReadTokens: resultUsage.cacheReadTokens,
           cacheCreateTokens: resultUsage.cacheCreateTokens,
           costUsd: msg.total_cost_usd,
-          // 空响应轮不 replaceLastApi: 否则用本轮 0 增量覆盖 lastApi, 丢掉上一轮真实 context。
-          // 超限轮同理: markContextOverflow 刚锁上的满载值不能被失败轮的 0 增量冲掉。
-          replaceLastApi:
-            ctx.turn.apiCalls === 1 &&
-            !ctx.turn.sawCompactBoundary &&
-            !isEmptyResponseTurn &&
-            !isContextOverflowTurn,
+          // With no observed request, retain the legacy fallback for an unknown context.
+          replaceLastApi: resultCanDescribeParentPrompt
+            ? (ctx.turn.apiCalls === 1 || undefined)
+            : false,
         }
       : undefined,
   );
@@ -2834,6 +2906,7 @@ function handleResult(
   // 存在于 result.result 兜出的未流式尾段;mismatch 分支由下方补扫兜底。
   const leakedMarkupGuard =
     !msg.is_error &&
+    !isRefusalStop &&
     !ctx.turn.interruptRequested &&
     !ctx.turn.sawCompactBoundary &&
     ctx.turn.toolUses === 0;
@@ -2894,14 +2967,28 @@ function handleResult(
   // 后 drain 出的 error_during_execution result 不是上游失败, 补 error 会把"用户点
   // 停止"误报成"执行失败"、并让 watchdog 场景双发 banner(见 TurnState 字段注释)。
   let modelAccessMessage: string | undefined;
-  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop
-    && ctx.turn.uiEmittedText.length === 0 && fallbackTail.length === 0) {
+  const pendingRefusalCategory =
+    ctx.turn.pendingRefusal?.category ?? ctx.turn.pendingApiError?.refusalCategory;
+  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop) {
+    const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
+    const redactedRefusalResult = rawResult && isProviderSafetyRefusalError(rawResult)
+      ? redactSensitiveText(rawResult)
+      : '';
+    const refusalMessage =
+      ctx.turn.pendingApiError?.message ||
+      redactedRefusalResult ||
+      'The model provider blocked this response under its safety policy.';
+    const refusalCategory =
+      pendingRefusalCategory ??
+      extractProviderSafetyRefusalCategory(rawResult) ??
+      extractProviderSafetyRefusalCategory(ctx.turn.pendingApiError?.message ?? '');
     queue.push({
       type: 'error',
       data: {
-        message: 'The model provider blocked this response under its safety policy.',
+        message: refusalMessage,
         isTerminal: true,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
+        ...(refusalCategory ? { refusalCategory } : {}),
       },
       source: 'claude-code',
     });
@@ -2914,9 +3001,15 @@ function handleResult(
     const errorStatus = resultSignals.errorStatus ?? pendingApiError?.errorStatus;
     const isSafetyRefusal =
       isRefusalStop ||
+      pendingApiError?.safetyRefusal === true ||
       [rawResult, errDetail, pendingApiError?.message].some((candidate) =>
         Boolean(candidate && isProviderSafetyRefusalError(candidate)),
       );
+    const refusalCategory = isSafetyRefusal
+      ? (pendingRefusalCategory ??
+          extractProviderSafetyRefusalCategory(rawResult) ??
+          extractProviderSafetyRefusalCategory(pendingApiError?.message ?? ''))
+      : undefined;
     const usageLimit =
       !isSafetyRefusal && (pendingApiError?.usageLimit === true || resultSignals.usageLimit);
     // 多个窗口同时被拒时取最晚的重置,早醒只会再撞一次限额。已过点也照带:
@@ -2950,7 +3043,10 @@ function handleResult(
     // 隐藏必败的 Retry(原样重发必然再撞同一个 4xx)并给出压缩 / 新开会话入口;
     // 文案匹配仅作历史持久化错误行的兜底(overload reason 同款分层)。
     const classifiedReason = isSafetyRefusal
-      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      ? {
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...(refusalCategory ? { refusalCategory } : {}),
+        }
       : isContextOverflowTurn
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isCindyGatewayProxyTokenInvalidError({
@@ -2995,6 +3091,7 @@ function handleResult(
             message: 'The model provider blocked this response under its safety policy.',
             isTerminal: true,
             reason: PROVIDER_SAFETY_REFUSAL_REASON,
+            ...(refusalCategory ? { refusalCategory } : {}),
           }
         : { message: '任务执行失败（模型未返回错误详情）。', isTerminal: true, reason: 'turn-failed' },
       source: 'claude-code',
@@ -3031,7 +3128,9 @@ function handleResult(
           ...msg,
           result: msg.is_error
             ? modelAccessMessage ?? redactSensitiveText(msg.result)
-            : stripInternalWebCitations(msg.result),
+            : isRefusalStop
+              ? ''
+              : stripInternalWebCitations(msg.result),
         }
       : msg;
   const resultWithUsageSegments = {

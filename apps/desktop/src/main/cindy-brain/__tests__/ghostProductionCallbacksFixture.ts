@@ -84,6 +84,8 @@ const productionIdentityDeps = {
     dispose: () => {},
   }),
   noteGhostRuntimeActivity: (): void => {},
+  noteGhostAutonomousActivity: (): void => {},
+  noteGhostInteractiveActivity: (): void => {},
 };
 
 /**

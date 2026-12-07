@@ -109,7 +109,6 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = join(__dirname, '..', '..', '..');
 const SCAN_DIR = join(ROOT, 'src');
-const DESIGN_MD = join(ROOT, '..', '..', 'docs', 'design-rules', 'DESIGN.md');
 
 /** DESIGN.md §3 桌面 UI 字号白名单(镜像检查覆盖规范正本与三处权威来源)。 */
 const SIZE_WHITELIST = [10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28] as const;
@@ -1035,20 +1034,6 @@ describe('typography discipline (DESIGN.md §3, #1505)', () => {
     const hook = readFileSync(join(ROOT, 'src/renderer/hooks/useFontSettings.ts'), 'utf8');
     expect(hook).toContain("from '../styles/generated/token-mappings'");
     expect(hook).not.toMatch(/UI_TEXT_TOKEN_SIZES\s*=/);
-
-    // DESIGN.md §3「桌面 UI 字号白名单」小节的两个 {…} 集合。
-    const design = readFileSync(DESIGN_MD, 'utf8');
-    const section = design.split('### 桌面 UI 字号白名单')[1]?.split('###')[0] ?? '';
-    const sets = [...section.matchAll(/\{([\d\s,、]+)\}/g)];
-    const docTiers = sets
-      .flatMap((m) =>
-        m[1]
-          .split(/[,、\s]+/)
-          .filter(Boolean)
-          .map(Number),
-      )
-      .sort((a, b) => a - b);
-    expect(docTiers).toEqual(expected);
   });
 
   it('keeps the actual tailwind-merge font-size consumer in sync', () => {

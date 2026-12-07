@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { projectSessionActivity, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getIssueConfirmBridge, IssueConfirmBridge, setIssueConfirmBridge } from '../../github-issue/issueConfirmBridge.js';
 import * as schema from '../../localDb/schema.js';
-import { getSessionInterruptionBootAt, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
+import { getSessionInterruptionBootAt, setHostAutoContinuePendingRegistry, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
 import {
   createCanonicalSessionRightStatusBatchReader,
   createSessionActivityReader,
@@ -29,6 +29,7 @@ function facts(
     startedAt: null,
     endedAt: null,
     clearedAt: null,
+    hiddenAt: null,
     ...patch,
   };
 }
@@ -196,6 +197,28 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
   const persisted = new Map(cases.map(([id, patch]) => [id, facts(patch)]));
   const read = createCanonicalSessionRightStatusBatchReader(persisted, drizzle(sqlite, { schema }), () => undefined);
   expect(await Promise.all(cases.map(([id]) => read(id)))).toEqual(cases.map(([, , status]) => status));
+});
+
+it('only suppresses visible pre-boot errors and records the exact interruption in the batch read', async () => {
+  const sqlite = new Database(':memory:');
+  const bootAt = getSessionInterruptionBootAt();
+  onTestFinished(() => {
+    setSessionInterruptionBootAtForTests(bootAt);
+    setHostAutoContinuePendingRegistry(null);
+    sqlite.close();
+  });
+  setSessionInterruptionBootAtForTests(200);
+  const isPending = vi.fn(() => true);
+  setHostAutoContinuePendingRegistry({ isPending, noteTurnEnded: () => false, noteVisibilityLost: () => false });
+  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
+  const rows = new Map([
+    ['visible', facts({ startedAt: 199 })],
+    ['hidden', facts({ startedAt: 198, hiddenAt: 150 })],
+  ]);
+  const read = createCanonicalSessionRightStatusBatchReader(rows, drizzle(sqlite, { schema }), () => undefined);
+  await expect(read('visible')).resolves.toBe('time');
+  await expect(read('hidden')).resolves.toBe('error');
+  expect(isPending.mock.calls).toEqual([['visible', 199]]);
 });
 
 // Unit regression: the Issue bridge owns these confirmations outside Agent Island's live phase.

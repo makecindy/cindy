@@ -183,6 +183,8 @@ import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyV
 import { HISTORY_WORK_PATCH_CHANNEL } from '@cindy/maker-shared/message-window';
 import { mapHistoryViewMessages, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 import { createLogger } from '../logger';
+import { ACP_PATH_ARGUMENTS, acpArgumentPath } from '@cindy/maker-shared/tool-use-descriptor';
+import { projectAcpLocations, readAcpToolPresentation, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { projectMobileMessagePage, projectMobileToolPush } from './mobileToolProjection';
 import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
@@ -301,7 +303,7 @@ export interface RemoteAgentHandler {
   turnRunningControllers?(): string[];
   /**
    * 分享详情的匿名组状态；不开放同账号组管理通道。guestController 是读状态的受邀者：分享来的组内电脑按它的
-   * 主人是否同意过这个人显示(转分享)。
+   * 用户是否同意过这个人显示(转分享)。
    */
   sharedGroupStatus?(providerId: string, guestController?: string): Promise<ProviderShareGroupState[] | null>;
 }
@@ -5132,6 +5134,10 @@ function sendInvokeResultSafe(
     ? encodeMessageBodies(channel, args, proactive.result) : undefined;
   const reused = proactive.ok && encoded !== undefined && encoded !== proactive.result
     ? { ...proactive, result: encoded } : proactive;
+  // 已在 outbox 的回包再次发送（授权复核后的定时重试、控制端重传同一 requestId）与 outbox
+  // 直发重试同口径：首次失败、入队、发出、过期各记一条，重试中的发送失败（含超限降级重发
+  // 失败）不逐次记录，否则背压期间每 500ms 每条排队回包各刷一条。
+  const retryingQueued = remoteInvokeResultOutbox.has(key);
   const attempt = trySendInvokeResult(
     client,
     src,
@@ -5139,7 +5145,7 @@ function sendInvokeResultSafe(
     reused,
     channel,
     args,
-    true,
+    !retryingQueued,
     remoteTerminalAuthAtCapture,
   );
   // 以真正能上 wire 的结果作为去重真相：超限原结果若被 compact/改成结构化错误，
@@ -5740,17 +5746,17 @@ function compactRemoteToolUseContent(content: unknown, force: boolean): unknown 
   }
 
   const record = content as Record<string, unknown>;
-  const compacted = compactRemoteToolUseMetadata(record);
+  const acp = readAcpToolPresentation(record);
+  const compacted = compactRemoteToolUseMetadata(record, acp?.path);
   if ('input' in record) {
-    compacted.input = compactRemoteToolUseInput(
-      record.input,
+    compacted.input = compactRemoteToolUseInput(record.input,
       force ? REMOTE_TOOL_USE_FORCED_INPUT_STRING_LIMIT : REMOTE_TOOL_USE_INPUT_STRING_LIMIT,
-    );
+      acp);
   }
   return compacted;
 }
 
-function compactRemoteToolUseMetadata(record: Record<string, unknown>): Record<string, unknown> {
+function compactRemoteToolUseMetadata(record: Record<string, unknown>, path?: string | null): Record<string, unknown> {
   const compacted: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (key === 'input') continue;
@@ -5762,17 +5768,25 @@ function compactRemoteToolUseMetadata(record: Record<string, unknown>): Record<s
       compacted[key] = value;
     }
   }
-  return compacted;
+  // Keep the same structured target as the work row; never transmit a shortened file path.
+  return { ...compacted, ...projectAcpLocations(path, value => encodedByteLength(value) <= REMOTE_TOOL_USE_METADATA_STRING_LIMIT) };
 }
 
-function compactRemoteToolUseInput(input: unknown, stringLimit: number): unknown {
+function compactRemoteToolUseInput(input: unknown, stringLimit: number, acp?: AcpToolPresentation): unknown {
   if (typeof input === 'string') return truncateRemoteInvokeString(input, stringLimit);
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return compactRemoteMessageContent(input, stringLimit);
   }
 
+  const target = acp ? acpArgumentPath(input) : undefined;
+  const omitArgumentPaths = (target && encodedByteLength(target) > stringLimit)
+    || (acp?.path && encodedByteLength(acp.path) > REMOTE_TOOL_USE_METADATA_STRING_LIMIT);
   const compacted: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (acp && ACP_PATH_ARGUMENTS.includes(key)) {
+      if (!omitArgumentPaths && typeof value === 'string' && encodedByteLength(value) <= stringLimit) compacted[key] = value;
+      continue;
+    }
     if (typeof value === 'string') {
       compacted[key] = truncateRemoteInvokeString(value, stringLimit);
       continue;

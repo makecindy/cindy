@@ -98,6 +98,7 @@ function resolveReturningSession(): boolean {
 
 export function useSplash() {
   const { t } = useTranslation();
+  const hostManagedEngines = window.electronAPI?.hostClientMode === true;
   const {
     status: envStatus,
     downloadProgress,
@@ -235,7 +236,7 @@ export function useSplash() {
         return { tipsText: null, tipsClickable: false, tipsDestructive: false }; // Dialog takes over
       case 'splash_checking':
         return {
-          tipsText: t('splash.tips.checkingEnv'),
+          tipsText: t(hostManagedEngines ? 'splash.tips.hostManagedEngines' : 'splash.tips.checkingEnv'),
           tipsClickable: false,
           tipsDestructive: false,
         };
@@ -250,13 +251,13 @@ export function useSplash() {
       }
       case 'splash_passed':
       case 'fading_out':
-        return { tipsText: t('splash.tips.waking'), tipsClickable: false, tipsDestructive: false };
+        return { tipsText: t(hostManagedEngines ? 'splash.tips.hostManagedEngines' : 'splash.tips.waking'), tipsClickable: false, tipsDestructive: false };
       case 'splash_failed':
         return { tipsText: t('splash.tips.envFailed'), tipsClickable: true, tipsDestructive: true };
       default:
         return { tipsText: null, tipsClickable: false, tipsDestructive: false };
     }
-  }, [phase, step, totalSteps, t]);
+  }, [phase, step, totalSteps, hostManagedEngines, t]);
 
   // ── Dialogs ──
   // splash_update_done 不再用弹窗;改为先展示 "更新完成，等待自动重启..." tip,

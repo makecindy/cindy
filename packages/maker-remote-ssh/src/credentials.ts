@@ -23,7 +23,7 @@
  */
 
 import { promises as fs } from 'node:fs';
-import type { BaseAgent } from 'ssh2';
+import ssh2, { type BaseAgent } from 'ssh2';
 
 import { createFilteredAgentFromFingerprints } from './filteredAgent.js';
 import {
@@ -89,7 +89,7 @@ export interface AgentAuthOutcome {
   signFailureCount: number;
 }
 
-export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
+export async function resolveAuth(host: HostConfig, readPassphrase?: () => Promise<string | null>): Promise<ResolvedAuth> {
   // Discovery may retain a host in the list while marking it unsupported so
   // the UI can explain why Cindy cannot faithfully reproduce the SSH config.
   // This guard must run before either auth branch; otherwise a marked key host
@@ -197,8 +197,19 @@ export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
       (e as { code?: string }).code = KEY_FILE_UNREADABLE_CODE;
       throw e;
     }
+    let passphrase: string | undefined;
+    if (readPassphrase) {
+      const parsed = ssh2.utils.parseKey(privateKey);
+      if (parsed instanceof Error && /encrypted.*passphrase/i.test(parsed.message)) {
+        passphrase = await readPassphrase() ?? undefined;
+        if (!passphrase) {
+          throw Object.assign(new Error('SSH private key passphrase was not supplied'), { code: 'SSH_PASSPHRASE_REQUIRED' });
+        }
+      }
+    }
     return {
       privateKey,
+      ...(passphrase === undefined ? {} : { passphrase }),
       label: `key:${baseName(host.identityFile)}`,
       pinnedIdentityFiles: [host.identityFile],
     };

@@ -87,6 +87,22 @@ interface SnapshotState {
   filter: ListStatusFilter;
 }
 
+function createSessionBucketLoad(filter: ListStatusFilter, settle: (error: Error | null) => void) {
+  let revision = 0;
+  return {
+    load() {
+      const current = ++revision;
+      void sessionsStore.ensureByFilter(filter).then(
+        () => { if (current === revision) settle(null); },
+        (error: unknown) => {
+          if (current === revision) settle(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    },
+    dispose() { revision += 1; },
+  };
+}
+
 export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsReturn {
   const filter: ListStatusFilter = options?.includeArchived ?? 'active';
   // patchLocal 可能被异步写入失败回调持有；让该回调只属于创建它的 data owner，
@@ -124,6 +140,10 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     // else: 切桶但旧桶有数据 → 保留旧 snapshotState (含旧 filter), 不动 isLoading,
     //       等新桶 IPC 回来再由下面 subscribe 一次性 swap, 杜绝中间空白帧。
 
+    const bucketLoad = createSessionBucketLoad(filter, (loadError) => {
+      setError(loadError);
+      if (loadError) setIsLoading(false);
+    });
     const unsub = sessionsStore.subscribe((change) => {
       const next = sessionsStore.getByFilter(filter);
       if (change === 'reset') {
@@ -131,13 +151,7 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
         setSnapshotState({ data: null, filter });
         setIsLoading(true);
         setError(null);
-        void sessionsStore
-          .ensureByFilter(filter)
-          .then(() => setError(null))
-          .catch((e: unknown) => {
-            setError(e instanceof Error ? e : new Error(String(e)));
-            setIsLoading(false);
-          });
+        bucketLoad.load();
         return;
       }
       // 只在新桶有确切数据时才覆盖, 否则其它桶的变化不应擦掉当前视图。
@@ -151,16 +165,12 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     });
 
     if (sessionsStore.getByFilter(filter) === null) {
-      sessionsStore
-        .ensureByFilter(filter)
-        .then(() => setError(null))
-        .catch((e: unknown) => {
-          setError(e instanceof Error ? e : new Error(String(e)));
-          // 失败兜底: 防止首次挂载场景骨架卡死。
-          setIsLoading(false);
-        });
+      bucketLoad.load();
     }
-    return unsub;
+    return () => {
+      bucketLoad.dispose();
+      unsub();
+    };
   }, [filter]);
 
   const createSession = useCallback(
@@ -311,61 +321,29 @@ export function useCCSessionsSummary(options?: UseCCSessionsOptions): {
   const [isLoading, setIsLoading] = useState<boolean>(() => sessionsStore.getByFilter(filter) === null);
   const [error, setError] = useState<Error | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    const cached = sessionsStore.getByFilter(filter);
-    if (cached !== null) {
-      setIsLoading(false);
-      setError(null);
-      return;
-    }
-    setIsLoading(true);
-    sessionsStore
-      .ensureByFilter(filter)
-      .then(() => {
-        if (!active) return;
-        setError(null);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err : new Error(String(err)));
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [filter]);
-
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      let subscribed = true;
+      const bucketLoad = createSessionBucketLoad(filter, (loadError) => {
+        setError(loadError);
+        setIsLoading(false);
+      });
       const unsubscribe = sessionsStore.subscribe((change) => {
         if (change === 'reset') {
           setIsLoading(true);
           setError(null);
-          void sessionsStore
-            .ensureByFilter(filter)
-            .then(() => {
-              if (!subscribed) return;
-              setError(null);
-            })
-            .catch((err) => {
-              if (!subscribed) return;
-              setError(err instanceof Error ? err : new Error(String(err)));
-            })
-            .finally(() => {
-              if (subscribed) setIsLoading(false);
-            });
+          bucketLoad.load();
         } else if (sessionsStore.getByFilter(filter) !== null) {
           setIsLoading(false);
           setError(null);
         }
         onStoreChange();
       });
+      const needsLoad = sessionsStore.getByFilter(filter) === null;
+      setIsLoading(needsLoad);
+      setError(null);
+      if (needsLoad) bucketLoad.load();
       return () => {
-        subscribed = false;
+        bucketLoad.dispose();
         unsubscribe();
       };
     },

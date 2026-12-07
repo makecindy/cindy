@@ -141,16 +141,16 @@ describe('SessionCard review regressions', () => {
     expect(sessionItemSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
     );
-    expect(sessionItemSource).toContain(
-      'resolveSessionRowRightStatus(sessionActivity, hasQueuedInput)',
+    expect(sessionItemSource).toMatch(
+      /resolveSessionRowRightStatus\(\s*sessionActivity,\s*hasQueuedInput,/,
     );
     expect(sessionItemSource).toContain('isRunning={leftIconRunning}');
     expect(sessionCardSource).toContain('projectSidebarSessionActivity({');
     expect(sessionCardSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
     );
-    expect(sessionCardSource).toContain(
-      'resolveSessionRowRightStatus(sessionActivity, hasQueuedInput)',
+    expect(sessionCardSource).toMatch(
+      /resolveSessionRowRightStatus\(\s*sessionActivity,\s*hasQueuedInput,/,
     );
     expect(sessionCardSource).toContain('isRunning={leftIconRunning}');
     expect(sessionCardSource).not.toContain('isRemoteSessionActivityActive');

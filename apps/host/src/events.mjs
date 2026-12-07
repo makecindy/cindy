@@ -17,6 +17,7 @@ export const MESSAGE_METADATA_REFRESH = Symbol('message metadata refresh');
 
 export function createEventHub() {
   const subscribers = new Set();
+  const nativeProgress = new Set();
   const runtime = randomUUID();
   const MAX_HISTORY = 1000;
   let currentSeq = 0;
@@ -27,6 +28,15 @@ export function createEventHub() {
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
+    },
+    subscribeNativeProgress(listener) {
+      nativeProgress.add(listener);
+      return () => nativeProgress.delete(listener);
+    },
+    publishNativeProgress(event) {
+      for (const listener of nativeProgress) {
+        try { listener(event); } catch { /* A disconnected client missed this transient event. */ }
+      }
     },
     publish(rawEvent) {
       if (!rawEvent || typeof rawEvent !== 'object') return null;

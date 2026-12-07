@@ -61,24 +61,26 @@ export function visualPickerProviders(): ProviderView[] {
     },
     {
       // 聚合来源：一个连接挂着好几家厂商的模型，三种引擎都能用(Claude 的走 Claude Code，GPT 的走 Codex，其余走 Pi)。
-      id: 'aggregator', name: 'Cindy AI', source: 'user', connected: true,
+      // 图标照真实的 Cindy AI(`xd`)：来源是 Cindy 标；Claude、GPT 模型由网关下发 `icon`，行首画各自的品牌标，
+      // 其余模型没有 `icon`，回落到来源的 Cindy 标(与 Desktop 同一条规则)。
+      id: 'aggregator', name: 'Cindy AI', source: 'user', connected: true, logoKind: 'cindy',
       auth: { method: 'apiKey' }, agents: ['claude-code', 'codex', 'pi'],
       routing: { 'claude-code': {}, codex: {}, pi: {} },
       models: {
         'claude-code': [
-          model('claude-opus-5', 'Claude Opus 5'),
-          model('claude-opus-4-8', 'Claude Opus 4.8'),
-          model('claude-sonnet-5', 'Claude Sonnet 5'),
-          model('claude-sonnet-4-6', 'Claude Sonnet 4.6'),
-          model('claude-haiku-4-5', 'Claude Haiku 4.5', plain),
+          model('claude-opus-5', 'Claude Opus 5', { icon: 'claude' }),
+          model('claude-opus-4-8', 'Claude Opus 4.8', { icon: 'claude' }),
+          model('claude-sonnet-5', 'Claude Sonnet 5', { icon: 'claude' }),
+          model('claude-sonnet-4-6', 'Claude Sonnet 4.6', { icon: 'claude' }),
+          model('claude-haiku-4-5', 'Claude Haiku 4.5', { ...plain, icon: 'claude' }),
         ],
         codex: [
-          model('gpt-5.6-luna', 'GPT-5.6 Luna'),
-          model('gpt-5.6-sol', 'GPT-5.6 Sol'),
-          model('gpt-5.6-terra', 'GPT-5.6 Terra'),
-          model('gpt-5.5', 'GPT-5.5'),
-          model('gpt-5.4', 'GPT-5.4'),
-          model('gpt-5.4-mini', 'GPT-5.4 mini'),
+          model('gpt-5.6-luna', 'GPT-5.6 Luna', { icon: 'codex' }),
+          model('gpt-5.6-sol', 'GPT-5.6 Sol', { icon: 'codex' }),
+          model('gpt-5.6-terra', 'GPT-5.6 Terra', { icon: 'codex' }),
+          model('gpt-5.5', 'GPT-5.5', { icon: 'codex' }),
+          model('gpt-5.4', 'GPT-5.4', { icon: 'codex' }),
+          model('gpt-5.4-mini', 'GPT-5.4 mini', { icon: 'codex' }),
         ],
         pi: [
           model('auto', 'Auto', plain),
@@ -160,9 +162,13 @@ export function visualPickerModelGroups(): unknown {
   const byok = { providerId: 'byok-openai-codex' };
   return {
     routes: [{
-      id: 'visual-daily', name: '日常主力', strategy: 'order',
+      // 与新电脑送来的一样带路由默认档；Fable 那一个来源单独设了「高」，菜单里就有「跟随路由」。
+      id: 'visual-daily', name: '日常主力', strategy: 'order', effort: 'medium',
       candidates: [
-        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', merged: { id: 'auto:anthropic', model: 'claude-fable-5-2' } },
+        {
+          agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', effort: 'high',
+          merged: { id: 'auto:anthropic', model: 'claude-fable-5-2' },
+        },
         { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-sol', merged: { id: 'auto:openai', model: 'gpt-6-sol' } },
       ],
     }],
@@ -191,11 +197,116 @@ export function visualPickerModelGroups(): unknown {
  * 自带 Key 的来源没有额度可读，不在里面。
  */
 export function visualPickerRouteResolve(request?: unknown, now = Date.now()): unknown {
-  const existingSession = Boolean(request && typeof request === 'object' && (request as { existingSession?: unknown }).existingSession === true);
+  const value = record(request);
+  const deferred = value.existingSession === true ? { supportsDeferredSessionSelection: true as const } : {};
+  const trace = [{ providerId: ANTIGRAVITY_ID, quota: { usedPercent: 74, resetAtMs: now + 4 * 24 * 3_600_000 } }];
+  const id = text(record(value.selection).id);
+  // 试算(只读额度)和没指明路由的请求只带读数，不选来源。
+  if (value.dryRun === true || !id) return { trace, ...deferred };
+  // 真选路：示例里每条路由都落在排第一的成员上，这次指定的强度和速度原样带回(与被控电脑相同)。
+  const route = demoRoute(id);
+  const picked = route?.candidates[0];
+  if (!route || !picked) return { outcome: 'missing', groupName: '', trace: [], ...deferred };
+  const agent = picked.agentKind === 'cc' ? 'claude-code' : picked.agentKind;
+  const provider = visualPickerProviders().find((item) => item.id === picked.providerId);
+  const models = (provider?.models as Record<string, Array<{ id: string; name: string }>> | undefined)?.[agent] ?? [];
+  const context = record(value.context);
+  const effort = text(context.effort);
+  const fastMode = context.fastMode === 'ultrafast' || context.fastMode === true ? context.fastMode : undefined;
   return {
-    trace: [{ providerId: ANTIGRAVITY_ID, quota: { usedPercent: 74, resetAtMs: now + 4 * 24 * 3_600_000 } }],
-    ...(existingSession ? { supportsDeferredSessionSelection: true as const } : {}),
+    outcome: 'routed',
+    groupName: route.parent?.name ?? route.name,
+    route: {
+      agentKind: picked.agentKind, providerId: picked.providerId, model: picked.model,
+      ...(picked.accountId ? { accountId: picked.accountId } : {}),
+      ...(effort ? { effort } : {}),
+      ...(fastMode ? { fastMode } : {}),
+    },
+    modelName: models.find((item) => item.id === picked.model)?.name ?? picked.model,
+    sourceName: provider?.name ?? picked.providerId,
+    trace,
+    ...deferred,
   };
+}
+
+const record = (value: unknown): Record<string, unknown> =>
+  (value && typeof value === 'object' ? value as Record<string, unknown> : {});
+const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+type DemoRoute = {
+  id: string;
+  name: string;
+  parent?: { id: string; name: string };
+  candidates: Array<{ agentKind: string; providerId: string; model: string; accountId?: string }>;
+};
+/** 示例里的一条路由：自己排的，或合并的供应商下某个模型的那一条。不认识的返回 null。 */
+function demoRoute(id: string): DemoRoute | null {
+  const config = visualPickerModelGroups() as { routes: DemoRoute[]; expandedRoutes: DemoRoute[] };
+  return [...config.expandedRoutes, ...config.routes].find((route) => route.id === id) ?? null;
+}
+
+/**
+ * 示例任务此刻绑着哪条路由，只记在 App 进程内存里。与被控电脑相同：给已有任务换路由先记成「下一条消息起生效」
+ * (`pendingSwitch`)；示例不运行 Agent，所以它一直停在待生效，输入框和选择器照常按这条路由显示。
+ * 值为 null 表示这条任务解除了绑定(包括示例自带的那条绑定)。
+ */
+const routeBindings = new Map<string, Record<string, unknown> | null>();
+
+const bindingView = (route: DemoRoute, id: string): Record<string, unknown> => ({
+  selection: { type: 'route', id },
+  routeName: route.parent?.name ?? route.name,
+  ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true } : {}),
+  autoSwitch: true,
+});
+
+/** 任务绑着的路由(`model-groups:get-session-binding`)；没绑返回 null。 */
+export function visualPickerRouteBinding(sessionId: string): Record<string, unknown> | null {
+  if (routeBindings.has(sessionId)) return routeBindings.get(sessionId) ?? null;
+  return (bundledSessionOverlay(sessionId).modelGroupBinding as Record<string, unknown> | undefined) ?? null;
+}
+
+/**
+ * 给任务绑路由(`model-groups:bind-session`)。带 `deferSelection` 的记成待生效并回 `{ deferred: true }`；
+ * 带 `route` 的是已经换好的，直接记下。`changed` 告诉调用方绑定变了，要把新的绑定推给界面。
+ */
+export function visualPickerBindRoute(request?: unknown): { changed: boolean; response: unknown } {
+  const value = record(request);
+  const sessionId = text(value.sessionId);
+  if (!sessionId) return { changed: false, response: undefined };
+  if (value.selection === null) {
+    routeBindings.set(sessionId, null);
+    return { changed: true, response: undefined };
+  }
+  const id = text(record(value.selection).id);
+  const route = demoRoute(id);
+  if (!route) return { changed: false, response: undefined };
+  if (value.deferSelection && typeof value.deferSelection === 'object') {
+    const effort = text(record(value.deferSelection).effort);
+    routeBindings.set(sessionId, { ...bindingView(route, id), pendingSwitch: true, ...(effort ? { deferredEffort: effort } : {}) });
+    return { changed: true, response: { deferred: true } };
+  }
+  const taskEffortLevel = text(value.taskEffortLevel);
+  routeBindings.set(sessionId, {
+    ...bindingView(route, id),
+    ...(value.taskEffort === true ? { taskEffort: true, ...(taskEffortLevel ? { taskEffortLevel } : {}) } : {}),
+  });
+  return { changed: true, response: undefined };
+}
+
+/** 解除任务的路由绑定(`model-groups:unbind-session`，以及手动选了具体模型)。返回原来是否绑着。 */
+export function visualPickerUnbindRoute(sessionId: string): boolean {
+  const bound = visualPickerRouteBinding(sessionId) !== null;
+  routeBindings.set(sessionId, null);
+  return bound;
+}
+
+/** 待生效期间只为这个任务改强度(`maker:set-effort` 的 `taskChoice`)：记到待生效的那条路由上。返回是否记下了。 */
+export function visualPickerSetPendingRouteEffort(sessionId: string, effort: string): boolean {
+  const binding = visualPickerRouteBinding(sessionId);
+  if (!binding || binding.pendingSwitch !== true) return false;
+  const { deferredEffort: _effort, ...routeBinding } = binding;
+  routeBindings.set(sessionId, { ...routeBinding, ...(effort ? { deferredEffort: effort } : {}) });
+  return true;
 }
 
 const HOUR = 3_600_000;
@@ -223,7 +334,7 @@ const account = (id: string, identity: string, usage: unknown, extra: Record<str
 /**
  * 一个供应商的账号池(`maker:subscription-accounts` 的 `read`)；不认识的供应商返回「没有账号池」。
  * 两个 Claude 账号的 5 小时窗口都快用完(这条路由靠插件引擎那一份撑着)；ChatGPT 一个账号 5 小时用完了，另一个的周限
- * 23 小时后重置、还剩 64%(快过期)，第三个暂停着。
+ * 23 小时后重置、还剩 64%(可以尽情用)，第三个暂停着。
  */
 export function visualPickerAccountPool(providerId: string, now = Date.now()): unknown {
   const pool = (kind: 'anthropic' | 'openai', accounts: unknown[]) =>
@@ -250,6 +361,12 @@ export function visualPickerClaudeUsage(now = Date.now()): unknown {
  * 其余任务照旧没有来源。
  */
 export function visualPickerSessionOverlay(sessionId: string): Record<string, unknown> {
+  const bundled = bundledSessionOverlay(sessionId);
+  // 在示例里换过路由(或解除过)的任务，按换过之后的绑定显示。
+  return routeBindings.has(sessionId) ? { ...bundled, modelGroupBinding: routeBindings.get(sessionId) ?? null } : bundled;
+}
+
+function bundledSessionOverlay(sessionId: string): Record<string, unknown> {
   if (sessionId === 'visual-pending') return {
     providerId: 'anthropic', model: 'claude-sonnet-5-5',
     modelGroupBinding: {

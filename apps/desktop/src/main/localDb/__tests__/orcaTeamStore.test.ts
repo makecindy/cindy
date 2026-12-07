@@ -760,6 +760,13 @@ describe('orcaTeamStore', () => {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE bot_profiles (
+        id TEXT PRIMARY KEY, display_name TEXT NOT NULL, avatar TEXT, avatar_color TEXT, status TEXT NOT NULL
+      );
+      CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, bot_id TEXT NOT NULL,
+        role TEXT NOT NULL, profile_version INTEGER NOT NULL, route_key TEXT, created_at INTEGER NOT NULL, archived_at INTEGER
+      );
       CREATE TABLE orca_worker_creation_reservations (
         id TEXT PRIMARY KEY,
         team_id TEXT NOT NULL,

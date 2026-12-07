@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DeviceIcon, renderDevicePresetGlyph } from '../DeviceIcon';
 import { DeviceIconEditorDialog } from '../DeviceIconEditorDialog';
-import { resolveAutoDevicePreset } from '../deviceIconResolver';
+import { MenubarDeviceIconSync } from '../MenubarDeviceIconSync';
+import { resolveAutoDevicePreset } from '../../../../shared/deviceIconResolver';
 import {
   DEVICE_PRESET_ICON_IDS,
   __resetDeviceIconStoreForTests,
@@ -34,6 +35,7 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     localStorage.clear();
     ownerTesting.reset();
     __resetDeviceIconStoreForTests();
@@ -226,5 +228,55 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     expect(
       resolveAutoDevicePreset({ platform: 'linux', app: 'cindy-host', name: 'worker-01' }),
     ).toBe('server');
+  });
+
+  // Owner report 2026-12-05: the menu bar's devices page ignored icons chosen here. The main
+  // window pushes the active account's choices to main (menubar/deviceIcons.ts resolves them);
+  // a missed push leaves the panel on automatic icons. The review regression is a new generation
+  // for the same owner with unchanged preferences, without any parent re-render. Unit, jsdom;
+  // this file ran in 2.90 s on its own.
+  it('主窗口启动时、改图标后、切换账号后把当前账号的图标选择推给菜单栏面板，一次推送失败不影响之后的推送', async () => {
+    setDataOwnerGeneration('account-a', 4);
+    recordKnownCloudDeviceIds(['managed-cloud-1']);
+    setDeviceCustomIcon('mac-1', 'rocket');
+    const push = vi.fn().mockRejectedValueOnce(new Error('rejected')).mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { menubarSetDeviceIconPrefs: push });
+    render(<MenubarDeviceIconSync />);
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(push).toHaveBeenLastCalledWith({
+      dataOwnerId: 'account-a',
+      ownerGeneration: 4,
+      icons: { 'mac-1': 'rocket' },
+      cloudIds: ['managed-cloud-1'],
+    });
+
+    act(() => setDeviceCustomIcon('mac-2', 'home'));
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    expect(push.mock.lastCall?.[0]).toMatchObject({ icons: { 'mac-1': 'rocket', 'mac-2': 'home' } });
+
+    act(() => setDataOwnerGeneration('account-a', 5));
+    expect(push).toHaveBeenCalledTimes(3);
+    expect(push).toHaveBeenLastCalledWith({
+      dataOwnerId: 'account-a',
+      ownerGeneration: 5,
+      icons: { 'mac-1': 'rocket', 'mac-2': 'home' },
+      cloudIds: ['managed-cloud-1'],
+    });
+
+    // Another account's choices are pushed under its own stamp, never mixed with the previous one.
+    act(() => setDataOwnerGeneration('account-b', 6));
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(4));
+    expect(push).toHaveBeenLastCalledWith({ dataOwnerId: 'account-b', ownerGeneration: 6, icons: {}, cloudIds: [] });
+  });
+
+  // Review regression: unlike Electron's IPC, the browser shim is a synchronous no-op.
+  // Unit, jsdom: a signed-in browser mounting the real sync must not crash.
+  it('浏览器桥接同步返回 undefined 时，设备图标同步不会让主界面崩溃', () => {
+    setDataOwnerGeneration('account-a', 1);
+    const push = vi.fn(() => undefined);
+    vi.stubGlobal('electronAPI', { menubarSetDeviceIconPrefs: push });
+
+    expect(() => render(<MenubarDeviceIconSync />)).not.toThrow();
+    expect(push).toHaveBeenCalledOnce();
   });
 });

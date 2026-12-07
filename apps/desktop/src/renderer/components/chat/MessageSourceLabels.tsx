@@ -215,8 +215,12 @@ function MessageSourceGroupBadge({ group }: { group: MessageSourceGroup }) {
   const navigate = useNavigate();
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();
-  const groupPath = botGroupSourcePath(group.groupId);
-  const interactive = navigationMode !== 'sidebar-embedded' && groupPath !== null;
+  const groupBasePath = botGroupSourcePath(group.groupId);
+  const groupJumpPath = botGroupSourcePath(group.groupId, {
+    messageId: group.messageId,
+    threadRootId: group.threadRootId,
+  });
+  const interactive = navigationMode !== 'sidebar-embedded' && groupBasePath !== null && groupJumpPath !== null;
   return (
     <MessageSourceLabelShell
       kind="group"
@@ -234,8 +238,8 @@ function MessageSourceGroupBadge({ group }: { group: MessageSourceGroup }) {
       onOpen={
         interactive
           ? () => {
-              reportSessionNavigation?.(groupPath, groupPath);
-              navigate(groupPath);
+              reportSessionNavigation?.(groupBasePath, groupBasePath);
+              navigate(groupJumpPath);
             }
           : null
       }

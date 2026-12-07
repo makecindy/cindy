@@ -110,6 +110,7 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
@@ -922,6 +923,84 @@ describe('[2] outbox 离线不自旋,上线事件驱动投递', () => {
     expect(diagnosticLog.info).toHaveBeenCalledWith(expect.stringContaining('request=req-1 queuedMs=20000'));
     expect(JSON.stringify(diagnosticLog.warn.mock.calls)).not.toContain('PRIVATE_RESPONSE_BODY');
     expect(JSON.stringify(diagnosticLog.info.mock.calls)).not.toContain('PRIVATE_RESPONSE_BODY');
+  });
+});
+
+describe('[2b] outbox 重试只在状态转换时记日志', () => {
+  // 单元·生产入口：真实 wireInboundDispatch 收到 invoke，handler 完成后回包撞上对端可靠窗口背压。
+  // 缺口：outbox 无授权复核的重试本就静默；Desktop 与 Host 常态接了 Bot 会话边界，重试改走授权复核后再发送，
+  // 每 500ms 给每条排队回包补一条 WARN（实机 2 条回包 20 秒刷 70 行）。控制端重传同一 requestId 同样逐次记。
+  // 最小输入：一条 fs:stat-path 回包，背压持续 20 秒（40 轮重试）后解除。
+  const sendFailureLogs = () => diagnosticLog.warn.mock.calls
+    .filter(([message]) => String(message).startsWith('invoke-result send failed for fs:stat-path'));
+  const logsContaining = (calls: unknown[][], text: string) =>
+    calls.filter(([message]) => String(message).includes(text));
+  const peerWindowFull = () =>
+    new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full for peer ctrl-phone');
+  const statInvoke = { v: PROTOCOL_VERSION, kind: 'invoke', src: 'ctrl-phone', id: 'stat-1',
+    payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } };
+
+  function wireBackpressuredHost() {
+    let full = true;
+    const sendInvokeResult = vi.fn(() => { if (full) throw peerWindowFull(); });
+    const client = mkClient({ sendInvokeResult });
+    invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+    wireInboundDispatch(client as never);
+    const frame = client.onFrame.mock.calls[0][0] as (env: unknown) => void;
+    return { sendInvokeResult, frame, drain: () => { full = false; } };
+  }
+
+  afterEach(() => {
+    setRemoteBotSessionLookup(null);
+    invokeRegistry.reset();
+  });
+
+  it.each([
+    ['接了 Bot 会话边界（授权复核后重发）', true],
+    ['未接 Bot 会话边界（outbox 直接重发）', false],
+  ])('%s：持续背压只记一次发送失败，重试节奏不变，解除后记一次 flushed', async (_label, botBoundary) => {
+    if (botBoundary) setRemoteBotSessionLookup(async () => 'ordinary');
+    const host = wireBackpressuredHost();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+    expect(sendFailureLogs()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(host.sendInvokeResult).toHaveBeenCalledTimes(41);
+    expect(sendFailureLogs()).toHaveLength(1);
+    expect(logsContaining(diagnosticLog.warn.mock.calls, 'queued invoke-result after local send backpressure'))
+      .toHaveLength(1);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    host.drain();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+    expect(host.sendInvokeResult).toHaveBeenLastCalledWith(
+      'ctrl-phone', 'stat-1', expect.objectContaining({ ok: true }),
+    );
+    expect(logsContaining(diagnosticLog.info.mock.calls, 'flushed queued invoke-result for fs:stat-path'))
+      .toHaveLength(1);
+    expect(sendFailureLogs()).toHaveLength(1);
+  });
+
+  it('控制端重传仍在排队的同一请求：照常补发，不再逐次记发送失败', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    const host = wireBackpressuredHost();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 3; i += 1) host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.sendInvokeResult).toHaveBeenCalledTimes(4);
+    expect(sendFailureLogs()).toHaveLength(1);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    host.drain();
+    host.frame(statInvoke);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+    expect(logsContaining(diagnosticLog.info.mock.calls, 'flushed queued invoke-result for fs:stat-path'))
+      .toHaveLength(1);
   });
 });
 

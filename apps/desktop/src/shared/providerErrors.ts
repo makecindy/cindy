@@ -162,6 +162,10 @@ export function isQuotaExhaustedErrorMessage(message: string): boolean {
   return matchesQuotaExhaustedText(message) || HTTP_402_RE.test(message);
 }
 
+export function isRetryableUpstream5xx(input: { retryable: boolean; status: number }): boolean {
+  return input.retryable && input.status >= 500 && input.status < 600;
+}
+
 /**
  * 分类一次供应商上游失败。确定性纯函数：同输入必同输出。
  * 优先级：网络层错误 > 明确 status > 错误体 pattern > UNKNOWN。

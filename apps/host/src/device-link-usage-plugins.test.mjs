@@ -77,7 +77,7 @@ import {
   recordTurnSpend,
   recordXaiSubscriptionUsageSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.ts';
-import { activeOwnerScopeKey } from '../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, beginAppSessionBoundary } from '../../desktop/src/main/appSessionState.ts';
 import { bindUsageBroadcastPorts } from '../../desktop/src/main/usageBroadcastPorts.ts';
 import { setActiveLedgerCurrency } from '../../desktop/src/main/usage/ledgerCurrency.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
@@ -555,6 +555,24 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   assert.equal(sessionRead.ok, true, JSON.stringify(sessionRead));
   assert.equal(sessionRead.result.state, 'bound');
   assert.equal(sessionRead.result.account.isDefault, true);
+
+  for (const request of [
+    { action: 'read', providerId: 'anthropic' },
+    { action: 'usage', providerId: 'anthropic' },
+    { action: 'session', providerId: 'anthropic', sessionId: 'sess-sub-1' },
+  ]) {
+    let release;
+    onBeforeAccountUsageQueryOneReturn = () => { release ??= beginAppSessionBoundary(); };
+    try {
+      const denied = await controller.invoke('host', { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [request] });
+      assert.ok(release, request.action);
+      assert.equal(denied.ok, false, request.action);
+      assert.match(denied.error.message, /\[PERMISSION_DENIED\]/, request.action);
+    } finally {
+      onBeforeAccountUsageQueryOneReturn = null;
+      release?.();
+    }
+  }
 
   // Host does not dispatch native Claude/Codex tasks through multi-account pools yet, so
   // pool-scheduling & login mutations must reject truthfully with UNSUPPORTED_CAPABILITY.

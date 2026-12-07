@@ -117,7 +117,7 @@ export interface RemoteAgentRunHandlers {
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest, signal: AbortSignal): Promise<RemoteAgentReply>;
   onWs(item: Extract<RemoteAgentStreamItem, { t: 'ws' }>): void;
-  /** idleReclaimed：对方按主人设置的时长收回了这个闲置任务(事件流 `closed` 带 idleReclaimed)。 */
+  /** idleReclaimed：对方按用户设置的时长收回了这个闲置任务(事件流 `closed` 带 idleReclaimed)。 */
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
@@ -342,6 +342,8 @@ export class RemoteAgentRunClient implements PolledRun {
           ...(agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? { replied: new Map() } : {}),
         };
       });
+      // close() can reject startup while the open acknowledgement is still in flight.
+      void started.catch(() => undefined);
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
@@ -353,7 +355,6 @@ export class RemoteAgentRunClient implements PolledRun {
       }
       if (this.closed) {
         // 打开途中本机关掉了这个任务：对方可能先收到关闭(那时还没有这个任务)再收到打开，补发一次关闭。
-        void started.catch(() => undefined);
         // Do not settle the abandoned open before its compensating close returns.
         // Callers can then observe completed cleanup even on a slow remote host.
         await this.invoke([{ op: 'close', runId: this.runId, mode: 'close', reason: 'navigation' }]).catch(() => undefined);

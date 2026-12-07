@@ -22,6 +22,8 @@ import {
 } from '../../maker-host/pluginEngineModelCache';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 
 import {
   applyPendingAgentSwitchIfIdle,
@@ -203,6 +205,51 @@ describe('handoff budget when switching engines', () => {
 });
 
 describe('switching a task onto a plugin engine', () => {
+  // #15423 / r4808972959, unit: real deferred cross-engine switch and plugin
+  // admission, then the next send's companion admission after clearing intent.
+  // Same-engine ACP coverage never sees pending effort=null versus stored ''.
+  it('retains a landed companion ACP choice without reasoning levels on the next send', async () => {
+    const row = { ...makeRow({ source: 'bot' }), effort: 'high', fastMode: false };
+    const engine: Parameters<typeof admitPluginEngineSwitchTarget>[1][number] = {
+      key: '_root__fixture:engine', providerId: 'acp-plugin:_root__fixture:engine',
+      ghostId: '_root__fixture', harnessId: 'engine', name: 'Fixture', availability: { state: 'available' },
+      models: [{ id: 'chosen', displayName: 'Chosen', efforts: [] }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default',
+    };
+    const { deps, pendingSwitches } = makeDeps(row, {
+      admitPluginEngineTarget: target => admitPluginEngineSwitchTarget(target, [engine]),
+      applyAgentSwitchToDb: async (_id, patch) => { Object.assign(row, patch); },
+    });
+    const saved = new Map<string, string>();
+    const botDeps: Parameters<typeof createBotModelRouteReconciler>[0] = {
+      ownerEpoch: () => 'fixture-owner',
+      read: async () => {
+        const intent = pendingSwitches.get(row.id);
+        return { chain: [], followsCindyDefault: true, hasRuntimeOverride: !!intent, hasTaskChoice: !!intent,
+          current: { agentKind: row.agentKind === 'acp' ? 'acp' : 'claude-code', model: row.model!,
+            providerId: row.providerId ?? null, effort: row.effort ?? null, fastMode: false },
+          next: intent ? { agentKind: intent.targetAgentKind, model: intent.model,
+            providerId: intent.providerId ?? null, effort: intent.effort ?? null, fastMode: intent.fastMode ?? false } : undefined };
+      },
+      apply: async () => { throw new Error('must not rewrite companion defaults'); },
+      applied: { get: async id => saved.get(id), set: async (id, key) => { saved.set(id, key); } },
+    };
+    const reconcile = createBotModelRouteReconciler(botDeps);
+    deps.onUserRouteSelectionLanded = id => reconcile.acceptTaskChoice(id);
+    await performSessionAgentSwitch(deps, {
+      sessionId: row.id, targetAgentKind: 'acp', model: 'chosen', providerId: engine.providerId,
+    });
+    expect(pendingSwitches.get(row.id)?.effort).toBeUndefined();
+    await reconcile.acceptTaskChoice(row.id);
+    expect(saved.size).toBe(0); // Staging must not authorize the old builtin route.
+    await reconcile(row.id, true);
+    await applyPendingAgentSwitchIfIdle(deps, row.id);
+    expect(row).toMatchObject({ agentKind: 'acp', model: 'chosen', providerId: engine.providerId, effort: '' });
+    expect(pendingSwitches.get(row.id)).toBeUndefined();
+    await expect(reconcile(row.id, true)).resolves.toBeUndefined();
+    await expect(createBotModelRouteReconciler(botDeps)(row.id, true)).resolves.toBeUndefined();
+  });
+
   // #12397: a finished, separate automation task keeps its conversation and
   // hands it to the selected plugin on the next manual send. Unit, same harness.
   it.each([false, true])('applies a local plugin selection on next send from a completed automation (remote=%s)', async (remote) => {

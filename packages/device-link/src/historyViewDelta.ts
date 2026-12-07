@@ -137,6 +137,11 @@ export class HistoryViewDeltaCache {
     this.generation++;
   }
 
+  /** Fence in-flight decodes while retaining bases across a temporary background stop. */
+  fence(): void {
+    this.generation++;
+  }
+
   /** Same invalidation as message body reuse: a cleared or removed task drops its pages. */
   receive(peer: string, channel: string, payload: unknown): void {
     if (!messageRecord(payload) || typeof payload.sessionId !== "string") return;
