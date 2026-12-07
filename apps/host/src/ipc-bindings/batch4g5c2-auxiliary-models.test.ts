@@ -20,6 +20,10 @@
  *   r2 新增：已保存智能路由 + 绑定只剩 .bak 时 hold 中读设置/路由健康；路由试算读视图时进入 hold；
  *   请求开始的检查之后、选传输期间进入 hold 或切号；第一跳重定向时进入 hold；Maker 路径 awaited 检查与
  *   写入之间进入 hold；Claude 状态探测首次拉起前、两次拉起之间进入 hold。
+ *   r4（复验 P1）：七条合同的回包在 HTTP 写出前按 owner、owner 代次与 hold 代次再核一次；路由已作答、
+ *   服务器写出前换代次、切号或进入 hold，窗口拿到 409（OWNER_CHANGED），不拿旧 200。
+ *   r4（复验 P2）：经回环正向代理先回 421 时，undici 在同一次 fetch 内重发，只有 dispatcher 层准入看得到；
+ *   准入有效时 2 个 POST，首次响应后撤销准入时只有 1 个 POST（M22 可检出）。
  * - tier：integration（真实 loopback HTTP、真实临时 profile；Maker 只给 one-shot 用的最小替身；智能路由用例
  *   开临时 owner 库与生产 model groups；Claude 用例的 CLI 是只记录启动次数的合成脚本，不跑真实 CLI）。
  */
@@ -48,11 +52,12 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { mergeHostIpcBindings } from './index.ts';
 import { readHostClaudeOAuthStatus } from './maker-provider-auth.ts';
-import { assembleHostFamilies } from '../assembly/manifest.ts';
+import { assembleHostFamilies, createHostReplyScopes } from '../assembly/manifest.ts';
 import { makerAuxiliaryModelsFamily } from '../assembly/maker-auxiliary-models.ts';
 import { makerProviderAuthFamily } from '../assembly/maker-provider-auth.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -220,8 +225,10 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   const claude = { cachedLoggedIn: true, refreshes: 0 };
   const assertWritable = () => { const held = queue.profileHoldReason(); if (held) throw holdError(held); };
   // Both families come from the assembly manifest modules, bound to the context main.ts builds.
-  const bindings = mergeHostIpcBindings(assembleHostFamilies([makerAuxiliaryModelsFamily, makerProviderAuthFamily], testAssemblyContext({
+  const families = [makerAuxiliaryModelsFamily, makerProviderAuthFamily];
+  const assembly = testAssemblyContext({
     profileDir, assertWritable,
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
     auxiliaryModels: aux.ipc,
     claudeOAuth: {
       isProfileHeld: () => queue.isHeldForDesktop(),
@@ -229,7 +236,8 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
       cachedLoggedIn: () => claude.cachedLoggedIn,
       refresh: async () => { claude.refreshes += 1; },
     },
-  })));
+  });
+  const bindings = mergeHostIpcBindings(assembleHostFamilies(families, assembly));
   const events: RouteEvent[] = [];
   const eventListeners = new Set<(event: RouteEvent) => void>();
   const route = createHostIpcRoute({
@@ -240,10 +248,22 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     log: (event: RouteEvent) => { events.push(event); for (const listener of eventListeners) listener(event); },
     bindings,
     entries: ENTRIES,
+    // As main.ts: the reply scopes the families register, checked again right before the reply is written.
+    captureReplyScope: createHostReplyScopes(assembly, families, []),
   });
+  /** Runs after the route has answered a request and before the server writes the reply. */
+  let afterRoute: ((channel: string) => void | Promise<void>) | null = null;
   const server = createHostServer({
     token: TOKEN, instanceId: 'host-batch4g5c2', probe: () => ({ runtime: { state: 'ready' } }),
-    isOwnerReady: () => true, ipcRoute: route, profileHold: queue.profileHoldReason,
+    isOwnerReady: () => true, profileHold: queue.profileHoldReason,
+    ipcRoute: {
+      manifest: () => route.manifest(),
+      handle: async (request: { channel: string }) => {
+        const answered = await route.handle(request as Parameters<typeof route.handle>[0]);
+        await afterRoute?.(request.channel);
+        return answered;
+      },
+    },
     getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
   });
   const hostRequests: string[] = [];
@@ -260,6 +280,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     // Results are typed by the caller, as the window's preload does.
     invoke: <T = unknown>(channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args) as Promise<T>,
     hold: () => queue.holdForDesktop('Fixture desktop owns the profile'),
+    setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
     fingerprint: () => treeFingerprint(profileDir),
     /** Resolves once the route has finished handling the next request on `channel`. */
     handled: (channel: string) => new Promise<RouteEvent>(resolve => {
@@ -512,7 +533,8 @@ test('a hold that begins while a route pick reads the provider views keeps that 
   const saved = saveSmartRoute(h);
   h.views.read = Promise.withResolvers<void>();
   h.views.beforeRead = () => { h.views.beforeRead = null; h.hold(); };
-  await h.invoke('maker:auxiliary-model-route-health:get');
+  // The hold began while the request was answered: its reply is refused rather than written (review r2 P1).
+  await assert.rejects(h.invoke('maker:auxiliary-model-route-health:get'), error => codeOf(error) === 'OWNER_CHANGED');
   await h.views.read.promise;
   assert.equal(h.views.reads, 1, 'the pick started before the hold');
   assert.equal(fs.existsSync(saved.binding), false, 'decided at the binding read: held, so read in place');
@@ -631,4 +653,80 @@ for (const when of ['before the first launch', 'between two launches'] as const)
 async function waitFor(condition: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 2_000 && !condition(); attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
   assert.ok(condition(), 'condition met');
+}
+
+// Review r2 P1: the route answers, then the account or its generation changes, or a hold begins, before the
+// server writes the reply (server.mjs writes routed.finalizeReply?.() ?? routed). Each of the seven contracts
+// registers its reply scope on its assembly manifest entry (createHostReplyScopes); without it the old
+// 200 is written. Every channel is first called once without a change as the control.
+const NEXT_OWNER = 'owner-batch4g5c2-next';
+for (const boundary of ['owner generation', 'owner switch', 'hold'] as const) {
+  test(`all seven contracts refuse a reply overtaken by ${boundary === 'hold' ? 'a hold' : `an ${boundary}`} before it is written`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t);
+    const [first] = await h.pins();
+    const calls: Record<string, unknown[]> = {
+      'maker:auxiliary-model-health:dismiss': ['task-1', 1],
+      'maker:auxiliary-model-health:get': [],
+      'maker:auxiliary-model-route-health:get': [],
+      'maker:auxiliary-model-settings:get': [],
+      'maker:auxiliary-model-settings:set': [{ models: [first] }],
+      'maker:auxiliary-model-settings:test': [{ models: [first] }],
+      'maker:claude-oauth:status': [],
+    };
+    assert.deepEqual(Object.keys(calls).sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
+    let owner = OWNER;
+    for (const [channel, args] of Object.entries(calls)) {
+      await h.invoke(channel, ...args);
+      let changed = 0;
+      h.setAfterRoute(answered => {
+        if (answered !== channel) return;
+        changed += 1;
+        if (boundary === 'hold') h.hold();
+        else {
+          if (boundary === 'owner switch') owner = owner === OWNER ? NEXT_OWNER : OWNER;
+          configureHostOwner({ userDataDir: h.profileDir, ownerId: owner });
+        }
+      });
+      await assert.rejects(h.invoke(channel, ...args), error => codeOf(error) === 'OWNER_CHANGED', channel);
+      h.setAfterRoute(null);
+      assert.equal(changed, 1, channel);
+      if (boundary === 'hold') assert.equal(await h.queue.releaseDesktopHold(), true);
+    }
+  });
+}
+
+// Review r2 P2: after a 421 for a request with a replayable body, undici dispatches it again within the same
+// fetch (undici lib/web/fetch/index.js, the 421 retry); the per-hop check before each undici call does not
+// run again, only the dispatcher-level admission of admittedOutboundUndiciFetch does. A loopback forward
+// proxy terminates the synthetic target, first with 421 and then 200; no DNS, no other network.
+for (const endsAfterFirstResponse of [false, true]) {
+  test(`after a 421 the admitted fetch sends again only while still admitted (${endsAfterFirstResponse ? 'admission ends after the first response' : 'admitted throughout'})`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    let posts = 0;
+    const proxy = http.createServer((req, res) => {
+      assert.equal(req.url, 'http://transport-fixture.invalid/model');
+      req.resume();
+      posts += 1;
+      res.writeHead(posts === 1 ? 421 : 200);
+      res.end('ok');
+    });
+    await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { proxy.closeAllConnections(); await new Promise(resolve => proxy.close(resolve)); });
+    const transport = createOutboundTransport(() => `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, silent);
+    let checks = 0;
+    const send = transport.admittedOutboundUndiciFetch(() => {
+      checks += 1;
+      if (endsAfterFirstResponse && posts > 0) throw new Error('fixture admission ended');
+    });
+    const request = send('http://transport-fixture.invalid/model', { method: 'POST', body: 'fixture' });
+    if (endsAfterFirstResponse) {
+      await assert.rejects(request);
+      assert.equal(posts, 1, 'the replay after the 421 is not sent');
+    } else {
+      const response = await request;
+      await response.text();
+      assert.equal(response.status, 200);
+      assert.equal(posts, 2, 'admitted: the replay after the 421 is sent');
+    }
+    assert.equal(checks, 3, 'the check before the undici call, then the dispatcher admission for each dispatch');
+  });
 }

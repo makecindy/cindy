@@ -59,7 +59,23 @@ test('every git-github channel is registered with the GitHub family scope', () =
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
   assert.equal(github.replyChannels?.length, 11);
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['git-github', 'im-bindings']);
+    ['git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth']);
+});
+
+// The families of 4G-5c-2 register every channel they serve. Other families may claim only some of theirs
+// (see the registry test above); each channel any family declares must still get its scope.
+const COMPLETE_REPLY_FAMILIES = ['maker-auxiliary-models', 'maker-provider-auth'];
+
+test('the auxiliary-model and Claude sign-in families claim every one of their channels; every declared channel is scoped', () => {
+  // The families' scope captures the hold generation port when a channel is admitted.
+  const scopes = createHostReplyScopes(testAssemblyContext({ profileHoldGeneration: () => 0 }));
+  for (const family of COMPLETE_REPLY_FAMILIES) {
+    const entry = HOST_FAMILY_ASSEMBLY.find(item => item.family === family);
+    assert.deepEqual([...entry?.replyChannels ?? []].sort(), HOST_IPC_FAMILIES[family].map(item => item.channel).sort(), family);
+  }
+  for (const { replyChannels } of HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels)) {
+    for (const channel of replyChannels!) assert.equal(typeof scopes(channel), 'function', channel);
+  }
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {

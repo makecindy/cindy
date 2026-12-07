@@ -2,6 +2,7 @@ import {
   MAKER_AUXILIARY_MODELS_RESULT_FIELDS, makerAuxiliaryModelsIpcBindings, type MakerAuxiliaryModelsDeps,
 } from '../ipc-bindings/maker-auxiliary-models.js';
 import type { HostFamilyAssembly } from './context.js';
+import { captureReplyIdentity } from './reply-scope.js';
 
 /**
  * The six settings and health handlers of the one auxiliary-model service per Host process
@@ -14,4 +15,10 @@ export const makerAuxiliaryModelsFamily: HostFamilyAssembly = {
   family: 'maker-auxiliary-models',
   resultFields: MAKER_AUXILIARY_MODELS_RESULT_FIELDS,
   bind: ctx => makerAuxiliaryModelsIpcBindings({ auxiliaryModels: ctx.auxiliaryModels }),
+  // A reply is written only while the owner, its generation and the hold generation are unchanged.
+  replyChannels: [
+    'maker:auxiliary-model-health:dismiss', 'maker:auxiliary-model-health:get', 'maker:auxiliary-model-route-health:get',
+    'maker:auxiliary-model-settings:get', 'maker:auxiliary-model-settings:set', 'maker:auxiliary-model-settings:test',
+  ],
+  replyScope: ctx => captureReplyIdentity(ctx.profileHoldGeneration),
 };
