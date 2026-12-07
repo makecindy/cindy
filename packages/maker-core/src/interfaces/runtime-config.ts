@@ -187,6 +187,8 @@ export interface AgentRuntimeConfig {
    *
    * 运行时可通过 BaseAgent.setMemory(enabled) 改, 不必重启 host。
    */
+  /** Host runtime policy, evaluated when the engine consumes native memory settings. */
+  readNativeMemoryEnabled?(): boolean;
   memoryEnabled?: boolean;
 
   /**

@@ -1,0 +1,213 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { realpathSync, statSync } from 'node:fs';
+import {
+  ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
+  readSshConfigDetailed, type HostConfig,
+} from '@cindy/maker-remote-ssh';
+import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts } from './host-key-store.js';
+import type { SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
+
+type PoolDeps = ConstructorParameters<typeof ConnectionPool>[0];
+
+function pathRevision(file: string) {
+  try {
+    const target = realpathSync(file);
+    const stat = statSync(target, { bigint: true });
+    return [target, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('\0');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+export function createHostSshPool(ports: HostSshTrustPorts & {
+  logger: PoolDeps['logger'];
+  requestWindow: (request: SshWindowRequest, signal: AbortSignal) => Promise<{
+    answer: unknown;
+    assertCurrent(): void;
+  }>;
+  configFiles?: { user: string; managed: string };
+}) {
+  const lifetime = new AbortController();
+  const admission = createHostSshAdmission(ports);
+  const captureDialAdmission = () => {
+    const assertAdmitted = admission();
+    return () => { lifetime.signal.throwIfAborted(); assertAdmitted(); };
+  };
+  const trust = createHostSshTrustStore(ports);
+  // Catalog probes share the pool without writing diagnostics or opening prompts.
+  const catalogProbe = new AsyncLocalStorage<boolean>();
+  const log = (level: keyof PoolDeps['logger']): PoolDeps['logger']['info'] => (...args) => {
+    if (!catalogProbe.getStore()) ports.logger[level](...args);
+  };
+  const logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error') };
+  async function readTarget(id: string, observePath?: (file: string) => void) {
+    const config = await readSshConfigDetailed(ports.configFiles?.user ?? defaultSshConfigPath(), {
+      managedConfigPath: ports.configFiles?.managed ?? defaultManagedSshConfigPath(),
+      observePath,
+    });
+    if (config.diagnostic) throw createIpcError('SSH_CONFIG_IO_FAILED', 'Cannot read SSH configuration');
+    const targets = config.hosts.filter(host => host.id === id);
+    if (!targets.length) throw createIpcError('SSH_HOST_NOT_FOUND', 'SSH alias was not found');
+    if (targets.length !== 1) throw createIpcError('SSH_CONFIG_IO_FAILED', 'SSH alias is ambiguous');
+    return targets[0]!;
+  }
+
+  const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
+  async function captureReconnectTarget(config: HostConfig) {
+    const notDialed = () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed');
+    const revisions = new Map<string, string | null>();
+    // Compare effective fields once before credential I/O. The last guard
+    // verifies that the same config graph and pin still apply, using bounded
+    // metadata checks instead of a second async parse before dialing.
+    const observe = (file: string) => {
+      if (revisions.has(file)) return;
+      if (revisions.size >= 256) throw notDialed();
+      revisions.set(file, pathRevision(file));
+    };
+    const assertCurrent = () => {
+      try {
+        for (const [file, revision] of revisions) {
+          if (pathRevision(file) !== revision) throw notDialed();
+        }
+      } catch {
+        throw notDialed();
+      }
+    };
+    try {
+      observe(trust.filePath);
+      const current = await readTarget(config.id, observe);
+      if (connectionFieldsChanged(config, current)) throw notDialed();
+      if (current.authMethod === 'key' && current.identityFile) observe(current.identityFile);
+      assertCurrent();
+      return assertCurrent;
+    } catch {
+      throw notDialed();
+    }
+  }
+
+  const pool = new ConnectionPool({
+    logger, hostKeys: trust, captureDialAdmission, captureReconnectTarget,
+    async requestPassphrase(config, signal) {
+      if (catalogProbe.getStore()) {
+        throw createIpcError('SSH_PASSPHRASE_REQUIRED', 'Connect to the SSH host to unlock the private key');
+      }
+      const promptSignal = AbortSignal.any([signal, AbortSignal.timeout(110_000)]);
+      const { answer, assertCurrent } = await ports.requestWindow({
+        method: 'ssh.passphrase', host: config.hostname, port: config.port,
+      }, promptSignal);
+      promptSignal.throwIfAborted();
+      assertCurrent();
+      return typeof answer === 'string' && answer.length <= 4096 ? answer : null;
+    },
+  });
+  // An alias's in-flight callers share a generation. Disconnect aborts that
+  // generation before touching the pool, including callers still reading config.
+  const connecting = new Map<string, { abort: AbortController; callers: number; interactive: boolean }>();
+
+  async function connect(id: string, signal: AbortSignal, assertAdmitted: () => void, interactive: boolean) {
+    const check = () => { assertAdmitted(); signal.throwIfAborted(); };
+    check();
+    const config = await readTarget(id);
+    check();
+    // A read or dial for one alias must leave accepted work on every other
+    // connection alone. A removed alias is refused on its own next admission.
+    const existing = pool.get(id);
+    if (existing && connectionFieldsChanged(existing.config, config)) {
+      const status = existing.getStatus();
+      if (!interactive || (status !== 'disconnected' && status !== 'failed')) throw targetChanged();
+      existing.updateConfig(config);
+    }
+    const host = existing ?? pool.add(config);
+    if (!interactive && ['connecting', 'authenticating', 'reconnecting'].includes(host.getStatus())) {
+      throw createIpcError('PRECONDITION_FAILED', 'An SSH connection is already being established; try again');
+    }
+    const target = { host: host.config.hostname, port: host.config.port };
+    const ask = async (request: SshWindowRequest, attemptSignal?: AbortSignal) => {
+      check();
+      const promptSignal = AbortSignal.any([signal, AbortSignal.timeout(110_000), ...(attemptSignal ? [attemptSignal] : [])]);
+      const reply = await ports.requestWindow(request, promptSignal);
+      promptSignal.throwIfAborted();
+      check();
+      return reply;
+    };
+    try {
+      if (!interactive && host.getStatus() === 'ready') {
+        await host.assertReadyHostKeyCurrent();
+        check();
+        return host;
+      }
+      await host.connect({
+        allowFirstTrust: false,
+        signal,
+        confirmHostKey: interactive ? async (candidate, isCurrent, attemptSignal) => {
+          const confirmation = await ask({
+            method: 'ssh.hostKey', ...target, previous: candidate.expected, fingerprint: candidate.fingerprint,
+          }, attemptSignal);
+          const canCommit = () => { check(); confirmation.assertCurrent(); return isCurrent(); };
+          if (confirmation.answer !== true || !canCommit()) return false;
+          await trust.pin(candidate.key, candidate.fingerprint, candidate.expected, canCommit);
+          return canCommit();
+        } : undefined,
+      });
+      check();
+      return host;
+    } catch (error) {
+      check();
+      const code = (error as { code?: unknown })?.code;
+      if (code === 'SSH_HOST_UNVERIFIED' || code === 'SSH_HOST_KEY_MISMATCH') {
+        throw createIpcError(code, code === 'SSH_HOST_UNVERIFIED' ? 'SSH host key was not confirmed' : 'SSH host key changed');
+      }
+      if (isIpcError(error)) throw error;
+      throw createIpcError('SSH_CONNECT_FAILED', 'Could not connect to the configured SSH host');
+    }
+  }
+
+  async function open(id: string, interactive: boolean, requestSignal?: AbortSignal) {
+    const assertAdmitted = captureDialAdmission();
+    const generation = connecting.get(id) ?? { abort: new AbortController(), callers: 0, interactive };
+    if (generation.interactive !== interactive) {
+      throw createIpcError('PRECONDITION_FAILED', 'An SSH connection is already being established; try again');
+    }
+    connecting.set(id, generation);
+    generation.callers++;
+    const signal = AbortSignal.any([lifetime.signal, generation.abort.signal, ...(requestSignal ? [requestSignal] : [])]);
+    try {
+      return await connect(id, signal, assertAdmitted, interactive);
+    } finally {
+      if (--generation.callers === 0 && connecting.get(id) === generation) connecting.delete(id);
+    }
+  }
+
+  return {
+    get: (id: string) => pool.get(id),
+    captureAdmission: captureDialAdmission,
+    async assertConfigured(config: HostConfig) {
+      const check = captureDialAdmission();
+      const current = await readTarget(config.id);
+      check();
+      if (connectionFieldsChanged(config, current)) throw targetChanged();
+    },
+    async connect(id: string, requestSignal?: AbortSignal) {
+      return (await open(id, true, requestSignal)).snapshot();
+    },
+    connectForCatalog: (id: string, signal?: AbortSignal) => catalogProbe.run(true, () => open(id, false, signal)),
+    async disconnect(id: string) {
+      try {
+        captureDialAdmission()();
+      } finally {
+        const previous = connecting.get(id);
+        connecting.delete(id);
+        previous?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'SSH connection cancelled by disconnect'));
+        await pool.disconnect(id);
+      }
+      return pool.get(id)?.snapshot() ?? null;
+    },
+    async close() {
+      lifetime.abort();
+      await pool.dispose();
+    },
+  };
+}

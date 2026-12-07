@@ -260,6 +260,7 @@ function consumedSnapshotRefForSession(sessionId: string): string {
 }
 
 interface SnapshotProbeOptions {
+  runGit?: typeof gitExec;
   /** Preserve probe failures and disable automatic Git trust changes. */
   strict?: boolean;
 }
@@ -279,7 +280,7 @@ async function readSnapshotRef(
   options?: SnapshotProbeOptions,
 ): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(
+    const { stdout } = await (options?.runGit ?? gitExec)(
       ['rev-parse', '--verify', '--quiet', ref],
       repoPath,
       options?.strict ? { repairSafeDirectory: false } : undefined,
@@ -345,7 +346,7 @@ async function listStashEntries(
   worktreePath: string,
   options?: SnapshotProbeOptions,
 ): Promise<Array<{ sha: string; subject: string }>> {
-  const { stdout } = await gitExec(
+  const { stdout } = await (options?.runGit ?? gitExec)(
     ['stash', 'list', '--format=%H%x09%gs'],
     worktreePath,
     options?.strict ? { repairSafeDirectory: false } : undefined,

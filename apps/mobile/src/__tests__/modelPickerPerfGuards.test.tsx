@@ -28,6 +28,7 @@ vi.mock('react-native', () => ({
     OS: 'ios',
     get Version() { return h.iosVersion; },
   },
+  Keyboard: { dismiss: vi.fn() },
   View: ({ children }: any) => createElement('div', null, children),
   ScrollView: ({ children }: any) => createElement('section', null, children),
   StyleSheet: { create: (styles: any) => styles, hairlineWidth: 1 },
@@ -128,7 +129,8 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
     'lineLimit', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'listStyle',
     'multilineTextAlignment', 'onGeometryChange', 'opacity', 'padding', 'pickerStyle',
     'presentationDetents', 'presentationDragIndicator', 'scrollContentBackground', 'scrollDisabled',
-    'scrollDismissesKeyboard', 'submitLabel', 'tag', 'textInputAutocapitalization', 'tint',
+    'scrollDismissesKeyboard', 'scrollPosition', 'scrollTargetLayout', 'submitLabel', 'tag',
+    'textInputAutocapitalization', 'tint',
   ].map((k) => [k, (val: any) => ({ [k]: val })])),
   onScrollPhaseChange: (cb: (phase: string, geometry: { contentOffsetY: number }) => void) => {
     h.onScrollPhaseChange = cb;
@@ -165,6 +167,9 @@ vi.mock('@/session/UnifiedModelPickerView', () => ({
     h.lastViewProps = props;
     return createElement('div', { 'data-testid': 'mock-picker-view', 'data-visible': String(props.visible) });
   },
+}));
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({ status: 'online', connectionEpoch: 1 }),
 }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({
   useMobileMakerTransport: () => ({

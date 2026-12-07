@@ -11,6 +11,9 @@ import type { WorktreeMeta } from './types';
 import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
+import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
+
+export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 
 const log = createLogger('worktreeRecycleJournal');
 
@@ -111,21 +114,6 @@ async function publishJournalLocation(root: string): Promise<void> {
   await writeRecordFile(path.join(directory, `${id}.json`), { version: 1, root });
 }
 
-export function worktreeGeneration(meta: WorktreeMeta): string {
-  return meta.generation ?? `${meta.sessionId}:${meta.createdAt}`;
-}
-
-/**
- * An existing journal could not be parsed or validated. The phase, when available,
- * is unvalidated and must not be used to authorize a journal mutation.
- */
-export class InvalidRecycleRecordError extends Error {
-  constructor(readonly phase?: string) {
-    super('invalid worktree recycle record');
-    this.name = 'InvalidRecycleRecordError';
-  }
-}
-
 function isGitObjectId(value: unknown): value is string {
   return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 }
@@ -205,18 +193,28 @@ export async function readRecycleRecordById(id: string): Promise<WorktreeRecycle
 
 export async function readRecycleRecord(value: string, sessionId?: string): Promise<WorktreeRecycleRecord | null> {
   const id = worktreeResourceId(await physicalWorktreeKey(value));
+  return readRecycleRecordFrom(id, sessionId, {
+    read: name => fs.readFile(path.join(recycleJournalRoot(), name), 'utf8'),
+    history: () => fs.readdir(path.join(recycleJournalRoot(), 'history')),
+  });
+}
+
+export async function readRecycleRecordFrom(
+  id: string,
+  sessionId: string | undefined,
+  reads: { read(name: string): Promise<string>; history(): Promise<string[]> },
+): Promise<WorktreeRecycleRecord | null> {
   try {
-    const record = parseRecord(await fs.readFile(path.join(recycleJournalRoot(), `${id}.json`), 'utf8'), id);
+    const record = parseRecord(await reads.read(`${id}.json`), id);
     if (!sessionId || record.meta.sessionId === sessionId) return record;
-    const history = path.join(recycleJournalRoot(), 'history');
     let names: string[];
-    try { names = await fs.readdir(history); } catch (error) {
+    try { names = await reads.history(); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
     const matches: WorktreeRecycleRecord[] = [];
     for (const name of names.filter((name) => name.startsWith(`${id}-`) && name.endsWith('.json'))) {
-      const candidate = parseRecord(await fs.readFile(path.join(history, name), 'utf8'), id);
+      const candidate = parseRecord(await reads.read(path.join('history', name)), id);
       if (candidate.meta.sessionId === sessionId) matches.push(candidate);
     }
     return matches.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0] ?? null;

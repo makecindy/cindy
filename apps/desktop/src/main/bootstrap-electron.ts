@@ -1,7 +1,10 @@
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
+import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
+import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
+import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -64,7 +67,7 @@ import {
   readCindyMakeSettings,
   writeCindyMakeSyncLatestBeforeBuild,
 } from './cindy-make/settingsStore.js';
-import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerCloudDomainCall } from './host-settings/managementCalls.js';
+import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerBuiltinApiKeyCall, registerCloudDomainCall } from './host-settings/managementCalls.js';
 import { presentManagementDeviceCode } from './host-settings/managementAuthorization.js';
 import { configureAdditionalSettingsRuntime } from './host-settings/additionalRuntime.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
@@ -552,9 +555,12 @@ import {
   type HostDelegatedSyncHandle,
 } from './host-delegation';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh } from './hostPluginPushDelivery.js';
+import type { InstallResult } from './skillhub/installService.js';
+import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
-import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
@@ -899,8 +905,12 @@ import {
   defaultDeps as deviceLinkIpcDeps,
   handleInvoke as deviceLinkHandleInvoke,
   setMirrorCacheReadGate,
+  registerMirrorCacheDeviceClearListener,
 } from './device-link/ipc';
+import { setProjectIconCacheResolver } from './localDb/ipc/projectAliases';
 import { getMirrorCache, MirrorCachePurgeError } from './device-link/mirrorCacheStore';
+import { remotePluginIconCache } from './device-link/remotePluginIconCache';
+import { projectIconCache } from './projectIconCacheHost';
 import { getOfflineInboxIntentStore } from './device-link/offlineInboxIntentStore';
 import { drainPurgeQueue, enqueuePurge } from './device-link/mirrorCachePurgeQueue';
 import { assertCaptureHealthy, dispatchLocalInvoke } from './device-link/invoke-registry';
@@ -1122,11 +1132,7 @@ import {
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
-import {
-  preserveLegacyMakerMemoryDisabled,
-  readMemorySettings,
-  readMemorySettingsState,
-} from './maker-host/memory-settings-store.js';
+import { registerDesktopMemoryBootstrap } from './maker-host/memory-settings-bootstrap.js';
 import {
   createAppFocusAutoRefreshTracker,
   refreshProviderModelsManually,
@@ -1584,6 +1590,7 @@ import { createLogger as createSchedulerLogger } from './logger.js';
 // Keep opt-in platform dependencies after the existing desktop bootstrap imports.
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
+import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
 let makerProviderRefreshConfigured = false;
 
@@ -1614,6 +1621,8 @@ if (hostClientMode) {
 
 /** Source runs only: where to write IPC channel usage counts (see ipcChannelUsage.ts). */
 const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_USAGE_FILE?.trim() || undefined;
+
+let hostManagementIpcProxy: HostIpcProxy | undefined;
 
 /** Client mode: the host owns every runtime channel; install its proxies now. */
 function installHostClientMode(): boolean {
@@ -1721,6 +1730,7 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  hostManagementIpcProxy = ipcProxy;
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1732,6 +1742,10 @@ function installHostClientMode(): boolean {
     activeOwner: projectWindowOwnerStamp(),
     boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
+  const skillInstallProgress = createNativeInstallProgress({
+    readOwner: projectWindowOwnerStamp,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+  });
   const routed = registerHostIpcProxies({
     ipcMain,
     trackWebContents(track) {
@@ -1741,10 +1755,56 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
-      if (entry.channel !== 'skillhub:uninstall' && entry.channel !== 'skillhub:retry-uninstall-cleanup'
-        && entry.channel !== 'skillhub:set-enabled') return ipcProxy.invoke(entry, args, document);
+      if (entry.channel === 'skillhub:pick-destination') {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const owner = projectWindowOwnerStamp();
+        return runNativeSkillDestinationPicker(args, {
+          check() {
+            document.signal.throwIfAborted();
+            assertTrustedAppRendererEvent(event);
+            if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+              throwIpcError('OWNER_CHANGED', 'Skill picker account changed');
+            }
+            if (!owner.dataOwnerId || !parent || parent.isDestroyed() || isAppSessionBoundaryPending()
+              || authManager.getAuthState().ownerBoundaryPending) {
+              throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+            }
+          },
+          pick: () => dialog.showOpenDialog(parent!, { properties: ['openDirectory', 'createDirectory'] }),
+          authorize: selection => ipcProxy.invoke(entry, [selection], document),
+        });
+      }
+      const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
+        || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
+        || entry.channel === 'skillhub:install';
+      if (!skillChannel) return ipcProxy.invoke(entry, args, document);
       const owner = projectWindowOwnerStamp();
       const notifySkillChange = () => forwardSkillhubRefresh(SKILLHUB_LOCAL_STATE_CHANGED, owner);
+      if (entry.channel === 'skillhub:pick-local') {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        return runNativeSkillPicker({
+          check() {
+            document.signal.throwIfAborted();
+            const current = projectWindowOwnerStamp();
+            if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+              throwIpcError('OWNER_CHANGED', 'Skill picker account changed');
+            }
+            if (!parent || parent.isDestroyed() || isAppSessionBoundaryPending()) {
+              throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+            }
+          },
+          pick: () => dialog.showOpenDialog(parent!, {
+            properties: ['openFile'], filters: [{ name: 'Skill package', extensions: ['zip', 'md'] }],
+          }),
+          inspect: filePath => ipcProxy.invoke(entry, [{ filePath }], document),
+        });
+      }
+      if (entry.channel === 'skillhub:install') {
+        const name = (args[0] as { name?: unknown } | null | undefined)?.name;
+        return skillInstallProgress.invoke({ window: event.sender, document, owner,
+          isTrusted: () => isTrustedAppRendererEvent(event) }, name,
+        () => ipcProxy.invoke(entry, args, document) as Promise<InstallResult>);
+      }
       const uninstall = async (raw: unknown) => {
         const uninstallEntry = findHostIpcEntry('skillhub:uninstall');
         if (!uninstallEntry) throw new Error('Skill uninstall contract is unavailable');
@@ -1905,7 +1965,7 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation); platformOwner = owner;
+        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef); platformOwner = owner;
       }
     });
     return platformTransition;
@@ -1971,6 +2031,10 @@ function installHostClientMode(): boolean {
         }
         return;
       }
+      if (channel === 'skillhub:install-progress') {
+        skillInstallProgress.forward(payload, ownerStamp);
+        return;
+      }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;
@@ -1986,6 +2050,18 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
+      if (channel === SKILLHUB_PUBLISH_PROGRESS) {
+        const current = projectWindowOwnerStamp();
+        if (!isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending
+          && current && matchesHostIpcOwnerStamp(ownerStamp, current)) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) {
+              win.webContents.send(channel, { ...(payload as object), ownerStamp: current });
+            }
+          }
+        }
+        return;
+      }
       if ((isHostGhostMirrorPush(channel) || (channel.startsWith('ghosts:') && ownerStamp !== undefined))
         && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
       if (channel === 'ghosts:changed') {
@@ -1998,6 +2074,7 @@ function installHostClientMode(): boolean {
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
         MAKER_PUSH.BOT_GROUP_CHANGED,
+        MAKER_PUSH.BOT_PROFILE_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
         MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
@@ -2063,7 +2140,15 @@ function installHostClientMode(): boolean {
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
     },
     onSettingsChanged: (domain, value) => {
-      if (domain === 'appearance') {
+      if (domain === 'memory') {
+        const current = projectWindowOwnerStamp();
+        if (!isAppSessionBoundaryPending() && isDataOwnerPushStamp(value) &&
+            value.dataOwnerId === current.dataOwnerId && value.ownerGeneration === current.ownerGeneration) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(APP_SETTINGS_CHANGED, { section: 'memory', ownerStamp: value });
+          }
+        }
+      } else if (domain === 'appearance') {
         sendToAllWindows('appearance-settings:changed', value);
       } else if (domain === 'layout') {
         sendToAllWindows('layout:changed', { layout: value });
@@ -2994,6 +3079,14 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
       await getOfflineInboxIntentStore().clearAll();
     } catch (err) {
       authBoundaryPurgeLog.warn(`clear offline inbox intents on ${reason} failed:`, err);
+    }
+    try {
+      await Promise.all([
+        projectIconCache.clearAll(),
+        remotePluginIconCache.clearAll(),
+      ]);
+    } catch (err) {
+      authBoundaryPurgeLog.warn(`clear cached remote icons on ${reason} failed:`, err);
     }
     // Cindy relay owns long-lived transports plus account-scoped task/binding
     // state. Drain ingress before discarding the owner-scoped store; otherwise a
@@ -5836,6 +5929,7 @@ const createWindow = () => {
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
       windowsQuotaPanel?.prewarm();
+      if (hostDelegation()?.instanceId) prewarmSshPassphraseWindow(mainWindow);
       linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
@@ -6277,6 +6371,7 @@ const registerIpcHandlers = () => {
   });
   initWecomGroupNotificationIpc();
   setCompanionAvatarResolver((request) => companionAvatarCache.resolve(request));
+  registerMirrorCacheDeviceClearListener((deviceId) => projectIconCache.clearDevice(deviceId));
   initAgentIslandService({
     getMainWindow: () => getWindow() ?? null,
     isPlannedRemoteDaemonClose: isCcMgrUpgradeInFlight,
@@ -6672,41 +6767,7 @@ const registerIpcHandlers = () => {
     },
   );
 
-  // Maker memory 启动 IPC —— renderer/index.tsx 在 React mount 前调用，用 main 真值
-  // 同步 localStorage 并迁移旧 opt-out；时机远早于 splash 后才注册的交互式 maker:*
-  // handler，因此独立提前挂载。迁移只会写持久化值，并在 Maker 已被其它启动路径构造
-  // 时顺带 disable 现有 manager；不会为迁移而主动构造 Maker。正常 toggle/reset 仍在
-  // register.ts 中注册，因为它们依赖 splash 完成后的完整 agent runtime。
-  ipcMain.handle(MAKER_IPC_INVOKE.MEMORY_GET_SETTINGS, async () => {
-    return readMemorySettings();
-  });
-  ipcMain.handle(MAKER_IPC_INVOKE.MEMORY_GET_SETTINGS_STATE, async () => {
-    return memorySettingsWire();
-  });
-  ipcMain.handle(
-    MAKER_IPC_INVOKE.MEMORY_PRESERVE_LEGACY_MAKER_DISABLED,
-    async (_e, legacyRendererValue: unknown) => {
-      const parsedLegacyRendererValue =
-        legacyRendererValue === true ? true : legacyRendererValue === false ? false : null;
-      try {
-        const settings = preserveLegacyMakerMemoryDisabled(parsedLegacyRendererValue);
-        // renderer migration 可能晚于 splash 创建 Maker。持久化为 false 后必须立即同步
-        // 已存在的 manager，避免当前进程继续按旧的 enabled=true 启动新 Session。
-        const maker = getMakerIfReady();
-        if (!settings.maker && maker?.makerMemory?.isEnabled()) {
-          await maker.makerMemory.disable();
-          await maker.setAgentMemory('claude-code', settings.claudeCode);
-          await maker.setAgentMemory('codex', settings.codex);
-        }
-        return settings;
-      } catch (err) {
-        throwIpcError(
-          'INTERNAL',
-          `memory settings migration failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    },
-  );
+  registerDesktopMemoryBootstrap(ipcMain, { hostClientMode, getMakerIfReady });
   cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
     MAKER_IPC_INVOKE.IM_DEFAULT_SETTINGS_GET,
     async (_e, rawChannel: unknown) => imDefaultSettingsWire(parseImDefaultSettingsChannel(rawChannel)),
@@ -7989,15 +8050,19 @@ const registerIpcHandlers = () => {
     logError: (message, err) => builtinApiKeyLog.error(message, err),
   };
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  const builtinApiKeyRegistry: IpcHandlerRegistry = { handle: (channel, handler) => ipcMain.handle(channel, handler) };
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-has',
-    async (event: unknown, providerId: unknown): Promise<boolean> => {
+    (event, providerId) => {
       if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
       return builtinApiKeyHas(builtinApiKeyDeps, providerId);
     },
+    hostManagementIpcProxy,
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-store',
     async (
       event: unknown,
@@ -8010,9 +8075,11 @@ const registerIpcHandlers = () => {
         builtinApiKeyPresentationId(providerId as string),
       );
     },
+    hostManagementIpcProxy,
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-remove',
     async (
       event: unknown,
@@ -8034,6 +8101,7 @@ const registerIpcHandlers = () => {
         builtinApiKeyPresentationId(providerId as string),
       );
     },
+    hostManagementIpcProxy,
   );
 
   // ── Auth IPC handlers (delegated to authManager) ──
@@ -9121,6 +9189,7 @@ const registerIpcHandlers = () => {
   // 新电脑设置(docs/product-rules/new-device-setup-migration.md)：从同账号另一台电脑读取非秘密配置，
   // 经本机原有安装器与设置存储重建；同时应答另一台电脑的只读快照请求。
   registerSetupMigration({
+    skipMemorySettings: hostClientMode,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -11658,6 +11727,7 @@ app.on('ready', async () => {
   // Same boundary: only this process's runner continues interruptions, so only it may present
   // them as "waiting to continue" instead of red.
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
+  setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
@@ -13058,16 +13128,6 @@ app.on('activate', () => {
     createWindow();
   }
 });
-
-function memorySettingsWire() {
-  const state = readMemorySettingsState();
-  return {
-    ...state.value,
-    isCustomized: state.isCustomized,
-    customizedKeys: state.customizedKeys,
-    defaults: state.defaults,
-  };
-}
 
 async function imDefaultSettingsWire(channel?: ImDefaultSettingsChannel) {
   const ownerGeneration = getActiveAppSession().generation;

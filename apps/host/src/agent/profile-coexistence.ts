@@ -345,6 +345,35 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
   onInputReleased(): void;
 }
 
+/**
+ * The input gate main.ts gives the monitor. Entering the hold notifies `holds` in the same
+ * synchronous step, before slower shutdowns: work admitted before the hold (a SkillHub package PUT
+ * in flight) aborts before its answer is delivered (skills/skillhub-publication.ts).
+ */
+export function createHostProfileHoldInput(ports: {
+  queue: { isHeldForDesktop(): boolean; releaseDesktopHold(): Promise<boolean> };
+  /** Hold the input queue with this message (main.ts: also stops the companion runtime once). */
+  hold(message: string): void;
+  holds: { notify(): void };
+  /** After the fan-out: slower shutdowns (Telegram). */
+  afterHold(): void;
+  /** Awaited before the queue reopens; false keeps it held. */
+  mayRelease(): Promise<boolean>;
+}): HostProfileCoexistenceOptions['input'] {
+  return {
+    isHeldForDesktop: () => ports.queue.isHeldForDesktop(),
+    holdForDesktop: message => {
+      ports.hold(message);
+      ports.holds.notify();
+      ports.afterHold();
+    },
+    async releaseDesktopHold() {
+      if (!await ports.mayRelease()) return false;
+      return ports.queue.releaseDesktopHold();
+    },
+  };
+}
+
 /** The input and plugin gates share the actual monitor's scan and rebuild boundaries. */
 export function createHostProfileCoexistenceMonitor(options: HostProfileCoexistenceOptions): CoexistenceMonitor {
   const { input, log, isCurrent, getPlugins, setState } = options;

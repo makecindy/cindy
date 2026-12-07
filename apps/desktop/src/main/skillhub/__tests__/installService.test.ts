@@ -207,6 +207,73 @@ describe('skillhub/installService', () => {
     expect(shell.trashItem).not.toHaveBeenCalled();
   });
 
+  it('keeps a discovered alias that failed verification in the uninstall receipt', async () => {
+    const source = path.join(TEST_ROOT, '.agents', 'skills', 'busy-alias');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'fixture content');
+    const alias = path.join(TEST_ROOT, '.claude', 'skills', 'nickname');
+    makeDirectoryLink(alias, source);
+    const { inspectLocalSkillTarget } = await import('../localSkillTarget');
+    const native = fs.realpathSync.native;
+    let injected = 0;
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: Parameters<typeof native>) => {
+      if (args[0] === alias && !injected) {
+        injected++;
+        throw Object.assign(new Error('fixture read contention'), { code: 'EBUSY' });
+      }
+      return Reflect.apply(native, fs.realpathSync, args);
+    }) as typeof native);
+    let target;
+    try { target = inspectLocalSkillTarget(source, [source, alias])!; } finally { realpath.mockRestore(); }
+    expect(target.pendingAliases).toEqual([alias]);
+    const { registryService } = await import('../registry');
+    vi.mocked(registryService.getInstall).mockResolvedValue({
+      origin: 'installed', version: '1', authorId: '', folderHash: 'hash', installedAt: 1, updatedAt: 1,
+    });
+    vi.mocked(registryService.readManifest).mockResolvedValue(null);
+    vi.mocked(registryService.listAllInstalls).mockResolvedValue([]);
+    vi.mocked(registryService.removeInstall).mockRejectedValueOnce(new Error('disk unavailable'));
+    const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
+    const result = await uninstall(source, target);
+    expect(result.success).toBe(true);
+    if (!result.success || !result.cleanupToken) throw new Error('expected cleanup receipt');
+    const { readUninstallCleanup } = await import('../uninstallJournal');
+    expect(readUninstallCleanup(result.cleanupToken, false)?.links.map((link) => link.path)).toContain(alias);
+    expect(fs.lstatSync(alias, { throwIfNoEntry: false })).toBeUndefined();
+    expect(await retryUninstallCleanup(result.cleanupToken, () => true)).toBe(true);
+  });
+
+  it('refuses to finish uninstall while a discovered alias is still unreadable', async () => {
+    const source = path.join(TEST_ROOT, '.agents', 'skills', 'busy-alias-still');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'fixture content');
+    const alias = path.join(TEST_ROOT, '.claude', 'skills', 'nickname-still');
+    makeDirectoryLink(alias, source);
+    const { inspectLocalSkillTarget } = await import('../localSkillTarget');
+    const target = inspectLocalSkillTarget(source, [source, alias])!;
+    const native = fs.realpathSync.native;
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: Parameters<typeof native>) => {
+      if (args[0] === alias) throw Object.assign(new Error('fixture read contention'), { code: 'EBUSY' });
+      return Reflect.apply(native, fs.realpathSync, args);
+    }) as typeof native);
+    try {
+      const { registryService } = await import('../registry');
+      vi.mocked(registryService.getInstall).mockResolvedValue(null);
+      vi.mocked(registryService.readManifest).mockResolvedValue(null);
+      vi.mocked(registryService.listAllInstalls).mockResolvedValue([]);
+      const { uninstall } = await import('../installService.desktop');
+      const { shell } = await import('electron');
+      const result = await uninstall(source, target);
+      expect(result.success).toBe(false);
+      if (result.success) throw new Error('expected a retryable failure');
+      expect(result.errorCode).toBe('WRITE_FAILED');
+      expect(result.message).toContain('fixture read contention');
+      expect(shell.trashItem).not.toHaveBeenCalled();
+      expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('fixture content');
+      expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    } finally { realpath.mockRestore(); }
+  });
+
   it('checks the remote instance after extraction and preserves the old version when confirmation is stale', async () => {
     const { source } = await localFixture('remote-update');
     await setupInstallDownload('remote-update', await makeZip({ 'SKILL.md': 'new content' }));

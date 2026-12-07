@@ -1,4 +1,4 @@
-import { createHostMemoryManager, createHostMemoryMcpProviders } from './memory.mjs';
+import { createHostMemoryManager, createHostMemoryMcpProviders } from './memory.ts';
 import { createHostToolService } from './host-tools.js';
 import { createHostProjectInfoUpdate } from '../project-info.js';
 import { createHostRuntimePluginSettings } from './task-runtime-plugins.js';

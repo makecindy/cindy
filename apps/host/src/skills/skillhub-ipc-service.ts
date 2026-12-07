@@ -1,3 +1,8 @@
+import os from 'node:os';
+import { createSkillhubInstall } from './skillhub-install.js';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import { inspectSkillInstallRoot, installIdentity } from '../../../desktop/src/main/skillhub/installStage.js';
+import { resolveImportInstallPath } from '../../../desktop/src/main/skillhub/importLocalSkill.pure.js';
 import { createSkillhubUninstall } from './skillhub-uninstall.js';
 import { assertNativeSkillTrashTarget } from '../../../desktop/src/main/skillhub/nativeTrash.js';
 import fs from 'node:fs';
@@ -33,6 +38,10 @@ import type { NativeTrashRequest } from '../../../desktop/src/main/skillhub/nati
 export type NativeUninstallInput = NativeTrashRequest;
 
 interface SkillhubPorts {
+  installDownload?: Parameters<typeof createSkillhubInstall>[0]['download'];
+  installProgress?: Parameters<typeof createSkillhubInstall>[0]['progress'];
+  registerInstallRecovery?(recover: ReturnType<typeof createSkillhubInstall>['recover'], drain: () => Promise<void>): void;
+  canUseInstallCloud?(): boolean;
   readCloudUserId?(): string | null;
   registerUninstallRecovery?(recovery: ReturnType<typeof createSkillhubUninstall>['recover']): void;
   onUninstallRecoveryError?(error: unknown): void;
@@ -61,12 +70,13 @@ export function createSkillhubMarketFetcher(
 ): (ctx: HostIpcHandlerContext) => SkillhubMarketFetcher {
   return ctx => (route, options) => request(route, {
     ...options,
-    signal: ctx.signal,
+    signal: options?.signal ? AbortSignal.any([ctx.signal, options.signal]) : ctx.signal,
     // These reads can run while another process owns the profile. A 401 must
     // not turn a browse request into a credential or session mutation.
     skipAutoRefresh: true,
     skipSessionInvalidation: true,
     logLabel: '/api/skills-hub',
+    beforeDispatch: options?.beforeDispatch,
     baseUrl: () => {
       const base = endpoint();
       if (!base) throw new ServerApiError('UNSUPPORTED_CAPABILITY', 0, 'Cindy Skill Hub is not configured for this environment');
@@ -78,6 +88,27 @@ export function createSkillhubMarketFetcher(
 function isCurrentOwner(owner: HostIpcHandlerContext['owner']): boolean {
   const now = getActiveDataOwnerPushStamp();
   return now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
+}
+
+function guardInstallCompatibilityLink(alias: string, target: string) {
+  const parent = path.dirname(alias);
+  const discovery = path.dirname(parent);
+  const read = () => fs.lstatSync(alias, { bigint: true, throwIfNoEntry: false });
+  const link = read();
+  if (!link?.isSymbolicLink() || !link.ino) return undefined;
+  const parentIdentity = installIdentity(parent, true);
+  const discoveryIdentity = installIdentity(discovery, true);
+  const pointsToTarget = () => projectRootKey(path.resolve(parent,
+    stripWindowsLongPathPrefix(fs.readlinkSync(alias)))) === projectRootKey(target);
+  if (!parentIdentity || !discoveryIdentity || !pointsToTarget()) return undefined;
+  return () => {
+    const current = read();
+    if (!current?.isSymbolicLink() || current.ino !== link.ino || current.dev !== link.dev
+      || current.birthtimeNs !== link.birthtimeNs || installIdentity(parent, true) !== parentIdentity
+      || installIdentity(discovery, true) !== discoveryIdentity || !pointsToTarget()) {
+      throwIpcError('PRECONDITION_FAILED', 'Skill compatibility link changed');
+    }
+  };
 }
 
 /** Some volumes report dev/ino 0 for every file; two zeros cannot identify the same entity. */
@@ -167,7 +198,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   type MarketSyncResult = Awaited<ReturnType<SkillhubMarketService['sync']>>;
   type MarketOwnership = { request: number; item?: Omit<ReconcileMineRegistryItem, 'absolutePath'> };
   // `settled` resolves when this scan finishes (or fails); its grants exist only after success.
-  type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants; settled?: Promise<void>;
+  type Scan = { owner: HostIpcHandlerContext['owner']; projectSelection: string; grants?: SkillScanGrants; settled?: Promise<void>;
+    pendingPublicationGrants?: SkillScanGrants;
     ownedMarketItems?: Map<string, MarketOwnership> };
   const scans = new Map<string, Scan>();
   let marketSequence = 0;
@@ -180,12 +212,126 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     usageFlight?.demand.controller.abort();
   });
 
-  function assertCurrent(ctx: HostIpcHandlerContext) {
-    if (!ctx.owner.dataOwnerId || !isOwnerCurrent(ctx.owner) || isOwnerBoundaryPending()) {
+  function assertOwner(owner: HostIpcHandlerContext['owner']) {
+    if (!owner.dataOwnerId || !isOwnerCurrent(owner) || isOwnerBoundaryPending()) {
       throwIpcError('OWNER_CHANGED', 'Skill request belongs to an inactive account');
     }
+  }
+
+  function assertCurrent(ctx: HostIpcHandlerContext) {
+    assertOwner(ctx.owner);
     ctx.signal.throwIfAborted();
   }
+
+  const installation = createSkillhubInstall({
+    checkOwner: assertOwner, assertWritable: ports.assertWritable, profileHoldGeneration: ports.profileHoldGeneration,
+    readCloudUserId: () => ports.readCloudUserId?.() ?? null,
+    canUseCloud: () => ports.canUseInstallCloud?.() ?? getAppCapabilities().canUseSkillHubCloud,
+    download: ports.installDownload, progress: ports.installProgress,
+    onInstalled: (owner, target) => refreshProject(owner, path.dirname(path.dirname(path.dirname(target)))),
+    onError: error => ports.onUninstallRecoveryError?.(error),
+    checkSource(ctx, source) {
+      assertCurrent(ctx);
+      if (!path.isAbsolute(source) || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+        || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
+        throwIpcError('PERMISSION_DENIED', 'Skill package is outside the current account');
+      }
+    },
+    checkDestinationRoot(ctx, directory, root) {
+      assertCurrent(ctx);
+      const ownerPaths = ownerPathPolicy(ctx.owner.dataOwnerId);
+      const managed = ports.getManagedSkillRoots();
+      if (ownerPaths.foreign(directory) || ownerPaths.foreign(root)
+        || isPluginManagedSkillPath(directory, managed) || isPluginManagedSkillPath(root, managed)) {
+        throwIpcError('PERMISSION_DENIED', 'Selected Skill directory is outside the current account or is managed');
+      }
+    },
+    async destination(ctx, name, requested, current, selected) {
+      const resolved = resolveImportInstallPath(name, requested, os.homedir());
+      if ('errorCode' in resolved) throwIpcError('INVALID_PARAMS', resolved.message);
+      const source = resolved.finalDir;
+      const sourceRoot = path.dirname(path.dirname(path.dirname(source)));
+      const project = projectRootKey(sourceRoot);
+      const home = projectRootKey(os.homedir());
+      const projectKey = project === home ? null : project;
+      if (!project || (!selected && projectKey && !getProjectRootsSync().some(root => projectRootKey(root) === projectKey))) {
+        throwIpcError('PERMISSION_DENIED', 'Skill installation project is unavailable');
+      }
+      const root = selected?.root ?? fs.realpathSync.native(sourceRoot);
+      const logical = path.join(root, path.relative(sourceRoot, source));
+      const rootIdentity = selected?.identity ?? installIdentity(root, true);
+      if (!rootIdentity) throwIpcError('PERMISSION_DENIED', 'Skill installation root is unavailable');
+      const checkSelectedRoot = () => {
+        if (!selected) return;
+        selected.check();
+        const actual = inspectSkillInstallRoot(sourceRoot);
+        if (actual.root !== root || actual.identity !== rootIdentity) {
+          throwIpcError('PRECONDITION_FAILED', 'Selected Skill directory changed; select again');
+        }
+      };
+      checkSelectedRoot();
+      const linked = fs.lstatSync(logical, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink() === true;
+      const otherDiscovery = path.basename(path.dirname(path.dirname(logical))).toLowerCase() === '.agents' ? '.claude' : '.agents';
+      const opposite = path.join(root, otherDiscovery, 'skills', path.basename(logical));
+      const target = linked ? opposite : logical;
+      let verifyLink: (() => void) | undefined;
+      if (linked) {
+        verifyLink = guardInstallCompatibilityLink(logical, target);
+        if (!verifyLink) throwIpcError('PRECONDITION_FAILED', 'Skill compatibility link is not local to this project');
+      } else {
+        try { verifyLink = guardInstallCompatibilityLink(opposite, target); } catch { /* No verified alternate key. */ }
+      }
+      const parent = path.dirname(target);
+      let parentIdentity = installIdentity(parent, true);
+      const discovery = path.dirname(parent);
+      let discoveryIdentity = installIdentity(discovery, true);
+      const original = installIdentity(target, true);
+      if (linked && !original) throwIpcError('PRECONDITION_FAILED', 'Skill compatibility link target is unavailable');
+      const checkRoot = () => {
+        current.check();
+        if (selected) checkSelectedRoot();
+        else if (projectKey) assertProject(getProjectRootsSync(), projectKey);
+        verifyLink?.();
+        if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+          || fs.realpathSync.native(sourceRoot) !== root
+          || isPluginManagedSkillPath(target, ports.getManagedSkillRoots())
+          || installIdentity(root, true) !== rootIdentity || installIdentity(discovery, true) !== discoveryIdentity
+          || installIdentity(parent, true) !== parentIdentity) {
+          throwIpcError('PERMISSION_DENIED', 'Skill installation root changed or is managed');
+        }
+      };
+      checkRoot();
+      const previous = original ? await requireSkill(ctx, target) : undefined;
+      if (previous && (!previous.record.target || previous.record.target.linkOnly
+        || previous.record.skill.builtIn || previous.record.skill.managedByPlugin || previous.record.pluginSnapshot)) {
+        throwIpcError('PERMISSION_DENIED', 'Manage this Skill in its original installation');
+      }
+      const check = () => {
+        checkRoot();
+        if (previous) assertLatest(ctx, previous.revision);
+      };
+      check();
+      return { target, guard: {
+        ...current, original, check, registryAlternates: [source, logical, ...(!linked && verifyLink ? [opposite] : [])],
+        beforeSwitch() { if (previous) assertPhysical(ctx, previous.record); },
+        ensureParent() {
+          check();
+          if (!discoveryIdentity) {
+            fs.mkdirSync(discovery, { mode: 0o700 });
+            discoveryIdentity = installIdentity(discovery, true);
+          }
+          if (!parentIdentity) {
+            check();
+            fs.mkdirSync(parent, { mode: 0o700 });
+            parentIdentity = installIdentity(parent, true);
+          }
+          check();
+        },
+      } };
+    },
+  });
+  ports.registerInstallRecovery?.(installation.recover, installation.drain);
+  onAppSessionInvalidated(installation.clearGrants);
 
   function documentId(ctx: HostIpcHandlerContext): string {
     if (!ctx.callerDocument) throwIpcError('PERMISSION_DENIED', 'A trusted window document is required');
@@ -277,13 +423,17 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   async function scan(ctx: HostIpcHandlerContext, params?: { projects?: ProjectInput[] }) {
     assertCurrent(ctx);
     const id = documentId(ctx);
+    const previous = activeSnapshot(ctx);
+    const projectSelection = JSON.stringify(params?.projects?.map(({ projectRoot, hash }) => [projectRoot, hash]) ?? []);
     let settle!: () => void;
-    const revision: Scan = { owner: ctx.owner, settled: new Promise<void>(resolve => { settle = resolve; }) };
+    const revision: Scan = { owner: ctx.owner, projectSelection, settled: new Promise<void>(resolve => { settle = resolve; }),
+      pendingPublicationGrants: previous?.projectSelection === projectSelection
+        ? previous.grants ?? previous.pendingPublicationGrants : undefined };
     scans.delete(id);
     scans.set(id, revision);
     if (scans.size > 64) scans.delete(scans.keys().next().value!);
     try { return await scanInto(ctx, revision, params); }
-    finally { settle(); }
+    finally { revision.pendingPublicationGrants = undefined; settle(); }
   }
 
   async function scanInto(ctx: HostIpcHandlerContext, revision: Scan, params?: { projects?: ProjectInput[] }) {
@@ -459,6 +609,52 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     assertPhysical(ctx, record);
   }
 
+  async function requirePublicationSkill(ctx: HostIpcHandlerContext, source: string) {
+    for (let attempt = 0; ; attempt++) {
+      const revision = await settledSnapshot(ctx);
+      try { return await requireSkill(ctx, source); }
+      catch (err) {
+        if (attempt + 1 >= SUPERSEDED_SCAN_WAITS || !revision || !isSuperseded(ctx, revision)) throw err;
+      }
+    }
+  }
+
+  async function authorizePublish(ctx: HostIpcHandlerContext, source: string) {
+    const checkScope = beginWrite(ctx);
+    const match = await requirePublicationSkill(ctx, source);
+    const { skill, physicalIdentity: identity } = match.record;
+    if (skill.kind !== 'skill') throwIpcError('PERMISSION_DENIED', 'This entry cannot be published');
+    const project = skill.scope === 'project' ? projectRootKey(skill.projectRoot) : null;
+    const name = skill.registrySkillName ?? skill.name;
+    const check = () => {
+      checkScope();
+      const revision = activeSnapshot(ctx);
+      const record = (revision?.grants ?? revision?.pendingPublicationGrants)?.records.find(candidate =>
+        candidate.skill.absolutePath === skill.absolutePath && candidate.physicalIdentity === identity
+        && candidate.skill.scope === skill.scope
+        && (candidate.skill.scope !== 'project' || projectRootKey(candidate.skill.projectRoot) === project)
+        && (candidate.skill.registrySkillName ?? candidate.skill.name) === name);
+      if (!record) throwIpcError('PRECONDITION_FAILED', 'Skill listing changed; refresh and retry');
+      if (skill.scope === 'project') assertProject(getProjectRootsSync(), project);
+      assertEditable(ctx, record);
+    };
+    check();
+    return { check, absolutePath: skill.absolutePath, identity, project, name };
+  }
+
+  function isPublicationSourceCurrent(ctx: HostIpcHandlerContext, source: string, identity: string, project: string | null): boolean {
+    assertCurrent(ctx);
+    if (project !== null && !getProjectRootsSync().some(root => projectRootKey(root) === project)) return false;
+    try {
+      if (physicalIdentity(source) !== identity) return false;
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false;
+      throw error;
+    }
+    return !ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+      && !isPluginManagedSkillPath(source, ports.getManagedSkillRoots());
+  }
+
   function assertFileIdentity(file: SkillScanGrants['files'][number]) {
     let current: string;
     try { current = physicalIdentity(file.source); }
@@ -551,7 +747,10 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const oldRoot = record.skill.absolutePath;
     const grants = revision.grants;
     if (!grants) return;
-    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => scan.grants ? [scan.grants] : [])]);
+    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => {
+      const candidate = scan.grants ?? scan.pendingPublicationGrants;
+      return candidate ? [candidate] : [];
+    })]);
     const affected = renamedGrantScope(record, snapshots);
     const sameSkill = (item: SkillScanGrants['records'][number]) => item.physicalIdentity === record.physicalIdentity;
     const affectedRecord = (item: SkillScanGrants['records'][number]) => sameSkill(item) || affected(item.skill.absolutePath);
@@ -895,5 +1094,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       throwIpcError('PERMISSION_DENIED', 'Skill cannot be confirmed in this window');
     }
   });
-  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall };
+  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall, installation };
 }

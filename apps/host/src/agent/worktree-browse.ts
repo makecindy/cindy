@@ -110,10 +110,10 @@ export function createWorktreeBrowseReads(profileDir: string) {
   }
 
   return {
-    checkoutAdmission({ scope, owner }: BrowseScope) {
+    checkoutAdmission({ scope, owner }: BrowseScope, registrySnapshot?: readonly WorktreeMeta[]) {
       let blockedRoots: Promise<(string | null)[]> | undefined;
       return async (physical: string) => {
-        blockedRoots ??= Promise.all(readWorktreesForRead(profileDir)
+        blockedRoots ??= Promise.all((registrySnapshot ?? readWorktreesForRead(profileDir))
           .filter(meta => !ownsWorktreeMeta(meta, scope, owner))
           .flatMap(meta => [meta?.path, meta?.quarantinePath])
           .filter((candidate): candidate is string => typeof candidate === 'string' && path.isAbsolute(candidate))

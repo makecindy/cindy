@@ -42,6 +42,7 @@ vi.mock('react-native', async () => {
     },
 
     Pressable: ({ children, onPress, disabled, accessibilityLabel, testID }: any) => el('button', { onClick: onPress, disabled, 'aria-label':accessibilityLabel, 'data-testid':testID }, children),
+    Keyboard: { dismiss: vi.fn() },
     StyleSheet: { create: (styles: any) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };
@@ -99,7 +100,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
   };
 });
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
-  ['id', 'containerRelativeFrame', 'onGeometryChange'].map(key => [key, (value: any) => ({ [key]: value })]),
+  ['id', 'containerRelativeFrame', 'onGeometryChange', 'scrollPosition', 'scrollTargetLayout'].map(key => [key, (value: any) => ({ [key]: value ?? true })]),
 ), ...Object.fromEntries(
   ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'onScrollPhaseChange', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit', 'accessibilityAddTraits', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'multilineTextAlignment', 'submitLabel'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), shapes:{rectangle:()=>({}), capsule:()=>({}), circle:()=>({}), roundedRectangle:(value: any)=>value}}));
@@ -1230,3 +1231,156 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(onSelectHarness).toHaveBeenCalledOnce();
   },
 );
+
+it('renders Android 3-tier speed in its own group with selected state, gates resetScopeHint on canReset, and keeps subTabs in detail view', async () => {
+  const row = {
+    key: 'gpt',
+    entry: {
+      displayName: 'GPT-5.4',
+      capabilities: {
+        codex: { wireModelId: 'gpt-5.4', efforts: ['medium', 'high'], supportsFastMode: true, supportsUltrafastMode: true },
+      },
+    },
+    config: { agent: 'codex', providerId: 'openai', modelId: 'gpt-5.4', effort: 'medium', fast: 'ultrafast' as const },
+    subtitle: 'OpenAI',
+    providerMark: {},
+  };
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    subTabs: { label: 'All', tabs: [{ key: 'all', label: 'All', symbol: 'all' }], active: 'all', onSelect: vi.fn() },
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [row] }],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+    onBack: vi.fn(),
+  };
+  await act(async () => root.render(createElement(UnifiedModelPickerView, {
+    ...baseProps,
+    options: {
+      row, agents: ['codex'], fastCapable: true, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(host.textContent).toContain('models.options.speed.label');
+  expect(host.querySelector('[data-testid="picker.speed.ultrafast"]')).not.toBeNull();
+  expect(host.textContent).not.toContain('models.unified.resetScopeHint');
+  expect(host.querySelector('[data-testid="picker.subTabs"]')).not.toBeNull();
+
+  await act(async () => root.render(createElement(UnifiedModelPickerView, {
+    ...baseProps,
+    options: {
+      row, agents: ['codex'], fastCapable: true, isFavorite: false, canReset: true,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(host.textContent).toContain('models.unified.resetScopeHint');
+});
+
+it('does not exhaust Android initial scroll retries on premature content-size changes below the target offset', () => {
+  const picker = mountUnmeasuredModelTarget();
+  try {
+    expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(1);
+    // Incremental layout heights below targetOffset (2400) must not burn retry attempts.
+    for (const h of [400, 800, 1200, 1600, 2000]) {
+      act(() => virtualList.props.onContentSizeChange(400, h));
+    }
+    expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(1);
+    picker.measure();
+    act(() => virtualList.props.onContentSizeChange(400, 2600));
+    expect(picker.landed()).toBe(40);
+  } finally {
+    picker.cleanup();
+  }
+});
+
+it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on detail, and binds sourceRail scrollPosition', async () => {
+  const { Keyboard } = await import('react-native');
+  (Keyboard.dismiss as any).mockClear();
+  const makeRow = (i: number, selected = false) => ({
+    key: `m-${i}`, selected,
+    entry: { displayName: `Model ${i}`, capabilities: { codex: { wireModelId: `m-${i}`, efforts: [] } } },
+    config: { agent: 'codex', providerId: 'openai', modelId: `m-${i}`, effort: '', fast: false },
+    subtitle: 'OpenAI', providerMark: {},
+  });
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    filter: 'openai',
+    filters: [{ id: 'all', label: 'All' }, { id: 'openai', label: 'OpenAI' }],
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [makeRow(0), makeRow(1), makeRow(2), makeRow(3)] }],
+    otherModels: {
+      count: 1,
+      expanded: true,
+      onToggle: vi.fn(),
+      groups: [{ key: 'other', title: 'Other', rows: [makeRow(4, true)] }],
+    },
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
+  expect(host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll')).toBe('other:m-4');
+  // sourceRail attaches scrollPosition & scrollTargetLayout so selected source tile scrolls into view.
+  expect(host.innerHTML).toContain('scrollPosition');
+  expect(host.innerHTML).toContain('scrollTargetLayout');
+
+  // Entering detail view dismisses keyboard.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...baseProps,
+    options: {
+      row: makeRow(4, true), agents: ['codex'], fastCapable: false, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+    onBack: vi.fn(),
+  } as any)));
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+
+  // Closing a visible picker dismisses keyboard once more.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...baseProps,
+    visible: false,
+  } as any)));
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(2);
+});
+
+it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {
+  const { Keyboard } = await import('react-native');
+  (Keyboard.dismiss as any).mockClear();
+  const hiddenProps = {
+    visible: false,
+    testID: 'worker-picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    groups: [],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  await act(async () => root.render(createElement(IosModelPickerView, hiddenProps as any)));
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
+
+  // Staying hidden across subsequent renders (even with detail options present) still never dismisses keyboard.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...hiddenProps,
+    options: {
+      row: {
+        key: 'm-0', selected: true,
+        entry: { displayName: 'Model 0', capabilities: { codex: { wireModelId: 'm-0', efforts: [] } } },
+        config: { agent: 'codex', providerId: 'openai', modelId: 'm-0', effort: '', fast: false },
+        subtitle: 'OpenAI', providerMark: {},
+      },
+      agents: ['codex'], fastCapable: false, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
+});
