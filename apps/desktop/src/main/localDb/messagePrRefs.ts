@@ -64,6 +64,14 @@ export async function reconcileCorrectedMessagePrRefs(
   }
 }
 
+/**
+ * After a tool_result row's content update: a long result is first saved capped and later replaced, so the
+ * card id that shows a plugin card may only arrive here. Same card registration as on create.
+ */
+export async function reconcileUpdatedToolResultCards(row: PrRefsMessage): Promise<void> {
+  await recordPrRefsForMessage(row);
+}
+
 /** After a content update of a user or assistant row with no original to correct: settle, then recompute. */
 export async function reconcileUpdatedMessagePrRefs(
   dbClient: DbClient,

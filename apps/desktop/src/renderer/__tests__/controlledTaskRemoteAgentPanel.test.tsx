@@ -923,4 +923,77 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     expect(within(list()).getByText('自动化任务')).toBeTruthy();
     expect(within(list()).getAllByText('GPT-6.2-Astra').length).toBe(3);
   });
+
+  it('老会话原远程供应商关闭远程调用（即使同台仍有其他可用供应商）时自动回退浏览本机，不触发 onRelocate，且仍可切到可用远程项', async () => {
+    const onRelocate = vi.fn(async () => true);
+
+    render(
+      <ModelSelectorContent
+        purpose="chat"
+        modelId="c-hidden-model"
+        effort="high"
+        currentProviderId="c-closed"
+        vendorKey="cc"
+        actualRoute
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        remoteAgent={{
+          devices: [{ deviceId: 'device-c', name: 'Device C' }],
+          selectedDeviceId: 'device-c',
+          onRelocate,
+        }}
+      />,
+    );
+
+    // c-closed 已关闭 remoteInvocationEnabled，即使 device-c 还有 c-open，也自动回退浏览本机，不写回会话。
+    const aModelRow = within(list()).getByText('A Model');
+    expect(aModelRow).toBeTruthy();
+    expect(within(list()).queryByText('C Hidden Model')).toBeNull();
+    expect(onRelocate).not.toHaveBeenCalled();
+
+    // 左侧栏仍保留 device-c 上开放远程调用的 C Open，点击后可浏览 C Model。
+    const remoteButton = screen.getByRole('button', { name: 'C Open · Device C' });
+    fireEvent.click(remoteButton);
+    expect(within(list()).getByText('C Model')).toBeTruthy();
+
+    // 切回本机选中 A Model 才真正触发跨设备 onRelocate（agentDevice: null）。
+    fireEvent.click(screen.getByRole('button', { name: 'A Local' }));
+    await act(async () => {
+      fireEvent.click(within(list()).getByText('A Model'));
+    });
+    expect(onRelocate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'a-local',
+        modelId: 'a-model',
+        agentDevice: null,
+      }),
+    );
+  });
+
+  it('老会话原远程设备处于临时错误时保持现状不误回退浏览本机', () => {
+    catalogs.offline.add('device-c');
+    try {
+      render(
+        <ModelSelectorContent
+          purpose="chat"
+          modelId="c-model"
+          effort="high"
+          currentProviderId="c-open"
+          vendorKey="cc"
+          actualRoute
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          remoteAgent={{
+            devices: [{ deviceId: 'device-c', name: 'Device C' }],
+            selectedDeviceId: 'device-c',
+            onRelocate: vi.fn(async () => true),
+          }}
+        />,
+      );
+
+      expect(screen.queryByText('A Model')).toBeNull();
+    } finally {
+      catalogs.offline.delete('device-c');
+    }
+  });
 });

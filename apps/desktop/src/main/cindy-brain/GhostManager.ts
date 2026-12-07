@@ -365,7 +365,7 @@ export interface InstalledGhostTargetFacts {
 export interface GhostManagerOptions {
   /** Read-only source projections. Does not affect running, installation, or publishing ACL. */
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
-    Pick<InstalledGhost, 'publishingSource' | 'installationSource'>;
+    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement'>;
   /** One listing's source facts, discarded after the scan; never runtime authorization. */
   prepareListingSources?: () => {
     project: NonNullable<GhostManagerOptions['sourcesForInstance']>;
@@ -1205,6 +1205,7 @@ export class GhostManager {
     instanceKey?: string;
     publishingSource?: InstalledGhost['publishingSource'];
     installationSource?: InstalledGhost['installationSource'];
+    defaultSidebarPlacement?: InstalledGhost['defaultSidebarPlacement'];
     namespace?: string | null;
     namespaceState?: PluginInstanceRecord['namespaceState'];
   } {
@@ -4645,6 +4646,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -4686,6 +4689,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -4998,7 +5003,7 @@ export class GhostManager {
     };
     this.options.log?.info('ghost installed', { id: manifest.id, version: manifest.version });
     const projected = this.projectCommittedMutationResult(ghost);
-    this.options.onChanged?.(projected.list);
+    if (opts?.notify !== false) this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
   }
 
@@ -5017,6 +5022,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -5063,6 +5070,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -5562,7 +5571,7 @@ export class GhostManager {
     opts?.onPackagePlaced?.();
     this.options.log?.info('ghost updated', { id: manifest.id, version: manifest.version });
     const projected = this.projectCommittedMutationResult(ghost);
-    this.options.onChanged?.(projected.list);
+    if (opts?.notify !== false) this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
   }
 

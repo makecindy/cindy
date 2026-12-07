@@ -375,6 +375,8 @@
     "createFailedNotice": "差事未能立：{{message}}",
     "backToEdit": "归而修之",
     "retry": "再试",
+    "changeModel": "改用他模型",
+    "useProjectFolder": "改用项目之目录",
     "firstMessageNotSent": "首讯未遣出，其文已复归输入框。",
     "attachmentsNotCarriedBack": "有 {{count}} 件附件未能一并带回，须重增之。",
     "pendingAttachmentsNotCarriedBack": "尚未选毕或上呈毕之附件未能带回，请重增之。",

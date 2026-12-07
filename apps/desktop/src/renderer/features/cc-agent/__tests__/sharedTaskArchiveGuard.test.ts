@@ -298,57 +298,98 @@ describe('sidebar inbox Done with a bound automation', () => {
 describe('explicit read of a remote automation result', () => {
   const readSource = ts.createSourceFile('useMarkSessionsRead.ts', readFileSync(resolve(process.cwd(),
     'src/renderer/features/cc-agent/hooks/useMarkSessionsRead.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-  function remoteRead() {
+  function remoteRead(announce = false) {
     const remoteIndex = new Map([
       ['task', { unreadRunIds: ['current-run'] }],
       ['other', { unreadRunIds: ['unrelated-run'] }],
     ]);
-    const readRemoteScheduleIndex = vi.fn().mockResolvedValue(remoteIndex);
+    const readAndSyncRemoteScheduleIndex = vi.fn().mockResolvedValue({ status: 'ok', index: remoteIndex });
     const markScheduleRunsReadAndSync = vi.fn().mockResolvedValue({ processed: ['current-run'], failed: [] });
+    const formatScheduleReadSyncError = vi.fn(
+      (t: (key: string) => string, res: { refreshResult?: string; firstError?: string; failed: string[] }) =>
+        res.refreshResult === 'superseded'
+          ? t('ccAgent.layout.markAllReadRefreshReason.superseded')
+          : res.refreshResult === 'gave-up'
+            ? t('ccAgent.layout.markAllReadRefreshReason.gaveUp')
+            : res.refreshResult === 'revoked'
+              ? t('ccAgent.layout.markAllReadRefreshReason.revoked')
+              : (res.firstError ?? String(res.failed.length)),
+    );
     const invalidateSessionScrollBookmark = vi.fn();
-    const toast = { error: vi.fn() };
+    const toast = { error: vi.fn(), success: vi.fn() };
+    const log = { warn: vi.fn() };
     const read = callback('markSessionsRead', {
-      clearSessionAttentionMany: vi.fn(), invalidateSessionScrollBookmark, readRemoteScheduleIndex, markScheduleRunsReadAndSync,
+      clearSessionAttentionMany: vi.fn(),
+      invalidateSessionScrollBookmark,
+      readAndSyncRemoteScheduleIndex,
+      markScheduleRunsReadAndSync,
+      formatScheduleReadSyncError,
       remoteProjectsStore: { getSessionScheduleInfo: () => undefined },
       getPublishedAutomationScheduleSessionIndex: () => new Map([['task', { unreadRunIds: ['local-run'] }]]),
-      toast, t: (key: string) => key,
+      toast,
+      log,
+      t: (key: string, params?: Record<string, unknown>) =>
+        params?.error !== undefined ? `${key}:${String(params.error)}` : key,
     }, readSource);
-    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, invalidateSessionScrollBookmark, toast };
+    return {
+      read: () => read(['task'], 'studio', { announce }),
+      readAndSyncRemoteScheduleIndex,
+      markScheduleRunsReadAndSync,
+      formatScheduleReadSyncError,
+      invalidateSessionScrollBookmark,
+      toast,
+      log,
+    };
   }
   it('reads the owner snapshot when the completion arrives before the mirrored run', async () => {
     const h = remoteRead();
     expect(await h.read()).toBe(true);
     expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
-    expect(h.readRemoteScheduleIndex).toHaveBeenCalledWith('studio');
+    expect(h.readAndSyncRemoteScheduleIndex).toHaveBeenCalledWith('studio');
     expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith(['current-run'], 'studio');
   });
-  it('returns a failed write to the Done action', async () => {
+  it('returns a failed write to the Done action with the Done failure toast', async () => {
     const h = remoteRead();
     h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: ['current-run'], firstError: 'offline' });
     expect(await h.read()).toBe(false);
     expect(h.invalidateSessionScrollBookmark).not.toHaveBeenCalled();
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
   });
-  // PR #11796: writes can all succeed while the controller mirror stays stale.
-  it('does not settle Done when the mirror refresh failed after a no-op', async () => {
+  // PR #11796: writes can all succeed while the controller mirror stays stale;
+  // superseded/uncommitted mirror sync on a no-op must not settle Done.
+  it('does not settle Done when the mirror sync is superseded on a no-op', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockResolvedValueOnce(new Map());
-    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: [], firstError: 'gave-up' });
+    h.readAndSyncRemoteScheduleIndex.mockResolvedValueOnce({ status: 'superseded' });
     expect(await h.read()).toBe(false);
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
   });
-  it('refreshes the controller when another device has already read the run', async () => {
+  it('settles a no-op in one synced index read when another device already read the run', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockResolvedValueOnce(new Map());
-    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: [] });
+    h.readAndSyncRemoteScheduleIndex.mockResolvedValueOnce({ status: 'ok', index: new Map() });
     expect(await h.read()).toBe(true);
-    expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith([], 'studio');
+    expect(h.readAndSyncRemoteScheduleIndex).toHaveBeenCalledExactlyOnceWith('studio');
+    expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
+    expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
+  });
+  it('formats localized refresh reasons for explicit mark-all-read instead of leaking raw superseded', async () => {
+    const h = remoteRead(true);
+    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({
+      processed: ['current-run'],
+      failed: [],
+      firstError: 'Remote schedule refresh: superseded',
+      refreshResult: 'superseded',
+    });
+    expect(await h.read()).toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith(
+      'ccAgent.layout.markAllReadFailed:ccAgent.layout.markAllReadRefreshReason.superseded',
+    );
   });
   it('reports an unavailable owner index without acknowledging the action', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockRejectedValueOnce(new Error('offline'));
+    h.readAndSyncRemoteScheduleIndex.mockRejectedValueOnce(new Error('offline'));
     expect(await h.read()).toBe(false);
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
     expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
   });
 });

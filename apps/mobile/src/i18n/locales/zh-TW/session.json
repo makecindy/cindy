@@ -375,6 +375,8 @@
     "createFailedNotice": "任務建立失敗：{{message}}",
     "backToEdit": "返回編輯",
     "retry": "重試",
+    "changeModel": "切換模型",
+    "useProjectFolder": "改用專案目錄",
     "firstMessageNotSent": "首條訊息沒有發出，內容已還原到輸入框。",
     "attachmentsNotCarriedBack": "有 {{count}} 個附件沒能一起帶回，需要重新新增。",
     "pendingAttachmentsNotCarriedBack": "尚未完成選取或上傳的附件沒能一起帶回，請重新新增。",

@@ -1020,3 +1020,61 @@ it('switches connection route from Display & Sound and explains when relay has n
     panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteRelayUnavailable')),
   ).toBeDefined();
 });
+
+// 2026-12-07 regression: in a 代输入 window view the clipboard panel offered sync (always refused there) and no way
+// to paste; a paste shortcut that failed said nothing. It pastes text into the window, and says why it could not.
+it('offers only pasting text in a 代输入 window view, and explains a paste shortcut that failed', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const snapshot: ViewerSnapshot = {
+    preferences: {
+      audio: true, idleTimeoutMinutes: 5, privacyScreen: false, hostMute: false, clipboardSync: true,
+      lockOnExit: false, connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    target: { deviceId: 'host', name: 'Mac', handoff: 'req1' },
+    window: { app: 'Google Chrome' },
+    ready: true,
+    controlling: true,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    // A window view's capabilities carry no clipboard at all.
+    caps: { version: 1, enabled: true, canControl: true, platform: 'darwin', displays: [], handoffWindow: true },
+  };
+  await act(async () => lifecycle.update?.(snapshot));
+  fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
+  const panel = within(screen.getByRole('dialog', { name: '剪贴板' }));
+  expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
+  expect(panel.queryByRole('button', { name: i18n.t('remoteDesktop.copy') })).toBeNull();
+  expect(panel.queryByText(i18n.t('remoteDesktop.viewer.clipboardShortcutHint'))).toBeNull();
+  fireEvent.click(panel.getByRole('button', { name: i18n.t('remoteDesktop.paste') }));
+  expect(lifecycle.clipboard).toHaveBeenCalledWith('paste');
+  await act(async () => lifecycle.update?.({ ...snapshot, pasteFailure: { code: 'CLIPBOARD_EMPTY', attempt: 1 } }));
+  await waitFor(() => expect(screen.getByText(i18n.t('remoteDesktop.viewer.clipboardEmpty'))).toBeDefined());
+});

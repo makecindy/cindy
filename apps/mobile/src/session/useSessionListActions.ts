@@ -805,8 +805,9 @@ export function useSessionListActions(options?: {
               },
         ),
     });
-    const scheduleRead = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source)
-      ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent).catch((err: unknown) => {
+    const archived = session.status === 'archived';
+    const scheduleRead = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source, archived)
+      ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent, { archived }).catch((err: unknown) => {
         scheduleReadFailed = true;
         if (!isCurrent()) throw superseded;
         throw err;

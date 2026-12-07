@@ -167,6 +167,39 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       if (profileHeld() || holdGeneration() !== generationAtStart) throw new CustomProviderMigrationHeldError();
     };
   };
+  /** Strict snapshot read: null = absent, UNRECOVERABLE = present but undecryptable, throws = unreadable. */
+  const readForMutation = <T>(logical: string, parse: (plain: string) => T): T | null | typeof UNRECOVERABLE_PROVIDER_CREDENTIAL => {
+    let encrypted: string;
+    try { encrypted = fs.readFileSync(path.join(options.profileDir, 'safe-storage', `${key(logical)}.enc`), 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('Provider credential is unreadable'); }
+    try { return parse(options.credentials.decrypt(encrypted)); }
+    catch { return UNRECOVERABLE_PROVIDER_CREDENTIAL; }
+  };
+  const readHeadersForMutation = (id: string, agent: string) =>
+    readForMutation(customProviderHeaderStorageKey(id, agent), parseCustomProviderHeaders);
+  /**
+   * The custom-provider credentials the mutation core stages and rolls back (provider-admin.ts),
+   * in this owner's encrypted store under the same logical keys as the desktop. Callers admit
+   * every write first; these ports only bind the owner.
+   */
+  const mutationSecrets = {
+    readKey: (id: string, agent: string) => readForMutation(customProviderSecretStorageKey(id, agent), plain => plain),
+    writeKey: (id: string, agent: string, value: string) => options.credentials.write(key(customProviderSecretStorageKey(id, agent)), value),
+    removeKey: (id: string, agent: string) => options.credentials.remove(key(customProviderSecretStorageKey(id, agent))),
+    readHeaders: readHeadersForMutation,
+    writeHeaders: (id: string, agent: string, value: Record<string, string>) =>
+      options.credentials.write(key(customProviderHeaderStorageKey(id, agent)), JSON.stringify(value)),
+    removeHeaders: (id: string, agent: string) => options.credentials.remove(key(customProviderHeaderStorageKey(id, agent))),
+    /** This owner's credential record names (without the owner prefix) that start with `logicalPrefix`. */
+    listRecords: (logicalPrefix: string): string[] => {
+      const owned = key(logicalPrefix);
+      try {
+        return fs.readdirSync(path.join(options.profileDir, 'safe-storage'))
+          .filter(name => name.startsWith(owned) && name.endsWith('.enc'))
+          .map(name => name.slice(prefix.length, -'.enc'.length));
+      } catch { return []; }
+    },
+  };
   const headers = createCustomProviderHeaderService({
     getCurrentDbClientUserId: () => { check(); return owner; },
     listCustomProviders: async () => { check(); const rows = await listCustomProviders(); check(); return rows; },
@@ -174,14 +207,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       check(); const rows = await listCustomProvidersWithRowIdentity(); check(); return rows;
     },
     updateCustomProvider: async (...args) => { check(); refuseWhenHeld(); const row = await updateCustomProvider(...args); check(); return row; },
-    readCustomProviderHeadersForMutation(id, agent) {
-      const file = path.join(options.profileDir, 'safe-storage', `${key(customProviderHeaderStorageKey(id, agent))}.enc`);
-      let encrypted: string;
-      try { encrypted = fs.readFileSync(file, 'utf8'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('Provider headers are unreadable'); }
-      try { return parseCustomProviderHeaders(options.credentials.decrypt(encrypted)); }
-      catch { return UNRECOVERABLE_PROVIDER_CREDENTIAL; }
-    },
+    readCustomProviderHeadersForMutation: (id, agent) => readHeadersForMutation(id, agent),
     storeCustomProviderHeaders(id, agent, value) {
       refuseWhenHeld();
       options.credentials.write(key(customProviderHeaderStorageKey(id, agent)), JSON.stringify(value)); return true;
@@ -200,6 +226,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     try {
       // While a desktop owns the profile the load is a pure projection: no header encryption and
       // no SQLite scrub. The next read after the hold migrates the legacy plaintext headers.
+      // `migrate:false` asks for the projection regardless: a call a hold stopped refreshes with
+      // it, since the hold may be over by then and that call must not write.
       const configs = await headers.listCustomProvidersWithSecureHeaders({
         migrate: listOptions.migrate !== false && !profileHeld(),
         assertWritable: listOptions.assertWritable ?? captureMigrationGuard(),
@@ -244,7 +272,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return value === null ? null : parseCustomProviderHeaders(value);
   };
   const api = {
-    list, readKey, readHeaders, oauth, grok, builtinStore,
+    list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
         return builtinStore.get(id) !== null;

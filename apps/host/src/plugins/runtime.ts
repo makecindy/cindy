@@ -29,6 +29,7 @@ import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardServ
 import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
 import { getGhostCard, listGhostCardsBySession, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
@@ -353,6 +354,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     persist: async row => {
       if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
       await upsertGhostCard(row);
+      // Same as the desktop card write: a card that declares a PR joins its task's PR list.
+      if (current()) trackCardPrRefs(row);
     },
     broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
   });

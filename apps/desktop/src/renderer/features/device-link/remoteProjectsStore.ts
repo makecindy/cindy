@@ -194,6 +194,9 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
  * 故 mark disconnected / remove / clear 都用自增(条目保留,仅随 distinct 设备数增长,可忽略)。
  */
 const snapshotEpoch = new Map<string, number>();
+// Independent monotonic epoch for remote schedule metadata (run index & bindings)
+// so session-list-only pushes such as applyTagCatalog never supersede schedule reads.
+const scheduleSnapshotEpoch = new Map<string, number>();
 // Lifecycle revisions are shared by detail reads and queued refreshes. Snapshot
 // epochs alone cannot cancel a rerun that has not acquired its next epoch yet.
 const detailDeviceEpoch = new Map<string, number>();
@@ -229,6 +232,7 @@ function invalidateDeviceSnapshotEpochs(deviceId: string): void {
   if (detailDeviceEpoch.has(deviceId)) {
     detailDeviceEpoch.set(deviceId, detailDeviceEpoch.get(deviceId)! + 1);
   }
+  scheduleSnapshotEpoch.set(deviceId, (scheduleSnapshotEpoch.get(deviceId) ?? 0) + 1);
   for (const status of ['active', 'archived'] as const) {
     const key = snapshotEpochKey(deviceId, status);
     snapshotEpoch.set(key, (snapshotEpoch.get(key) ?? 0) + 1);
@@ -239,6 +243,7 @@ function invalidateDeviceSnapshotEpochs(deviceId: string): void {
 function knownDeviceIds(): Set<string> {
   return new Set([
     ...shards.keys(), ...detailDeviceEpoch.keys(),
+    ...scheduleSnapshotEpoch.keys(),
     ...[...snapshotEpoch.keys()].map((key) => key.slice(0, key.indexOf('\u0000'))),
     ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds,
     ...archivedLoadingDeviceIds, ...archivedFailedDeviceIds,
@@ -777,6 +782,7 @@ function markAllUnreachable(target: UnreachableStatus, matchesDevice?: (deviceId
   }
   pendingScheduleIndexTimings.clear();
   for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
+  for (const [k, v] of scheduleSnapshotEpoch) scheduleSnapshotEpoch.set(k, v + 1);
   for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
   const bootstrapStateChanged =
     bootstrapLoadingDeviceIds.size > 0 ||
@@ -790,6 +796,7 @@ function markAllUnreachable(target: UnreachableStatus, matchesDevice?: (deviceId
   let shardChanged = false;
   let archivedLoadedChanged = false;
   for (const shard of shards.values()) {
+    if (!scheduleSnapshotEpoch.has(shard.deviceId)) scheduleSnapshotEpoch.set(shard.deviceId, 1);
     for (const status of ['active', 'archived'] as const) {
       const key = snapshotEpochKey(shard.deviceId, status);
       if (!snapshotEpoch.has(key)) snapshotEpoch.set(key, 1);
@@ -1349,6 +1356,7 @@ const actions = {
     const explicitRemovalCleared = explicitlyRemovedDevices.size > 0;
     explicitlyRemovedDevices.clear();
     for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
+    for (const [k, v] of scheduleSnapshotEpoch) scheduleSnapshotEpoch.set(k, v + 1);
     for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
     // 登出 / device-link stopped 是明确的生命周期边界:叠加层是本次会话期的临时
     // 显示态,跨过边界后不该复活(也避免长期留存用户输入的文本)。
@@ -1760,6 +1768,17 @@ const actions = {
     status: RemoteSessionStatus = 'active',
   ): boolean {
     return snapshotEpoch.get(snapshotEpochKey(deviceId, status)) === epoch;
+  },
+
+  /** schedule 元数据乱序保护:独立于会话列表 snapshotEpoch，避免标签目录变更等会话推送误杀定时任务刷新。 */
+  nextScheduleSnapshotEpoch(deviceId: string): number {
+    const n = (scheduleSnapshotEpoch.get(deviceId) ?? 0) + 1;
+    scheduleSnapshotEpoch.set(deviceId, n);
+    return n;
+  },
+
+  isLatestScheduleSnapshotEpoch(deviceId: string, epoch: number): boolean {
+    return scheduleSnapshotEpoch.get(deviceId) === epoch;
   },
 };
 

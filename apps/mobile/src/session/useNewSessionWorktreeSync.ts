@@ -76,6 +76,8 @@ export interface NewSessionWorktreeSyncInput {
   worktreeBranchTargetRef: RefObject<{ deviceId: string; workingDir: string }>;
   worktreeEligibilityRef: RefObject<NewSessionWorktreeEligibility>;
   worktreeSourceBranchRef: RefObject<string>;
+  /** Durable outbox creation defers worktree creation when probing/recovering offline. */
+  allowDeferred?: boolean;
 }
 
 /** Keep the draft's explicit choice independent of host preference writes and echoes. */
@@ -104,6 +106,7 @@ export function useNewSessionWorktreeSync({
   worktreeBranchTargetRef,
   worktreeEligibilityRef,
   worktreeSourceBranchRef,
+  allowDeferred = false,
 }: NewSessionWorktreeSyncInput) {
   const worktreePreference =
     useRemoteNewMakerWorktreePreference(selectedDeviceId);
@@ -193,10 +196,12 @@ export function useNewSessionWorktreeSync({
       eligibility: worktreeEligibility,
       // Saving a default does not change the explicit parameters of this request.
       preferenceSaving: false,
+      allowDeferred,
     }) ||
     (worktreeEnabled &&
       (worktreeBranchPreferenceSaving ||
-        (worktreeEligibility.status === "eligible" &&
+        (!allowDeferred &&
+          worktreeEligibility.status === "eligible" &&
           !worktreeBranchPreferenceReady) ||
         (worktreeBranchPreferenceTransactionRef.current?.key ===
           worktreeBranchPreferenceKey &&
@@ -310,31 +315,53 @@ export function useNewSessionWorktreeSync({
         enabled: worktreeEnabledRef.current,
         target,
         eligibility,
-        sourceBranch: worktreeSourceBranchRef.current,
+        sourceBranch: worktreeBranchPreferenceReadyKeyRef.current !== null
+          && worktreeBranchPreferenceReadyKeyRef.current === worktreeBranchPreferenceSyncKeyRef.current
+          ? worktreeSourceBranchRef.current : "",
         branchPreferenceKey,
         branchPreferenceSyncKey: worktreeBranchPreferenceSyncKeyRef.current,
       };
-    }, []);
+    }, [worktreeBranchPreferenceReadyKeyRef, worktreeBranchPreferenceSyncKeyRef]);
 
   const isWorktreeCreateIntentCurrent = useCallback(
-    (intent: WorktreeCreateIntentSnapshot): boolean => {
+    (intent: WorktreeCreateIntentSnapshot, defer = false): boolean => {
       if (!intent.applicable) return true;
       const currentTarget = worktreeBranchTargetRef.current;
       if (
-        deviceLinkStatusRef.current !== "online" ||
         currentTarget.deviceId !== intent.target.deviceId ||
         currentTarget.workingDir.trim() !== intent.target.workingDir.trim()
       )
         return false;
-      // ineligible 目标不创建 worktree,无需等偏好同步/就绪——提前返回,
-      // 避免偏好 GET 在途时被下方偏好守卫拦截;与 enabled 无关(2026-08-07 裁决)。
-      // 但快照不能替代实时状态:await 期间同目标可能被重探回 probing/eligible/
-      // detect-failed,旧 ineligible 快照必须复核 live ref 仍为 ineligible 才放行,
-      // 否则回到 fail closed(探测未定不等于确认不合格)。
       if (!intent.enabled) return true;
       if (intent.eligibility.status === "ineligible") {
         return worktreeEligibilityRef.current.status === "ineligible";
       }
+      if (defer) {
+        if (
+          intent.eligibility.status === "unsupported" ||
+          intent.eligibility.status === "detect-failed"
+        ) {
+          return false;
+        }
+        const currentEligibility = worktreeEligibilityRef.current;
+        if (
+          currentEligibility.status === "unsupported" ||
+          currentEligibility.status === "detect-failed"
+        ) {
+          return false;
+        }
+        const branchTransaction = worktreeBranchPreferenceTransactionRef.current;
+        return (
+          worktreeBranchPreferenceWriteTargetRef.current !==
+            intent.branchPreferenceKey &&
+          !(
+            branchTransaction?.key === intent.branchPreferenceKey &&
+            (branchTransaction.status === "writing" ||
+              branchTransaction.status === "unknown")
+          )
+        );
+      }
+      if (deviceLinkStatusRef.current !== "online") return false;
       // The click captures the displayed choice. Background defaults and persistence
       // ACKs cannot invalidate an already submitted request.
       // ineligible 已在前面提前返回,此处只可能是 eligible(2026-08-07 裁决)。
@@ -649,15 +676,17 @@ export function useNewSessionWorktreeSync({
   const prepareWorktreeCreateIntent = useCallback(
     (
       onError: (key: string) => void,
+      defer = allowDeferred,
     ): WorktreeCreateIntentSnapshot | undefined => {
       const intent = captureWorktreeCreateIntent();
-      if (!isWorktreeCreateIntentCurrent(intent)) {
+      if (!isWorktreeCreateIntentCurrent(intent, defer)) {
         onError(resolveWorktreeCreateErrorKey());
         return undefined;
       }
       return intent;
     },
     [
+      allowDeferred,
       captureWorktreeCreateIntent,
       isWorktreeCreateIntentCurrent,
       resolveWorktreeCreateErrorKey,

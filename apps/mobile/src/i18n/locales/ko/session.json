@@ -375,6 +375,8 @@
     "createFailedNotice": "세션 생성 실패: {{message}}",
     "backToEdit": "편집으로 돌아가기",
     "retry": "다시 시도",
+    "changeModel": "모델 변경",
+    "useProjectFolder": "프로젝트 폴더 사용",
     "firstMessageNotSent": "첫 메시지가 전송되지 않았습니다. 내용이 입력창에 복원되었습니다.",
     "attachmentsNotCarriedBack": "첨부 {{count}}개는 되돌리지 못했습니다. 다시 추가해 주세요.",
     "pendingAttachmentsNotCarriedBack": "선택 또는 업로드 중인 첨부 파일은 되돌리지 못했습니다. 다시 추가해 주세요.",
