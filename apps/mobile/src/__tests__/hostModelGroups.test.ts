@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import * as modelRoute from '@cindy/maker-shared/model-route';
+import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
@@ -44,6 +45,7 @@ import {
   parseHostModelGroupSwitchOffer,
   pendingMergedRouteEffort,
   readHostModelGroups,
+  watchMissingHostModelGroup,
   resetHostModelGroupsCacheForTests,
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
@@ -102,6 +104,38 @@ describe('the host computer\'s model groups over device-link', () => {
       expect(cachedHostModelGroups('desk')?.map((group) => group.id)).toEqual(['daily']);
     } finally {
       vi.useRealTimers();
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  it.each([true, false])('continues to watch for a valid catalog after failed refreshes (route present: %s)', async (present) => {
+    setMobileAuthOwner('account-a');
+    const listModelGroups = vi.fn()
+      .mockResolvedValueOnce({ routes: [] })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockResolvedValue({ routes: present ? [{ id: 'new-route', name: 'New Route' }] : [] });
+    const maker = { listModelGroups };
+    const deviceId = 'desk';
+    const read = () => readHostModelGroups(deviceId, maker);
+    const onMissing = vi.fn();
+    try {
+      expect(await read()).toBe(true);
+      const stop = watchMissingHostModelGroup(deviceId, maker, 'new-route', () => true, onMissing);
+      expect(await read()).toBe(false);
+      expect(await read()).toBe(false);
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+      expect(onMissing).not.toHaveBeenCalled();
+      markHostModelGroupsStale(deviceId);
+      expect(await read()).toBe(true);
+      expect(onMissing).toHaveBeenCalledTimes(present ? 0 : 1);
+      stop();
+      markHostModelGroupsStale(deviceId);
+      await read();
+      expect(onMissing).toHaveBeenCalledTimes(present ? 0 : 1);
+      expect(listModelGroups).toHaveBeenCalledTimes(5);
+    } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
     }
@@ -359,6 +393,27 @@ describe('the host computer\'s model groups over device-link', () => {
       route: { agentKind: 'codex', providerId: 'openai-work', model: 'gpt-6' },
     });
     expect(maker.writeModelGroupRouteNote).not.toHaveBeenCalled();
+  });
+
+  it('propagates matching transient errors when throwOnError is supplied and swallows deterministic errors', async () => {
+    const transient = Object.assign(new Error('queue busy'), { retryable: true });
+    const maker = {
+      commitModelGroupDecision: vi.fn(async () => undefined),
+      bindModelGroupSession: vi.fn(async () => { throw transient; }),
+      writeModelGroupRouteNote: vi.fn(async () => undefined),
+    };
+    await expect(
+      applyHostModelGroupResult(maker, 's1', 'daily', parseHostModelGroupResult(routed), null, {
+        throwOnError: (err) => (err as { retryable?: boolean })?.retryable === true,
+      }),
+    ).rejects.toThrow('queue busy');
+
+    maker.bindModelGroupSession.mockRejectedValueOnce(new Error('CHANNEL_NOT_ALLOWED'));
+    await expect(
+      applyHostModelGroupResult(maker, 's1', 'daily', parseHostModelGroupResult(routed), null, {
+        throwOnError: (err) => (err as { retryable?: boolean })?.retryable === true,
+      }),
+    ).resolves.toBeUndefined();
   });
 });
 
@@ -865,6 +920,165 @@ describe('host model group strategies', () => {
     const listed = withMobileSourceRouteProviders([xai], payload, remote, (name, count) => `${name} · 智能路由（${count} 个来源）`);
     expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 智能路由（2 个来源）');
     expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队 xAI · 智能路由（1 个来源）');
+  });
+
+  it('keeps enabled routing when another member disables it, scopes hits by agent, and deduplicates model ids', () => {
+    const enabledMember = {
+      id: 'openai-a', name: 'OpenAI A', source: 'builtin', agents: ['codex', 'claude-code', 'pi'], auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: { upstream: 'https://a.example', authStrategy: 'bearer' }, 'claude-code': { upstream: 'https://a.example', authStrategy: 'bearer' }, pi: { upstream: 'https://a.example', authStrategy: 'bearer' } },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }],
+        'claude-code': [{ id: 'shared-id', name: 'Shared CC', defaultEnabled: true, efforts: [] }],
+        pi: [{ id: 'shared-id', name: 'Shared Pi', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const disabledMember = {
+      id: 'openai-b', name: 'OpenAI B', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: { upstream: 'https://b.example', authStrategy: 'bearer', disabled: true } },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai-a' }, { providerId: 'openai-b' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:codex-1', name: 'GPT-6', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6' }] },
+        { id: 'src:codex-dup', name: 'GPT-6 Dup', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6' }] },
+        { id: 'src:cc-shared', name: 'Shared CC', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'cc', providerId: 'openai-a', model: 'shared-id' }] },
+        { id: 'src:pi-shared', name: 'Shared Pi', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'pi', providerId: 'openai-a', model: 'shared-id' }] },
+      ],
+    });
+    const listed = withMobileSourceRouteProviders([enabledMember, disabledMember], payload);
+    const merged = listed.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(merged.routing.codex?.disabled).toBeUndefined();
+    expect(merged.models.codex?.map((m) => m.id)).toEqual(['gpt-6']);
+    expect(listed.hit('sroute:auto:openai', 'shared-id', 'claude-code')?.route.id).toBe('src:cc-shared');
+    expect(listed.hit('sroute:auto:openai', 'shared-id', 'pi')?.route.id).toBe('src:pi-shared');
+    expect(
+      listed.isModelVisible('sroute:auto:openai', 'shared-id', 'claude-code', (member) => member.agent === 'claude-code'),
+    ).toBe(true);
+    expect(
+      listed.isModelVisible('sroute:auto:openai', 'shared-id', 'pi', (member) => member.agent === 'pi'),
+    ).toBe(true);
+
+    // Plugin engine merged route deduplicates repeated model ids as well.
+    const acpEngine = {
+      key: 'antigravity:a',
+      providerId: 'acp-plugin:antigravity:a',
+      name: 'Antigravity A',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gem-1', displayName: 'Gem 1', efforts: [] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    const acpPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:ag', name: 'Antigravity', sources: [{ providerId: 'acp-plugin:antigravity:a' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:ag-1', name: 'Gem 1', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:antigravity:a', model: 'gem-1' }] },
+        { id: 'src:ag-2', name: 'Gem 1 Dup', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:antigravity:a', model: 'gem-1' }] },
+      ],
+    });
+    const acpListed = withMobileSourceRoutePluginEngines([acpEngine], acpPayload);
+    const mergedAcp = acpListed.engines.find((item) => item.providerId === 'sroute:auto:ag')!;
+    expect(mergedAcp.models.map((m) => m.id)).toEqual(['gem-1']);
+    expect(acpListed.hit('sroute:auto:ag', 'gem-1')?.route.id).toBe('src:ag-1');
+  });
+
+  it('gates routed models on member runtime eligibility and prefers usable representatives when deduplicating', () => {
+    const disabledCodexConnected = {
+      id: 'openai-a', name: 'OpenAI A', source: 'builtin', agents: ['codex', 'claude-code'], auth: { method: 'api-key' },
+      connected: true,
+      routing: {
+        codex: { upstream: 'https://a.example', authStrategy: 'bearer', disabled: true },
+        'claude-code': { upstream: 'https://a.example', authStrategy: 'bearer' },
+      },
+      models: {
+        codex: [{ id: 'model-x', name: 'Model X', defaultEnabled: true, efforts: [] }],
+        'claude-code': [{ id: 'claude-1', name: 'Claude 1', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const enabledCodexConnected = {
+      id: 'openai-b', name: 'OpenAI B', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: { upstream: 'https://b.example', authStrategy: 'bearer' } },
+      models: {
+        codex: [{ id: 'model-y', name: 'Model Y', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const enabledCodexDisconnected = {
+      id: 'openai-off', name: 'OpenAI Off', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: false,
+      routing: { codex: { upstream: 'https://off.example', authStrategy: 'bearer' } },
+      models: {
+        codex: [{ id: 'model-y', name: 'Model Y Off', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai-a' }, { providerId: 'openai-b' }, { providerId: 'openai-off' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:cc-1', name: 'Claude 1', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'cc', providerId: 'openai-a', model: 'claude-1' }] },
+        { id: 'src:codex-x', name: 'Model X', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'model-x' }] },
+        // Duplicate expanded children for model-y: unavailable child appears FIRST, usable child SECOND.
+        { id: 'src:codex-y-off', name: 'Model Y Off', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-off', model: 'model-y' }] },
+        { id: 'src:codex-y-live', name: 'Model Y Live', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-b', model: 'model-y' }] },
+      ],
+    });
+
+    // 1) All connected members disable codex (even with disconnected enabled member): codex stays disabled & excluded.
+    const onlyDisabledAndDisconnected = withMobileSourceRouteProviders([disabledCodexConnected, enabledCodexDisconnected], payload);
+    const mergedNoCodex = onlyDisabledAndDisconnected.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(mergedNoCodex.connected).toBe(true);
+    expect(mergedNoCodex.routing.codex?.disabled).toBe(true);
+    expect(connectedProvidersForAgent(onlyDisabledAndDisconnected.providers, 'codex')).toEqual([]);
+
+    // 2) Mixed members: member B enables codex (model-y) while member A disables codex (model-x).
+    //    model-x MUST NOT be exposed under codex; deduplicated model-y MUST dispatch to usable child src:codex-y-live.
+    const mixed = withMobileSourceRouteProviders([disabledCodexConnected, enabledCodexConnected, enabledCodexDisconnected], payload);
+    const mergedMixed = mixed.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(mergedMixed.models.codex?.map((m) => m.id)).toEqual(['model-y']);
+    expect(mixed.hit('sroute:auto:openai', 'model-x', 'codex')).toBeNull();
+    expect(mixed.hit('sroute:auto:openai', 'model-y', 'codex')?.route.id).toBe('src:codex-y-live');
+    expect(mixed.hit('sroute:auto:openai', 'model-y', 'codex')?.candidate.providerId).toBe('openai-b');
+
+    // 3) Symmetric check for plugin engines: duplicate children with unavailable first and usable second prefer the usable hit.
+    const acpOff = {
+      key: 'ag:off', providerId: 'acp-plugin:ag:off', name: 'AG Off',
+      availability: { state: 'unavailable' as const },
+      models: [{ id: 'gem-1', displayName: 'Gem 1 Off', efforts: [] }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const acpLive = {
+      key: 'ag:live', providerId: 'acp-plugin:ag:live', name: 'AG Live',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gem-1', displayName: 'Gem 1 Live', efforts: [] }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const acpDupPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:ag', name: 'Antigravity', sources: [{ providerId: 'acp-plugin:ag:off' }, { providerId: 'acp-plugin:ag:live' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:ag-off', name: 'Gem 1 Off', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:ag:off', model: 'gem-1' }] },
+        { id: 'src:ag-live', name: 'Gem 1 Live', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:ag:live', model: 'gem-1' }] },
+      ],
+    });
+    const acpDedup = withMobileSourceRoutePluginEngines([acpOff, acpLive], acpDupPayload);
+    const mergedAcpDedup = acpDedup.engines.find((item) => item.providerId === 'sroute:auto:ag')!;
+    expect(mergedAcpDedup.models.map((m) => m.id)).toEqual(['gem-1']);
+    expect(acpDedup.hit('sroute:auto:ag', 'gem-1')?.route.id).toBe('src:ag-live');
+    expect(acpDedup.hit('sroute:auto:ag', 'gem-1')?.candidate.providerId).toBe('acp-plugin:ag:live');
   });
 
   // 协议兼容（handlersCore.ts accountId / providerGroupExhausted）：多账号本地选路/切换提议透传 accountId，

@@ -430,6 +430,18 @@
   "market": {
     "title": "插件市場",
     "installDestination": "安裝到：{{device}}",
+    "categories": {
+      "label": "依用途篩選插件",
+      "all": "所有分類",
+      "productivity": "辦公效率",
+      "communication": "溝通交流",
+      "creative": "創作設計",
+      "knowledge": "搜尋與知識",
+      "development": "開發工具",
+      "assistant": "AI 助理",
+      "lifestyle": "生活娛樂",
+      "other": "其他"
+    },
     "filterLabel": "按來源篩選插件",
     "filter": {
       "all": "全部",

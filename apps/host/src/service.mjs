@@ -1,3 +1,4 @@
+import { routeHostTerminal } from './ipc-bindings/terminal.ts';
 import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
@@ -23,10 +24,11 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/turn-change-sets/list', '/api/project-info/get', '/api/project-info/image', '/api/project-aliases/list',
     '/api/recent-workdirs/list', '/api/ghosts', '/api/ghosts/runtime-states', '/api/ghosts/card', '/api/ghosts/cards',
     '/api/plugins/list', '/api/providers', '/api/agents', '/api/agents/auth-state', '/api/agents/status',
-    '/api/plugin-engines/list', '/api/plugin-engines/refresh', '/api/plugin-engines/usage',
+    '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state', '/api/notifications/clear-session-attention',
+    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
   ]),
@@ -34,7 +36,11 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   // allowed while held without opening them to Web cookies or remote Device Link callers.
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+    '/api/ghosts/mirrors', '/api/ghosts/composer-list',
+    '/api/terminal/list', '/api/terminal/read',
   ]),
+  desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
+  trustedStop: Object.freeze(['/api/terminal/stop', '/api/terminal/dispose', '/api/terminal/shutdown']),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
   // Answering the running turn: its permission requests and questions, and its plugin prompts. An
@@ -45,6 +51,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   // mode asks the Host to renew through this path; refused, the window takes it as a failed renewal.
   renew: Object.freeze(['/api/auth/refresh']),
 });
+const READ_DURING_OWNER_DRAIN = new Set([...HOST_PATHS_ALLOWED_WHILE_HELD.read, ...HOST_PATHS_ALLOWED_WHILE_HELD.trustedRead]);
 const ALLOWED_WHILE_HELD = new Set(Object.values(HOST_PATHS_ALLOWED_WHILE_HELD).flat());
 
 /** Owner business operations shared by HTTP and authenticated Device Link.
@@ -72,7 +79,7 @@ export function createHostService(deps) {
         || pathname === '/api/auth/accounts/add/captcha-url'
         || pathname === '/api/auth/accounts/add/cancel';
       if (held && !isReadOrCancel) {
-        return { status: 409, body: { error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } };
+        return { status: 409, body: { error: held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? held.reason : 'HOST_PROFILE_IN_USE_BY_DESKTOP' } };
       }
       try {
         if (pathname === '/api/auth/accounts/list') {
@@ -114,7 +121,8 @@ export function createHostService(deps) {
       }
     }
 
-    if (held && !ALLOWED_WHILE_HELD.has(pathname)) throw holdError(held);
+    const allowed = held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? READ_DURING_OWNER_DRAIN : ALLOWED_WHILE_HELD;
+    if (held && !allowed.has(pathname)) throw holdError(held);
     if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
       throw holdError(held);
 
@@ -151,7 +159,13 @@ export function createHostService(deps) {
 
     for (const action of ['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder']) {
       if (url.pathname === `/api/right-sidebar-tabs/${action}`)
-        return { status: 200, body: await deps.rightSidebarTabs[action](body) };
+        return { status: 200, body: action === 'close'
+          ? await deps.rightSidebarTabs[action](body, context)
+          : await deps.rightSidebarTabs[action](body) };
+    }
+    if (pathname.startsWith('/api/terminal/')) {
+      return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
+        held: Boolean(held), service: deps.windowTerminal });
     }
     if (url.pathname === '/api/task-tags/execute') {
         return { status: 200, body: await deps.executeTaskTags(body.request) };
@@ -329,6 +343,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/mirrors') {
+        if (!context.trustedNativeClient) {
+            throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        return { status: 200, body: await deps.ghostMirrors() };
+    }
+    if (url.pathname === '/api/ghosts/composer-list') {
+        if (!context.trustedNativeClient) {
+            throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        return { status: 200, body: await deps.ghostComposerList(body?.workingDir, { ownerId: body?.ownerId, ownerGeneration: body?.ownerGeneration }) };
     }
     if (url.pathname === '/api/ghosts/runtime-states') {
         return { status: 200, body: await deps.pluginRuntimeStates() };

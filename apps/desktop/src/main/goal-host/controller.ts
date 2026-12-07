@@ -508,6 +508,8 @@ export class GoalController {
   /** Disposal is two-phase: detach synchronously, then drain old-owner writes. */
   private disposing = false;
   private disposePromise: Promise<void> | null = null;
+  /** Moved-goal imports still writing; disposal drains them with the owner writes. */
+  private readonly pendingImportWrites = new Set<Promise<void>>();
   private readonly unsubscribeIntervention: (() => void) | undefined;
   private readonly acceptingGoals = new Map<string, { terminal?: () => void }>();
 
@@ -1167,6 +1169,39 @@ export class GoalController {
   }
 
   /** 清除目标(用户主动)。删行 + 停止一切续跑 + 取消 usage 自动续 + 通知 renderer 隐藏指示器。 */
+  /**
+   * A task moved here from another computer with its goal: keep the objective, limits and
+   * progress, paused until the task continues here (`resumeGoal`). Never replaces a goal the
+   * task already has here. Returns whether it was added.
+   */
+  async importMovedGoal(state: GoalState): Promise<boolean> {
+    this.assertActive();
+    const { sessionId } = state;
+    if (await this.deps.storage.get(sessionId)) return false;
+    // Guard: dispose() may have been called during the await above; storage resolves the
+    // current account's DB per call, so a late write would land in the next account.
+    this.assertActive();
+    const now = this.now();
+    const imported: GoalState = {
+      ...state,
+      status: 'paused',
+      usageResetAt: null,
+      networkFirstFailedAt: null,
+      networkOnlineAttempts: 0,
+      updatedAt: now,
+    };
+    // dispose() drains this write before account teardown closes the DB. It is kept out of
+    // `turns`: an import owns no goal lifecycle, and a temporary owner there would supersede
+    // a concurrent setGoal or vanish while an overlapping import is still writing.
+    const write = this.deps.storage.upsert(imported);
+    const settled = write.then(() => undefined, () => undefined);
+    this.pendingImportWrites.add(settled);
+    void settled.then(() => this.pendingImportWrites.delete(settled));
+    await write;
+    this.emit(imported);
+    return true;
+  }
+
   async clearGoal(sessionId: string): Promise<void> {
     if (this.disposed || this.disposing) return;
     this.clarificationApplied.delete(sessionId);
@@ -1693,11 +1728,14 @@ export class GoalController {
     // their owners.  The DB may be closed as soon as account teardown returns;
     // dropping either a completion clear or a goal-state write leaves stale
     // active rows behind (or lets a late write hit the next account).
-    const pendingWrites = [...this.turns.values()].flatMap((turn) =>
-      [turn.pendingPersistence, turn.pendingCompletion].filter(
-        (pending): pending is Promise<void> => Boolean(pending),
+    const pendingWrites = [
+      ...[...this.turns.values()].flatMap((turn) =>
+        [turn.pendingPersistence, turn.pendingCompletion].filter(
+          (pending): pending is Promise<void> => Boolean(pending),
+        ),
       ),
-    );
+      ...this.pendingImportWrites,
+    ];
     for (const sessionId of new Set([
       ...this.unsubscribers.keys(),
       ...this.turns.keys(),

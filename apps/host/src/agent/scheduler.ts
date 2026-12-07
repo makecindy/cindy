@@ -45,6 +45,7 @@ import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionF
 import { readUpdateRelaunchScheduleBusy } from '../../../desktop/src/main/updateRelaunchSafety.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { readTaskMoveStateSafely, taskMoveInputMessage } from '../../../desktop/src/main/task-migration/moveFence.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import {
   assertScheduleFileCleanupAdmitted,
@@ -90,6 +91,9 @@ export interface HostSchedulerPorts extends TaskPorts {
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
+  recoverBoundModelGroup?(sessionId: string, modelGroupId: string, options: {
+    signal?: AbortSignal; assertCurrent(): void;
+  }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   /** Project scheduling is available only with the companion owner and model ports. */
@@ -157,7 +161,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunQuietFailure = (_runId: string): boolean => false;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-  const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
+  const { terminalErrorText } = createTurnRetryNotices(
+    createImText(i18n.t, i18n.tCount),
+    () => i18n.getResolvedMainLocale(),
+  );
   const restoreScheduledTarget = createScheduledTargetRestorer({
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
@@ -300,6 +307,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
+          ...(ports.recoverBoundModelGroup ? {
+            recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
+              assertFireWritable();
+              return ports.recoverBoundModelGroup!(sessionId, modelGroupId, { signal, assertCurrent: assertFireWritable });
+            },
+          } : {}),
           async applyPiModelSelectionUnderLock(...args) {
             assertFireWritable();
             const result = await ports.applyPiModelSelectionUnderLock(assertFireWritable, ...args);
@@ -431,6 +444,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           releaseWorktree: releaseCancelledScheduledWorktree,
           isManagedScheduledTarget,
           restoreScheduledTarget,
+          // A desktop's move fence outlives the desktop: the copy it moved away stays read-only here.
+          taskMoveBlock: (sessionId) => {
+            const moved = readTaskMoveStateSafely(sessionId);
+            return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
+          },
         }),
         scriptRunner: new ScriptScheduleRunner({
           ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,

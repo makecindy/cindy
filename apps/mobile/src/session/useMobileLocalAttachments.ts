@@ -21,7 +21,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
 import { attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
@@ -388,6 +388,7 @@ export function useMobileLocalAttachments(
         { uploadLocalId: localId },
       );
     },
+    isRetryableError: isAutoRecoveringRemoteError,
   }), []);
 
   const discardAllPendingUploads = useCallback(() => {

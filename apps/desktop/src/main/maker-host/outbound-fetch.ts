@@ -510,6 +510,7 @@ function createPinnedProxyDispatcher(
   addresses: readonly string[],
   beforeRetry: () => void | Promise<void>,
   signal?: AbortSignal,
+  dispatchGate?: () => void,
 ): Dispatcher {
   if (addresses.length === 0) throw new Error(`Unable to resolve hostname: ${upstream.hostname}`);
   const base = createProxyDispatcher(
@@ -557,6 +558,7 @@ function createPinnedProxyDispatcher(
                       return;
                     }
                     try {
+                      dispatchGate?.();
                       dispatchAt(index + 1);
                     } catch (nextError) {
                       handler.onResponseError?.(
@@ -610,7 +612,9 @@ function createPinnedProxyDispatcher(
 /**
  * Agent 在途访问未声明公网目标的单跳出口：沿用 Desktop 的系统/PAC/env 代理判定，
  * 但无论直连还是代理都只连接 SSRF 守门已确认的地址。beforeDispatch 在代理解析与
- * DNS await 之后执行，避免已经结束的 callId 继续真正发包。
+ * DNS await 之后执行，避免已经结束的 callId 继续真正发包。等待 beforeDispatch
+ * 仍会让出微任务；需要准入与派发原子的调用方再传 dispatchGate，它在 fetch（及代理
+ * 换 IP 重派）的同一同步段执行。
  */
 async function guardedOutboundFetch(
   url: string,
@@ -623,6 +627,7 @@ async function guardedOutboundFetch(
     /** Host-owned benchmark-only exception; never allows ULA or private networks. */
     allowBenchmarkFakeIp?: boolean;
   },
+  dispatchGate?: () => void,
 ): Promise<{ response: Response; release: () => Promise<void> }> {
   const upstream = new URL(url);
   // Host-owned, single-target exception. Never inherit it across a redirect.
@@ -648,10 +653,11 @@ async function guardedOutboundFetch(
     ...(proxy
       ? {
           dispatcherFactory: ({ url: guardedUrl, pinned }) =>
-            createPinnedProxyDispatcher(proxy, guardedUrl, pinned.addresses, beforeDispatch, signal),
+            createPinnedProxyDispatcher(proxy, guardedUrl, pinned.addresses, beforeDispatch, signal, dispatchGate),
         }
       : {}),
     beforeDispatch,
+    ...(dispatchGate ? { dispatchGate } : {}),
   });
 }
 
@@ -844,7 +850,7 @@ const outboundFetch = (async (
       : dispatcher;
     return undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never);
   }
-  return followRedirectsThroughProxy(request, dispatcher, signal);
+  return followRedirectsThroughProxy(request, dispatcher, signal, beforeDispatch);
 }) as unknown as (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
@@ -903,6 +909,8 @@ async function followRedirectsThroughProxy(
   request: { url: string; init: Record<string, unknown> },
   initialDispatcher: Dispatcher,
   signal: AbortSignal | undefined,
+  beforeDispatch?: () => void,
+  wrapDispatcher?: (dispatcher: Dispatcher) => Dispatcher,
 ): Promise<unknown> {
   let url = request.url;
   let method = String(request.init.method ?? 'GET');
@@ -911,13 +919,14 @@ async function followRedirectsThroughProxy(
   let dispatcher = initialDispatcher;
 
   for (let hop = 0; ; hop += 1) {
+    beforeDispatch?.();
     const res = (await undiciFetch(url as never, {
       method,
       headers: [...headers] as Array<[string, string]>,
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
-      dispatcher,
+      dispatcher: wrapDispatcher ? wrapDispatcher(dispatcher) : dispatcher,
     } as never)) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
@@ -1033,6 +1042,48 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
 };
 
 /**
+ * `outboundUndiciFetch` for a caller whose permission to send can end while the request is prepared
+ * (the Node Host's auxiliary-model one-shot requests, which a profile hold or an owner switch stops).
+ * `admit` throws to refuse. It runs in the same synchronous step as each send: right before each undici
+ * call, after the transport for that hop is chosen (every redirect hop is chosen and checked again),
+ * and once more when the dispatcher takes the request. A refused send sends nothing; the fetch
+ * rejects. Redirects are followed hop by hop on every path, as on the proxy path.
+ */
+function admittedOutboundUndiciFetch(admit: () => void): typeof undiciFetch {
+  const admitted = (dispatcher: Dispatcher): Dispatcher =>
+    dispatcher.compose(dispatch => (options, handler) => {
+      admit();
+      return dispatch(options, handler);
+    });
+  return (async (input, init) => {
+    const target =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : ((input as { url?: string }).url ?? '');
+    const signal = signalOf(
+      input as Parameters<typeof globalThis.fetch>[0],
+      init as Parameters<typeof globalThis.fetch>[1],
+    );
+    const dispatcher = (await resolveOutboundDispatcher(target, { signal }))
+      ?? (init?.dispatcher as Dispatcher | undefined)
+      ?? getDirectAgent();
+    const request = await normalizeForUndici(
+      input as Parameters<typeof globalThis.fetch>[0],
+      init as Parameters<typeof globalThis.fetch>[1],
+    );
+    if (request.init.redirect !== 'follow') {
+      admit();
+      return undiciFetch(request.url, { ...request.init, dispatcher: admitted(dispatcher) } as never);
+    }
+    return (await followRedirectsThroughProxy(request, dispatcher, signal, admit, admitted)) as Awaited<
+      ReturnType<typeof undiciFetch>
+    >;
+  }) as typeof undiciFetch;
+}
+
+/**
  * 给 node http 栈(主要是 `ws`:`new WebSocket(url, { agent })`)取代理 agent。
  * 直连 → undefined(调用方原样不传 agent,行为与改造前一致)。
  *
@@ -1080,5 +1131,5 @@ function resetOutboundFetchStateForTest(): void {
   }
 }
 
-return { resolveConnectOptions, rewritePinnedProxyDispatchOptions, createPinnedProxyDispatcher, guardedOutboundFetch, resolveOutboundDispatcher, outboundFetch, outboundUndiciFetch, createOutboundHttpAgent, resetOutboundFetchStateForTest };
+return { resolveConnectOptions, rewritePinnedProxyDispatchOptions, createPinnedProxyDispatcher, guardedOutboundFetch, resolveOutboundDispatcher, outboundFetch, outboundUndiciFetch, admittedOutboundUndiciFetch, createOutboundHttpAgent, resetOutboundFetchStateForTest };
 }

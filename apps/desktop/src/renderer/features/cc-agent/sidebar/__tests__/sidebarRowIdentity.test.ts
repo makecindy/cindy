@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
-import { DEFAULT_TASK_INFO_FIELDS } from '../../hooks/helpers/sidebarFilterCore';
+import { DEFAULT_TASK_INFO_FIELDS, type TaskInfoField } from '../../hooks/helpers/sidebarFilterCore';
 import { resolveSidebarRowIdentity } from '../sidebarRowIdentity';
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -18,11 +18,52 @@ function makeSession(overrides: Partial<Session> = {}): Session {
   } as Session;
 }
 
+/** 用户在「任务标识」里手动勾回项目图标后的组合。 */
+const PROJECT_ICON_FIELDS: readonly TaskInfoField[] = ['time', 'project'];
+
 describe('resolveSidebarRowIdentity', () => {
-  it('uses single left project icon by default in pinned / flat list without inline clutter', () => {
+  it('shows no left identity icon by default, so pinned / flat / grouped / inbox rows share one title column', () => {
+    const contexts = [
+      { inboxMode: false, sourceLabel: 'Cindy' },
+      { inboxMode: false, sourceLabel: undefined },
+      { inboxMode: true, sourceLabel: 'Cindy' },
+    ] as const;
+    const sessions = [
+      makeSession(),
+      makeSession({ workspaceKind: 'dialogue', workingDir: '/tmp/dialogue' }),
+      makeSession({ orcaRole: 'lead' }),
+    ];
+    for (const context of contexts) {
+      for (const session of sessions) {
+        const result = resolveSidebarRowIdentity({
+          session,
+          taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+          ...context,
+          remoteIconKind: null,
+          remoteIconConnectionStatus: null,
+        });
+        expect(result.showLeftProjectIcon).toBe(false);
+        expect(result.showLeftDialogueIcon).toBe(false);
+        expect(result.hasLeftSlotIcon).toBe(false);
+        expect(result.showInlineProjectIcon).toBe(false);
+      }
+    }
+
+    const archivedInbox = resolveSidebarRowIdentity({
+      session: makeSession({ status: 'archived' }),
+      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      inboxMode: true,
+      sourceLabel: 'Cindy',
+      remoteIconKind: null,
+      remoteIconConnectionStatus: null,
+    });
+    expect(archivedInbox.hasLeftSlotIcon).toBe(false);
+  });
+
+  it('uses a single left project icon in pinned / flat list when project icon is enabled', () => {
     const result = resolveSidebarRowIdentity({
       session: makeSession({ deviceLinkDeviceId: 'mac-studio' }),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: false,
       sourceLabel: 'Cindy',
       hideRemoteIcon: false,
@@ -45,7 +86,7 @@ describe('resolveSidebarRowIdentity', () => {
   it('still shows project icon inside project groups when project icon is enabled, and hides it when unchecked', () => {
     const enabled = resolveSidebarRowIdentity({
       session: makeSession(),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: false,
       sourceLabel: undefined,
       hideRemoteIcon: true,
@@ -77,7 +118,7 @@ describe('resolveSidebarRowIdentity', () => {
   it('unifies inbox rows with flat / pinned rows, including subtle dialogue icon and archived inbox project icon', () => {
     const dialogue = resolveSidebarRowIdentity({
       session: makeSession({ workspaceKind: 'dialogue', workingDir: '/tmp/dialogue' }),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: true,
       sourceLabel: '对话',
       remoteIconKind: null,
@@ -89,7 +130,7 @@ describe('resolveSidebarRowIdentity', () => {
 
     const archivedInbox = resolveSidebarRowIdentity({
       session: makeSession({ status: 'archived' }),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: true,
       sourceLabel: 'Cindy',
       remoteIconKind: null,
@@ -99,7 +140,7 @@ describe('resolveSidebarRowIdentity', () => {
 
     const archivedRegular = resolveSidebarRowIdentity({
       session: makeSession({ status: 'archived' }),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: false,
       sourceLabel: 'Cindy',
       remoteIconKind: null,
@@ -112,7 +153,7 @@ describe('resolveSidebarRowIdentity', () => {
     // Harness OFF + project ON → Orca Lead shows project icon instead of UsersRound.
     const orcaWithProject = resolveSidebarRowIdentity({
       session: makeSession({ orcaRole: 'lead' }),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: false,
       sourceLabel: 'Cindy',
       remoteIconKind: null,
@@ -150,7 +191,7 @@ describe('resolveSidebarRowIdentity', () => {
     // Attached /ctr still owns left slot.
     const attached = resolveSidebarRowIdentity({
       session: makeSession(),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: false,
       sourceLabel: 'Cindy',
       isAttached: true,
@@ -196,7 +237,7 @@ describe('resolveSidebarRowIdentity', () => {
 
     const disconnectedInInbox = resolveSidebarRowIdentity({
       session: makeSession({ deviceLinkDeviceId: 'offline-mac', deviceLinkConnectionStatus: 'disconnected' }),
-      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      taskInfoFields: PROJECT_ICON_FIELDS,
       inboxMode: true,
       sourceLabel: 'Cindy',
       hideRemoteIcon: false,

@@ -8,12 +8,15 @@
  * - 最小输入：两个同分候选，首个来源有一个运行中的任务。tier: unit，替换宿主边界，无数据库或网络。
  */
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
+import type { ProviderShareInsights } from '../../../shared/providerShareInsights.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
 import { pluginEngineSource } from '../../menubar/collect.js';
+import { sharedSubscription } from '../../menubar/sharedSubscriptions.js';
 import type { MenubarSubscriptionInput, QuotaRoutingSnapshot } from '../../menubar/snapshot.js';
 import type { LocalPluginEngineAccountSource } from '../../plugin-engine-accounts/runtime.js';
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
@@ -242,12 +245,15 @@ afterEach(() => {
 
 // Production Desktop resolver: a full display-only quota is not evidence that
 // the model key is exhausted (#14976), through either overview snapshot path.
-it.each(['routing', 'display'] as const)('does not route on Bailian display quota (%s)', async snapshot => {
+it.each([
+  ['bailian-personal', 'routing'], ['bailian-personal', 'display'],
+  ['qianfan-personal', 'routing'], ['qianfan-personal', 'display'],
+] as const)('does not route on %s display quota (%s)', async (family, snapshot) => {
   const now = Date.now();
   host.route = { ...route, strategy: 'order' };
   const source: MenubarSubscriptionInput = {
     kind: 'subscription', id: sources[0], providerId: sources[0],
-    family: 'bailian-personal', brand: 'Bailian', logoSvg: '', account: null, plan: null,
+    family, brand: family, logoSvg: '', account: null, plan: null,
     windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + 86_400_000, windowMinutes: 43_200 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
   };
@@ -630,6 +636,69 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     pools: [{ ...remotePool, accounts: [{ ...remotePool.accounts[0], coolingScopes: { '': now - 1_000 } }] }],
   };
   expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({ agentDeviceId: 'mac-mini', providerId: remoteAgy.providerId });
+});
+
+// Remote pool health is a coarse account snapshot, not a verdict about every model.
+it.each([
+  { name: 'legacy Antigravity pools', antigravity: true, windows: [
+    { label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+  ], status: 'limited', expected: ['picked', 'skipped'] },
+  { name: 'ordinary plugin account-wide caps', antigravity: false, windows: [
+    { label: 'Requests · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+    { label: 'Tokens · 5h', remainingPercent: 80, windowMinutes: 300 },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'Antigravity with a true account-wide cap', antigravity: true, windows: [
+    { label: 'Requests · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+    { label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'explicit scopes and unexplained account-wide limit', antigravity: true, windows: [
+    { label: 'Weekly', remainingPercent: 80, windowMinutes: 10_080, models: ['gemini'] },
+    { label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, models: ['claude'] },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'explicit scopes with ready account', antigravity: true, windows: [
+    { label: 'Weekly', remainingPercent: 80, windowMinutes: 10_080, models: ['gemini'] },
+    { label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, models: ['claude'] },
+  ], status: 'ready', expected: ['picked', 'skipped'] },
+] as const)('honors per-model remote quota and account health: $name', async ({ antigravity, windows, status, expected }) => {
+  const engine: PluginEngineView = {
+    key: 'test-plugin:engine', providerId: 'acp-plugin:test-plugin:engine', ghostId: 'test-plugin', harnessId: 'engine',
+    name: antigravity ? 'Antigravity' : 'Test engine',
+    availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+    models: [{ id: 'gemini', displayName: 'Gemini' }, { id: 'claude', displayName: 'Claude' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const deviceId = 'mac-mini';
+  const now = Date.now();
+  const projected = pluginEngineSource(engine, {
+    updatedAt: now,
+    windows: windows.map(window => ({
+      label: window.label,
+      remainingPercent: window.remainingPercent,
+      windowMinutes: window.windowMinutes,
+      resetsAt: now + 86_400_000,
+      ...('models' in window ? { models: [...window.models] } : {}),
+    })),
+  }, now, deviceId);
+  host.locations = [{ agentDeviceId: deviceId }];
+  host.remotePluginEngines.set(deviceId, [engine]);
+  host.quotaRouting = {
+    subscriptions: [],
+    pools: [{
+      deviceId, providerId: engine.providerId,
+      accounts: [{ id: 'p1', paused: false, status, windows: projected.windows }],
+    }],
+  };
+  for (const [index, model] of ['gemini', 'claude'].entries()) {
+    host.route = {
+      ...route, strategy: 'order',
+      candidates: [{ agentKind: 'acp', providerId: engine.providerId, model, agentDeviceId: deviceId }, route.candidates[0]],
+    };
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(resolved.trace[0]).toMatchObject(expected[index] === 'skipped'
+      ? { state: 'skipped', why: 'limited' }
+      : { state: 'picked' });
+  }
 });
 
 it('routes to a provider computer group with a healthy remote member even when the local subscription is paused', async () => {
@@ -1063,4 +1132,243 @@ it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in 
     candidates: [{ agentKind: 'acp', providerId, model: 'custom-acp-model' }],
   });
   expect(factsResult[0]?.acceptsImage).toBe(true);
+});
+
+// 测试价值：
+// 1. 生产入口与结果：经 sharedSubscription → desktopResolver → resolver → pick 完整装配链路，验证智能路由 auto
+//    读取远程共享 Antigravity 额度时，Claude & GPT 池耗尽(0%)绝不会误判 Gemini 候选为 limited 并跳过。
+// 2. 回归依据：2026-12-07 实测反馈，远程共享 Antigravity 在 Claude 额度用完(0%)后，智能路由 auto 跳过了 Gemini 候选。
+//    根因：provider-share:insights:v1 剥离了 models 且窗口 kind 为 week/session，desktopResolver 丢弃 label，
+//    resolver 把无 models/无 scopedTo 的 Claude 0% 当成全局窗口挂到 Gemini 候选上。
+// 3. 覆盖场景：旧分享方无 models 仅带英/中文分组标签、旧分享方 Gemini 窗口已过期仅剩 Claude 0%、新分享方带 models（含占位 ID）以及 Claude 候选仍准确跳过。
+// 4. 最小输入与分层：1 个共享 Antigravity + 1 个兜底来源的 auto 路由；tier: unit，无网络或数据库。
+it('does not skip shared Antigravity Gemini in auto routing when only Claude & GPT quota is exhausted', async () => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  const shareId = 'agy-share-1';
+  const shareDeviceId = `share:${shareId}`;
+  const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const sharedEngine: PluginEngineView = {
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId,
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Google Gemini',
+    availability: { state: 'available' },
+    remoteUse: { supported: true, enabled: true },
+    models: [
+      { id: 'gemini-3.1-pro', displayName: 'Gemini 3.1 Pro' },
+      { id: 'MODEL_PLACEHOLDER_M37', displayName: 'Gemini 3.1 Pro (High)' },
+      { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' },
+    ],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const receivedShare: ProviderShareReceived = {
+    shareId,
+    memberId: 'member-1',
+    providerId,
+    providerLabel: 'Google Gemini',
+    deviceName: 'Host Mac',
+    hostDeviceId: 'not-disclosed',
+    owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+    status: 'active',
+    hostOnline: true,
+    hostCapable: true,
+  };
+  host.locations = [{ agentDeviceId: shareDeviceId }];
+  host.remotePluginEngines.set(shareDeviceId, [sharedEngine]);
+
+  const geminiRoute: ModelGroupRoute = {
+    id: 'auto-shared-agy-gemini',
+    name: 'Auto Gemini',
+    strategy: 'expiring',
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'gemini-3.1-pro', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const selection = { type: 'route', id: geminiRoute.id } as const;
+
+  // 1) Legacy share host (no `models` on wire, English group labels): Claude & GPT 0%, Gemini 95%
+  const legacyInsights: ProviderShareInsights = {
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 98, resetsAt: now + 4 * hour, windowMinutes: 300 },
+          { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 95, resetsAt: now + 5 * day, windowMinutes: 10_080 },
+          { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3 * hour, windowMinutes: 300 },
+          { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080 },
+        ],
+      }],
+    },
+  };
+  const legacySub = sharedSubscription(receivedShare, legacyInsights, now);
+  expect(legacySub).not.toBeNull();
+  host.route = geminiRoute;
+  host.quotaSources = [legacySub!];
+  const routedGemini = await resolver.resolve({ selection });
+  expect(routedGemini).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'gemini-3.1-pro', agentDeviceId: shareDeviceId },
+  });
+  expect(routedGemini.trace[0]).toMatchObject({
+    providerId,
+    model: 'gemini-3.1-pro',
+    state: 'picked',
+    quota: { usedPercent: 5 },
+  });
+
+  // 2) Same legacy share snapshot must still skip Claude candidates as limited
+  const claudeRoute: ModelGroupRoute = {
+    id: 'auto-shared-agy-claude',
+    name: 'Auto Claude',
+    strategy: 'expiring',
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'claude-sonnet-4-6', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  host.route = claudeRoute;
+  const routedClaude = await resolver.resolve({ selection: { type: 'route', id: claudeRoute.id } });
+  expect(routedClaude).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedClaude.trace[0]).toMatchObject({
+    providerId,
+    model: 'claude-sonnet-4-6',
+    state: 'skipped',
+    why: 'limited',
+  });
+
+  // 3) Legacy share host with Chinese labels & placeholder Gemini model ID
+  const zhInsights: ProviderShareInsights = {
+    ...legacyInsights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'week', label: 'Gemini Models · 周限', remainingPercent: 80, resetsAt: now + 4 * day, windowMinutes: 10_080 },
+          { kind: 'session', label: 'Claude and GPT models · 5 小时', remainingPercent: 0, resetsAt: now + 2 * hour, windowMinutes: 300 },
+        ],
+      }],
+    },
+  };
+  const zhSub = sharedSubscription(receivedShare, zhInsights, now);
+  expect(zhSub).not.toBeNull();
+  host.quotaSources = [zhSub!];
+  host.route = {
+    ...geminiRoute,
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const routedZh = await resolver.resolve({ selection });
+  expect(routedZh).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+  });
+  expect(routedZh.trace[0]).toMatchObject({ state: 'picked', quota: { usedPercent: 20 } });
+
+  // 4) Legacy share host where Gemini windows expired and only exhausted Claude & GPT weekly window remains
+  const claudeOnlyInsights: ProviderShareInsights = {
+    ...legacyInsights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080 },
+        ],
+      }],
+    },
+  };
+  const claudeOnlySub = sharedSubscription(receivedShare, claudeOnlyInsights, now);
+  expect(claudeOnlySub).not.toBeNull();
+  host.quotaSources = [claudeOnlySub!];
+  host.route = geminiRoute;
+  const routedUnknownGemini = await resolver.resolve({ selection });
+  expect(routedUnknownGemini.trace[0]).not.toMatchObject({ why: 'limited' });
+  expect(routedUnknownGemini).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'gemini-3.1-pro', agentDeviceId: shareDeviceId },
+  });
+
+  // 5) Upgraded share host sending explicit `models` (even with opaque window labels):
+  //    exact model ID matching routes Gemini and still skips Claude.
+  const explicitModelsInsights: ProviderShareInsights = {
+    ...legacyInsights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'week', label: 'Weekly', remainingPercent: 88, resetsAt: now + 5 * day, windowMinutes: 10_080, models: ['MODEL_PLACEHOLDER_M37', 'gemini-3.1-pro'] },
+          { kind: 'week', label: 'Weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+        ],
+      }],
+    },
+  };
+  const explicitSub = sharedSubscription(receivedShare, explicitModelsInsights, now);
+  expect(explicitSub).not.toBeNull();
+  host.quotaSources = [explicitSub!];
+  host.route = {
+    ...geminiRoute,
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const routedExplicitGemini = await resolver.resolve({ selection });
+  expect(routedExplicitGemini).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+  });
+  expect(routedExplicitGemini.trace[0]).toMatchObject({ state: 'picked', quota: { usedPercent: 12 } });
+
+  // A duration-classified scoped window still uses the authoritative models list, not its label.
+  const dailyInsights: ProviderShareInsights = {
+    ...explicitModelsInsights,
+    quota: {
+      ...explicitModelsInsights.quota!,
+      accounts: explicitModelsInsights.quota!.accounts.map(account => ({
+        ...account,
+        windows: [...account.windows, {
+          kind: 'scoped', label: 'Daily', remainingPercent: 0, resetsAt: now + day,
+          windowMinutes: 1_440, models: ['MODEL_PLACEHOLDER_M37'],
+        }],
+      })),
+    },
+  };
+  const dailySub = sharedSubscription(receivedShare, dailyInsights, now);
+  expect(dailySub).not.toBeNull();
+  host.quotaSources = [dailySub!];
+  const routedDaily = await resolver.resolve({ selection });
+  expect(routedDaily).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedDaily.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+
+  host.quotaSources = [explicitSub!];
+  host.route = claudeRoute;
+  const routedExplicitClaude = await resolver.resolve({ selection: { type: 'route', id: claudeRoute.id } });
+  expect(routedExplicitClaude).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedExplicitClaude.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
 });

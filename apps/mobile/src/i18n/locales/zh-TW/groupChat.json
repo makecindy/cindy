@@ -491,6 +491,9 @@
     "hintMany_one": "{{count}} 個話題有新回覆",
     "hintMany_other": "{{count}} 個話題有新回覆",
     "syncingHistory": "正在追溯更早話題…",
+    "loadMore": "載入更多話題",
+    "loadingMore": "正在載入更多話題…",
+    "loadFailed": "載入失敗，重試",
     "rootKind": {
       "task": "任務",
       "image": "圖片",

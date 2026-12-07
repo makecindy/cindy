@@ -209,8 +209,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
     this.lifecycleAnnouncementEnabled = this.opts.lifecycleAnnouncement ?? this.readLifecycleAnnouncement();
-    const token = this.host.secrets.read(this.key(TOKEN_SECRET_KEY))?.trim() ?? '';
-    this.ownerUserId = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY))?.trim() ?? '';
+    const binding = this.readSavedBinding();
+    const token = binding.token?.trim() ?? '';
+    this.ownerUserId = binding.ownerUserId?.trim() ?? '';
     void this.finalTextOutbox.drain();
     if (!this.lifecycleAnnouncementEnabled) {
       this.clearRuntimeActiveMarker();
@@ -249,6 +250,13 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   /** 本实例的 secret 键名(见 DiscordIMOptions.secretKeyPrefix)。 */
   private key(base: string): string {
     return `${this.opts.secretKeyPrefix ?? ''}${base}`;
+  }
+
+  private readSavedBinding() {
+    return this.host.secrets.readDiscordBinding?.(this.opts.secretKeyPrefix ?? '') ?? {
+      token: this.host.secrets.read(this.key(TOKEN_SECRET_KEY)),
+      ownerUserId: this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY)),
+    };
   }
 
   getConfigState(saveErrorStatus?: IMStatus): DiscordConfigState {
@@ -330,14 +338,20 @@ export class DiscordIM extends BaseIM implements ChannelIM {
    * 保存 token / 绑定用户 ID 并重连(设置卡与伙伴连接共用)。失败时回滚到之前的凭证并在
    * 返回值里带 saveErrorStatus。
    */
-  async setConfig(payload: unknown): Promise<DiscordConfigState> {
+  async setConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+    const scope = this.host.secrets.prepareDiscordBinding && this.host.accountScope;
+    const account = scope?.capture();
+    const check = scope ? () => {
+      assertCommit?.();
+      if (account == null || !scope.isCurrent(account)) throw new Error('[IM_NOT_READY] IM account changed');
+    } : assertCommit;
     while (this.configUpdate) await this.configUpdate;
     const update = Promise.withResolvers<void>();
     this.configUpdate = update.promise;
     try {
       // Settle any already-started POST under the old binding before trying another one.
       await this.finalTextOutbox.drain();
-      return await this.applyConfig(payload);
+      return await this.applyConfig(payload, check);
     } finally {
       this.configUpdate = null;
       update.resolve();
@@ -345,7 +359,8 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async applyConfig(payload: unknown): Promise<DiscordConfigState> {
+  private async applyConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+    assertCommit?.();
     const configResult = (saveErrorStatus?: IMStatus) => this.getConfigState(saveErrorStatus);
     // IPC handlers are registered before init(). Sync the persisted preference
     // before any gateway status can queue a lifecycle notice or write its marker.
@@ -358,8 +373,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.setStatus({ kind: 'error', reason: secretWriteFailedReason() });
       return configResult();
     }
-    const previousToken = this.host.secrets.read(this.key(TOKEN_SECRET_KEY));
-    const previousOwnerUserId = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY));
+    const { token: previousToken, ownerUserId: previousOwnerUserId } = this.readSavedBinding();
     const previousRuntimeOwnerUserId = this.ownerUserId;
     const previousDeliveryBotId = this.deliveryBotId;
     const store = this.opts.finalTextStorage?.();
@@ -378,17 +392,29 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       }
     };
 
-    const tokenSaved = token && token !== previousToken ? this.host.secrets.write(this.key(TOKEN_SECRET_KEY), token) : true;
-    const ownerUserIdSaved = ownerUserId && ownerUserId !== previousOwnerUserId
-      ? this.host.secrets.write(this.key(OWNER_USER_ID_SECRET_KEY), ownerUserId)
-      : true;
-    if (!tokenSaved || !ownerUserIdSaved) {
+    const nextOwnerUserId = ownerUserId || previousOwnerUserId?.trim() || this.ownerUserId;
+    const persistConfig = () => {
+      assertCommit?.();
+      const nextToken = token || previousToken;
+      if (nextToken && this.host.secrets.prepareDiscordBinding) {
+        if (nextToken === previousToken && nextOwnerUserId === (previousOwnerUserId ?? '')) return true;
+        const commit = this.host.secrets.prepareDiscordBinding(this.opts.secretKeyPrefix ?? '', nextToken, nextOwnerUserId);
+        return commit?.(assertCommit) ?? false;
+      }
+      const tokenSaved = token && token !== previousToken ? this.host.secrets.write(this.key(TOKEN_SECRET_KEY), token) : true;
+      const ownerUserIdSaved = ownerUserId && ownerUserId !== previousOwnerUserId
+        ? this.host.secrets.write(this.key(OWNER_USER_ID_SECRET_KEY), ownerUserId)
+        : true;
+      if (tokenSaved && ownerUserIdSaved) return true;
       rollback();
+      return false;
+    };
+    const deferred = Boolean(token && (assertCommit || this.host.secrets.prepareDiscordBinding));
+    if (!deferred && !persistConfig()) {
       this.setStatus({ kind: 'error', reason: secretWriteFailedReason() });
       return configResult();
     }
 
-    const nextOwnerUserId = ownerUserId || this.ownerUserId;
     let wasConnectedBeforeReconnect = false;
     if (token) {
       this.connectionRetry.reset();
@@ -396,26 +422,46 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.questionRespondents.clear();
       wasConnectedBeforeReconnect = this.status.kind === 'connected';
       await this.destroyGateway();
-      store?.assertCurrent();
-      this.ownerUserId = nextOwnerUserId;
-      this.suppressNextOnlineNotice = true;
       try {
-        await this.gateway.connect(token);
         store?.assertCurrent();
+        assertCommit?.();
+        if (!deferred) this.ownerUserId = nextOwnerUserId;
+        this.suppressNextOnlineNotice = true;
+        if (deferred) {
+          await this.gateway.connect(token, () => {
+            if (!persistConfig()) throw new Error(secretWriteFailedReason());
+            this.ownerUserId = nextOwnerUserId;
+          });
+        } else {
+          await this.gateway.connect(token);
+          store?.assertCurrent();
+        }
       } catch (err) {
         this.suppressNextOnlineNotice = false;
+        try { assertCommit?.(); }
+        catch (refusal) {
+          await this.reconnectPreviousGateway(previousToken);
+          throw refusal;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
         const failedStatus = mapDiscordLoginErrorToStatus(err);
         this.setStatus(failedStatus);
-        rollback();
+        if (!deferred) rollback();
         await this.reconnectPreviousGateway(previousToken);
+        assertCommit?.();
         return configResult(failedStatus);
       }
     } else if (nextOwnerUserId !== this.ownerUserId) {
       this.configVersion += 1;
       this.questionRespondents.clear();
       this.ownerUserId = nextOwnerUserId;
+    }
+    // A ready Gateway already committed the pair. Handoff can skip the
+    // remaining bookkeeping without turning that confirmed binding into a refusal.
+    if (deferred) {
+      try { assertCommit?.(); }
+      catch { return configResult(); }
     }
     try { this.finalTextOutbox.invalidate(); } catch { this.log.warn('DISCORD_OUTBOX_INVALIDATION_FAILED'); }
     this.deliveryBindingGeneration++;
@@ -437,8 +483,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     const version = ++this.configVersion;
     await this.destroyGateway();
     if (this.disposing || version !== this.configVersion) return this.getConfigState();
-    const token = this.host.secrets.read(this.key(TOKEN_SECRET_KEY));
-    if (token) await this.reconnectPreviousGateway(token);
+    const binding = this.readSavedBinding();
+    this.ownerUserId = binding.ownerUserId?.trim() ?? '';
+    if (binding.token) await this.reconnectPreviousGateway(binding.token);
     else this.setStatus({ kind: 'idle' });
     return this.getConfigState();
   }

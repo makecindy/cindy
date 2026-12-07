@@ -5,6 +5,7 @@ import { useFocusEffect } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { subscribeRemoteBotChanges, useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
@@ -63,6 +64,7 @@ export function useRemoteCompanionQuery<T>(
   } = {},
 ) {
   const link = useDeviceLink();
+  const network = useLocalNetworkStatus();
   const { accountGeneration } = useAuth();
   const argsKey = JSON.stringify(args);
   const taskReadScope = JSON.stringify([accountGeneration, link.connectionEpoch, deviceId]);
@@ -75,6 +77,9 @@ export function useRemoteCompanionQuery<T>(
     argsKey,
   ]);
   const online = link.status === 'online' && link.getPresenceAvailability(deviceId) !== false;
+  const hostOffline = network !== 'unavailable'
+    && link.status === 'online'
+    && link.getPresenceAvailability(deviceId) === false;
   const persistKey = options.persist?.key ?? '';
   const persistDiskId = persistKey ? `companion-query:${persistKey}` : '';
   const persistMemKey = persistKey && deviceId ? JSON.stringify([accountGeneration, deviceId, persistKey]) : '';
@@ -310,6 +315,7 @@ export function useRemoteCompanionQuery<T>(
     error: state.identity === identity && (state.error || state.binding !== binding),
     cause: state.identity === identity && state.binding === binding ? state.cause : undefined,
     online,
+    hostOffline,
     refresh,
   };
 }

@@ -166,7 +166,7 @@ import {
 } from '@/hooks/useDeviceProviders';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
-import { modelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
+import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
@@ -178,7 +178,7 @@ import {
 } from '@/lib/remoteProviderGroups';
 import { providerGroupDeviceCount, type ProviderGroupConfig } from '../../../shared/providerGroup';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
-import { isProviderAccessDeniedError, providerSharePickerState, readProviderShareGroupSize } from '@cindy/device-link';
+import { isProviderAccessDeniedError, isScopedPeer, providerSharePickerState, readProviderShareGroupSize } from '@cindy/device-link';
 import { SharedProviderGroupStatus } from '@/features/provider-share/SharedProviderGroupStatus';
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
@@ -234,7 +234,7 @@ import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { ModelPricingCatalog } from '../../../shared/regionalMoney';
 import { buildProviderSections, isSelectedSourceDisconnected, withFollowedAccountSource } from './sourceSwitch';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
-import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
+import { mergeSshCodexCatalog, sshCodexReadinessErrorKeys, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 
 const MAX_PREFETCH_REMOTE_CATALOGS = 8;
 const REMOTE_CATALOG_WARM_RETRY_MS = 15_000;
@@ -1241,6 +1241,8 @@ export interface ModelSelectorContentBaseProps {
    */
   quickConfig?: {
     device?: { deviceId: string; name: string | null } | null;
+    /** 底栏写着另一台电脑时的「管理供应商」:经 Device Link 打开那台电脑的远程设置 → 模型供应商。 */
+    onManageDeviceProviders?: (deviceId: string) => void;
   };
   /**
    * 统一面板里被选中的**收藏锚点** uid(规格 §1.5:选中的是那一条收藏副本,不是模型本体)。
@@ -1476,6 +1478,7 @@ function ModelSelectorContentView({
   interactionDisabled = false,
   pickerOpen = true,
   pendingSelection = false,
+  fallbackAgentDeviceId = null,
   activeRouteEffort,
   gatewayPricing,
   referencePricing,
@@ -1483,6 +1486,8 @@ function ModelSelectorContentView({
 }: ModelSelectorContentProps & {
   pickerOpen?: boolean;
   pendingSelection?: boolean;
+  /** 单设备/降级路径下仍保留原始远程 Agent 设备 ID，用于解析编码后的 catalog key 并保留当前已选来源例外。 */
+  fallbackAgentDeviceId?: string | null;
   activeRouteEffort?: ModelGroupQuickEffortConfig | null;
   gatewayPricing: ModelPricingCatalog | null;
   referencePricing: ModelPricingCatalog | null;
@@ -1590,12 +1595,19 @@ function ModelSelectorContentView({
         ? remoteAgent.deviceModelMemory?.(remoteBrowse.deviceId)
         : remoteAgent.localModelMemory;
   // 列表底部「配置模型」:本机目录照旧;分享来的供应商在本机设置里有详情页(provider-sharing.md §5.2),
-  // 带上分享直达那一条。被控电脑与自己其他电脑上的目录要到那台电脑上改,不显示。
+  // 带上分享直达那一条。被控电脑与自己其他电脑上的目录不给「配置模型」,改由底栏电脑名旁的
+  // 「管理供应商」经 Device Link 打开那台电脑的远程设置(不走远程桌面)。
   const browsingShareId =
     remoteAgent && !homeDeviceId ? providerShareIdOfAgentDeviceId(deviceId) : null;
   const showProvidersEntry = !!onNavigateToProviders && (!deviceId || browsingShareId !== null);
   const navigateToProviders = () =>
     onNavigateToProviders?.(browsingShareId ? { shareId: browsingShareId } : undefined);
+  const manageDeviceProviders = quickConfig?.onManageDeviceProviders;
+  // 远程设置只对同账号电脑开放:别的账号分享来的电脑、共享任务的电脑不给入口。
+  const remoteProvidersManage = (targetDeviceId: string) =>
+    manageDeviceProviders && !isScopedPeer(targetDeviceId) && !isProviderShareAgentDeviceId(targetDeviceId)
+      ? { manage: { disabled: interactionDisabled, onClick: () => manageDeviceProviders(targetDeviceId) } }
+      : {};
   // 列表样式试用开关(本机偏好):footer 的切换按钮 + 面板行样式共用。
   const [paneElement, setPaneElement] = useState<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState<number | null>(null);
@@ -1668,16 +1680,20 @@ function ModelSelectorContentView({
   const homeDeviceProviders = useDeviceProviders(homeDeviceId);
   const remoteDisable = useRemoteProviderDisable();
   // 远程 Agent 只能用那台电脑「允许被远程调用」的供应商(远程控制照常列全部,被控电脑上的任务
-  // 浏览被控电脑自己的目录时也一样)。
+  // 浏览被控电脑自己的目录时也一样)；即使退化到单设备路径，远程 Agent 目录也必须继续过滤。
   const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;
+  const catalogTargetDeviceId = deviceId ? (parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId) : null;
+  const remoteAgentCatalogOnly = !remoteAgent && Boolean(fallbackAgentDeviceId && catalogTargetDeviceId === fallbackAgentDeviceId);
+  const filterRemoteInvocationOnly = remoteAgentBrowsing || remoteAgentCatalogOnly;
+  const activeRemoteAgentDeviceId = remoteAgentDeviceId ?? fallbackAgentDeviceId;
   const remoteCatalogProviders = useMemo(
     () =>
-      remoteAgentBrowsing
+      filterRemoteInvocationOnly
         ? remoteAgentProviders(remoteProviders.providers).filter(provider =>
-          !catalogDeviceId || !remoteDisable.isDisabled(catalogDeviceId, provider.id)
-            || (remoteAgentDeviceId === catalogDeviceId && currentProviderIdProp === provider.id))
+          !catalogTargetDeviceId || !remoteDisable.isDisabled(catalogTargetDeviceId, provider.id)
+            || (activeRemoteAgentDeviceId === catalogTargetDeviceId && currentProviderIdProp === provider.id))
         : remoteProviders.providers.map(withEffectiveModelContextWindows),
-    [remoteAgentBrowsing, remoteProviders.providers, catalogDeviceId, remoteDisable, remoteAgentDeviceId, currentProviderIdProp],
+    [filterRemoteInvocationOnly, remoteProviders.providers, remoteDisable, activeRemoteAgentDeviceId, catalogTargetDeviceId, currentProviderIdProp],
   );
   const sshCodexProviders = sshCodex?.providers;
   const sshCatalogProviders = useMemo(
@@ -1771,7 +1787,7 @@ function ModelSelectorContentView({
     [deviceId, mixedCatalog, subscriptionTaskId, remoteAgent, remoteBrowse],
   );
   // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || !(deviceId && remoteProviders.unsupported));
+  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
@@ -2185,6 +2201,34 @@ function ModelSelectorContentView({
     });
   }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
     receivedShares, homeSourceRoutes]);
+  // 老会话初始停留在已停用远程调用/无可用远程供应商的旧设备上时，在目录明确结算后自动回退浏览本机，
+  // 避免面板钉死在空目录或不存在的供应商格；直接按 remoteInvocationEnabled 判定（不依赖展示层
+  // providerIds，避免模型被隐藏/暂停时误撤掉正在运行的路由）；loading / 非 unsupported 错误保持现状可重试。
+  useEffect(() => {
+    if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
+    if (!remoteAgentDevices?.some((device) => device.deviceId === remoteBrowse.deviceId)) return;
+    if (remoteProviders.loading || (remoteProviders.error && !remoteProviders.unsupported)) return;
+    const targetProviderId =
+      remoteBrowse.providerId ??
+      (remoteBrowse.deviceId === remoteAgentDeviceId ? (currentProviderIdProp ?? null) : null);
+    const sharedProviders = remoteAgentProviders(remoteProviders.providers);
+    const hasRemoteProvider = targetProviderId
+      ? sharedProviders.some((provider) => provider.id === targetProviderId)
+      : sharedProviders.length > 0;
+    if (hasRemoteProvider) return;
+    setRemoteBrowse(null);
+  }, [
+    remoteAgent,
+    remoteAgentDevices,
+    remoteAgentDeviceId,
+    currentProviderIdProp,
+    remoteBrowse,
+    remoteBrowseTouched,
+    remoteProviders.loading,
+    remoteProviders.error,
+    remoteProviders.unsupported,
+    remoteProviders.providers,
+  ]);
   // 面板展开后，凡是左栏已经拿到可选模型的远程/共享来源，立刻在后台预取其 capabilities，
   // 避免用户点击该来源图标时再经历第二段「加载远程模型…」转圈。
   const warmCapabilityKeysKey = useMemo(
@@ -2761,18 +2805,22 @@ function ModelSelectorContentView({
     // 会话选择器 / IM `/model` 的同一套「已连接来源 × 用户可见模型」规则。否则设置页里
     // 已忽略或仅由断开来源提供的目录项仍会被列出来，选中后没有可用路由。
     // device-link 使用被控端 override；旧被控端没有快照时保持历史 fail-open。
+    // 但远程 Agent 目录（filterRemoteInvocationOnly）不得因缺少 override 而从 capabilities 单独放行，
+    // 必须继续受已按 remoteInvocationEnabled 过滤的 providers 约束。
     const selectableIds = deviceId
-      ? remoteProviders.modelVisibilityOverrides === undefined
+      ? remoteProviders.modelVisibilityOverrides === undefined && !filterRemoteInvocationOnly
         ? null
         : new Set(
             (agentKind ? [agentKind] : (['claude-code', 'codex', 'pi'] as const)).flatMap((agent) =>
               visibleModelUnion(providers, agent, (providerId, model) =>
-                isDeviceModelVisible(
-                  remoteProviders.modelVisibilityOverrides,
-                  agent,
-                  providerId,
-                  model,
-                ),
+                remoteProviders.modelVisibilityOverrides === undefined
+                  ? true
+                  : isDeviceModelVisible(
+                      remoteProviders.modelVisibilityOverrides,
+                      agent,
+                      providerId,
+                      model,
+                    ),
               ).map((model) => model.id),
             ),
           )
@@ -2807,6 +2855,7 @@ function ModelSelectorContentView({
     modelId,
     visibilityVersion,
     remoteProviders.modelVisibilityOverrides,
+    filterRemoteInvocationOnly,
   ]);
 
   // 选中判定:flat 模式只比模型 id;分段模式还要比供应商(同模型多供应商下只高亮当前来源那行)。
@@ -3868,13 +3917,14 @@ function ModelSelectorContentView({
   }
   const sshCodexPending =
     sshCodex?.status === 'loading' || sshCodex?.status === 'error' ? sshCodex.status : null;
+  const sshCodexMessage = sshCodex?.readinessError ? t(sshCodexReadinessErrorKeys[sshCodex.readinessError]) : undefined;
   // 兼容列表只列当前引擎：当前是 Codex 时远端清单就是整张列表。统一面板里其余引擎照常可选，
   // 提示只占列表上方一行。
   if (sshCodex && sshCodexPending && !unifiedPanel && currentAgentKind === 'codex') {
-    return <RemoteModelLoadNotice status={sshCodexPending} onRetry={sshCodex.refresh} />;
+    return <RemoteModelLoadNotice status={sshCodexPending} message={sshCodexMessage} onRetry={sshCodex.refresh} />;
   }
   const sshCodexNotice = sshCodex && sshCodexPending
-    ? <RemoteModelLoadNotice compact status={sshCodexPending} onRetry={sshCodex.refresh} /> : null;
+    ? <RemoteModelLoadNotice compact status={sshCodexPending} message={sshCodexMessage} onRetry={sshCodex.refresh} /> : null;
 
   const localCatalogNotice = !deviceId && !providersOverride && localProviders.error
     ? <LocalModelCatalogNotice failure={localProviders.error} onRetry={localProviders.refetch} /> : null;
@@ -4561,8 +4611,17 @@ function ModelSelectorContentView({
               quickConfig: {
                 // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
                 // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
+                // 「管理供应商」经 Device Link 打开那台的远程设置(只给同账号电脑;分享与共享任务的电脑不给)。
+                // 遥控时在看第三台电脑的目录:底栏仍写被控那台,入口不给,免得列表是一台、点进去改的是另一台。
                 leading: quickConfig.device && deviceId
-                  ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }
+                  ? {
+                      kind: 'device' as const,
+                      deviceId: quickConfig.device.deviceId,
+                      name: quickConfig.device.name,
+                      ...(deviceId === quickConfig.device.deviceId
+                        ? remoteProvidersManage(quickConfig.device.deviceId)
+                        : {}),
+                    }
                   : showProvidersEntry
                     ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
                     : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
@@ -4570,6 +4629,7 @@ function ModelSelectorContentView({
                           kind: 'device' as const,
                           deviceId: remoteBrowse.deviceId,
                           name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                          ...remoteProvidersManage(remoteBrowse.deviceId),
                         }
                       : null,
               },
@@ -5140,7 +5200,7 @@ export function ModelSelector({
   // 当前是 SSH Codex 时 trigger 的加载 / 失败 / 来源都以远端清单为准;其余引擎仍看本机目录。
   const sshCodexCurrent = sshCodex !== undefined && agentKind === 'codex';
   // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && !(deviceId && remoteProviders.unsupported);
+  const unifiedPanel = useUnifiedPanel && (remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
     agentKind,
@@ -5150,12 +5210,12 @@ export function ModelSelector({
     providers: remoteProviders,
   });
   remoteModelListStatusRef.current = remoteModelListStatus;
-  const remoteModelLoading = draftModelPending || providersOverrideState?.status === 'loading' ||
+  const remoteModelLoading = (draftModelPending && !!deviceId) || providersOverrideState?.status === 'loading' ||
     (sshCodexCurrent && sshCodex?.status === 'loading') || (!!deviceId && remoteModelListStatus === 'loading');
-  const localModelLoading = !deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (
+  const localModelLoading = (draftModelPending && !deviceId) || (!deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (
     localProviders.loading ||
     (agentKind === 'codex' ? codex.loading : agentKind === 'pi' ? pi.loading : cc.loading)
-  );
+  ));
   const visibleModels = useMemo(
     () =>
       selectVisibleModels({
@@ -5301,6 +5361,7 @@ export function ModelSelector({
     ? fallbackOption.label
     : (localizedName ??
       (remoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
+      (draftModelPending ? t('newChat.modelSelector.trigger.loading') : null) ??
       (triggerRemoteModelLoadFailed ? t('newChat.modelSelector.remoteLoadFailedShort') : null) ??
       managedAutoSwitchFallbackLabel ??
       (unknownLabel !== '' ? unknownLabel : null) ??
@@ -5382,6 +5443,7 @@ export function ModelSelector({
   // device-link 远程会话不走此 CTA(控制端无法替被控端连来源;hasConnectedSource 是本机口径)。
   // SSH Codex 用远端主机自己的登录，本机有没有 Codex 来源与它无关。
   const noSource =
+    !draftModelPending &&
     !providersOverride &&
     !sshCodexCurrent &&
     !actualRoute &&
@@ -5430,7 +5492,9 @@ export function ModelSelector({
   // trigger 图标的统一规则:当前 (来源, 模型) 条目的 icon(AI Gateway / 目录设定)优先,
   // 缺省回落来源供应商标 —— 与列表行、手机版同一套口径(ModelIconMark)。
   const fallbackMarkProvider = !resolvedTriggerSource && !activeSourceId ? managedRouteLocalFallback?.provider : undefined;
-  const markSourceId = resolvedTriggerSource ? currentProviderId : (activeSourceId ?? fallbackMarkProvider?.id ?? null);
+  const markSourceId = draftModelPending
+    ? null
+    : (resolvedTriggerSource ? currentProviderId : (activeSourceId ?? fallbackMarkProvider?.id ?? null));
   const markProvider = resolvedTriggerSource ? resolvedTriggerSource.provider : (triggerActiveProvider ?? fallbackMarkProvider);
   const triggerModelIcon = resolvedTriggerSource
     ? markProvider && agentKind ? getModel(markProvider, modelId, agentKind)?.icon : undefined
@@ -5579,7 +5643,7 @@ export function ModelSelector({
   const showStaleList = !pendingManagedRouteSwitch && unconfirmedList && (showSourceDisconnected || lastConfirmedAt !== undefined);
   // The read failed because the provider's service could not be reached: say that, not "not updated".
   const staleUnreachable = showStaleList && routeProvider?.subscriptionReadUnreachable === true;
-  const showSourceIssue = showSourceDisconnected || showStaleList;
+  const showSourceIssue = !draftModelPending && (showSourceDisconnected || showStaleList);
   // The next send moves the task to the engine its catalog names, so the model missing on the
   // current engine is a pending switch. Preview the target only on the composer button.
   const silentSwitchAgent = silentSwitchTarget && silentSwitchModel?.silentSwitch === true &&
@@ -5812,10 +5876,12 @@ export function ModelSelector({
   // 字段没有 Agent 身份时用它正在用的引擎(vendorKey);跟随、路由、插件模型与插件引擎各写各的，不画内置引擎标。
   const fieldShowsBuiltinModel = isFieldTrigger && !!modelId && !followLabelShown &&
     !shownModelGroupRow && !triggerEngine && !activePluginModel;
-  const markVendor = engineMarkVendor ??
-    (fieldShowsBuiltinModel
-      ? agentIdentity ? (agentIdentity.state !== 'pending' ? agentIdentity.vendorKey : null) : vendorKey ?? null
-      : null);
+  const markVendor = draftModelPending
+    ? null
+    : (engineMarkVendor ??
+        (fieldShowsBuiltinModel
+          ? agentIdentity ? (agentIdentity.state !== 'pending' ? agentIdentity.vendorKey : null) : vendorKey ?? null
+          : null));
   const displayedEngineMarkVendor = silentSwitchAgent?.vendor ?? markVendor;
   const engineMarkOption = silentSwitchAgent ?? (markVendor ? agentOptionOf(markVendor) : null);
   // 引擎小标 + 深度在窄工具条下保留；极窄时让位给模型名。自定义智能路由同样保留强度按钮，括号短名在窄工具条优先让位。
@@ -5881,7 +5947,7 @@ export function ModelSelector({
   // 草稿选着自定义智能路由时，休眠底层模型断开或无源不挡住路由自己的思考强度按钮。
   const isDraftCustomRoute = !!shownModelGroupRow && !isManagedCustomRoute && !modelGroups?.managedMeta?.pendingSwitch;
   const shortcutAllowed = showEffortShortcut && morphEnabled && configurationEnabled === true &&
-    showTriggerTailContent && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
+    showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
   const shortcutEfforts = triggerProviderModel?.efforts ?? [];
   // 调速 = 模型条目支持 × 当前引擎运行时支持 × 该入口允许调(与面板行同一套判定)。
   const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
@@ -6691,7 +6757,7 @@ export function ModelSelector({
         </>
       ) : (
         <>
-          {!currentModel && remoteModelLoading && (
+          {!currentModel && (remoteModelLoading || draftModelPending) && (
             <span className="inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
               <Loader2 size={dense ? 12 : 13} />
             </span>
@@ -6946,6 +7012,7 @@ export function ModelSelector({
       vendorKey={vendorKey}
       deviceId={deviceId}
       {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
+      fallbackAgentDeviceId={agentDevice?.deviceId ?? null}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}

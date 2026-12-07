@@ -24,6 +24,7 @@ import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
+  installedGhostPhysicalRelId,
   installedGhostStoragePart,
   isPluginInstanceKey,
   isValidPluginInstallRelId,
@@ -87,11 +88,13 @@ import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { buildCompactIconDataUrl, compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 import {
+  adoptContentInstall,
   createPluginInstanceRegistryStore,
   findBlockingInstance,
   findInstanceByContentRelId,
   findReusableInstance,
   pluginInstanceRegistryPath,
+  reconcileInstanceReceipt,
   type InstanceConfirmationEvidence,
   type PluginInstanceCensus,
   type PluginInstanceReceiptFact,
@@ -365,7 +368,7 @@ export interface InstalledGhostTargetFacts {
 export interface GhostManagerOptions {
   /** Read-only source projections. Does not affect running, installation, or publishing ACL. */
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
-    Pick<InstalledGhost, 'publishingSource' | 'installationSource'>;
+    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement'>;
   /** One listing's source facts, discarded after the scan; never runtime authorization. */
   prepareListingSources?: () => {
     project: NonNullable<GhostManagerOptions['sourcesForInstance']>;
@@ -1031,6 +1034,8 @@ export class GhostManager {
    * 每次进入读入口仍经 ensureCurrentOwnerContextSync -> resolvePhysicalRoots 新鲜核验受管根。
    */
   private activeReadRoots: { ownerContextKey: string; contentRoot: string; stateRoot: string } | null = null;
+  /** Set only inside readOnlyRoster().readFacts: authorization readers use this projection. */
+  private readOnlyRegistryView: { registry: PluginInstanceRegistry; blocked: boolean } | null = null;
 
   private withResolvedReadRootsSync<T>(run: (roots: { contentRoot: string; stateRoot: string }) => T): T {
     const roots = this.ensureCurrentOwnerContextSync();
@@ -1140,7 +1145,14 @@ export class GhostManager {
   }
 
   private instanceRecordForAddress(id: string): PluginInstanceRecord | null {
+    const view = this.readOnlyRegistryView;
+    if (view) return view.blocked ? null : this.instanceRegistryService.recordIn(view.registry, id);
     return this.instanceRegistryService.recordForAddress(id);
+  }
+
+  /** isInstanceRegistryBlocked() as the registry readers see it (inside readOnlyRoster().readFacts too). */
+  private registryBlockedForReaders(): boolean {
+    return this.readOnlyRegistryView?.blocked ?? this.instanceRegistryService.isBlocked();
   }
 
   /** Physical provenance only; an unconfirmed namespace never grants capabilities. */
@@ -1191,15 +1203,16 @@ export class GhostManager {
 
 
   private instanceProjection(relId: string, ghostId: string, approval: GhostInstallReceiptReadResult,
-    sources = this.options.sourcesForInstance): {
+    sources = this.options.sourcesForInstance,
+    registry = this.instanceRegistryService.isBlocked() ? null : this.instanceRegistryService.current()): {
     instanceKey?: string;
     publishingSource?: InstalledGhost['publishingSource'];
     installationSource?: InstalledGhost['installationSource'];
+    defaultSidebarPlacement?: InstalledGhost['defaultSidebarPlacement'];
     namespace?: string | null;
     namespaceState?: PluginInstanceRecord['namespaceState'];
   } {
-    const registry = this.instanceRegistryService.current();
-    if (this.instanceRegistryService.isBlocked() || !registry) return {};
+    if (!registry) return {};
     const record = findInstanceByContentRelId(registry, relId);
     if (!record || record.ghostId !== ghostId) return {};
     const fact = this.receiptFact(relId, approval);
@@ -2268,7 +2281,7 @@ export class GhostManager {
    */
   readNamespaceState(id: string): 'confirmed' | 'pending' | 'unconfirmed' | 'unknown' {
     this.ensureCurrentOwnerContextSync();
-    if (this.instanceRegistryService.isBlocked()) return 'unknown';
+    if (this.registryBlockedForReaders()) return 'unknown';
     const record = this.instanceRecordForAddress(id);
     return record?.namespaceState ?? 'unknown';
   }
@@ -2278,7 +2291,7 @@ export class GhostManager {
     this.ensureCurrentOwnerContextSync();
     const record = this.instanceRecordForAddress(id);
     if (record) return record.namespaceState === 'confirmed' ? record.namespace : undefined;
-    if (this.instanceRegistryService.isBlocked()) return undefined;
+    if (this.registryBlockedForReaders()) return undefined;
     const relId = this.approvalRelIdFor(id);
     if (!relId) return undefined;
     try {
@@ -3164,6 +3177,75 @@ export class GhostManager {
   }
 
   /**
+   * Synchronous roster read for a held profile: the same receipts, approval,
+   * enable and retirement rules as `list()`, but the instance registry is
+   * projected in memory only. No registry repair, census or retirement record
+   * is written, so the two hold-readable mirror routes cannot rebuild
+   * `plugin-instances.v2.json` while the desktop owns the profile.
+   */
+  listReadOnly(locale?: string): InstalledGhost[] {
+    return this.scanInstalled(true, locale).ghosts;
+  }
+
+  /** Check the live facts of an approved target previously selected by listReadOnly. */
+  isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
+    return this.withResolvedReadRootsSync(() => {
+      const relId = installedGhostPhysicalRelId(target);
+      const identity = parsePluginInstallRelId(relId);
+      if (!identity || identity.ghostId !== target.manifest.id || target.approval.state !== 'approved') return false;
+      const dir = this.contentPath(relId);
+      if (dir !== target.dir || classifyGhostDirEntrySync(dir) !== 'directory' || this.hasPendingMutationJournal(relId)) return false;
+      const approval = this.readApproval(relId);
+      if (approval.state !== 'approved' || approval.receipt.revision !== target.approval.revision
+        || !this.effectiveEnabled(dir, approval.receipt.enabled) || findFeatureRetirement(approval.receipt.manifest)) return false;
+
+      // The read-only roster can derive an identity for a missing registry,
+      // or use the physical fallback for a corrupt registry. Recompute that
+      // same projection from the target receipt and the live registry only.
+      const read = this.instanceRegistryStore().read();
+      let record: PluginInstanceRecord | null = null;
+      if (read.kind === 'ok' || read.kind === 'missing') {
+        const registry = read.kind === 'ok' ? read.registry : undefined;
+        const existing = registry && findInstanceByContentRelId(registry, relId);
+        const receipt = this.receiptFact(relId, approval) ?? null;
+        record = existing
+          ? reconcileInstanceReceipt(existing, { directoryPresent: true, receipt })
+          : adoptContentInstall({ relId, ghostId: identity.ghostId, receipt,
+            pendingMigration: registry?.census ? registry.census.pendingRelIds.includes(relId) : relId === identity.ghostId });
+      }
+      if (record && record.ghostId !== identity.ghostId) return false;
+      const namespace = record?.namespaceState === 'confirmed' || record?.namespaceState === 'unconfirmed'
+        ? record.namespace : undefined;
+      return (record?.instanceKey ?? pluginInstallStoragePart(relId)) === installedGhostStoragePart(target)
+        && record?.namespaceState === target.namespaceState && namespace === target.namespace;
+    });
+  }
+
+  /**
+   * listReadOnly(), plus a scope in which the authorization readers (approvedInstallEvidence,
+   * readDeliveryNamespace, readNamespaceState, readEffectiveInstallOrigin, …) answer from the
+   * same in-memory registry projection instead of reconciling the stored registry. A registry the
+   * scan could not read stays blocked inside the scope, as it does for the repairing readers.
+   * For display reads on a held profile; `readFacts` must run synchronously.
+   */
+  readOnlyRoster(locale?: string): { ghosts: InstalledGhost[]; readFacts<T>(run: () => T): T } {
+    const { ghosts, registry, registryBlocked } = this.scanInstalled(true, locale);
+    const view = { registry, blocked: registryBlocked };
+    return {
+      ghosts,
+      readFacts: (run) => {
+        const previous = this.readOnlyRegistryView;
+        this.readOnlyRegistryView = view;
+        try {
+          return run();
+        } finally {
+          this.readOnlyRegistryView = previous;
+        }
+      },
+    };
+  }
+
+  /**
    * Background discovery only. Fresh receipt IO runs off the main thread, with
    * at most four reads in flight. Projection yields between plugins; it shares
    * the sync list's approval/isolation rules, never a completed approval cache.
@@ -3381,8 +3463,13 @@ export class GhostManager {
     return listed;
   }
 
-  private scanInstalled(): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry } {
+  /**
+   * One directory scan. `readOnly` projects the instance registry in memory and
+   * never publishes, writes or quarantines it (held profiles, see listReadOnly).
+   */
+  private scanInstalled(readOnly = false, locale?: string): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry; registryBlocked: boolean } {
     return this.withResolvedReadRootsSync(() => {
+      let registryBlocked = false;
       const entries = this.listContentEntries();
       const receipts = new Map<string, GhostInstallReceiptReadResult>();
       const readReceipt = (relId: string): GhostInstallReceiptReadResult => {
@@ -3399,12 +3486,13 @@ export class GhostManager {
         listContentEntries: () => entries,
         receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
         isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
-      });
+      }, { readOnly, onReadOnlyBlocked: () => { registryBlocked = true; } });
       const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
       const result = this.projectListedEntries(entries, readReceipt, undefined,
-        this.createListingSources()?.project, isTrustedBundledId);
+        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined, locale);
       result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
-      return { ghosts: result, registry };
+      // registryBlocked is reported for read-only scans only (readOnlyRoster).
+      return { ghosts: result, registry, registryBlocked };
     });
   }
 
@@ -3566,7 +3654,10 @@ export class GhostManager {
     disabledMarkers?: ReadonlyMap<string, boolean>,
     sources = this.options.sourcesForInstance,
     isTrustedBundledId = this.options.isTrustedBundledId,
+    registry?: PluginInstanceRegistry | null,
+    locale?: string,
   ): InstalledGhost[] {
+    const readOnly = registry !== undefined;
     const result: InstalledGhost[] = [];
     for (const listed of listedDirs) {
       const { relId, dir } = listed;
@@ -3578,16 +3669,18 @@ export class GhostManager {
         const enabled = disabledMarkers
           ? receipt.enabled && disabledMarkers.get(dir) === false
           : this.effectiveEnabled(dir, receipt.enabled);
-        const localizedManifest = this.projectAvailableToolUi(receipt, dir);
+        const localizedManifest = this.projectAvailableToolUi(receipt, dir, locale);
         const retired = findFeatureRetirement(receipt.manifest);
         let retirement: InstalledGhost['retirement'];
         if (retired) {
           try {
-            retirement = this.retirements.observe(
-              retired.id,
-              pluginInstallStoragePart(relId),
-              enabled,
-            );
+            retirement = readOnly
+              ? this.retirements.observeReadOnly(retired.id, pluginInstallStoragePart(relId), enabled)
+              : this.retirements.observe(
+                retired.id,
+                pluginInstallStoragePart(relId),
+                enabled,
+              );
           } catch (error) {
             // Do not consume the observation on failed IO. The original receipt
             // remains intact and the next scan retries, while execution stays off.
@@ -3605,7 +3698,7 @@ export class GhostManager {
         result.push({
           manifest: localizedManifest,
           dir,
-          ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
+          ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
           enabled: !retired && enabled,
           ...(retirement ? { retirement } : {}),
           approval: { state: 'approved', revision: receipt.revision },
@@ -3771,17 +3864,16 @@ export class GhostManager {
   }
 
   /** Invalid historical pages only narrow runtime UI; never invalidate the installed receipt. */
-  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string): GhostManifest {
+  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string, locale?: string): GhostManifest {
     return this.applyAvailableToolUi(
-      this.localizeApprovedManifest(receipt),
+      this.localizeApprovedManifest(receipt, locale),
       receipt.unavailableUiResources,
       dir,
     );
   }
 
   /** receipt 内的 base manifest + 已批准 locale 资源；不再读取可变安装目录。 */
-  private localizeApprovedManifest(receipt: GhostInstallReceipt): GhostManifest {
-    const requestedLocale = this.options.getLocale?.();
+  private localizeApprovedManifest(receipt: GhostInstallReceipt, requestedLocale = this.options.getLocale?.()): GhostManifest {
     const runtimeManifest = withGhostResolvedLocale(receipt.manifest, requestedLocale);
     const localePath = ghostLocalePathFor(receipt.manifest, requestedLocale);
     const fallbackPath = receipt.manifest.locales?.en;
@@ -3903,7 +3995,7 @@ export class GhostManager {
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     return this.runExclusiveMutation(async () => {
       assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval);
+      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
       if (!enabled && 'ok' in result) await afterDisabled?.();
       return result;
     });
@@ -3913,6 +4005,7 @@ export class GhostManager {
     id: string,
     enabled: boolean,
     expectedInstalledApproval?: string,
+    assertCurrent?: () => void,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     const identity = parsePluginInstallRelId(id);
     if (!identity) {
@@ -3972,6 +4065,7 @@ export class GhostManager {
     // 把它报成"已停用"是谎报:重启后按 receipt.enabled=true 原样复活,而用户
     // 以为已经关掉了。停用方向的"必须永远能成功"指的是不被环境卡死在"既不能用
     // 也不能关",不是"任何失败都谎称成功"。
+    assertCurrent?.();
     try {
       if (enabled) {
         try {
@@ -4007,7 +4101,7 @@ export class GhostManager {
         // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
-          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
+          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId, assertCurrent },
         );
       } catch (err) {
         if (!enabled) {
@@ -4038,6 +4132,9 @@ export class GhostManager {
             );
           });
         }
+        // 快照途中准入被撤(账号交接排空或桌面 hold)时,失败只是准入的结果:
+        // 镜像已放回,抛出当前具名准入错误,调用方按 hold 拒绝,不笼统报 io。
+        assertCurrent?.();
         return {
           rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
         };
@@ -4586,6 +4683,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -4627,6 +4726,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -4939,7 +5040,7 @@ export class GhostManager {
     };
     this.options.log?.info('ghost installed', { id: manifest.id, version: manifest.version });
     const projected = this.projectCommittedMutationResult(ghost);
-    this.options.onChanged?.(projected.list);
+    if (opts?.notify !== false) this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
   }
 
@@ -4958,6 +5059,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -5004,6 +5107,8 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
+      /** The caller will publish after its accompanying state has committed. */
+      notify?: boolean;
       /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
@@ -5503,7 +5608,7 @@ export class GhostManager {
     opts?.onPackagePlaced?.();
     this.options.log?.info('ghost updated', { id: manifest.id, version: manifest.version });
     const projected = this.projectCommittedMutationResult(ghost);
-    this.options.onChanged?.(projected.list);
+    if (opts?.notify !== false) this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
   }
 

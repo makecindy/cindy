@@ -633,7 +633,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                   onClick={(event) => {
                     event.stopPropagation();
                     if (group.deviceLinkDeviceId) {
-                      openRemoteScheduleSettings(navigate, group.deviceLinkDeviceId);
+                      openRemoteScheduleSettings(navigate, group.deviceLinkDeviceId, group.scheduleId);
                       return;
                     }
                     navigate(group.scheduleId ? scheduleFocusPath(group.scheduleId) : '/cc-agent/scheduled');

@@ -24,6 +24,9 @@ let onlyEncryptedValue = false;
 let changedByValue: AgentNetRemoteChange | null = null;
 /** 开关是因为这台电脑在账号里被移除过才自动关掉的（selfHostedRelayRuntime.ts）；重新打开即可重新加入。 */
 let removedValue = false;
+/** 开关开着，但官方 Agent-Net 拒绝了本机身份（本次运行改走 Device Link）；写明原因并给重新加入入口。 */
+let identityRefusedValue = false;
+let identityRefusedReasonValue: 'reenrollment-approval' | 'refused' | null = null;
 export function getRemoteConnectionOnlyEncrypted(): boolean { return onlyEncryptedValue; }
 const listeners = new Set<() => void>();
 let storageSubscribed = false;
@@ -85,6 +88,10 @@ function subscribe(listener: () => void): () => void {
 function applyState(state: SelfHostedRelayState): void {
   changedByValue = state.agentNetChangedBy ?? null;
   removedValue = state.agentNetRemoved === true;
+  identityRefusedValue = state.agentNetIdentityRefused === true;
+  identityRefusedReasonValue = state.agentNetIdentityRefused === true
+    ? (state.agentNetIdentityRefusedReason ?? 'refused')
+    : null;
   applyView(state.agentNetEnabled === true, state.agentNetOnlyEncrypted === true);
 }
 
@@ -127,16 +134,24 @@ export function useRemoteConnectionV2(): {
   setOnlyEncrypted: (next: boolean) => void;
   changedBy: AgentNetRemoteChange | null;
   removed: boolean;
+  identityRefused: boolean;
+  identityRefusedReason: 'reenrollment-approval' | 'refused' | null;
 } {
   const [enabled, setState] = useState<boolean>(getRemoteConnectionV2Enabled);
   const [onlyEncrypted, setOnlyEncryptedState] = useState(getRemoteConnectionOnlyEncrypted);
   const [changedBy, setChangedBy] = useState<AgentNetRemoteChange | null>(changedByValue);
   const [removed, setRemoved] = useState(removedValue);
+  const [identityRefused, setIdentityRefused] = useState(identityRefusedValue);
+  const [identityRefusedReason, setIdentityRefusedReason] = useState<'reenrollment-approval' | 'refused' | null>(
+    identityRefusedReasonValue,
+  );
   useEffect(() => subscribe(() => {
     setState(getRemoteConnectionV2Enabled());
     setOnlyEncryptedState(getRemoteConnectionOnlyEncrypted());
     setChangedBy(changedByValue);
     setRemoved(removedValue);
+    setIdentityRefused(identityRefusedValue);
+    setIdentityRefusedReason(identityRefusedReasonValue);
   }), []);
   const setEnabled = useCallback((next: boolean) => {
     void setRemoteConnectionV2Enabled(next).catch((error) => {
@@ -148,7 +163,16 @@ export function useRemoteConnectionV2(): {
       window.dispatchEvent(new CustomEvent('agent-net-preference-error', { detail: { code: error instanceof Error ? error.message : 'FAILED' } }));
     });
   }, []);
-  return { enabled, setEnabled, onlyEncrypted, setOnlyEncrypted, changedBy, removed };
+  return {
+    enabled,
+    setEnabled,
+    onlyEncrypted,
+    setOnlyEncrypted,
+    changedBy,
+    removed,
+    identityRefused,
+    identityRefusedReason,
+  };
 }
 
 /** 测试专用:清空内存值与监听。 */
@@ -157,6 +181,8 @@ export function _resetRemoteConnectionV2ForTests(): void {
   onlyEncryptedValue = false;
   changedByValue = null;
   removedValue = false;
+  identityRefusedValue = false;
+  identityRefusedReasonValue = null;
   listeners.clear();
   offHost?.(); offHost = null; hostEpoch++;
   if (storageSubscribed) {

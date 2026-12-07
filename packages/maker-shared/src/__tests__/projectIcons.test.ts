@@ -7,6 +7,8 @@ import {
   defaultProjectColor,
   PROJECT_EMOJIS,
   isProjectImageDraft,
+  parseAutomaticProjectIcon,
+  parseProjectIconReadOptions,
 } from "../projectIcons";
 import { projectSymbolDrawing } from "../projectSymbolIcons";
 import { hostProjectSymbols, hostSupportsProjectIcon } from "../projectAliasSync";
@@ -59,10 +61,41 @@ it.each([
 });
 it("keeps binary drafts transient and bounded", () => {
   expect(isProjectImageDraft("data:image/png;base64,AAAA")).toBe(true);
+  expect(isProjectImageDraft("data:image/webp;base64,UklGRg==")).toBe(true);
+  expect(isProjectImageDraft("data:image/jpeg;base64,AAAA")).toBe(true);
   expect(isProjectImageDraft("data:image/svg+xml;base64,AAAA")).toBe(false);
   expect(
     isProjectImageDraft(`data:image/png;base64,${"A".repeat(300000)}`),
   ).toBe(false);
+  expect(
+    parseAutomaticProjectIcon({
+      image: "data:image/webp;base64,UklGRg==",
+      source: "local",
+      kind: "local",
+      candidate: false,
+    }),
+  ).toEqual({
+    image: "data:image/webp;base64,UklGRg==",
+    source: "local",
+    kind: "local",
+    candidate: false,
+  });
+});
+
+it("parses opt-in compact project icon delivery options and clamps sizes", () => {
+  expect(parseProjectIconReadOptions({ projectKey: "local:/repo" })).toBeUndefined();
+  expect(
+    parseProjectIconReadOptions({ projectKey: "local:/repo", format: "webp", maxSize: 96 }),
+  ).toEqual({ format: "webp", maxSize: 96 });
+  expect(
+    parseProjectIconReadOptions({ format: "webp", maxSize: 12 }),
+  ).toEqual({ format: "webp", maxSize: 32 });
+  expect(
+    parseProjectIconReadOptions({ format: "png", maxSize: 512.6 }),
+  ).toEqual({ format: "png", maxSize: 256 });
+  expect(
+    parseProjectIconReadOptions({ format: "avif", maxSize: Number.NaN }),
+  ).toBeUndefined();
 });
 
 // A generated picker default must fit the existing two-character wire contract on both clients.

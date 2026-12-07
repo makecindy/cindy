@@ -242,6 +242,8 @@ describe('mobile Orca collaboration mutations', () => {
   });
 
   it('explains an unreachable Agent computer or share with the remote Agent wording', () => {
+    expect(describeOrcaError(new Error('IPC_ERROR [DEVICE_LINK_ACCESS_REVOKED] denied'), null))
+      .toBe('远程设备已取消你的访问权限');
     expect(describeOrcaError(new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] offline'), null))
       .toBe(i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE'));
     expect(describeOrcaError(new Error('IPC_ERROR [REMOTE_AGENT_SHARE_PAUSED] paused'), null))

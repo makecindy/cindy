@@ -43,10 +43,12 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { useProviders } from '@/hooks/useProviders';
+import { useRemoteSessionsPhaseMap } from '@/features/device-link/remoteSessionActivityStore';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { getModel } from '@cindy/model-providers';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
+import { BotAvatar } from '@/features/bots/BotAvatar';
 import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
@@ -244,6 +246,28 @@ function WorkerAvatar({
   const mark = useSelectedSourceIconScheme(compact && selected && agent !== 'acp'
     && (Boolean(provider?.customIcon)
       || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
+  if (worker.bot) {
+    return (
+      <>
+        <span className={cn(
+          'inline-flex shrink-0 items-center justify-center',
+          running && 'session-status-breathing',
+        )}>
+          <BotAvatar
+            bot={worker.executionDevice?.deviceId ? { ...worker.bot, deviceId: worker.executionDevice.deviceId } : worker.bot}
+            size="xs"
+            className={compact ? 'h-4 w-4 text-10' : 'h-[18px] w-[18px] text-10'}
+          />
+        </span>
+        {statusLabel && (
+          <span className={cn(
+            'min-w-0 flex-1 [overflow-wrap:anywhere]',
+            unreachable ? 'text-[var(--warning-fg)]' : isError && 'text-[var(--error-fg-strong)]',
+          )}>{statusLabel}</span>
+        )}
+      </>
+    );
+  }
   const icon = agent === 'acp' && providerId ? (
     <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
@@ -1143,7 +1167,7 @@ function WorkerTab({
               compact
             />
             <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
-              {worker.role}
+              {worker.bot?.name ?? worker.role}
             </span>
             <WorkerAttentionDot
               kind={attentionKind}
@@ -1209,7 +1233,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {worker.role}
+          {worker.bot?.name ?? worker.role}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1454,6 +1478,19 @@ function WorkerTabsList({
 }
 
 export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerListToolbarProps) {
+  // Workflow rows can lag behind the actual turn on the execution device.
+  // Use the low-frequency activity mirror for the display only, without
+  // changing the authoritative Worker records used for creation/archive.
+  const phases = useRemoteSessionsPhaseMap(props.workers.map(worker => ({
+    id: worker.executionDevice?.remoteSessionId ?? worker.sessionId,
+    deviceLinkDeviceId: worker.executionDevice?.deviceId ?? pluginEngineDeviceId,
+  })));
+  const displayedWorkers = useMemo(() => props.workers.map(worker => {
+    const phase = phases.get(worker.executionDevice?.remoteSessionId ?? worker.sessionId);
+    if (phase !== 'running' || worker.status === 'running') return worker;
+    return { ...worker, status: 'running' as const };
+  }), [props.workers, phases]);
+  const displayedWorker = displayedWorkers.find(worker => worker.workerId === props.worker?.workerId) ?? props.worker;
   // 有插件引擎 Worker、还没读过 Lead 所在电脑的引擎目录时读一次(同一台电脑共用结果)；
   // 内置 Worker 或本机 Lead 不读。
   const { engines: remoteEngines, read: readRemoteEngines } = useRemotePluginEngines(
@@ -1464,7 +1501,7 @@ export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerList
   }, [remoteEngines, readRemoteEngines]);
   return (
     <WorkerEngineDeviceContext.Provider value={pluginEngineDeviceId}>
-      <WorkerListToolbarContent {...props} />
+      <WorkerListToolbarContent {...props} workers={displayedWorkers} worker={displayedWorker} />
     </WorkerEngineDeviceContext.Provider>
   );
 }

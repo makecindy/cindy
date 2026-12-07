@@ -809,6 +809,10 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       if (recoveries.get(key) === operation) recoveries.delete(key);
     }
   }
+  /** Settles once every recovery running at call time has finished; starts none. */
+  async function drainRecoveries() {
+    await Promise.allSettled([...recoveries.values()]);
+  }
   async function reconcile() {
     const storage = captureGeneratedImageStorage();
     const tasks = new Set<string>();
@@ -840,5 +844,5 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       await cleanup(sessionId);
     }
   }
-  return { start, deliver, recover, cleanup, reconcile };
+  return { start, deliver, recover, cleanup, reconcile, drainRecoveries };
 }

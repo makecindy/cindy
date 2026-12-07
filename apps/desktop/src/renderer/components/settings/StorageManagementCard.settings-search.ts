@@ -47,6 +47,15 @@ export const storageManagementCardSettings = defineSettings({
     sectionKey: 'settings.tabs.storage',
     descriptionKey: 'settings.about.storage.mediaSectionHint',
   },
+  aboutStorageLocationsSectionTitle: {
+    id: 'settings.about.storage.locationsSectionTitle',
+    fallbackTargetId: 'settings-panel-storage',
+    tab: 'storage',
+    targetId: 'settings-search-settings-about-storage-locationsSectionTitle',
+    titleKey: 'settings.about.storage.locationsSectionTitle',
+    sectionKey: 'settings.tabs.storage',
+    descriptionKey: 'settings.about.storage.locationsSectionHint',
+  },
   aboutStorageCleanupLabel: {
     id: 'settings.about.storage.cleanupLabel',
     fallbackTargetId: 'settings-panel-storage',

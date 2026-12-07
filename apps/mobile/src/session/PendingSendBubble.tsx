@@ -15,7 +15,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { describeOutboxEnqueueRefusal } from '@/device-link/remoteStatus';
+import { humanizeOutboxFailureError } from '@/device-link/remoteStatus';
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { AttachmentImageRow } from '@/session/AttachmentImageRow';
@@ -352,7 +352,7 @@ export function PendingSendBubble({
     } else if (action === 'retry') actions.onRetryOutbox(item.clientId);
     else actions.onRemoveOutbox(item.clientId);
   };
-  const errorText = item.errorText ? describeOutboxEnqueueRefusal(item.errorText) ?? item.errorText : null;
+  const errorText = humanizeOutboxFailureError(item.errorText);
   // Local outbox rows have not reached the desktop queue yet, but users must
   // still be able to cancel them while upload/enqueue is in flight. Settling
   // rows deliberately remain non-interactive: they have already left the
@@ -638,7 +638,7 @@ export function PendingSendBubble({
           <OutboxHistoryConfirmationRow clientId={item.clientId}
             requested={item.historyConfirmation === 'requested'} onConfirm={actions.onRetryOutbox}
             onRemove={actions.onRemoveOutbox} />
-        ) : failed ? (
+        ) : failed && !item.hideFailureNotice ? (
           <>
             <Text numberOfLines={1} style={styles.statusError}>
               {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('message.queue.notSent')}
@@ -693,7 +693,7 @@ export function PendingSendBubble({
             ) : null}
           </View>
           </CompanionFadeIn>
-        ) : selected && outbox && item.canCancel !== false ? (
+        ) : !failed && selected && outbox && item.canCancel !== false ? (
           // 还在上传 / 发出途中:轻点气泡才露出「取消」,平时这一行留空,只有左侧图标。
           <View style={styles.statusActions} testID={`pendingSend.outboxActions.${item.clientId}`}>
             <StatusAction busy={actions.busy} label={t('message.queue.cancel')}
@@ -703,7 +703,7 @@ export function PendingSendBubble({
       </View>
       {/* 有具体原因的失败(比如模型不支持图片)直接写出来,用户才知道该怎么处理;图片没传上去的
           通用提示由那张图上的重传按钮表达,轻点气泡才看。 */}
-      {!item.historyConfirmation && errorText && (failedImages === 0 || selected) ? (
+      {!item.historyConfirmation && !item.hideFailureNotice && errorText && (failedImages === 0 || selected) ? (
         <Text style={styles.errorReason} testID={`pendingSend.error.${item.clientId}`}>{errorText}</Text>
       ) : null}
       {/* 轻点气泡看排队操作为什么不可用。 */}

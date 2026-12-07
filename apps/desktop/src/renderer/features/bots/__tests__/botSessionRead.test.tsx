@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +10,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 const mocks = vi.hoisted(() => {
-  const defaultCloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [] as unknown[], demotedBotIds: [] as string[] };
+  const defaultCloud: CompanionCloudSnapshot = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
   return {
     navigate: vi.fn(),
     read: undefined as undefined | ((at: number) => void),
@@ -50,10 +51,10 @@ vi.mock('react-router-dom', () => ({
 // The private-chat topic host belongs to the chat surface these tests isolate.
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ botUnreadBoundaryAt, onBotReadThrough, readOnly, botIdentity, botMentions }: { botUnreadBoundaryAt?: number | null; onBotReadThrough?: (at: number) => void; readOnly?: boolean; botIdentity?: { canonicalChat?: boolean }; botMentions?: unknown }) => {
+  CCAgentSessionView: ({ botUnreadBoundaryAt, onBotReadThrough, readOnly, botIdentity, botMentions }: { botUnreadBoundaryAt?: number | null; onBotReadThrough?: (at: number) => void; readOnly?: boolean; botIdentity?: { canonicalChat?: boolean; name: string }; botMentions?: unknown }) => {
     mocks.read = onBotReadThrough;
     mocks.receivedMentions.push(botMentions);
-    return <div data-testid="chat" data-unread-boundary={botUnreadBoundaryAt ?? ''} data-readonly={readOnly ? 'yes' : 'no'} data-canonical-chat={String(botIdentity?.canonicalChat)} />;
+    return <div data-testid="chat" data-bot-name={botIdentity?.name} data-unread-boundary={botUnreadBoundaryAt ?? ''} data-readonly={readOnly ? 'yes' : 'no'} data-canonical-chat={String(botIdentity?.canonicalChat)} />;
   },
 }));
 
@@ -215,6 +216,21 @@ describe('Bot conversation read position', () => {
 });
 
 describe('a demoted copy', () => {
+  // #16039: A and B have different canonical session ids. Cloud home/rename can
+  // arrive before the local demotion marker or the next local roster refresh.
+  it.each(['macbook', 'mini'])('uses the published home on %s before local demotion', async (selfDeviceId) => {
+    mocks.cloudCache = { enabled: true, selfDeviceId, humanActorId: 'user', demotedBotIds: mocks.demoted,
+      actors: [{ id: 'actor', externalId: readyBot.id, homeDeviceId: 'mini', name: 'Updated on Mini', avatar: null }] };
+    const id = selfDeviceId === 'mini' ? 'new-main-chat' : 'session-1';
+    mocks.params.sessionId = id;
+    installElectronApi({ ...readyBot, sessions: [{ ...readyBot.sessions[0], id }] });
+    const view = render(<BotSessionView />);
+    const chat = await view.findByTestId('chat');
+    expect(chat.dataset.readonly).toBe(selfDeviceId === 'mini' ? 'no' : 'yes');
+    expect(!!view.queryByTestId('shadow-banner')).toBe(selfDeviceId !== 'mini');
+    expect(chat.dataset.botName).toBe(selfDeviceId === 'mini' ? readyBot.name : 'Updated on Mini');
+  });
+
   it('shows the main-computer banner and keeps the main task read only', async () => {
     mocks.demoted = ['bot-1'];
     const view = render(<BotSessionView />);

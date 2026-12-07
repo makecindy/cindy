@@ -37,6 +37,12 @@ export interface IMHost {
     remove(name: string): void;
     /** Remove and confirm absence; false if any stored copy could not be removed. */
     removeConfirmed?(name: string): boolean;
+    /** Prepare ciphertext only. The returned synchronous commit replaces the whole Telegram binding. */
+    prepareTelegramBinding?(token: string, ownerUserId: string): (() => boolean) | null;
+    /** Read both Discord credentials from one committed record. */
+    readDiscordBinding?(prefix: string): { token: string | null; ownerUserId: string | null };
+    /** Prepare ciphertext, then check admission immediately before replacing the pair. */
+    prepareDiscordBinding?(prefix: string, token: string, ownerUserId: string): ((assertCommit?: () => void) => boolean) | null;
     /** Whether encryption is currently usable (e.g. Linux without keychain). */
     isAvailable(): boolean;
   };

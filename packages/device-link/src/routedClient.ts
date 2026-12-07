@@ -17,6 +17,7 @@ import {
   type DeviceLinkPeerTransportReset,
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
+  type DeviceLinkTransportAttestationRejected,
   type InboundFrameHandler,
   type OutboundSendGuard,
 } from './client.js';
@@ -475,6 +476,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       connection => connection.onPeerTransportReset(change => { if (this.acceptsScopedEvent(connection, change.deviceId)) cb(change); }));
   }
 
+  override onTransportAttestationRejected(cb: (event: DeviceLinkTransportAttestationRejected) => void): () => void {
+    return this.both(super.onTransportAttestationRejected(event => { if (this.acceptsScopedEvent(this, event.deviceId)) cb(event); }),
+      connection => connection.onTransportAttestationRejected(event => { if (this.acceptsScopedEvent(connection, event.deviceId)) cb(event); }));
+  }
+
   override onInboundPeerReleased(cb: (peer: string) => void): () => void {
     return this.both(super.onInboundPeerReleased(peer => { if (this.acceptsScopedEvent(this, peer)) cb(peer); }),
       connection => connection.onInboundPeerReleased(peer => { if (this.acceptsScopedEvent(connection, peer)) cb(peer); }));
@@ -508,8 +514,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.needsLinkRecovery(dst) ?? super.needsLinkRecovery(dst);
   }
 
-  override canSendPush(dst: string): boolean {
-    return this.routed(dst)?.canSendPush(dst) ?? super.canSendPush(dst);
+  override canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
+    return this.routed(dst)?.canSendPush(dst, hasStagedPush) ?? super.canSendPush(dst, hasStagedPush);
   }
 
   override hasPendingRequestsTo(dst: string): boolean {

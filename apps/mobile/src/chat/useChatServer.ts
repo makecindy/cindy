@@ -15,7 +15,7 @@ import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
-import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
+import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
 import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -1409,10 +1409,20 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
     return api.client.reactors(groupId, messageId, emoji, signal);
   }, [valid, enabled, api, groupId]);
+  const listThreads = useCallback(async (options: Omit<ChatThreadListOptions, 'members'> = {}, signal?: AbortSignal): Promise<ChatThreadListPage> => {
+    if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
+    const waitMs = api.rateLimitRemainingMs();
+    if (waitMs > 0) {
+      throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + waitMs });
+    }
+    const members = page.current?.identity === identity ? page.current.page.snapshot.members : undefined;
+    return api.client.listThreads(groupId, { ...options, ...(members ? { members } : {}) }, signal);
+  }, [valid, enabled, identity, api, groupId]);
   const backfillThreads = useCallback((mentions: readonly ChatMessage[] = []) => {
     const current = page.current;
     if (!valid() || !enabled || threadRootId || !current || current.identity !== identity
-      || current.page.snapshot.room.kind === 'direct' || backfillInFlight.current) return;
+      || current.page.snapshot.room.kind === 'direct' || backfillInFlight.current
+      || api.client.lifecycleCapabilities().supportsGroupThreadIndex) return;
     const previous = currentIndex(current.page.historyRevision);
     const mentionVersion = mentions.map(m => m.id + ':' + (m.revision ?? 0)).join(',');
     const snapshotMinSeq = current.page.snapshot.messages.length < 100
@@ -1422,7 +1432,27 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         return min === null || seq < min ? seq : min;
       }, null);
     const hasGap = !!previous && snapshotMinSeq !== null && snapshotMinSeq > 1n && snapshotMinSeq > BigInt(chatCursor(previous.cursor));
-    if (previous && !hasGap && !previous.result.retryRoots.length && !previous.result.pendingEdits.size && previous.mentionVersion === mentionVersion) return;
+    const knownReadIds = previous
+      ? new Set([
+        ...Object.keys(previous.result.roots),
+        ...previous.result.messages.map(m => m.id),
+        ...current.page.snapshot.messages.map(m => m.id),
+        ...current.page.messages.map(m => m.id),
+      ])
+      : null;
+    const topReads = knownReadIds
+      ? (current.page.snapshot.reads ?? [])
+        .filter(read => read.thread_key !== 'main')
+        .sort((a, b) => {
+          const followDiff = Number(b.following === true) - Number(a.following === true);
+          if (followDiff !== 0) return followDiff;
+          const seqDiff = BigInt(chatCursor(b.read_seq)) - BigInt(chatCursor(a.read_seq));
+          return seqDiff > 0n ? 1 : seqDiff < 0n ? -1 : 0;
+        })
+        .slice(0, 40)
+      : [];
+    const hasUntrackedRead = !!knownReadIds && topReads.some(read => !knownReadIds.has(read.thread_key));
+    if (previous && !hasGap && !hasUntrackedRead && !previous.result.retryRoots.length && !previous.result.pendingEdits.size && previous.mentionVersion === mentionVersion) return;
     if (Date.now() < retryAtRef.current) return;
     const controller = new AbortController();
     const generation = accessGeneration.current;
@@ -1466,7 +1496,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   return { state: state.identity === identity ? state.value : { kind: 'loading' } as BotGroupChatState,
     listHidden: api.current() && api.client.personalList.hidden(groupId),
     online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
-    backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
+    listThreads, backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
     acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment };
 }

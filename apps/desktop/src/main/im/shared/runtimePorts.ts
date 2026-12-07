@@ -60,6 +60,8 @@ export interface ImRuntimePorts {
   readRemoteProviderViews(deviceId: string): ReturnType<typeof readDeviceProviderViews>;
   readRemoteProviderRoute: typeof readImRemoteProviderRoute;
   readRemotePluginEngines(deviceId: string, showRemoteError?: boolean): Promise<ReturnType<typeof parseOfferedPluginEngines>>;
+  /** Look up a cached human-readable device name without network calls (null if unknown or a share id). */
+  resolveDeviceName(deviceId: string): string | null;
   readGatewayKey(): string | null;
   interruptedTurnsResume(): boolean;
   pendingHandoff: Pick<typeof agentHandoffPending, 'peek' | 'consume'>;

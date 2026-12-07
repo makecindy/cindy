@@ -1,8 +1,40 @@
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
 import type { TFunction } from 'i18next';
+import type { CreateWorkerForm } from './CreateWorkerPopover';
 
 import { extractIpcError } from '@/utils/ipcError';
+
+export class RemoteWorkerProjectCapabilityError extends Error {
+  constructor() {
+    super('Could not confirm Worker project capability on the controlled computer');
+  }
+}
+
+type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+
+export function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
+  return !options.executionDeviceId && (
+    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
+  );
+}
+
+/** The existing host service uses INVALID_PARAMS for both model and project rejections.
+ * Match its specific, path-free project reasons, never the broad code alone. */
+export function remoteWorkerProjectFailure(err: unknown, options: WorkerProjectOptions): 'directory' | 'branch' | null {
+  if (!hasWorkerProjectFields(options)) return null;
+  const ipc = extractIpcError(err);
+  if (ipc?.code !== 'INVALID_PARAMS') return null;
+  // Some IPC adapters preserve the code prefix in the message as well as in err.code.
+  const prefix = '[INVALID_PARAMS] ';
+  const message = ipc.message.startsWith(prefix) ? ipc.message.slice(prefix.length) : ipc.message;
+  if (message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable
+    || message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid
+    || (options.worktree && message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.worktreeDirectoryMissing)) return 'directory';
+  if (options.worktree && message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing) return 'branch';
+  return null;
+}
 
 interface CollaborationStartErrorOptions {
   continueAsSingleSession?: boolean;
@@ -27,9 +59,12 @@ export function getCollaborationStartErrorMessage(
   options: CollaborationStartErrorOptions = {},
 ): string {
   const ipcError = extractIpcError(err);
+  const accessRevoked = ipcError?.code === 'DEVICE_LINK_ACCESS_REVOKED';
   const recoveryKey = sharedTaskRecoveryI18nKey(err);
   const limitKey = remoteAgentLimitErrorKey(err);
   const base = (() => {
+    if (accessRevoked) return t('settings.remoteControl.accessRevokedByPeer');
+    if (err instanceof RemoteWorkerProjectCapabilityError) return t('orca.workerProject.remoteUnsupported');
     if (recoveryKey) return t(recoveryKey);
     if (limitKey) return t(limitKey);
     if (options.remoteDevice && ipcError?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
@@ -53,7 +88,7 @@ export function getCollaborationStartErrorMessage(
   // 用户据此可能以为没发、再提交一次,或在不知情下让首轮脱离协同运行(codex review P2)。
   // remoteDevice 已经占掉了 `_CONTINUE` 后缀那一档,所以用一句独立的补充说明,而不是再
   // 铺一套 `_REMOTE_CONTINUE` 文案 —— 两句都是完整句子,拼接不会产生语法碎片。
-  if (options.continueAsSingleSession && (options.remoteDevice || recoveryKey || limitKey)) {
+  if (options.continueAsSingleSession && (options.remoteDevice || accessRevoked || recoveryKey || limitKey)) {
     return `${base}${t('newChat.collaboration.remoteContinueNotice')}`;
   }
   return base;
@@ -83,10 +118,11 @@ export function executionDeviceErrorMessage(
   err: unknown,
   t: TFunction,
   deviceName: string | undefined,
-  withDir: boolean,
+  workingDir: string | undefined,
 ): string | null {
   const device = deviceName || t('orca.rolePill.unknownDevice');
-  switch (extractIpcError(err)?.code) {
+  const ipc = extractIpcError(err);
+  switch (ipc?.code) {
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return t('orca.createWorker.errors.deviceUnreachable', { device });
     case 'UNSUPPORTED_CAPABILITY':
@@ -97,9 +133,29 @@ export function executionDeviceErrorMessage(
       return t('orca.createWorker.errors.dirRejected', { device });
     case 'REMOTE_WORKDIR_UNAVAILABLE':
       return t('orca.createWorker.errors.dirUnavailable', { device });
-    case 'INVALID_PARAMS':
-      return withDir ? t('orca.createWorker.errors.dirRejected', { device }) : null;
+    case 'INVALID_PARAMS': {
+      // Older Lead hosts also use INVALID_PARAMS for these exact directory reasons.
+      // The same code covers model validation, so a selected directory alone is not evidence.
+      if (!workingDir) return null;
+      const message = ipc.message;
+      const legacyRejected = deviceName && message === `${deviceName} 上找不到这个目录或不允许使用：${workingDir}。Worker 没有创建。`;
+      return message === 'working_dir must be an absolute directory on the execution device' || legacyRejected
+        ? t('orca.createWorker.errors.dirRejected', { device })
+        : null;
+    }
     default:
       return null;
   }
+}
+
+/** Keep the first and subsequent Worker creation errors on the same device-aware path. */
+export function getWorkerCreationErrorMessage(
+  err: unknown,
+  t: TFunction,
+  form: Pick<CreateWorkerForm, 'executionDeviceId' | 'executionDeviceName' | 'workingDir' | 'agentDeviceId'>,
+  remoteDevice: boolean,
+): string {
+  return (form.executionDeviceId && executionDeviceErrorMessage(err, t, form.executionDeviceName, form.workingDir))
+    || (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
+    || getCollaborationStartErrorMessage(err, t, { remoteDevice });
 }

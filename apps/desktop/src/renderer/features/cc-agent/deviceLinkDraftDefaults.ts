@@ -22,6 +22,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentCapabilities, AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
+import type { NewTaskPluginEngineSelection } from '../../../shared/pluginEngines';
 import { pickCloudDraftModel } from '@/features/cloud-settings/cloudDraftCatalog';
 
 /** 被控端当前草稿的原始值(maker:get-new-maker-defaults 隧道返回;字段全可选)。 */
@@ -59,6 +60,16 @@ export interface RemoteDraftDefaults {
    * 切到这个引擎;旧版被控端不回 → undefined → 保持控制端当前引擎。
    */
   selectedAgentKind?: AgentKind;
+  /**
+   * 被控端新建任务当前选中的本机自定义路由(vendor 无关根字段,排除 `src:` / `auto:` 与跨机路由)。
+   * `null` = 新版被控端当前未选自定义路由;`undefined` = 旧版被控端未返回该字段。
+   */
+  selectedModelGroup?: { type: 'route'; id: string } | null;
+  /**
+   * 被控端新建任务当前选中的插件引擎(vendor 无关根字段,ACP 插件引擎)。
+   * `null` = 新版被控端当前未选插件引擎;`undefined` = 旧版被控端未返回该字段。
+   */
+  selectedPluginEngine?: NewTaskPluginEngineSelection | null;
 }
 
 /** 校准后可直接 seed 控制端草稿 holder 的一组值。 */

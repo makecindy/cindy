@@ -6,6 +6,7 @@ import { evictProviderShareCatalogs } from '@/device-link/providerShareCatalogCa
 import { evictDeviceModelMeta } from '@/device-link/deviceModelMetaCache';
 import { evictAgentCapabilitiesForDevice } from '@/session/agentCapabilitiesCache';
 import { evictComposerPaletteCacheForDevice } from '@/session/composerPaletteCache';
+import { evictComposerPluginCacheForDevice } from '@/session/remoteComposerPlugins';
 import { evictPluginResultCardCacheForDevice } from '@/session/pluginResultCardCache';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { clearDeviceResponsivenessTrackingFor } from '@/device-link/unresponsiveDevicesStore';
@@ -37,6 +38,7 @@ export function markDeviceAccessRevoked(deviceId: string): void {
   evictDeviceModelMeta(deviceId);
   evictAgentCapabilitiesForDevice(deviceId);
   evictComposerPaletteCacheForDevice(deviceId);
+  evictComposerPluginCacheForDevice(deviceId);
   evictPluginResultCardCacheForDevice(deviceId);
 }
 

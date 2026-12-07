@@ -319,6 +319,91 @@ struct ReceiverTests {
     sample(4_500_000, 16, 101, -2)
     assert(samples.last?["decodedFps"] == nil && samples.last?["packetLossPercent"] == nil)
     measured.stop()
+
+    // Link-local host candidates are skipped, excess local candidates cap at 128 without
+    // killing the attempt, and selected-pair reports privacy-safe network/protocol enums.
+    let filtered = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: ["pollMs": 20.0], diagnostics: true)
+    var filteredEvents: [[String: Any]] = []
+    filtered.emit = { filteredEvents.append($0) }
+    filtered.receive(message(filtered, "iceConfig", [
+      "iceTransportPolicy": "all",
+      "iceServers": [["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"]],
+    ]))
+    let filteredPeer = RTCPeerConnectionFactory.latest!
+    let skippedCandidates = [
+      "candidate:1 1 udp 2122260223 169.254.49.51 60254 typ host generation 0",
+      "candidate:2 1 tcp 1518280447 169.254.182.221 9 typ host tcptype active",
+      "candidate:3 1 udp 2122260223 fe80::b6:9199:a91:9a4c 51234 typ host",
+      "candidate:4 1 udp 2122260223 FEBF::1%en15 51234 typ host",
+      "candidate:5 1 udp 2122260223 ::ffff:169.254.10.2 51234 typ host",
+    ]
+    let keptCandidates = [
+      "candidate:10 1 udp 2122063615 192.168.68.59 62232 typ host generation 0",
+      "candidate:11 1 udp 2121801471 100.82.251.65 57013 typ host generation 0",
+      "candidate:12 1 udp 2122199807 fd7a:115c:a1e0::1601:bdb5 38403 typ host",
+      "candidate:13 1 udp 2122260223 240e:3b7:1::10 5353 typ host",
+      "candidate:14 1 udp 1685855999 169.254.1.2 5000 typ srflx raddr 192.168.68.59 rport 5000",
+      "candidate:15 1 udp 41885439 101.132.33.83 54321 typ relay raddr 169.254.49.51 rport 60254",
+      "candidate:16 1 udp 2122260223 169.254.300.1 5000 typ host",
+      "candidate:17 1 udp 2122260223 fec0::1 5000 typ host",
+    ]
+    for sdp in skippedCandidates + keptCandidates {
+      filtered.peerConnection(filteredPeer, didGenerate: RTCIceCandidate(sdp: sdp, sdpMLineIndex: 0, sdpMid: "0"))
+    }
+    for i in 0..<125 {
+      filtered.peerConnection(
+        filteredPeer,
+        didGenerate: RTCIceCandidate(
+          sdp: "candidate:\(100 + i) 1 udp 2122063615 192.168.68.96 \(20000 + i) typ host",
+          sdpMLineIndex: 0,
+          sdpMid: "0"
+        )
+      )
+    }
+    drain()
+    assert(filteredPeer.closes == 0)
+    assert(!filteredEvents.contains { $0["type"] as? String == "fallback" })
+    filtered.receive(message(filtered, "answer", ["sdp": "answer"]))
+    filteredPeer.answerCallback?(nil); drain()
+    var sentCandidates: [[String: Any]] = []
+    for _ in 0..<10 {
+      guard let iceReq = filteredEvents.last(where: { $0["type"] as? String == "ice" }),
+            let id = iceReq["exchangeId"] as? Int,
+            let batch = iceReq["candidates"] as? [[String: Any]] else { break }
+      sentCandidates.append(contentsOf: batch)
+      let prevCount = filteredEvents.count
+      filtered.receive(message(filtered, "ice", ["exchangeId": Double(id), "candidates": [], "next": Double(0)]))
+      drain(0.05)
+      if batch.isEmpty || filteredEvents.count == prevCount { break }
+    }
+    assert(sentCandidates.count == 128)
+    let sentSdps = sentCandidates.compactMap { $0["candidate"] as? String }
+    for skipped in skippedCandidates { assert(!sentSdps.contains(skipped)) }
+    for kept in keptCandidates { assert(sentSdps.contains(kept)) }
+    let diagEvents = filteredEvents.filter { $0["type"] as? String == "rtcDiagnostic" }
+    let appliedDiag = diagEvents.first { $0["stage"] as? String == "config-applied" }!
+    assert(appliedDiag["transportPolicy"] as? String == "all")
+    let latestDiag = diagEvents.last!
+    assert(latestDiag["local_link_local"] as? Int == skippedCandidates.count)
+    assert(latestDiag["local_capped"] as? Int == 5)
+    filteredPeer.connectionState = .connected
+    let transportStat = RTCStatistics(); transportStat.type = "transport"; transportStat.id = "t"
+    transportStat.values = ["selectedCandidatePairId": "p"]
+    let pairStat = RTCStatistics(); pairStat.type = "candidate-pair"; pairStat.id = "p"
+    pairStat.values = ["localCandidateId": "lc", "remoteCandidateId": "rc", "currentRoundTripTime": 0.042]
+    let localCand = RTCStatistics(); localCand.type = "local-candidate"; localCand.id = "lc"
+    localCand.values = ["candidateType": "relay", "networkType": "cellular", "protocol": "udp", "relayProtocol": "udp"]
+    let remoteCand = RTCStatistics(); remoteCand.type = "remote-candidate"; remoteCand.id = "rc"
+    remoteCand.values = ["candidateType": "prflx"]
+    filteredPeer.statsReport.statistics = ["t": transportStat, "p": pairStat, "lc": localCand, "rc": remoteCand]
+    drain(1.04)
+    let pairDiag = filteredEvents.last { $0["type"] as? String == "rtcDiagnostic" && $0["stage"] as? String == "selected-pair" }!
+    assert(pairDiag["localKind"] as? String == "relay")
+    assert(pairDiag["remoteKind"] as? String == "prflx")
+    assert(pairDiag["localNetwork"] as? String == "cellular")
+    assert(pairDiag["protocol"] as? String == "udp")
+    assert(pairDiag["relayProtocol"] as? String == "udp")
+    filtered.stop()
     print("Receiver lifecycle and network sampling tests passed")
   }
 }

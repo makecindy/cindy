@@ -433,6 +433,11 @@
     "waitingMessage": "전송 대기 중인 메시지: {{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "{{from}}에서 {{to}}(으)로 옮김",
+      "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
+      "anotherComputer": "다른 컴퓨터"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}}이(가) 이 작업에 {{model}}을(를) 선택했습니다",
       "kept": {

@@ -12,7 +12,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   applyRuntimeSetModelChange: vi.fn(),
-  sessionRow: { agentKind: 'cc' as string, model: 'grok-4.6', providerId: 'xd' },
+  sessionRow: { agentKind: 'cc' as string, model: 'grok-4.6', providerId: 'xd' } as {
+    agentKind: string; model: string; providerId: string; agentDeviceId?: string | null; remoteHostId?: string | null;
+  },
 }));
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({
@@ -49,6 +51,25 @@ const reconcileWith = (overrides: Partial<SessionContextWindowBudgetReconcilePor
 });
 
 describe('session context window budget reconciler', () => {
+  // #15984: the route of an engine on another computer may exist only in that computer's catalog,
+  // so the effective-window check must know the executor settles the saved value.
+  it.each([
+    ['another computer', { agentDeviceId: 'device-b' }, true],
+    ['this computer', {}, false],
+    ['an SSH host', { agentDeviceId: 'device-b', remoteHostId: 'ssh-1' }, false],
+  ] as const)('tells the effective-window check whether an engine on %s settles the budget', async (_label, row, settledElsewhere) => {
+    h.sessionRow = { ...h.sessionRow, ...row };
+    h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' as const }));
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    const { sessionContextWindowBudgetApplier } = reconcileWith({ contextWindowBudgetChangesEffectiveWindow });
+
+    await sessionContextWindowBudgetApplier('task-1', { previous: 400_000, next: 300_000 });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(expect.objectContaining({
+      previous: 400_000, next: 300_000, settledElsewhere,
+    }));
+    expect(h.applyRuntimeSetModelChange).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['applied', true],
     ['deferred', false],

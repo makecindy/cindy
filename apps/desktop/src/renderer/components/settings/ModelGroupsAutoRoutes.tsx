@@ -27,7 +27,7 @@ import {
   SettingsRowIcon,
   SettingsSection,
 } from '@/components/ui/settings-rows';
-import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
+import { useLocalProviderGroups, useLocalProviderGroupsState } from '@/features/provider-group/useLocalProviderGroups';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -69,6 +69,7 @@ import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
   providerGroupDeviceCount,
   withLocalProviderGroupAccounts,
+  type LocalProviderKeyChecks,
   type ProviderGroupConfig,
 } from '../../../shared/providerGroup';
 import type { RouteStrategy } from '../../../shared/routeStrategy';
@@ -88,6 +89,7 @@ import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, s
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { useProvidersPageApi } from './providersPageApi';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -145,6 +147,7 @@ function mayHaveAccounts(provider: Pick<Provider, 'subscriptionAccountPool' | 's
 
 /** 读一个供应商的账号池(有几个账号、现在按什么选法分)：只读；`providerId` 为 null 时不读。账号变了重读一次。 */
 function useAccountPool(providerId: string | null): SubscriptionPoolView | null {
+  const pageApi = useProvidersPageApi();
   const [view, setView] = useState<SubscriptionPoolView | null>(null);
   // 正在读时再来的变化合成读完后补读一次：账号池连发变化(额度刷新、几个账号依次更新)时不堆起并发读取。
   const reading = useRef<{ providerId: string; again: boolean } | null>(null);
@@ -160,7 +163,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
         reading.current.again = false;
         let next: SubscriptionPoolView | null;
         try {
-          next = await window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId });
+          next = await pageApi.subscriptionAccounts.command({ action: 'read', providerId });
         } catch {
           // 读不到就不写这一句；供应商页里仍能看到账号和原因。
           next = null;
@@ -179,7 +182,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
     }
     void read();
     // 只响应这个供应商的账号变化：页上每个供应商各有一行，别的连接变了不重读。
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
     return () => {
       off();
       reading.current = null;
@@ -262,6 +265,7 @@ export interface SourceOption {
   /** 本机多账号供应商已拆平为多个单账号项时，原整供应商项仅作历史回退显示，不再放进「添加来源」下拉（避免嵌套两层自动）。 */
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
+  keyChecks?: LocalProviderKeyChecks['checks'];
   retained?: boolean;
   /** 不在本机的来源：那台电脑自己的模型显示开关(随它的供应商目录带来)；读不到时没有。 */
   visibility?: Record<string, boolean>;
@@ -275,8 +279,10 @@ const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
 export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { providers, loading, loadFailed, error } = useProviders();
+  const { keyChecks } = useLocalProviderGroupsState();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
   const catalogs = useDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
@@ -309,7 +315,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     .join('\n'), [providers, localPluginEngines]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
-    const api = window.electronAPI?.subscriptionAccounts;
+    const api = pageApi.subscriptionAccounts;
     const ids = poolProviderKey ? poolProviderKey.split('\n') : [];
     if (!api || ids.length === 0) {
       setPoolViews({});
@@ -429,6 +435,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           key: optionKey({ providerId: provider.id }),
           providerId: provider.id,
           ...singleDisplay,
+          keyChecks: !provider.subscriptionPool && !mayHaveAccounts(provider) && usableProvider(provider) ? keyChecks?.find(item => item.providerId === provider.id)?.checks : undefined,
           pool,
           provider,
           usable: usableProvider(provider),
@@ -589,7 +596,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
         label: device.name ? `${baseName} · ${device.name}` : baseName,
       }];
     }),
-  ], [providers, poolViews, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
+  ], [providers, poolViews, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
   return { options, localProvidersLoaded: loading === false && !loadFailed && !error };
 }
 

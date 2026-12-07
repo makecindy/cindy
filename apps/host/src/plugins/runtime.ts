@@ -28,6 +28,7 @@ import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkS
 import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
 import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
@@ -49,11 +50,13 @@ import { createPluginFileAccessCore } from '../../../desktop/src/main/mcp-apps/p
 import { GhostMutationCoordinator } from '../../../desktop/src/main/cindy-brain/ghostMutationCoordinator.js';
 import { ghostDeclaresBadge, isGhostUnreadProjectable, selectRevokedGhostUnreadIds } from '../../../desktop/src/main/cindy-brain/ghostUnreadProjection.js';
 import { PostUninstallSupersededError, runPostUninstallSteps, type PostUninstallStep } from './post-uninstall-cleanup.js';
+import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from '../../../desktop/src/main/cindy-brain/agentPluginUninstall.js';
 import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoffStore.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
-import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -111,6 +114,7 @@ interface PluginRuntimeOptions {
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile (plugin OAuth). */
   isProfileHeld?(): boolean;
+  assertWritable?(): void;
   profileDir: string;
   ownerId: string;
   manager: GhostManager;
@@ -220,6 +224,26 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ghost = findGhost(id);
     return ghost && suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
   };
+  // A cache miss must stay in the read-only projection. The normal fallback
+  // reconciles the identity registry and may quarantine malformed bytes.
+  // One scan serves every lookup of a display query, so they agree with each other.
+  // `readFacts` runs the manager's registry readers (first-party facts) over the same projection.
+  const readOnlyRoster = (locale?: SupportedLocale) => {
+    const roster = current() ? options.manager.readOnlyRoster(locale) : null;
+    return {
+      lookup: (id: string): InstalledGhost | null => {
+        if (!current() || !roster) return null;
+        const ghost = findInstalledGhostByInstanceId(roster.ghosts, id);
+        return ghost ? withSuspension(ghost) : null;
+      },
+      readFacts: <T>(run: () => T): T => {
+        if (!roster) throw new Error('PLUGIN_OWNER_CHANGED');
+        return roster.readFacts(run);
+      },
+    };
+  };
+  const readOnlyGhostLookup = () => readOnlyRoster().lookup;
+  const getGhostReadOnly = (id: string) => readOnlyGhostLookup()(id);
   const getHostToolGhost = (id: string) => {
     if (!current()) return null;
     const target = options.manager.readInstalledInstanceTarget?.(id);
@@ -329,6 +353,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     persist: async row => {
       if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
       await upsertGhostCard(row);
+      // Same as the desktop card write: a card that declares a PR joins its task's PR list.
+      if (current()) trackCardPrRefs(row);
     },
     broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
   });
@@ -932,10 +958,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (!hidden) options.onTaskRevealed?.(sessionId, time, status);
   });
   function captureManagementMutation() {
-    assertPluginAvailable();
+    const check = () => { assertPluginAvailable(); options.assertWritable?.(); };
+    check();
     const signal = delivery.signal;
     return () => {
-      assertPluginAvailable();
+      check();
       if (signal.aborted) throwIpcError('PRECONDITION_FAILED', 'Plugin management authorization expired');
     };
   }
@@ -958,7 +985,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     await sandbox.revokeStale();
   }
   async function restoreAfterRejectedChange(id: string) {
-    if (!current() || pausedReason()) return;
+    if (!current() || pausedReason() || options.isProfileHeld?.()) return;
     const ghost = findGhost(id);
     if (!ghost?.enabled || ghost.approval.state !== 'approved') return;
     suspended.delete(id);
@@ -1197,6 +1224,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     }));
   }
+  const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
+    () => {
+      assertPluginAvailable();
+      return availableGhostsIn(() => options.manager, { readOnly: true });
+    },
+    ghost => {
+      const checkOwner = captureManagementMutation();
+      return bindAgentPluginUninstall(ghost, id => findGhostForInstanceIdIn(identityLookup, id),
+        (id, approval, assertCurrent) => uninstall(id, approval, () => { checkOwner(); assertCurrent(); }));
+    },
+  );
   function assertLocalPackageUpdate(ghost: InstalledGhost, inspected: InspectedPackage) {
     const pendingUninstall = options.manager.startupUninstallRejection(installedGhostPhysicalRelId(ghost));
     if (pendingUninstall) throwHostPluginInstallError(pendingUninstall);
@@ -1286,8 +1324,34 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
   const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => { void githubSetup.cancel(); });
+  const gitlabIdentity = createPluginLogicalIdentity(null, 'cindy-gitlab');
+  const gitlabConnection = 'gitlab_conn';
+  const readGitlabPlugin = () => {
+    if (!current()) return null;
+    const plugin = findInstalledGhostByIdentity(options.manager.listReadOnly(), gitlabIdentity);
+    if (!plugin?.enabled || plugin.approval?.state !== 'approved'
+      || suspended.has(installedGhostStoragePart(plugin))
+      || (!getAppCapabilities().canUseCindyAccountServices && ghostRequiresCindyAccount(plugin.manifest))
+      || !plugin.manifest.network?.connections?.some(declaration => declaration.key === gitlabConnection)) return null;
+    return plugin;
+  };
+  const captureGitlabCredentialReader = () => {
+    const plugin = readGitlabPlugin();
+    if (!plugin) return null;
+    const instance = installedGhostStoragePart(plugin);
+    const isTargetCurrent = () => current() && !suspended.has(instance)
+      && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(plugin.manifest))
+      && options.manager.isReadOnlyRosterTargetCurrent(plugin);
+    return (host: string) => {
+      if (!isTargetCurrent()) return null;
+      const credential = authorization.connections.captureTokenByHost(instance, gitlabConnection, host);
+      if (!credential) return null;
+      return { token: credential.token, isCurrent: () => isTargetCurrent() && credential.isCurrent() };
+    };
+  };
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
       ghTokenSource.invalidate();
@@ -1314,7 +1378,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     browserExtensions, taskPlugins, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
+    /**
+     * Held-profile reads use these: the same roster rules, with
+     * the instance registry projected in memory so a read cannot rebuild it.
+     */
+    availableGhostsReadOnly: (projection: { roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {}) => (current()
+      ? availableGhostsIn(() => options.manager, { readOnly: true, ...projection }).map(withSuspension) : []),
     isAvailableForSession: (id: string) => current() && identityLookup.isGhostAvailableForActiveSession(id),
+    isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
+      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
     profileDir: options.profileDir,
     root,
@@ -1346,7 +1418,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { state };
     },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,
@@ -1397,7 +1469,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return sandbox.openPage(ghost, file);
     },
     pauseForDesktop, resumeAfterDesktop,
-    setEnabled, uninstall, captureManagementMutation, assertLocalPackageUpdate, updateLocalPackage,
+    setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, assertLocalPackageUpdate, updateLocalPackage,
     close() { return closing ??= dispose(); },
   };
 }

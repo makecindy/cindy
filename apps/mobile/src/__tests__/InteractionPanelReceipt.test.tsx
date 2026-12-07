@@ -1046,6 +1046,31 @@ it('keeps a typed custom answer when the pending request is refetched or the car
   expect(input()?.value).toBe('No, figure it out');
 });
 
+it('requires confirmation of a draft after jumping to another question and remounting', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId, questions: [
+    { id: 'first', question: 'First note?' },
+    { id: 'second', question: 'Second note?' },
+  ] } }]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+  await type('interaction.ask.textInput', 'Still drafting');
+  await click('interaction.ask.step.1');
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness />));
+  expect(host.textContent).toContain('Second note?');
+  await type('interaction.ask.textInput', 'Ready');
+  await click('interaction.ask.submitButton');
+
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('First note?');
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')?.value).toBe('Still drafting');
+  await type('interaction.ask.textInput', 'Final note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { first: 'Final note', second: 'Ready' },
+  });
+});
+
 it('returns two same-title answers by stable question id', async () => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId, questions: [
     { id: 'first', question: 'Choose?', options: [{ label: 'A' }, { label: 'B' }] },

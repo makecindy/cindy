@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { useTheme } from "@/theme";
@@ -8,7 +9,7 @@ import { QUOTA_PIE_SIZE, QuotaLeftPie } from "./QuotaLeftPie";
  * Both pickers draw the real remainder, without a native minimum fill width.
  * `style` only resizes the track (the picker's 24pt default, or a row-wide bar without the expiring pie); the fill colors are fixed.
  */
-export function ModelQuotaBar({
+export const ModelQuotaBar = memo(function ModelQuotaBar({
   remaining,
   cycleRemaining,
   label,
@@ -86,7 +87,7 @@ export function ModelQuotaBar({
       <QuotaLeftPie percent={expiringLeft} testID={testID ? `${testID}.expiring` : undefined} />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   track: {

@@ -3,6 +3,9 @@
  * main / preload / renderer 共用,禁止 hardcode 字符串。
  */
 
+export type CachedAutomaticProjectIcon =
+  import('@cindy/maker-shared/project-alias-sync').AutomaticProjectIcon & { cacheExpiresAt?: number };
+
 /** renderer → main invoke */
 export const DEVICE_LINK_INVOKE = {
   /** 本机状态:{ remoteControlEnabled, linkStatus } */
@@ -75,6 +78,9 @@ export const DEVICE_LINK_INVOKE = {
    * teardownAuthAccountBoundary)。
    */
   MIRROR_CACHE_CLEAR: 'device-link:mirror-cache:clear',
+  /** 远程插件目录内容寻址图标缓存(iconRef -> iconDataUrl),重启后传 knownIcons 避免重传 ~1MB。 */
+  MIRROR_CACHE_GET_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:get',
+  MIRROR_CACHE_PUT_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:put',
   // —— 控制端:收件箱离线操作意图队列(见 main/device-link/offlineInboxIntentStore.ts)——
   // 纯本机持久化,不进 device-link 隧道 allowlist;目标电脑上线后由控制端校验重放。
   OFFLINE_INBOX_INTENTS_LIST: 'device-link:offline-inbox-intents:list',
@@ -148,6 +154,11 @@ export const DEVICE_LINK_PUSH = {
    * renderer 据此显示「通路不稳定」降级态,恢复(探测拿到真实回包)时自动清除。
    */
   RESPONSIVENESS_CHANGED: 'device-link:responsiveness-changed',
+  /**
+   * 控制端:某目标设备的 Device Link 握手未通过 Agent-Net 传输模式签名校验（对端身份被拒/密钥不匹配），
+   * 本机按端到端加密反降级规则拒收链路。payload: { deviceId, untrusted: boolean }。Not a wire push.
+   */
+  UNTRUSTED_TRANSPORT_CHANGED: 'device-link:untrusted-transport-changed',
   /** 本机多窗口同步:当前账号的离线收件箱意图队列发生变化。payload: { intents }。Not a wire push. */
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
   /** 本机多窗口同步:「允许远程休眠/重启本机」开关变化。payload: { remotePowerControlEnabled: boolean }。Not a wire push. */
@@ -246,6 +257,11 @@ export interface DeviceLinkState {
    * push)。presence 在线但连续 invoke 超时的弱网 / 对端卡死态。
    */
   unresponsiveDeviceIds: string[];
+  /**
+   * Device Link 握手因 Agent-Net 传输模式签名校验未通过而被本机拒链的目标设备（初值，后续变化走
+   * UNTRUSTED_TRANSPORT_CHANGED push）。presence 可能仍在线，不能误显示为「已离线」。
+   */
+  untrustedTransportDeviceIds?: string[];
 }
 
 /** LIST_DEVICES 返回的设备视图(同 server REST DeviceView) */

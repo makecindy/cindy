@@ -231,6 +231,16 @@ it('reads only the image attached to the requested project', async () => {
   h.icons['local:/repo'] = `cindy-media://blobs/${'a'.repeat(64)}.png`;
   expect(await readProjectIconImage({ projectKey: 'local:/different' })).toBeNull();
   expect(h.readImage).not.toHaveBeenCalled();
+
+  h.readImage.mockResolvedValueOnce('data:image/png;base64,PNG');
+  expect(await readProjectIconImage({ projectKey: 'local:/repo' })).toBe('data:image/png;base64,PNG');
+  expect(h.readImage).toHaveBeenLastCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
+
+  h.readImage.mockResolvedValueOnce('data:image/png;base64,PNG');
+  expect(
+    await readProjectIconImage({ projectKey: 'local:/repo', format: 'webp', maxSize: 96 }),
+  ).toBe('data:image/png;base64,PNG');
+  expect(h.readImage).toHaveBeenLastCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
 });
 it('never returns image bytes after the account changes during a read', async () => {
   h.icons['local:/repo'] = `cindy-media://blobs/${'a'.repeat(64)}.png`;

@@ -73,6 +73,8 @@
       "saveFailed": "배경화면 설정을 저장하지 못했습니다.",
       "static": "정적",
       "dynamic": "동적",
+      "visibilityLabel": "배경화면 표시 강도",
+      "blurLabel": "배경화면 흐림",
       "motionLabel": "표시 방식",
       "options": {
         "none": "없음",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "답장 입력",
     "actionNotDelivered": "컴퓨터에 전달되지 않았습니다. Cindy를 열어 처리해 주세요.",
     "actionReplyNotDelivered": "답장이 전송되지 않았습니다. Cindy를 열어 다시 보내 주세요: {{text}}",
-    "actionRequestEnded": "이 요청은 이미 처리되었거나 만료되었습니다."
+    "actionRequestEnded": "이 요청은 이미 처리되었거나 만료되었습니다.",
+    "liveActivity": "실시간 현황",
+    "liveActivityHint": "진행 중인 작업을 잠금 화면과 Dynamic Island에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
+    "liveActivitySystemOff": "iOS 설정에서 {{appName}}의 실시간 현황이 꺼져 있습니다. 표시하려면 설정에서 켜 주세요.",
+    "liveActivityOpenSystem": "설정 열기",
+    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다."
   },
   "about": {
     "sectionTitle": "이 휴대폰 정보",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택",
     "realtimeTierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
     "realtimeCustomModelTitle": "사용자 지정 실시간 음성 모델"
+  },
+  "connection": {
+    "title": "연결"
+  },
+  "aboutCindy": {
+    "title": "{{appName}} 정보"
+  },
+  "sharing": {
+    "title": "공유 및 기프트 카드"
   }
 }

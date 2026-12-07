@@ -21,7 +21,7 @@ import {
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
-  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
@@ -3279,6 +3279,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1] });
   assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
   assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1));
+  assert.ok(accepted.capabilities?.includes(CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1));
   const status = await desktop.invoke('host', { channel: MACHINE_STATUS_CHANNEL, args: [] });
   assert.deepEqual(status, { ok: true, result: machineStatus });
   assert.deepEqual(parseMachineStatus(status.result), machineStatus);
@@ -3910,7 +3911,7 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
   const { root, bootstrap } = createPrivateNetwork('Test Host network', generateIdentity('root-agent-net-on'));
   const secrets = new Map(), rejoins = [], enrollments = [];
   let directory = async () => new Response(JSON.stringify({ rootPublicKey: bootstrap.rootPublicKey, devices: [] }), { status: 200 });
-  let directoryReads = 0, listed = null;
+  let directoryReads = 0, listed = null, enrollmentNeedsApproval = false;
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
     getToken: async () => null, canRegister: () => true, profileHold: () => null,
@@ -3922,6 +3923,7 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
       writeSecret: async (key, value) => { secrets.set(key, value); },
       enroll: async (_base, body) => {
         enrollments.push(body.rejoin === true ? 'rejoin' : 'enroll');
+        if (enrollmentNeedsApproval) throw new ServerApiError('DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 403, 'Approval required');
         return { rootPublicKey: bootstrap.rootPublicKey,
           certificate: issueCertificate(root, { networkId: 'account:test', subject: 'agent-net-on-owner', identity: body, role: 'member' }) };
       },
@@ -3969,6 +3971,13 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
     assert.equal(host.state().agentNet.enabled, true);
   }
   assert.deepEqual([rejoins, enrollments], [['/api/device-link/rejoin'], ['rejoin']]);
+
+  enrollmentNeedsApproval = true;
+  assert.deepEqual((await host.rejoin()).rejoin, {
+    result: 'rejoined',
+    agentNet: 'requires-approval',
+    hint: 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.',
+  });
 });
 
 // Test value (engineering-conventions §3.2)

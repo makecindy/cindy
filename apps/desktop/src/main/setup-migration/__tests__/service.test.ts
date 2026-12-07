@@ -475,3 +475,29 @@ describe('MCP copy evidence through the service state boundary', () => {
     expect(scan).toHaveBeenCalledTimes(1);
   });
 });
+
+
+// 真实迁移 plan/apply。客户端必须跳过 Host 独占的设置组(记忆、辅助模型)，嵌入模式照常导入。
+// Review 4G-5c-2 P1-3: the auxiliary models were imported into the desktop's store in a Host client.
+const HOST_OWNED_GROUPS = [
+  { id: 'memory', values: { maker: true } },
+  { id: 'auxiliaryModels', values: { models: ['codex-gpt-5.4-mini'] } },
+];
+for (const group of HOST_OWNED_GROUPS) {
+  for (const hostClient of [true, false]) {
+    it(`${hostClient ? 'skips' : 'imports'} the ${group.id} settings ${hostClient ? 'in a Host client without calling the Desktop writer' : 'when embedded'}`, async () => {
+      const applyPatch = vi.fn(async () => true);
+      const { service } = harness({
+        hostClient,
+        settingsGroups: [{ id: group.id, settings: { applyPatch, readCustomized: () => ({}) } }],
+        invokeRemote: async (_id, request) => request.action === 'caps'
+          ? { setupSnapshot: 1 } : snapshot({ settings: [{ id: group.id, values: group.values }] }),
+      });
+      const plan = await service.preview('dev-old', 7);
+      const key = plan.settings.find(item => item.id === group.id)!.key;
+      const result = await service.apply({ planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true, () => {});
+      expect(result.results).toContainEqual({ key, outcome: hostClient ? 'skipped' : 'done' });
+      expect(applyPatch).toHaveBeenCalledTimes(hostClient ? 0 : 1);
+    });
+  }
+}

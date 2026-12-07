@@ -11,6 +11,7 @@ import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../../shared/auxiliaryModelCha
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import * as visibility from '@/state/modelVisibilityPrefs';
 import { beginProvidersRefresh, commitProvidersSnapshot, __testing as providerSnapshots } from '@/lib/providersSnapshotStore';
+import { setDataOwnerGeneration, __testing as dataOwner } from '@/contexts/dataOwnerGeneration';
 
 const PREFERRED_PIN = 'cat:openrouter:codex:openai/gpt-5-mini';
 const FALLBACK_PIN = 'cat:anthropic:claude-code:claude-haiku-4-5';
@@ -219,6 +220,49 @@ describe('AuxiliaryModelSection', () => {
     });
   });
 
+  /*
+   * 复验 4G-5c-2 r4 P2：首次读设置被拒（OWNER_CHANGED）时整张卡为空，且没有恢复动作。
+   * - 生产入口：AuxiliaryModelSection 的设置读取（经 preload 的 auxiliaryModelSettingsGet）。
+   * - 同一 owner、只是 hold 变化时，Host 照常送达读结果（batch4g5c2-auxiliary-models.test.ts 的回包用例），
+   *   卡片按读到的值渲染；这里覆盖真实换号时窗口的两条恢复路径。
+   * - 最小失败输入：首次读被拒后不再读；或换号后不重读。tier：jsdom 组件测试，preload 替身。
+   */
+  it('retries a first settings read refused because the account changed, then shows the card', async () => {
+    vi.useFakeTimers();
+    try {
+      h.get.mockRejectedValueOnce(Object.assign(new Error('The active account changed; try again'), { code: 'OWNER_CHANGED' }));
+      const { container } = render(<AuxiliaryModelSection />);
+      await act(async () => {});
+      expect(h.get).toHaveBeenCalledTimes(1);
+      expect(container.childElementCount).toBe(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(h.get).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('combobox', { name: 'settings.auxiliaryModels.title' }).textContent)
+        .toContain('settings.auxiliaryModels.automatic');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the settings again when the account changes, replacing the pending retry', async () => {
+    vi.useFakeTimers();
+    dataOwner.reset();
+    try {
+      h.get.mockRejectedValueOnce(Object.assign(new Error('The active account changed; try again'), { code: 'OWNER_CHANGED' }));
+      const { container } = render(<AuxiliaryModelSection />);
+      await act(async () => {});
+      expect(container.childElementCount).toBe(0);
+      await act(async () => { setDataOwnerGeneration('owner-b', 1); });
+      expect(h.get).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('combobox', { name: 'settings.auxiliaryModels.title' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(h.get).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      dataOwner.reset();
+    }
+  });
+
   it('renders a persistent automatic/custom mode selector above the automatic chain', async () => {
     render(<AuxiliaryModelSection />);
 
@@ -250,6 +294,7 @@ describe('AuxiliaryModelSection', () => {
     expect(h.navigate).toHaveBeenCalledWith('/settings?tab=providers');
     fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.health.customize' }));
     expect(await screen.findByText('settings.auxiliaryModels.preferred.label')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.compatibilityHint')).toBeTruthy();
     // Already customizing: the customize action is gone, the explanation stays.
     expect(screen.queryByRole('button', { name: 'settings.auxiliaryModels.health.customize' })).toBeNull();
     expect(h.set).not.toHaveBeenCalled();

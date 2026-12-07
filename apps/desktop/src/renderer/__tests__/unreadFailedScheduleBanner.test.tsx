@@ -147,6 +147,7 @@ describe('historical failed schedule notice', () => {
       expectedReleaseId: 'r1',
       expectedManifest: { id: 'cindy-github' },
       allowSourceReplacement: false,
+      installSource: 'schedule_recovery_guide',
     });
     expect(screen.queryByTestId('location')).toBeNull();
   });

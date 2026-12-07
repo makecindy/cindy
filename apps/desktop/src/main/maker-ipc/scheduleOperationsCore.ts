@@ -164,14 +164,43 @@ export function createScheduleGroupDeliveryWindowOperations(options: {
   };
 }
 
-export function createScheduleOperations(options: ScheduleOperationEvents & {
+interface ScheduleCreateContext {
   withScheduler: WithScheduler;
   isRemoteInvoke(): boolean;
   captureRequestGuard?(): () => void;
   onGroupDeliverySaved?(schedule: Schedule): Promise<void>;
   hookPathDeps: Parameters<typeof stabilizePreRunHookForCreate>[1];
-}) {
-  const { withScheduler, isRemoteInvoke, captureRequestGuard, hookPathDeps, ...events } = options;
+}
+
+export async function createSchedule(
+  { withScheduler, isRemoteInvoke, captureRequestGuard, onGroupDeliverySaved, hookPathDeps }: ScheduleCreateContext,
+  input: unknown,
+  move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+): Promise<Schedule> {
+  requireObject(input, 'input');
+  const assertCurrent = captureRequestGuard?.();
+  if (isRemoteInvoke()) {
+    const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
+    assertCurrent?.();
+    if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
+  }
+  return withScheduler(async ({ scheduler }) => {
+    const normalized = await stabilizePreRunHookForCreate(
+      normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
+      hookPathDeps,
+    );
+    if (move) {
+      assertCurrent?.();
+      return scheduler.restoreMovedSchedule(normalized, move);
+    }
+    const saved = await scheduler.create(normalized);
+    if (saved.groupDelivery || saved.targetSessionId) await onGroupDeliverySaved?.(saved);
+    return saved;
+  });
+}
+
+export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
+  const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
   return {
     [MAKER_INVOKE.SCHEDULE_LIST]: async (filter: unknown) =>
       withScheduler(({ scheduler }) =>
@@ -183,24 +212,7 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
       return withScheduler(({ scheduler }) => scheduler.get(scheduleId));
     },
 
-    [MAKER_INVOKE.SCHEDULE_CREATE]: async (input: unknown) => {
-      requireObject(input, 'input');
-      const assertCurrent = captureRequestGuard?.();
-      if (isRemoteInvoke()) {
-        const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
-        assertCurrent?.();
-        if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
-      }
-      return withScheduler(async ({ scheduler }) => {
-        const normalized = await stabilizePreRunHookForCreate(
-          normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
-          hookPathDeps,
-        );
-        const saved = await scheduler.create(normalized);
-        if (saved.groupDelivery || saved.targetSessionId) await options.onGroupDeliverySaved?.(saved);
-        return saved;
-      });
-    },
+    [MAKER_INVOKE.SCHEDULE_CREATE]: (input: unknown) => createSchedule(options, input),
 
     [MAKER_INVOKE.SCHEDULE_UPDATE]: async (id: unknown, patch: unknown, expectedRaw?: unknown) => {
       const scheduleId = requireString(id, 'id');
@@ -283,12 +295,17 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
     // 注意这**不是**原子快照:两次读之间隔着 DB 查询的 await,run 恰好在那个窗口内结束时
     // 会出现「行还是 running、controller 已注销」。消费方(reconcileRunMarkers)能识别这种
     // 不一致并安排一次重查,所以这里不为它忙等重采样。
-    [MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]: async () =>
-      withScheduler(async ({ storage, scheduler }) => ({
-        runs: await storage.listSidebarIndexRuns(),
-        inflightRunIds: scheduler.listInflightRunIds(),
+    [MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]: async (optionsRaw?: unknown) => {
+      const compact = Boolean(
+        optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
+        && (optionsRaw as { compact?: unknown }).compact === true,
+      );
+      return withScheduler(async ({ storage, scheduler }) => ({
+        runs: await storage.listSidebarIndexRuns(compact ? { compact: true } : undefined),
+        inflightRunIds: compact ? [] : scheduler.listInflightRunIds(),
         inflightPolicies: scheduler.listInflightRunPolicies(),
-      })),
+      }));
+    },
 
     // Renderer 在 delete/pause 前查 in-flight 数量 —— >0 时弹合并文案的二次确认
     // ("该自动化有 N 次执行正在进行,...是否继续?")。本接口同步返回内存 Map 大小,

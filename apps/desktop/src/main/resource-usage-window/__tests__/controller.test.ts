@@ -933,6 +933,32 @@ describe('ResourceUsageWindowController', () => {
     expect(onActivityChanged).not.toHaveBeenCalledWith(expect.anything(), false);
   });
 
+  it('retains the bounded readiness timeout when a cold window ignores native hide', () => {
+    const windows: FakeWindow[] = [];
+    const mainSender = { id: 100 } as WebContents;
+    const controller = new ResourceUsageWindowController({
+      createWindow: () => {
+        const win = fakeWindow(windows.length + 1);
+        windows.push(win);
+        return win as unknown as BrowserWindow;
+      },
+      isOpenSender: (sender) => sender === mainSender,
+      keepPendingOpenOnNativeHide: true,
+      requirePresentationReady: true,
+      openTimeoutMs: 1000,
+    });
+    controller.open(mainSender);
+    const win = windows[0]!;
+    controller.markRendererReady(win.webContents);
+    win.emitWindow('hide');
+    vi.advanceTimersByTime(999);
+    expect(win.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(win.destroy).toHaveBeenCalledOnce();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(windows).toHaveLength(2);
+  });
+
   it('shows a loading fallback only after the renderer shell has mounted', () => {
     const { controller, windows, mainSender } = makeHarness(2500);
     controller.open(mainSender);

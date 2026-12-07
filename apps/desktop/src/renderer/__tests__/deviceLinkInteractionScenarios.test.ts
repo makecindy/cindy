@@ -1489,8 +1489,7 @@ describe('远程交互接线不变式', () => {
     expect(appSrc).toContain(
       'markModelChoice === false ? patchVendorPrefsPreservingModelChoice : patchVendorPrefs',
     );
-    expect(appSrc).toContain('model: modelId');
-    expect(appSrc).not.toContain('markModelChoice === false ? {} : { model: modelId }');
+    expect(appSrc).toMatch(/patch\(vendor, \{[^}]*model: resolvedModelId,/);
 
     const draftSrc = read('state/newMakerDraft.ts');
     expect(draftSrc).toContain('if (!opts.markModelChoice && modelChosen[vendor] === true)');

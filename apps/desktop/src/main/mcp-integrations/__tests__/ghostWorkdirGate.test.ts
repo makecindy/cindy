@@ -37,8 +37,10 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
+import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -135,6 +137,7 @@ const dirDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'dir-ticket' }
 const isPathInsideDirMock = vi.fn<(parent: string, child: string) => boolean>(() => false);
 const saveDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
 const liveGrantStateMock = vi.fn();
+const prepareAgentPluginUninstallMock = vi.fn<PrepareAgentPluginUninstall>();
 const alsSessionContextMock = vi.fn();
 const cardRegisterMock = vi.hoisted(() => vi.fn());
 const cardFinalizeMock = vi.hoisted(() => vi.fn<(callId: string) => boolean>(() => false));
@@ -242,6 +245,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   captureGhostMutationOwnerForMcp: captureMutationOwnerMock,
   acquireGhostMutationLeaseForMcp: acquireMutationLeaseMock,
   installOrUpdateLocalGhostPackageFromForge: forgeInstallPackageMock,
+  prepareAgentPluginUninstall: (...args: Parameters<PrepareAgentPluginUninstall>) => prepareAgentPluginUninstallMock(...args),
   executeAgentPluginOperation: (ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean,
     call = dispatchMock) => request.kind === 'settings'
     ? executePluginSettings(ghost, request.operation, current, call)
@@ -1622,12 +1626,16 @@ describe('connect_account ordinary task entry', () => {
       status: 'challenge',
       userCode: '1234-ABCD',
     });
+    const releaseOwnerScope = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
     const imRes = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
       kind: 'plugin',
       id: 'cindy-github',
       reauthorize: true,
       organization: 'acme',
-    });
+    }).finally(releaseOwnerScope);
     expect(imRes).toMatchObject({
       ok: false,
       errorCode: 'GITHUB_SIGN_IN_REQUIRED',
@@ -1665,8 +1673,75 @@ describe('connect_account ordinary task entry', () => {
       appSessionBoundaryPendingMock.mockReturnValue(true);
       return { status: 'challenge', userCode: '1234-ABCD' };
     });
+    const releaseOwnerScope = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
     const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
       kind: 'plugin', id: 'cindy-github', reauthorize: true,
+    }).finally(releaseOwnerScope);
+    expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
+    expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);
+  });
+  // Rule: whoever enters the device code chooses this computer's gh account, so only the channel-verified
+  // user, in a private chat, may start it; the plugin's approval is not the sender's authority.
+  // Minimal failing input: interactive IM turn for cindy-github whose sender is not the user, is unproven,
+  // or is the user speaking where other members would see the code (unit).
+  it.each([
+    ['a group member in an IM chat', false, false, 'OWNER_INPUT_REQUIRED'],
+    ['a group member in a teammate chat', true, false, 'OWNER_INPUT_REQUIRED'],
+    ['an IM turn without a verified sender', false, null, 'OWNER_INPUT_REQUIRED'],
+    ['a teammate IM turn without a verified sender', true, null, 'OWNER_INPUT_REQUIRED'],
+    ['the user speaking in a group', false, true, 'PRIVATE_CHAT_REQUIRED'],
+  ] as const)('withholds the GitHub device code from %s', async (_who, ownerBuddy, requesterIsOwner, errorCode) => {
+    isAuthorizationSessionMock.mockResolvedValue(ownerBuddy);
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    githubSignIn.startDeviceFlow.mockClear();
+    githubSignIn.startDeviceFlow.mockResolvedValue({ status: 'challenge', userCode: '1234-ABCD' });
+    const release = requesterIsOwner === null ? () => {} : beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'g/chat', chatId: 'chat', chatKind: 'group', requesterIsOwner, companion: true },
+    });
+    try {
+      const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+        kind: 'plugin', id: 'cindy-github',
+      });
+      expect(result).toEqual({ ok: false, errorCode });
+      expect(githubSignIn.startDeviceFlow).not.toHaveBeenCalled();
+    } finally {
+      release();
+      githubSignIn.startDeviceFlow.mockImplementation(async () => ({ status: 'unavailable' }));
+    }
+  });
+  it('does not fall back to a GitHub device code when a Desktop task cannot show the sign-in dialog', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    githubSignIn.open.mockReturnValueOnce(false);
+    githubSignIn.startDeviceFlow.mockClear();
+    expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github' }))
+      .toMatchObject({ ok: false, errorCode: 'GITHUB_SIGN_IN_REQUIRED', signInOpened: false });
+    expect(githubSignIn.startDeviceFlow).not.toHaveBeenCalled();
+  });
+  it('drops the GitHub device code when the requesting chat turn ends before it is returned', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'missing' });
+    const release = beginChannelToolScope({
+      sessionId: 'im-session', sessionInstanceId: 'im-inst',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'user', chatKind: 'direct', requesterIsOwner: true, companion: true },
+    });
+    githubSignIn.startDeviceFlow.mockImplementationOnce(async () => {
+      release();
+      return { status: 'challenge', userCode: '1234-ABCD' };
+    });
+    const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin', id: 'cindy-github',
     });
     expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
     expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);
@@ -4556,6 +4631,63 @@ describe('plugin page audience and shared tool execution', () => {
     setGhostDisabledForWorkdir(WORKDIR, grant.instance, true);
     expect(await call()).toMatchObject({ ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('local Agent plugin uninstall', () => {
+  function fixture() {
+    const ghost = { ...manualOnlyGhost(), enabled: false };
+    const commit = vi.fn(async (assertCurrent: () => void) => { assertCurrent(); });
+    prepareAgentPluginUninstallMock.mockImplementation(createAgentPluginUninstallPreparer(() => [ghost], () => commit));
+    const requestHostPermission = vi.fn<NonNullable<CindyGhostsHostDeps['requestHostPermission']>>();
+    const owner = { sessionId: 'uninstall-task', sessionInstanceId: 'uninstall-instance' };
+    let callerCurrent = true;
+    const deps = getCindyGhostsMcpDeps({ ...owner, agentKind: 'claude-code', workingDir: WORKDIR }, {
+      getLiveSessionGrantState: liveGrantStateMock,
+      requestHostPermission,
+      pluginDevices: {
+        getLocalDeviceId: () => 'desktop-a', deviceLabel: () => 'Test computer',
+        captureCaller: () => () => { if (!callerCurrent) throw createIpcError('PERMISSION_DENIED', 'Task input changed'); },
+        captureTarget: () => () => { throw new Error('Unexpected target'); },
+        invoke: async () => { throw new Error('Local uninstall used device transport'); },
+        withAccountAccess: (_sessionId, work) => work(),
+      },
+    });
+    return { deps, ghost, commit, requestHostPermission, revokeCaller: () => { callerCurrent = false; } };
+  }
+  afterEach(() => prepareAgentPluginUninstallMock.mockReset());
+
+  it('still requires exact host confirmation in Full Access and can remove a disabled legacy installation', async () => {
+    const f = fixture();
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+    const target = { ghostId: f.ghost.manifest.id, instanceId: installedGhostStoragePart(f.ghost) };
+    f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(f.commit).not.toHaveBeenCalled();
+    f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'allow' });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({
+      ok: true, status: 'uninstalled', instance_id: target.instanceId, execution_device_id: 'desktop-a',
+    });
+    expect(f.requestHostPermission).toHaveBeenLastCalledWith('uninstall-task', 'uninstall-instance', expect.objectContaining({
+      metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+      input: { ghost_id: target.ghostId, instance_id: target.instanceId, installed_version: '1.0.0', device: 'desktop-a' },
+    }), expect.any(AbortSignal));
+    expect(f.commit).toHaveBeenCalledOnce();
+  });
+
+  it('rejects Plan mode and revocation while waiting for confirmation before commit', async () => {
+    const f = fixture();
+    const target = { ghostId: f.ghost.manifest.id };
+    liveGrantStateMock.mockReturnValueOnce({ permissionMode: 'plan', isCurrent: () => true });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(prepareAgentPluginUninstallMock).not.toHaveBeenCalled();
+    expect(f.requestHostPermission).not.toHaveBeenCalled();
+    f.requestHostPermission.mockImplementationOnce(async () => {
+      f.revokeCaller();
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(f.commit).not.toHaveBeenCalled();
   });
 });
 

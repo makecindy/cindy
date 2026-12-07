@@ -29,6 +29,7 @@ import { flushSync } from 'react-dom';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
+import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
 import { queueOfflineArchiveForSession } from '../lib/offlineSessionArchive';
 import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { useTranslation } from 'react-i18next';
@@ -145,7 +146,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const archivedRowStaysInList = listFilter === 'all';
       const leaveArchivedSession = () => {
         if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-          navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+          navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
         }
       };
       if (archivedRowStaysInList) flushSync(leaveArchivedSession);
@@ -213,7 +214,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         if (!remoteStatus) {
           remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, activeSessionId);
         } else if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-          navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+          navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
         }
       } else if (action === 'archive') {
         // 乐观更新的顺序取决于**被归档的行还会不会留在当前列表里**,两种情况相反:
@@ -389,7 +390,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       if (action === 'delete' && sessionId === activeSessionId) {
         const route = deleteRedirectRoute ?? '/cc-agent';
         if (route === '/cc-agent/new') {
-          navigate(route, { state: { workspacePrompt: 'generic' } });
+          navigate(route, { state: makeGenericNewMakerRouteState('/cc-agent/new') });
         } else {
           navigate(route);
         }
@@ -457,7 +458,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         return false;
       }
       if (session.id === activeSessionId && isSessionRemovalRouteCurrent(session.id)) {
-        navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+        navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
       }
       const deviceId = session.deviceLinkDeviceId;
       toast.info(t('ccAgent.sidebar.offlineArchive.queued'), {

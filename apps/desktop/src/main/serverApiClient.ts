@@ -20,6 +20,16 @@ export class ServerApiError extends Error {
   }
 }
 
+/** A local admission check failed before the transport accepted a request. */
+export class RequestNotSentError extends Error {
+  readonly code = 'REQUEST_NOT_SENT';
+  constructor(cause?: unknown) {
+    super('Request was rejected before dispatch');
+    this.name = 'RequestNotSentError';
+    this.cause = cause;
+  }
+}
+
 export interface ApiFetchOptions {
   method?: string;
   body?: unknown;
@@ -57,6 +67,8 @@ export interface ApiFetchOptions {
   beforeHop?: (resolvedBaseUrl: string) => void;
   /** Await caller authorization on each attempt before the synchronous endpoint and scope check. */
   prepareHop?: () => Promise<void> | void;
+  /** Final synchronous admission immediately before the transport dispatch. */
+  beforeDispatch?: () => void;
   /**
    * Observe a server-provided 429/503 Retry-After deadline as soon as headers arrive,
    * before reading the body. Read-specific throttles can share it with other callers.
@@ -242,7 +254,8 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
       ...(opts.redirect ? { redirect: opts.redirect } : {}),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller?.signal,
-    });
+      ...(opts.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : {}),
+    } as RequestInit & { beforeDispatch?: () => void });
     const response = await raceWithAbort(fetchPromise, controller?.signal, () => {
       void fetchPromise.then(res => res.body?.cancel().catch(() => undefined), () => undefined);
     });
@@ -307,6 +320,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
       sentAuthorization,
     };
   } catch (err) {
+    if (err instanceof RequestNotSentError) throw err;
     attachAbortMetadata(opts.signal, responseRetryAt, baseUrl, responseStatus);
     opts.signal?.throwIfAborted();
     if (opts.redactErrorDetails) {

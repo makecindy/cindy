@@ -548,7 +548,26 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
   assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.ok(host.steps.some(s => s.run === 'pnpm --filter @cindy/host test'));
+  assert.deepEqual(host.strategy.matrix.shard, [1, 2]);
+  assert.equal(host['timeout-minutes'], 20);
+  assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/2');
+  const hostAcceptanceShards = {
+    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 1',
+    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
+    'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 1',
+    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 2',
+    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 1',
+    'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 2",
+    'pnpm --filter @cindy/host typecheck': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
+    'pnpm check:host-channels': "matrix.os == 'ubuntu-latest' && matrix.shard == 2",
+  };
+  const runs = host.steps.flatMap(step => (step.run ?? '').split(/\r?\n/).map(run => ({
+    command: run.trim().replace(/\s+/g, ' '), condition: step.if,
+  })));
+  for (const [command, condition] of Object.entries(hostAcceptanceShards)) {
+    assert.deepEqual(runs.filter(run => run.command === command).map(run => run.condition), [condition], command);
+  }
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');
   assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);

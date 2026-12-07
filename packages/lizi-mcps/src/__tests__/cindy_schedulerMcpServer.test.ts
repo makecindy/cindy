@@ -1060,6 +1060,42 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
+  // #16365: exercise the JSON null used by MCP callers through storage and dispatch.
+  it('unbinds a plugin schedule following its target and dispatches a fresh default route', async () => {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+      const { envelope } = parseToolResult(result as { content: unknown[] });
+      if (!envelope.ok) throw new Error(envelope.message);
+      return envelope.data as Schedule;
+    };
+    const fire = vi.spyOn(noopRunner, 'fire');
+    try {
+      const { id } = await call('schedule_create', {
+        ...baseCreate, manual: true, name: '解绑边界验证', prompt: '回复 OK', agentKind: 'acp',
+        modelAgentKind: 'acp', providerId: 'acp-plugin:_ns__local__e2e-engine-fixture:e2e-ready', model: 'e2e-fast',
+      });
+      await call('schedule_update', { id, targetSessionId: 'buddy' });
+      const bound = await call('schedule_get', { id });
+      expect(bound.targetSessionId).toBe('buddy');
+      expect(bound.modelAgentKind).toBeUndefined();
+      await call('schedule_update', { id, targetSessionId: null });
+      const fresh = await call('schedule_get', { id });
+      expect(fresh.agentKind).toBe('claude-code');
+      for (const key of ['targetSessionId', 'modelAgentKind', 'model', 'providerId'] as const) {
+        expect(fresh[key]).toBeUndefined();
+      }
+      await call('schedule_run_now', { id });
+      expect(fire).toHaveBeenCalledOnce();
+      expect(fire.mock.calls[0][0]).toMatchObject({
+        id, agentKind: 'claude-code', targetSessionId: undefined, modelAgentKind: undefined,
+        model: undefined, providerId: undefined,
+      });
+    } finally {
+      fire.mockRestore();
+      await h.cleanup();
+    }
+  });
+
   it('call_tool(schedule_update, targetSessionId=null) preserves a binding when switching to script, and explicitly unbinds with null', async () => {
     // Omitted target preserves the lifecycle owner; explicit null clears it.
     const created = await h.client.callTool({
@@ -3037,6 +3073,43 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       expect(grant).toHaveBeenCalledTimes(1);
 
       const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
+      // 与桌面表单 / Host 一致：改名或改提示词不是群投递授权，只有显式带 groupDelivery 才授权。
+      const editRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, name: 'Renamed', prompt: 'Post something else' },
+        },
+      });
+      expect(parseToolResult(editRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(1);
+      const redeliverRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, groupDelivery: { groupId: groupUuid } },
+        },
+      });
+      expect(parseToolResult(redeliverRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(2);
+
+      // 隐式群绑定（无 groupDelivery、targetSessionId 指向群会话）的存量任务：改名 / 改时间也不授权。
+      const boundRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_create', args: { ...baseCreate, targetSessionId: 'group-lane-session' } },
+      });
+      const bound = parseToolResult(boundRes as { content: unknown[]; isError?: boolean });
+      const boundPlan = ((bound.envelope as { ok: true; data: { id: string; groupDelivery?: unknown } }).data);
+      expect(boundPlan.groupDelivery).toBeUndefined();
+      grant.mockClear();
+      captureCindyGroupDeliveryOwner.mockClear();
+      const rescheduleRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_update', args: { id: boundPlan.id, name: 'Renamed bound', cronExpr: '0 10 * * *' } },
+      });
+      expect(parseToolResult(rescheduleRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(captureCindyGroupDeliveryOwner).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
       const clearedRes = await h.client.callTool({
         name: 'call_tool',
         arguments: {
