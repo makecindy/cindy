@@ -79,6 +79,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   let beforeToken: (() => void) | undefined;
   let pauseReply: (() => Promise<void>) | undefined;
   let pauseManagementRead: (() => Promise<void>) | undefined;
+  let pauseVisibilityAck: (() => Promise<void>) | undefined;
   let alterReply: 'drop' | 'attachment' | undefined;
   let hubFailure: 'drop' | 'empty' | number | undefined;
   let delete404: string | undefined;
@@ -127,6 +128,9 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
     if (typeof failure === 'number') return reply({}, failure);
     if (visibilityReply) return reply(visibilityReply);
     visibility = body.visibility;
+    const pause = pauseVisibilityAck;
+    pauseVisibilityAck = undefined;
+    if (pause) await pause();
     return reply({ slug: name, visibility });
   }));
 
@@ -214,6 +218,11 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
       pauseManagementRead = pause.stop;
       return pause;
     },
+    pauseVisibilityAck() {
+      const pause = pausePoint(t);
+      pauseVisibilityAck = pause.stop;
+      return pause;
+    },
   };
 }
 
@@ -291,22 +300,72 @@ test('an acknowledged visibility change reports a local registry failure and kee
   assert.deepEqual(fs.readFileSync(file), before);
 });
 
-test('visibility does not invalidate the install expected by a pending ordinary publication', async t => {
+for (const channel of [deleteChannel, visibilityChannel] as const) test(channel + ' preserves a pending ordinary publication', async t => {
   const f = await fixture(t);
   const previousInstall = { ...row, catalogScope: 'market' as const };
   await registry.addInstall(name, f.absolutePath, previousInstall);
   const dir = path.join(f.work, 'publish-ordinary');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'publication.json');
+  const snapshot = path.join(dir, 'snapshot', 'SKILL.md');
+  fs.mkdirSync(path.dirname(snapshot));
+  fs.writeFileSync(snapshot, 'staged publication');
   fs.writeFileSync(file, JSON.stringify({ name, authorId, version: '2.0.0', folderHash: 'b'.repeat(64),
     source: f.absolutePath, identity: 'fixture', project: null, previousMd: 'c'.repeat(64),
     editedVersion: false, previousInstall, dispatched: true }));
   const before = fs.readFileSync(file);
 
-  assert.equal((await capture(f.setVisibility('shared', { previousCatalogScope: 'market' }))).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal((await capture(f.operate(channel))).code, 'REMOTE_RESULT_UNKNOWN');
   assert.deepEqual(f.requests, [{ method: 'GET' }]);
   assert.deepEqual(fs.readFileSync(file), before);
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), 'staged publication');
   assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'market');
+});
+
+test('an acknowledged different-tier save supersedes the previous Host visibility receipt', async t => {
+  const f = await fixture(t);
+  await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'market' });
+  const file = oldVisibilityReceipt(f);
+  const other = oldVisibilityReceipt(f, { ownerId: 'other-author', suffix: 'other' });
+  const before = fs.readFileSync(file);
+  f.failHub('drop');
+  assert.equal((await capture(f.setVisibility('private', { previousCatalogScope: 'team' }))).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.deepEqual(fs.readFileSync(file), before);
+
+  assert.equal((await capture(f.setVisibility('private', { previousCatalogScope: 'team' }))).success, true);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(other), true);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, undefined);
+  assert.deepEqual(f.requests, [
+    { method: 'POST', body: { visibility: 'private' } },
+    { method: 'POST', body: { visibility: 'private' } },
+  ]);
+});
+
+test('a hold after Hub applies visibility delivers its acknowledgement but preserves local state and the parent receipt', async t => {
+  const f = await fixture(t);
+  await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'market' });
+  const file = oldVisibilityReceipt(f);
+  const before = fs.readFileSync(file);
+  const ack = f.pauseVisibilityAck();
+  const result = capture(f.setVisibility('shared', { previousCatalogScope: 'market' }));
+  await ack.entered;
+  f.hold(true);
+  ack.release();
+  assert.deepEqual(await result, { success: true, result: { slug: name, visibility: 'shared' } });
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'market');
+  assert.deepEqual(f.requests, [{ method: 'POST', body: { visibility: 'shared' } }]);
+
+  const watcher = fs.watch(f.work);
+  try {
+    f.hold(false);
+    await f.refresh();
+    const signal = AbortSignal.timeout(5000);
+    while (fs.existsSync(file)) await once(watcher, 'change', { signal });
+  } finally { watcher.close(); }
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'team');
+  assert.deepEqual(f.requests, [{ method: 'POST', body: { visibility: 'shared' } }, { method: 'GET' }]);
 });
 
 test('publish cannot overtake a legacy visibility receipt whose management read is still in flight', async t => {

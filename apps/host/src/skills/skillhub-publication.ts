@@ -200,9 +200,9 @@ export function createSkillhubPublication(
 ) {
   let active: { scope: string; service: SkillPublishServiceCore } | undefined;
   const operations = new Map<string, {
-    dir?: string; controller?: AbortController; removing?: boolean; visibilityName?: string;
+    dir?: string; controller?: AbortController; removing?: boolean; managementName?: string;
   }>();
-  let recovery: { scope: string; promise: Promise<void>; visibilityWrites: Set<string> } | undefined;
+  let recovery: { scope: string; promise: Promise<void>; managementWrites: Set<string> } | undefined;
   // The pre-commit receipt survives holds and restarts. Deferred recovery
   // proves the current publication through GETs only.
   const rejected = new Set<string>();
@@ -429,9 +429,9 @@ export function createSkillhubPublication(
     const ownerCtx = detached(ctx);
     // A scan may already have a management GET in flight when a window saves the
     // same skill. Its earlier observation cannot drive the registry afterward.
-    const visibilityWrites = new Set<string>();
-    const writingVisibility = operations.get(ctx.owner.dataOwnerId!)?.visibilityName;
-    if (writingVisibility) visibilityWrites.add(writingVisibility);
+    const managementWrites = new Set<string>();
+    const managementName = operations.get(ctx.owner.dataOwnerId!)?.managementName;
+    if (managementName) managementWrites.add(managementName);
     const run = async () => {
       // Read callers under hold must not create even the journal directory.
       const check = service.beginWrite(ownerCtx);
@@ -450,7 +450,7 @@ export function createSkillhubPublication(
           const checkStage = bindStage(dir, check);
           checkStage();
           const receipt = readReceipt(dir);
-          if (receipt && 'kind' in receipt && visibilityWrites.has(receipt.name)) continue;
+          if (receipt && 'kind' in receipt && managementWrites.has(receipt.name)) continue;
           if (!receipt || receipt.dispatched === false || rejected.has(dir) || receipt.terminal) {
             retireReceipt(dir, checkStage);
             continue;
@@ -463,7 +463,7 @@ export function createSkillhubPublication(
             // The parent format remains recoverable. New commands create no entry.
             const checkReceipt = bindReceipt(dir, receipt, () => {
               checkStage();
-              if (visibilityWrites.has(receipt.name)) throw new Error('A visibility command superseded recovery');
+              if (managementWrites.has(receipt.name)) throw new Error('A management command superseded recovery');
             });
             const proof = await proveVisibility(ownerCtx, receipt);
             if (proof) await finalizeVisibility(dir, receipt, proof, checkReceipt);
@@ -475,7 +475,7 @@ export function createSkillhubPublication(
       }
     };
     const promise = run().catch(() => undefined);
-    recovery = { scope, promise, visibilityWrites };
+    recovery = { scope, promise, managementWrites };
     void promise.finally(() => {
       if (recovery?.promise === promise) recovery = undefined;
     }).catch(() => undefined);
@@ -612,9 +612,8 @@ export function createSkillhubPublication(
    * Keep the completion path for journals already on disk. Capture the exact
    * entries before dispatch and retire them only after the user's explicit action.
    */
-  function legacySettlement(ctx: Context, name: string, authorId: string, check: () => void,
-    visibility?: SetPublishedVisibilityParams['visibility']) {
-    const candidates: Array<(scope: PendingVisibility['previousScope']) => Promise<void>> = [];
+  function legacyVisibilitySettlement(ctx: Context, name: string, authorId: string, check: () => void) {
+    const candidates: Array<(target?: { scope: PendingVisibility['previousScope'] }) => Promise<void>> = [];
     try {
       const work = root(ctx, false, check);
       if (work) for (const entry of fs.readdirSync(work, { withFileTypes: true })) {
@@ -623,12 +622,11 @@ export function createSkillhubPublication(
         try {
           const checkStage = bindStage(dir, check);
           const receipt = readReceipt(dir);
-          if (receipt?.name !== name || receipt.authorId !== authorId) continue;
-          if (visibility !== undefined && (!('kind' in receipt) || receipt.visibility !== visibility)) continue;
+          if (receipt?.name !== name || receipt.authorId !== authorId || !('kind' in receipt)) continue;
           const checkReceipt = bindReceipt(dir, receipt, checkStage);
-          candidates.push(async scope => {
-            if (visibility !== undefined && 'kind' in receipt) {
-              await finalizeVisibility(dir, receipt, { authorId, scope }, checkReceipt);
+          candidates.push(async target => {
+            if (target && receipt.dispatched !== false && !receipt.terminal) {
+              await finalizeVisibility(dir, receipt, { authorId, scope: target.scope }, checkReceipt);
             } else {
               retireReceipt(dir, checkReceipt);
             }
@@ -636,9 +634,9 @@ export function createSkillhubPublication(
         } catch { /* Leave unreadable journals for publication recovery. */ }
       }
     } catch { /* An unavailable journal cannot block remote management. */ }
-    return async (scope?: PendingVisibility['previousScope']) => {
+    return async (target?: { scope: PendingVisibility['previousScope'] }) => {
       for (const settle of candidates) {
-        try { await settle(scope); } catch (error) { if (visibility !== undefined) throw error; }
+        try { await settle(target); } catch (error) { if (target) throw error; }
       }
     };
   }
@@ -658,18 +656,21 @@ export function createSkillhubPublication(
       throwIpcError('PRECONDITION_FAILED', 'Another publication is in progress');
     }
     const authorId = ports.owner().authorId;
-    if (!authorId) throwIpcError('PERMISSION_DENIED', 'SkillHub requires sign-in');
-    if (!deleting && recovery?.scope === activeOwnerScopeKey()) recovery.visibilityWrites.add(name);
-    operations.set(ownerId, deleting ? { removing: true } : { visibilityName: name });
+    if (!authorId || !ports.canPublish() || !ports.policy().canWrite) throwIpcError('PERMISSION_DENIED', 'SkillHub requires sign-in');
+    if (visibility !== undefined) checkVisibility(visibility);
+    if (recovery?.scope === activeOwnerScopeKey()) recovery.managementWrites.add(name);
+    const operation = { managementName: name, removing: false };
+    operations.set(ownerId, operation);
     try {
-      if (!deleting && hasPendingPublication(ctx, name, check)) {
+      if (hasPendingPublication(ctx, name, check)) {
         await recover(ctx);
         check();
         if (hasPendingPublication(ctx, name, check)) {
           throwIpcError('REMOTE_RESULT_UNKNOWN', 'A previous publication still needs reconciliation');
         }
       }
-      const settle = legacySettlement(ctx, name, authorId, check, visibility);
+      operation.removing = deleting;
+      const settle = legacyVisibilitySettlement(ctx, name, authorId, check);
       let dispatched = false;
       const current = market(ctx, {
         check,
@@ -681,7 +682,7 @@ export function createSkillhubPublication(
             check();
             await registryService.updateCatalogScopeForSkill(name, scope, previousScope,
               { strict: true, authorIds: [authorId], check });
-            await settle(scope);
+            await settle({ scope });
           } catch (error) {
             service.assertCurrent(ctx);
             if (isIpcError(error) && error.code === 'PRECONDITION_FAILED') return;
