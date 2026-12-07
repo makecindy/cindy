@@ -28,11 +28,6 @@ import {
   type DatabaseSizeWarningDeps,
 } from './database-size-warning.js';
 import {
-  GHOSTS_RESULT_FIELDS,
-  ghostsIpcBindings,
-  type GhostsIpcDeps,
-} from './ghosts.js';
-import {
   MAKER_BROWSER_RESULT_FIELDS,
   makerBrowserIpcBindings,
   type MakerBrowserDeps,
@@ -148,7 +143,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
-  ...GHOSTS_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
@@ -199,7 +193,6 @@ export type HostIpcBindingsDeps =
   & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
-  & GhostsIpcDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
   & Partial<MakerBotGroupOutboxDeps>
@@ -237,7 +230,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
-    'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-binaries': agentBinariesIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),

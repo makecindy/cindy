@@ -1721,7 +1721,12 @@ function installHostClientMode(): boolean {
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
       if (entry.channel === 'ghosts:ui-prompts') {
+        const owner = projectWindowOwnerStamp();
         const result = await ipcProxy.invoke(entry, args, document);
+        document.signal.throwIfAborted();
+        if (isAppSessionBoundaryPending() || !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+          throwIpcError('OWNER_CHANGED', 'Plugin prompt account changed');
+        }
         return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
       }
       if (entry.channel === 'skillhub:pick-destination') {

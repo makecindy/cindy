@@ -2897,6 +2897,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
   }),
+  getGhostsIpcService: () => ghostsIpcService,
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2955,7 +2956,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {

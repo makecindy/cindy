@@ -1,4 +1,5 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
@@ -21,6 +22,7 @@ export interface HostAssemblyContext {
   readonly canPublishSkillhub: () => boolean;
   readonly ownerId: () => string | null;
   readonly assertWritable: () => void;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
   readonly publish: (event: HostAssemblyEvent) => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
@@ -40,6 +42,7 @@ export interface HostAssemblySources {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -52,6 +55,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
+    getGhostsIpcService: () => sources.getGhostsIpcService(),
     publish: (event) => {
       sources.eventHub.publish(event);
     },

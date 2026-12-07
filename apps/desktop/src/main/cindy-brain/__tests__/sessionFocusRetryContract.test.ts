@@ -49,7 +49,7 @@ describe('session focus retry wiring', () => {
     const end = gatewaySource.indexOf('\n}\n\n/* ──', start);
     const body = gatewaySource.slice(start, end);
 
-    expect(body).toContain('recheckedPrimarySessionId = await resolve(sessionId);');
+    expect(body).toContain('recheckedPrimarySessionId = await resolve(sessionId, isCurrent);');
     expect(body).toContain('lastRawSessionId = null;');
     expect(body).toContain('primarySessionId === lastPrimarySessionId');
   });

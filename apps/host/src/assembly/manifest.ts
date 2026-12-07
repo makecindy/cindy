@@ -3,6 +3,7 @@ import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
 import { REMOTE_SSH_REPLY_SCOPE } from '../ipc-bindings/remote-ssh.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
+import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
@@ -12,7 +13,7 @@ import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { providerCustomFamily } from './provider-custom.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
-  gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily, providerCustomFamily,
+  ghostsFamily, gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily, providerCustomFamily,
 ];
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [

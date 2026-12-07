@@ -18,6 +18,7 @@ export function testAssemblyContext(sources = {}) {
   return createHostAssemblyContext({
     runtime: { owner: null },
     eventHub: { publish() {} },
+    getGhostsIpcService: () => null,
     assertWritable: () => {
       throw new Error('testAssemblyContext: pass the admission the route uses to write through the assembly context');
     },

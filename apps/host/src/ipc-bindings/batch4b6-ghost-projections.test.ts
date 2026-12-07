@@ -1,0 +1,252 @@
+/**
+ * Integration. Real proxy, Host HTTP and manifest binding with a temporary owner
+ * profile. A document that closes during focus discovery must never reach plugin
+ * delivery. A reply paused after the route returns must not cross an owner boundary.
+ */
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { HOST_IPC_FAMILIES, findHostIpcEntry, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { holdError } from '../agent/profile-hold.ts';
+import { captureGhostsReplyScope } from '../assembly/ghosts.ts';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { createHostServer } from '../server.mjs';
+import { createHostGhostsIpcService, type HostGhostsIpcServiceDeps } from '../plugins/ghosts-ipc-service.ts';
+import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+
+const focus = 'ghosts:session-focused';
+const prompts = 'ghosts:ui-prompts';
+const models = 'ghosts:models:list';
+const ownerId = 'fixture-owner';
+type Runtime = NonNullable<ReturnType<HostGhostsIpcServiceDeps['getPlugins']>>;
+
+function latch(t: TestContext) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  return {
+    started: started.promise, release: release.resolve,
+    async pause() { started.resolve(); await release.promise; },
+  };
+}
+
+async function fixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4b6-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  const owner = getActiveDataOwnerPushStamp();
+  let generation = 0;
+  let held = false;
+  const published: string[] = [];
+  const statuses: Array<{ status: number; code?: string }> = [];
+  let discovery: (() => Promise<void>) | undefined;
+  let reply: (() => Promise<void>) | undefined;
+  let cancelled = Promise.withResolvers<void>();
+  let drained = Promise.withResolvers<void>();
+  const assertWritable = () => { if (held) throw holdError('Fixture profile hold'); };
+
+  const client = { drizzle: {
+    select: () => ({ from: () => ({ where: () => ({ limit: () => [{ orcaRole: null }] }) }) }),
+  } } as unknown as DbClient;
+  setCurrentDbClient(client, ownerId);
+  t.after(() => clearCurrentDbClient(client));
+
+  // The existing 4B-5 tests exercise persisted models, realistic installed
+  // plugins, and the subscription gateway. This fixture controls I/O boundaries.
+  const runtime = {
+    ownerId,
+    current: () => true,
+    assertPluginAvailable() {},
+    captureManagementMutation() {
+      assertWritable();
+      const admitted = generation;
+      return () => { if (generation !== admitted) throw holdError('Fixture hold changed'); };
+    },
+    appContext: () => ({ ok: true, context: { locale: 'en' } }),
+    availableGhostsReadOnly: () => [{
+      enabled: true,
+      approval: { state: 'approved', revision: 1, sha256: 'a'.repeat(64) },
+      approvedControlPoints: ['will-start-task'],
+      manifest: {
+        id: 'helper', name: 'Helper', version: '1.2.3', schemaVersion: 3,
+        tools: [{ name: 'ping' }],
+        subscribe: { hooks: ['will-start-task'] }, models: { types: ['route'] },
+        mcpApps: { ui: { resources: [{ uri: 'ui://helper/main', file: 'ui.html' }],
+          tools: { ping: { resourceUri: 'ui://helper/main' } } } },
+      },
+    }],
+    readPublishedModels: () => ({ models: [{ id: 'owner-model', name: 'Owner model', target: { type: 'route' } }] }),
+    taskPlugins: {
+      async isGhostEligibleSession() { return { outcome: 'eligible' as const }; },
+      getGhostSubscriptionGateway: () => ({
+        async preparePublish() {
+          const pause = discovery;
+          discovery = undefined;
+          await pause?.();
+          return (event: string, value: { sessionId: string }) => {
+            assert.equal(event, 'did-session-switched');
+            published.push(value.sessionId);
+          };
+        },
+      }),
+    },
+  } as unknown as Runtime;
+  const service = createHostGhostsIpcService({
+    getPlugins: () => runtime,
+    getOwnerId: () => ownerId,
+    getProvisionIdentity: () => null,
+    getBuiltinGhostsDir: () => path.join(profileDir, 'builtins'),
+    getAuxiliaryModelLabel: () => null,
+    assertWritable,
+    isOwnerCurrent: stamp => matchesHostIpcOwnerStamp(stamp, getActiveDataOwnerPushStamp()),
+    isOwnerBoundaryPending: () => false,
+    async validateTaskConfig() {},
+    publishPush() {},
+  });
+  t.after(() => service.dispose());
+  const assembly = testAssemblyContext({ profileDir, runtime: { owner: ownerId }, getGhostsIpcService: () => service, assertWritable });
+  const route = createSkillhubHostIpcRoute({
+    instanceId: 'fixture-host', entries: HOST_IPC_FAMILIES.ghosts,
+    bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).ghosts!,
+    readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+    captureReplyScope: channel => captureGhostsReplyScope(channel, () => generation),
+  });
+  const token = 'fixture-bearer';
+  const server = createHostServer({
+    token, instanceId: 'fixture-host', isOwnerReady: () => true, probe: () => ({}),
+    getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+    ipcRoute: {
+      ...route,
+      async handle(request: Parameters<typeof route.handle>[0]) {
+        const onCancel = () => cancelled.resolve();
+        if (request.channel === focus) request.signal?.addEventListener('abort', onCancel, { once: true });
+        try {
+          const result = await route.handle(request);
+          const pause = reply;
+          reply = undefined;
+          await pause?.();
+          return result;
+        } finally {
+          request.signal?.removeEventListener('abort', onCancel);
+          if (request.channel === focus) drained.resolve();
+        }
+      },
+    },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const proxy = createHostIpcProxy({
+    token, instanceId: 'fixture-host', baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    async fetch(input, init) {
+      const response = await fetch(input, init);
+      if (String(input).includes('/api/ipc/')) {
+        const { error } = await response.clone().json();
+        statuses.push({ status: response.status, code: error?.code });
+      }
+      return response;
+    },
+  });
+  return {
+    published, statuses, profileDir,
+    invoke(channel: string, args: unknown[] = [], signal = new AbortController().signal) {
+      return proxy.invoke(findHostIpcEntry(channel)!, args, { id: 'fixture-document', signal });
+    },
+    pauseDiscovery() {
+      const gate = latch(t);
+      discovery = gate.pause;
+      cancelled = Promise.withResolvers<void>();
+      drained = Promise.withResolvers<void>();
+      return { ...gate, cancelled: cancelled.promise, drained: drained.promise };
+    },
+    pauseReply() {
+      const gate = latch(t);
+      reply = gate.pause;
+      return gate;
+    },
+    hold(value: boolean) { held = value; generation++; },
+    switchOwner() { configureHostOwner({ userDataDir: profileDir, ownerId: 'different-fixture-owner' }); },
+    replaceDb() { setCurrentDbClient(client, ownerId); },
+  };
+}
+
+test('focus waits for deduplicated delivery and null allows a later return', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  await f.invoke(focus, ['task']);
+  assert.deepEqual(f.published, ['task']);
+  await f.invoke(focus, ['task']);
+  await f.invoke(focus, [null]);
+  assert.deepEqual(f.published, ['task']);
+  await f.invoke(focus, ['task']);
+  assert.deepEqual(f.published, ['task', 'task']);
+});
+
+test('closing the document during focus discovery cancels delivery and permits a fresh report', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.pauseDiscovery();
+  const controller = new AbortController();
+  const result = f.invoke(focus, ['task'], controller.signal).catch(() => undefined);
+  await gate.started;
+  controller.abort();
+  await gate.cancelled;
+  gate.release();
+  await gate.drained;
+  await result;
+  assert.deepEqual(f.published, []);
+  await f.invoke(focus, ['task']);
+  assert.deepEqual(f.published, ['task']);
+});
+
+for (const boundary of ['hold', 'db', 'owner'] as const) test('focus discovery drops a report across ' + boundary,
+  { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    const gate = f.pauseDiscovery();
+    const result = f.invoke(focus, ['task']).catch((error: { code: string }) => error);
+    await gate.started;
+    if (boundary === 'hold') { f.hold(true); f.hold(false); }
+    if (boundary === 'db') f.replaceDb();
+    if (boundary === 'owner') f.switchOwner();
+    gate.release();
+    await result;
+    assert.deepEqual(f.published, []);
+    if (boundary !== 'db') assert.deepEqual(f.statuses.at(-1), { status: 409, code: 'owner_scope_changed' });
+  });
+
+for (const channel of [prompts, models, focus]) test(channel + ' rechecks current owner immediately before HTTP write',
+  { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    const gate = f.pauseReply();
+    const result = assert.rejects(f.invoke(channel, channel === focus ? [null] : []), { code: 'OWNER_CHANGED' });
+    await gate.started;
+    f.switchOwner();
+    gate.release();
+    await result;
+    assert.deepEqual(f.statuses.at(-1), { status: 409, code: 'owner_scope_changed' });
+  });
+
+test('held prompt and model reads preserve the unreadable preference file', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const file = ownerScopedUserDataPath('plugin-ui-prompts.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"fixture":');
+  f.hold(true);
+  assert.deepEqual(await f.invoke(prompts), [{ id: 'helper', name: 'Helper', version: '1.2.3' }]);
+  const picker = await f.invoke(models) as Array<{ id: string }>;
+  assert.deepEqual(picker.map(model => model.id), ['owner-model']);
+  await assert.rejects(f.invoke(focus, ['task']), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"fixture":');
+  assert.deepEqual(f.published, []);
+});

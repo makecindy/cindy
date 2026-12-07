@@ -960,21 +960,24 @@ export function createGhostSessionFocusTracker(
 }
 
 export function createGhostPrimarySessionFocusTracker(
-  resolve: (sessionId: string) => Promise<string | null>,
+  resolve: (sessionId: string, isCurrent: () => boolean) => Promise<string | null>,
   notify: (
     sessionId: string,
-    claim: () => Promise<boolean>,
+    claim: (deliver?: () => boolean) => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
-  ) => void,
-): { note(sessionId: string | null): void } {
+    isCurrent: () => boolean,
+  ) => void | Promise<void>,
+): { note(sessionId: string | null, signal?: AbortSignal): Promise<void> } {
   let lastRawSessionId: string | null = null;
   let lastPrimarySessionId: string | null = null;
   let generation = 0;
+  let lastSignal: AbortSignal | undefined;
 
   return {
-    note(sessionId) {
-      if (sessionId === lastRawSessionId) return;
+    async note(sessionId, signal) {
+      if (signal?.aborted || (sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
       lastRawSessionId = sessionId;
+      lastSignal = signal;
       const currentGeneration = ++generation;
 
       if (sessionId === null) {
@@ -982,18 +985,19 @@ export function createGhostPrimarySessionFocusTracker(
         return;
       }
 
-      void resolve(sessionId)
+      const isCurrent = () => currentGeneration === generation && !signal?.aborted;
+      await resolve(sessionId, isCurrent)
         .then((primarySessionId) => {
-          if (currentGeneration !== generation) return;
+          if (!isCurrent()) return;
           if (primarySessionId === null) {
             lastRawSessionId = null;
             return;
           }
-          notify(primarySessionId, async () => {
-            if (currentGeneration !== generation) return false;
+          return notify(primarySessionId, async (deliver) => {
+            if (!isCurrent()) return false;
             let recheckedPrimarySessionId: string | null;
             try {
-              recheckedPrimarySessionId = await resolve(sessionId);
+              recheckedPrimarySessionId = await resolve(sessionId, isCurrent);
             } catch {
               if (currentGeneration === generation) lastRawSessionId = null;
               return false;
@@ -1002,15 +1006,16 @@ export function createGhostPrimarySessionFocusTracker(
               if (currentGeneration === generation) lastRawSessionId = null;
               return false;
             }
-            if (currentGeneration !== generation) return false;
+            if (!isCurrent()) return false;
             if (primarySessionId === lastPrimarySessionId) return false;
+            if (deliver && !deliver()) return false;
             lastPrimarySessionId = primarySessionId;
             return true;
           }, (resetPrimary = false) => {
-            if (currentGeneration !== generation) return;
+            if (!isCurrent()) return;
             lastRawSessionId = null;
             if (resetPrimary) lastPrimarySessionId = null;
-          });
+          }, isCurrent);
         })
         .catch(() => {
           if (currentGeneration === generation) {

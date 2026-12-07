@@ -80,7 +80,7 @@ import {
   type PluginTaskConfig,
 } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import {
-  pluginUiPromptDeclined,
+  readDeclinedPluginUiPrompts,
 } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.js';
 import {
   createGhostPrimarySessionFocusTracker,
@@ -150,8 +150,10 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
   function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp) {
     if (focus?.runtime === runtime && focus.current()) return focus.tracker;
     const assertRunEpoch = runtime.captureManagementMutation();
+    const database = getCurrentDbClientSnapshot();
     const current = (): boolean => {
-      if (focus?.current !== current) return false;
+      if (focus?.current !== current || getCurrentDbClientSnapshot() !== database
+        || !database || database.userId !== owner.dataOwnerId) return false;
       try {
         assertMutationStillValid(runtime, owner);
         assertRunEpoch();
@@ -161,41 +163,39 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       }
     };
     const tracker = createGhostPrimarySessionFocusTracker(
-      (sessionId) =>
-        resolveGhostPrimarySessionId(
+      (sessionId, isLatest) => current() && isLatest()
+        ? resolveGhostPrimarySessionId(
           sessionId,
-          getSessionRowSnapshot,
-          async (workerSessionId) =>
-            (await getTeamByWorkerSession(workerSessionId))?.leadSessionId ?? null,
-        ),
-      (sessionId, claim, releaseRaw) => {
-        void (async () => {
-          try {
-            if (!current()) return;
-            let publishSessionEvent;
-            try {
-              publishSessionEvent = await runtime.taskPlugins.getGhostSubscriptionGateway().preparePublish('session');
-            } catch {
-              if (current()) releaseRaw(true);
-              return;
-            }
-            if (!current()) return;
-            if (!publishSessionEvent) {
-              await claim();
-              return;
-            }
-            const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
-            if (!current()) return;
-            if (info.outcome !== 'eligible') {
-              if (info.outcome === 'retry') releaseRaw();
-              return;
-            }
-            if (!(await claim()) || !current()) return;
-            const payload = info.workdir !== undefined ? { sessionId, workdir: info.workdir } : { sessionId };
-            publishSessionEvent('did-session-switched', payload);
-          } catch {
-          }
-        })();
+          id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
+          async workerId => current() && isLatest() ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
+        )
+        : Promise.resolve(null),
+      async (sessionId, claim, releaseRaw, isLatest) => {
+        const mayDeliver = () => current() && isLatest();
+        if (!mayDeliver()) return;
+        let publish;
+        try {
+          publish = await runtime.taskPlugins.getGhostSubscriptionGateway().preparePublish('session');
+        } catch {
+          if (mayDeliver()) releaseRaw(true);
+          return;
+        }
+        if (!mayDeliver()) return;
+        if (!publish) {
+          await claim();
+          return;
+        }
+        const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
+        if (!mayDeliver()) return;
+        if (info.outcome !== 'eligible') {
+          if (info.outcome === 'retry') releaseRaw();
+          return;
+        }
+        await claim(() => {
+          if (!mayDeliver()) return false;
+          publish('did-session-switched', { sessionId, ...(info.workdir !== undefined && { workdir: info.workdir }) });
+          return true;
+        });
       },
     );
     focus = { runtime, current, tracker };
@@ -616,14 +616,15 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return result;
     },
 
-    noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp): void {
+    async noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp, signal: AbortSignal): Promise<void> {
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
       const normalized =
         typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
           ? sessionId.trim()
           : null;
-      ensureFocusTracker(runtime, owner).note(normalized);
+      signal.throwIfAborted();
+      await ensureFocusTracker(runtime, owner).note(normalized, signal);
     },
 
     getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {
@@ -663,7 +664,8 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
     listUiPrompts(locale?: SupportedLocale): GhostUiPromptSummary[] {
       const runtime = requireRuntime();
-      return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), pluginUiPromptDeclined);
+      const declined = readDeclinedPluginUiPrompts();
+      return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), (id, version) => declined[id] === version);
     },
 
     getWorkdirPrefs(workdir: string): { disabled: string[]; workdirKey: string } {

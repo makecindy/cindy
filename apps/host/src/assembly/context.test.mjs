@@ -11,10 +11,12 @@ test('building the assembly context reads no source; each port forwards when cal
   const runtime = { owner: null };
   const published = [];
   let writable = true;
+  let ghostService = null;
   const sources = {
     profileDir: '/profile',
     get runtime() { reads.push('runtime'); return runtime; },
     get eventHub() { reads.push('eventHub'); return { publish: event => published.push(event) }; },
+    get getGhostsIpcService() { reads.push('getGhostsIpcService'); return () => ghostService; },
     get assertWritable() {
       reads.push('assertWritable');
       return () => { if (!writable) throw new Error('held'); };
@@ -30,6 +32,9 @@ test('building the assembly context reads no source; each port forwards when cal
   assert.deepEqual(reads, [], 'construction touched no source');
   assert.equal(ctx.profileDir, '/profile');
 
+  assert.equal(ctx.getGhostsIpcService(), null);
+  ghostService = {};
+  assert.equal(ctx.getGhostsIpcService(), ghostService);
   assert.equal(ctx.ownerId(), null);
   runtime.owner = 'owner-b';
   assert.equal(ctx.ownerId(), 'owner-b', 'owner read at call time, not at construction');
