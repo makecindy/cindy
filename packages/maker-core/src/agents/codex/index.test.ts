@@ -1026,6 +1026,49 @@ describe('Codex official OAuth host isolation', () => {
     }
   });
 
+  it('leaves the local configuration generation unchanged when admission expires during retirement', async () => {
+    const agent = new CodexAgent(isolatedDeps());
+    const { promise: closing, resolve: signalClosing } = Promise.withResolvers<void>();
+    const { promise: resume, resolve: finishClose } = Promise.withResolvers<void>();
+    try {
+      await agent.startSession({ sessionId: 'hold-during-retire', model: 'gpt-5.4', workingDir: '/repo' });
+      const transport = createdTransports[0];
+      const close = transport.close.bind(transport);
+      vi.spyOn(transport, 'close').mockImplementationOnce(async (reason) => {
+        signalClosing();
+        await resume;
+        await close(reason);
+      });
+      const guard = await agent.beginLocalHostCredentialChange('provider snapshot changed', { allLocalHosts: true, forceRetire: true });
+      const configurationKey = 'local-mcp-refresh';
+      const before = agent['hostGenerations'].get(configurationKey);
+      const refusal = new Error('profile admission expired');
+      let held = false;
+      try {
+        const retirement = guard.retireActiveHost(() => { if (held) throw refusal; });
+        const outcome = retirement.catch(error => error);
+        await Promise.race([closing, retirement]);
+        held = true;
+        finishClose();
+        expect(await outcome).toBe(refusal);
+        expect(transport.closed).toBe(true);
+        expect(agent['hostGenerations'].get(configurationKey)).toBe(before);
+      } finally {
+        guard.release();
+      }
+      const next = await agent.beginLocalHostCredentialChange('next provider change', { allLocalHosts: true, forceRetire: true });
+      try {
+        await next.retireActiveHost();
+        expect(agent['hostGenerations'].get(configurationKey)).not.toBe(before);
+      } finally {
+        next.release();
+      }
+    } finally {
+      finishClose();
+      await agent.dispose();
+    }
+  });
+
   it.each([false, true])('supersedes an in-flight scoped creation at the configuration boundary (review=%s)', async (reviewMode) => {
     MockCodexTransport.userAgent = 'mock-codex/0.156.0';
     if (reviewMode) MockCodexTransport.onCreate = (transport) => transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral', mcp_servers: { node_repl: { command: 'synthetic-node-repl' } } } } });
@@ -1850,6 +1893,43 @@ describe('CodexAgent oneShot dispatch guard', () => {
     expect(subscribeThread).toHaveBeenCalledWith('thread-before-turn-guard', expect.any(Object));
     expect(release).toHaveBeenCalledOnce();
   });
+
+  // Review 4G-5c-2 P1-2: an awaited guard that answered true can be outdated by the time the
+  // app-server write goes out. The synchronous admission is checked by the host in the same step
+  // as each write (app-server/host.ts request, beforeDispatch), so the write is not sent.
+  for (const ends of ['after the first guard', 'after the guard before turn/start'] as const) {
+    it(`sends no further app-server write when the admission ends ${ends}`, async () => {
+      const agent = new CodexAgent(createDeps());
+      const writes: string[] = [];
+      // As AppServerHost.request: the caller's synchronous check runs right before the write.
+      const request = vi.fn(async (method: string, _params?: unknown, opts?: { beforeDispatch?: (process: object) => void }) => {
+        opts?.beforeDispatch?.({});
+        writes.push(method);
+        if (method === Method.ThreadStart) return { thread: { id: 'thread-admission' }, model: 'server-default-model' };
+        throw new Error(`unexpected request: ${method}`);
+      });
+      const release = vi.fn(async () => undefined);
+      const host = { ensureStarted: vi.fn(async () => undefined), request, subscribeThread: vi.fn(() => ({ release })) };
+      (agent as any).hosts.set('test-utility-host', host);
+      Object.defineProperty(agent, 'getUtilityHost', {
+        value: vi.fn(async () => ({ key: 'test-utility-host', host })),
+        configurable: true,
+      });
+      let admitted = true;
+      const beforeDispatch = vi.fn(async (route?: { model?: string }) => {
+        // The admission ends right after this guard has answered true.
+        if ((ends === 'after the first guard') === (route === undefined)) queueMicrotask(() => { admitted = false; });
+        return true;
+      });
+
+      await expect(agent.oneShot('name this task', { beforeDispatch, dispatchAdmitted: () => admitted }))
+        .rejects.toMatchObject({ name: 'OneShotError', reason: 'network' });
+
+      expect(admitted).toBe(false);
+      expect(writes).toEqual(ends === 'after the first guard' ? [] : [Method.ThreadStart]);
+      expect(release).toHaveBeenCalledTimes(ends === 'after the first guard' ? 0 : 1);
+    });
+  }
 });
 
 function deferred<T>() {

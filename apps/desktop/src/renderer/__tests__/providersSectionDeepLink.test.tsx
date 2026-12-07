@@ -423,7 +423,8 @@ describe('ProvidersSection — 深链定位', () => {
       cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false,
     }] });
     renderAt('?tab=providers');
-    await waitFor(() => expect(window.electronAPI.maker.scanLocalCli).toHaveBeenCalled());
+    await screen.findByRole('button', { name: 'settings.providers.addProvider' });
+    expect(window.electronAPI.maker.scanLocalCli).not.toHaveBeenCalled();
     expect(screen.queryByText('Deleted local account')).toBeNull();
   });
 
@@ -1335,7 +1336,7 @@ describe('ProvidersSection — 允许被远程调用与供应商组', () => {
       </MemoryRouter>
     );
     const view = render(page(0));
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'list' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'list', includeKeyChecks: true }));
     await waitFor(() => expect(window.electronAPI.deviceLink.getState).toHaveBeenCalled());
     // 等「允许远程控制」读完，只剩组设置没读到。
     await act(async () => {
@@ -1495,7 +1496,7 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     try {
       renderAt('?tab=providers&receivedShare=share-1');
       const detail = await screen.findByTestId('provider-share-received-detail');
-      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list' }));
+      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list', includeKeyChecks: true }));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       fireEvent.click(await within(detail).findByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
       expect(within(await screen.findByRole('dialog')).getByText('Grouped share task')).toBeTruthy();
@@ -1560,13 +1561,10 @@ it('routes a custom-name search through the existing wizard and resumes its draf
 
 // #8065 r4435752676: unit/jsdom, real parent state with child boundary stubs.
 // Prior deferred-refresh coverage kept drafts/selections but did not reopen a wizard.
-// Complete, reopen through either entry while refreshing, then settle the old refresh:
+// Complete, reopen through the add entry while refreshing, then settle the old refresh:
 // the completed instance must unmount and the new instance must survive.
-it.each(['add', 'suggestion'] as const)('mounts a fresh wizard from %s while the completed wizard refreshes', async entry => {
+it('mounts a fresh wizard from add while the completed wizard refreshes', async () => {
   providersState.providers.push(makeProvider('openai', { name: 'OpenAI' }));
-  vi.mocked(window.electronAPI.maker.scanLocalCli).mockResolvedValue({ detections: [{
-    cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false,
-  }] });
   renderAt('?tab=providers&wizard=1');
   const completedWizard = await screen.findByTestId('wizard-stub');
   let release!: () => void;
@@ -1574,12 +1572,10 @@ it.each(['add', 'suggestion'] as const)('mounts a fresh wizard from %s while the
   let completion!: Promise<void>;
   act(() => { completion = wizardPropsSpy.mock.lastCall![0].onDone(); });
   expect(screen.queryByTestId('wizard-stub')).toBeNull();
-  fireEvent.click(await screen.findByRole('button', {
-    name: entry === 'add' ? 'settings.providers.addProvider' : /settings.providers.detect.action/,
-  }));
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.addProvider' }));
   const reopenedWizard = screen.getByTestId('wizard-stub');
   expect(reopenedWizard).not.toBe(completedWizard);
-  expect(wizardSpy).toHaveBeenLastCalledWith(entry === 'add' ? undefined : { kind: 'builtin', providerId: 'openai' });
+  expect(wizardSpy).toHaveBeenLastCalledWith(undefined);
   await act(async () => { release(); await completion; });
   expect(screen.getByTestId('wizard-stub')).toBe(reopenedWizard);
 });

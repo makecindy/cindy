@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TabKindHostContext } from '../../../types';
-import type { TerminalExitEvent } from '@/../shared/terminal-bridge';
+import type { TerminalCreateResult, TerminalExitEvent } from '@/../shared/terminal-bridge';
 
 const fit = vi.fn();
 let onExitHandler: ((event: unknown) => void) | undefined;
+let onRecoverHandler: ((event: { id: string }) => void) | undefined;
 const resize = vi.fn(async () => undefined);
 const entry = {
   terminal: {
@@ -25,6 +26,7 @@ const entry = {
   fitAddon: { fit },
   lastSize: { cols: 80, rows: 24 },
   ptyAttached: true,
+  output: undefined as XtermEntry['output'],
 };
 
 vi.mock('react-i18next', () => ({
@@ -36,6 +38,7 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/components/ui/spinner', () => ({ Spinner: () => null }));
 vi.mock('../lib/xtermPool', () => ({
+  receiveXtermExit: () => true,
   getOrCreateXterm: () => entry,
   detachXterm: vi.fn(),
   getXtermExit: vi.fn(() => null),
@@ -43,10 +46,11 @@ vi.mock('../lib/xtermPool', () => ({
   onXtermExit: vi.fn(() => () => undefined),
   restartXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.restart(params.id),
   attachXterm: (params: Parameters<typeof window.electronAPI.terminal.create>[0]) => window.electronAPI.terminal.create(params),
+  recoverHostXterm: vi.fn(),
 }));
 
 import { TerminalTabBody } from '../TerminalTabBody';
-import { detachXterm, getXtermExit, onXtermExit } from '../lib/xtermPool';
+import { detachXterm, getXtermExit, onXtermExit, recoverHostXterm } from '../lib/xtermPool';
 import { markPtyDetached, xtermEntries, type XtermEntry } from '../lib/xtermEntries';
 
 class TestResizeObserver {
@@ -79,11 +83,14 @@ beforeEach(() => {
   vi.mocked(onXtermExit).mockReset();
   vi.mocked(onXtermExit).mockReturnValue(() => undefined);
   entry.ptyAttached = true;
+  entry.output = undefined;
   fit.mockClear();
   resize.mockClear();
   entry.terminal.open.mockClear();
   entry.terminal.onData.mockClear();
   onExitHandler = undefined;
+  onRecoverHandler = undefined;
+  vi.mocked(recoverHostXterm).mockReset();
   entry.terminal.cols = 80;
   entry.terminal.rows = 24;
   entry.lastSize = { cols: 80, rows: 24 };
@@ -105,6 +112,7 @@ beforeEach(() => {
         write: vi.fn(),
         onData: vi.fn(() => vi.fn()),
         onExit: vi.fn((handler: (event: unknown) => void) => { onExitHandler = handler; return vi.fn(); }),
+        onRecover: vi.fn((handler: (event: { id: string }) => void) => { onRecoverHandler = handler; return vi.fn(); }),
       },
     },
   });
@@ -119,6 +127,22 @@ afterEach(() => {
 
 
 describe('TerminalTabBody exit display', () => {
+  it('offers a non-destructive retry when the reconnect read fails', async () => {
+    const ctx = makeContext();
+    const exit = { code: 4, signal: null };
+    vi.mocked(recoverHostXterm).mockRejectedValueOnce(new Error('disconnected')).mockImplementationOnce(async () => {
+      vi.mocked(getXtermExit).mockReturnValue(exit);
+      return { generation: 'current', chunks: [], cursor: 0, hasMore: false, resetRequired: false, exit };
+    });
+    render(<TerminalTabBody state={{ created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'zsh' }} ctx={ctx} active />);
+    await act(async () => onRecoverHandler?.({ id: ctx.tabId }));
+    const retry = screen.getByRole('button', { name: 'commonUi.retry' });
+    await act(async () => fireEvent.click(retry));
+    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' })).toBeTruthy();
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
+    expect(ctx.patchState).toHaveBeenCalledWith({ exited: exit });
+  });
   it.each([
     [{ code: 1, signal: '0' }, 'rightSidebar.terminal.processExited', { code: 1 }],
     [{ code: null, signal: '9' }, 'rightSidebar.terminal.processKilled', { signal: '9' }],
@@ -190,6 +214,22 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(screen.getByText('rightSidebar.terminal.restart')).toBeTruthy();
     expect(window.electronAPI.terminal.create).toHaveBeenCalledOnce();
     expect(screen.queryByText('rightSidebar.terminal.spawnFailed')).toBeNull();
+  });
+
+  it('hides an old restart action during fresh-window Host attach and clears the persisted exit', async () => {
+    const response = Promise.withResolvers<TerminalCreateResult>();
+    const ctx = makeContext();
+    entry.ptyAttached = false;
+    vi.mocked(window.electronAPI.terminal.create).mockReturnValue(response.promise);
+    render(<TerminalTabBody state={{ created: true, exited: { code: null, signal: null }, title: '', shellId: 'zsh', shellDisplayName: 'zsh' }} ctx={ctx} active />);
+    expect(window.electronAPI.terminal.create).toHaveBeenCalledOnce();
+    expect(screen.queryByText('rightSidebar.terminal.restart')).toBeNull();
+    await act(async () => {
+      entry.output = { generation: 'live', cursor: 0 };
+      response.resolve({ generation: 'live', shellId: 'zsh', shellDisplayName: 'zsh', pid: 42 });
+    });
+    expect(ctx.patchState).toHaveBeenCalledExactlyOnceWith({ created: true, shellId: 'zsh', shellDisplayName: 'zsh', exited: null });
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
   });
 
   it('does not fit or resize the PTY while the sidebar is collapsed, then refits when visible', () => {

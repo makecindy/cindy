@@ -1,4 +1,5 @@
 import { ctx as page, mountPage, subscription } from '../../ui-page/harness';
+import { OpenAiAccountGroupSection, useOpenAiAccountGroup } from '../../../src/renderer/components/settings/OpenAiAccountGroupSection';
 import { ModelGroupsOverview } from '../../../src/renderer/components/settings/ModelGroupsOverview';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
@@ -272,6 +273,11 @@ function MixedElsewhere() {
   );
 }
 
+function StandaloneConnectionDetail() {
+  const group = useOpenAiAccountGroup('demo-key');
+  return <OpenAiAccountGroupSection providerId="demo-key" group={group} />;
+}
+
 void mountPage({
   host: (ctx) => (ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
@@ -279,6 +285,17 @@ void mountPage({
       onProvidersChanged: subscription('providersChanged'),
       requestProviderModelsAutoRefresh: async () => undefined,
     },
+    ...(ctx.data.standalone ? { providerGroup: {
+      command: async ({ action, includeKeyChecks }: { action: string; includeKeyChecks?: boolean }) => {
+        if (action === 'account-detail') return { accounts: [{ id: 'demo-key', name: 'Demo API Key', kind: 'apiKey', connected: true, included: true,
+          checks: ['codex', 'pi'].map(agent => ({ agent, blocked: true, result: { ok: false, code: 'QUOTA_EXCEEDED' } })) }] };
+        if (action === 'list' && includeKeyChecks) return { groups, keyChecks: [{ providerId: 'demo-key',
+          checks: ['codex', 'pi'].map(agent => ({ agent, hold: 'QUOTA_EXCEEDED' })) }] };
+        if (action === 'list') return groups;
+        throw new Error(`Unexpected group action: ${action}`);
+      },
+      onChanged: () => () => {},
+    } } : {}),
     subscriptionAccounts: {
       command: async ({ providerId }: { providerId: string }) => {
         calls.accountReads.push(providerId);
@@ -289,10 +306,10 @@ void mountPage({
         if (ctx.data.sourceStatus && providerId === 'openai') return {
           providerId, kind: 'openai', configured: true, strategy: 'weighted', accounts: [
             account('subscription', 'Demo Subscription', codexUsage(20, 25)),
-            account('imported-key', 'Demo API Key', null, { apiKey: { connectionId: 'demo-key',
+            ...(ctx.data.standalone ? [] : [account('imported-key', 'Demo API Key', null, { apiKey: { connectionId: 'demo-key',
               checks: ['codex', 'pi'].map(agent => ({ agent, blocked: true,
                 result: { ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' } })),
-            } }),
+            } })]),
           ],
         };
         if (ctx.data.quotaHistory) return null;
@@ -364,6 +381,9 @@ void mountPage({
         { ...dualRuntime, id: 'demo-key', name: 'Demo API Key', subscriptionAccountKeys: undefined }, local[1]!]);
       overviewFixture.remote[SHARES[0]!] = catalog([provider('openai', 'OpenAI', 'codex', GPT, { remoteInvocationEnabled: true })]);
     }
+    if (ctx.data.connectionDetail) return <ConfirmDialogProvider>
+      <main className="mx-auto w-full max-w-[920px] p-6"><StandaloneConnectionDetail /></main>
+    </ConfirmDialogProvider>;
     if (ctx.data.commandQuota) {
       overviewFixture.local = catalog(commandProviders);
       overviewFixture.engines = [];

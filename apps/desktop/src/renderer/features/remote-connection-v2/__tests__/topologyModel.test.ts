@@ -124,6 +124,25 @@ describe('buildTopology:状态五档', () => {
     expect(model.byId.get('pc')?.attention).toBe('unresponsive');
   });
 
+  it('将 Agent-Net 身份校验未通过的在线设备归入要处理，优先级高于无响应与正常连接', () => {
+    const model = buildTopology({
+      ...base,
+      devices: [
+        device({ deviceId: 'mac', busy: true }),
+        device({ deviceId: 'off', online: false }),
+      ],
+      links: [link('mac', 'relay', 30)],
+      unresponsive: ['mac'],
+      untrustedTransport: ['mac', 'off'],
+    });
+    const mac = model.byId.get('mac')!;
+    expect(mac.status).toBe('attention');
+    expect(mac.attention).toBe('identity-untrusted');
+    expect(pathLabel(mac, 'Cindy', (key) => key)).toBe('settings.remoteControl.v2.attention.identityUntrusted');
+    expect(model.byId.get('off')?.status).toBe('offline');
+    expect(model.byId.get('off')?.attention).toBeNull();
+  });
+
   // 2026-11-18 MagicLizi: the previous cases always needed an open control link for a path.
   // Unit regression via buildTopology: one online peer, a confirmed Agent-Net path, no business link.
   it('shows the Agent-Net path before opening a control link or refreshing the directory', () => {

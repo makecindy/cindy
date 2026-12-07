@@ -11,16 +11,17 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { toast } = vi.hoisted(() => ({
+const { toast, translateMock } = vi.hoisted(() => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
   },
+  translateMock: vi.fn((key: string, _options?: Record<string, unknown>) => key),
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: translateMock }),
 }));
 
 vi.mock('@/lib/toast', () => ({ toast }));
@@ -981,5 +982,59 @@ describe('StorageManagementCard database cleanup', () => {
       screen.getByRole('button', { name: 'settings.about.storage.cancelButton' }),
     );
     await waitFor(() => expect(document.body.dataset.appInteractionLocked).toBeUndefined());
+  });
+
+  it('renders proportional composition segments, inline cache sizes, and hides auto-archive reset at defaults', async () => {
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.measure).mockResolvedValue({
+      databaseBytes: 4 * 1024 ** 3,
+    });
+    vi.mocked(window.electronAPI.cindyMediaStorage.stats).mockResolvedValue({
+      success: true,
+      blobs: { totalCount: 3, totalBytes: 2 * 1024 ** 3, cacheCount: 1, cacheBytes: 512 * 1024 ** 2 },
+      legacy: { bytes: 0, fileCount: 0 },
+      fixedCaches: {
+        legacyImages: { bytes: 120 * 1024 ** 2, fileCount: 4 },
+        chatAttachments: { bytes: 40 * 1024 ** 2, fileCount: 2 },
+      },
+      remoteMedia: { bytes: 150 * 1024 ** 2, fileCount: 5 },
+      deadDirs: [],
+    });
+    render(<StorageManagementCard />);
+
+    const bar = await screen.findByRole('progressbar');
+    await waitFor(() => {
+      expect(bar.querySelectorAll('span').length).toBe(4);
+    });
+    expect(bar.getAttribute('aria-label')).toBe('settings.about.storage.overviewTitle');
+    expect(bar.getAttribute('aria-valuetext')).toContain('6.16 GB');
+    expect(bar.getAttribute('aria-valuetext')).toContain('4.00 GB');
+    expect(screen.getAllByText('120.0 MB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('40.0 MB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('150.0 MB')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.locationsSectionTitle')).toBeTruthy();
+    // Auto-archive defaults (enabled: false, days: 7) omit the reset button.
+    expect(screen.queryByRole('button', { name: 'taskManagement.reset' })).toBeNull();
+  });
+
+  it('displays unclamped threshold percentage when database exceeds warning threshold while clamping progressbar', async () => {
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.getSettings).mockResolvedValue({
+      thresholdGiB: 2,
+      disabled: false,
+      isCustomized: true,
+      defaultThresholdGiB: 10,
+    });
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.measure).mockResolvedValue({
+      databaseBytes: 4 * 1024 ** 3,
+    });
+    render(<StorageManagementCard />);
+
+    const bar = await screen.findByRole('progressbar');
+    await waitFor(() => {
+      expect(bar.getAttribute('aria-valuenow')).toBe('100');
+      expect(translateMock).toHaveBeenCalledWith('settings.about.storage.databaseThresholdStatus', {
+        percent: 200,
+        threshold: 2,
+      });
+    });
   });
 });

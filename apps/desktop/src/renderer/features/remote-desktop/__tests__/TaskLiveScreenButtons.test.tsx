@@ -163,6 +163,7 @@ it.each(['legacy-root', 'root-current-layout', 'different-detail-source', 'diffe
     if (scenario === 'legacy-root') {
       expect(install).toHaveBeenCalledExactlyOnceWith('cindy-simulator', {
         expectedReleaseId: release.releaseId,
+        installSource: 'live_screen_guide',
         expectedManifest: release.manifest,
         expectedInstalledApproval: 'approved:r',
         allowSourceReplacement: false,
@@ -325,6 +326,7 @@ it('asks above the composer and sets the plugin up right here when this computer
   await settle();
   expect(install).toHaveBeenCalledExactlyOnceWith('cindy-simulator', {
     expectedReleaseId: 'release-cindy-simulator',
+    installSource: 'live_screen_guide',
     expectedManifest: { id: 'cindy-simulator', taskView: { html: 'task.html', remote: true } },
     allowSourceReplacement: false,
   });

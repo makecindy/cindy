@@ -306,6 +306,39 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  // #16278 / #10688: when a desktop/host deletes a blank teammate and broadcasts
+  // { status: 'deleted', source: 'bot' }, the blank session leaves the mirror
+  // immediately and never reappears on a fresh reload after sign-out/sign-in,
+  // whereas an interacted teammate archived as source='desktop' remains readable
+  // when archived history is loaded.
+  it('hides soft-deleted blank companion sessions across live patch and fresh reload while retaining archived history', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Windows', [
+      session('blank-bot', { source: 'bot', status: 'active' }),
+      session('used-bot', { source: 'bot', status: 'active' }),
+      session('ordinary', { source: 'desktop', status: 'active' }),
+    ]);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['ordinary']);
+
+    // Live patch emitted by desktop/host deletion (keepTaskHistory=true).
+    remoteSessionStore.applySessionPatch('dev-1', 'blank-bot', { status: 'deleted', source: 'bot' });
+    remoteSessionStore.applySessionPatch('dev-1', 'used-bot', { status: 'archived', source: 'desktop' });
+    expect(remoteSessionStore.getSessions().some(row => row.id === 'blank-bot')).toBe(false);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['ordinary']);
+
+    // Simulate logout + re-login: store clears and reloads from host snapshot
+    // (deleted blank session is absent; archived interacted history is retained).
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Windows', [
+      session('ordinary', { source: 'desktop', status: 'active' }),
+      session('used-bot', { source: 'desktop', status: 'archived' }),
+    ]);
+    expect(remoteSessionStore.getHomeSessions().map(row => ({ id: row.id, status: row.status, source: row.source }))).toEqual([
+      { id: 'ordinary', status: 'active', source: 'desktop' },
+      { id: 'used-bot', status: 'archived', source: 'desktop' },
+    ]);
+    expect(remoteSessionStore.getSessions().some(row => row.id === 'blank-bot')).toBe(false);
+  });
+
   it.each(['superseded', 'resolved', 'session_closed'])('releases an edited async question on %s', (reason) => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const item: PendingInteraction = { request: { kind: 'ask_user_question', requestId: 'q1', delivery: 'async', questions: [{ question: 'Q?' }] } };

@@ -91,6 +91,7 @@ import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage }
 import { readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import type { HostAuxiliaryModels } from './auxiliary-models.js';
 import { createHostAutoReview } from './auto-review.js';
 import { createClaudeAutoPermissionFallbackCoordinator, setClaudeAutoClassifierUnavailableListener } from '../../../desktop/src/main/maker-host/claude-auto-permission-fallback.js';
 import { registerAgentProcess, registerCodexProcessRole } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
@@ -171,6 +172,8 @@ export interface HostAgentGraphOptions {
   sharedGlobalSkills?: Pick<HostSharedGlobalSkills, 'ensureSharedGlobalSkills' | 'beforeClaudeLaunch'> | null;
   /** Expands a Smart Routing auxiliary ref (`route:<id>`) into local catalog pins. */
   expandRouteRef?: (routeId: string) => string[];
+  /** The Host process's auxiliary-model settings and health (auxiliary-models.ts). */
+  auxiliary?: HostAuxiliaryModels;
   /** Resolves a Smart Routing Claude subagent route (`route:<id>`) into local CC candidate pairs. */
   subagentRouteMembers?: (routeId: string) => readonly { providerId: string; model: string }[];
   /** CDN base used by Host Pi kernel management; kept separate from the model gateway. */
@@ -721,6 +724,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     reportGatewayKeyRejected: options.reportGatewayKeyRejected, providerConfig: config,
     bridge: () => options.codexRuntime?.subscriptions.bridge ?? null,
     expandRouteRef: options.expandRouteRef,
+    ...(options.auxiliary ? { auxiliary: options.auxiliary } : {}),
     logger: LOGGER,
   });
   const piAuth = bindAuthOwner(createPiAuthAdapter({
@@ -732,7 +736,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     isOpenAiSubscriptionProviderId: id => config.codexAccounts.isOpenAiSubscriptionProviderId(id),
     desktopCodexAuthAdapter: codexAuth,
     hasGrokOAuthLogin: config.grok.hasGrokOAuthLogin,
-    listCustomProvidersWithSecureHeaders: config.list,
+    // A plain read: only a provider call a hold stopped asks the list for a pure projection.
+    listCustomProvidersWithSecureHeaders: () => config.list(),
     readCustomProviderKey: config.readKey,
     readCachedGenericOAuthAccessToken: config.oauth.readCachedGenericOAuthAccessToken,
     readClaudeApiKey: () => options.gateway?.credential ?? null,
@@ -1314,6 +1319,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   };
   return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
+    codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,

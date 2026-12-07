@@ -322,7 +322,10 @@ export default function SettingsScreen() {
         </View>
 
         {/* 常用:通知、外观、语音各有二级页;语言是单行选择器,放在组末直接改,说明紧接在下方。 */}
-        <SettingsGroup footer={t('settings.language.hint')} testID="settings.general">
+        <SettingsGroup
+          footer={`${t('settings.voice.entryHint')}\n${t('settings.language.hint')}`}
+          testID="settings.general"
+        >
           {notificationsAvailable ? (
             <ActionInfoRow
               accessibilityLabel={t('settings.notifications.sectionTitle')}
@@ -425,7 +428,7 @@ export default function SettingsScreen() {
         </SettingsGroup>
 
         {/* 分享与兑换:共享任务、供应商分享各有管理页;礼品卡与外部链接共用根级兑换面板,这里只负责打开。 */}
-        <SettingsGroup testID="settings.sharing" title={t('settings.sharing.title')}>
+        <SettingsGroup footer={t('giftCard.settingsFooter')} testID="settings.sharing" title={t('settings.sharing.title')}>
           <ActionInfoRow
             accessibilityLabel={t('sharedTask.manageSharing')}
             label={t('sharedTask.title')}

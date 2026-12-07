@@ -17,7 +17,10 @@ export function sharedSubscription(share: ProviderShareReceived, raw: unknown, n
       window => window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
     );
     const geminiWeek = isAntigravity
-      ? liveWeeks.find(window => /\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? ''))
+      ? liveWeeks.find(window =>
+          /\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? '')
+          || Boolean(window.models?.some((id) => /\bgemini\b/i.test(id))),
+        )
       : undefined;
     const week = geminiWeek ?? liveWeeks[0];
     if (!week) return [];
@@ -36,6 +39,7 @@ export function sharedSubscription(share: ProviderShareReceived, raw: unknown, n
     windows: account.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
       kind: window.kind, label: window.label,
       ...(isAntigravity && window.label ? { displayLabel: window.label } : {}),
+      ...(window.models !== undefined ? { models: window.models } : {}),
       usedPercent: 100 - window.remainingPercent,
       resetsAtMs: window.resetsAt, windowMinutes: window.windowMinutes && window.windowMinutes > 0
         ? window.windowMinutes : window.kind === 'session' ? 300 : 10_080,

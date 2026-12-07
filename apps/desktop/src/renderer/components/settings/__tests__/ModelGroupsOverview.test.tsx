@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
 import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { __testing as localGroups } from '@/features/provider-group/useLocalProviderGroups';
+import type { LocalProviderKeyChecks } from '../../../../shared/providerGroup';
 import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
@@ -374,6 +376,51 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(invoke.mock.calls.map(([deviceId, , args]) => [deviceId, (args as [{ providerId: string }])[0].providerId]).sort())
       .toEqual([['cindy-mini', AGY], ['studio', AGY]]);
   });
+});
+
+// Unit via the real settings page. No pool knows this key. A generic unavailable
+// trace (including a 429) alone must never dim it, even in a Codex-only row.
+it('updates a standalone key in the map and route editor from all of its credential scopes', async () => {
+  const previous = config;
+  const candidate = { ...SOL, providerId: 'standalone' };
+  config = { routes: [{ ...config.routes[0]!, candidates: [candidate] }] };
+  localGroups.reset();
+  const token = beginProvidersRefresh();
+  commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
+    providers: [{ id: candidate.providerId, name: 'Fixture key', connected: true, models: {} } as ProviderView] });
+  const codex = { agent: 'codex', hold: 'QUOTA_EXCEEDED' } as const;
+  const pi = { agent: 'pi', hold: 'QUOTA_EXCEEDED' } as const;
+  let keyChecks: LocalProviderKeyChecks[] = [{ providerId: candidate.providerId, checks: [codex, pi] }];
+  let notify!: () => void;
+  const poolRead = vi.fn();
+  Object.assign(window, { electronAPI: {
+    providerGroup: { command: async () => ({ groups: {}, keyChecks }), onChanged: (fn: () => void) => { notify = fn; return () => {}; } },
+    subscriptionAccounts: { command: poolRead },
+    modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [{ ...candidate, why: 'unavailable', state: 'skipped' }] }) },
+  } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+  try {
+    await screen.findByRole('button', { name: /billingRecovery/ });
+    expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+    expect(row.textContent).toContain('modelGroups.settings.billingRecovery');
+    expect(row.className).toContain('opacity-60');
+    for (const checks of [[codex, { agent: 'pi' } as const], []]) {
+      keyChecks = checks.length ? [{ providerId: candidate.providerId, checks }] : [];
+      await act(async () => notify());
+      expect(row.textContent).not.toContain('modelGroups.settings.billingRecovery');
+      expect(row.className).not.toContain('opacity-60');
+    }
+    expect(poolRead).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    localGroups.reset();
+    config = previous;
+    act(() => invalidateProvidersSnapshot());
+  }
 });
 
 // Tier: unit, #15304. A key's 429 can appear as unavailable, and the deadline of a

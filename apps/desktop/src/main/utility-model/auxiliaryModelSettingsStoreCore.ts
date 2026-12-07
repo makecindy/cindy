@@ -46,6 +46,11 @@ export interface AuxiliaryModelSettingsStorePorts {
   hasLegacyOwnerNamespaceClaim(ownerId: string): boolean;
   /** Keep an unreadable settings file instead of deleting it (the Node Host; Desktop leaves it unset). */
   preserveUnreadableFile?: boolean;
+  /**
+   * Write guard checked before the directory is created, before each lock attempt and in the same
+   * synchronous step as the commit (the Node Host: its profile hold). Desktop leaves it unset.
+   */
+  assertWritable?(): void;
 }
 
 /** One instance per launcher; the former module state lives in it. */
@@ -421,6 +426,7 @@ const store = createOverrideSettingsFile<AuxiliaryModelSettings>({
   scopeKey: activeOwnerScopeKey,
   maxBytes: 4 * 1024,
   ...(ports.preserveUnreadableFile ? { preserveUnreadableFile: true } : {}),
+  ...(ports.assertWritable ? { assertWritable: () => ports.assertWritable!() } : {}),
   mergeOverrides: ({ patch, next, defaults, overrides }) => {
     const nextOverrides = { ...overrides };
     for (const key of Object.keys(patch) as Array<keyof AuxiliaryModelSettings>) {

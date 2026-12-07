@@ -244,7 +244,10 @@ import { UnreadFailedScheduleBanner } from '@/components/chat/UnreadFailedSchedu
 import { TaskLiveScreenNotices } from '@/features/remote-desktop/TaskLiveScreenButtons';
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
-import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
+import {
+  formatScheduleReadSyncError,
+  markScheduleRunsReadAndSync,
+} from '../scheduler/lib/scheduleRunReadSync';
 import { countWorkingBashTasks, useBackgroundBashTasks, type RunningBashTask } from '@/hooks/useBackgroundBashTasks';
 import { BackgroundCommandsPopover } from './BackgroundCommandsPopover';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
@@ -481,7 +484,7 @@ import {
   getDroppedFileItems,
   type DroppedFileItems,
 } from '@/lib/fileDrop';
-import { getCollaborationStartErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure, workerAgentDeviceErrorMessage } from './collaborationErrors';
+import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { consumePendingRemoteCollab, enableRemoteCollabForSession } from './remoteCollabHandoff';
@@ -1614,7 +1617,7 @@ function CCAgentSessionContent({
   // 远程会话连接健康(本机断链重连中 / 被控端离线)→ 顶部 banner 提示 + 手动重新同步。
   const remoteConn = useRemoteSessionConnection(remoteDeviceId);
   const remoteLinkIssue = useDeviceLinkConnectionIssue(!!remoteDeviceId, remoteDeviceId);
-  const remoteSessionUnavailable = remoteConn === 'reconnecting' || remoteConn === 'host-offline';
+  const remoteSessionUnavailable = remoteConn === 'reconnecting' || remoteConn === 'host-offline' || remoteConn === 'identity-untrusted';
   const remoteWritesBlocked = awaitingCreation || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
   const showRemoteWriteBlockedToast = useCallback(() => {
     toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -2243,6 +2246,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
     disposedErrorPersistId,
@@ -3200,11 +3204,11 @@ function CCAgentSessionContent({
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
     if (!currentUnreadFailedRunId) return true;
-    const { failed, firstError } = await markScheduleRunsReadAndSync([currentUnreadFailedRunId], remoteDeviceId ?? undefined);
+    const { failed, firstError, refreshResult } = await markScheduleRunsReadAndSync([currentUnreadFailedRunId], remoteDeviceId ?? undefined);
     if (failed.length === 0 && firstError === undefined) return true;
     toast.error(
       t('ccAgent.layout.markAllReadFailed', {
-        error: firstError ?? failed[0],
+        error: formatScheduleReadSyncError(t, { failed, firstError, refreshResult }),
       }),
     );
     return false;
@@ -3791,6 +3795,7 @@ function CCAgentSessionContent({
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
     remoteConn === 'reconnecting' ||
+    remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
     remoteConn === 'degraded' ||
     remoteLinkIssue?.kind === 'unstable';
@@ -4433,12 +4438,7 @@ function CCAgentSessionContent({
         log.error('enableOrca failed', err);
         if (remoteProject && remoteWorkerProjectFailure(err, form)) throw err;
         if (remoteProject) setCreateWorkerOpen(false);
-        toast.error(
-          (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
-            || getCollaborationStartErrorMessage(err, t, {
-              remoteDevice: Boolean(remoteDeviceId),
-            }),
-        );
+        toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)));
       } finally {
         setEnableBusy(false);
       }
@@ -7413,7 +7413,6 @@ function CCAgentSessionContent({
       agentKind={session?.agentKind}
       remoteHostId={session?.remoteHostId ?? null}
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
-      viewVisible={viewVisible}
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
@@ -7715,14 +7714,17 @@ function CCAgentSessionContent({
             status={
               remoteLinkIssue?.kind === 'unstable'
                 ? 'reconnecting'
-                : remoteConn === 'host-offline'
-                  ? 'host-offline'
-                  : remoteConn === 'degraded'
-                    ? 'degraded'
-                    : 'reconnecting'
+                : remoteConn === 'identity-untrusted'
+                  ? 'identity-untrusted'
+                  : remoteConn === 'host-offline'
+                    ? 'host-offline'
+                    : remoteConn === 'degraded'
+                      ? 'degraded'
+                      : 'reconnecting'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}
+            onOpenSettings={() => navigate('/settings?tab=remote-control')}
           />
         ) : null}
 
@@ -7890,6 +7892,7 @@ function CCAgentSessionContent({
                 deviceId={rightSidebarDeviceLinkDeviceId}
                 online={rightSidebarDeviceLinkDeviceId === null || remoteConn === 'connected'}
                 sessionId={sessionId}
+                recheckKey={worktreeRestoreRecheckKey}
                 style={{ width: inputWidth }}
               />
             )}

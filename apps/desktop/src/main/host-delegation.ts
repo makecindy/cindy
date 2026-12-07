@@ -748,6 +748,8 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
+  readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
@@ -810,6 +812,10 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
       } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
+      } else if (payload?.type === 'terminal_data') {
+        input.onTerminalData?.({ id: payload.id, chunk: payload.chunk, generation: payload.generation, sequence: payload.sequence }, payload.ownerStamp);
+      } else if (payload?.type === 'terminal_exit') {
+        input.onTerminalExit?.({ id: payload.id, exit: payload.exit, generation: payload.generation }, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {

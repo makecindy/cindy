@@ -18,6 +18,8 @@ export default {
     narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
     menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
+    'running-here': { about: 'Moving a running task to another project on the same computer: wait for this turn or stop it now', data: { view: 'running-here' } },
+    'narrow-running-here': { about: 'The same question at 320px', data: { view: 'running-here' }, viewport: { width: 320, height: 720 } },
     picked: { about: 'Dialog opened from the Move menu for a computer that cannot take the task: it stays chosen with its reason', data: { picked: 'old' } },
   },
   async ready(page) {
@@ -28,6 +30,10 @@ export default {
       await move.hover();
       await move.press('ArrowRight');
       await page.getByRole('menuitem', { name: /Studio/ }).waitFor();
+      return;
+    }
+    if (view === 'running-here') {
+      await page.getByRole('alertdialog').or(page.getByRole('dialog')).first().waitFor();
       return;
     }
     if (view === 'picked') {
@@ -47,6 +53,14 @@ export default {
       // Not this computer (the task is here) and never a phone.
       assert.equal(await (await item('MacBook Pro')).count(), 0);
       assert.equal(await (await item('iPhone')).count(), 0);
+      return;
+    }
+    if (ui.data.view === 'running-here') {
+      const dialog = page.getByRole('alertdialog').or(page.getByRole('dialog')).first();
+      await dialog.getByText(await ui.t('taskMove.dialog.running'), { exact: true }).waitFor();
+      await dialog.getByText(await ui.t('taskMove.running.description', { name: 'website' }), { exact: true }).waitFor();
+      for (const label of [await ui.t('taskMove.running.wait'), await ui.t('taskMove.dialog.whenRunning.stop')])
+        assert.equal(await dialog.getByRole('button', { name: label, exact: true }).count(), 1, label);
       return;
     }
     if (ui.data.picked) {

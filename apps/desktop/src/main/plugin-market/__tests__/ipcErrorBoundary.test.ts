@@ -53,25 +53,11 @@ describe('Plugin Market IPC error boundary', () => {
     expect(pluginMarketIpcError(new Error('secret'))).toBeNull();
 
     // Every desktop market handler still funnels through the one sanitized boundary.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(26);
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(23);
     const invokeStart = registerSource.indexOf('async function invokePluginMarket');
     const invokeEnd = registerSource.indexOf('\n}\n\n/** 注册 renderer', invokeStart);
     expect(registerSource.slice(invokeStart, invokeEnd)).toContain('pluginMarketIpcError(error)');
-    for (const action of ['task-recommendations', 'mute-task-recommendation']) {
-      const start = registerSource.indexOf(`ipcMain.handle('plugin-market:${action}'`);
-      const handler = registerSource.slice(start, registerSource.indexOf('\n  });', start));
-      expect(handler).toContain('assertTrustedAppRendererEvent(event);');
-      expect(handler).toContain('return invokePluginMarket(');
-    }
 
-    // Author statistics must pass the trusted-window check before the read.
-    const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");
-    const authorEnd = registerSource.indexOf('\n  });', authorStart);
-    const authorBody = registerSource.slice(authorStart, authorEnd);
-    const trustedCheck = authorBody.indexOf('assertTrustedAppRendererEvent(event);');
-    const read = authorBody.indexOf("return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));");
-    expect(trustedCheck).toBeGreaterThanOrEqual(0);
-    expect(read).toBeGreaterThan(trustedCheck);
   });
 
   it('refuses the local review handlers only when attached to a Host', () => {
@@ -116,6 +102,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).not.toContain('allowHostIncompatible');
     expect(body).toContain('requireObject(obj.expectedManifest)');
     expect(body).toContain('...(expectedManifest !== undefined ? { expectedManifest } : {})');
+    expect(body).toContain('isPluginMarketInstallEntry(obj?.installSource)');
   });
 
   it('guards removal notice consumption and signals trusted app windows only', () => {

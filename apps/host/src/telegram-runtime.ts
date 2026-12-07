@@ -260,6 +260,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     readRemoteProviderViews: unsupportedRemote,
     readRemotePluginEngines: unsupportedRemote,
     readRemoteProviderRoute: unsupportedRemote,
+    resolveDeviceName: () => null,
     readGatewayKey: () => ports.readGatewayKey(),
     interruptedTurnsResume: () => readInterruptedTurnAutoResumeSettingsFrom(ports.profileDir).enabled,
     pendingHandoff: ports.pendingHandoff,

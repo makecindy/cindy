@@ -62,6 +62,7 @@ import {
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
@@ -309,7 +310,7 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
+import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -873,6 +874,18 @@ type OpenLinkInFlightEntry = {
 const openLinkInFlight = new Map<string, OpenLinkInFlightEntry>();
 /** 对端已对本机撤权：自动 recover/probe 不得再 openLink；用户显式重试可清掉。 */
 const revokedByRemote = new Set<string>();
+let peerAccessRevision = 0;
+
+/** Cache partitions for model location discovery also change when an explicit reopen succeeds. */
+export function getPeerAccessRevision(deviceId?: string): string {
+  if (deviceId === undefined) return String(peerAccessRevision);
+  return `${getRemoteLinkCloseEpoch(deviceId)}:${revokedByRemote.has(deviceId)}`;
+}
+
+/** The peer has withdrawn this computer's outbound access. Independent of inbound control. */
+export function isAccessRevokedByPeer(deviceId: string): boolean {
+  return revokedByRemote.has(deviceId);
+}
 const orcaCatalogAuthority = createOrcaCatalogAuthority({
   readClient: () => client,
   targetAllowed: deviceId => deviceId !== client?.getSelfDeviceId() && isPeerControlAvailable(deviceId) &&
@@ -940,6 +953,7 @@ const CONTROLLER_CAPABILITIES = [
   // 供应商分享：受邀者连分享者电脑时声明，分享者只接受声明了它的控制端。
   PROVIDER_SHARE_RELAY_CAPABILITY,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   GITHUB_PLUGIN_ORIGIN_CAPABILITY,
 ] as const;
 
@@ -2395,6 +2409,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   startBusyReporting();
 
   client.onPeerStreamAccepted((peer, streamId) => {
+    clearPeerUntrustedTransport(peer);
     primaryPeerRestartObserver.onPeerStreamAccepted(peer);
     // A fresh authorized provider-share handshake supersedes this route's old
     // offline verdict. Do not close the breaker: only its bounded live caps
@@ -2423,6 +2438,26 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     sharedHostStreams.set(peer, { streamId, epoch: ++sharedHostSourceEpoch });
   });
 
+  client.onTransportAttestationRejected((event) => {
+    const detail = lastAgentNetAttestationRejection(event.deviceId);
+    const logKey = `${event.deviceId}\u0000${event.kind}`;
+    const now = Date.now();
+    const lastLogged = untrustedTransportLogAt.get(logKey) ?? 0;
+    if (now - lastLogged >= 30_000) {
+      untrustedTransportLogAt.set(logKey, now);
+      log.warn(
+        `device-link peer transport attestation rejected peer=${shortDeviceRef(event.deviceId)}`
+        + ` kind=${event.kind} request=${event.requestId.slice(0, 8)}`
+        + ` reason=${detail?.reason ?? 'unknown'} hasCert=${detail?.hasCert ?? false}`
+        + ` offOnly=${detail?.offOnly ?? false} hasProof=${event.hasProof}`
+        + ` proofEnabled=${event.proofEnabled === null ? 'none' : String(event.proofEnabled)}`,
+      );
+    }
+    if (!isScopedPeer(event.deviceId) && !agentNetSupportsPeer(event.deviceId)) {
+      markPeerUntrustedTransport(event.deviceId);
+    }
+  });
+
   // 控制端:被控端转发回来的 push 帧 → re-broadcast 给 renderer 远程视图,
   // 带上来源 deviceId(src),renderer 据此把事件路由到对应远程设备的 store
   const handleInboundControlFrame = (env: Envelope): void => {
@@ -2439,13 +2474,16 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
-      if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
+      if (reason !== 'transport-timeout') {
+        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        invalidateProviderMetadataContinuity(env.src);
+      }
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
+        if (!revokedByRemote.has(env.src)) peerAccessRevision++;
         revokedByRemote.add(env.src);
         linkedShareUpgrade?.cancelPeer(env.src);
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
@@ -2949,10 +2987,12 @@ function teardownActiveLink(): void {
   stopAgentNetSharing();
   // 熔断状态是账号 / 链路作用域的:登出或失去持有权后全部翻篇,不串到下一段链路。
   responsivenessTracker?.resetAll();
+  clearAllUntrustedTransportDevices();
   subscriptionReplayScheduler.teardown();
   presenceAvailableByDevice.clear();
   presenceRemoteDesktopByDevice.clear();
   presenceControlDisabledByDevice.clear();
+  if (revokedByRemote.size) peerAccessRevision++;
   revokedByRemote.clear();
   sharedHostStreams.clear();
   // 词典同步驱动是进程级的,**不随单次链路起停**:多实例仲裁的 demote → acquire
@@ -3097,9 +3137,71 @@ export async function waitForSharedTaskRelay(): Promise<void> {
   await connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS).catch(() => undefined);
 }
 
+const untrustedTransportDevices = new Set<string>();
+const untrustedTransportLogAt = new Map<string, number>();
+
+function markPeerUntrustedTransport(deviceId: string): void {
+  if (untrustedTransportDevices.has(deviceId)) return;
+  untrustedTransportDevices.add(deviceId);
+  broadcast(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, { deviceId, untrusted: true });
+}
+
+export function clearPeerUntrustedTransport(deviceId: string): void {
+  if (!untrustedTransportDevices.delete(deviceId)) return;
+  untrustedTransportLogAt.delete(`${deviceId}\u0000link-open`);
+  untrustedTransportLogAt.delete(`${deviceId}\u0000link-accept`);
+  broadcast(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, { deviceId, untrusted: false });
+}
+
+function clearAllUntrustedTransportDevices(): void {
+  untrustedTransportLogAt.clear();
+  if (untrustedTransportDevices.size === 0) return;
+  const cleared = [...untrustedTransportDevices];
+  untrustedTransportDevices.clear();
+  for (const deviceId of cleared) {
+    broadcast(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, { deviceId, untrusted: false });
+  }
+}
+
+function reconcileUntrustedTransportDevices(): void {
+  if (untrustedTransportDevices.size === 0) return;
+  if (!isAgentNetActive()) {
+    clearAllUntrustedTransportDevices();
+    return;
+  }
+  for (const deviceId of [...untrustedTransportDevices]) {
+    if (agentNetSupportsPeer(deviceId) || !agentNetKnowsPeer(deviceId)) {
+      clearPeerUntrustedTransport(deviceId);
+    }
+  }
+}
+
+onAgentNetPathChange(reconcileUntrustedTransportDevices);
+onAgentNetRelayChange(reconcileUntrustedTransportDevices);
+onAgentNetDirectoryChange(reconcileUntrustedTransportDevices);
+onAgentNetAttestationAccepted(clearPeerUntrustedTransport);
+onAgentNetColdStartAttestationFailed((peer, detail) => {
+  log.warn(
+    `device-link cold-start unattested legacy link closed peer=${shortDeviceRef(peer)}`
+    + ` reason=${detail?.reason ?? 'unknown'} hasCert=${detail?.hasCert ?? false}`
+    + ` offOnly=${detail?.offOnly ?? false}`,
+  );
+  const legacy = compatibilityConnection?.();
+  legacy?.closeLink(peer, 'transport-timeout', 'inbound');
+  legacy?.closeLink(peer, 'transport-timeout', 'outbound');
+  if (!isScopedPeer(peer)) {
+    markPeerUntrustedTransport(peer);
+  }
+});
+
 /** 当前被熔断判定为「无响应」的目标设备(控制端本地判定,供 getState / UI 镜像)。 */
 export function getUnresponsiveDeviceIds(): string[] {
   return responsivenessTracker?.getUnresponsiveDeviceIds() ?? [];
+}
+
+/** 当前因 Agent-Net 传输模式签名校验未通过而被本机拒链的目标设备（供 getState / UI 镜像）。 */
+export function getUntrustedTransportDeviceIds(): string[] {
+  return [...untrustedTransportDevices];
 }
 
 /** 本机禁用目标设备控制时清除响应性熔断，避免重新启用后继承旧的 open 状态。 */
@@ -3807,7 +3909,7 @@ export async function openRemoteLink(
         throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
       }
       daemonOutboundLinks.add(deviceId);
-      revokedByRemote.delete(deviceId);
+      if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
       if (!isProviderSharePeer(deviceId)) {
         replayActiveSubscriptions(`daemon-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
       }
@@ -3820,7 +3922,7 @@ export async function openRemoteLink(
       undefined,
       { preSend: assertHandshakeAllowed },
     );
-    revokedByRemote.delete(deviceId);
+    if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
     return accepted;
   };
   // 结算所有权由 tracker.guardInvoke 统一声明(第一个 settle 的 guard 打标,

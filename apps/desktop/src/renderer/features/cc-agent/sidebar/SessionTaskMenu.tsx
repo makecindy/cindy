@@ -34,7 +34,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
-import { TaskMoveSubmenu, moveRemoteTaskProject } from './TaskMoveSubmenu';
+import { TaskMoveSubmenu, moveRemoteTaskProject, moveRemoteTaskProjectWhenIdle } from './TaskMoveSubmenu';
+import { isTaskTurnRunning } from './runningTaskMove';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
 import { TaskMoveDialog } from './TaskMoveDialog';
 import { canContinueElsewhere } from './taskMoveClient';
@@ -138,6 +140,7 @@ function ActiveSessionTaskMenu({
   setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
+  const confirmThree = useOptionalConfirmDialog()?.confirmThree;
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const projectNotificationsMuted = isSessionProjectNotificationsMuted(
     session,
@@ -463,15 +466,6 @@ function ActiveSessionTaskMenu({
                   }
                 />
               )}
-              {!pluginPage && !empty && canContinueElsewhere(session) && (
-                <DropdownMenuItem
-                  className={MENU_ITEM_CLASS}
-                  disabled={ownerActionsBlocked}
-                  onSelect={() => setDialog({ kind: 'migration' })}
-                >
-                  {t('taskMove.menuItem')}
-                </DropdownMenuItem>
-              )}
               {!pluginPage && exportShare}
               {(!archived || pluginPage) && !empty && (
                 <>
@@ -542,7 +536,10 @@ function ActiveSessionTaskMenu({
           onProjectAdded={async (target) => {
             if (target.kind !== 'device-link' || target.deviceId !== session.deviceLinkDeviceId)
               throw new Error('MIGRATION_ACCESS_REVOKED');
-            await moveRemoteTaskProject(session, target.path);
+            // A running task asks how to move, then moves after the dialog has closed.
+            if (confirmThree && isTaskTurnRunning([session.id], session.deviceLinkDeviceId))
+              await moveRemoteTaskProjectWhenIdle(session, target.path, [], confirmThree, t);
+            else await moveRemoteTaskProject(session, target.path);
           }}
         />
       )}

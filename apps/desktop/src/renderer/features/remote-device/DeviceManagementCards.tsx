@@ -40,6 +40,7 @@ import {
   Power,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   SquareTerminal,
   Trash2,
@@ -83,6 +84,7 @@ import {
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import {
   deviceSettingsPath,
   remoteControlReturnPath,
@@ -318,6 +320,11 @@ export function DeviceManagementCards({
     unresponsiveDevicesStore.getSnapshot,
     unresponsiveDevicesStore.getSnapshot,
   );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
   const peerUpdateSnapshot = useSyncExternalStore(
     peerUpdateStore.subscribe,
     peerUpdateStore.getSnapshot,
@@ -380,6 +387,7 @@ export function DeviceManagementCards({
         routeById.get(d.deviceId),
         controllingIds.has(d.deviceId),
         unresponsive.has(d.deviceId),
+        untrustedTransport.has(d.deviceId),
       );
       map.set(d.deviceId, node);
       const cloudStatus = cloud?.status(d.deviceId) ?? null;
@@ -410,7 +418,7 @@ export function DeviceManagementCards({
       nodeById: map,
       standaloneById: standaloneMap,
     };
-  }, [allOthers, cloud, controllingIds, excludeManagedCloud, linkById, newlyArrivedIds, routeById, unresponsive]);
+  }, [allOthers, cloud, controllingIds, excludeManagedCloud, linkById, newlyArrivedIds, routeById, unresponsive, untrustedTransport]);
 
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const bindCard = (deviceId: string) => (node: HTMLElement | null) => {
@@ -734,7 +742,7 @@ export function DeviceManagementCards({
     } else if (isNew) {
       borderColor = 'color-mix(in srgb, var(--status-success) 48%, var(--border-default))';
     } else if (effectiveOnline) {
-      if (isRevoked || node?.attention === 'unresponsive') {
+      if (isRevoked || node?.attention === 'identity-untrusted' || node?.attention === 'unresponsive') {
         borderColor = 'color-mix(in srgb, var(--error-fg) 38%, var(--border-default))';
       } else if (isExecuting || isViewing || d.busy || cloudStatus?.progress || (!isMobile && !d.remoteControlEnabled)) {
         borderColor = 'color-mix(in srgb, var(--warning-accent) 34%, var(--border-default))';
@@ -766,6 +774,11 @@ export function DeviceManagementCards({
       stateTextClass = 'text-[var(--error-fg)]';
       StateIcon = Ban;
       stateLabel = t('remoteDevice.statusModal.card.revoked');
+    } else if (node?.attention === 'identity-untrusted') {
+      stateDotColor = 'var(--error-fg)';
+      stateTextClass = 'text-[var(--error-fg)]';
+      StateIcon = ShieldAlert;
+      stateLabel = t('settings.remoteControl.v2.attention.identityUntrusted');
     } else if (node?.attention === 'unresponsive') {
       stateDotColor = 'var(--error-fg)';
       stateTextClass = 'text-[var(--error-fg)]';
@@ -1212,15 +1225,17 @@ export function DeviceManagementCards({
       : cloudStatus?.label ??
         (revokedControllers.has(d.deviceId)
           ? t('remoteDevice.statusModal.card.revoked')
-          : isExecuting
-            ? t('remoteDevice.statusModal.drawer.executingThisMac')
-            : isViewing
-              ? t('remoteDevice.statusModal.drawer.viewingThisMac')
-              : d.busy
-                ? t('settings.devices.status.busy')
-                : !isMobile && !d.remoteControlEnabled
-                  ? t('settings.remoteControl.myDevices.peerControlOff')
-                  : t('settings.devices.status.online'));
+          : node?.attention === 'identity-untrusted'
+            ? t('settings.remoteControl.v2.attention.identityUntrusted')
+            : isExecuting
+              ? t('remoteDevice.statusModal.drawer.executingThisMac')
+              : isViewing
+                ? t('remoteDevice.statusModal.drawer.viewingThisMac')
+                : d.busy
+                  ? t('settings.devices.status.busy')
+                  : !isMobile && !d.remoteControlEnabled
+                    ? t('settings.remoteControl.myDevices.peerControlOff')
+                    : t('settings.devices.status.online'));
 
     const { canRemoteDesktop, canTerminal, showUniversalActions, remoteActionsReady, remoteActionDisabledReason } =
       deviceActionState(d);
@@ -1342,6 +1357,12 @@ export function DeviceManagementCards({
             <DetailRow label={t('cloudComputer.details.specsLabel')} value={specsValue} />
           ) : null}
         </div>
+
+        {node?.attention === 'identity-untrusted' ? (
+          <p className="rounded-lg border border-[color-mix(in_srgb,var(--error-fg)_28%,var(--border-default))] bg-[var(--surface-chip)] px-3 py-2 text-12 leading-[1.5] text-[var(--error-fg)]">
+            {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+          </p>
+        ) : null}
 
         {cloud?.extras(d) ?? null}
 

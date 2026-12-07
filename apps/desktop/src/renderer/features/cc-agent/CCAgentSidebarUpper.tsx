@@ -12,6 +12,8 @@ import {
 } from '@/features/bots/botFollowScopes';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { Button } from '@/components/ui/button';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 /**
  * CCAgentFeature 的 Sidebar 上半内容。
  * ---------------------------------------------------------------------------
@@ -313,6 +315,14 @@ import {
 import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
 import type { CreateProjectFromTaskResult } from '../../../shared/projectsRoot';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveMembers,
+  taskMoveTargetName,
+} from './sidebar/runningTaskMove';
+import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
   sidebarContentFilterCount,
@@ -503,40 +513,50 @@ function RemoteSidebarLoadNotice({
   status,
   deviceLabel,
   partial,
+  identityUntrusted,
+  onOpenSettings,
 }: {
   kind: 'tasks' | 'devices';
   status: 'loading' | 'error';
   deviceLabel?: string;
   partial: boolean;
+  identityUntrusted?: boolean;
+  onOpenSettings?: () => void;
 }) {
   const { t } = useTranslation();
   const isError = status === 'error';
   // tasks 的读取失败有完整自动恢复链路(10s 起对账退避重试 + 熔断探测恢复后自动重新
   // bootstrap),失败态只是「自动重试进行中」的状态说明,不是要求用户行动的告警——
   // 用中性样式 + role=status,且**不提供手动按钮**(2026-08 弱网实测反馈:重连必须
-  // 全自动,红色 alert + 按钮读起来像必须人工干预)。设备目录失败不在侧栏展示:
-  // 本地与已缓存内容仍然可用,无需用连接状态打断用户。
-  const autoRetrying = isError && kind === 'tasks';
-  const alarming = isError && !autoRetrying;
+  // 全自动,红色 alert + 按钮读起来像必须人工干预)。但当对端 Agent-Net 身份校验被拒
+  // (identityUntrusted)时,重试不会自动恢复,须明确告知原因并提供设置入口。
+  // 设备目录失败不在侧栏展示:本地与已缓存内容仍然可用,无需用连接状态打断用户。
+  const isIdentityUntrusted = isError && kind === 'tasks' && identityUntrusted === true;
+  const autoRetrying = isError && kind === 'tasks' && !isIdentityUntrusted;
+  const alarming = isError && !autoRetrying && !isIdentityUntrusted;
   const quietDeviceLoading = kind === 'devices' && status === 'loading';
   const messageKey =
     kind === 'tasks'
       ? status === 'loading'
         ? 'ccAgent.sidebar.machineSwitcher.tasksLoading'
-        : partial
-          ? 'ccAgent.sidebar.machineSwitcher.tasksPartiallyFailed'
-          : 'ccAgent.sidebar.machineSwitcher.tasksLoadFailed'
+        : isIdentityUntrusted
+          ? 'ccAgent.sidebar.machineSwitcher.tasksIdentityUntrusted'
+          : partial
+            ? 'ccAgent.sidebar.machineSwitcher.tasksPartiallyFailed'
+            : 'ccAgent.sidebar.machineSwitcher.tasksLoadFailed'
       : 'ccAgent.sidebar.machineSwitcher.devicesLoading';
   if (alarming) return <ErrorNotice role="alert" className="mx-3" message={t(messageKey, { device: deviceLabel })} />;
   return (
     <div
-      role="status"
+      role={isIdentityUntrusted ? 'alert' : 'status'}
       className={cn(
         quietDeviceLoading
           ? 'mx-3 flex flex-col items-center gap-3 px-4 py-8 text-center text-[var(--text-secondary)]'
           : 'border',
         !quietDeviceLoading &&
-          'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)]',
+          (isIdentityUntrusted
+            ? 'border-[color-mix(in_srgb,var(--error-fg)_35%,var(--border-default))] bg-[var(--surface-chip)] text-[var(--text-primary)]'
+            : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)]'),
         !quietDeviceLoading &&
           (partial
             ? 'mx-3 flex items-start gap-2 rounded-lg px-3 py-2'
@@ -544,7 +564,10 @@ function RemoteSidebarLoadNotice({
       )}
     >
       {isError ? (
-        <CircleAlert size={partial ? 14 : 20} className="shrink-0" />
+        <CircleAlert
+          size={partial ? 14 : 20}
+          className={cn('shrink-0', isIdentityUntrusted && 'text-[var(--error-fg)]')}
+        />
       ) : (
         <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
           <Loader2 size={partial ? 14 : 20} />
@@ -554,6 +577,13 @@ function RemoteSidebarLoadNotice({
         <p className={cn(partial ? 'text-11 leading-[1.45]' : 'text-xs leading-relaxed')}>
           {t(messageKey, { device: deviceLabel })}
         </p>
+        {isIdentityUntrusted && onOpenSettings ? (
+          <div className={cn('mt-2', !partial && 'flex justify-center')}>
+            <Button type="button" variant="secondary" size="sm" compact onClick={onOpenSettings}>
+              {t('ccAgent.remoteSession.openRemoteSettings')}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1197,7 +1227,7 @@ function ExpandedView({
     });
   });
   // 归档和批量菜单共用可等待的确认弹窗；删除保留受控 ConfirmDialog。
-  const { confirm: confirmDialog, confirmWithCheckbox } = useConfirmDialog();
+  const { confirm: confirmDialog, confirmThree, confirmWithCheckbox } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useStableCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
@@ -1553,7 +1583,7 @@ function ExpandedView({
       // 通道的话,这里的过期未读快照永远等不到事件、红点无法自愈。
       void markScheduleRunsReadAndSync(successUnreadRunIds, getSessionDeviceId(sessionId));
     });
-  const { effectiveRunningSessionIds, displayRunningSessionIds } = useSessionDisplayRunningState(
+  const { displayRunningSessionIds } = useSessionDisplayRunningState(
     sessions,
     runningSessionIds,
   );
@@ -1739,12 +1769,23 @@ function ExpandedView({
       ),
     [i18n.language, remoteSessionBootstrapLoadingDevices],
   );
+  const untrustedTransportDevices = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
+  const untrustedBootstrapFailures = useMemo(
+    () => remoteSessionBootstrapFailures.filter((device) => untrustedTransportDevices.has(device.deviceId)),
+    [remoteSessionBootstrapFailures, untrustedTransportDevices],
+  );
   const failedRemoteDeviceLabel = useMemo(
     () =>
       new Intl.ListFormat(i18n.language, { style: 'short', type: 'conjunction' }).format(
-        remoteSessionBootstrapFailures.map((device) => device.name),
+        (untrustedBootstrapFailures.length > 0 ? untrustedBootstrapFailures : remoteSessionBootstrapFailures).map(
+          (device) => device.name,
+        ),
       ),
-    [i18n.language, remoteSessionBootstrapFailures],
+    [i18n.language, remoteSessionBootstrapFailures, untrustedBootstrapFailures],
   );
   const isLoadingSidebarSessions =
     sessionsHook.isLoading ||
@@ -3274,13 +3315,9 @@ function ExpandedView({
 
   // Event-only state: metadata updates recreate the collapsed Set even when
   // membership is unchanged. Do not propagate that identity to every task row.
-  const collapsedProjectsForMoveRef = useRef(collapse.collapsed);
-  useLayoutEffect(() => {
-    collapsedProjectsForMoveRef.current = collapse.collapsed;
-  }, [collapse.collapsed]);
-  const [newProjectSessionId, setNewProjectSessionId] = useState<string | null>(null);
+  const [newProjectTask, setNewProjectTask] = useState<Pick<Session, 'id' | 'orcaRole'> | null>(null);
   const closeNewProjectDialog = useStableCallback((open: boolean) => {
-    if (!open) setNewProjectSessionId(null);
+    if (!open) setNewProjectTask(null);
   });
   const handleProjectCreated = useStableCallback(
     (sessionId: string, result: CreateProjectFromTaskResult) => {
@@ -3299,10 +3336,6 @@ function ExpandedView({
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRemoteUnsupported'));
         return;
       }
-      if (effectiveRunningSessionIds.has(sessionId)) {
-        toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
-        return;
-      }
       const bindingState = await readBindingActionState(sessionId, session);
       if (bindingState !== 'unbound') {
         toast.warning(t(bindingState === 'attached'
@@ -3312,7 +3345,7 @@ function ExpandedView({
       }
 
       if (target.kind === 'newProject') {
-        setNewProjectSessionId(sessionId);
+        setNewProjectTask({ id: sessionId, orcaRole: session.orcaRole });
         return;
       }
 
@@ -3329,29 +3362,15 @@ function ExpandedView({
         }
       }
 
-      const oldPatch = {
-        workingDir: session.workingDir,
-        projectDir: session.projectDir,
-        workspaceKind: session.workspaceKind,
-      };
       if (target.kind !== 'dialogue' && !targetWorkingDir) return;
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
-      patchLocal(sessionId, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
-      let expandedProjectKey: string | null = null;
-      let wasExpandedProjectCollapsed = false;
-      if (targetWorkingDir) {
-        const normalized = normalizeWorkingDir(targetWorkingDir);
-        if (normalized) {
-          expandedProjectKey = projectIdentityKey('local', normalized, null);
-          wasExpandedProjectCollapsed = collapsedProjectsForMoveRef.current.has(expandedProjectKey);
-          collapse.expand(expandedProjectKey);
-        }
-      }
-      try {
+      const move = async () => {
         const moved = await sessionService.update(sessionId, request);
         patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
+        const normalized = targetWorkingDir ? normalizeWorkingDir(targetWorkingDir) : null;
+        if (normalized) collapse.expand(projectIdentityKey('local', normalized, null));
         if (target.kind !== 'dialogue') {
           void recentWorkdirsStore.forceRefresh().catch(() => undefined);
         }
@@ -3362,19 +3381,38 @@ function ExpandedView({
               : 'ccAgent.sidebar.sessionMenu.moveToProjectDone',
           ),
         );
-      } catch (err) {
+      };
+      const reportFailure = (err: unknown) => {
         log.error('[session move]', err);
-        patchLocal(sessionId, oldPatch);
-        if (expandedProjectKey && wasExpandedProjectCollapsed) {
-          collapse.setCollapsed(expandedProjectKey, true);
-        }
         // 归属守卫在主进程唯一权威地拒绝跨根移动（在关 runtime / 写库 / 转录迁移之前，
         // 不留部分写入）；被它拒绝时给产品既定的「暂不支持移出 worktree」说明，其它
         // 失败照旧用通用报错文案。
         const feedback = sessionMoveFailureFeedback(target.kind, err);
         if (feedback.level === 'warning') toast.warning(t(feedback.key));
         else toast.error(t(feedback.key));
+      };
+
+      // 运行中的任务（含 Orca lead 的任一 worker 在跑）先问「这一轮结束后再移 / 立即停止并
+      // 移走」，再按选择移动；worker 列表在动作时查，不依赖可能尚未加载完的订阅。
+      const members = await taskMoveMembers(session);
+      if (isTaskTurnRunning(members)) {
+        const name = taskMoveTargetName(t, targetWorkingDir, projectPickerOptions);
+        const choice = await askRunningTaskMove(confirmThree, t, name);
+        if (!choice) return;
+        moveTaskAfterTurn({
+          sessionId,
+          memberIds: members,
+          localTask: session,
+          choice,
+          name,
+          t,
+          move,
+          onFailed: reportFailure,
+        });
+        return;
       }
+
+      await moveTaskNow(sessionId, null, move).catch(reportFailure);
     },
   );
 
@@ -3467,7 +3505,7 @@ function ExpandedView({
         const key = pickSessionIdAfterRemoval(queue, removed, anchor) ?? remaining[0];
         const next = key ? available.get(key) : undefined;
         if (next) void handleSessionClick(next.sessionId);
-        else navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+        else navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
       };
       if (action === 'complete' && canHandleOfflineInbox && offlineDeviceId && session) {
         const rawHostSession =
@@ -4165,6 +4203,8 @@ function ExpandedView({
                   status="error"
                   deviceLabel={failedRemoteDeviceLabel}
                   partial={false}
+                  identityUntrusted={untrustedBootstrapFailures.length > 0}
+                  onOpenSettings={() => navigate('/settings?tab=remote-control')}
                 />
               </>
             ) : remoteDeviceDirectoryStatus === 'loading' && !hasVisibleSidebarContent ? (
@@ -4224,6 +4264,8 @@ function ExpandedView({
                     status="error"
                     deviceLabel={failedRemoteDeviceLabel}
                     partial
+                    identityUntrusted={untrustedBootstrapFailures.length > 0}
+                    onOpenSettings={() => navigate('/settings?tab=remote-control')}
                   />
                 )}
                 {/*
@@ -4375,11 +4417,11 @@ function ExpandedView({
       />
 
       {inboxEnvironmentHealth.githubSetupDialog}
-      {newProjectSessionId && (
+      {newProjectTask && (
         <NewProjectFromTaskDialog
-          sessionId={newProjectSessionId}
+          task={newProjectTask}
           onOpenChange={closeNewProjectDialog}
-          onCreated={(result) => handleProjectCreated(newProjectSessionId, result)}
+          onCreated={(result) => handleProjectCreated(newProjectTask.id, result)}
         />
       )}
 

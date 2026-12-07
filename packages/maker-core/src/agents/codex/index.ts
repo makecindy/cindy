@@ -2598,7 +2598,7 @@ export class CodexAgent extends BaseAgent {
   ): Promise<{
     affectedHostKeys: readonly string[];
     assertIdle(): void;
-    retireActiveHost(): Promise<void>;
+    retireActiveHost(assertWritable?: () => void): Promise<void>;
     finalize(): Promise<void>;
     release(): void;
   }> {
@@ -2654,8 +2654,9 @@ export class CodexAgent extends BaseAgent {
         : (this.hostSessionBindingLeases.get(candidate) ?? 0))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
-    const retire = async (): Promise<void> => {
+    const retire = async (assertWritable?: () => void): Promise<void> => {
       for (const candidate of affectedKeys()) {
+        assertWritable?.();
         await this.retireHostKey(candidate, reason, {
           failIfActive: options.allLocalHosts === true && options.forceRetire !== true,
           rejectBeforeMutation: options.allLocalHosts === true && options.forceRetire !== true,
@@ -2663,6 +2664,7 @@ export class CodexAgent extends BaseAgent {
           throwOnShutdownFailure: true,
         });
       }
+      assertWritable?.();
       commitConfigurationChange();
     };
 
@@ -2676,9 +2678,9 @@ export class CodexAgent extends BaseAgent {
           );
         }
       },
-      retireActiveHost: async () => {
+      retireActiveHost: async (assertWritable) => {
         if (released || hostRetired) return;
-        await retire();
+        await retire(assertWritable);
         hostRetired = true;
       },
       finalize: async () => {
@@ -3804,6 +3806,18 @@ assertRouteCurrent();
         throw new OneShotError('network', 'Codex oneShot dispatch guard rejected');
       }
 
+      // The awaited guard above leaves a gap before each write; the caller's synchronous admission is
+      // checked again by the host in the same step as the write (app-server/host.ts request).
+      const admitted = opts?.dispatchAdmitted;
+      // Without one the requests are made exactly as before (no third argument).
+      const admission: [{ beforeDispatch: () => void }] | [] = admitted
+        ? [{
+          beforeDispatch: () => {
+            if (!admitted()) throw new OneShotError('network', 'Codex oneShot dispatch admission ended before the write');
+          },
+        }]
+        : [];
+
       // 创建临时 thread (跟主 session 共享 server 但 thread state 隔离)
       const startResp = await host.request<ThreadStartResponse>(Method.ThreadStart, {
         cwd: os.tmpdir(),
@@ -3813,7 +3827,7 @@ assertRouteCurrent();
         // Auxiliary title/summary calls must not start a native Goal loop either.
         config: { 'features.goals': false },
         ...(developerInstructions ? { developerInstructions } : {}),
-      } as ThreadStartParams);
+      } as ThreadStartParams, ...admission);
       const threadId = startResp.thread.id;
       const dispatchModel = typeof startResp.model === 'string' && startResp.model
         ? startResp.model
@@ -3893,7 +3907,7 @@ assertRouteCurrent();
       await host.request(Method.TurnStart, {
         threadId,
         input: [{ type: 'text', text: prompt }],
-      } as TurnStartParams);
+      } as TurnStartParams, ...admission);
 
       // 自家超时 sentinel (kind 'timeout'), 走外部 signal 也走同一通道
       const timeoutP = new Promise<OneShotResult>((res) => {
@@ -12494,7 +12508,7 @@ assertRouteCurrent();
       const info = error?.codexErrorInfo;
       // The shared redaction helper deliberately extracts only auth/rate-limit
       // statuses. Parse Codex's explicit HTTP failure wording locally as well.
-      const explicitStatuses = Array.from(text.matchAll(/\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/gi), match => Number(match[1]));
+      const explicitStatuses = Array.from(text.matchAll(/\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*(?::\s*)?(\d{3})\b/gi), match => Number(match[1]));
       // A status field describes the upstream result; the wrapper's code does
       // not. Use the shared signal extractor's boundaries, without limiting
       // contextual statuses to its auth/rate-limit subset.

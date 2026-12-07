@@ -7,6 +7,8 @@
 import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -67,6 +69,7 @@ export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
   plan?: RoutingQuotaPlan;
   agent?: AgentKind;
   scopedTo?: string | null;
+  label?: string | null;
   models?: readonly string[];
 }
 
@@ -121,6 +124,7 @@ export interface ModelGroupResolverDeps {
     source: {
       agentDeviceId?: string;
       providerId: string;
+      sourceName?: string;
       model: string;
       modelName: string;
       agentKind: ModelGroupCandidate['agentKind'];
@@ -260,6 +264,28 @@ export function scopedWindowApplies(scopedTo: string, modelId: string, modelName
   const family = claudeModelFamily(modelId) ?? claudeModelFamily(modelName);
   if (family) return scopedWindowBelongsToFamily({ modelId: null, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
   return modelName.toLowerCase().includes(scopedTo.toLowerCase());
+}
+
+/**
+ * ACP 的 models 是权威范围；缺省按协议表示整账号。仅已知 Antigravity 的旧版
+ * 分池标签例外。不能把任意周期标签前缀（Requests、Tokens 等）当作模型池，
+ * 也不能用分享协议按时长生成的 scopedTo 覆盖 models。
+ */
+export function filterAcpQuotaWindowsForModel(
+  windows: readonly ModelGroupQuotaWindow[],
+  source: { providerId: string; sourceName?: string; model: string; modelName: string },
+  now: number,
+): ModelGroupTraceQuota[] {
+  const modelRef = { id: source.model, displayName: source.modelName };
+  const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  return windows
+    .filter(window => {
+      if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
+      if (window.models !== undefined) return window.models.includes(source.model);
+      return !legacyAntigravity || !labelHasModelScope(window.label)
+        || scopedLabelAppliesToModel(window.label, modelRef);
+    })
+    .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
 }
 
 /** 「按权重」计数对应的那份权重：来源或权重变了，旧计数按新比例算不对，从头开始。 */
@@ -505,11 +531,15 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const sourceName = accountFact?.label
           ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, accountFact.label)
           : baseSourceName;
-        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
-          ?.filter((window) => window.models !== undefined
-            ? window.models.includes(candidate.model)
-            : !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
-          .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
+        const rawWindows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId));
+        const windows = rawWindows
+          ? filterAcpQuotaWindowsForModel(rawWindows, {
+              providerId: candidate.providerId,
+              sourceName: baseSourceName,
+              model: candidate.model,
+              modelName,
+            }, now)
+          : undefined;
         const locationAllowed = !agentDeviceId
           || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
         const engineAvailable = !!engine
@@ -529,7 +559,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
-            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
+            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
             : null;
           const available = baseEligible && (poolFact?.available ?? true)
             && (probeAvailable || (!agentDeviceId && poolFact?.inner?.limited === true));

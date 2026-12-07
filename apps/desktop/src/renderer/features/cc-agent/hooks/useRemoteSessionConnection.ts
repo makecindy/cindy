@@ -17,6 +17,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 
 type LinkStatus = 'stopped' | 'connecting' | 'online';
 
@@ -25,10 +26,12 @@ export type RemoteConnectionStatus =
   | 'connected'
   | 'reconnecting'
   | 'host-offline'
-  | 'degraded';
+  | 'degraded'
+  | 'identity-untrusted';
 
 /**
- * 纯派生:本机链路非 online → reconnecting(本机断链,优先级最高);本机在线但被控端不在线
+ * 纯派生:本机链路非 online → reconnecting(本机断链,优先级最高);本机在线但对端未通过
+ * Agent-Net 传输签名校验 → identity-untrusted(避免误报「已离线」);本机在线但被控端不在线
  * → host-offline;两端都「在线」但被控端被熔断判定无响应(连续 invoke 超时,弱网 / 对端
  * 卡死)→ degraded;否则 connected。便于单测。
  */
@@ -36,8 +39,10 @@ export function deriveRemoteConnectionStatus(
   linkStatus: LinkStatus,
   hostOnline: boolean,
   hostUnresponsive = false,
+  hostIdentityUntrusted = false,
 ): Exclude<RemoteConnectionStatus, 'local'> {
   if (linkStatus !== 'online') return 'reconnecting';
+  if (hostIdentityUntrusted) return 'identity-untrusted';
   if (!hostOnline) return 'host-offline';
   if (hostUnresponsive) return 'degraded';
   return 'connected';
@@ -137,9 +142,13 @@ export function useRemoteSessionConnection(deviceId: string | undefined): Remote
     unresponsiveDevicesStore.subscribe,
     () => (deviceId ? unresponsiveDevicesStore.getSnapshot().has(deviceId) : false),
   );
+  const hostIdentityUntrusted = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    () => (deviceId ? untrustedTransportDevicesStore.getSnapshot().has(deviceId) : false),
+  );
 
   if (!deviceId) return 'local';
   const directReady = directReadyFor === deviceId;
   return deriveRemoteConnectionStatus(isSharedTaskPeer(deviceId) || directReady ? 'online' : linkStatus,
-    hostOnline || directReady, hostUnresponsive);
+    hostOnline || directReady, hostUnresponsive, hostIdentityUntrusted);
 }

@@ -53,6 +53,7 @@ import {
   __testing,
 } from '../auxiliary-model-settings-store.js';
 
+import { setHostClientMode } from '../../host-client-mode.js';
 import {
   captureAuxiliaryHealthObserver, getAuxiliaryModelHealthSnapshot, dismissAuxiliaryModelNotice, observeAuxiliarySettingsReads,
 } from '../auxiliary-model-health.js';
@@ -235,6 +236,30 @@ describe('auxiliary-model-settings-store', () => {
 
     h.exclusive = true;
     expect(readAuxiliaryModelSettings()).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
+    await __testing.flushLegacyMigration();
+    expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
+  });
+
+  // Review 4G-5c-2 (double writer): in a Host client the Node Host is the only writer of this file, and
+  // dictation reads it in the window process. That read must not migrate the legacy pins.
+  it('reads legacy pins without migrating them in a Host client', async () => {
+    writeJson(settingsPath(), {
+      sessionTitleModel: TITLE_PIN,
+      promptRecommendationModel: PROMPT_PIN,
+    });
+    writeJson(ownerVoicePath(), { refinerProvider: 'openai', refinerModel: 'gpt-5.4-mini' });
+    const before = [settingsPath(), ownerVoicePath()].map(file => readFileSync(file, 'utf8'));
+    setHostClientMode(true);
+    try {
+      expect(readAuxiliaryModelSettings()).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
+      await __testing.flushLegacyMigration();
+      expect([settingsPath(), ownerVoicePath()].map(file => readFileSync(file, 'utf8'))).toEqual(before);
+      expect(existsSync(migrationStatePath())).toBe(false);
+    } finally {
+      setHostClientMode(false);
+    }
+    // Embedded again, the next read migrates as before.
+    readAuxiliaryModelSettings();
     await __testing.flushLegacyMigration();
     expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
   });

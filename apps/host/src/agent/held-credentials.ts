@@ -9,6 +9,8 @@
  * fetch sees an ordinary refused renewal (it writes nothing and marks nothing expired). Credentials
  * with their own Host wrapper (Codex: codex-runtime.ts, xAI: xai-held-login.ts) use the same words.
  */
+import type { ReadClaudeCliStatusOptions } from '@cindy/maker-core/claude-cli-login-status';
+
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
 /** `HOST_PROFILE_IN_USE_BY_DESKTOP: <what> while a Cindy desktop app … Quit that app, then try again.` */
@@ -56,4 +58,20 @@ export function holdRecipeSecrets<T extends { read(id: string): string | null; r
       throw heldCredentialError('this browser recipe sign-in, whose renewal replaces its refresh token, is not used');
   };
   return { ...io, read: (id: string) => { refuse(id); return io.read(id); }, readStrict: (id: string) => { refuse(id); return io.readStrict(id); } };
+}
+
+/**
+ * The Claude CLI status probe (`claude auth status`), refused while held: the CLI may renew the shared
+ * sign-in and write it back. The check runs in the same synchronous step as each launch of the read
+ * (cli-login-status.ts beforeLaunch): after the CLI core has prepared the environment, and again for
+ * each later launch of the same read. The core keeps its cached status for a refused probe.
+ */
+export function holdClaudeStatusProbe<R>(
+  probe: (options: ReadClaudeCliStatusOptions) => Promise<R>,
+  isProfileHeld: () => boolean,
+): (options: ReadClaudeCliStatusOptions) => Promise<R> {
+  const refuse = () => {
+    if (isProfileHeld()) throw heldCredentialError('the Claude sign-in status is not refreshed');
+  };
+  return async options => probe({ ...options, beforeLaunch: () => { options.beforeLaunch?.(); refuse(); } });
 }

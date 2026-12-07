@@ -57,6 +57,10 @@ function handlerFailure(error, signal) {
 }
 
 /**
+ * `captureReplyScope` is the registry from assembly/manifest.ts createHostReplyScopes: the scope a
+ * family registered for the channel, captured on admission and checked with the owner right before
+ * the reply is written (finalizeReply).
+ *
  * @param {{
  *   instanceId?: string,
  *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
@@ -131,6 +135,7 @@ export function createHostIpcRoute(deps) {
     if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
       return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
     }
+    let checkReply;
     const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const ctx = Object.freeze({
@@ -139,6 +144,7 @@ export function createHostIpcRoute(deps) {
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
+      checkBeforeReply: check => { checkReply = check; },
     });
     let result;
     let isReplyCurrent;
@@ -152,7 +158,10 @@ export function createHostIpcRoute(deps) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       }
-      return handlerFailure(error, signal);
+      return {
+        ...handlerFailure(error, signal),
+        ...(isReplyCurrent ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+      };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
     // A call that straddled an account switch must never return data across accounts.
@@ -162,7 +171,10 @@ export function createHostIpcRoute(deps) {
     // Names the field, never the value.
     const mismatch = checkHostIpcValue(entry.result, result, 'result');
     const replyScopeIsCurrent = isReplyCurrent && (() => ownerIsCurrent(ctx.owner) && isReplyCurrent());
-    return { status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent };
+    return {
+      status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent, checkReply,
+      ...(checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+    };
   }
 
   return {
@@ -181,16 +193,23 @@ export function createHostIpcRoute(deps) {
      */
     async handle(request) {
       const started = now();
-      const { mismatch, replyScopeIsCurrent, ...admitted } = await admit(request);
-      const finalizeReply = replyScopeIsCurrent && (() => {
+      const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
+      const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (check => {
         if (request.ownerRuntimeIsCurrent?.() === false) {
           return reject(409, 'owner_runtime_unavailable', 'The Host account is not ready');
         }
-        return replyScopeIsCurrent()
-          ? admitted
-          : reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        if ((replyOwnerIsCurrent && !replyOwnerIsCurrent()) || (replyScopeIsCurrent && !replyScopeIsCurrent())) {
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        }
+        try { check?.(); } catch (error) { return handlerFailure(error, request.signal); }
+        return admitted;
       });
-      const response = finalizeReply?.() ?? admitted;
+      const prepareReply = finalizeReply && (async () => {
+        let check;
+        try { check = await checkReply?.(); } catch (error) { check = () => { throw error; }; }
+        return () => finalizeReply(check);
+      });
+      const response = prepareReply ? (await prepareReply())() : admitted;
       if (!silentChannels.has(request.channel)) deps.log?.({
         channel: byChannel.has(request.channel) ? request.channel : '(unregistered)',
         caller: callerAudience(request.caller),
@@ -200,7 +219,7 @@ export function createHostIpcRoute(deps) {
       });
       // Scope-sensitive results must be rechecked after the HTTP server awaits
       // this route (including any wrappers), immediately before writing bytes.
-      return finalizeReply && response.body.ok ? { ...response, finalizeReply } : response;
+      return prepareReply && (response.body.ok || replyOwnerIsCurrent) ? { ...response, prepareReply } : response;
     },
   };
 }

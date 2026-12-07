@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
@@ -139,6 +140,7 @@ import {
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -540,7 +542,7 @@ interface MakerEventBatchFlushOutcome {
 }
 interface SessionActivityStage {
   /** sessionId → 最新 payload + source owner;Map 插入序即更新序。 */
-  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp }>;
+  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }>;
   retryTimer: ReturnType<typeof setTimeout> | null;
   draining: boolean;
 }
@@ -806,6 +808,7 @@ const MODERN_TOPIC_CONTROLLER_CAPABILITIES: ReadonlySet<string> = new Set([
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ]);
 
 const MAX_CONTROLLER_CAPABILITIES = 32;
@@ -1307,6 +1310,69 @@ function projectVisibleModelList(
  * 模型显示 override 快照同样属于非敏感展示状态，需随目录投影给控制端。
  * 其它通道原样返回。
  */
+const COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS = 512;
+
+function projectCompactScheduleSidebarIndexRun(item: unknown): unknown {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const row = item as Record<string, unknown>;
+  const status = row.status;
+  const isFailure = status === 'failed' || status === 'interrupted';
+  const recovered = isFailure && row.failureRecovered === true;
+  const rawErrorMsg = typeof row.errorMsg === 'string' && row.errorMsg.length > 0 ? row.errorMsg : undefined;
+  const errorMsg = rawErrorMsg && rawErrorMsg.length > COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS
+    ? rawErrorMsg.slice(0, COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS)
+    : rawErrorMsg;
+  return {
+    runId: row.runId,
+    scheduleId: row.scheduleId,
+    scheduleName: row.scheduleName,
+    scheduleStatus: row.scheduleStatus,
+    ...(row.scheduleStatus === 'active' && typeof row.nextFireAt === 'number' ? { nextFireAt: row.nextFireAt } : {}),
+    ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}),
+    status,
+    ...(typeof row.readAt === 'number' ? { readAt: row.readAt } : {}),
+    ...(typeof row.firedAt === 'number' ? { firedAt: row.firedAt } : {}),
+    ...(recovered ? { failureRecovered: true } : {}),
+    ...(isFailure && !recovered ? {
+      ...(typeof row.finishedAt === 'number' ? { finishedAt: row.finishedAt } : {}),
+      ...(typeof row.failureKind === 'string' ? { failureKind: row.failureKind } : {}),
+      ...(status === 'failed' ? {
+        ...(row.preRunBlocked === true ? { preRunBlocked: true as const } : {}),
+        ...(errorMsg !== undefined ? { errorMsg } : {}),
+        ...(row.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: row.prCheckDiagnosis } : {}),
+        ...(row.missingPlugin !== undefined ? { missingPlugin: row.missingPlugin } : {}),
+      } : {}),
+    } : {}),
+  };
+}
+
+/**
+ * Opt-in compact projection before tunnel serialization for `maker:schedule:list-sidebar-index-runs`:
+ * strips sidebar-unused host fields and bounds oversized error messages while keeping
+ * running/unread/failure-notice semantics intact. Legacy callers without `{ compact: true }`
+ * keep the existing full payload (still protected by `capScheduleSidebarIndexForTunnel`).
+ */
+function projectScheduleSidebarIndexForTunnel(result: unknown, args: readonly unknown[] = []): unknown {
+  const options = args[0];
+  const compact = Boolean(
+    options && typeof options === 'object' && !Array.isArray(options)
+    && (options as { compact?: unknown }).compact === true,
+  );
+  if (!compact || !result || typeof result !== 'object' || Array.isArray(result)) {
+    return capScheduleSidebarIndexForTunnel(result);
+  }
+  const record = result as Record<string, unknown>;
+  if (!Array.isArray(record.runs)) {
+    return capScheduleSidebarIndexForTunnel(result);
+  }
+  const projected: Record<string, unknown> = {
+    ...record,
+    runs: record.runs.map(projectCompactScheduleSidebarIndexRun),
+    ...(Array.isArray(record.inflightRunIds) ? { inflightRunIds: [] } : {}),
+  };
+  return capScheduleSidebarIndexForTunnel(projected);
+}
+
 /** 侧栏索引过胖时裁掉最旧 run，避免 4MB 传输上限导致算完发不出去再重打 DB。 */
 function capScheduleSidebarIndexForTunnel(result: unknown): unknown {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
@@ -1385,7 +1451,7 @@ function projectInvokeResultForTunnel(
     return complete ? { format: 'active-sessions-v2', sessions: projected } : projected;
   }
   if (channel === 'maker:schedule:list-sidebar-index-runs') {
-    return capScheduleSidebarIndexForTunnel(result);
+    return projectScheduleSidebarIndexForTunnel(result, args);
   }
   // Opt-in projection before tunnel serialization: binding badges never need prompts,
   // scripts or execution config. Calls without this option keep the full list contract.
@@ -2211,9 +2277,25 @@ const SESSION_ACTIVITY_DRAIN_RETRY_MS = 250;
 /** 可靠窗口软上限:活动镜像最多占半窗,剩余留给 invoke-result 与其它推送。 */
 const SESSION_ACTIVITY_WINDOW_SOFT_CAP = Math.floor(MAX_TRANSPORT_REASSEMBLIES / 2);
 
+// Queue maps are authoritative. A delayed check must see every currently
+// owned queue, including replacements that arrived after it was scheduled.
+const canRecoverPushStage = new WeakMap<object, () => boolean>();
+
+function canSendStagedPush(client: PeerLinks, dst: string): boolean {
+  return client.canSendPush?.(dst, () => {
+    if (activeClient !== client || isScopedPeer(dst)) return false;
+    const settings = readDeviceLinkSettings();
+    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(dst)) return false;
+    const link = acceptedLinkControllers.get(dst);
+    const stages = [sessionActivityStages.get(dst), sessionPatchStages.get(dst), scheduleEventPushStages.get(dst),
+      latestStatePushStages.get(dst), link?.pendingCatalog, link?.pendingPluginCatalog, sessionSyncStages.get(dst)];
+    return stages.some(stage => stage !== undefined && canRecoverPushStage.get(stage)?.() === true);
+  }) !== false;
+}
+
 function canSendSessionState(dst: string): boolean {
   return !!activeClient && canUsePeerDataPath(activeClient, dst)
-    && activeClient.canSendPush?.(dst) !== false
+    && canSendStagedPush(activeClient, dst)
     && (typeof activeClient.getReliableSendQueueDepth !== 'function'
       || activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP);
 }
@@ -2354,6 +2436,9 @@ function stageSessionSync(dst: string, sessionId: string, historyRequired = true
   let stage = sessionSyncStages.get(dst);
   if (!stage) {
     stage = { sessions: new Map(), timer: null, ownerStamp: broadcastTap.getSafeDataOwnerPushStamp?.(), startedAt: Date.now() };
+    const current = stage;
+    canRecoverPushStage.set(stage, () => makerEventBatchOwnerStampEquals(current.ownerStamp, broadcastTap.getSafeDataOwnerPushStamp?.())
+      && [...current.sessions.keys()].some(sid => subscriptions.controllerHasTopic(dst, `session:${sid}`)));
     sessionSyncStages.set(dst, stage);
     log.debug(`session sync repair queued to=${shortId(dst)}`
       + ` queueDepth=${activeClient?.getReliableSendQueueDepth?.(dst) ?? 0}`
@@ -2381,7 +2466,7 @@ function stageSessionSync(dst: string, sessionId: string, historyRequired = true
         stage.sessions.delete(sid);
         continue;
       }
-      if (activeClient.canSendPush?.(dst) === false
+      if (!canSendStagedPush(activeClient, dst)
         || (activeClient.getReliableSendQueueDepth?.(dst) ?? 0) >= MAKER_EVENT_WINDOW_SOFT_CAP) break;
       // Enqueue older staged deltas before the captured snapshot, then later deltas.
       // All three use the same per-peer DB authorization queue before wire delivery.
@@ -2566,6 +2651,7 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
+    if (queued.channel === SESSION_ACTIVITY_CHANNEL && !canReceiveSessionActivity(src, queued.payload, queued.requiresOrcaWorkerActivity)) continue;
     const replayPayload = stripGhostGrantPreviewsForPeer(
       src,
       queued.channel,
@@ -2582,7 +2668,9 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
       continue;
     }
     flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
-    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp);
+    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp,
+      queued.channel === SESSION_ACTIVITY_CHANNEL && (queued.requiresOrcaWorkerActivity || isOrcaWorkerActivityPayload(queued.payload))
+        ? () => canReceiveSessionActivity(src, queued.payload, queued.requiresOrcaWorkerActivity) : undefined);
   }
   flushMakerEventBatchesFor(src);
 }
@@ -2852,6 +2940,7 @@ function stageScheduleEventPush(
       (error) => reportPushFailure(dst, 'maker:schedule:event', error),
       () => activeClient?.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
     stage = created;
     scheduleEventPushStages.set(dst, stage);
   }
@@ -2900,6 +2989,7 @@ function stageLatestStatePush(
       (item, error) => reportPushFailure(dst, item.channel, error),
       () => activeClient?.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
     stage = created;
     latestStatePushStages.set(dst, stage);
   }
@@ -2941,6 +3031,9 @@ function stageSessionPatch(dst: string, payload: unknown, ownerStamp?: PushOwner
         }, (error) => { failure = error; });
         if (failure) throw failure;
       }, (error) => reportPushFailure(dst, 'local-db:sessions:patched', error));
+    const current = stage;
+    canRecoverPushStage.set(stage, () => current.size > 0 && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && subscriptions.getControllersForTopic(subscriptionTopic).includes(dst));
     sessionPatchStages.set(dst, stage);
   }
   stage.enqueue(patch);
@@ -2952,22 +3045,34 @@ function sessionActivityKey(payload: unknown): string | null {
   return typeof sessionId === 'string' && sessionId ? sessionId : null;
 }
 
+function canReceiveSessionActivity(dst: string, payload: unknown, requiresWorker = false): boolean {
+  return !(requiresWorker || isOrcaWorkerActivityPayload(payload))
+    || subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1);
+}
+
 function stageSessionActivityPush(
   dst: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  requiresOrcaWorkerActivity = isOrcaWorkerActivityPayload(payload),
 ): void {
   const key = sessionActivityKey(payload);
   // 无 sessionId 的活动帧无法键控(契约上不存在);丢弃而不是绕行,避免未知
   // 形状绕过整流重新制造窗口竞争。
-  if (!key) return;
+  if (!key || !canReceiveSessionActivity(dst, payload, requiresOrcaWorkerActivity)) return;
   let stage = sessionActivityStages.get(dst);
   if (!stage) {
     stage = { queue: new Map(), retryTimer: null, draining: false };
+    const current = stage;
+    canRecoverPushStage.set(stage, () => subscriptions.getControllersForTopic('sessions').includes(dst)
+      && [...current.queue.values()].some(item => makerEventBatchOwnerStampEquals(item.ownerStamp, broadcastTap.getSafeDataOwnerPushStamp?.())));
     sessionActivityStages.set(dst, stage);
   }
   stage.queue.delete(key);
-  stage.queue.set(key, { payload, ...(ownerStamp ? { ownerStamp } : {}) });
+  stage.queue.set(key, {
+    payload, ...(ownerStamp ? { ownerStamp } : {}),
+    ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
+  });
   while (stage.queue.size > SESSION_ACTIVITY_STAGE_MAX_KEYS) {
     const oldest = stage.queue.keys().next().value as string | undefined;
     if (oldest === undefined) break;
@@ -2990,7 +3095,7 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
     // 收尾包会永久卡在内存里不再投递(远端列表行挂死在旧状态)。定时器成本
     // 有界:每控制端至多一个 250ms 定时器,且控制端真正离线时
     // handleControllerOffline 会清空暂存、终止重试。
-    if (!canUsePeerDataPath(activeClient, dst) || activeClient.canSendPush?.(dst) === false) {
+    if (!canUsePeerDataPath(activeClient, dst) || !canSendStagedPush(activeClient, dst)) {
       scheduleSessionActivityRetry(dst, stage);
       return;
     }
@@ -3000,18 +3105,20 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
         return;
       }
       const next = stage.queue.entries().next().value as
-        [string, { payload: unknown; ownerStamp?: PushOwnerStamp }]
+        [string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }]
         | undefined;
       if (!next) return;
       const [key, item] = next;
-      if (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst)) {
+      if (!canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)
+        || (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst))) {
         stage.queue.delete(key);
         continue;
       }
       try {
         let failure: unknown;
         const pending = sendBotCheckedPush(dst, SESSION_ACTIVITY_CHANNEL, item.payload, (projected) => {
-          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item) return;
+          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item
+            || !canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)) return;
           sendSessionState(dst, SESSION_ACTIVITY_CHANNEL, projected, item.ownerStamp);
         }, (error) => { failure = error; });
         // Keep the latest value in the stage while authorization is pending, rather
@@ -3049,6 +3156,13 @@ function clearSessionActivityStage(dst: string): void {
   if (!stage) return;
   if (stage.retryTimer) clearTimeout(stage.retryTimer);
   sessionActivityStages.delete(dst);
+}
+
+function clearSessionsPushStages(dst: string): void {
+  clearSessionActivityStage(dst);
+  clearSessionPatchStage(dst);
+  clearLatestStatePushStage(dst);
+  clearScheduleEventPushStage(dst);
 }
 
 function clearAllSessionActivityStages(): void {
@@ -3234,6 +3348,7 @@ function sendCatalogInvalidation(
       },
       () => client.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(stage, () => stage.size > 0 && current());
     link.pendingCatalog = stage;
   }
   // Bounded catalog keys per link. Coalesce only signals that
@@ -3296,6 +3411,7 @@ function sendPluginCatalogInvalidation(
       },
       () => client.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(stage, () => stage.size > 0 && current());
     link.pendingPluginCatalog = stage;
   }
   // Keep per-link queued keys bounded: if too many distinct routed sources queue up
@@ -3342,7 +3458,12 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     return;
   }
-  remoteExecutionTracker.observeBroadcast(channel, payload);
+  // Preserve the admission fact before any per-peer projection can copy the frame.
+  const requiresOrcaWorkerActivity = channel === SESSION_ACTIVITY_CHANNEL && isOrcaWorkerActivityPayload(payload);
+  // Worker sidebar mirrors must not change the existing execution-owner tracking.
+  if (!requiresOrcaWorkerActivity) {
+    remoteExecutionTracker.observeBroadcast(channel, payload);
+  }
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
@@ -3412,10 +3533,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
     }
-    if (!sharedTaskTopic) return ordinary;
+    if (!sharedTaskTopic) return channel === SESSION_ACTIVITY_CHANNEL
+      ? ordinary.filter(dst => canReceiveSessionActivity(dst, remotePayload, requiresOrcaWorkerActivity)) : ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
-    return [...new Set([...ordinary, ...shared])];
+    const targets = [...new Set([...ordinary, ...shared])];
+    return channel === SESSION_ACTIVITY_CHANNEL
+      ? targets.filter(dst => canReceiveSessionActivity(dst, remotePayload, requiresOrcaWorkerActivity)) : targets;
   };
   const dsts = targetsFor(false);
   // Background catalog readers have no sessions subscription and must not
@@ -3546,6 +3670,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       offlinePushQueue.enqueue(dst, {
         channel,
         payload: payloadFor(dst, true),
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
         topic: sharedMetadata ? sharedTaskTopic : listMessage && receivesListMessages(dst)
           && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`) ? 'sessions' : topic,
         ...(ownerStamp ? { ownerStamp } : {}),
@@ -3589,7 +3714,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     // 会话活动是高频状态镜像:走 latest-wins 暂存整流,不直接冲可靠传输窗口。
     if (channel === SESSION_ACTIVITY_CHANNEL) {
-      stageSessionActivityPush(dst, targetPayload, ownerStamp);
+      stageSessionActivityPush(dst, targetPayload, ownerStamp, requiresOrcaWorkerActivity);
       continue;
     }
     if (channel === 'local-db:sessions:patched') {
@@ -3952,10 +4077,7 @@ function deactivateControllerState(
   changed = reportedControllerNameByDevice.has(deviceId) || changed;
   changed = subscriptions.getControllerIds().includes(deviceId) || changed;
   clearReportedControllerName(deviceId);
-  clearSessionActivityStage(deviceId);
-  clearSessionPatchStage(deviceId);
-  clearLatestStatePushStage(deviceId);
-  clearScheduleEventPushStage(deviceId);
+  clearSessionsPushStages(deviceId);
   clearSessionSyncStage(deviceId);
   clearMakerEventBatchStage(deviceId);
   cancelLinkAcceptRetry(deviceId, preservePendingOpen);
@@ -4348,7 +4470,7 @@ function handleLinkOpen(
     replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
-      capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
+      capabilities: sameAccountCapabilities(),
     });
   } catch (err) {
     // 背压等瞬时失败:短退避重试(见 LINK_ACCEPT_RETRY_DELAYS_MS 注释),
@@ -6061,10 +6183,7 @@ function handleSubscriptionFrame(
     subscriptions.unsubscribe(src, topics);
     // 退订 sessions 后暂存里的活动快照不应再投递(含已排期的重试)。
     if (topics.includes('sessions')) {
-      clearSessionActivityStage(src);
-      clearSessionPatchStage(src);
-      clearLatestStatePushStage(src);
-      clearScheduleEventPushStage(src);
+      clearSessionsPushStages(src);
     }
     // 退订 session:<id> 后该会话的待发事件批同样不应再投递(控制端已不要这条流)。
     for (const topic of topics) {
@@ -6246,6 +6365,8 @@ function sameAccountCapabilities(): string[] {
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
     DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+    // This host sends Worker activity edges (and completed on replay) to controllers that opt in.
+    CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   ];
 }
 
