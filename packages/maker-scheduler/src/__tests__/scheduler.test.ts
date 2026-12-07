@@ -4989,7 +4989,7 @@ describe('Scheduler', () => {
 
   // PR #8470: automatic Webhook calls used manual admission. Unit: one occupied
   // slot, then two simultaneous Webhook calls; only explicit manual calls bypass.
-  it('gates webhook runs with the shared slots before the first storage await', async () => {
+  it('gates webhook runs with the shared slots while manual runs bypass admission', async () => {
     const gated = makeHarness({ maxConcurrentRuns: 1 });
     const a = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
     const b = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
@@ -10349,6 +10349,56 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     await h.scheduler.stop();
   });
 
+  it.each(['precheck', 'agent'] as const)('reserves the last %s slot when concurrent schedule reads complete together', async (pool) => {
+    const readGate = Promise.withResolvers<void>();
+    const bothReadsStarted = Promise.withResolvers<void>();
+    const runGate = Promise.withResolvers<void>();
+    const runnerStarted = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async () => {
+        runnerStarted.resolve();
+        await runGate.promise;
+        return { sessionId: '', skipped: true };
+      },
+    });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const first = await h.scheduler.create(input);
+    const second = await h.scheduler.create(input);
+    const get = h.storage.get.bind(h.storage);
+    let reads = 0;
+    vi.spyOn(h.storage, 'get').mockImplementation(async (id) => {
+      const schedule = await get(id);
+      reads += 1;
+      if (reads === 2) bothReadsStarted.resolve();
+      await readGate.promise;
+      return schedule;
+    });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const watch = { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' } as const;
+    const runs = [
+      h.scheduler.runNow(first.id, { webhook, deferToCaller: true }),
+      h.scheduler.runNow(second.id, { trigger: watch, deferToCaller: true }),
+    ];
+    try {
+      await bothReadsStarted.promise;
+      readGate.resolve();
+      await runnerStarted.promise;
+      expect(await Promise.race(runs)).toMatchObject({ deferred: true });
+      const snapshot = h.scheduler.getRuntimeSnapshot();
+      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? 1 : 0);
+      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? 1 : 0);
+      expect(h.runner.fire).toHaveBeenCalledOnce();
+      expect(await h.storage.listRuns(second.id)).toEqual([]);
+    } finally {
+      readGate.resolve();
+      runGate.resolve();
+      await Promise.all(runs);
+      await h.scheduler.stop();
+    }
+  });
+
   it('reserves webhook prechecks from storage and holds no Agent slot after refused promotion', async () => {
     const agent = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
@@ -10429,6 +10479,49 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     } finally {
       gate.resolve();
       await ticking;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timer', 'pr-watch'] as const)('publishes the corrected %s skip time when webhook delivery degrades during persistence', async (source) => {
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    const url = 'https://github.com/example/project/pull/1';
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 }),
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({
+      ...baseInput, intervalMs: 300_000, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const stretchedAt = h.clock.now() + 4 * 3_600_000;
+    const normalNextAt = h.clock.now() + 300_000;
+    const update = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.nextFireAt === stretchedAt) {
+        writeStarted.resolve();
+        await writeGate.promise;
+      }
+      return update(id, patch, expected);
+    });
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = source === 'timer' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id, {
+      trigger: { kind: 'watch', source: 'pr-status', detail: url }, deferToCaller: true,
+    });
+    try {
+      await writeStarted.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      writeGate.resolve();
+      await running;
+      expect((await h.scheduler.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id, nextFireAt: normalNextAt,
+      }));
+    } finally {
+      writeGate.resolve();
+      await running;
       await h.scheduler.stop();
     }
   });

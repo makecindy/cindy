@@ -2598,7 +2598,7 @@ export class Scheduler extends EventEmitter {
     // 重排前必须重读 DB 行：run 进行中 schedule 可能已被 update()（典型：任务内
     // agent 调 schedule_update 自适应降档改 cron）。用 fire 时刻的快照重排会把
     // 刚改好的新节奏覆盖回旧值。快照冲突后重新判定归属及 Once 消费状态。
-    const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+    let updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
       const nextCheckAt = getHint(current);
       if (interruptedAutomaticRun && (current.status !== 'active' || !current.recurring || current.manual ||
           current.nextFireAt !== undefined)) return {};
@@ -2674,10 +2674,18 @@ export class Scheduler extends EventEmitter {
     });
     if (updated?.status === 'active') {
       this.activeSchedules.set(updated.id, updated);
-      if (validHintNextCheckAt !== undefined && updated.nextFireAt !== undefined &&
-          updated.nextFireAt === beforeDeadline(updated, validHintNextCheckAt) &&
+      if (validHintNextCheckAt !== undefined && updated.nextFireAt === validHintNextCheckAt &&
           getHint(updated) !== validHintNextCheckAt) {
-        await this.rearmDeferredPrSchedules(schedulePrTriggers(updated).map((trigger) => trigger.url));
+        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+          if (current.status !== 'active' || !current.recurring || current.manual ||
+              current.nextFireAt !== validHintNextCheckAt) return {};
+          const nextCheckAt = getHint(current);
+          return nextCheckAt !== undefined && nextCheckAt < validHintNextCheckAt
+            ? { nextFireAt: beforeDeadline(current, nextCheckAt) }
+            : {};
+        });
+        if (updated?.status === 'active') this.activeSchedules.set(updated.id, updated);
+        else this.activeSchedules.delete(schedule.id);
       }
     } else this.activeSchedules.delete(schedule.id);
     return updated;
