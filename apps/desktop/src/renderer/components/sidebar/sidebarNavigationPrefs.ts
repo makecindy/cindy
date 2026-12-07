@@ -429,6 +429,23 @@ export function markSidebarAppArrivalsSeen(owner: string): void {
   writeArrivals({ ...arrivals, [owner]: { ...record, unseen: [] } });
 }
 
+/**
+ * Drop stale "New" badges for plugins now placed at the top level (promoted by
+ * catalog backfill or pinned by the user). Strictly a no-op before a baseline exists,
+ * so placement edits never trigger or re-run the first-run upgrade migration.
+ */
+export function clearTopLevelSidebarAppUnseen(
+  owner: string,
+  appsAtTop: readonly SidebarNavigationAppEntryId[],
+): void {
+  const record = arrivals[owner];
+  if (!record || record.unseen.length === 0) return;
+  const atTop = new Set(appsAtTop);
+  const unseen = record.unseen.filter((id) => !atTop.has(appEntryId(id)));
+  if (unseen.length === record.unseen.length) return;
+  writeArrivals({ ...arrivals, [owner]: { ...record, unseen } });
+}
+
 export function useSidebarUnseenApps(owner: string | null): readonly string[] {
   return useSyncExternalStore(
     (listener) => {

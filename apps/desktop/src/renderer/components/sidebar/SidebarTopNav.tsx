@@ -82,6 +82,7 @@ import { useNewTaskWindowContextMenu } from './useNewTaskWindowContextMenu';
 import {
   SIDEBAR_NAVIGATION_ITEM_ICONS,
   appEntryId,
+  clearTopLevelSidebarAppUnseen,
   ghostIdOfEntry,
   isBuiltInEntry,
   markSidebarAppArrivalsSeen,
@@ -196,8 +197,10 @@ function useSidebarNavigationEntries(): {
   const { dataOwnerId } = useAuth();
   const { sidebarVisible } = useGhostMainViews();
   const defaultTopAppIds = sidebarVisible.filter(item => item.defaultAtTop).map(item => appEntryId(item.instanceId));
+  const defaultTopAppIdsRef = useRef(defaultTopAppIds);
+  defaultTopAppIdsRef.current = defaultTopAppIds;
   const prefs = useSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
-  const placementKey = JSON.stringify([defaultTopAppIds, prefs.appsAtTop]);
+  const appsAtTopKey = prefs.appsAtTop.join('\n');
   const rosterReady = useInstalledGhosts().length > 0;
   const sidebarGhostIds = sidebarVisible.map((item) => item.instanceId).join('\n');
   // Plugins entering the sidebar for the first time start in More, flagged as new.
@@ -208,10 +211,20 @@ function useSidebarNavigationEntries(): {
         dataOwnerId,
         sidebarGhostIds ? sidebarGhostIds.split('\n') : [],
         rosterReady,
-        defaultTopAppIds,
+        defaultTopAppIdsRef.current,
       );
     }
-  }, [dataOwnerId, sidebarGhostIds, rosterReady, placementKey]);
+  }, [dataOwnerId, sidebarGhostIds, rosterReady]);
+  // Placement changes (catalog promotion or manual pinning) only clear stale New tags
+  // and must never re-run the first-run baseline migration.
+  useEffect(() => {
+    if (dataOwnerId) {
+      clearTopLevelSidebarAppUnseen(
+        dataOwnerId,
+        appsAtTopKey ? (appsAtTopKey.split('\n') as SidebarNavigationAppEntryId[]) : [],
+      );
+    }
+  }, [dataOwnerId, appsAtTopKey]);
   const unseenGhostIds = useSidebarUnseenApps(dataOwnerId);
   const apps = new Map(sidebarVisible.map((item) => [item.instanceId, item]));
   const order = resolveSidebarNavigationOrder(prefs.order, sidebarVisible.map((item) => item.instanceId));

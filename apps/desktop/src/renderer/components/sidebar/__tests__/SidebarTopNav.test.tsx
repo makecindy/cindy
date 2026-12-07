@@ -967,3 +967,31 @@ it('clears an unseen arrival when catalog backfill promotes it, before the user 
   }, ['app:xd-sites']));
   expect(screen.queryByRole('button', { name: /sidebar.navigation.more · sidebar.navigation.new/ })).toBeNull();
 });
+
+// PR #16328 Codex review regression (unit/jsdom, configuration-and-overrides §2):
+// Production SidebarTopNav Harness + sidebarNavigationPrefs; existing tests assume
+// first-run storage succeeds. Minimal failure: first-run setItem throws so arrivals
+// baseline is absent, then storage recovers and the user explicitly unpins SITES.
+it('does not re-run first-run migration or re-pin a plugin when the user unchecks it after a failed first-run write', () => {
+  mainViewsMock.sidebarVisible = [SITES];
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('storage unavailable');
+  });
+  try {
+    render(<Harness initialPath="/cc-agent" />);
+  } finally {
+    setItem.mockRestore();
+  }
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
+
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'],
+    visible: ['automations', 'plugins', 'search'],
+    appsAtTop: [],
+  }, []));
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
+  expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
+  expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
+});
