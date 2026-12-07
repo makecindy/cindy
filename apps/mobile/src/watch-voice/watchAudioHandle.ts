@@ -134,13 +134,9 @@ class WatchVoiceAudioBridge {
           pcm = aligned;
         }
         stream.carry = pcm.length % 2 ? pcm[pcm.length - 1] : undefined;
-        if (stream.carry !== undefined) {
-          if (done) {
-            stream = undefined;
-            throw new RangeError('Incomplete downlink PCM16 sample');
-          }
-          pcm = pcm.subarray(0, -1);
-        }
+        // A final error flush may leave one byte unpaired. Send its complete
+        // samples and DONE; only a continuing stream will reuse the carry.
+        if (stream.carry !== undefined) pcm = pcm.subarray(0, -1);
         const sourceFrames = pcm.length / 2;
         if (sourceRate !== outRate)
           pcm = resamplePcm16Linear(pcm, sourceRate, outRate, stream.frames);

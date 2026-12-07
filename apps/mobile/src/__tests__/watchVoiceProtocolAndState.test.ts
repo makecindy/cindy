@@ -123,6 +123,53 @@ it.each([['pcm16', 48_000], ['ima_adpcm', 16_000]] as const)(
   },
 );
 
+// A remote error flush can end the item halfway through its last PCM16 sample.
+it.each(['pcm16', 'ima_adpcm'] as const)('finishes truncated Watch audio and isolates the next item over %s', async codec => {
+  const received: { item: string; generation: number; done: boolean; samples: number[] }[] = [];
+  watchVoiceAudioBridge.bindTransport({
+    getNegotiatedCodec: () => codec,
+    getActiveCallId: () => 'call',
+    isReachable: () => true,
+    sendEvent: async () => true,
+    sendAudioFrame: async encoded => {
+      const frame = decodeWatchAudioFrame(decodeBase64ToBytes(encoded))!;
+      const pcm = codec === 'ima_adpcm' ? decodeImaAdpcmPacket(frame.payload)! : frame.payload;
+      received.push({
+        item: frame.itemId!, generation: frame.generation,
+        done: Boolean(frame.flags & WATCH_AUDIO_FLAG_DONE),
+        samples: Array.from(pcm16BytesToSamples(pcm)),
+      });
+      return true;
+    },
+  });
+  try {
+    const handle = await watchVoiceAudioBridge.start({
+      sampleRate: 16_000, playbackSampleRate: 16_000,
+      onChunk() {}, onError() {}, onPlaybackLevel() {}, onPlaybackFinished() {},
+    });
+    const send = (item: string, bytes: number[], done: boolean) =>
+      handle.enqueuePlayback(item, encodeBytesToBase64(Uint8Array.from(bytes)), 16_000, done);
+
+    await send('data-tail', [0x34, 0x12, 0x34], false);
+    await send('data-tail', [0x12, 0x34, 0x12, 0xff], true);
+    await send('next', [0x78, 0x56, 0xff], true);
+    await send('empty-tail', [0xff], false);
+    await send('empty-tail', [], true);
+    await send('interrupt', [0xff], false);
+    await handle.stopPlayback();
+    await send('interrupt', [0x78, 0x56], true);
+    expect(received).toEqual([
+      { item: 'data-tail', generation: 1, done: false, samples: [0x1234] },
+      { item: 'data-tail', generation: 1, done: true, samples: [0x1234, 0x1234] },
+      { item: 'next', generation: 1, done: true, samples: [0x5678] },
+      { item: 'empty-tail', generation: 1, done: true, samples: [] },
+      { item: 'interrupt', generation: 2, done: true, samples: [0x5678] },
+    ]);
+  } finally {
+    watchVoiceAudioBridge.resetForTests();
+  }
+});
+
 describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
   it('round-trips binary audio frames and rejects malformed headers or oversized packets', () => {
     const pcm = makeSinePcm16(160);
