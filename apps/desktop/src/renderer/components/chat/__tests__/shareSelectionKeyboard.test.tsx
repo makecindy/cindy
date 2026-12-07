@@ -102,6 +102,11 @@ it.each(['plan', 'sharing'] as const)('closes the newest Escape layer when %s op
   expect(shareSelectionStore.isActive(SESSION)).toBe(first === 'sharing');
   expect(plan.getAttribute('aria-expanded')).toBe(first === 'plan' ? 'true' : 'false');
 
+  if (first === 'sharing') {
+    fireEvent.keyDown(newer, { key: 'Escape', repeat: true });
+    expect(shareSelectionStore.isActive(SESSION)).toBe(true);
+  }
+
   fireEvent.keyDown(older, { key: 'Escape' });
   expect(shareSelectionStore.isActive(SESSION)).toBe(false);
   expect(plan.getAttribute('aria-expanded')).toBe('false');

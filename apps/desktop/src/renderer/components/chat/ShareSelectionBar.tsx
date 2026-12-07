@@ -160,6 +160,7 @@ export function ShareSelectionBar({
       if (editableTargetConsumesKey(e.target, e.key)) return;
       if (busy) return;
       if (e.key === 'Escape') {
+        if (e.repeat) return;
         const bar = barRef.current;
         if (!bar || !isForegroundComposerEscapeLayer(bar)) return;
         e.preventDefault();

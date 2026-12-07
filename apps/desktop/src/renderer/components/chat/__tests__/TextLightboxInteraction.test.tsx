@@ -273,3 +273,25 @@ it('closes its menu before the document on Escape', async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
   expect(close).toHaveBeenCalledOnce();
 });
+
+it.each(['video', 'audio'] as const)('lets a window Escape handler run during %s preview close', async (kind) => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const { unmount } = render(<VideoLightbox src="/preview-media" kind={kind} onClose={() => {}} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+  const preview = document.querySelector(kind)!;
+  const listener = vi.fn();
+  window.addEventListener('keydown', listener);
+  try {
+    fireEvent.keyDown(preview, { key: 'Escape' });
+    expect(listener).not.toHaveBeenCalled();
+    fireEvent.keyUp(preview, { key: 'Escape' });
+    fireEvent.keyDown(preview, { key: 'Escape' });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(preview.isConnected).toBe(true);
+  } finally {
+    window.removeEventListener('keydown', listener);
+    unmount();
+  }
+});
