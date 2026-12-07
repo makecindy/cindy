@@ -766,6 +766,13 @@ async function fetchAccountJson<T>(
     } catch {
       throw new AccountUsageRequestError('invalid-response');
     }
+    if (resolution.integrationId === 'minimax-plan-quota-v1' && payload && typeof payload === 'object' && 'base_resp' in payload) {
+      const envelope = payload.base_resp;
+      if (envelope && typeof envelope === 'object' && 'status_code' in envelope
+        && (envelope.status_code === 1004 || envelope.status_code === 2049)) {
+        throw new AccountUsageRequestError('auth');
+      }
+    }
     try {
       return parse(payload, accountUsageNow());
     } catch {

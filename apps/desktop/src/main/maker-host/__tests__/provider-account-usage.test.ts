@@ -1693,6 +1693,27 @@ describe('MiniMax plan usage', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it.each([1004, 2049])('classifies MiniMax service code %s as auth and drops cached quota', async (code) => {
+    const input = { providerId: 'minimax', agent: 'codex' as const };
+    expect(await readProviderAccountUsage(input)).toMatchObject({ status: 'ready' });
+    setAccountUsageNow(() => start + 60_000);
+    fetcher.mockResolvedValue(jsonRes({ base_resp: { status_code: code }, model_remains: payload.model_remains }));
+    expect(await readProviderAccountUsage({ ...input, forceRefresh: true })).toEqual({ status: 'unavailable', error: 'auth' });
+    expect(await readProviderAccountUsage(input)).toEqual({ status: 'unavailable', error: 'auth' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    setAccountUsageKeyReader(() => 'fixture-replacement');
+    fetcher.mockResolvedValue(jsonRes(payload));
+    expect(await readProviderAccountUsage(input)).toMatchObject({ status: 'ready', stale: false });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([1000, '1004', null])('does not classify an unrelated or malformed MiniMax service code %s as auth', async (code) => {
+    fetcher.mockResolvedValue(jsonRes({ base_resp: { status_code: code } }));
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toMatchObject({
+      status: 'unavailable', error: 'invalid-response',
+    });
+  });
+
   it('does not infer missing percentages, display unlimited as full, or substitute other model buckets', async () => {
     fetcher.mockResolvedValueOnce(jsonRes({ ...payload, model_remains: [payload.model_remains[0],
       { model_name: 'MiniMax-M*', current_interval_total_count: 100, current_interval_usage_count: 90,
