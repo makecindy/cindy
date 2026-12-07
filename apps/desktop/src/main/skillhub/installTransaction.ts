@@ -17,7 +17,8 @@ import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { registryService, type StoredInstall } from './registry/index.js';
 import { acquireSharedSkillMutationLease, isSkillMutationToken, type SkillMutationRelease } from './sharedMutationLease.js';
 import {
-  inspectLearnLegacyInstall, settleLearnLegacyInstall, stageLearnLegacyInstall, validLearnLegacyInstall,
+  inspectLearnLegacyInstall, inspectLearnTargetIdentity, learnProjectionIdentity, settleLearnLegacyInstall,
+  stageLearnLegacyInstall, validLearnLegacyInstall,
   type LearnLegacyInstall,
 } from './learnLegacyInstall.js';
 
@@ -98,6 +99,7 @@ function readReceipt(token: string): InstallReceipt | null {
         || (receipt.entry && !receipt.staged)
         || (receipt.version === 1 && receipt.legacyLearn !== undefined)
         || (receipt.version === 2 && !validLearnLegacyInstall(receipt.legacyLearn, receipt.target, receipt.name))
+        || (receipt.legacyLearn?.projection !== undefined && receipt.legacyLearn.projection !== receipt.original)
         || (receipt.registryPath !== undefined && (!receipt.entry || typeof receipt.registryPath !== 'string'
           || !path.isAbsolute(receipt.registryPath) || !isStandaloneSkillPath(receipt.registryPath)
           || (process.platform === 'win32' ? path.basename(receipt.registryPath).toLowerCase() : path.basename(receipt.registryPath)) !== receipt.name))) {
@@ -150,9 +152,12 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
   const { stage, backup } = receiptPaths(receipt);
   const verify = () => { check(); requireParent(receipt); };
   verify();
-  const atTarget = installIdentity(target, true);
+  const identity = (file: string) => receipt.legacyLearn?.projection
+    ? learnProjectionIdentity(file, target, name)
+    : installIdentity(file, true);
+  const atTarget = identity(target);
   const atStage = installIdentity(stage, true);
-  const atBackup = installIdentity(backup, true);
+  const atBackup = identity(backup);
   if ((atTarget && atTarget !== original && atTarget !== staged) || (atStage && atStage !== staged)
     || (atBackup && atBackup !== original)) throw new Error('Skill install objects changed during recovery');
 
@@ -194,8 +199,9 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     if (receipt.legacyLearn) {
       backupPath = settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, true, checkTarget);
     }
-    if (atBackup && installIdentity(backup, true) !== atBackup) throw new Error('Previous Skill changed');
-    if (atBackup && receipt.skipBackup) fs.rmSync(backup, { recursive: true });
+    if (atBackup && identity(backup) !== atBackup) throw new Error('Previous Skill changed');
+    if (atBackup && receipt.legacyLearn?.projection) fs.unlinkSync(backup);
+    else if (atBackup && receipt.skipBackup) fs.rmSync(backup, { recursive: true });
     else if (atBackup) {
       const previousBackup = backupPath;
       backupPath ??= backup;
@@ -232,7 +238,7 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     if (staged && atTarget === staged) preserveReplacement(target);
     if (atBackup) {
       verify();
-      if (installIdentity(target, true) || installIdentity(backup, true) !== original) throw new Error('Skill rollback target changed');
+      if (identity(target) || identity(backup) !== original) throw new Error('Skill rollback target changed');
       renameSyncWithRetry(backup, target, true);
     }
     if (atStage) {
@@ -262,7 +268,10 @@ export async function runInstallTransaction(
   guard.check();
   guard.ensureParent();
   const parent = installIdentity(path.dirname(target), true);
-  if (!parent || installIdentity(target, true) !== guard.original) {
+  const targetIdentity = () => preserveLearnLegacy
+    ? inspectLearnTargetIdentity(target, name)
+    : installIdentity(target, true);
+  if (!parent || targetIdentity() !== guard.original) {
     throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
   }
   const legacyLearn = preserveLearnLegacy ? inspectLearnLegacyInstall(target, name) : undefined;
@@ -295,11 +304,14 @@ export async function runInstallTransaction(
     }, (previous, registryPath) => {
       checkStage();
       guard.beforeSwitch();
-      if (installIdentity(target, true) !== receipt.original || installIdentity(backup, true)) {
+      if (targetIdentity() !== receipt.original || installIdentity(backup, true)) {
         throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
       }
       if (legacyLearn) stageLearnLegacyInstall(legacyLearn, target, name, receipt.token, receipt.owner, checkStage);
       if (receipt.original) {
+        if (legacyLearn?.projection && learnProjectionIdentity(target, target, name) !== receipt.original) {
+          throw new Error('Learn Skill projection changed before switch');
+        }
         renameSyncWithRetry(target, backup, true);
         checkStage();
       }

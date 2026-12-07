@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { isIgnoredSkillPackagePath } from '../skillhub/packageIgnore';
 import type { ProposalFile } from './stagingValidation.pure';
 
@@ -43,6 +44,9 @@ export async function collectLearnProposalFiles(rootDir: string): Promise<{ file
   let acceptedFileCount = 0;
   let acceptedTotalBytes = 0;
   let capExceeded = false;
+  const root = await fs.promises.realpath(rootDir).catch(() => null);
+  if (!root) return { files: out, violations };
+  const realRoot = root;
 
   const recordCapViolation = (relPath: string): void => {
     if (capExceeded) return;
@@ -80,8 +84,13 @@ export async function collectLearnProposalFiles(rootDir: string): Promise<{ file
       const rel = relForCheck;
       let stat: fs.Stats;
       try {
-        stat = await fs.promises.stat(full);
+        stat = await fs.promises.lstat(full);
       } catch {
+        violations.push(rel);
+        continue;
+      }
+      if (!stat.isFile()) {
+        violations.push(rel);
         continue;
       }
       // 单文件超过提案总量上限:不读(整读会把 main 进程内存顶爆,>2GiB 直接
@@ -100,23 +109,24 @@ export async function collectLearnProposalFiles(rootDir: string): Promise<{ file
       }
       acceptedFileCount += 1;
       acceptedTotalBytes += stat.size;
-      let text: string | null = null;
-      let contentHash: string | undefined;
       try {
-        // 全量读取参与内容指纹:二进制/超上限文件不进 text(不做 redaction 扫描),
-        // 但必须留 sha256 —— 指纹只记 size 的话,同尺寸换字节可以绕过 apply 的
-        // "reviewed == installed" 校验(Codex review)。单文件上限受提案总量
-        // 20MB 校验约束,一次性 readFile 可接受。
-        const buf = await fs.promises.readFile(full);
-        if (stat.size <= TEXT_READ_MAX && !buf.includes(0)) {
-          text = buf.toString('utf8');
-        } else {
-          contentHash = crypto.createHash('sha256').update(buf).digest('hex');
+        const file = await readBoundedFileNoFollowWithStat(full, stat.size, {
+          containWithin: realRoot, nonBlocking: true,
+        });
+        if (!file || file.bytes.length !== stat.size) {
+          violations.push(rel);
+          continue;
         }
+        out.push({
+          relPath: rel,
+          size: file.bytes.length,
+          text: stat.size <= TEXT_READ_MAX && !file.bytes.includes(0) ? file.bytes.toString('utf8') : null,
+          contentHash: crypto.createHash('sha256').update(file.bytes).digest('hex'),
+          executable: (file.stat.mode & 0o100n) !== 0n,
+        });
       } catch {
-        text = null;
+        violations.push(rel);
       }
-      out.push({ relPath: rel, size: stat.size, text, ...(contentHash ? { contentHash } : {}) });
     }
   }
 

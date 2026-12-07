@@ -6,9 +6,10 @@ import type { LearnApplyContext } from '../../../desktop/src/main/learn-host/con
 import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
 import { computeProposalFingerprint, type ProposalFile } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
 import { isValidImportSkillName } from '../../../desktop/src/main/skillhub/importLocalSkill.pure.js';
+import { inspectLearnTargetIdentity } from '../../../desktop/src/main/skillhub/learnLegacyInstall.js';
 import { installIdentity, stageIo } from '../../../desktop/src/main/skillhub/installStage.js';
 import { runInstallTransaction } from '../../../desktop/src/main/skillhub/installTransaction.js';
-import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
+import { readBoundedFileNoFollowWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { captureHostLearnStorage } from '../agent/learn-storage.js';
 
@@ -38,7 +39,7 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
       installIdentity(parent, true);
     };
     check();
-    const original = installIdentity(target, true);
+    const original = inspectLearnTargetIdentity(target, skillName);
     const verifySource = () => {
       scope.verifyStagingPath(proposalDir);
       const identity = installIdentity(proposalDir, true);
@@ -57,12 +58,12 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
         const from = path.join(proposalDir, file.relPath);
         const into = path.join(stage, file.relPath);
         checkCopy();
-        const bytes = await readBoundedFileNoFollow(from, file.size, {
+        const copy = await readBoundedFileNoFollowWithStat(from, file.size, {
           containWithin: proposalDir, nonBlocking: true, rejectHardLinks: true,
         });
-        if (bytes?.length !== file.size) throwIpcError('LEARN_INVALID_STATE', 'A reviewed Learn file changed');
+        if (copy?.bytes.length !== file.size) throwIpcError('LEARN_INVALID_STATE', 'A reviewed Learn file changed');
         await io.mkdir(path.dirname(into));
-        await io.write(into, bytes);
+        await io.write(into, copy.bytes, (copy.stat.mode & 0o100n) !== 0n);
       }
       // This copy belongs to the install transaction, outside the owner's Learn staging tree.
       checkStage();

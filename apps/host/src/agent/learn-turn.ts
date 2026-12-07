@@ -18,11 +18,19 @@ type Dispatch = (
 interface LearnInput {
   withLearnTurn(id: string, signal: AbortSignal, check: () => void, dispatch: Dispatch): Promise<Receipt | undefined>;
   drainLearnTurn(receipt: Receipt): Promise<void>;
+  learnRevisionActive(...args: Parameters<LearnTurnDriver['revisionActive']>): boolean;
   learnRevisionSettled(...args: Parameters<LearnTurnDriver['revisionSettled']>): Promise<boolean>;
+  discardLearnRevision(
+    session: Parameters<LearnTurnDriver['discardRevision']>[0],
+    check: () => void,
+    discard: () => Promise<void>,
+  ): Promise<void>;
 }
 
 export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () => void): LearnTurnDriver {
   return {
+    revisionActive: (session, event) => input.learnRevisionActive(session, event),
+    discardRevision: (session, discard) => input.discardLearnRevision(session, assertWritable, discard),
     async revisionSettled(session, event) {
       if (!await input.learnRevisionSettled(session, event)) return false;
       assertWritable();

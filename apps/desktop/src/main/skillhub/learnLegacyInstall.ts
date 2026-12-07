@@ -4,11 +4,12 @@ import path from 'node:path';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { installIdentity } from './installStage.js';
 
 const LEGACY_SKILL_ROOTS = ['.claude', '.codex'] as const;
 type LegacyRoot = typeof LEGACY_SKILL_ROOTS[number];
-export type LearnLegacyInstall = Partial<Record<LegacyRoot, string>>;
+export type LearnLegacyInstall = Partial<Record<LegacyRoot, string>> & { projection?: string };
 
 function locations(name: string, home: string, root: LegacyRoot, token: string, owner: string) {
   const directory = path.join(home, root, 'skills', name);
@@ -25,11 +26,39 @@ function baseOf(target: string, name: string): string {
   return home;
 }
 
+/** The saved projection must still be the same link, even while its legacy directory is moved. */
+export function learnProjectionIdentity(file: string, target: string, name: string): string | null {
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!before?.isSymbolicLink()) return installIdentity(file, true);
+  const expected = path.join(baseOf(target, name), '.claude', 'skills', name);
+  const destination = path.toNamespacedPath(path.resolve(path.dirname(file), fs.readlinkSync(file)));
+  const after = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (destination !== path.toNamespacedPath(expected) || !before.ino || before.nlink !== 1n || !after?.isSymbolicLink()
+    || after.dev !== before.dev || after.ino !== before.ino || after.birthtimeNs !== before.birthtimeNs
+    || after.ctimeNs !== before.ctimeNs || after.nlink !== 1n) {
+    throwIpcError('PRECONDITION_FAILED', 'Learn Skill projection could not be verified');
+  }
+  return [before.dev, before.ino, before.birthtimeNs].join(':');
+}
+
+export function inspectLearnTargetIdentity(target: string, name: string): string | null {
+  const identity = learnProjectionIdentity(target, target, name);
+  if (fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) {
+    const expected = path.join(baseOf(target, name), '.claude', 'skills', name);
+    if (!installIdentity(expected, true) || fs.realpathSync.native(target) !== expected
+      || learnProjectionIdentity(target, target, name) !== identity) {
+      throwIpcError('PRECONDITION_FAILED', 'Learn Skill projection target could not be verified');
+    }
+  }
+  return identity;
+}
+
 export function validLearnLegacyInstall(value: unknown, target: string, name: string): value is LearnLegacyInstall {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   baseOf(target, name);
   return Object.entries(value).every(([root, identity]) =>
-    LEGACY_SKILL_ROOTS.some(candidate => candidate === root) && typeof identity === 'string' && /^[\d:-]+$/.test(identity));
+    (root === 'projection' && typeof (value as LearnLegacyInstall)['.claude'] === 'string'
+      || LEGACY_SKILL_ROOTS.some(candidate => candidate === root)) && typeof identity === 'string' && /^[\d:-]+$/.test(identity));
 }
 
 export function inspectLearnLegacyInstall(target: string, name: string): LearnLegacyInstall {
@@ -42,6 +71,11 @@ export function inspectLearnLegacyInstall(target: string, name: string): LearnLe
       const identity = installIdentity(directory, true);
       if (identity) legacy[root] = identity;
     }
+  }
+  if (fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) {
+    const identity = inspectLearnTargetIdentity(target, name);
+    if (!identity || !legacy['.claude']) throw new Error('Legacy Learn projection is missing its target');
+    legacy.projection = identity;
   }
   return legacy;
 }

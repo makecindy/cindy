@@ -93,7 +93,7 @@ export interface LearnSessionLike {
     message: { type: 'user'; content: string },
     opts?: { onAccepted?: (signal?: AbortSignal) => Promise<void> | void },
   ): Promise<LearnSessionSendResult>;
-  onEvent(listener: (ev: { type: string; data?: unknown; turnContinuationId?: number }) => void): () => void;
+  onEvent(listener: (ev: LearnTurnEvent & { turnContinuationId?: number }) => void): () => void;
   abort(): Promise<void>;
 }
 
@@ -102,6 +102,8 @@ type LearnTurnEvent = {
   data?: unknown;
   sessionInstanceId?: string;
   sessionTurnGeneration?: number;
+  turnScope?: string;
+  hostProjection?: unknown;
 };
 
 export interface LearnTurnDriver {
@@ -110,7 +112,9 @@ export interface LearnTurnDriver {
     persist(check: () => void): Promise<void>;
     observe(event: LearnTurnEvent): void;
   }): { done: Promise<LearnTurnEvent>; stop(): Promise<void> };
+  revisionActive(session: LearnSessionLike, event: LearnTurnEvent): boolean;
   revisionSettled(session: LearnSessionLike, event: LearnTurnEvent): Promise<boolean>;
+  discardRevision(session: LearnSessionLike, discard: () => Promise<void>): Promise<void>;
 }
 
 export interface LearnApplyContext {
@@ -240,13 +244,14 @@ export class LearnController {
   /** awaiting-review 期间修订回合是否进行中(watcher 只把真实 turn 事件视为
    *  开始,done/终态错误 = 回合结束)。回合进行中拒绝 apply —— 模型可能已改写
    *  staging 而 diff 还是旧的。 */
-  private readonly revisionTurnActive = new Set<string>();
+  private readonly revisionTurnActive = new Map<string, number | undefined>();
   /** watcher 触发的异步重扫:apply 会先等待已启动的 rescan 完成,避免并发 rename。 */
   private readonly revisionRescans = new Map<string, Promise<void>>();
   /** dispose 后拒绝新动作:切账号时 collecting 阶段的管线还挂在 await 上,
    *  没有这个门会用旧账号的 deps 继续建蒸馏会话(Codex review)。 */
   private disposed = false;
   private readonly creatingSessions = new Map<string, Promise<LearnSessionLike | null>>();
+  private readonly writingReferences = new Map<string, Promise<string>>();
 
   constructor(
     private readonly deps: LearnControllerDeps,
@@ -458,7 +463,10 @@ export class LearnController {
       }
       referenceSkillContent = hub.content;
       if (hub.files && hub.files.length > 0) {
-        await this.deps.staging.writeReferenceFiles(run.runId, run.hubSlug, hub.files);
+        const write = this.deps.staging.writeReferenceFiles(runId, run.hubSlug, hub.files);
+        if (this.turnDriver) this.writingReferences.set(runId, write);
+        try { await write; }
+        finally { this.writingReferences.delete(runId); }
         referenceFilesDir = `./_reference/${run.hubSlug}/`;
       }
       referenceFilesOmissions = hub.omittedFiles;
@@ -828,7 +836,9 @@ export class LearnController {
         return;
       }
       void this.turnDriver.revisionSettled(session, ev).then(current => {
-        if (current && this.watchers.get(runId)?.stopListening === off) observed();
+        const active = this.revisionTurnActive.get(runId);
+        if (current && this.watchers.get(runId)?.stopListening === off
+          && (active === undefined || active === ev.sessionTurnGeneration)) observed();
       }).catch(error => this.deps.logger.warn('[learn] revision settlement unavailable', { runId, error: String(error) }));
     };
     const off = session.onEvent((ev) => {
@@ -839,7 +849,9 @@ export class LearnController {
         return;
       }
       if (ev.type !== 'done') {
-        if (isRevisionTurnActivityEvent(ev)) this.revisionTurnActive.add(runId);
+        if (isRevisionTurnActivityEvent(ev) && (!this.turnDriver || this.turnDriver.revisionActive(session, ev))) {
+          this.revisionTurnActive.set(runId, ev.sessionTurnGeneration);
+        }
         return;
       }
       if (isTurnContinuationBoundaryEvent(ev)) return;
@@ -1131,11 +1143,20 @@ export class LearnController {
       if (run.status !== 'awaiting-review') {
         throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not awaiting review (${run.status})`);
       }
-      const watcher = this.detachWatcher(runId);
-      await watcher?.session.abort().catch(() => undefined);
-      await this.revisionRescans.get(runId)?.catch(() => undefined);
-      await this.deps.staging.cleanup(runId);
-      await this.update(this.mustGet(runId), { status: 'discarded' });
+      const watcher = this.watchers.get(runId);
+      const discard = async () => {
+        this.detachWatcher(runId);
+        await this.revisionRescans.get(runId)?.catch(() => undefined);
+        await this.deps.staging.cleanup(runId);
+        await this.update(this.mustGet(runId), { status: 'discarded' });
+      };
+      if (watcher && this.turnDriver) {
+        await this.turnDriver.discardRevision(watcher.session, discard);
+      } else {
+        this.detachWatcher(runId);
+        await watcher?.session.abort().catch(() => undefined);
+        await discard();
+      }
     });
   }
 
@@ -1208,6 +1229,7 @@ export class LearnController {
     rejectTurn?.(new Error('cancelled by user'));
     await draining;
     await this.creatingSessions.get(runId);
+    await this.writingReferences.get(runId)?.catch(() => undefined);
     await this.deps.staging.cleanup(runId);
   }
 
@@ -1239,7 +1261,9 @@ export class LearnController {
       ...this.reviewActionPromises.values(),
     ];
     if (this.turnDriver) {
-      const closed = await Promise.allSettled([...this.creatingSessions.values(), ...aborts, ...pendingReviewWork]);
+      const closed = await Promise.allSettled([
+        ...this.creatingSessions.values(), ...this.writingReferences.values(), ...aborts, ...pendingReviewWork,
+      ]);
       if (closed.every(result => result.status === 'fulfilled')) {
         await this.cancelInFlightRunsForDispose();
       }

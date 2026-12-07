@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { LearnApplyContext } from '../../../desktop/src/main/learn-host/controllerCore.js';
+import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
 import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -28,7 +29,7 @@ const provenance: LearnProvenance = {
   method: 'learn', sourceKind: 'session', usedSessionEvidence: true, personal: true, learnedAt: 1, runId: RUN,
 };
 
-async function fixture(t: TestContext, setup = true) {
+async function fixture(t: TestContext, setup = true, prepare?: (proposal: string) => void) {
   const root = fs.realpathSync.native(os.tmpdir());
   const home = fs.mkdtempSync(path.join(root, 'cindy-learn-apply-'));
   const oldHome = process.env.HOME;
@@ -71,6 +72,7 @@ async function fixture(t: TestContext, setup = true) {
   fs.mkdirSync(proposal, { recursive: true });
   fs.writeFileSync(path.join(proposal, 'SKILL.md'), MATERIAL);
   fs.writeFileSync(path.join(proposal, '.env'), 'unreviewed text');
+  prepare?.(proposal);
   const reviewedProposalFingerprint = computeProposalFingerprint((await scope.staging.collectProposalFiles(proposal)).files);
   const installed = ['.agents', '.claude', '.codex'].map(root => path.join(home, root, 'skills', SKILL));
   if (setup) installed.forEach((dir, index) => {
@@ -166,4 +168,66 @@ test('Learn refuses content that changed since review even when the size is unch
   await assert.rejects(f.install(), { code: 'LEARN_INVALID_STATE' });
   assert.equal(fs.existsSync(f.installed[0]), false);
   assert.equal(await registryService.readManifest(SKILL, { readOnly: true }), null);
+});
+
+test('Learn rolls back a verified Claude projection and archives its original directory on success', async t => {
+  const f = await fixture(t);
+  const [target, claude] = f.installed;
+  fs.rmSync(target, { recursive: true });
+  const originalLink = path.relative(path.dirname(target), claude);
+  fs.symlinkSync(process.platform === 'win32' ? claude : originalLink, target,
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const link = fs.readlinkSync(target);
+  let failure = true;
+  f.onCheck(() => {
+    if (failure && !fs.existsSync(claude) && fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })?.isDirectory()) {
+      failure = false;
+      throw new Error('fixture failure after replacing the projection');
+    }
+  });
+  await assert.rejects(f.install(), /fixture failure/);
+  assert.equal(fs.readlinkSync(target), link);
+  assert.equal(skillContents(target), 'Original 1');
+  const result = await f.install();
+  assert.equal(skillContents(target), MATERIAL);
+  assert.equal(fs.realpathSync.native(claude), target);
+  assert.ok(result.replacedBackupPath);
+  assert.equal(skillContents(result.replacedBackupPath), 'Original 1');
+});
+
+test('Learn rejects a projection to a different Skill before changing files', async t => {
+  const f = await fixture(t);
+  const [target, claude, codex] = f.installed;
+  fs.rmSync(target, { recursive: true });
+  fs.symlinkSync(codex, target, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(f.install(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.realpathSync.native(target), codex);
+  assert.equal(skillContents(claude), 'Original 1');
+});
+
+test('Learn installs the reviewed owner execute bit and rejects a post-review mode change', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const f = await fixture(t, false, proposal => {
+    fs.writeFileSync(path.join(proposal, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  });
+  const script = path.join(f.proposal, 'run.sh');
+  fs.chmodSync(script, 0o600);
+  await assert.rejects(f.install(), { code: 'LEARN_INVALID_STATE' });
+  fs.chmodSync(script, 0o700);
+  const result = await f.install();
+  assert.equal(fs.statSync(path.join(result.absolutePath, 'run.sh')).mode & 0o777, 0o700);
+});
+
+test('Learn rejects a byte change hidden by replacement characters in the text preview', async t => {
+  const f = await fixture(t, false, proposal => {
+    fs.writeFileSync(path.join(proposal, 'notes.txt'), Buffer.from([0xe9, 0x0a]));
+  });
+  const before = await collectLearnProposalFiles(f.proposal);
+  fs.writeFileSync(path.join(f.proposal, 'notes.txt'), Buffer.from([0xea, 0x0a]));
+  const after = await collectLearnProposalFiles(f.proposal);
+  assert.equal(before.files.find(file => file.relPath === 'notes.txt')?.text,
+    after.files.find(file => file.relPath === 'notes.txt')?.text);
+  assert.notEqual(computeProposalFingerprint(before.files), computeProposalFingerprint(after.files));
+  await assert.rejects(f.install(), { code: 'LEARN_INVALID_STATE' });
 });

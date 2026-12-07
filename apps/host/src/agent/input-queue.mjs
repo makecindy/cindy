@@ -841,7 +841,24 @@ export function createInputQueue(deps) {
         await executor.abort(reservation.session.id, reservation, true);
         await reservation.drained;
       },
+      learnRevisionActive: (session, event) => executor.learnRevisionActive(session, event),
       learnRevisionSettled: (session, event) => executor.learnRevisionSettled(session, event),
+      discardLearnRevision: (session, assertAuthority, discard) =>
+        commandWithRouteLock(session.id, async (state, admission, signal) => {
+          const check = () => {
+            signal.throwIfAborted();
+            assertCurrent();
+            refuseWhileHeld();
+            assertAuthority();
+            if (closing || state.closed || state.admission !== admission) {
+              throwIpcError('PRECONDITION_FAILED', 'Learn discard was superseded');
+            }
+          };
+          check();
+          await executor.drainLearnRevision(session, signal, check);
+          check();
+          await discard();
+        }),
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
