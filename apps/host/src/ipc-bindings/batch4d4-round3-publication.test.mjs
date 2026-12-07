@@ -42,6 +42,19 @@ async function listen(t, server) {
 }
 
 const DESKTOP_PID = 4242;
+async function waitForReceiptRetirement(fixture, run) {
+  const watcher = fs.watch(fixture.work);
+  const signal = AbortSignal.timeout(4000);
+  try {
+    await run();
+    while (fixture.stages().length) await once(watcher, 'change', { signal });
+  } finally { watcher.close(); }
+}
+
+async function recoverAndRetireReceipts(fixture) {
+  await waitForReceiptRetirement(fixture, async () => assert.equal((await fixture.resetRoute()).success, true));
+}
+
 /**
  * main.ts's hold path: a real input queue and hold notifier behind the production hold input and
  * coexistence monitor. The scan stub reports a desktop PID once `desktops` lists one.
@@ -359,8 +372,10 @@ test('a newer registry entry keeps its snapshot and local file when an old recei
   const refresh = f.resetRoute();
   await controls.slowGet.promise;
   await registry.updateInstall(f.name, f.absolutePath, row('b-author', '2.0.0'));
-  controls.releaseGet.resolve();
-  assert.equal((await refresh).success, true);
+  await waitForReceiptRetirement(f, async () => {
+    controls.releaseGet.resolve();
+    assert.equal((await refresh).success, true);
+  });
   assert.equal((await registry.getInstall(f.name, f.absolutePath)).version, '2.0.0');
   assert.equal(fs.readFileSync(snapshot, 'utf8'), oldContent);
   assert.equal(fs.readFileSync(liveMd, 'utf8'), oldContent);
@@ -535,7 +550,7 @@ test('a confirmed publication keeps its receipt until the original source return
 
   fs.renameSync(moved, f.absolutePath);
   const requestsBefore = f.requests.length;
-  assert.equal((await f.resetRoute()).success, true);
+  await recoverAndRetireReceipts(f);
   assert.deepEqual(f.stages(), []);
   assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
   assert.match(fs.readFileSync(path.join(getSnapshotPath(f.name, f.owner.dataOwnerId), 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
@@ -611,7 +626,7 @@ for (const state of ['current', 'superseded', 'newer baseline', 'rejected']) {
       fs.mkdirSync(snapshot, { recursive: true });
       fs.writeFileSync(snapshotMd, 'version: 1.2.0\n');
     }
-    assert.equal((await f.resetRoute()).success, true);
+    await recoverAndRetireReceipts(f);
     assert.deepEqual(f.stages(), []);
     assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
     assert.match(fs.readFileSync(snapshotMd, 'utf8'), state === 'newer baseline' ? /^version: 1\.2\.0$/m : /^version: 1\.1\.0$/m);
@@ -669,7 +684,7 @@ for (const unreadable of ['baseline root', 'newer baseline subdirectory']) {
       readFailure.mock.restore();
     }
 
-    assert.equal((await f.resetRoute()).success, true);
+    await recoverAndRetireReceipts(f);
     assert.deepEqual(f.stages(), []);
     assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
     if (newer) {
@@ -696,7 +711,7 @@ for (const holdCommit of [false, true]) {
     assert.equal((await f.publish()).success, true);
     if (holdCommit) {
       assert.equal(f.stages().length, 1);
-      assert.equal((await f.resetRoute()).success, true);
+      await recoverAndRetireReceipts(f);
     }
     assert.deepEqual(f.stages(), []);
     assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
