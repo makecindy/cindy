@@ -11956,3 +11956,151 @@ it('observes a compressed 200 SSE capacity error through the listening Codex pro
     mockState.realStripTransforms = false;
   }
 });
+
+// #16250 production-entry integration: route real HTTP /responses calls for GitHub Copilot
+// gpt-6.2-sol through createCodexProxyHost -> createAnthropicCompatProxy -> localHandler ->
+// createPiProviderFetch + handlePiProviderRequest + real Pi openai-responses adapter.
+it('keeps GitHub Copilot tool call_id separated from 428-byte item IDs across streaming and non-streaming Codex proxy turns (#16250)', async () => {
+  const host = await freshCodexProxyHost();
+  const actualProxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const native = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+  const { setCustomProviders } = await import('../active-catalog.js');
+  const { setOAuthTokenReader } = await import('../provider-route.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const { buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels } = await import('@cindy/model-providers');
+
+  const call1 = 'call_copilot_exec_00000000001'; // 29 bytes
+  const item1 = `fc_${'a'.repeat(425)}`; // 428 bytes (combined with '|' = 458 bytes)
+  const call2 = 'call_copilot_read_00000000002'; // 29 bytes
+  const item2 = `fc_${'b'.repeat(425)}`; // 428 bytes
+  const sse = (events: unknown[]) => events
+    .map(ev => `event: ${(ev as { type: string }).type}\ndata: ${JSON.stringify(ev)}\n\n`)
+    .join('');
+
+  const upstreamRequests: Array<{ url: string; body: { input: Array<Record<string, unknown>> } }> = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { input: Array<Record<string, unknown>> };
+    upstreamRequests.push({ url: req.url ?? '', body: parsed });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (upstreamRequests.length === 1) {
+      res.end(sse([
+        { type: 'response.created', response: { id: 'resp_cp_1' } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: item1, call_id: call1, name: 'exec', arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"input":"text(1)"}' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call', id: item1, call_id: call1, name: 'exec', arguments: '{"input":"text(1)"}' } },
+        { type: 'response.output_item.added', output_index: 1, item: { type: 'function_call', id: item2, call_id: call2, name: 'read', arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 1, delta: '{"path":"a.txt"}' },
+        { type: 'response.output_item.done', output_index: 1, item: { type: 'function_call', id: item2, call_id: call2, name: 'read', arguments: '{"path":"a.txt"}' } },
+        { type: 'response.completed', response: { id: 'resp_cp_1', status: 'completed', output: [], usage: { input_tokens: 15, output_tokens: 9, total_tokens: 24 } } },
+      ]));
+      return;
+    }
+    res.end(sse([
+      { type: 'response.created', response: { id: 'resp_cp_2' } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_cp_2', role: 'assistant', content: [] } },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Completed.' },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_cp_2', role: 'assistant', content: [{ type: 'output_text', text: 'Completed.' }] } },
+      { type: 'response.completed', response: { id: 'resp_cp_2', status: 'completed', output: [], usage: { input_tokens: 25, output_tokens: 3, total_tokens: 28 } } },
+    ]));
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const localUpstreamBase = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const officialBase = 'https://api.individual.githubcopilot.com';
+  const discoveredModels = mergeDiscoveredRuntimeModels([], parseModelsListResponse(
+    { data: [{ id: 'gpt-6.2-sol', supported_endpoints: ['/responses'] }] }, `${officialBase}/models`,
+  )!);
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-16250',
+    name: 'GitHub Copilot',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: {
+      codex: {
+        baseUrl: officialBase,
+        wireProtocol: 'openai-responses',
+        catalogPresetId: 'github-copilot',
+        models: discoveredModels,
+      },
+    },
+  })]);
+  setOAuthTokenReader(() => 'fixture-copilot-oauth-token');
+  setSessionProvider('session-16250', 'copilot-16250');
+  host.registerComposed('session-16250', 'thread-16250', '');
+  host.setCodexProxyAuthInjection('env-key');
+  mockState.createAnthropicCompatProxy.mockImplementationOnce(actualProxy.createAnthropicCompatProxy);
+  vi.mocked(createPiProviderFetch).mockImplementation(opts => native.createPiProviderFetch({
+    ...opts,
+    fetchImpl: (url, init) => {
+      const target = new URL(String(url));
+      expect(target.origin).toBe(officialBase);
+      return globalThis.fetch(`${localUpstreamBase}${target.pathname}${target.search}`, init);
+    },
+  }));
+  vi.mocked(handlePiProviderRequest).mockImplementation(native.handlePiProviderRequest);
+
+  const tools = [
+    { type: 'custom', name: 'exec', description: 'Execute code' },
+    { type: 'function', name: 'read', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
+  ];
+  try {
+    await host.ensureCodexProxyReady();
+    // Turn 1 (streaming): verify every Codex-facing event carries the 29-byte call_id (<= 256 bytes).
+    const firstResp = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'thread-16250' },
+      body: JSON.stringify({ model: 'gpt-6.2-sol', input: [{ role: 'user', content: 'run tools' }], tools, stream: true }),
+    });
+    expect(firstResp.status).toBe(200);
+    const firstEvents = (await firstResp.text())
+      .split('\n')
+      .filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6)) as Record<string, unknown>);
+    const completedOutput = (firstEvents.find(ev => ev.type === 'response.completed')?.response as { output: Array<Record<string, unknown>> }).output;
+    const toolItems = completedOutput.filter(item => item.type === 'custom_tool_call' || item.type === 'function_call');
+    expect(toolItems.map(item => item.call_id)).toEqual([call1, call2]);
+    for (const item of toolItems) {
+      expect(Buffer.byteLength(String(item.call_id), 'utf8')).toBeLessThanOrEqual(256);
+      expect(String(item.call_id)).not.toContain('|');
+    }
+
+    // Turn 2 (non-streaming JSON): send back tool outputs and verify original 428-byte item IDs and clean outputs reach Copilot.
+    const secondResp = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'thread-16250' },
+      body: JSON.stringify({
+        model: 'gpt-6.2-sol',
+        input: [
+          { role: 'user', content: 'run tools' },
+          ...completedOutput,
+          { type: 'custom_tool_call_output', call_id: call1, output: '1' },
+          { type: 'function_call_output', call_id: call2, output: 'file-body' },
+        ],
+        tools,
+        stream: false,
+      }),
+    });
+    expect(secondResp.status).toBe(200);
+    const secondJson = await secondResp.json() as { status: string; output: Array<Record<string, unknown>> };
+    expect(secondJson.status).toBe('completed');
+    expect(upstreamRequests).toHaveLength(2);
+    expect(upstreamRequests[1]!.url).toBe('/responses');
+    expect(upstreamRequests[1]!.body.input).toContainEqual(expect.objectContaining({ type: 'function_call', id: item1, call_id: call1, name: 'exec' }));
+    expect(upstreamRequests[1]!.body.input).toContainEqual(expect.objectContaining({ type: 'function_call', id: item2, call_id: call2, name: 'read' }));
+    expect(upstreamRequests[1]!.body.input.filter(item => item.type === 'function_call_output')).toEqual([
+      { type: 'function_call_output', call_id: call1, output: '1' },
+      { type: 'function_call_output', call_id: call2, output: 'file-body' },
+    ]);
+  } finally {
+    vi.mocked(createPiProviderFetch).mockReset();
+    vi.mocked(handlePiProviderRequest).mockReset();
+    host.unregister('session-16250');
+    clearSessionProvider('session-16250');
+    setOAuthTokenReader(() => null);
+    setCustomProviders([]);
+    await host.disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});

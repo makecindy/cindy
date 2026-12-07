@@ -3,7 +3,7 @@ import { classifyCodexError } from '../../../../../../packages/maker-core/src/ag
 import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
 import { SseTranslator } from '@cindy/anthropic-responses-bridge';
 import { PROVIDER_MODEL_CATALOG, BUNDLED_CATALOG, buildUserProvider, modelProtocolComparison, parseModelsListResponse, mergeDiscoveredRuntimeModels, providerPresetModelRecord } from '@cindy/model-providers';
-import { probePiProvider, createPiProviderFetch, handlePiProviderRequest, hostCredentialEndpointAllowed, invocationModelRecord, nativeBridgeApiKey, NATIVE_ADAPTER_ERROR_BODY_LIMIT, NATIVE_BRIDGE_SESSION_HEADER, readBoundedResponseText, sanitizePiAssistantContent } from '../pi-provider-transport.js';
+import { probePiProvider, createPiProviderFetch, handlePiProviderRequest, hostCredentialEndpointAllowed, invocationModelRecord, nativeBridgeApiKey, NATIVE_ADAPTER_ERROR_BODY_LIMIT, NATIVE_BRIDGE_SESSION_HEADER, readBoundedResponseText, sanitizePiAssistantContent, splitPiResponsesToolCallId } from '../pi-provider-transport.js';
 import { buildRouteDecision } from '../provider-route.js';
 import { withCopilotForwardHeaders } from '../copilot-account-url.js';
 
@@ -1035,4 +1035,274 @@ it.each([undefined, 256])('keeps legacy probe options isolated from automatic pr
     if (budget === undefined) expect(options).not.toHaveProperty('reasoning');
     else expect(options).toHaveProperty('reasoning');
   } finally { stream.mockRestore(); }
+});
+
+// #16250: Pi's openai-responses / azure-openai-responses adapters pack `${call_id}|${item_id}`
+// into ToolCall.id. Copilot emits 428-byte fc_* item IDs, which previously inflated Codex
+// call_id to 458 bytes (> 256-byte gRPC code-mode host limit).
+describe('Pi Responses composite tool call ID boundary (#16250)', () => {
+  const shortCallId = (suffix: string) => `call_${suffix.padEnd(24, '0')}`;
+  const longItemId = (suffix: string) => `fc_${suffix.padEnd(425, 'x')}`;
+  const sse = (events: unknown[]) => events
+    .map(event => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join('');
+  const parseSse = (raw: string) => raw
+    .split('\n')
+    .filter(line => line.startsWith('data: '))
+    .map(line => JSON.parse(line.slice(6)) as Record<string, unknown>);
+
+  it('splits composite Pi Responses IDs cleanly across boundary shapes', () => {
+    const callId = shortCallId('1a2b');
+    const itemId = longItemId('1a2b');
+    expect(Buffer.byteLength(callId, 'utf8')).toBe(29);
+    expect(Buffer.byteLength(itemId, 'utf8')).toBe(428);
+    expect(Buffer.byteLength(`${callId}|${itemId}`, 'utf8')).toBe(458);
+
+    expect(splitPiResponsesToolCallId(`${callId}|${itemId}`)).toEqual({ callId, itemId });
+    expect(splitPiResponsesToolCallId(callId)).toEqual({ callId });
+    expect(splitPiResponsesToolCallId(`${callId}|undefined`)).toEqual({ callId });
+    expect(splitPiResponsesToolCallId(`${callId}|`)).toEqual({ callId });
+    expect(splitPiResponsesToolCallId(`|${itemId}`)).toEqual({ callId: `|${itemId}` });
+    expect(splitPiResponsesToolCallId(`${callId}|fc_a|b`)).toEqual({ callId, itemId: 'fc_a|b' });
+  });
+
+  it('strips 428-byte Copilot item IDs from outbound call_id across parallel, custom, and sequential turns while replaying original upstream IDs', async () => {
+    const call1 = shortCallId('exec1');
+    const item1 = longItemId('exec1');
+    const call2 = shortCallId('look2');
+    const item2 = longItemId('look2');
+    const call3 = shortCallId('exec3');
+    const item3 = longItemId('exec3');
+    const upstream = 'https://api.individual.githubcopilot.com';
+    const row = {
+      id: 'gpt-6.2-sol',
+      name: 'GPT-6.2 Sol',
+      upstream,
+      reasoning: true,
+      efforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'>,
+      execution: { pi: { api: 'openai-responses' as const } },
+    };
+    const sentRequests: Array<{ input: Array<Record<string, unknown>> }> = [];
+    const responses = [
+      // Turn 1: encrypted reasoning + parallel custom (exec) and function (lookup) calls.
+      sse([
+        { type: 'response.created', response: { id: 'resp_turn1' } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_copilot_1', summary: [] } },
+        { type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'Plan tool calls' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'rs_copilot_1', summary: [{ type: 'summary_text', text: 'Plan tool calls' }], encrypted_content: 'enc_reasoning_1' } },
+        { type: 'response.output_item.added', output_index: 1, item: { type: 'function_call', id: item1, call_id: call1, name: 'exec', arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 1, delta: '{"input":"text(1)"}' },
+        { type: 'response.output_item.done', output_index: 1, item: { type: 'function_call', id: item1, call_id: call1, name: 'exec', arguments: '{"input":"text(1)"}' } },
+        { type: 'response.output_item.added', output_index: 2, item: { type: 'function_call', id: item2, call_id: call2, name: 'lookup', arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 2, delta: '{"key":"alpha"}' },
+        { type: 'response.output_item.done', output_index: 2, item: { type: 'function_call', id: item2, call_id: call2, name: 'lookup', arguments: '{"key":"alpha"}' } },
+        { type: 'response.completed', response: { id: 'resp_turn1', status: 'completed', output: [], usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 } } },
+      ]),
+      // Turn 2: no reasoning item — exercises composite-ID-only native history persistence.
+      sse([
+        { type: 'response.created', response: { id: 'resp_turn2' } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: item3, call_id: call3, name: 'exec', arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"input":"text(2)"}' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call', id: item3, call_id: call3, name: 'exec', arguments: '{"input":"text(2)"}' } },
+        { type: 'response.completed', response: { id: 'resp_turn2', status: 'completed', output: [], usage: { input_tokens: 30, output_tokens: 8, total_tokens: 38 } } },
+      ]),
+      // Turn 3 (with history) and Turn 4 (without history carrier): final assistant message.
+      sse([
+        { type: 'response.created', response: { id: 'resp_turn3' } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_final', role: 'assistant', content: [] } },
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'All done.' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_final', role: 'assistant', content: [{ type: 'output_text', text: 'All done.' }] } },
+        { type: 'response.completed', response: { id: 'resp_turn3', status: 'completed', output: [], usage: { input_tokens: 40, output_tokens: 4, total_tokens: 44 } } },
+      ]),
+      sse([
+        { type: 'response.created', response: { id: 'resp_turn4' } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_fallback', role: 'assistant', content: [] } },
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Fallback ok.' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_fallback', role: 'assistant', content: [{ type: 'output_text', text: 'Fallback ok.' }] } },
+        { type: 'response.completed', response: { id: 'resp_turn4', status: 'completed', output: [], usage: { input_tokens: 40, output_tokens: 4, total_tokens: 44 } } },
+      ]),
+    ];
+    const send = createPiProviderFetch({
+      row,
+      providerId: 'github-copilot',
+      catalogPresetId: 'github-copilot',
+      copilotOAuth: true,
+      apiKey: 'fixture-copilot-token',
+      fetchImpl: async (_url, init) => {
+        sentRequests.push(JSON.parse(String(init?.body)));
+        return new Response(responses[sentRequests.length - 1]!, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const tools = [
+      { type: 'custom', name: 'exec', description: 'Run code' },
+      { type: 'function', name: 'lookup', parameters: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } },
+    ];
+    const userInput = [{ role: 'user', content: [{ type: 'input_text', text: 'Run exec and lookup' }] }];
+
+    // Turn 1
+    const turn1Events = parseSse(await (await send('https://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: userInput, tools, stream: true }),
+    })).text());
+    const addedTools = turn1Events
+      .filter(ev => ev.type === 'response.output_item.added')
+      .map(ev => ev.item as Record<string, unknown>)
+      .filter(item => item.type === 'custom_tool_call' || item.type === 'function_call');
+    const doneTools = turn1Events
+      .filter(ev => ev.type === 'response.output_item.done')
+      .map(ev => ev.item as Record<string, unknown>)
+      .filter(item => item.type === 'custom_tool_call' || item.type === 'function_call');
+    expect(addedTools.map(item => item.call_id)).toEqual([call1, call2]);
+    expect(doneTools.map(item => item.call_id)).toEqual([call1, call2]);
+    for (const item of [...addedTools, ...doneTools]) {
+      expect(Buffer.byteLength(String(item.call_id), 'utf8')).toBe(29);
+      expect(String(item.call_id)).not.toContain('|');
+      expect(String(item.id)).toMatch(/^(?:ctc|fc)_[0-9a-f]{24}$/);
+    }
+    expect(turn1Events.some(ev => ev.type === 'response.custom_tool_call_input.delta' && ev.delta === 'text(1)')).toBe(true);
+    expect(turn1Events.some(ev => ev.type === 'response.custom_tool_call_input.done' && ev.input === 'text(1)')).toBe(true);
+    expect(turn1Events.some(ev => ev.type === 'response.function_call_arguments.delta' && ev.delta === '{"key":"alpha"}')).toBe(true);
+    expect(turn1Events.some(ev => ev.type === 'response.function_call_arguments.done' && ev.arguments === '{"key":"alpha"}')).toBe(true);
+
+    // Claude bridge SseTranslator also receives clean 29-byte tool_use IDs.
+    const anthropicTranslator = new SseTranslator(row.id);
+    const anthropicEvents = [
+      ...turn1Events.flatMap(ev => anthropicTranslator.push(ev)),
+      ...anthropicTranslator.finish(),
+    ];
+    const toolUseIds = anthropicEvents
+      .filter(ev => ev.event === 'content_block_start' && (ev.data.content_block as { type?: string })?.type === 'tool_use')
+      .map(ev => (ev.data.content_block as { id?: string }).id);
+    expect(toolUseIds).toEqual([call2]);
+
+    const turn1Final = (turn1Events.find(ev => ev.type === 'response.completed')?.response as { output: Array<Record<string, unknown>> });
+    expect(turn1Final.output.some(item => String(item.encrypted_content).startsWith('cindy-pi-history-v1:'))).toBe(true);
+
+    // Turn 2: return tool outputs in reverse order to verify pairing by call_id, not position.
+    const turn2Input = [
+      ...userInput,
+      ...turn1Final.output,
+      { type: 'function_call_output', call_id: call2, output: 'alpha-value' },
+      { type: 'custom_tool_call_output', call_id: call1, output: '1' },
+    ];
+    const turn2Events = parseSse(await (await send('https://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: turn2Input, tools, stream: true }),
+    })).text());
+    const upstreamTurn2 = sentRequests[1]!.input;
+    expect(upstreamTurn2).toContainEqual(expect.objectContaining({ type: 'reasoning', id: 'rs_copilot_1', encrypted_content: 'enc_reasoning_1' }));
+    expect(upstreamTurn2).toContainEqual(expect.objectContaining({ type: 'function_call', id: item1, call_id: call1, name: 'exec' }));
+    expect(upstreamTurn2).toContainEqual(expect.objectContaining({ type: 'function_call', id: item2, call_id: call2, name: 'lookup' }));
+    const turn2Outputs = upstreamTurn2.filter(item => item.type === 'function_call_output');
+    expect(turn2Outputs).toEqual([
+      { type: 'function_call_output', call_id: call2, output: 'alpha-value' },
+      { type: 'function_call_output', call_id: call1, output: '1' },
+    ]);
+
+    const turn2Final = (turn2Events.find(ev => ev.type === 'response.completed')?.response as { output: Array<Record<string, unknown>> });
+    const turn2Call = turn2Final.output.find(item => item.type === 'custom_tool_call')!;
+    expect(turn2Call.call_id).toBe(call3);
+    expect(turn2Final.output.some(item => String(item.encrypted_content).startsWith('cindy-pi-history-v1:'))).toBe(true);
+
+    // Turn 3: sequential follow-up carries both rounds' original 428-byte item IDs and clean outputs.
+    const turn3Input = [
+      ...turn2Input,
+      ...turn2Final.output,
+      { type: 'custom_tool_call_output', call_id: call3, output: '2' },
+    ];
+    const turn3Text = await (await send('https://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: turn3Input, tools, stream: true }),
+    })).text();
+    expect(turn3Text).toContain('All done.');
+    const upstreamTurn3 = sentRequests[2]!.input;
+    expect(upstreamTurn3).toContainEqual(expect.objectContaining({ type: 'function_call', id: item3, call_id: call3, name: 'exec' }));
+    expect(upstreamTurn3.filter(item => item.type === 'function_call_output')).toEqual([
+      { type: 'function_call_output', call_id: call2, output: 'alpha-value' },
+      { type: 'function_call_output', call_id: call1, output: '1' },
+      { type: 'function_call_output', call_id: call3, output: '2' },
+    ]);
+
+    // Turn 4: replay with history carrier stripped still pairs cleanly with zero synthetic duplicates.
+    const strippedInput = turn3Input.filter(item => !String((item as Record<string, unknown>).encrypted_content ?? '').startsWith('cindy-pi-history-v1:'));
+    const turn4Text = await (await send('https://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: strippedInput, tools, stream: true }),
+    })).text();
+    expect(turn4Text).toContain('Fallback ok.');
+    expect(sentRequests[3]!.input.filter(item => item.type === 'function_call_output')).toEqual([
+      { type: 'function_call_output', call_id: call2, output: 'alpha-value' },
+      { type: 'function_call_output', call_id: call1, output: '1' },
+      { type: 'function_call_output', call_id: call3, output: '2' },
+    ]);
+  });
+
+  it('strips composite item IDs on azure-openai-responses and preserves literal IDs on openai-completions', async () => {
+    const azureCall = shortCallId('azure');
+    const azureItem = longItemId('azure');
+    const azureRow = {
+      id: 'gpt-6.2-sol',
+      name: 'Azure Sol',
+      upstream: 'https://fixture.openai.azure.com/openai/v1',
+      execution: { pi: { api: 'azure-openai-responses' as const } },
+    };
+    const azureSend = createPiProviderFetch({
+      row: azureRow,
+      providerId: 'azure-openai-responses',
+      apiKey: 'fixture-azure-key',
+      fetchImpl: async () => new Response(sse([
+        { type: 'response.created', response: { id: 'resp_az' } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: azureItem, call_id: azureCall, name: 'ping', arguments: '' } },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call', id: azureItem, call_id: azureCall, name: 'ping', arguments: '{}' } },
+        { type: 'response.completed', response: { id: 'resp_az', status: 'completed', output: [], usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 } } },
+      ]), { headers: { 'content-type': 'text/event-stream' } }),
+    });
+    const azureEvents = parseSse(await (await azureSend('https://unused.invalid', {
+      body: JSON.stringify({ model: azureRow.id, input: 'ping', tools: [{ type: 'function', name: 'ping', parameters: { type: 'object', properties: {} } }], stream: true }),
+    })).text());
+    const azureFinal = azureEvents.find(ev => ev.type === 'response.completed')?.response as { output: Array<Record<string, unknown>> };
+    expect(azureFinal.output.find(item => item.type === 'function_call')?.call_id).toBe(azureCall);
+
+    // Non-Responses Chat Completions must preserve ordinary and pipe-containing tool IDs verbatim.
+    const chatRow = {
+      id: 'chat-fixture',
+      name: 'Chat Fixture',
+      upstream: 'https://chat.example/v1',
+      execution: { pi: { api: 'openai-completions' as const } },
+    };
+    const chatSent: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const chatCalls = ['plain_call_1', 'provider|opaque_2'];
+    const chatFrames = [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: chatCalls.map((id, index) => ({
+        index, id, type: 'function', function: { name: 'ping', arguments: '{}' },
+      })) } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const chatSend = createPiProviderFetch({
+      row: chatRow,
+      providerId: 'chat-provider',
+      apiKey: 'fixture-chat-key',
+      fetchImpl: async (_url, init) => {
+        chatSent.push(JSON.parse(String(init?.body)));
+        return new Response(chatSent.length === 1 ? chatFrames : reply, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const chatTurn1 = parseSse(await (await chatSend('https://unused.invalid', {
+      body: JSON.stringify({ model: chatRow.id, input: 'ping', tools: [{ type: 'function', name: 'ping', parameters: { type: 'object', properties: {} } }], stream: true }),
+    })).text());
+    const chatFinal = chatTurn1.find(ev => ev.type === 'response.completed')?.response as { output: Array<Record<string, unknown>> };
+    expect(chatFinal.output.filter(item => item.type === 'function_call').map(item => item.call_id)).toEqual(chatCalls);
+    expect(chatFinal.output.some(item => String(item.encrypted_content ?? '').startsWith('cindy-pi-history-v1:'))).toBe(false);
+    await (await chatSend('https://unused.invalid', {
+      body: JSON.stringify({
+        model: chatRow.id,
+        input: [
+          { role: 'user', content: 'ping' },
+          ...chatFinal.output,
+          { type: 'function_call_output', call_id: chatCalls[0], output: 'ok1' },
+          { type: 'function_call_output', call_id: chatCalls[1], output: 'ok2' },
+        ],
+        tools: [{ type: 'function', name: 'ping', parameters: { type: 'object', properties: {} } }],
+        stream: true,
+      }),
+    })).text();
+    const sentToolMessages = chatSent[1]!.messages.filter(m => m.role === 'tool');
+    expect(sentToolMessages.map(m => m.tool_call_id)).toEqual(chatCalls);
+  });
 });
