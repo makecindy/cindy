@@ -1150,7 +1150,12 @@ test('claims busy group Cindy requests across same-group thread and another grou
   assert.equal(first.status, 'running');
   assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inThread.id));
   assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inOtherRoom.id));
-  done(mainSession);
+  const sessions = await until(() => {
+    const active = f.maker().listActiveSessions().filter(routeActor);
+    return active.length === 3 && active.includes(mainSession) ? active : undefined;
+  }, 'all three concurrently dispatched group Cindy turns');
+  for (const session of sessions) done(session);
+  await until(() => [first, inThread, inOtherRoom].every(row => row.status === 'succeeded'), 'all three group Cindy settlements');
 });
 
 test('denies revoked group tools and keeps failures and continue in the same group', async t => {
