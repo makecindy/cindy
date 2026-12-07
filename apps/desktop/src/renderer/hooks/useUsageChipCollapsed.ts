@@ -172,7 +172,7 @@ function handleExternalSignal(data: unknown): void {
   }
   const revision = parseRevision((data as { revision?: unknown }).revision);
   if (type === 'persisted') {
-    if (!shouldAdoptExternal(revision)) return;
+    if (revision === null || !shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
     syncRevDurable(revision);
     adoptExternalPreferenceWrite();
