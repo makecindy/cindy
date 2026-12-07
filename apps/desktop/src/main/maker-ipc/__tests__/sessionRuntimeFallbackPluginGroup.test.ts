@@ -245,7 +245,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
             recorded.push(candidate.providerId);
             recordFailedSessionRuntimeFallbackCandidate(sessionId, control().generation, {
               ...candidate, agentKind: dbToMakerEngineKind(candidate.agentKind), agentDeviceId: candidate.agentDeviceId ?? null,
-              effort: null, fastMode: false,
             });
           },
         });

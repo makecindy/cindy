@@ -1,4 +1,4 @@
-import { imText } from './imText';
+import { getImLocale, imText } from './imText';
 import { createTurnRetryNotices } from './turnRetryNoticeCore';
 
 export {
@@ -17,7 +17,8 @@ export const {
   overloadFailureNotice,
   quotaFailureNoticePrefix,
   openAiSubscriptionReconnectNotice,
+  subscriptionAccountErrorNotice,
   quotaFailureNotice,
   remoteAgentFailureNotice,
   terminalErrorText,
-} = createTurnRetryNotices((...args) => imText(...args));
+} = createTurnRetryNotices((...args) => imText(...args), () => getImLocale());

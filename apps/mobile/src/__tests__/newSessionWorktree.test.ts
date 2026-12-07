@@ -22,6 +22,7 @@ import {
   isWorktreeChannelNotAllowedError,
   normalizeSuggestedWorktreeName,
   parseWorktreeCreateResult,
+  probeExactRemoteSessionClaim,
   resolveWorktreeEligibility,
   seedWorktreeEnabled,
   shouldBlockNewSessionCreateForWorktree,
@@ -220,6 +221,12 @@ describe('worktreeSourceBranchFromPreference', () => {
 });
 
 describe('isExactRemoteSessionClaimed', () => {
+  it.each(['active', 'archived', 'deleted'] as const)('distinguishes %s from absence without allowing ID reuse', async (status) => {
+    const getSession = async () => ({ id: 'session-1', status });
+    await expect(probeExactRemoteSessionClaim('session-1', getSession))
+      .resolves.toBe(status === 'deleted' ? 'deleted' : 'claimed');
+    await expect(isExactRemoteSessionClaimed('session-1', getSession)).resolves.toBe(true);
+  });
   it('accepts only the exact pre-generated id', async () => {
     await expect(isExactRemoteSessionClaimed(
       'session-1',
@@ -846,5 +853,32 @@ describe('formatWorktreeCreateFailure', () => {
     expect(formatWorktreeCreateFailure({ message: '分支已存在 ', hint: ' 换个名字重试 ' }))
       .toBe('分支已存在\n换个名字重试');
     expect(formatWorktreeCreateFailure({ message: '失败', hint: '' })).toBe('失败');
+  });
+});
+
+describe('deferred offline worktree queuing', () => {
+  it('unblocks probing and recovering when allowDeferred is true while still blocking unsupported, detect-failed, and preferenceSaving', () => {
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'probing' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(false);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'recovering' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(false);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'unsupported' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(true);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'detect-failed' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(true);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'recovering' }, preferenceSaving: true, allowDeferred: true,
+    })).toBe(true);
+  });
+
+  it('classifies BACKPRESSURE and FILE_PEER_TIMEOUT errors as recovering', () => {
+    expect(worktreeEligibilityFromError(new Error('[BACKPRESSURE] request expired before socket write within 10000ms')))
+      .toEqual({ status: 'recovering' });
+    expect(worktreeEligibilityFromError(Object.assign(new Error('peer timed out'), { code: 'FILE_PEER_TIMEOUT' })))
+      .toEqual({ status: 'recovering' });
   });
 });

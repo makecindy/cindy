@@ -6,18 +6,21 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { BuiltinApiKeyWriter } from '../agent/provider-config.js';
+import type { HostReplyScopeClaim } from '../assembly/context.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 
 export const BUILTIN_API_KEY_SILENT_CHANNELS = ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store'] as const;
 
-export function captureBuiltinApiKeyReplyScope(
-  channel: string, profileHoldGeneration: HostTaskWriteAdmissionDeps['profileHoldGeneration'],
-): (() => boolean) | undefined {
-  if (!BUILTIN_API_KEY_SILENT_CHANNELS.some(credentialChannel => credentialChannel === channel)) return undefined;
-  const database = getCurrentDbClientSnapshot();
-  const holdGeneration = profileHoldGeneration();
-  return () => database === getCurrentDbClientSnapshot() && holdGeneration === profileHoldGeneration();
-}
+/**
+ * The credential replies are also refused after a database swap under the same owner: a presence
+ * or a receipt answered against the replaced database no longer describes this profile.
+ */
+export const BUILTIN_API_KEY_REPLY_SCOPE: HostReplyScopeClaim = {
+  family: 'builtin-api-key',
+  replyChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
+  replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
+};
 
 export interface BuiltinApiKeyDeps {
   readonly getBuiltinApiKeyPresence: () => ((id: ProviderSecretId) => boolean) | undefined;
@@ -56,7 +59,12 @@ export function builtinApiKeyWriteBindings(deps: BuiltinApiKeyWriteDeps): Record
     const writer = deps.getBuiltinApiKeyWriter(ownerId);
     if (!writer) throwIpcError('PRECONDITION_FAILED', 'Provider settings are not ready');
 
+    // Before the commit: the hold, the owner and the database. The hold only refuses new writes.
     const assertCommit = () => { assertAdmission(); writer.assertCurrent(); };
+    // After the commit the receipt and the refresh describe a change already made: only the owner,
+    // its generation and boundary, the database and the provider configuration still decide them
+    // (the writer's owner scope covers all of these), not the hold.
+    const assertReceipt = () => writer.assertCurrent();
     assertCommit();
     try {
       action(writer, assertCommit);
@@ -64,13 +72,13 @@ export function builtinApiKeyWriteBindings(deps: BuiltinApiKeyWriteDeps): Record
       assertCommit();
       throwIpcError('INTERNAL', 'Failed to update builtin provider credential');
     }
-    assertCommit();
-    // The credential is already committed. Display preferences are best-effort
-    // and use the same admission at their separate lock and commit boundary.
+    assertReceipt();
+    // Display preferences are a separate, best-effort write: they keep the hold guard at their own
+    // lock and commit boundary, and their refusal is ignored.
     try {
       await setProviderPresentation(builtinApiKeyPresentationId(id), { removed: false }, { assertWritable: assertCommit });
     } catch { /* A presentation failure cannot undo the credential mutation. */ }
-    assertCommit();
+    assertReceipt();
     deps.onBuiltinApiKeyChanged(ctx.owner);
   }
 

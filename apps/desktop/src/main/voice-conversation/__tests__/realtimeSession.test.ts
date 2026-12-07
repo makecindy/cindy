@@ -96,6 +96,7 @@ async function fixture(
     events,
     turns,
     closePeer: (code?: number, reason?: string) => peer.close(code, reason),
+    awaitPeerClose: () => once(peer, 'close'),
     handoff,
     send,
     async drainEvents() {
@@ -108,6 +109,132 @@ async function fixture(
     },
   };
 }
+
+// Unit: use the production session, varying only the peer's close acknowledgement
+// and the dial state. The timeout tests use a socket double and a fake clock.
+describe('normal realtime hangup', () => {
+  async function fakeSession(readyState: number = WebSocket.OPEN) {
+    const socket = Object.assign(new EventEmitter(), {
+      readyState,
+      bufferedAmount: 0,
+      close: vi.fn(),
+      terminate: vi.fn(),
+      send: vi.fn((raw: string) => {
+        if (JSON.parse(raw).type === 'session.update') {
+          queueMicrotask(() => socket.emit('message', Buffer.from('{"type":"session.updated"}')));
+        }
+      }),
+    });
+    const emit = vi.fn();
+    const onDisconnect = vi.fn();
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime', providerId: 'xd', modelId: CINDY_REALTIME_MODEL_ID,
+        voice: 'marin', protocol: 'openai-realtime',
+      },
+      connection: () => ({
+        protocol: 'openai-realtime', url: 'ws://127.0.0.1/v1/realtime', headers: {},
+      }),
+      connect: async () => socket as unknown as WebSocket,
+      assertCurrent: () => {},
+      reference: 'Cindy',
+      emit, onDisconnect,
+      beginTurn: vi.fn(), turn: vi.fn(), handoff: vi.fn(), interrupted: vi.fn(),
+    });
+    const attached = new Promise<void>((resolve) => {
+      const onListener = (name: string | symbol) => {
+        if (name !== 'message') return;
+        socket.off('newListener', onListener);
+        resolve();
+      };
+      socket.on('newListener', onListener);
+    });
+    const started = session.start();
+    await attached;
+    return { session, socket, started, emit, onDisconnect };
+  }
+
+  it('sends a 1000 close frame to the peer without disconnect or error callbacks', async () => {
+    const onDisconnect = vi.fn();
+    const f = await fixture('openai-realtime', undefined, { onDisconnect });
+    const peerClosed = f.awaitPeerClose();
+    f.session.stop();
+    expect(f.session.isStopped()).toBe(true);
+    await expect(peerClosed).resolves.toEqual([1000, Buffer.alloc(0)]);
+    expect(onDisconnect).not.toHaveBeenCalled();
+    expect(f.events).not.toContainEqual(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('clears the timeout after the peer replies, even if another session has already opened', async () => {
+    vi.useFakeTimers();
+    try {
+      const old = await fakeSession();
+      await old.started;
+      const oldListenerCount = old.socket.listenerCount('close');
+      old.session.stop();
+      old.session.stop();
+      expect(old.socket.close).toHaveBeenCalledExactlyOnceWith(1000);
+      expect(old.socket.listenerCount('close')).toBe(oldListenerCount + 1);
+      expect(old.socket.terminate).not.toHaveBeenCalled();
+
+      const next = await fakeSession();
+      await next.started;
+      old.socket.emit('close', 1000, Buffer.alloc(0));
+      await vi.advanceTimersByTimeAsync(1_000);
+      next.session.audio(new ArrayBuffer(640));
+      expect(next.socket.send).toHaveBeenCalledWith(
+        expect.stringContaining('"type":"input_audio_buffer.append"'),
+      );
+      expect(next.session.isStopped()).toBe(false);
+      expect(old.socket.terminate).not.toHaveBeenCalled();
+      expect(old.socket.listenerCount('close')).toBe(oldListenerCount);
+      expect(old.onDisconnect).not.toHaveBeenCalled();
+      expect(old.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+      next.session.stop();
+      next.socket.emit('close', 1000, Buffer.alloc(0));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('terminates exactly once at 1 second if an open peer never replies', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await fakeSession();
+      await f.started;
+      const listeners = f.socket.listenerCount('close');
+      f.session.stop();
+      expect(f.socket.close).toHaveBeenCalledExactlyOnceWith(1000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(f.socket.terminate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.socket.terminate).toHaveBeenCalledTimes(1);
+      expect(f.socket.listenerCount('close')).toBe(listeners);
+      f.socket.emit('close', 1006, Buffer.alloc(0));
+      expect(f.onDisconnect).not.toHaveBeenCalled();
+      expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not attempt a closing handshake while the socket is still connecting', async () => {
+    const f = await fakeSession(WebSocket.CONNECTING);
+    f.session.stop();
+    await expect(f.started).rejects.toThrow('realtime_unavailable');
+    expect(f.socket.close).not.toHaveBeenCalled();
+    expect(f.socket.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('still terminates an open socket on a provider error', async () => {
+    const f = await fakeSession();
+    await f.started;
+    f.socket.emit('message', Buffer.from('{"type":"error","error":{"type":"server_error"}}'));
+    expect(f.socket.close).not.toHaveBeenCalled();
+    expect(f.socket.terminate).toHaveBeenCalledTimes(1);
+    expect(f.onDisconnect).toHaveBeenCalledWith(expect.objectContaining({ reason: 'provider_error' }));
+  });
+});
 
 describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-realtime'])(
   '%s real loopback WebSocket',

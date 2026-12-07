@@ -1762,6 +1762,18 @@ export class Session {
   }
 
   /**
+   * 后台任务的输出文件:运行中或本会话最近结束的任务。agent 不提供时回退到运行中快照。
+   * 已关闭会话 → undefined(与 listBackgroundTasks 同口径)。
+   */
+  findBackgroundTaskOutputFile(taskId: string): string | undefined {
+    if (this.status === 'closed' || this.status === 'error') return undefined;
+    if (this.handle.findBackgroundTaskOutputFile) {
+      return this.handle.findBackgroundTaskOutputFile(taskId);
+    }
+    return this.listBackgroundTasks().find((task) => task.taskId === taskId)?.outputFile;
+  }
+
+  /**
    * 宿主发起的独占 RPC 操作(手动压缩 / rewind / 切模等)在途。这类操作不预约
    * turn,关闭会把它们拦腰截断；空闲回收据此拒绝关闭。会话已关闭 → false。
    */

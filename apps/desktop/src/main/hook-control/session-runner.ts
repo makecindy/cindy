@@ -32,6 +32,7 @@ import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.j
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { refineCreatedTaskTitle } from '../maker-ipc/createdTaskTitles.js';
 import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelToolScope.js';
+import { isImAccountScopeClosedError } from '../im/accountBoundary.js';
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
@@ -123,6 +124,7 @@ import {
   isQuotaExhaustionFailure,
   isRemoteAgentFailure,
   remoteAgentFailureLogReason,
+  subscriptionAccountErrorNotice,
   terminalErrorText,
   type QuotaFailureNoticeOptions,
 } from '../im/shared/turnRetryNotice.js';
@@ -134,7 +136,8 @@ import {
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
-  isChannelStartupFallbackCandidateError,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
 } from '../im/shared/overloadAutoRetry.js';
 import type { ModelGroupSwitchCause } from '../maker-ipc/botCandidateRecovery.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
@@ -1034,6 +1037,30 @@ export function createMakerHookSessionRunner(
 ): HookSessionRunner {
   const { log } = ports;
 
+  const formatHookFailureMessage = async (
+    req: HookRunRequest,
+    errData: unknown,
+    route?: { model?: string; agentDeviceId?: string | null },
+  ): Promise<string> => {
+    const context = isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData)
+      ? await resolveSessionErrorContext(req.sessionId)
+      : {};
+    const deviceLabel = !context.deviceLabel && route?.agentDeviceId && !isProviderShareAgentDeviceId(route.agentDeviceId)
+      ? readImRuntimePorts().resolveDeviceName(route.agentDeviceId)
+      : null;
+    const options: QuotaFailureNoticeOptions = {
+      ...context,
+      ...(!context.modelLabel && route?.model ? { modelLabel: route.model } : {}),
+      ...(deviceLabel ? { deviceLabel } : {}),
+      botLabel: req.source?.im === 'telegram'
+        ? imText('imBot.text.hook.run.telegramOfficialBot')
+        : req.origin.connectionName,
+      surface: 'official',
+      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'slack'].includes(req.source?.im ?? ''),
+    };
+    return terminalErrorText(errData, options);
+  };
+
   const runner = {
     isBusy: (sessionId) => readImRuntimePorts().sessionControl.isSessionInTurn(sessionId),
 
@@ -1299,33 +1326,12 @@ export function createMakerHookSessionRunner(
       };
       /** 这一轮会话实际使用的来源(新任务取准入后的值)。 */
       let sessionProviderId = providerId;
-      const officialSupportsNewCommand = ['feishu', 'lark', 'telegram', 'discord', 'slack'].includes(
-        req.source?.im ?? '',
-      );
       const formatHookFailure = async (
         errData: unknown,
         explicitReason?: string | null,
         fallbackMessage?: string,
       ): Promise<HookRunOutcome> => {
-        const needsContext = isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData);
-        const context = needsContext
-          ? await resolveSessionErrorContext(req.sessionId)
-          : {};
-        const fallbackDeviceLabel =
-          !context.deviceLabel && agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)
-            ? readImRuntimePorts().resolveDeviceName(agentDeviceId)
-            : null;
-        const noticeOptions: QuotaFailureNoticeOptions = {
-          ...context,
-          ...(!context.modelLabel && createOpts.model ? { modelLabel: createOpts.model } : {}),
-          ...(fallbackDeviceLabel ? { deviceLabel: fallbackDeviceLabel } : {}),
-          botLabel: req.source?.im === 'telegram'
-            ? imText('imBot.text.hook.run.telegramOfficialBot')
-            : req.origin.connectionName,
-          surface: 'official',
-          supportsNewCommand: officialSupportsNewCommand,
-        };
-        const formatted = terminalErrorText(errData, noticeOptions);
+        const formatted = await formatHookFailureMessage(req, errData, { model: createOpts.model, agentDeviceId });
         const rawInput =
           errData instanceof Error
             ? errData.message
@@ -1335,7 +1341,7 @@ export function createMakerHookSessionRunner(
                 ? String((errData as { message?: unknown }).message)
                 : String(errData);
         const rawFallback = fallbackMessage ?? rawInput;
-        const message = formatted !== rawInput ? formatted : rawFallback;
+        const message = subscriptionAccountErrorNotice(errData) ?? (formatted !== rawInput ? formatted : rawFallback);
         const normalizedExplicit = explicitReason?.trim() || undefined;
         const remoteReason = remoteAgentFailureLogReason(errData) ?? undefined;
         // Retain explicit known reasons (e.g., output-limit, remote_agent_lost); prefer a structured remote error code over generic/unclassified startup reasons.
@@ -1413,7 +1419,7 @@ export function createMakerHookSessionRunner(
               req.isCancelRequested?.() ||
               !accountStillCurrent() ||
               !activeSessionControl.tryChannelModelGroupOverloadFallback ||
-              !isChannelStartupFallbackCandidateError(err)
+              !isPreDispatchFallbackCandidateError(err)
             ) {
               throw err;
             }
@@ -2823,7 +2829,7 @@ export function createMakerHookSessionRunner(
                   continue;
                 }
                 notifyTurnTerminalOnce();
-                return fail(`send not dispatched: ${retryOutcome.reason}`);
+                return fail(subscriptionAccountErrorNotice(retryStartupErrData) ?? `send not dispatched: ${retryOutcome.reason}`);
               }
               if (fromStartupFailure) {
                 try {
@@ -2922,8 +2928,153 @@ export function createMakerHookSessionRunner(
       // A task that moved to another computer takes no input here; the chat learns where it went.
       const movedNotice = taskMoveImNotice(req.sessionId);
       if (movedNotice) return { status: 'error' as const, finalText: '', errorMessage: movedNotice, durationMs: 0 };
-      if (req.companionBotId) {
-        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
+      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
+      const isCurrent = () => !req.isCancelRequested?.() && req.cancelSignal?.aborted !== true;
+      const cancelledOutcome = (): HookRunOutcome => ({
+        status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.cancelledBeforeRun'), durationMs: 0,
+      });
+      const reportPreDispatchFailure = async (err: unknown): Promise<HookRunOutcome> => {
+        const subscriptionNotice = subscriptionAccountErrorNotice(err);
+        if (subscriptionNotice) return { status: 'error', finalText: '', errorMessage: subscriptionNotice, durationMs: 0 };
+        if (isRemoteAgentFailure(err)) {
+          const errorReason = remoteAgentFailureLogReason(err);
+          return {
+            status: 'error', finalText: '', errorMessage: await formatHookFailureMessage(req, err), durationMs: 0,
+            ...(errorReason ? { errorReason } : {}),
+          };
+        }
+        throw err;
+      };
+      const tryPreDispatchRecovery = async (
+        err: unknown,
+        allowAccountSwitch: boolean,
+      ): Promise<'switched' | 'account-switched' | 'none'> => {
+        if (!isCurrent() || !isPreDispatchFallbackCandidateError(err)) {
+          return 'none';
+        }
+        const activeSessionControl = readImRuntimePorts().sessionControl;
+        const allowPoolSwitch = allowAccountSwitch && isPreDispatchAccountSwitchError(err);
+        const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
+          activeSessionControl.canUseModelGroupOverloadFallback
+            ? activeSessionControl.canUseModelGroupOverloadFallback(req.sessionId).catch(() => false)
+            : Promise.resolve(false),
+          activeSessionControl.canUseBotRuntimeFallback
+            ? activeSessionControl.canUseBotRuntimeFallback(req.sessionId).catch(() => false)
+            : Promise.resolve(false),
+          allowPoolSwitch
+            ? activeSessionControl.canSwitchTaskAccount(req.sessionId).catch(() => false)
+            : Promise.resolve(false),
+        ]);
+        if (!isCurrent()) return 'none';
+        if (modelGroupAutoSwitch && activeSessionControl.tryChannelModelGroupOverloadFallback) {
+          const decision = decideChannelFallbackRecovery({
+            errorData: err,
+            sameSourceAttempt: 0,
+            totalAttempt: 0,
+            hasOutput: false,
+            hadInTurnOverloadRetry: false,
+            canSwitchAccount: false,
+            modelGroupAutoSwitch: true,
+            botFallback,
+            fromStartupFailure: true,
+          });
+          if (decision.action === 'switch-model-group') {
+            try {
+              const fallbackResult = await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                hasImages: hookReqHasImages,
+                accountUnavailable: decision.accountUnavailable,
+                providerGroupExhausted: decision.providerGroupExhausted,
+                locationUnavailable: decision.locationUnavailable,
+                fallbackReason: decision.cause,
+                allowBotFallback: decision.allowBotFallback,
+                isCurrent,
+              });
+              if (fallbackResult.outcome === 'switched') return 'switched';
+            } catch (fallbackErr) {
+              if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
+              log.warn(
+                `hook pre-dispatch Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+              );
+            }
+          }
+          return 'none';
+        }
+        if (canSwitchAccount) {
+          try {
+            const switched = await activeSessionControl.prepareUnhealthySessionForSend(req.sessionId);
+            if (switched) return 'account-switched';
+          } catch (accountErr) {
+            if (isImAccountScopeClosedError(accountErr)) throw accountErr;
+            log.warn(
+              `hook pre-dispatch subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
+            );
+          }
+        }
+        if (isCurrent() && botFallback && activeSessionControl.tryChannelModelGroupOverloadFallback) {
+          const decision = decideChannelFallbackRecovery({
+            errorData: err,
+            sameSourceAttempt: 0,
+            totalAttempt: 0,
+            hasOutput: false,
+            hadInTurnOverloadRetry: false,
+            canSwitchAccount: false,
+            modelGroupAutoSwitch: false,
+            botFallback: true,
+            fromStartupFailure: true,
+          });
+          if (decision.action === 'switch-model-group') {
+            try {
+              const fallbackResult = await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                hasImages: hookReqHasImages,
+                accountUnavailable: decision.accountUnavailable,
+                providerGroupExhausted: decision.providerGroupExhausted,
+                locationUnavailable: decision.locationUnavailable,
+                fallbackReason: decision.cause,
+                allowBotFallback: true,
+                isCurrent,
+              });
+              if (fallbackResult.outcome === 'switched') return 'switched';
+            } catch (fallbackErr) {
+              if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
+              log.warn(
+                `hook pre-dispatch companion fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+              );
+            }
+          }
+        }
+        return 'none';
+      };
+      if (req.companionBotId && ports.prepareBotSessionForImSend) {
+        let blocked: string | null = null;
+        try {
+          blocked = await ports.prepareBotSessionForImSend(req.sessionId, req.cancelSignal);
+        } catch (err) {
+          if (isImAccountScopeClosedError(err)) throw err;
+          let finalErr: unknown = err;
+          const recovery = await tryPreDispatchRecovery(err, true);
+          if (!isCurrent()) return cancelledOutcome();
+          if (recovery === 'switched') {
+            finalErr = null;
+          } else if (recovery === 'account-switched') {
+            try {
+              blocked = await ports.prepareBotSessionForImSend(req.sessionId, req.cancelSignal);
+              finalErr = null;
+            } catch (retryErr) {
+              if (isImAccountScopeClosedError(retryErr)) throw retryErr;
+              const botFallbackRecovery = await tryPreDispatchRecovery(retryErr, false);
+              if (!isCurrent()) return cancelledOutcome();
+              if (botFallbackRecovery === 'switched') {
+                finalErr = null;
+              } else {
+                finalErr = retryErr;
+              }
+            }
+          }
+          if (finalErr !== null) {
+            return reportPreDispatchFailure(finalErr);
+          }
+        }
+        if (!isCurrent()) return cancelledOutcome();
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };
       }
       // 切换可能重建引擎，必须先应用选择，再读 meta、建会话和挂观察器。
@@ -2945,18 +3096,55 @@ export function createMakerHookSessionRunner(
         // 新任务配置解析已校验来源和模型可用性。
         isRouteUsable: async () => true,
       });
-      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
-      let release: (() => void) | undefined = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(
+      const acquireSwitch = () => readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(
         req.sessionId,
         () => follower.syncUnderLock(req.sessionId),
         hookReqHasImages ? { hasImages: true } : undefined,
       );
+      let release: (() => void) | undefined;
+      try {
+        release = await acquireSwitch();
+      } catch (err) {
+        if (isImAccountScopeClosedError(err)) throw err;
+        let finalErr: unknown = err;
+        const recovery = await tryPreDispatchRecovery(err, true);
+        if (!isCurrent()) return cancelledOutcome();
+        if (recovery !== 'none') {
+          try {
+            release = await acquireSwitch();
+            finalErr = null;
+          } catch (retryErr) {
+            if (isImAccountScopeClosedError(retryErr)) throw retryErr;
+            if (recovery === 'account-switched') {
+              const botFallbackRecovery = await tryPreDispatchRecovery(retryErr, false);
+              if (!isCurrent()) return cancelledOutcome();
+              if (botFallbackRecovery === 'switched') {
+                try {
+                  release = await acquireSwitch();
+                  finalErr = null;
+                } catch (afterBotErr) {
+                  if (isImAccountScopeClosedError(afterBotErr)) throw afterBotErr;
+                  finalErr = afterBotErr;
+                }
+              } else {
+                finalErr = retryErr;
+              }
+            } else {
+              finalErr = retryErr;
+            }
+          }
+        }
+        if (finalErr !== null) {
+          return reportPreDispatchFailure(finalErr);
+        }
+      }
       const releaseOnce = (): void => {
         const unlock = release;
         release = undefined;
         unlock?.();
       };
       try {
+        if (!isCurrent()) return cancelledOutcome();
         return await runner.run(req, releaseOnce);
       } finally {
         // 建会话、目录检查等在 send 前提前退出时也释放。

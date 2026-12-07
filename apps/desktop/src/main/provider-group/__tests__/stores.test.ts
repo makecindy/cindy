@@ -16,7 +16,7 @@ let activeOwner = 'owner-test';
 vi.mock('electron', () => ({ app: { getPath: () => tmpDir } }));
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
-  desktopMakerLogger: { child: () => ({ info: () => {}, warn: () => {}, error: () => {} }) },
+  desktopMakerLogger: { info: () => {}, warn: () => {}, error: () => {}, child: () => ({ info: () => {}, warn: () => {}, error: () => {} }) },
 }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (name: string) => activeOwner === 'owner-test' ? path.join(tmpDir, name) : path.join(tmpDir, activeOwner, name),
@@ -413,6 +413,36 @@ describe('provider group store', () => {
     await bindings.pruneProviderGroupBindings(providerId, null, 3);
     expect(bindings.isProviderGroupReleased('late-delete-old', { providerId })).toBe(true);
     expect(bindings.readProviderGroupBinding('late-delete-new')).not.toBeNull();
+  });
+});
+
+/*
+ * 4G-6a 表征：组设置的「本机投影」从 store.ts 搬到零 Electron 的 storeViewCore.ts（6b 的 Host 复用）之前没有测试。
+ * - 生产入口：store.ts 的 readProviderGroup / listProviderGroups / writeProviderGroup，读写真文件（临时目录）。
+ * - 最小失败输入：已迁到账号池的组仍显示本机账号，或只有本机的组没有隐藏；按显示出的旧值保存时不再与显示值比对。
+ * - 依据：同一份用例在搬移前的 main 上通过（batch4g6a/red/）。tier：单元，临时目录，不联网。
+ */
+describe('provider group settings of an account group migrated to the account pool', () => {
+  it('hides the local accounts, hides a local-only group, and guards saves against the shown settings', async () => {
+    activeOwner = 'owner-view';
+    fs.mkdirSync(path.join(tmpDir, activeOwner), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, activeOwner, 'subscription-api-key-members.json'),
+      JSON.stringify({ members: {}, order: {}, migrated: ['mixed-acct', 'local-acct'] }));
+    await store.writeProviderGroup('mixed-acct', { members: [{ kind: 'local' },
+      { kind: 'device', agentDeviceId: 'mini', providerId: 'mixed-acct' }], localAccountIds: ['work-key'] });
+    await store.writeProviderGroup('local-acct', { members: [{ kind: 'local' }], localAccountIds: ['lab-key'] });
+
+    const raw = store.readStoredProviderGroup('mixed-acct')!;
+    expect(raw.localAccountIds).toEqual(['work-key']);
+    const shown = store.readProviderGroup('mixed-acct')!;
+    expect(shown).not.toHaveProperty('localAccountIds');
+    expect(shown.members).toHaveLength(2);
+    expect(store.readProviderGroup('local-acct')).toBeNull();
+    expect(Object.keys(store.listProviderGroups())).toContain('mixed-acct');
+    expect(Object.keys(store.listProviderGroups())).not.toContain('local-acct');
+
+    await expect(store.writeProviderGroup('mixed-acct', { ...raw, strategy: 'round' }, raw)).rejects.toThrow('PROVIDER_GROUP_CHANGED');
+    await expect(store.writeProviderGroup('mixed-acct', { ...raw, strategy: 'weighted' }, shown)).resolves.toMatchObject({ strategy: 'weighted' });
   });
 });
 
