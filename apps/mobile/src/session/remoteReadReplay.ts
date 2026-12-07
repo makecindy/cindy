@@ -32,6 +32,7 @@ const activeReplaysByDevice = new Map<string, Promise<void>>();
 const replayNeededByDevice = new Set<string>();
 const recoveryCallbacksByDevice = new Map<string, () => void>();
 const queuedReadListeners = new Set<(deviceId: string) => void>();
+const replayedScheduleReadListeners = new Set<(deviceId: string) => void>();
 
 subscribeMobileAuthOwner(() => {
   trackedDevices.clear();
@@ -185,6 +186,15 @@ export function subscribeMobileRemoteReadsQueued(listener: (deviceId: string) =>
   return () => { queuedReadListeners.delete(listener); };
 }
 
+export function subscribeMobileReplayedScheduleReads(listener: (deviceId: string) => void): () => void {
+  replayedScheduleReadListeners.add(listener);
+  return () => { replayedScheduleReadListeners.delete(listener); };
+}
+
+export function publishMobileReplayedScheduleReads(deviceId: string): void {
+  for (const listener of replayedScheduleReadListeners) listener(deviceId);
+}
+
 export function subscribeMobileRemoteReadReplay(listener: () => void): () => void {
   return remoteReadQueue.subscribe(listener);
 }
@@ -216,12 +226,11 @@ type RemoteReadReplayParams = {
     maker: Pick<MobileMakerTransport, 'schedule'>,
     isActive: () => boolean,
   ) => Promise<ReadonlyMap<string, Pick<MobileScheduleIndexEntryLike, 'scheduleId' | 'unreadRunIds'>>>;
-  onScheduleRunConfirmed?: (deviceId: string, scheduleId: string) => void;
   onScheduleReadProgressed?: (deviceId: string) => void;
 };
 
 export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplayParams): Promise<void> {
-  const { deviceId, invoke, isStillCurrent, loadScheduleIndex, onScheduleRunConfirmed, onScheduleReadProgressed } = params;
+  const { deviceId, invoke, isStillCurrent, loadScheduleIndex, onScheduleReadProgressed } = params;
   if (!deviceId || !remoteReadQueue.hasPendingForDevice(deviceId)) return Promise.resolve();
   const existing = activeReplaysByDevice.get(deviceId);
   if (existing) {
@@ -236,38 +245,45 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
   const valid = () => isMobileAuthOwnerCurrent(owner) && isStillCurrent();
   const maker = createMobileMakerTransport({ deviceId, invoke, isCurrent: valid });
 
+  let scheduleProgressed = false;
   const run = (async () => {
     const scheduleEntries = remoteReadQueue.getPendingScheduleReads(deviceId);
     const attentionEntries = remoteReadQueue.getPendingAttention(deviceId);
     const scanSessions = scheduleEntries.filter(entry => entry.needsIndexScan).map(entry => entry.sessionId);
-    if (params.reconcileActivity && (attentionEntries.length > 0 || scanSessions.length > 0)) {
-      try {
-        const snapshotEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
-        const snapshot = await maker.listActiveSessions();
+    let activityReady = !params.reconcileActivity || (attentionEntries.length === 0 && scanSessions.length === 0);
+    if (!activityReady) {
+      const sessionIds = new Set([...attentionEntries.map(entry => entry.sessionId), ...scanSessions]);
+      for (const delay of [0, 250, 500]) {
+        if (delay) await new Promise<void>(resolve => setTimeout(resolve, delay));
         if (!valid()) return;
-        const rows = Array.isArray(snapshot) ? snapshot : snapshot?.sessions;
-        if (!Array.isArray(rows)) return;
-        const byId = new Map(rows.map(row => [row.sessionId, row]));
-        const freshSessions = new Map<string, RemoteSession>();
-        const sessionIds = new Set([...attentionEntries.map(entry => entry.sessionId), ...scanSessions]);
-        for (const sessionId of sessionIds) {
-          const row = byId.get(sessionId);
-          if (row?.isTurnRunning || (row && 'activityCompletionToken' in row && row.activityCompletionToken)) continue;
-          const session = await maker.getSession(sessionId);
+        try {
+          const snapshotEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+          const snapshot = await maker.listActiveSessions();
           if (!valid()) return;
-          if (session?.id === sessionId) freshSessions.set(sessionId, session);
+          const rows = Array.isArray(snapshot) ? snapshot : snapshot?.sessions;
+          if (!Array.isArray(rows)) continue;
+          const byId = new Map(rows.map(row => [row.sessionId, row]));
+          const freshSessions = new Map<string, RemoteSession>();
+          for (const sessionId of sessionIds) {
+            const row = byId.get(sessionId);
+            if (row?.isTurnRunning || (row && 'activityCompletionToken' in row && row.activityCompletionToken)) continue;
+            const session = await maker.getSession(sessionId);
+            if (!valid()) return;
+            if (session?.id === sessionId) freshSessions.set(sessionId, session);
+          }
+          remoteSessionStore.setActiveSessionSnapshots(deviceId, snapshot, snapshotEpoch, { sessionIds, freshSessions });
+          activityReady = true;
+          break;
+        } catch (error) {
+          if (!valid()) return;
+          if (!isRetryableReadError(error)) break;
         }
-        remoteSessionStore.setActiveSessionSnapshots(deviceId, snapshot, snapshotEpoch, { sessionIds, freshSessions });
-      } catch {
-        return;
       }
     }
-    let scheduleProgressed = false;
     for (const entry of scheduleEntries) {
       if (!valid()) return;
       const runIdsToSend = new Set(entry.runIds);
-      let scanScheduleId: string | undefined;
-      if (entry.needsIndexScan) {
+      if (entry.needsIndexScan && activityReady) {
         const currentEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(entry.sessionId) ?? 0;
         if (entry.incomingEpoch !== undefined && currentEpoch !== entry.incomingEpoch) {
           remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
@@ -279,9 +295,7 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
             if (entry.incomingEpoch !== undefined && afterEpoch !== entry.incomingEpoch) {
               remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
             } else {
-              const info = index.get(entry.sessionId);
-              scanScheduleId = info?.scheduleId;
-              const discovered = info?.unreadRunIds ?? [];
+              const discovered = index.get(entry.sessionId)?.unreadRunIds ?? [];
               for (const runId of discovered) runIdsToSend.add(runId);
               // Persist discovered runIds before clearing needsIndexScan so a mid-loop scope abort never loses them.
               if (discovered.length > 0) {
@@ -299,14 +313,12 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
         }
       }
       if (runIdsToSend.size === 0) continue;
-      let confirmedAnyForSession = false;
       for (const runId of runIdsToSend) {
         if (!valid()) return;
         try {
           await maker.schedule.markRunRead(runId);
           if (!valid()) return;
           remoteReadQueue.confirmScheduleRunRead(deviceId, runId);
-          confirmedAnyForSession = true;
           scheduleProgressed = true;
         } catch (error) {
           if (!valid() || (error instanceof Error && error.message === 'OWNER_CHANGED')) return;
@@ -317,11 +329,9 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
           }
         }
       }
-      if (confirmedAnyForSession && scanScheduleId) {
-        onScheduleRunConfirmed?.(deviceId, scanScheduleId);
-      }
     }
 
+    if (!activityReady) return;
     for (const entry of attentionEntries) {
       if (!valid()) return;
       const { sessionId, receiptId } = entry;
@@ -363,12 +373,10 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
       }
     }
 
-    if (scheduleProgressed && valid()) {
-      onScheduleReadProgressed?.(deviceId);
-    }
   })().finally(() => {
     if (activeReplaysByDevice.get(deviceId) === run) {
       activeReplaysByDevice.delete(deviceId);
+      if (scheduleProgressed && isMobileAuthOwnerCurrent(owner)) onScheduleReadProgressed?.(deviceId);
       const recover = recoveryCallbacksByDevice.get(deviceId);
       recoveryCallbacksByDevice.delete(deviceId);
       const repeat = replayNeededByDevice.delete(deviceId);

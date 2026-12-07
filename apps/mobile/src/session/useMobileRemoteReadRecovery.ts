@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
-import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import {
   getMobilePendingRemoteReadDevices,
+  publishMobileReplayedScheduleReads,
   replayMobilePendingRemoteReadsForDevice,
   subscribeMobileRemoteReadsQueued,
 } from './remoteReadReplay';
@@ -32,24 +32,20 @@ export function useMobileRemoteReadRecovery(
         isStillCurrent,
         reconcileActivity: true,
         loadScheduleIndex: loadSharedSessionScheduleIndex,
-        onScheduleRunConfirmed: (target, scheduleId) => {
-          remoteScheduleEventStore.apply(target, { type: 'read', scheduleId });
+        onScheduleReadProgressed: target => {
+          invalidateScheduleIndexForDevice(target);
+          publishMobileReplayedScheduleReads(target);
         },
-        onScheduleReadProgressed: invalidateScheduleIndexForDevice,
       });
     };
     const recoverPending = () => {
       for (const deviceId of getMobilePendingRemoteReadDevices()) recover(deviceId);
     };
     const removeQueuedListener = subscribeMobileRemoteReadsQueued(recover);
-    const appSubscription = AppState.addEventListener('change', state => {
-      if (state === 'active') recoverPending();
-    });
     recoverPending();
     return () => {
       disposed = true;
       removeQueuedListener();
-      appSubscription.remove();
     };
   }, [connectionVersion, getReadyGeneration, invoke]);
 }

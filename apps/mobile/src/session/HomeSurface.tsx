@@ -421,6 +421,7 @@ import {
   getMobileRemoteReadReplayVersion,
   reconcileMobileScheduleUnreadRuns,
   subscribeMobileRemoteReadReplay,
+  subscribeMobileReplayedScheduleReads,
 } from '@/session/remoteReadReplay';
 import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
 import { useSessionListActions } from '@/session/useSessionListActions';
@@ -2252,6 +2253,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
       refreshDeviceScheduleIndex(deviceId, sessionIds);
     }
+  }), [refreshDeviceScheduleIndex]);
+
+  useEffect(() => subscribeMobileReplayedScheduleReads(deviceId => {
+    const sessionIds = remoteSessionStore.getSessions()
+      .filter(session => session.deviceLinkDeviceId === deviceId || session.canonicalDeviceId === deviceId)
+      .map(session => session.id);
+    refreshDeviceScheduleIndex(deviceId, sessionIds);
   }), [refreshDeviceScheduleIndex]);
 
   // 刷新首页的自动化角标(scheduleIndex)。整轮返回(首次、后台、重连、离开太久)兜底刷新

@@ -918,6 +918,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     }
   }, [bumpAvailabilityVersion]);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
+  const [readRecoveryForegroundVersion, setReadRecoveryForegroundVersion] = useState(0);
   // status callback 中先同步推进 ref，再触发 rehydrate；React state 的下一次 render
   // 才会把同一代暴露给页面。这样全局补齐与页面首开使用完全相同的 single-flight key。
   const connectionEpochRef = useRef(0);
@@ -2667,6 +2668,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         diagnostics.foreground();
         const resumingFromBackground = backgroundReleaseInFlightRef.current;
         backgroundReleaseInFlightRef.current = false;
+        setReadRecoveryForegroundVersion(version => version + 1);
         // 回前台立刻重连:绕开断线后遗留的指数退避计时器(可能 park 到 30s),
         // 让"打开 App → 打开会话"路径快速恢复在线,而不是干等退避。
         // overrideCongestionCooldown:用户显式回前台是拥塞冷却的合法豁免——
@@ -3160,7 +3162,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
-    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion]));
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current

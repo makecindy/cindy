@@ -17,6 +17,7 @@ import {
   hasMobilePendingRemoteReadsForDevice,
   replayMobilePendingRemoteReadsForDevice,
   resetMobileRemoteReadReplayForTests,
+  subscribeMobileReplayedScheduleReads,
 } from '@/session/remoteReadReplay';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -505,7 +506,7 @@ describe('task list mark-read', () => {
     expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.list.alert.actionFailed', 'schedule unavailable');
   });
 
-  it('clears attention & cached schedule runs optimistically at 0ms while offline and replays when the computer reconnects', async () => {
+  it.each(['none', 'timeout', 'malformed'] as const)('replays offline attention and refreshes the cached run after reconnect (%s)', async failure => {
     remoteSessionStore.applySessionActivity('host', {
       sessionId: 'task',
       phase: 'completed',
@@ -547,17 +548,33 @@ describe('task list mark-read', () => {
     }
     act(() => root.render(createElement(ConnectionOnly, { version: 'offline' })));
     expect(mocks.invoke).not.toHaveBeenCalled();
+    const refresh = vi.fn();
+    const unsubscribe = subscribeMobileReplayedScheduleReads(refresh);
+    let snapshotAttempts = 0;
     mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
-      if (channel === 'maker:list-active') return {
-        format: 'active-sessions-v2', sessions: [{ sessionId: 'task', isTurnRunning: false,
-          activityPhase: 'completed', activityAttention: true, activityCompletionToken: 'tok-offline-1' }],
-      };
+      if (channel === 'maker:list-active') {
+        snapshotAttempts += 1;
+        if (snapshotAttempts === 1 && failure === 'timeout') throw new Error('INVOKE_TIMEOUT');
+        if (snapshotAttempts === 1 && failure === 'malformed') return {};
+        return { format: 'active-sessions-v2', sessions: [{ sessionId: 'task', isTurnRunning: false,
+          activityPhase: 'completed', activityAttention: true, activityCompletionToken: 'tok-offline-1' }] };
+      }
       return [];
     });
-    offline = false;
-    await act(async () => root.render(createElement(ConnectionOnly, { version: 'reconnected' })));
+    vi.useFakeTimers();
+    try {
+      offline = false;
+      await act(async () => root.render(createElement(ConnectionOnly, { version: 'reconnected' })));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+    } finally {
+      vi.useRealTimers();
+      unsubscribe();
+    }
+    expect(snapshotAttempts).toBe(failure === 'none' ? 1 : 2);
     expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-offline-1'], { preSend: expect.any(Function) });
     expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('host');
+    expect(getOptimisticallyReadMobileRunIds('host').has('run-offline-1')).toBe(true);
     expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false);
   });
 
