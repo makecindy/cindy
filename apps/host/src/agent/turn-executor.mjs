@@ -1853,15 +1853,9 @@ export function createTurnExecutor(deps) {
       if (exclusiveReservation && !ownsReservation()) return;
       const learn = turn?.exclusiveKind === 'Learn' && turn.exclusiveReservation;
       if (learn && turn.learnStop) return turn.learnStop;
-      if (exclusiveReservation && (!ownsExclusiveTurn() || turn.abortRequested)) return;
+      if (exclusiveReservation && (!ownsExclusiveTurn() || (!learn && turn.abortRequested))) return;
       const stop = async () => {
         if (exclusiveReservation && !ownsExclusiveTurn()) return;
-        if (exclusiveReservation && learn && !deps.isStoppingRuntime() && exclusiveReservation.session.hasStartedClosing?.()) {
-          const { session } = exclusiveReservation;
-          await deps.getMaker().closeSessionIfCurrent(session);
-          confirmLearnDrain(turn, session, histories.get(id), 'closed');
-          return;
-        }
         if (turn) turn.abortRequested = true;
         deps.hub.publish({ type: 'turn_stop_requested', sessionId: id });
         // Host-originated plugin/file confirmations are outside Session's own
@@ -1874,7 +1868,15 @@ export function createTurnExecutor(deps) {
         catch (error) { if (turn) turn.abortRequested = false; throw error; }
         const session = deps.getMaker()?.getSession(id);
         try {
-          if (session) await session.abort();
+          if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
+          if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
+              && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
+            const closed = await deps.getMaker().closeSessionIfCurrent(session);
+            if (closed === 'closed') {
+              if (turns.get(id) === turn) await finish(id, turn);
+              confirmLearnDrain(turn, session, histories.get(id), 'closed');
+            }
+          }
         } catch (error) {
           if (turn) turn.abortRequested = false;
           deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });

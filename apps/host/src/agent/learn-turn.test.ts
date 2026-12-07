@@ -217,7 +217,7 @@ async function fixture(t: TestContext) {
     when('failed').promise.then(() => { throw new Error(store.get(id)?.error); }),
   ]);
   return {
-    root, maker, session, queue, start, store, controller, emit, when, whileRunning,
+    root, maker, events, session, queue, start, store, controller, emit, when, whileRunning,
     dispatch, beforeCommit, persist, endMarker, releaseEndMarker, stopEntered, releaseStop, revisionPublished,
     deps, endFailed: endFailed.promise, revisionDrainEntered: revisionDrainEntered.promise,
     failNextEnd: () => { nextEndError = new Error('fixture end-marker failure'); },
@@ -410,12 +410,13 @@ test('Learn does not treat the session closing error as proof that provider writ
   const closeEntered = Promise.withResolvers<void>();
   const releaseClose = Promise.withResolvers<void>();
   t.after(() => releaseClose.resolve());
-  f.maker.closeSessionIfCurrent = async session => {
+  Object.assign(f.maker, { closeSessionIfCurrent: async (session: typeof f.session) => {
     assert.equal(session, f.session);
     closeEntered.resolve();
     await releaseClose.promise;
     f.session.emitStatus('closed');
-  };
+    return 'closed';
+  } });
   f.emit('error', { isTerminal: true, reason: 'session_closed_mid_turn' });
   await f.endMarker.promise;
   const cancelling = f.controller.cancel(id);
@@ -426,6 +427,60 @@ test('Learn does not treat the session closing error as proof that provider writ
     releaseClose.resolve();
   }
   await cancelling;
+  assert.equal(fs.existsSync(path.join(f.root, id)), false);
+  assert.equal(f.scans(), 0);
+});
+
+test('Learn cancellation closes the reserved session when interrupt is acknowledged before idle', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.persist.resolve();
+  f.releaseEndMarker.resolve();
+  f.releaseStop.resolve();
+  const id = await f.start();
+  await f.whileRunning(f.dispatch.promise, id);
+  const closeEntered = Promise.withResolvers<void>();
+  const allowClose = Promise.withResolvers<void>();
+  const stopAcknowledged = Promise.withResolvers<void>();
+  const unsubscribe = f.events.subscribe((event: { type: string; sessionId?: string }) => {
+    if (event.type === 'turn_stopped' && event.sessionId === TASK) stopAcknowledged.resolve();
+  });
+  let attempts = 0;
+  let closing = false;
+  Object.assign(f.session, { hasStartedClosing: () => closing });
+  f.session.abort = async () => { f.session.aborted++; };
+  Object.assign(f.maker, { closeSessionIfCurrent: async (session: typeof f.session) => {
+    assert.equal(session, f.session);
+    closing = true;
+    if (++attempts === 1) throw new Error('fixture close did not confirm exit');
+    closeEntered.resolve();
+    await allowClose.promise;
+    f.session.running = false;
+    f.session.emitStatus('closed');
+    return 'closed';
+  } });
+  try {
+    const cancelFailed = assert.rejects(f.controller.cancel(id), /fixture close did not confirm exit/);
+    await Promise.race([cancelFailed, stopAcknowledged.promise.then(() => {
+      assert.fail('early interrupt acknowledgement bypassed the close attempt');
+    })]);
+    assert.equal(f.session.running, true);
+    assert.ok(fs.existsSync(path.join(f.root, id)));
+    const cancel = f.controller.cancel(id);
+    await Promise.race([closeEntered.promise, cancel.then(() => assert.fail('cancel completed before close'))]);
+    assert.equal(f.session.running, true);
+    assert.ok(fs.existsSync(path.join(f.root, id)));
+    allowClose.resolve();
+    await cancel;
+  } finally {
+    unsubscribe();
+    allowClose.resolve();
+    if (f.session.running) {
+      f.session.running = false;
+      f.session.emitStatus('closed');
+    }
+  }
+  assert.equal(attempts, 2);
+  assert.equal(f.session.aborted, 1);
   assert.equal(fs.existsSync(path.join(f.root, id)), false);
   assert.equal(f.scans(), 0);
 });
