@@ -19,6 +19,8 @@ import {
   createToolExchangeAdjacencyRecoveryRule,
   createToolUseProviderSpecificFieldsRecoveryRule,
   createToolReferenceRecoveryRule,
+  createAnthropicSystemRoleRecoveryRule,
+  coalesceAnthropicSystemRoleMessages,
   createNativeMcpHistoryRecoveryRule,
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
@@ -100,6 +102,7 @@ import { configuredCustomModelId, routeLookupModelId } from './claude-model-id.j
 import { createProviderUpstreamErrorObserver } from './provider-upstream-error-observer.js';
 import { createClaudeAutoClassifierFailureObserver } from './claude-auto-permission-fallback.js';
 import {
+  anthropicSystemRoleStripController,
   emptyAssistantStripController,
   emptyTextStripController,
   emptyThinkingStripController,
@@ -1417,6 +1420,14 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           enabled: () => true,
           strip: stripEmptyAssistantMessagesFromBody,
         }),
+        // messages[] 里的 system/developer 主动合并 —— always-on,独立 controller
+        // (GH-14123:Claude Code 会把环境块作为 role:"system" 消息发出,严格 Anthropic
+        // schema 只认 user/assistant,deepseek 等兼容层 400 at messages.N.role)。
+        createActiveStripTransform({
+          controller: anthropicSystemRoleStripController,
+          enabled: () => true,
+          strip: coalesceAnthropicSystemRoleMessages,
+        }),
         // tool 配对断裂修复 —— always-on 检测即修(孤儿/前置/超编 result 丢弃 +
         // 错位前移 + 非 trailing 缺失合成占位;与 kimi code projector 的
         // consumed-scan 接力配对同构)。**必须在 dedupe 之前**:它产出的结构
@@ -1467,6 +1478,13 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         createEmptyAssistantMessageRecoveryRule({
           enabled: () => true,
           onRetry: (threadId, model) => emptyAssistantStripController.markActive(threadId, model),
+        }),
+        // 角色判别 400(GH-14123:`Invalid discriminator value. Expected 'user' | 'assistant'
+        // at messages.N.role`)→ 把 messages[] 里的 system/developer 并进顶层 system 重发;
+        // 恢复一次后该 thread 发送前主动预合并,不再每轮撞。
+        createAnthropicSystemRoleRecoveryRule({
+          enabled: () => true,
+          onRetry: (threadId, model) => anthropicSystemRoleStripController.markActive(threadId, model),
         }),
         createToolUseProviderSpecificFieldsRecoveryRule(),
         createToolReferenceRecoveryRule(),
