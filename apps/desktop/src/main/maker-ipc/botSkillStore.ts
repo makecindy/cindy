@@ -35,6 +35,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
 import { invalidateBotSkillRuntime } from './botSkillRuntimeCache.js';
+import { recordBotSkillTouch } from './botSkillMigrationState.js';
 import { applySkillFolderFiles, listSkillFolderFiles, type BotSkillFile, type LocalBotSkillFile } from './botSkillFiles.js';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 export { unescapeFrontmatterValue } from './botSkillFrontmatter.js';
@@ -427,7 +428,9 @@ export async function listBotSkills(
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function listBotSkillsInDirectory(dir: string, enabled: boolean, readOnly: boolean): Promise<BotSkillSummary[]> {
+export async function listBotSkillsInDirectory(dir: string, enabled: boolean, readOnly: boolean,
+  includeSlug?: (slug: string) => boolean,
+): Promise<BotSkillSummary[]> {
   let entries: string[];
   try {
     entries = (await fs.readdir(dir, { withFileTypes: true }))
@@ -438,6 +441,7 @@ export async function listBotSkillsInDirectory(dir: string, enabled: boolean, re
   }
   const out: BotSkillSummary[] = [];
   for (const slug of entries.sort()) {
+    if (includeSlug && !includeSlug(slug)) continue;
     const skillDir = path.join(dir, slug);
     const filePath = await readSkillFilePath(skillDir, readOnly);
     if (!filePath) continue;
@@ -509,7 +513,10 @@ function writeSettingsSkill(userDataDir: string, botId: string, skillDir: string
   mkdirSync(skillDir, { recursive: true });
   const temporary = path.join(skillDir, `.skill-${randomUUID()}.tmp`);
   writeFileSync(temporary, source, { flag: 'wx' });
-  try { renameSync(temporary, path.join(skillDir, 'SKILL.md')); }
+  try {
+    renameSync(temporary, path.join(skillDir, 'SKILL.md'));
+    recordBotSkillTouch(path.dirname(skillDir), path.basename(skillDir));
+  }
   finally { rmSync(temporary, { force: true }); }
   invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
 }
@@ -764,6 +771,7 @@ export async function setBotSkillEnabled(userDataDir: string, botId: string, slu
       access.assertWritable();
       mkdirSync(path.dirname(skillDir), { recursive: true });
       renameSync(source, skillDir);
+      recordBotSkillTouch(path.dirname(skillDir), slug);
     } else {
       await fs.mkdir(path.dirname(skillDir), { recursive: true });
       await fs.rename(source, skillDir);
@@ -965,12 +973,11 @@ export async function deleteBotSkill(
     const root = botSkillRootDir(userDataDir, botId);
     return withBotSkillWrite(root, async () => {
       const existing = await readBotSkill(userDataDir, botId, slug, access);
-      if (!existing) return false;
-      const dir = settingsSkillDir(userDataDir, botId, slug, existing.enabled !== false, access);
+      const dir = settingsSkillDir(userDataDir, botId, slug, existing?.enabled !== false, access);
       assertWritable();
-      rmSync(dir, { recursive: true, force: true });
+      recordBotSkillTouch(path.dirname(dir), slug, existing ? dir : undefined);
       invalidateBotSkillCaches(root);
-      return true;
+      return !!existing;
     });
   }
   // Match read/edit precedence, including any pre-existing duplicate directories.

@@ -539,7 +539,7 @@ for (const scenario of ['metadata EIO', 'POSIX mode 000', 'metadata EIO without 
     const shelf = path.join(host.profile, 'bot-skills', bot);
     const scopedShelf = path.join(host.root, 'bot-skills', bot);
     const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
-    const receipt = path.join(botProfileDir(host.root, bot), '.cindy-bot-skill-migration-v2.json');
+    const receipt = path.join(botProfileDir(host.root, bot), '.cindy-bot-skill-global-v1.json');
     const claimValue = JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') });
     const sources = [[shelf, 'global-skill'], ...(hasScoped ? [[scopedShelf, 'scoped-skill']] : [])];
     for (const [directory, slug] of sources) {
@@ -588,7 +588,7 @@ for (const scenario of ['metadata EIO', 'POSIX mode 000', 'metadata EIO without 
   });
 }
 
-test('an unverifiable legacy claim blocks skill writes before any partial import', { timeout: 60_000 }, async testContext => {
+test('skill deletion records intent while the global legacy claim is unverifiable', { timeout: 60_000 }, async testContext => {
   const host = await fixture(testContext);
   await host.addBot(bot);
   const shelf = path.join(host.profile, 'bot-skills', bot);
@@ -606,19 +606,17 @@ test('an unverifiable legacy claim blocks skill writes before any partial import
     return lstat(...args);
   });
   try {
-    await assert.rejects(host.invoke('skills:delete', bot, seedSkill.slug), { code: 'PRECONDITION_FAILED' });
+    await host.invoke('skills:delete', bot, seedSkill.slug);
     assert.equal(fs.existsSync(path.join(botSkillsDir(host.root, bot), seedSkill.slug)), false);
     assert.equal(await fsp.readFile(claim, 'utf8'), value);
-    assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
+    assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
   } finally { metadata.mock.restore(); }
-  await host.migrate();
-  await host.invoke('skills:delete', bot, seedSkill.slug);
   await host.reopen();
   await host.migrate();
   assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
 });
 
-test('an unverifiable legacy Home blocks skill deletion without blocking memory migration', { timeout: 60_000 }, async testContext => {
+test('an unverifiable legacy Home does not resurrect deleted skills or block memory migration', { timeout: 60_000 }, async testContext => {
   const host = await fixture(testContext);
   await host.addBot(bot);
   await saveBotSkill(host.profile, bot, { ...seedSkill, body: 'older body' });
@@ -636,16 +634,13 @@ test('an unverifiable legacy Home blocks skill deletion without blocking memory 
   try {
     await host.reopen();
     await host.migrate();
-    await assert.rejects(host.invoke('skills:delete', bot, seedSkill.slug), {
-      code: 'PRECONDITION_FAILED', message: /older skills.*change was not applied.*retry/i,
-    });
     assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), 'current body');
+    await host.invoke('skills:delete', bot, seedSkill.slug);
+    assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
     assert.ok(fs.existsSync(path.join(botProfileMemoryDir(host.root, bot), filename)));
     assert.equal(fs.existsSync(receipt), false);
     assert.equal(await fsp.readFile(claim, 'utf8'), value);
   } finally { metadata.mock.restore(); }
-  await host.reopen();
-  await host.invoke('skills:delete', bot, seedSkill.slug);
   await host.reopen();
   await host.migrate();
   assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
@@ -667,6 +662,140 @@ test('an abandoned empty claim isolates its shelf without blocking trusted skill
   assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
   assert.equal(await host.invoke('skills:read', bot, 'unknown-skill'), null);
   assert.equal(await fsp.readFile(claim, 'utf8'), '');
+});
+
+test('an aged claim publication stays pending independently of the completed scoped source', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  const scoped = path.join(host.root, 'bot-skills', bot);
+  const global = path.join(host.profile, 'bot-skills', bot);
+  const home = botProfileDir(host.root, bot);
+  const claim = path.join(global, '.cindy-owner-claim-v1.json');
+  const globalReceipt = path.join(home, '.cindy-bot-skill-global-v1.json');
+  const files = [await writeShelfSkill(scoped, 'local', 'local-body'), await writeShelfSkill(global, 'global', 'global-body')];
+  const publisher = await fsp.open(claim, 'wx', 0o600);
+  try {
+    await publisher.utimes(0, 0);
+    await host.migrate();
+    assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'local')).body.trim(), 'local-body');
+    assert.ok(fs.existsSync(path.join(home, '.cindy-bot-skill-scoped-v1.json')));
+    const readdir = fsp.readdir;
+    const lstat = fsp.lstat;
+    let claimReads = 0;
+    const scan = testContext.mock.method(fsp, 'readdir', (...args: Parameters<typeof readdir>) => {
+      assert.ok(!files.some(file => file.startsWith(String(args[0]) + path.sep)), 'settled and unverified skill shelves are not scanned');
+      return readdir(...args);
+    });
+    const verify = testContext.mock.method(fsp, 'lstat', (...args: Parameters<typeof lstat>) => {
+      if (args[0] === claim) claimReads++;
+      return lstat(...args);
+    });
+    try {
+      for (let round = 0; round < 3; round++) {
+        await host.reopen();
+        await host.migrate();
+        assert.equal(fs.existsSync(globalReceipt), false);
+      }
+      assert.equal(claimReads, 3);
+    } finally { scan.mock.restore(); verify.mock.restore(); }
+    await publisher.writeFile(ownerClaimFor(host.root));
+    await publisher.sync();
+  } finally { await publisher.close(); }
+  await host.reopen();
+  await host.migrate();
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'global')).body.trim(), 'global-body');
+  assert.ok(fs.existsSync(globalReceipt));
+});
+
+function ownerClaimFor(ownerRoot: string) {
+  return JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(ownerRoot)).digest('hex') });
+}
+
+async function writeShelfSkill(shelf: string, slug: string, body: string) {
+  const dir = path.join(shelf, 'skills', slug);
+  await fsp.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'SKILL.md');
+  await fsp.writeFile(file, '---\nname: ' + slug + '\ndescription: Legacy fixture\n---\n\n' + body + '\n');
+  return file;
+}
+
+test('pending global import preserves a deletion and a newer edit, including hold fallback', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  const shelf = path.join(host.profile, 'bot-skills', bot);
+  const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+  const removed = await writeShelfSkill(shelf, 'remove-me', 'legacy removed');
+  await writeShelfSkill(shelf, seedSkill.slug, 'legacy before edit');
+  await writeShelfSkill(shelf, 'untouched', 'untouched old skill');
+  await fsp.writeFile(claim, '');
+  await saveBotSkill(host.root, bot, { ...seedSkill, body: 'before edit' });
+  await host.invoke('skills:delete', bot, 'remove-me');
+  await host.invoke('skills:save', bot, { ...seedSkill, body: 'new edit' });
+  await fsp.writeFile(claim, ownerClaimFor(host.root));
+  host.hold(true);
+  await host.reopen();
+  assert.equal(await host.invoke('skills:read', bot, 'remove-me'), null);
+  assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug).sort(), [seedSkill.slug, 'untouched']);
+  host.hold(false);
+  await host.migrate();
+  await host.reopen();
+  assert.equal(await host.invoke('skills:read', bot, 'remove-me'), null);
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), 'new edit');
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'untouched')).body.trim(), 'untouched old skill');
+  assert.match(await fsp.readFile(removed, 'utf8'), /legacy removed/);
+});
+
+test('re-upgrade keeps a current skill filled back by legacy Desktop despite a tombstone', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  const oldHome = botProfileDir(host.profile, bot);
+  const home = botProfileDir(host.root, bot);
+  const global = path.join(host.profile, 'bot-skills', bot);
+  const claimName = '.cindy-owner-claim-v1.json';
+  await writeShelfSkill(oldHome, seedSkill.slug, 'restored by old Desktop');
+  await writeShelfSkill(global, seedSkill.slug, 'global duplicate');
+  await fsp.writeFile(path.join(oldHome, claimName), '');
+  await fsp.writeFile(path.join(global, claimName), '');
+  await saveBotSkill(host.root, bot, seedSkill);
+  await host.invoke('skills:delete', bot, seedSkill.slug);
+  assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
+  await fsp.writeFile(path.join(oldHome, claimName), ownerClaimFor(host.root));
+  await fsp.cp(path.join(oldHome, 'skills', seedSkill.slug), path.join(home, 'skills', seedSkill.slug), {
+    recursive: true, force: false, errorOnExist: true,
+  });
+  await fsp.writeFile(path.join(home, '.cindy-home-migration-v1.json'), '{"schemaVersion":1}');
+  await fsp.writeFile(path.join(global, claimName), ownerClaimFor(host.root));
+  await host.reopen();
+  await host.migrate();
+  await host.reopen();
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), 'restored by old Desktop');
+});
+
+test('the deletion rename commits a tombstone even if cleanup is interrupted', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  const shelf = path.join(host.profile, 'bot-skills', bot);
+  const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+  await writeShelfSkill(shelf, seedSkill.slug, 'legacy duplicate');
+  await fsp.writeFile(claim, '');
+  await saveBotSkill(host.root, bot, seedSkill);
+  const { writeFileSync } = fs;
+  let interrupted = false;
+  const compact = testContext.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof writeFileSync>) => {
+    if (typeof args[0] === 'string' && path.basename(args[0]) === 'touched') {
+      interrupted = true;
+      throw Object.assign(new Error('tombstone cleanup interrupted'), { code: 'EIO' });
+    }
+    return writeFileSync(...args);
+  });
+  syncBuiltinESMExports();
+  try { await host.invoke('skills:delete', bot, seedSkill.slug); }
+  finally { compact.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(interrupted, true);
+  await fsp.writeFile(claim, ownerClaimFor(host.root));
+  await host.reopen();
+  await host.migrate();
+  assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
 });
 
 for (const publication of ['interrupted', 'competing owner', 'no hard links'] as const) {
