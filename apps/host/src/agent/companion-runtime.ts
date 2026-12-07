@@ -21,7 +21,6 @@ type Profiles = Array<{ id: string; status: string; canonicalSessionId?: string 
 type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompanionEntry>['readRegistry']>>>;
 type RoomMedia = ReturnType<typeof createChatMediaCore> & { dispose?(): void };
 
-const REPLY_ROOM_LIMIT = 1024;
 const REGISTRY_REFRESH_MS = 45_000;
 const REFRESH_TIMEOUT_MS = 30_000;
 const RETIREMENT_RETRY_MS = 60_000;
@@ -68,13 +67,16 @@ export interface CompanionReadAdmission {
   assertCurrent(): void;
   assertWritable(): void;
   registerReplyCheck?(check: () => boolean): void;
+  onReplyFinished?(release: () => void): void;
 }
 
 type ActorAuthority = { key: string };
+type ResourceAuthority = { readers: number; denied: boolean; revision: number; lastDenialRevision: number };
+type ResourceRead = { isCurrent(): boolean; lastDenialRevision: number };
 export function createHostCompanionAuthority() {
   return {
     key: '', revision: 0, capability: '', capabilityRevision: 0,
-    actors: new Map<string, ActorAuthority>(), rooms: new Map<string, object>(),
+    actors: new Map<string, ActorAuthority>(), rooms: new Map<string, ResourceAuthority>(),
   };
 }
 export type CompanionReadAuthority = ReturnType<typeof createHostCompanionAuthority>;
@@ -164,27 +166,51 @@ export function startHostCompanionRuntime(ports: {
       authority.revision++;
     }
   }
-  type RoomRead = CompanionReadAdmission & { rooms: Map<string, { isCurrent(): boolean }> };
-  function scopeRoom(route: string, read: RoomRead | undefined) {
-    const room = /^\/conversations\/([0-9a-f-]{1,64})\/(?:messages\?|media\/)/i.exec(route)?.[1];
-    if (!room) return;
-    let guard = read?.rooms.get(room);
-    if (read && !guard) {
-      if (!authority.rooms.has(room)) {
-        const oldest = authority.rooms.keys().next().value;
-        if (authority.rooms.size >= REPLY_ROOM_LIMIT && oldest !== undefined) authority.rooms.delete(oldest);
-        authority.rooms.set(room, {});
-      }
-      guard = { isCurrent: captureReplyIdentity(() => authority.rooms.get(room)) };
-      const captured = guard;
-      read.rooms.set(room, captured);
-      read.registerReplyCheck?.(() => captured.isCurrent());
+  type RoomRead = CompanionReadAdmission & { resources: Map<string, ResourceRead> };
+  function scopeResource(key: string, read: RoomRead | undefined) {
+    let guard = read?.resources.get(key);
+    if (read?.registerReplyCheck && read.onReplyFinished && !guard) {
+      const proof = authority.rooms.get(key) ?? { readers: 0, denied: false, revision: 0, lastDenialRevision: 0 };
+      authority.rooms.set(key, proof);
+      proof.readers++;
+      const captured = { isCurrent: captureReplyIdentity(() => proof.revision), lastDenialRevision: proof.lastDenialRevision };
+      guard = captured;
+      read.resources.set(key, captured);
+      read.registerReplyCheck(() => captured.isCurrent());
+      read.onReplyFinished(() => {
+        if (--proof.readers === 0) authority.rooms.delete(key);
+      });
     }
-    return (error: unknown) => {
-      const status = (error as { status?: number } | null)?.status;
-      if (status !== 403 && status !== 404) return;
-      if (authority.rooms.has(room)) authority.rooms.set(room, {});
-      if (guard) guard.isCurrent = captureReplyIdentity(() => authority.rooms.get(room));
+    return (denied: boolean) => {
+      const proof = authority.rooms.get(key);
+      if (!proof || (!denied && guard?.lastDenialRevision !== proof.lastDenialRevision)) return;
+      if (proof.denied !== denied) {
+        proof.denied = denied;
+        proof.revision++;
+        if (denied) proof.lastDenialRevision = proof.revision;
+      }
+      if (guard) {
+        guard.lastDenialRevision = proof.lastDenialRevision;
+        guard.isCurrent = captureReplyIdentity(() => proof.revision);
+      }
+    };
+  }
+  function scopeRoom(route: string, read: RoomRead | undefined) {
+    const match = /^\/conversations\/([0-9a-f-]{1,64})\/(?:messages(?:\?|$)|media\/([0-9a-f-]{1,64})$)/i.exec(route);
+    if (!match) return;
+    const [, roomId, mediaId] = match;
+    const room = scopeResource(roomId!, read);
+    const media = mediaId && scopeResource(`${roomId}/${mediaId}`, read);
+    return {
+      allowed() {
+        room(false);
+        if (media) media(false);
+      },
+      denied(error: unknown) {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 403 || (status === 404 && !media)) room(true);
+        if (media && (status === 403 || status === 404)) media(true);
+      },
     };
   }
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
@@ -193,7 +219,7 @@ export function startHostCompanionRuntime(ports: {
     assertActionAccess();
     gate.check();
     const read = readAccess.getStore();
-    const denied = method === 'GET' ? scopeRoom(path, read) : undefined;
+    const scope = method === 'GET' ? scopeRoom(path, read) : undefined;
     try {
       const beforeDispatch = read && (() => {
         if (method === 'GET') read.assertCurrent();
@@ -205,9 +231,10 @@ export function startHostCompanionRuntime(ports: {
         beforeDispatch, read !== undefined, undefined, beforeDispatch);
       check();
       read?.assertCurrent();
+      scope?.allowed();
       return result;
     } catch (error) {
-      denied?.(error);
+      scope?.denied(error);
       gate.observe(error);
       throw error;
     }
@@ -694,7 +721,7 @@ export function startHostCompanionRuntime(ports: {
       if (!active) throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       assertCurrent();
       const assertWritable = () => { assertCurrent(); admission.assertWritable(); };
-      const result = await readAccess.run({ ...admission, assertCurrent, assertWritable, rooms: new Map() }, () => read(active, assertWritable));
+      const result = await readAccess.run({ ...admission, assertCurrent, assertWritable, resources: new Map() }, () => read(active, assertWritable));
       assertCurrent();
       return result;
     },
@@ -771,15 +798,18 @@ export function startHostCompanionRuntime(ports: {
             async transcript(botId, before) {
               const room = known.get(botId);
               if (!room) return unavailable();
-              const read = { ...admission, rooms: new Map() };
+              const read = { ...admission, resources: new Map() };
               const api: CompanionApi = async <T>(route: string) => {
                 assertCurrent();
                 gate.check();
-                const denied = scopeRoom(route, read);
+                const scope = scopeRoom(route, read);
                 try {
-                  return await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true, undefined, assertCurrent);
+                  const result = await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true, undefined, assertCurrent);
+                  assertCurrent();
+                  scope?.allowed();
+                  return result;
                 } catch (error) {
-                  denied?.(error);
+                  scope?.denied(error);
                   gate.observe(error);
                   throw error;
                 }

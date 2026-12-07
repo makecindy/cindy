@@ -45,7 +45,7 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean } = {}) {
+async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number } = {}) {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
@@ -55,12 +55,22 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     entry.roomId = knownRoom;
     entry.arrivalNotices = ['permissions'];
   });
+  const extra = Array.from({ length: options.extraRooms ?? 0 }, (_, index) => ({
+    ...cold, id: 'extra-actor-' + index, externalId: 'extra-bot-' + index,
+    roomId: index.toString(16).padStart(32, '0'),
+  }));
+  if (extra.length) {
+    const initial = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    for (const actor of extra) initial.bots[actor.externalId] = { actorId: actor.id, roomId: actor.roomId, prefs: {} };
+    fs.writeFileSync(stateFile, JSON.stringify(initial));
+  }
   let activeOwner = owner;
   let db = { client: {} as DbClient, clientEpoch: 1, userId: owner.dataOwnerId };
   let held = false;
   let enabled = true;
   let other = cold;
   let messageStatus = 200;
+  let mediaStatus = 200;
   let deviceError: string | undefined;
   let renewals = 0;
   let invalidations = 0;
@@ -90,7 +100,9 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       res.end('cloud file');
       return;
     } else if (req.url === `/conversations/${knownRoom}/media/${media}`) {
-      body = { url: 'https://fixture.invalid/signed-file', size: 10, type: 'text/plain', name: '../note.txt' };
+      status = mediaStatus;
+      body = status === 200
+        ? { url: 'https://fixture.invalid/signed-file', size: 10, type: 'text/plain', name: '../note.txt' } : {};
     } else if (req.url?.includes('/messages?')) {
       status = messageStatus;
       body = status === 200 ? [{ id: 'message', seq: '1', authorId: known.id, createdAt: '2026-01-01T00:00:00Z',
@@ -122,7 +134,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     entry: {
       async readRegistry() {
         return { enabled, companionStore: false, directRoomClaim: false, humanActorId: 'human',
-          registeredActors: enabled && !options.empty ? [known, other] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
+          registeredActors: enabled && !options.empty ? [known, other, ...extra] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
       },
       invalidate() {}, setIdentityBlocked() {},
       collection: { id: 'teammates', resourceKind: 'bot', title: 'Teammates', placement: 'home-scope' },
@@ -235,6 +247,8 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     refresh: runtime.refresh,
     async moveOther() { other = { ...cold, homeDeviceId: 'other-home' }; await runtime.refresh(); },
     setMessageStatus(status: number) { messageStatus = status; },
+    setMediaStatus(status: number) { mediaStatus = status; },
+    pendingProofs: () => authority.rooms.size,
     setDeviceError(code?: string) { deviceError = code; },
     directoryEffects: () => [renewals, invalidations],
     clearNotice() {
@@ -642,3 +656,124 @@ for (const change of ['changeDb', 'disableCloud'] as const) {
     assert.match(String(settled.reason), /OWNER_CHANGED/);
   });
 }
+
+
+test('a missing attachment preserves the earlier transcript reply from its room', async t => {
+  const f = await fixture(t);
+  const expected = await f.request('transcript', 'known');
+  const gate = f.beforeFinalReply();
+  const pending = Promise.allSettled([f.request('transcript', 'known')]);
+  await gate.entered;
+  await assert.rejects(f.request('attachment', 'known', 'dddddddd-dddd-4ddd-addd-dddddddddddd'), /PERMISSION_DENIED/);
+  assert.equal(f.replies.at(-1), 403);
+  gate.release();
+  assert.deepEqual(await pending, [{ status: 'fulfilled', value: expected }]);
+});
+
+test('a missing attachment still fences an earlier reply for that attachment', async t => {
+  const f = await fixture(t);
+  const gate = f.beforeFinalReply();
+  const pending = assert.rejects(f.request('attachment', 'known', media), /OWNER_CHANGED/);
+  await gate.entered;
+  f.setMediaStatus(404);
+  await assert.rejects(f.request('attachment', 'known', media), /PERMISSION_DENIED/);
+  gate.release();
+  await pending;
+  assert.equal(f.replies.at(-1), 409);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+for (const held of [false, true]) {
+  test(`repeat denials keep overlapping HTTP business errors (held=${held})`, async t => {
+    const f = await fixture(t);
+    if (held) f.holdAndDispose();
+    f.setMessageStatus(403);
+    await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    const gate = f.beforeFinalReply();
+    const pending = assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    await gate.entered;
+    await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    gate.release();
+    await pending;
+    assert.equal(f.replies.at(-1), 403);
+  });
+}
+
+test('a pending transcript proof survives 1024 other successful room reads', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { extraRooms: 1024 });
+  f.holdAndDispose();
+  const expected = await f.request('transcript', 'known');
+  const gate = f.beforeFinalReply();
+  const pending = Promise.allSettled([f.request('transcript', 'known')]);
+  await gate.entered;
+  for (let i = 0; i < 1024; i++) await f.request('transcript', 'extra-bot-' + i);
+  assert.equal(f.pendingProofs(), 1);
+  gate.release();
+  assert.deepEqual(await pending, [{ status: 'fulfilled', value: expected }]);
+  assert.equal(f.pendingProofs(), 0);
+  assert.equal(new Set(f.cloudTraffic).size, 1025);
+  assert.ok(f.cloudTraffic.every(line => line.startsWith('GET ')));
+});
+
+test('both concurrent reads after a grant return their transcript', async t => {
+  const f = await fixture(t);
+  f.holdAndDispose();
+  f.setMessageStatus(403);
+  const denial = f.beforeFinalReply();
+  const old = Promise.allSettled([f.request('transcript', 'known')]);
+  await denial.entered;
+
+  f.setMessageStatus(200);
+  const dispatch = f.beforeDispatch();
+  const lagging = Promise.allSettled([f.request('transcript', 'known')]);
+  await dispatch.entered;
+  const first = await f.request('transcript', 'known');
+  dispatch.release();
+  const late = await lagging;
+  const codes = [...f.replies];
+  denial.release();
+  const [denied] = await old;
+  assert.equal(denied?.status, 'rejected');
+  assert.equal(f.replies.at(-1), 409);
+  assert.deepEqual(codes, [200, 200]);
+  assert.deepEqual(late, [{ status: 'fulfilled', value: first }]);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+test('a later grant cannot revive a read started before a denial', async t => {
+  const f = await fixture(t);
+  const dispatch = f.beforeDispatch();
+  const pending = assert.rejects(f.request('transcript', 'known'), /OWNER_CHANGED/);
+  await dispatch.entered;
+  f.setMessageStatus(403);
+  await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+  f.setMessageStatus(200);
+  await f.request('transcript', 'known');
+  dispatch.release();
+  await pending;
+  assert.deepEqual(f.replies, [403, 200, 409]);
+  assert.equal(f.pendingProofs(), 0);
+});
+
+test('fixture teardown drains the real attachment directory removal', async t => {
+  const f = await fixture(t);
+  const item = await f.request('attachment', 'known', media) as { path: string };
+  const directory = path.dirname(item.path);
+  const rm = fs.promises.rm.bind(fs.promises);
+  const gate = Promise.withResolvers<void>();
+  let removal: Promise<void> | undefined;
+  t.mock.method(fs.promises, 'rm', (...args: Parameters<typeof rm>) => {
+    if (args[0] !== directory) return rm(...args);
+    removal = gate.promise.then(() => rm(...args));
+    setImmediate(gate.resolve);
+    return removal;
+  });
+  t.after(async () => {
+    const directoryStillPresent = fs.existsSync(directory);
+    gate.resolve();
+    assert.ok(removal, 'fixture must dispose the attachment stage');
+    await removal;
+    assert.equal(directoryStillPresent, false, 'fixture must wait for removal before the next hook');
+    assert.equal(fs.existsSync(directory), false);
+  });
+});
